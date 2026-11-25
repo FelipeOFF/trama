@@ -628,6 +628,9 @@ impl Runtime {
                 db.set_archived(thread, true, version)
             })
             .await?;
+        self.inner
+            .events
+            .send(crate::InstanceEvent::ThreadArchived { thread });
         Ok(notices)
     }
 

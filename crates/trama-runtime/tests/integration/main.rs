@@ -41,6 +41,7 @@ mod hook_secrets;
 mod hook_sources;
 mod hooks;
 mod instance;
+mod instance_events;
 mod isolation;
 mod jev_compaction;
 mod key_file;

@@ -1,0 +1,95 @@
+//! The instance event channel (#136): what this process does to the threads of the instance,
+//! for every subscriber at once, such as the app's sidebar.
+//!
+//! A [`crate::TurnHandle`] tells its only reader what happens inside one turn. This channel
+//! tells any number of readers that a thread was created, changed, archived or deleted, that a
+//! turn started or ended, and the status the thread has after it. It only carries what this
+//! runtime did: a reader learns what another process did by reading the database again.
+//!
+//! A reader that falls behind loses the oldest events and gets
+//! [`tokio::sync::broadcast::error::RecvError::Lagged`]; it should then read the threads again.
+
+use tokio::sync::broadcast;
+use trama_core::{ThreadId, ThreadStatus, TurnId, WorkspaceId};
+
+use crate::runtime::Inner;
+
+/// How many events a slow reader can fall behind before it starts losing the oldest ones.
+const CAPACITY: usize = 1024;
+
+/// Something this runtime did to a thread of the instance.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum InstanceEvent {
+    /// A new thread, in the workspace.
+    ThreadCreated {
+        thread: ThreadId,
+        workspace: WorkspaceId,
+    },
+    /// The thread changed, such as its title.
+    ThreadChanged { thread: ThreadId },
+    /// The thread moved to the archive.
+    ThreadArchived { thread: ThreadId },
+    /// The thread was deleted, with everything of it.
+    ThreadDeleted { thread: ThreadId },
+    /// A turn of the thread started to run in this runtime.
+    TurnStarted { thread: ThreadId, turn: TurnId },
+    /// A turn of the thread that ran in this runtime ended, whatever the outcome.
+    TurnEnded { thread: ThreadId, turn: TurnId },
+    /// The status of the thread after a turn started or ended.
+    StatusChanged {
+        thread: ThreadId,
+        status: ThreadStatus,
+    },
+}
+
+/// The sending side of the channel, shared by everything the runtime runs.
+#[derive(Debug)]
+pub struct InstanceEvents {
+    sender: broadcast::Sender<InstanceEvent>,
+}
+
+impl Default for InstanceEvents {
+    fn default() -> Self {
+        Self {
+            sender: broadcast::channel(CAPACITY).0,
+        }
+    }
+}
+
+impl InstanceEvents {
+    /// A new reader, which hears the events sent from now on.
+    pub fn subscribe(&self) -> broadcast::Receiver<InstanceEvent> {
+        self.sender.subscribe()
+    }
+
+    /// Sends the event to every reader; without readers, nobody hears it.
+    pub fn send(&self, event: InstanceEvent) {
+        let _ = self.sender.send(event);
+    }
+}
+
+/// Tells the readers that the turn started, and that the thread is running.
+pub fn turn_started(inner: &Inner, thread: ThreadId, turn: TurnId) {
+    inner
+        .events
+        .send(InstanceEvent::TurnStarted { thread, turn });
+    inner.events.send(InstanceEvent::StatusChanged {
+        thread,
+        status: ThreadStatus::Running,
+    });
+}
+
+/// Tells the readers that the turn ended, and the status the thread has now, read from the
+/// database. A status that cannot be read is left out, with a warning in the log.
+pub async fn turn_ended(inner: &Inner, thread: ThreadId, turn: TurnId) {
+    inner.events.send(InstanceEvent::TurnEnded { thread, turn });
+    match inner.db.run(move |db| db.thread_status(thread)).await {
+        Ok(status) => inner
+            .events
+            .send(InstanceEvent::StatusChanged { thread, status }),
+        Err(error) => {
+            tracing::warn!(%thread, %error, "the status of the thread could not be read");
+        }
+    }
+}

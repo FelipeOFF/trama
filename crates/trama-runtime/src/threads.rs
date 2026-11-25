@@ -247,6 +247,9 @@ impl Runtime {
             removed(&transcript, fs::remove_file(&transcript));
             let files = self.inner.instance.thread_files(thread);
             removed(&files, fs::remove_dir_all(&files));
+            self.inner
+                .events
+                .send(crate::InstanceEvent::ThreadDeleted { thread });
         }
         Ok(())
     }

@@ -111,6 +111,8 @@ pub struct Inner {
     pub remotes: crate::environments::Remotes,
     /// O monitor do uso da máquina do processo (K26).
     pub machine: crate::machine::Machine,
+    /// The instance event channel, for every subscriber (#136).
+    pub events: crate::instance_events::InstanceEvents,
 }
 
 /// O workspace aberto num diretório.
@@ -239,6 +241,7 @@ impl Runtime {
                 files: FileIndexes::new(options.file_index),
                 remotes,
                 machine: crate::machine::Machine::new(options.machine_sampler),
+                events: crate::instance_events::InstanceEvents::default(),
             }),
         })
     }
@@ -252,6 +255,17 @@ impl Runtime {
     /// A instância do runtime.
     pub fn instance(&self) -> &Instance {
         &self.inner.instance
+    }
+
+    /// A new reader of the instance event channel (#136): it hears what this runtime does to the
+    /// threads from now on, beside every other reader.
+    pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<crate::InstanceEvent> {
+        self.inner.events.subscribe()
+    }
+
+    /// Every workspace of the instance, the one opened most recently first.
+    pub async fn workspaces(&self) -> Result<Vec<trama_core::Workspace>, RuntimeError> {
+        self.inner.db.run(|db| db.list_workspaces()).await
     }
 
     /// O dono com que este runtime reserva os turnos que executa (H10); cada runtime aberto tem o
@@ -437,6 +451,15 @@ impl Runtime {
             // Uma thread que acabou de nascer não tem turno aberto para o prompt entrar na fila.
             .ok_or(RuntimeError::Stopped)?
             .0;
+        let workspace = self
+            .inner
+            .db
+            .run(move |db| Ok(db.checkout(checkout)?.workspace_id))
+            .await?;
+        self.inner.events.send(crate::InstanceEvent::ThreadCreated {
+            thread: turn.thread_id,
+            workspace,
+        });
         expanded
             .invocation
             .record(&self.inner, turn.thread_id)

@@ -155,6 +155,7 @@ mod hook_model;
 mod hook_secrets;
 mod hooks;
 mod instance;
+mod instance_events;
 mod instruction_hooks;
 mod instructions;
 mod isolation;
@@ -225,6 +226,7 @@ pub use hooks::{
     HTTP_HOOK_ALLOWED_ENV_VARS_SETTING, HookList,
 };
 pub use instance::Instance;
+pub use instance_events::InstanceEvent;
 pub use isolation::tool::{ConfirmationPrompt, NAME as MERGE_CHECKOUT_TOOL};
 pub use isolation::{
     Ahead, CheckoutListing, CheckoutMode, GitMerge, ISOLATED_CHECKOUT_DIR_SETTING,

@@ -62,15 +62,34 @@ impl Prepared {
 /// turno, avisa as versões de arquivos de settings que não valem (H53).
 pub async fn run(
     runtime: Runtime,
+    turn: Turn,
+    prepared: Prepared,
+    cancel: Cancel,
+    events: mpsc::UnboundedSender<TurnEvent>,
+) -> Result<TurnOutcome, RuntimeError> {
+    let inner = Arc::clone(&runtime.inner);
+    let mut current = (turn.thread_id, turn.id);
+    let outcome = turns(runtime, turn, prepared, cancel, events, &mut current).await;
+    // The last turn ends here, with its outcome or with the error that stopped it.
+    crate::instance_events::turn_ended(&inner, current.0, current.1).await;
+    outcome
+}
+
+/// The loop of [`run`]: `current` follows the turn that runs, for the channel of the instance.
+async fn turns(
+    runtime: Runtime,
     mut turn: Turn,
     mut prepared: Prepared,
     cancel: Cancel,
     events: mpsc::UnboundedSender<TurnEvent>,
+    current: &mut (trama_core::ThreadId, trama_core::TurnId),
 ) -> Result<TurnOutcome, RuntimeError> {
     let inner = Arc::clone(&runtime.inner);
     let mut stop = cancel.current();
     loop {
         let thread = turn.thread_id;
+        *current = (thread, turn.id);
+        crate::instance_events::turn_started(&inner, thread, turn.id);
         let checkout = inner
             .db
             .run(move |db| Ok(db.thread(thread)?.checkout_id))
@@ -108,6 +127,7 @@ pub async fn run(
         let Some(next) = queued_turn(&inner, &outcome.turn).await? else {
             return Ok(outcome);
         };
+        crate::instance_events::turn_ended(&inner, outcome.turn.thread_id, outcome.turn.id).await;
         turn = next.turn.clone();
         prepared = prepared.reload(&inner, &turn).await?;
         stop = cancel.renew();

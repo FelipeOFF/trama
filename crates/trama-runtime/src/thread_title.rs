@@ -125,6 +125,10 @@ async fn generate(
         .await?;
     if saved.is_none() {
         tracing::debug!(%thread, request, "a newer thread title request already saved");
+    } else {
+        inner
+            .events
+            .send(crate::InstanceEvent::ThreadChanged { thread });
     }
     Ok(())
 }
