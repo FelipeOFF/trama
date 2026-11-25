@@ -10,6 +10,7 @@ mod attention;
 mod edit_message;
 mod fork;
 mod highlight;
+mod images;
 mod markdown;
 mod sidebar;
 mod sidebar_settings;

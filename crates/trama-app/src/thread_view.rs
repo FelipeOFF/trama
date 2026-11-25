@@ -11,29 +11,31 @@
 //! sending removes the later messages, and ⎋ puts it back as it was. The bar below holds the
 //! thread's checkout and branch, and the send button, which turns into Stop while a turn runs.
 
-use std::collections::HashMap;
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::{any::TypeId, ops::Range, sync::Arc};
 
 use editor::{
     Editor, EditorEvent, EditorMode, FoldPlaceholder, HighlightKey, MultiBuffer, MultiBufferOffset,
     PathKey, SelectionEffects, SizingBehavior, ToOffset as _,
-    actions::MoveToEnd,
+    actions::{MoveToEnd, Paste},
     display_map::{
         BlockContext, BlockPlacement, BlockProperties, BlockStyle, Crease, CustomBlockId,
     },
     scroll::Autoscroll,
 };
 use gpui::{
-    Entity, Focusable as _, FontStyle, FontWeight, Global, HighlightStyle, Image, KeyContext,
-    KeystrokeEvent, MouseButton, StyledText, Subscription, TextStyleRefinement, UnderlineStyle,
-    WeakEntity, anchored, deferred, img,
+    ClipboardEntry, ElementId, Entity, ExternalPaths, Focusable as _, FontStyle, FontWeight,
+    Global, HighlightStyle, Image, ImageFormat, KeyContext, KeystrokeEvent, MouseButton,
+    StyledText, Subscription, TextStyleRefinement, UnderlineStyle, WeakEntity, anchored, deferred,
+    img,
 };
 use language::{Buffer, Capability, Point, language_settings::SoftWrap};
 use ui::prelude::*;
 
 use crate::attention::{RequestCard, usage_limit_notice};
-use crate::composer_settings::{self, modifier_label};
+use crate::composer;
+use crate::composer_settings::{self, ImageDisplay, modifier_label};
 use crate::highlight;
 use crate::markdown::{Preview, caret_line, preview_sections, web_link_at};
 use crate::request_form::RequestForm;
@@ -47,10 +49,13 @@ use trama_core::MessageId;
 const HEADING_ROWS: u32 = 2;
 /// Width of a request's card, as the column of the transcript.
 const REQUEST_WIDTH: f32 = 640.0;
-/// Width of a pasted image in the draft.
+/// Width of an image at the column's width, in the draft and the transcript.
 const IMAGE_WIDTH: f32 = 560.0;
 /// Rows below the "image ⌄" label taken by the expanded image (at the 21 px prose line).
 const IMAGE_ROWS: u8 = 18;
+/// Rows below the label taken by a thumbnail, and its widest.
+const THUMBNAIL_ROWS: u8 = 6;
+const THUMBNAIL_WIDTH: f32 = 180.0;
 const PROSE_FONT: &str = ".ZedSans";
 const CODE_FONT: &str = ".ZedMono";
 const PROSE_FONT_SIZE: f32 = 15.0;
@@ -128,8 +133,14 @@ pub struct ThreadView {
     /// The folds the person opened or closed, by key.
     toggled: HashMap<String, bool>,
     request_forms: HashMap<u64, Entity<RequestForm>>,
+    /// The images of the draft and the transcript, by the source of their line.
     images: HashMap<String, Arc<Image>>,
-    image_collapsed: bool,
+    /// The images of the thread being read from their assets.
+    loading: HashSet<String>,
+    /// The images the person folded or unfolded, by source; the others follow the setting.
+    folded: HashMap<String, bool>,
+    image_display: ImageDisplay,
+    paste_attachment_chars: usize,
     blocks: Vec<CustomBlockId>,
     /// The text and caret line of the last markdown pass, so a pass runs only on a change.
     rendered: Option<(String, usize)>,
@@ -195,6 +206,8 @@ impl ThreadView {
             Self::intercept_edits(cx),
         ];
         let send_with_modifier = composer_settings::send_with_modifier(&settings_file);
+        let image_display = composer_settings::image_display(&settings_file);
+        let paste_attachment_chars = composer_settings::paste_attachment_chars(&settings_file);
         let mut this = Self {
             store,
             editor,
@@ -208,7 +221,10 @@ impl ThreadView {
             toggled: HashMap::new(),
             request_forms: HashMap::new(),
             images: HashMap::new(),
-            image_collapsed: false,
+            loading: HashSet::new(),
+            folded: HashMap::new(),
+            image_display,
+            paste_attachment_chars,
             blocks: Vec::new(),
             rendered: None,
             settings_file,
@@ -474,16 +490,157 @@ impl ThreadView {
         self.send_with_modifier
     }
 
-    pub const fn image_collapsed(&self) -> bool {
-        self.image_collapsed
+    /// Whether the image of the line with the source is folded under its "image ⌄" label: as
+    /// the person left it, or as `thread_layout.image_display` says.
+    pub fn image_folded(&self, source: &str) -> bool {
+        self.folded
+            .get(source)
+            .copied()
+            .unwrap_or(self.image_display == ImageDisplay::Collapsed)
     }
 
-    /// Folds or unfolds the pasted images under their "image ⌄" label.
-    pub fn toggle_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.image_collapsed = !self.image_collapsed;
+    /// Folds or unfolds the image of the line with the source under its "image ⌄" label.
+    pub fn toggle_image(&mut self, source: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let folded = !self.image_folded(source);
+        self.folded.insert(source.to_owned(), folded);
         self.rendered = None;
         self.render_markdown(window, cx);
         cx.notify();
+    }
+
+    /// Pastes into the draft (L40): an image becomes an asset of the thread with its line, and a
+    /// text from the size of `composer.paste_attachment_chars` becomes an attachment. Anything
+    /// else, or a paste outside the draft, goes on to the editor.
+    fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.is_some() || self.caret_in_draft(cx).is_none() {
+            return;
+        }
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+        let mut images = Vec::new();
+        for entry in item.entries() {
+            match entry {
+                ClipboardEntry::Image(image) => {
+                    images.push((image.bytes.clone(), image.format));
+                }
+                ClipboardEntry::ExternalPaths(paths) => {
+                    images.extend(paths.paths().iter().filter_map(|path| image_file(path)));
+                }
+                ClipboardEntry::String(_) => {}
+            }
+        }
+        if !images.is_empty() {
+            cx.stop_propagation();
+            for (bytes, format) in images {
+                self.attach_image(bytes, format, window, cx);
+            }
+            return;
+        }
+        let pasted = item
+            .text()
+            .and_then(|text| composer::pasted(&text, self.paste_attachment_chars));
+        if let Some(attachment) = pasted {
+            cx.stop_propagation();
+            let line = self.store.update(cx, |store, _| {
+                let id = store.add_attachment(attachment.clone());
+                composer::attachment_line(&id, &attachment)
+            });
+            self.insert_line(&line, window, cx);
+        }
+    }
+
+    /// Takes the image files dropped on the thread into the draft, as a paste of them.
+    pub fn drop_paths(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.is_some() {
+            return;
+        }
+        for (bytes, format) in paths.iter().filter_map(|path| image_file(path)) {
+            self.attach_image(bytes, format, window, cx);
+        }
+    }
+
+    /// Keeps the image as an asset of the thread, then puts its line in the draft.
+    fn attach_image(
+        &self,
+        bytes: Vec<u8>,
+        format: ImageFormat,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(media_type) = composer::media_type(&format!("image.{}", format.extension()))
+        else {
+            self.store
+                .update(cx, |store, cx| store.report(UNSUPPORTED_IMAGE, cx));
+            return;
+        };
+        let image = Arc::new(Image::from_bytes(format, bytes.clone()));
+        let saved = self.store.read(cx).save_image(bytes, media_type);
+        cx.spawn_in(window, async move |this, cx| {
+            let saved = saved.await;
+            this.update_in(cx, |this, window, cx| match flatten(saved) {
+                Ok(block) => {
+                    let line = composer::image_line(&block.asset);
+                    this.images.insert(asset_source(&block.asset), image);
+                    this.insert_line(&line, window, cx);
+                }
+                Err(error) => this.store.update(cx, |store, cx| store.report(&error, cx)),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Puts the line in the draft at the caret, on a line of its own, or at the draft's end when
+    /// the caret is elsewhere.
+    fn insert_line(&mut self, line: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let draft = self.draft_text(cx);
+        let offset = self.caret_in_draft(cx).unwrap_or(draft.len());
+        let before = draft.get(..offset).unwrap_or("");
+        let mut text = String::new();
+        if !before.is_empty() && !before.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(line);
+        text.push('\n');
+        self.put_caret_in_draft(offset, window, cx);
+        self.editor
+            .update(cx, |editor, cx| editor.insert(&text, window, cx));
+        self.rendered = None;
+        self.render_markdown(window, cx);
+        cx.notify();
+    }
+
+    /// Reads the thread's images that the document shows and the view does not have yet.
+    fn load_images(&mut self, sources: Vec<String>, window: &Window, cx: &Context<Self>) {
+        for source in sources {
+            let Some(asset) = source.strip_prefix(composer::ASSET_SCHEME) else {
+                continue;
+            };
+            if self.images.contains_key(&source) || !self.loading.insert(source.clone()) {
+                continue;
+            }
+            let format = composer::media_type(asset).and_then(ImageFormat::from_mime_type);
+            let read = self.store.read(cx).read_image(asset.to_owned());
+            cx.spawn_in(window, async move |this, cx| {
+                let read = flatten(read.await);
+                this.update_in(cx, |this, window, cx| match (read, format) {
+                    (Ok(bytes), Some(format)) => {
+                        this.images
+                            .insert(source, Arc::new(Image::from_bytes(format, bytes)));
+                        this.rendered = None;
+                        this.render_markdown(window, cx);
+                        cx.notify();
+                    }
+                    (Err(error), _) => {
+                        tracing::warn!(%error, "an image of the thread could not be read");
+                    }
+                    (Ok(_), None) => {}
+                })
+                .ok();
+            })
+            .detach();
+        }
     }
 
     /// Opens or folds the thinking or the group of actions with the key.
@@ -853,6 +1010,13 @@ impl ThreadView {
             caret,
             markdown_sections(&document, draft_start..text.len()),
         );
+        let missing = plan
+            .images
+            .iter()
+            .map(|line| image_source(&text[line.clone()]).to_owned())
+            .filter(|source| !self.images.contains_key(source))
+            .collect();
+        self.load_images(missing, window, cx);
         let blocks = self.blocks(&document, &text, &plan, draft_start, cx);
         let old_blocks = std::mem::take(&mut self.blocks);
         let muted = document.muted;
@@ -914,16 +1078,23 @@ impl ThreadView {
                 BlockKind::Heading(title, heading.level),
             ));
         }
+        let thumbnail = self.image_display == ImageDisplay::Thumbnail;
         for line in &plan.images {
             let source = image_source(&text[line.clone()]);
             blocks.push((
                 line.clone(),
                 BlockKind::Image {
                     image: self.images.get(source).cloned(),
-                    collapsed: self.image_collapsed,
+                    folded: self.image_folded(source),
+                    thumbnail,
+                    source: source.into(),
                     view: view.clone(),
                 },
             ));
+        }
+        for (line, label) in &plan.attachments {
+            let label = SharedString::from(text[label.clone()].to_owned());
+            blocks.push((line.clone(), BlockKind::Attachment(label)));
         }
         let syntax = cx.theme().syntax().clone();
         for block in &plan.code_blocks {
@@ -1332,9 +1503,14 @@ enum BlockKind {
     Heading(SharedString, u8),
     Image {
         image: Option<Arc<Image>>,
-        collapsed: bool,
+        folded: bool,
+        /// A small preview in place of the image at the column's width.
+        thumbnail: bool,
+        source: SharedString,
         view: WeakEntity<ThreadView>,
     },
+    /// A text the person attached, as a chip with its name and size.
+    Attachment(SharedString),
     Code {
         code: String,
         highlights: Vec<(Range<usize>, HighlightStyle)>,
@@ -1447,18 +1623,32 @@ fn block_properties(
         ),
         BlockKind::Image {
             image,
-            collapsed,
+            folded,
+            thumbnail,
+            source,
             view,
-        } => (
+        } => {
+            let rows = match (folded || image.is_none(), thumbnail) {
+                (true, _) => 0,
+                (false, true) => THUMBNAIL_ROWS,
+                (false, false) => IMAGE_ROWS,
+            };
+            let shown = ShownImage {
+                image,
+                folded,
+                rows,
+                source,
+            };
+            (
+                replace,
+                1 + u32::from(rows),
+                Arc::new(move |cx: &mut BlockContext| render_image(&shown, &view, cx)),
+            )
+        }
+        BlockKind::Attachment(label) => (
             replace,
-            if collapsed || image.is_none() {
-                1
-            } else {
-                1 + u32::from(IMAGE_ROWS)
-            },
-            Arc::new(move |cx: &mut BlockContext| {
-                render_image(image.as_ref(), collapsed, &view, cx)
-            }),
+            1,
+            Arc::new(move |cx: &mut BlockContext| render_attachment(&label, cx)),
         ),
         BlockKind::Code { code, highlights } => (
             replace,
@@ -1536,24 +1726,34 @@ fn render_heading(title: &SharedString, level: u8, cx: &mut BlockContext) -> Any
         .into_any_element()
 }
 
+/// An image line as the view shows it.
+struct ShownImage {
+    image: Option<Arc<Image>>,
+    folded: bool,
+    /// The rows below the label the image takes: the thumbnail's or the full image's.
+    rows: u8,
+    source: SharedString,
+}
+
 fn render_image(
-    image: Option<&Arc<Image>>,
-    collapsed: bool,
+    shown: &ShownImage,
     view: &WeakEntity<ThreadView>,
     cx: &mut BlockContext,
 ) -> AnyElement {
     let view = view.clone();
+    let source = shown.source.clone();
+    let thumbnail = shown.rows == THUMBNAIL_ROWS;
     v_flex()
         .pl(cx.margins.gutter.full_width())
         .child(
             h_flex()
-                .id("image-toggle")
+                .id(ElementId::Name(format!("image-toggle-{source}").into()))
                 .debug_selector(|| "image-toggle".into())
                 .gap_1()
                 .cursor_pointer()
                 .child(Label::new("image").color(Color::Muted))
                 .child(
-                    Icon::new(if collapsed {
+                    Icon::new(if shown.folded {
                         IconName::ChevronRight
                     } else {
                         IconName::ChevronDown
@@ -1562,23 +1762,119 @@ fn render_image(
                     .color(Color::Muted),
                 )
                 .on_click(move |_, window, cx| {
-                    view.update(cx, |view, cx| view.toggle_image(window, cx))
+                    view.update(cx, |view, cx| view.toggle_image(&source, window, cx))
                         .ok();
                 }),
         )
-        .when_some(image.filter(|_| !collapsed), |this, image| {
-            let height = f32::from(cx.line_height).mul_add(f32::from(IMAGE_ROWS), -8.0);
-            this.child(
-                img(image.clone())
-                    .debug_selector(|| "pasted-image".into())
-                    .mt_2()
-                    .max_w(px(IMAGE_WIDTH))
-                    .h(px(height))
-                    .rounded_md(),
-            )
-        })
+        .when_some(
+            shown.image.clone().filter(|_| shown.rows > 0),
+            |this, image| {
+                let height = f32::from(cx.line_height).mul_add(f32::from(shown.rows), -8.0);
+                let width = if thumbnail {
+                    THUMBNAIL_WIDTH
+                } else {
+                    IMAGE_WIDTH
+                };
+                this.child(
+                    img(image)
+                        .debug_selector(move || {
+                            let name = if thumbnail {
+                                "image-thumbnail"
+                            } else {
+                                "pasted-image"
+                            };
+                            name.to_owned()
+                        })
+                        .mt_2()
+                        .max_w(px(width))
+                        .h(px(height))
+                        .rounded_md(),
+                )
+            },
+        )
         .into_any_element()
 }
+
+/// A notice of the turn for the person, such as images its model did not read.
+fn render_notice(notice: String) -> impl IntoElement {
+    h_flex()
+        .debug_selector(|| "thread-notice".to_owned())
+        .px_3()
+        .py_1()
+        .gap_1p5()
+        .child(
+            Icon::new(IconName::Warning)
+                .size(IconSize::XSmall)
+                .color(Color::Warning),
+        )
+        .child(
+            Label::new(notice)
+                .size(LabelSize::Small)
+                .color(Color::Muted),
+        )
+}
+
+/// A text the person attached: a chip with the file's icon, its name and its size.
+fn render_attachment(label: &SharedString, cx: &mut BlockContext) -> AnyElement {
+    div()
+        .pl(cx.margins.gutter.full_width())
+        .h_full()
+        .flex()
+        .items_center()
+        .child(
+            h_flex()
+                .debug_selector(|| "attachment".into())
+                .gap_1p5()
+                .px_2()
+                .rounded_md()
+                .border_1()
+                .border_color(color(style::BORDER))
+                .bg(color(style::ELEMENT_BACKGROUND))
+                .child(
+                    Icon::new(IconName::File)
+                        .size(IconSize::XSmall)
+                        .color(Color::Muted),
+                )
+                .child(
+                    Label::new(label.clone())
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
+                ),
+        )
+        .into_any_element()
+}
+
+/// The source of the line of an asset of the thread.
+fn asset_source(asset: &str) -> String {
+    format!("{}{asset}", composer::ASSET_SCHEME)
+}
+
+/// The bytes and format of a file that is an image the models read, from its extension.
+fn image_file(path: &Path) -> Option<(Vec<u8>, ImageFormat)> {
+    let name = path.file_name()?.to_str()?.to_ascii_lowercase();
+    let format = composer::media_type(&name).and_then(ImageFormat::from_mime_type)?;
+    match std::fs::read(path) {
+        Ok(bytes) => Some((bytes, format)),
+        Err(error) => {
+            tracing::warn!(%error, path = %path.display(), "a dropped image could not be read");
+            None
+        }
+    }
+}
+
+/// The result of a task on the runtime, with the failure of either as text.
+fn flatten<T>(
+    result: Result<Result<T, trama_runtime::RuntimeError>, tokio::task::JoinError>,
+) -> Result<T, String> {
+    match result {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(error)) => Err(error.to_string()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// What the thread says when the person pastes an image of a type the models do not read.
+pub const UNSUPPORTED_IMAGE: &str = "Only PNG, JPEG, GIF and WebP images can be sent to the agent.";
 
 fn render_code(
     code: &str,
@@ -1992,6 +2288,10 @@ impl Render for ThreadView {
                 this.escape(window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenLinkAtCursor, _, cx| this.open_link(cx)))
+            .capture_action(cx.listener(Self::paste))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.drop_paths(paths.paths(), window, cx);
+            }))
             .size_full()
             .bg(color(style::CONTENT_BACKGROUND))
             .text_color(color(style::TEXT))
@@ -2031,6 +2331,10 @@ impl Render for ThreadView {
                         ),
                 )
             })
+            .when_some(
+                self.store.read(cx).notice().map(str::to_owned),
+                |this, notice| this.child(render_notice(notice)),
+            )
             .when_some(
                 self.store.read(cx).error().map(str::to_owned),
                 |this, error| {

@@ -502,7 +502,7 @@ fn a_pasted_image_in_the_draft_shows_and_folds_under_its_label(cx: &mut TestAppC
     cx.simulate_click(toggle, Modifiers::none());
     cx.run_until_parked();
 
-    assert!(view.read_with(cx, |view, _| view.image_collapsed()));
+    assert!(view.read_with(cx, |view, _| view.image_folded("shot")));
     assert!(!shows(cx, "pasted-image".to_owned()));
 }
 

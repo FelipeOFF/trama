@@ -90,6 +90,13 @@ pub(crate) fn content_pieces(role: Role, content: &[ContentBlock]) -> impl Itera
         (Role::User, ContentBlock::Text { text }) if !is_notice(text) => {
             Some(Piece::User(text.clone()))
         }
+        (Role::User, ContentBlock::Image(image)) => {
+            Some(Piece::User(crate::composer::image_line(&image.asset)))
+        }
+        // A recorded attachment is only shown; its line needs no id the draft knows.
+        (Role::User, ContentBlock::Attachment(attachment)) => Some(Piece::User(
+            crate::composer::attachment_line("sent", attachment),
+        )),
         (Role::Assistant, ContentBlock::Text { text }) => Some(Piece::Text(text.clone())),
         (Role::Assistant, ContentBlock::Thinking(reasoning)) => {
             Some(Piece::Thinking(thinking_text(reasoning)))

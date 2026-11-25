@@ -1,7 +1,8 @@
 #!/bin/sh
 # Takes the screenshots of the desktop app for the review (L21): the empty center with the τ, the
 # sidebar with a thread open on its transcript and grouped actions (image 3), the composer with a
-# draft (image 8), a permission request as a card in the transcript, a turn waiting for the
+# draft (image 8), its pasted image folded under "image ⌄" and a large paste kept as an
+# attachment (#140), a permission request as a card in the transcript, a turn waiting for the
 # usage limit (#138), the thread without a project (#155): the "New Thread in" menu with
 # "No Project" and the open thread, whose bar shows no checkout, and an earlier prompt edited in
 # place, with the warning that sending removes the later messages (#141), and the fork (#142): the

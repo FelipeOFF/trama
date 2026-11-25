@@ -686,6 +686,33 @@
         }
       }
     },
+    "thread_layout": {
+      "type": ["object", "null"],
+      "x-scope": "instance",
+      "additionalProperties": false,
+      "description": "A thread aberta no app desktop: como as imagens do transcript e do rascunho aparecem.",
+      "properties": {
+        "image_display": {
+          "enum": ["collapsed", "thumbnail", "full_width", null],
+          "default": "full_width",
+          "description": "Como cada imagem aparece sob o rótulo \"image ⌄\", que dobra e desdobra a imagem. `collapsed` mostra só o rótulo, e desdobrar mostra a imagem na largura da coluna; `thumbnail` mostra uma miniatura de até 180 pixels de largura; `full_width` mostra a imagem na largura da coluna, como na referência. Vale na próxima thread aberta."
+        }
+      }
+    },
+    "composer": {
+      "type": ["object", "null"],
+      "x-scope": "instance",
+      "additionalProperties": false,
+      "description": "O compositor do app desktop, no fim do transcript.",
+      "properties": {
+        "paste_attachment_chars": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "default": 2000,
+          "description": "A partir de quantos caracteres um texto colado no compositor vira anexo: o rascunho mostra uma linha `pasted-text.txt` com o número de linhas, e o agente recebe o texto inteiro, dentro de um `<attachment name=\"pasted-text.txt\">`. Um texto menor entra no rascunho como foi colado. Vale na próxima thread aberta."
+        }
+      }
+    },
     "send_message_with_modifier": {
       "type": ["boolean", "null"],
       "x-scope": "instance",

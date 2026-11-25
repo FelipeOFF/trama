@@ -17,7 +17,8 @@ use gpui::{Context, Task};
 use serde_json::{Map, Value};
 use tokio::sync::{broadcast::error::RecvError, mpsc};
 use trama_core::{
-    ContentBlock, MessageId, QueuedMessage, Role, ThreadId, Timestamp, TurnId, TurnState, external,
+    Attachment, ContentBlock, ImageBlock, MessageId, QueuedMessage, Role, ThreadId, Timestamp,
+    TurnId, TurnState, external,
 };
 use trama_runtime::ipc::Watch;
 use trama_runtime::{
@@ -26,6 +27,7 @@ use trama_runtime::{
 };
 
 use crate::attention::web_page;
+use crate::composer;
 use crate::host::Host;
 use crate::transcript::{Piece, content_pieces, pieces, recorded_pieces};
 
@@ -141,9 +143,15 @@ enum Forward {
 }
 
 struct Submission {
+    /// The draft as the person wrote it, to put back if the thread refuses it.
     text: String,
+    content: Vec<ContentBlock>,
     now: bool,
 }
+
+/// What the thread shows when the turn's model does not read images (L40).
+pub const IMAGES_NOT_SENT: &str = "This model doesn't accept images, so the images in this \
+message were sent as a note.";
 
 /// The reference's refusal of an edit whose message the conversation no longer has as it was.
 pub const STALE_EDIT: &str = "The conversation changed while this message was being edited. \
@@ -188,6 +196,10 @@ pub struct ThreadStore {
     forking: usize,
     /// The forks made, for the window to open.
     forks: VecDeque<Forked>,
+    /// The texts the person attached to the draft (L40), by the id of their line.
+    attachments: HashMap<String, Attachment>,
+    /// A notice of the turn for the person, such as images its model did not read.
+    notice: Option<String>,
     _events: Task<()>,
 }
 
@@ -257,6 +269,8 @@ impl ThreadStore {
             edit: None,
             forking: 0,
             forks: VecDeque::new(),
+            attachments: HashMap::new(),
+            notice: None,
             _events: events,
         };
         this.reload_requests();
@@ -305,6 +319,44 @@ impl ThreadStore {
 
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
+    }
+
+    /// The notice of the turn for the person, such as [`IMAGES_NOT_SENT`].
+    pub fn notice(&self) -> Option<&str> {
+        self.notice.as_deref()
+    }
+
+    /// Keeps the text the person attached to the draft and gives the id of its line.
+    pub fn add_attachment(&mut self, attachment: Attachment) -> String {
+        let id = format!("paste-{}", self.attachments.len() + 1);
+        self.attachments.insert(id.clone(), attachment);
+        id
+    }
+
+    /// The blocks the draft's markdown sends, with its images and attachments.
+    pub fn content(&self, text: &str) -> Vec<ContentBlock> {
+        composer::blocks(text, &self.attachments)
+    }
+
+    /// Keeps the image as an asset of the thread, for the draft to show and send.
+    pub fn save_image(
+        &self,
+        bytes: Vec<u8>,
+        media_type: &'static str,
+    ) -> tokio::task::JoinHandle<Result<ImageBlock, RuntimeError>> {
+        let (runtime, thread) = (self.host.runtime().clone(), self.thread);
+        self.host
+            .spawn(async move { runtime.save_image(thread, bytes, media_type).await })
+    }
+
+    /// Reads the bytes of one of the thread's images.
+    pub fn read_image(
+        &self,
+        asset: String,
+    ) -> tokio::task::JoinHandle<Result<Vec<u8>, RuntimeError>> {
+        let (runtime, thread) = (self.host.runtime().clone(), self.thread);
+        self.host
+            .spawn(async move { runtime.image(thread, &asset).await })
     }
 
     /// The requests that wait for the person, the oldest first.
@@ -449,7 +501,7 @@ impl ThreadStore {
         };
         let runtime = self.host.runtime().clone();
         let thread = self.thread;
-        let prompt = Prompt::text(&edit.text);
+        let prompt = Prompt::new(self.content(&edit.text));
         let sent = self
             .host
             .spawn(async move { runtime.edit_message(thread, edit.message, prompt).await });
@@ -496,12 +548,28 @@ impl ThreadStore {
 
     /// Sends the text to the thread, following the turn it opens or refreshing the queue.
     pub fn send(&mut self, text: String, cx: &mut Context<Self>) {
-        self.submit(Submission { text, now: false }, cx);
+        let content = self.content(&text);
+        self.submit(
+            Submission {
+                text,
+                content,
+                now: false,
+            },
+            cx,
+        );
     }
 
     /// Sends the text now (D16), using the runtime's atomic queue and turn handoff.
     pub fn send_now(&mut self, text: String, cx: &mut Context<Self>) {
-        self.submit(Submission { text, now: true }, cx);
+        let content = self.content(&text);
+        self.submit(
+            Submission {
+                text,
+                content,
+                now: true,
+            },
+            cx,
+        );
     }
 
     fn submit(&mut self, mut submission: Submission, cx: &Context<Self>) {
@@ -515,7 +583,7 @@ impl ThreadStore {
         cx.spawn(async move |this, cx| {
             loop {
                 let runtime = host.runtime().clone();
-                let prompt = Prompt::text(&submission.text);
+                let prompt = Prompt::new(std::mem::take(&mut submission.content));
                 let sent = host
                     .spawn(async move {
                         if submission.now {
@@ -574,7 +642,7 @@ impl ThreadStore {
         };
         let runtime = self.host.runtime().clone();
         let thread = self.thread;
-        let prompt = Prompt::text(&text);
+        let prompt = Prompt::new(self.content(&text));
         let shown = text.clone();
         let made = self.host.spawn(async move {
             let (fork, sent) = runtime.send_to_fork(thread, prompt).await?;
@@ -717,6 +785,7 @@ impl ThreadStore {
         self.generation += 1;
         let generation = self.generation;
         self.error = None;
+        self.notice = None;
         self.live.push(Live::new(turn, prompt));
         self.cancel = Some(cancellation);
         cx.spawn(async move |this, cx| {
@@ -744,6 +813,9 @@ impl ThreadStore {
                     event,
                     TurnEvent::QueueRead { .. } | TurnEvent::NextTurn { .. }
                 );
+                if matches!(event, TurnEvent::ImagesNotSent { .. }) {
+                    self.notice = Some(IMAGES_NOT_SENT.to_owned());
+                }
                 if let TurnEvent::NextTurn { next, .. } = &event {
                     self.live
                         .push(Live::new(next.turn.id, pieces(&next.messages)));

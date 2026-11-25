@@ -256,3 +256,19 @@ fn opening_a_markdown_link_resolves_its_web_address_at_the_caret() {
     assert_eq!(web_link_at(text, 1), None);
     assert_eq!(web_link_at("[local](notes.md)", 2), None);
 }
+
+#[test]
+fn an_attachment_line_becomes_one_chip_with_its_label_and_a_link_stays_a_link() {
+    let text = "see\n[pasted-text.txt · 3 lines](attachment://paste-1)\n[docs](https://x.y)";
+
+    assert_eq!(
+        decorations(text)[0],
+        Decoration::Attachment {
+            line: 4..54,
+            label: 5..31,
+        }
+    );
+    let plan = preview(text, 0);
+    assert_eq!(plan.attachments, vec![(4..54, 5..31)]);
+    assert_eq!(plan.links.len(), 1);
+}

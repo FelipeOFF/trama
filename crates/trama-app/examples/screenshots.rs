@@ -139,6 +139,7 @@ fn run() -> Result<()> {
             .is_some_and(|view| view.read(cx).can_send(cx))
     })?;
     save(&mut cx, window, &out.join("composer.png"))?;
+    image_screens(&mut cx, window, &out)?;
     edit_screen(&mut cx, window, &out)?;
     fork_screens(&mut cx, window, open, &out)?;
 
@@ -149,6 +150,8 @@ fn run() -> Result<()> {
         "empty-state",
         "thread",
         "composer",
+        "composer-image-folded",
+        "composer-attachment",
         "edit-message",
         "send-to-fork-menu",
         "thread-menu",
@@ -162,6 +165,49 @@ fn run() -> Result<()> {
     }
     Ok(())
 }
+
+/// The screenshots of the images and the pasted text (L40): the pasted image folded under its
+/// "image ⌄" label, and a large paste kept as an attachment, as its chip in the draft.
+fn image_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    out: &Path,
+) -> Result<()> {
+    window.update(cx, |window, window_cx, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| {
+                view.toggle_image("pasted-screenshot", window_cx, cx);
+            });
+        }
+    })?;
+    wait(cx, window, |window, cx| {
+        window
+            .thread_view()
+            .is_some_and(|view| view.read(cx).image_folded("pasted-screenshot"))
+    })?;
+    save(cx, window, &out.join("composer-image-folded.png"))?;
+    window.update(cx, |window, window_cx, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| {
+                view.toggle_image("pasted-screenshot", window_cx, cx);
+                view.set_draft(ATTACHMENT_DRAFT, window_cx, cx);
+            });
+        }
+    })?;
+    wait(cx, window, |window, cx| {
+        window
+            .thread_view()
+            .is_some_and(|view| view.read(cx).draft_text(cx) == ATTACHMENT_DRAFT)
+    })?;
+    save(cx, window, &out.join("composer-attachment.png"))?;
+    Ok(())
+}
+
+/// A draft with a large paste kept as an attachment (L40).
+const ATTACHMENT_DRAFT: &str = "\
+The build fails with this log:
+[pasted-text.txt · 214 lines](attachment://paste-1)
+What changed since yesterday?";
 
 /// The screenshot of an earlier prompt edited in place (#141), with the reference's warning; the
 /// edit is given up afterwards, so the thread reads as before.

@@ -43,6 +43,11 @@ pub enum Decoration {
         alt: Range<usize>,
         source: Range<usize>,
     },
+    /// A line that holds only `[label](attachment://id)`: a text the person attached (L40).
+    Attachment {
+        line: Range<usize>,
+        label: Range<usize>,
+    },
     /// A fenced code block: the lines from the opening fence to the closing one, the language the
     /// fence names (empty without one) and the code between the fences.
     CodeBlock {
@@ -186,6 +191,8 @@ fn cells(line: &str) -> Vec<String> {
 fn line_decorations(line: &str, start: usize, found: &mut Vec<Decoration>) {
     if let Some(image) = image(line, start) {
         found.push(image);
+    } else if let Some(attachment) = attachment(line, start) {
+        found.push(attachment);
     } else if let Some(heading) = heading(line, start) {
         found.push(heading);
     } else if line.starts_with("- ") || line.starts_with("* ") {
@@ -220,6 +227,17 @@ fn image(line: &str, start: usize) -> Option<Decoration> {
         line: start..start + line.len(),
         alt: alt_start..alt_start + alt.len(),
         source: source_start..source_start + source.len(),
+    })
+}
+
+fn attachment(line: &str, start: usize) -> Option<Decoration> {
+    let rest = line.strip_prefix('[')?.strip_suffix(')')?;
+    let (label, source) = rest.split_once("](")?;
+    source.strip_prefix(crate::composer::ATTACHMENT_SCHEME)?;
+    let label_start = start + 1;
+    Some(Decoration::Attachment {
+        line: start..start + line.len(),
+        label: label_start..label_start + label.len(),
     })
 }
 
@@ -332,6 +350,8 @@ pub struct Preview {
     pub headings: Vec<RenderedHeading>,
     /// Image lines, shown as the image.
     pub images: Vec<Range<usize>>,
+    /// Attachment lines, shown as a chip with the label: the line and the label.
+    pub attachments: Vec<(Range<usize>, Range<usize>)>,
     pub code_blocks: Vec<RenderedCode>,
     pub tables: Vec<RenderedTable>,
 }
@@ -399,7 +419,9 @@ fn build_preview(
 /// The text a decoration covers, for the caret: its first byte to its last.
 fn extent_of(decoration: &Decoration) -> Range<usize> {
     match decoration {
-        Decoration::Heading { line, .. } | Decoration::Image { line, .. } => line.start..line.start,
+        Decoration::Heading { line, .. }
+        | Decoration::Image { line, .. }
+        | Decoration::Attachment { line, .. } => line.start..line.start,
         Decoration::Strong { span, .. }
         | Decoration::Emphasis { span, .. }
         | Decoration::Code { span, .. }
@@ -444,6 +466,7 @@ impl Preview {
             Decoration::Bullet { .. } | Decoration::Table { .. } if editing => {}
             Decoration::Bullet { marker } => self.bullets.push(marker),
             Decoration::Image { line, .. } => self.images.push(line),
+            Decoration::Attachment { line, label } => self.attachments.push((line, label)),
             Decoration::CodeBlock { code, .. } if editing => self.code.push(code),
             Decoration::CodeBlock {
                 lines,
