@@ -116,4 +116,4 @@ O desenho do M1 está em `docs/plan-m1.md`, o vocabulário em `CONTEXT.md` e as 
 
 ## Licença
 
-Código original sob `MIT OR Apache-2.0`, à sua escolha: veja `LICENSE-MIT` e `LICENSE-APACHE`. O `trama-jev` deriva do fast-jev-compaction e fica sob MIT, com a licença original em `crates/trama-jev/LICENSE-fast-jev-compaction`.
+O Trama inteiro sai sob a GPL-3.0-or-later, a licença dos crates de UI do Zed que a interface usa (ADR 0009): veja `LICENSE`. O `trama-jev` deriva do fast-jev-compaction, publicado sob MIT, e também sai sob a GPL-3.0-or-later; o aviso de copyright e a licença originais ficam em `crates/trama-jev/LICENSE-fast-jev-compaction`, como a MIT exige.

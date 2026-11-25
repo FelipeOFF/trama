@@ -271,7 +271,7 @@ fn f<'a>(x: &'a str) -> &'a str { x }
         gate = ["scripts/quality.py", "scripts/test_quality.py", ".githooks/pre-commit"]
         workspace = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rust-toolchain",
                      ".cargo/config.toml", "clippy.toml", "rustfmt.toml", ".rustfmt.toml",
-                     "LICENSE-MIT", ".gitignore", "crates/trama-novo/src/lib.rs", "crates/x"]
+                     "LICENSE", ".gitignore", "crates/trama-novo/src/lib.rs", "crates/x"]
         cases = [
             (["crates/trama-db/src/a.rs"], {
                 "trama-db": {"tocado": ["crates/trama-db/src/a.rs"]},
