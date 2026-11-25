@@ -55,3 +55,20 @@ fn the_draft_shows_a_rendered_heading_and_a_foldable_image(cx: &mut TestAppConte
     assert!(view.read_with(cx, |view, _| view.image_collapsed()));
     assert!(cx.debug_bounds("pasted-image").is_none());
 }
+
+#[gpui::test]
+fn the_app_opens_its_main_window_on_the_thread(cx: &TestAppContext) {
+    cx.update(|cx| {
+        trama_app::init(cx).unwrap_or_else(|error| panic!("the app sets up: {error}"));
+    });
+
+    let window = cx
+        .update(trama_app::open_window)
+        .unwrap_or_else(|error| panic!("the window opens: {error}"));
+    cx.run_until_parked();
+
+    let draft = window
+        .read_with(cx, ThreadView::draft_text)
+        .unwrap_or_else(|error| panic!("the window is open: {error}"));
+    assert_eq!(draft, trama_app::fixture::DRAFT);
+}
