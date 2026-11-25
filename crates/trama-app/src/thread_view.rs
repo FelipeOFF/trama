@@ -4,7 +4,11 @@
 //! markdown is rendered as the person types (L17).
 //!
 //! The transcript comes from the thread's [`ThreadStore`]; its thinking and its groups of
-//! actions are lines the view swaps for blocks that open on a click. The bar below holds the
+//! actions are lines the view swaps for blocks that open on a click.
+//!
+//! An earlier prompt of the person is edited in place, as in the reference: typing in it moves
+//! it into an editable buffer between the read-only parts around it, with the warning that
+//! sending removes the later messages, and ⎋ puts it back as it was. The bar below holds the
 //! thread's checkout and branch, and the send button, which turns into Stop while a turn runs.
 
 use std::collections::HashMap;
@@ -21,9 +25,9 @@ use editor::{
     scroll::Autoscroll,
 };
 use gpui::{
-    Entity, Focusable as _, FontStyle, FontWeight, HighlightStyle, Image, KeyContext, MouseButton,
-    StyledText, Subscription, TextStyleRefinement, UnderlineStyle, WeakEntity, anchored, deferred,
-    img,
+    Entity, Focusable as _, FontStyle, FontWeight, Global, HighlightStyle, Image, KeyContext,
+    KeystrokeEvent, MouseButton, StyledText, Subscription, TextStyleRefinement, UnderlineStyle,
+    WeakEntity, anchored, deferred, img,
 };
 use language::{Buffer, Capability, Point, language_settings::SoftWrap};
 use ui::prelude::*;
@@ -34,9 +38,10 @@ use crate::highlight;
 use crate::markdown::{Preview, caret_line, preview_sections, web_link_at};
 use crate::request_form::RequestForm;
 use crate::style::{self, color};
-use crate::thread_store::ThreadStore;
+use crate::thread_store::{STALE_EDIT, ThreadStore};
 use crate::transcript::{Action, ActionKind, Block, Document, OUTPUT_LINES, entries};
 use crate::{CancelGeneration, OpenLinkAtCursor, SendMessage};
+use trama_core::MessageId;
 
 /// Rows taken by a rendered heading, so its larger text fits.
 const HEADING_ROWS: u32 = 2;
@@ -63,6 +68,34 @@ const RAW_HEADING: HighlightKey = HighlightKey::ConsoleAnsiHighlight(3);
 const LINK: HighlightKey = HighlightKey::ConsoleAnsiHighlight(4);
 const MUTED: HighlightKey = HighlightKey::ConsoleAnsiHighlight(5);
 
+/// The reference's warning while the person edits an earlier prompt.
+pub const EDIT_WARNING_TITLE: &str = "You're editing an earlier message";
+pub const EDIT_WARNING: &str = "Sending this edit will remove later messages and stop any \
+in-progress response. Press Escape to cancel editing.";
+
+/// Whether the person chose "Don't show this again" on the warning of an edit. As in the
+/// reference, it lasts while the app runs.
+#[derive(Default)]
+struct EditWarningDismissed(bool);
+
+impl Global for EditWarningDismissed {}
+
+/// The earlier prompt the person edits in place.
+#[derive(Debug, Clone)]
+struct Editing {
+    message: MessageId,
+    /// Its text in the store's document.
+    range: Range<usize>,
+    original: String,
+}
+
+/// The excerpts of the document, in order: the transcript (before an edited prompt), the edited
+/// prompt, the transcript after it and the draft.
+const HISTORY: u64 = 0;
+const EDITED: u64 = 1;
+const TAIL: u64 = 2;
+const DRAFT: u64 = 3;
+
 /// The key context of the view, with the mode of the send keys the bindings pick from.
 pub const KEY_CONTEXT: &str = "ThreadView";
 pub const SEND_WITH_MODIFIER_CONTEXT: &str = "SendMessageWithModifier";
@@ -72,10 +105,15 @@ pub struct ThreadView {
     store: Entity<ThreadStore>,
     editor: Entity<Editor>,
     multibuffer: Entity<MultiBuffer>,
+    /// The transcript, or its part before an edited prompt.
     history: Entity<Buffer>,
+    /// The earlier prompt the person edits, and the transcript after it.
+    edited: Entity<Buffer>,
+    tail: Entity<Buffer>,
     draft: Entity<Buffer>,
-    /// The transcript as the history shows it now.
+    /// The transcript as the store gives it now.
     document: Document,
+    editing: Option<Editing>,
     /// The folds the person opened or closed, by key.
     toggled: HashMap<String, bool>,
     request_forms: HashMap<u64, Entity<RequestForm>>,
@@ -107,11 +145,16 @@ impl ThreadView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let history = cx.new(|cx| {
-            let mut buffer = Buffer::local("", cx);
-            buffer.set_capability(Capability::ReadOnly, cx);
-            buffer
-        });
+        let read_only = |cx: &mut Context<Self>| {
+            cx.new(|cx| {
+                let mut buffer = Buffer::local("", cx);
+                buffer.set_capability(Capability::ReadOnly, cx);
+                buffer
+            })
+        };
+        let history = read_only(cx);
+        let tail = read_only(cx);
+        let edited = cx.new(|cx| Buffer::local("", cx));
         let draft = cx.new(|cx| Buffer::local("", cx));
         let multibuffer = cx.new(|_| MultiBuffer::without_headers(Capability::ReadWrite));
         let editor = cx.new(|cx| transcript_editor(multibuffer.clone(), window, cx));
@@ -120,6 +163,7 @@ impl ThreadView {
             cx.observe_in(&store, window, |this, _, window, cx| {
                 this.sync_history(window, cx);
             }),
+            Self::intercept_edits(cx),
         ];
         let send_with_modifier = composer_settings::send_with_modifier(&settings_file);
         let mut this = Self {
@@ -127,8 +171,11 @@ impl ThreadView {
             editor,
             multibuffer,
             history,
+            edited,
+            tail,
             draft,
             document: Document::default(),
+            editing: None,
             toggled: HashMap::new(),
             request_forms: HashMap::new(),
             images: HashMap::new(),
@@ -185,9 +232,195 @@ impl ThreadView {
         &self.document
     }
 
-    /// The send button is enabled when the draft has content.
+    /// The send button is enabled when the draft, or the prompt the person edits, has content.
     pub fn can_send(&self, cx: &App) -> bool {
-        !self.draft_text(cx).trim().is_empty()
+        let text = if self.editing.is_some() {
+            self.edited.read(cx).text()
+        } else {
+            self.draft_text(cx)
+        };
+        !text.trim().is_empty()
+    }
+
+    /// Puts the caret at the offset of the transcript, as a click there does.
+    pub fn move_caret_to(&mut self, offset: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let at = MultiBufferOffset(offset);
+        self.editor.update(cx, |editor, cx| {
+            editor.change_selections(SelectionEffects::default(), window, cx, |selections| {
+                selections.select_ranges([at..at]);
+            });
+        });
+    }
+
+    /// The earlier prompt the person edits in place, if she edits one.
+    pub fn edited_message(&self) -> Option<MessageId> {
+        self.editing.as_ref().map(|editing| editing.message)
+    }
+
+    /// The text of the prompt the person edits, as she has it now.
+    pub fn edited_text(&self, cx: &App) -> Option<String> {
+        self.editing.as_ref().map(|_| self.edited.read(cx).text())
+    }
+
+    /// Whether the view shows the warning of an edit of an earlier prompt.
+    pub fn shows_edit_warning(&self, cx: &App) -> bool {
+        self.editing.is_some()
+            && !cx
+                .try_global::<EditWarningDismissed>()
+                .is_some_and(|dismissed| dismissed.0)
+    }
+
+    /// Hides the warning of an edit while the app runs, as "Don't show this again".
+    pub fn dismiss_edit_warning(&mut self, cx: &mut Context<Self>) {
+        cx.set_global(EditWarningDismissed(true));
+        cx.notify();
+    }
+
+    /// Starts editing the earlier prompt in place, with the caret where it was. A message the
+    /// transcript does not show as an editable prompt is left alone.
+    pub fn edit_prompt(&mut self, message: MessageId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.is_some() {
+            return;
+        }
+        let Some(prompt) = self
+            .document
+            .prompts
+            .iter()
+            .find(|prompt| prompt.message == message)
+            .cloned()
+        else {
+            return;
+        };
+        let selections = self.selection_offsets(cx);
+        let text = self.document.text.clone();
+        let range = prompt.range;
+        self.history.update(cx, |history, cx| {
+            history.set_text(before(&text, &range), cx)
+        });
+        let original = text[range.clone()].to_owned();
+        self.edited
+            .update(cx, |edited, cx| edited.set_text(original.as_str(), cx));
+        self.tail
+            .update(cx, |tail, cx| tail.set_text(after(&text, &range), cx));
+        self.editing = Some(Editing {
+            message,
+            range,
+            original,
+        });
+        self.set_excerpts(cx);
+        // The document reads as before, so the offsets of the caret hold.
+        self.editor.update(cx, |editor, cx| {
+            editor.change_selections(SelectionEffects::default(), window, cx, |selections_| {
+                selections_.select_ranges(selections);
+            });
+        });
+        self.rendered = None;
+        self.render_markdown(window, cx);
+        cx.notify();
+    }
+
+    /// Gives up the edit of the earlier prompt: the transcript reads as it was.
+    pub fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editing) = self.editing.take() else {
+            return;
+        };
+        let text = self.document.text.clone();
+        self.history
+            .update(cx, |history, cx| history.set_text(text.as_str(), cx));
+        self.edited.update(cx, |edited, cx| edited.set_text("", cx));
+        self.tail.update(cx, |tail, cx| tail.set_text("", cx));
+        self.set_excerpts(cx);
+        let at = MultiBufferOffset(editing.range.end);
+        self.editor.update(cx, |editor, cx| {
+            editor.change_selections(SelectionEffects::default(), window, cx, |selections| {
+                selections.select_ranges([at..at]);
+            });
+        });
+        self.rendered = None;
+        self.render_markdown(window, cx);
+        cx.notify();
+    }
+
+    /// Sends the edited prompt in place of the earlier one; an edit that changed nothing just
+    /// ends, and an empty one is not sent.
+    fn send_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editing) = &self.editing else {
+            return;
+        };
+        let text = self.edited.read(cx).text().trim().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        let message = editing.message;
+        let unchanged = text == editing.original.trim();
+        self.cancel_edit(window, cx);
+        if unchanged {
+            return;
+        }
+        self.store
+            .update(cx, |store, cx| store.edit(message, text, cx));
+        self.editor
+            .update(cx, |editor, cx| editor.move_to_end(&MoveToEnd, window, cx));
+    }
+
+    /// Starts editing an earlier prompt when the person types in it, before the keystroke reaches
+    /// the editor, which then edits the prompt's own buffer.
+    fn intercept_edits(cx: &mut Context<Self>) -> Subscription {
+        let view = cx.entity().downgrade();
+        cx.intercept_keystrokes(move |event, window, cx| {
+            if !edits_text(event) {
+                return;
+            }
+            view.update(cx, |view, cx| {
+                if view.editing.is_some() || !view.editor.focus_handle(cx).is_focused(window) {
+                    return;
+                }
+                let selections = view.selection_offsets(cx);
+                let history = view.document.text.len();
+                let prompt = selections.first().and_then(|first| {
+                    let prompt = view.document.prompt_at(first.start.0)?;
+                    selections
+                        .iter()
+                        .all(|range| {
+                            range.start.0 >= prompt.range.start
+                                && range.end.0 <= prompt.range.end
+                                && range.end.0 <= history
+                        })
+                        .then_some(prompt.message)
+                });
+                if let Some(message) = prompt {
+                    view.edit_prompt(message, window, cx);
+                }
+            })
+            .ok();
+        })
+    }
+
+    fn selection_offsets(&self, cx: &App) -> Vec<Range<MultiBufferOffset>> {
+        let editor = self.editor.read(cx);
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        editor
+            .selections
+            .disjoint_anchors()
+            .iter()
+            .map(|selection| {
+                let (start, end) = (
+                    selection.start.to_offset(&snapshot),
+                    selection.end.to_offset(&snapshot),
+                );
+                start.min(end)..start.max(end)
+            })
+            .collect()
+    }
+
+    /// The transcript as the view shows it: the store's, with the edited prompt's text in place.
+    fn shown(&self, cx: &App) -> Document {
+        match &self.editing {
+            Some(editing) => self
+                .document
+                .with_prompt_text(&editing.range, &self.edited.read(cx).text()),
+            None => self.document.clone(),
+        }
     }
 
     /// Whether ⌘↩ sends and ↩ breaks the line, or ↩ sends.
@@ -224,8 +457,13 @@ impl ThreadView {
         self.sync_history(window, cx);
     }
 
-    /// Sends the draft: it opens a turn or, with one running, enters the thread's queue.
+    /// Sends the draft: it opens a turn or, with one running, enters the thread's queue. While
+    /// the person edits an earlier prompt, it sends the edit.
     pub fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.is_some() {
+            self.send_edit(window, cx);
+            return;
+        }
         if let Some(text) = self.take_draft(window, cx) {
             self.store.update(cx, |store, cx| store.send(text, cx));
         }
@@ -264,6 +502,15 @@ impl ThreadView {
         self.store.read(cx).cancel();
     }
 
+    /// ⎋: gives up the edit of an earlier prompt, or else cancels the turn under way.
+    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.is_some() {
+            self.cancel_edit(window, cx);
+        } else {
+            self.cancel(cx);
+        }
+    }
+
     /// Chooses the send keys and keeps the choice in the settings.
     pub fn set_send_with_modifier(
         &mut self,
@@ -294,8 +541,31 @@ impl ThreadView {
     }
 
     fn set_excerpts(&self, cx: &mut Context<Self>) {
-        let buffers = [(0, self.history.clone()), (1, self.draft.clone())];
+        let mut buffers = Vec::new();
+        let mut removed = Vec::new();
+        let mut part = |order: u64, buffer: &Entity<Buffer>, shown: bool| {
+            if shown {
+                buffers.push((order, buffer.clone()));
+            } else {
+                removed.push(PathKey::sorted(order));
+            }
+        };
+        let editing = self.editing.is_some();
+        // Outside an edit the transcript shows even when empty, so the draft starts after it.
+        part(
+            HISTORY,
+            &self.history,
+            !editing || !self.history.read(cx).text().is_empty(),
+        );
+        part(EDITED, &self.edited, editing);
+        part(
+            TAIL,
+            &self.tail,
+            editing && !self.tail.read(cx).text().is_empty(),
+        );
+        part(DRAFT, &self.draft, true);
         self.multibuffer.update(cx, |multibuffer, cx| {
+            multibuffer.remove_excerpts_for_paths(removed, cx);
             for (order, buffer) in buffers {
                 let end = buffer.read(cx).max_point();
                 multibuffer.set_excerpts_for_path(
@@ -331,6 +601,11 @@ impl ThreadView {
             cx.notify();
             return;
         }
+        if self.editing.is_some() && !self.keep_edit(&document) {
+            self.cancel_edit(window, cx);
+            self.store
+                .update(cx, |store, cx| store.report(STALE_EDIT, cx));
+        }
         self.request_forms
             .retain(|key, _| cards.iter().any(|card| card.key == *key));
         for card in &cards {
@@ -341,13 +616,22 @@ impl ThreadView {
             }
         }
         let in_draft = self.caret_in_draft(cx);
-        let old = self.history.read(cx).text();
-        self.history.update(cx, |history, cx| {
+        let shown = if self.editing.is_some() {
+            &self.tail
+        } else {
+            &self.history
+        };
+        let old = shown.read(cx).text();
+        let text = match &self.editing {
+            Some(editing) => after(&document.text, &editing.range).to_owned(),
+            None => document.text.clone(),
+        };
+        shown.update(cx, |history, cx| {
             // The buffer takes the edit from code; only the person's edits are refused.
-            if let Some(added) = document.text.strip_prefix(old.as_str()) {
+            if let Some(added) = text.strip_prefix(old.as_str()) {
                 history.append(added, cx);
             } else {
-                history.set_text(document.text.as_str(), cx);
+                history.set_text(text.as_str(), cx);
             }
         });
         self.document = document;
@@ -361,6 +645,20 @@ impl ThreadView {
             editor.request_autoscroll(Autoscroll::newest(), cx);
         });
         cx.notify();
+    }
+
+    /// Whether the edit of the earlier prompt holds in the store's new document: the prompt and
+    /// everything before it read as they did, and only what follows changed.
+    fn keep_edit(&self, document: &Document) -> bool {
+        let Some(editing) = &self.editing else {
+            return false;
+        };
+        let end = editing.range.end;
+        document
+            .prompts
+            .iter()
+            .any(|prompt| prompt.message == editing.message && prompt.range == editing.range)
+            && document.text.get(..end) == self.document.text.get(..end)
     }
 
     /// Where the caret sits in the draft, if it is there.
@@ -428,26 +726,19 @@ impl ThreadView {
             return;
         }
         let draft_start = text.len() - self.draft.read(cx).len();
+        let document = self.shown(cx);
         let plan = preview_sections(
             &text,
             caret,
-            self.markdown_sections(draft_start..text.len()),
+            markdown_sections(&document, draft_start..text.len()),
         );
-        let blocks = self.blocks(&text, &plan, draft_start, cx);
+        let blocks = self.blocks(&document, &text, &plan, draft_start, cx);
         let old_blocks = std::mem::take(&mut self.blocks);
-        let muted = self.document.muted.clone();
+        let muted = document.muted;
         self.blocks = self.editor.update(cx, |editor, cx| {
             apply_preview(editor, &plan, &muted, old_blocks, blocks, window, cx)
         });
         self.rendered = Some((text, line));
-    }
-
-    fn markdown_sections(&self, draft: Range<usize>) -> impl Iterator<Item = Range<usize>> + '_ {
-        self.document
-            .markdown
-            .iter()
-            .cloned()
-            .chain(std::iter::once(draft))
     }
 
     fn open_link(&self, cx: &mut Context<Self>) {
@@ -461,8 +752,8 @@ impl ThreadView {
             .0;
         let text = snapshot.text();
         let draft_start = text.len() - self.draft.read(cx).len();
-        let target = self
-            .markdown_sections(draft_start..text.len())
+        let target = markdown_sections(&self.shown(cx), draft_start..text.len())
+            .into_iter()
             .find(|section| section.contains(&caret))
             .and_then(|section| {
                 let offset = caret - section.start;
@@ -477,6 +768,7 @@ impl ThreadView {
 
     fn blocks(
         &self,
+        document: &Document,
         text: &str,
         plan: &Preview,
         draft_start: usize,
@@ -484,7 +776,7 @@ impl ThreadView {
     ) -> Vec<(Range<usize>, BlockKind)> {
         let view = cx.entity().downgrade();
         let mut blocks = vec![(draft_start..draft_start, BlockKind::Avatar)];
-        for placed in &self.document.blocks {
+        for placed in &document.blocks {
             let form = match &placed.block {
                 Block::Request(card) => self.request_forms.get(&card.key).cloned(),
                 _ => None,
@@ -522,6 +814,50 @@ impl ThreadView {
             blocks.push((table.lines.clone(), BlockKind::Table(table.rows.clone())));
         }
         blocks
+    }
+
+    /// The reference's warning while the person edits an earlier prompt.
+    fn render_edit_warning(cx: &Context<Self>) -> impl IntoElement {
+        h_flex()
+            .debug_selector(|| "edit-warning".to_owned())
+            .mx_3()
+            .mb_1()
+            .px_3()
+            .py_1p5()
+            .gap_2()
+            .items_start()
+            .rounded_md()
+            .border_1()
+            .border_color(color(style::BORDER_VARIANT))
+            .bg(color(style::ELEMENT_BACKGROUND))
+            .child(
+                div().pt_0p5().child(
+                    Icon::new(IconName::Warning)
+                        .size(IconSize::Small)
+                        .color(Color::Warning),
+                ),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_0p5()
+                    .child(Label::new(EDIT_WARNING_TITLE).size(LabelSize::Small))
+                    .child(
+                        Label::new(EDIT_WARNING)
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    ),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "dismiss-history-edit-warning".to_owned())
+                    .child(
+                        Button::new("dismiss-history-edit-warning", "Don't show this again")
+                            .size(ButtonSize::Compact)
+                            .on_click(cx.listener(|this, _, _, cx| this.dismiss_edit_warning(cx))),
+                    ),
+            )
     }
 
     fn render_bar(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -712,6 +1048,37 @@ fn checkout_chip(project: String, branch: Option<String>) -> impl IntoElement {
                         ),
                 )
         })
+}
+
+/// The prose and messages of the document, each its own markdown section, and the draft.
+fn markdown_sections(document: &Document, draft: Range<usize>) -> Vec<Range<usize>> {
+    document
+        .markdown
+        .iter()
+        .cloned()
+        .chain(std::iter::once(draft))
+        .collect()
+}
+
+/// The transcript before the prompt at `range`, less the line break the excerpts put between them.
+fn before<'a>(text: &'a str, range: &Range<usize>) -> &'a str {
+    text.get(..range.start.saturating_sub(1))
+        .unwrap_or_default()
+}
+
+/// The transcript after the prompt at `range`, less the line break the excerpts put between them.
+fn after<'a>(text: &'a str, range: &Range<usize>) -> &'a str {
+    text.get(range.end + 1..).unwrap_or_default()
+}
+
+/// Whether the keystroke types or deletes text, as one that starts the edit of a prompt.
+fn edits_text(event: &KeystrokeEvent) -> bool {
+    let keystroke = &event.keystroke;
+    let modifiers = &keystroke.modifiers;
+    if modifiers.platform || modifiers.control || modifiers.function {
+        return false;
+    }
+    keystroke.key_char.is_some() || matches!(keystroke.key.as_str(), "backspace" | "delete")
 }
 
 fn image_source(line: &str) -> &str {
@@ -1377,7 +1744,9 @@ impl Render for ThreadView {
         v_flex()
             .key_context(context)
             .on_action(cx.listener(|this, _: &SendMessage, window, cx| this.send(window, cx)))
-            .on_action(cx.listener(|this, _: &CancelGeneration, _, cx| this.cancel(cx)))
+            .on_action(cx.listener(|this, _: &CancelGeneration, window, cx| {
+                this.escape(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &OpenLinkAtCursor, _, cx| this.open_link(cx)))
             .size_full()
             .bg(color(style::CONTENT_BACKGROUND))
@@ -1392,6 +1761,9 @@ impl Render for ThreadView {
                     .pt_2()
                     .child(div().size_full().max_w(px(760.)).child(self.editor.clone())),
             )
+            .when(self.shows_edit_warning(cx), |this| {
+                this.child(Self::render_edit_warning(cx))
+            })
             .when_some(self.store.read(cx).usage_limit(), |this, resume_at| {
                 let at = crate::attention::time_of_day(resume_at);
                 this.child(

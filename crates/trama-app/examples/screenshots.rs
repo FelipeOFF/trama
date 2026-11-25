@@ -3,7 +3,8 @@
 //! and grouped actions, the composer with a draft, and what needs the person (#138): a request
 //! as a card in the transcript, the usage limit with the time the turn resumes, and an unread
 //! thread; and the thread without a project (#155): the "New Thread in" menu with "No Project",
-//! and the open thread, whose bar shows no checkout.
+//! and the open thread, whose bar shows no checkout; and an earlier prompt edited in place, with
+//! the warning that sending removes the later messages (#141).
 //!
 //! It opens a temporary instance, never the person's `~/.trama`, fills it with sample projects
 //! and threads straight in the database, and renders the main window off screen with GPUI's
@@ -135,6 +136,7 @@ fn run() -> Result<()> {
             .is_some_and(|view| view.read(cx).can_send(cx))
     })?;
     save(&mut cx, window, &out.join("composer.png"))?;
+    edit_screen(&mut cx, window, &out)?;
 
     let handle = attention_screens(&mut cx, window, &host, &tokio, &seeded, &out)?;
     no_project_screens(&mut cx, window, &seeded, &out)?;
@@ -143,6 +145,7 @@ fn run() -> Result<()> {
         "empty-state",
         "thread",
         "composer",
+        "edit-message",
         "request",
         "usage-limit",
         "new-thread-menu",
@@ -151,6 +154,44 @@ fn run() -> Result<()> {
         println!("{}", out.join(format!("{name}.png")).display());
     }
     Ok(())
+}
+
+/// The screenshot of an earlier prompt edited in place (#141), with the reference's warning; the
+/// edit is given up afterwards, so the thread reads as before.
+fn edit_screen(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    out: &Path,
+) -> Result<()> {
+    window.update(cx, |window, window_cx, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| {
+                view.set_draft("", window_cx, cx);
+                if let Some(end) = view
+                    .document()
+                    .prompts
+                    .first()
+                    .map(|prompt| prompt.range.end)
+                {
+                    view.move_caret_to(end, window_cx, cx);
+                }
+            });
+        }
+    })?;
+    cx.simulate_keystrokes(window.into(), "space");
+    cx.simulate_input(window.into(), "Also check the open pull requests.");
+    wait(cx, window, |window, cx| {
+        window
+            .thread_view()
+            .is_some_and(|view| view.read(cx).shows_edit_warning(cx))
+    })?;
+    save(cx, window, &out.join("edit-message.png"))?;
+    cx.simulate_keystrokes(window.into(), "escape");
+    wait(cx, window, |window, cx| {
+        window
+            .thread_view()
+            .is_some_and(|view| view.read(cx).edited_message().is_none())
+    })
 }
 
 /// The screenshots of what needs the person (#138): a turn whose merge tool asks the person, which

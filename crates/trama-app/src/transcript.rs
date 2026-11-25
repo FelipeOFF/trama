@@ -11,13 +11,15 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use trama_core::external::{ExternalBlock, ExternalContent, MessageKind, ToolKind};
-use trama_core::{ContentBlock, Message, Reasoning, Role};
+use trama_core::{ContentBlock, Message, MessageId, Reasoning, Role};
 
 /// One piece of a turn, in the order it happened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Piece {
     /// A message of the person.
     User(String),
+    /// A prompt of the person that opened its turn, which the person can edit in place (L17).
+    Prompt { text: String, message: MessageId },
     /// Prose of the agent, in markdown.
     Text(String),
     /// The model's thinking.
@@ -38,11 +40,36 @@ pub enum Piece {
 
 /// The pieces of the recorded messages of one turn. The notices the runtime adds for the agent,
 /// such as the `<checkout-path>` block, are left out.
+///
+/// A message of the person before the turn's first reply, with one text, is a [`Piece::Prompt`]:
+/// one of the prompts that opened the turn, which the runtime can edit.
 pub fn pieces<'a>(messages: impl IntoIterator<Item = &'a Message>) -> Vec<Piece> {
-    messages
-        .into_iter()
-        .flat_map(|message| content_pieces(message.role, &message.content))
-        .collect()
+    let mut opening = true;
+    let mut found = Vec::new();
+    for message in messages {
+        opening &= message.role == Role::User;
+        let mut shown: Vec<Piece> = content_pieces(message.role, &message.content).collect();
+        if let (true, [Piece::User(text)]) = (opening, shown.as_mut_slice()) {
+            shown = vec![Piece::Prompt {
+                text: std::mem::take(text),
+                message: message.id,
+            }];
+        }
+        found.extend(shown);
+    }
+    found
+}
+
+impl Piece {
+    /// The piece, as the person can no longer edit it, such as a message the queue delivered in
+    /// the middle of a turn.
+    #[must_use]
+    pub fn fixed(self) -> Self {
+        match self {
+            Self::Prompt { text, .. } => Self::User(text),
+            piece => piece,
+        }
+    }
 }
 
 pub(crate) fn content_pieces(role: Role, content: &[ContentBlock]) -> impl Iterator<Item = Piece> {
@@ -208,6 +235,11 @@ pub struct Action {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Entry {
     User(String),
+    /// A prompt of the person that opened a turn, which the person can edit in place.
+    Prompt {
+        text: String,
+        message: MessageId,
+    },
     Prose(String),
     /// Thinking alone between two pieces of prose, shown as "Thinking".
     Thinking {
@@ -228,7 +260,7 @@ impl Entry {
     pub fn key(&self) -> Option<&str> {
         match self {
             Self::Thinking { key, .. } | Self::Actions { key, .. } => Some(key),
-            Self::User(_) | Self::Prose(_) => None,
+            Self::User(_) | Self::Prompt { .. } | Self::Prose(_) => None,
         }
     }
 }
@@ -245,6 +277,13 @@ pub fn entries(turns: &[Vec<Piece>]) -> Vec<Entry> {
                 Piece::User(text) => {
                     run.flush(turn, &mut groups, &mut entries);
                     entries.push(Entry::User(text.trim().to_owned()));
+                }
+                Piece::Prompt { text, message } => {
+                    run.flush(turn, &mut groups, &mut entries);
+                    entries.push(Entry::Prompt {
+                        text: text.trim().to_owned(),
+                        message: *message,
+                    });
                 }
                 Piece::Text(text) if !text.trim().is_empty() => {
                     run.flush(turn, &mut groups, &mut entries);
@@ -428,6 +467,14 @@ impl Block {
     }
 }
 
+/// A prompt of the person the transcript shows, which she can edit in place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditablePrompt {
+    pub message: MessageId,
+    /// Its text in the document.
+    pub range: Range<usize>,
+}
+
 /// The read-only part of the transcript, as text, with its blocks and its muted text.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Document {
@@ -437,6 +484,8 @@ pub struct Document {
     pub markdown: Vec<Range<usize>>,
     /// The thinking of open entries, shown muted.
     pub muted: Vec<Range<usize>>,
+    /// The prompts the person can edit, in order.
+    pub prompts: Vec<EditablePrompt>,
 }
 
 impl Document {
@@ -475,6 +524,56 @@ impl Document {
         document
     }
 
+    /// The editable prompt whose text holds the offset, its end included.
+    pub fn prompt_at(&self, offset: usize) -> Option<&EditablePrompt> {
+        self.prompts
+            .iter()
+            .find(|prompt| prompt.range.start <= offset && offset <= prompt.range.end)
+    }
+
+    /// The document with the text of `range`, an editable prompt's, replaced by `text`, as the
+    /// person edits the prompt in place: what comes after it moves by the change in length.
+    #[must_use]
+    pub fn with_prompt_text(&self, range: &Range<usize>, text: &str) -> Self {
+        let shift = |offset: usize| {
+            if offset >= range.end {
+                offset - range.end + range.start + text.len()
+            } else {
+                offset
+            }
+        };
+        let moved = |moved: &Range<usize>| {
+            if moved == range {
+                range.start..range.start + text.len()
+            } else {
+                shift(moved.start)..shift(moved.end)
+            }
+        };
+        let mut replaced = self.text.clone();
+        replaced.replace_range(range.clone(), text);
+        Self {
+            text: replaced,
+            blocks: self
+                .blocks
+                .iter()
+                .map(|placed| Placed {
+                    line: moved(&placed.line),
+                    block: placed.block.clone(),
+                })
+                .collect(),
+            markdown: self.markdown.iter().map(moved).collect(),
+            muted: self.muted.iter().map(moved).collect(),
+            prompts: self
+                .prompts
+                .iter()
+                .map(|prompt| EditablePrompt {
+                    message: prompt.message,
+                    range: moved(&prompt.range),
+                })
+                .collect(),
+        }
+    }
+
     /// The ranges whose markdown the view leaves alone: the lines it swaps for blocks and the muted
     /// thinking.
     pub fn opaque(&self) -> Vec<Range<usize>> {
@@ -489,10 +588,13 @@ impl Document {
     fn entry(&mut self, entry: &Entry, open: bool) {
         match entry {
             Entry::User(text) => {
-                let start = self.markdown_line(text);
-                self.blocks.push(Placed {
-                    line: start..start,
-                    block: Block::Avatar,
+                self.user_line(text);
+            }
+            Entry::Prompt { text, message } => {
+                let start = self.user_line(text);
+                self.prompts.push(EditablePrompt {
+                    message: *message,
+                    range: start..self.text.len(),
                 });
             }
             Entry::Prose(text) => {
@@ -522,6 +624,16 @@ impl Document {
                 }
             }
         }
+    }
+
+    /// A message of the person, with her avatar above it.
+    fn user_line(&mut self, text: &str) -> usize {
+        let start = self.markdown_line(text);
+        self.blocks.push(Placed {
+            line: start..start,
+            block: Block::Avatar,
+        });
+        start
     }
 
     fn markdown_line(&mut self, text: &str) -> usize {

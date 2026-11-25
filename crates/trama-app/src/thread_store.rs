@@ -21,7 +21,7 @@ use trama_core::{
 };
 use trama_runtime::ipc::Watch;
 use trama_runtime::{
-    ElicitationAnswer, ElicitationMode, InstanceEvent, OpenRequest, PermissionAnswer,
+    DbError, ElicitationAnswer, ElicitationMode, InstanceEvent, OpenRequest, PermissionAnswer,
     PersonRequest, Prompt, RuntimeError, Sent, TurnCancellation, TurnEvent, TurnHandle, TurnRecord,
 };
 
@@ -87,7 +87,8 @@ impl Live {
             TurnEvent::QueueRead { messages } => {
                 self.delivered
                     .extend(messages.iter().map(|message| message.id));
-                self.pieces.extend(pieces(&messages));
+                self.pieces
+                    .extend(pieces(&messages).into_iter().map(Piece::fixed));
                 self.next_response();
             }
             TurnEvent::External(event) => external::apply(&mut self.external, event),
@@ -144,6 +145,19 @@ struct Submission {
     now: bool,
 }
 
+/// The reference's refusal of an edit whose message the conversation no longer has as it was.
+pub const STALE_EDIT: &str = "The conversation changed while this message was being edited. \
+Start the edit again before sending.";
+
+/// An edit of an earlier prompt the person sent (L17), which waits for the turn under way to stop.
+#[derive(Debug, Clone)]
+struct PendingEdit {
+    message: MessageId,
+    text: String,
+    /// The turn the prompt opened: it and the later turns make way for the edit.
+    from: TurnId,
+}
+
 /// The open thread.
 pub struct ThreadStore {
     host: Arc<Host>,
@@ -166,6 +180,8 @@ pub struct ThreadStore {
     error: Option<String>,
     /// The requests of the thread that wait for the person, for the cards (#138).
     requests: Vec<OpenRequest>,
+    /// The edit of an earlier prompt that waits for the turn under way to stop.
+    edit: Option<PendingEdit>,
     _events: Task<()>,
 }
 
@@ -202,6 +218,7 @@ impl ThreadStore {
             reload_again: false,
             error: None,
             requests: Vec::new(),
+            edit: None,
             _events: events,
         };
         this.reload_requests();
@@ -300,8 +317,19 @@ impl ThreadStore {
             .collect()
     }
 
-    /// The pieces of every turn, the live ones included.
+    /// The pieces of every turn, the live ones included. With an edit of an earlier prompt under
+    /// way, the turns from the edited one on make way for the edited prompt.
     pub fn turns(&self) -> Vec<Vec<Piece>> {
+        if let Some(edit) = &self.edit {
+            let mut turns: Vec<Vec<Piece>> = self
+                .recorded
+                .iter()
+                .take_while(|record| record.turn.id != edit.from)
+                .map(|record| pieces(&record.messages))
+                .collect();
+            turns.push(vec![Piece::User(edit.text.clone())]);
+            return turns;
+        }
         let mut live: HashMap<_, _> = self.live.iter().map(|live| (live.turn, live)).collect();
         let mut turns = self
             .recorded
@@ -322,7 +350,103 @@ impl ThreadStore {
 
     /// Whether the window needs this store even when another thread is selected.
     pub(crate) const fn is_busy(&self) -> bool {
-        self.submissions.is_some() || self.is_running() || !self.rejected.is_empty()
+        self.submissions.is_some()
+            || self.is_running()
+            || !self.rejected.is_empty()
+            || self.edit.is_some()
+    }
+
+    /// Whether an edit of an earlier prompt waits to be sent.
+    pub const fn is_editing(&self) -> bool {
+        self.edit.is_some()
+    }
+
+    /// Sends `text` in place of the earlier prompt `message` (L17): the prompt and everything
+    /// after it make way for a turn with the text. A turn under way stops first, as the reference's
+    /// "Sending this edit will remove later messages and stop any in-progress response."
+    pub fn edit(&mut self, message: MessageId, text: String, cx: &mut Context<Self>) {
+        let from = self
+            .recorded
+            .iter()
+            .find(|record| record.messages.iter().any(|found| found.id == message))
+            .map(|record| record.turn.id);
+        let Some(from) = from.filter(|_| self.edit.is_none()) else {
+            self.rejected.push(text);
+            self.fail(STALE_EDIT, cx);
+            return;
+        };
+        self.edit = Some(PendingEdit {
+            message,
+            text,
+            from,
+        });
+        self.error = None;
+        if self.is_running() {
+            self.stop_all();
+        } else {
+            self.send_edit(cx);
+        }
+        cx.notify();
+    }
+
+    /// Stops the turn shown and, through its handle, any the queue opens after it.
+    fn stop_all(&self) {
+        if let Some(cancel) = &self.cancel {
+            for live in &self.live {
+                cancel.cancel_turn(live.turn);
+            }
+        }
+    }
+
+    fn send_edit(&self, cx: &Context<Self>) {
+        let Some(edit) = self.edit.clone() else {
+            return;
+        };
+        let runtime = self.host.runtime().clone();
+        let thread = self.thread;
+        let prompt = Prompt::text(&edit.text);
+        let sent = self
+            .host
+            .spawn(async move { runtime.edit_message(thread, edit.message, prompt).await });
+        cx.spawn(async move |this, cx| {
+            let sent = sent.await;
+            this.update(cx, |this, cx| {
+                this.edit = None;
+                match sent {
+                    Ok(Ok(handle)) => {
+                        let kept = this
+                            .recorded
+                            .iter()
+                            .position(|record| record.turn.id == edit.from)
+                            .unwrap_or(this.recorded.len());
+                        this.recorded.truncate(kept);
+                        this.live.clear();
+                        this.follow(handle, edit.text, cx);
+                    }
+                    Ok(Err(error)) => {
+                        this.rejected.push(edit.text);
+                        let stale = matches!(
+                            error,
+                            RuntimeError::Db(
+                                DbError::NotFound { .. } | DbError::MessageNotEditable { .. }
+                            )
+                        );
+                        let message = if stale {
+                            STALE_EDIT.to_owned()
+                        } else {
+                            error.to_string()
+                        };
+                        this.fail(&message, cx);
+                    }
+                    Err(error) => {
+                        this.rejected.push(edit.text);
+                        this.fail(&error.to_string(), cx);
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Sends the text to the thread, following the turn it opens or refreshing the queue.
@@ -389,6 +513,11 @@ impl ThreadStore {
 
     pub(crate) fn take_rejected(&mut self) -> Vec<String> {
         std::mem::take(&mut self.rejected)
+    }
+
+    /// Shows the error of the view in the thread, as the store's own.
+    pub fn report(&mut self, error: &str, cx: &mut Context<Self>) {
+        self.fail(error, cx);
     }
 
     fn fail(&mut self, error: &str, cx: &mut Context<Self>) {
@@ -462,6 +591,9 @@ impl ThreadStore {
                 if let TurnEvent::NextTurn { next, .. } = &event {
                     self.live
                         .push(Live::new(next.turn.id, pieces(&next.messages)));
+                    if self.edit.is_some() {
+                        self.stop_all();
+                    }
                 } else if let Some(live) = self.live.last_mut() {
                     live.apply(event);
                 }
@@ -472,7 +604,11 @@ impl ThreadStore {
             Forward::Ended => {
                 self.cancel = None;
                 self.reload(cx);
-                self.attach(cx);
+                if self.edit.is_some() {
+                    self.send_edit(cx);
+                } else {
+                    self.attach(cx);
+                }
             }
         }
         cx.notify();

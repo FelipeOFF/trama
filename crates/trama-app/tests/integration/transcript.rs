@@ -160,7 +160,10 @@ fn the_recorded_messages_leave_the_notices_for_the_agent_out() {
     assert_eq!(
         pieces(&messages),
         vec![
-            Piece::User("<task>Keep this XML prompt.</task>".to_owned()),
+            Piece::Prompt {
+                text: "<task>Keep this XML prompt.</task>".to_owned(),
+                message: messages[1].id,
+            },
             Piece::Thinking("Hmm".to_owned()),
             tool("t1", "read_file", "a.rs"),
             Piece::Output {
@@ -273,4 +276,84 @@ fn the_queue_closes_the_document_with_its_messages() {
     assert_eq!(queue.line, 4..21);
     assert_eq!(queue.block.rows(), 2);
     assert_eq!(document.opaque(), vec![4..21]);
+}
+
+fn text_message(role: Role, text: &str) -> Message {
+    message(
+        role,
+        vec![ContentBlock::Text {
+            text: text.to_owned(),
+        }],
+    )
+}
+
+#[test]
+fn only_the_prompts_that_open_a_turn_can_be_edited() {
+    let messages = [
+        text_message(Role::User, "First"),
+        text_message(Role::User, "<checkout-path>\n/tmp/p\n</checkout-path>"),
+        text_message(Role::Assistant, "Reply"),
+        text_message(Role::User, "Read from the queue"),
+    ];
+
+    assert_eq!(
+        pieces(&messages),
+        vec![
+            Piece::Prompt {
+                text: "First".to_owned(),
+                message: messages[0].id,
+            },
+            Piece::Text("Reply".to_owned()),
+            Piece::User("Read from the queue".to_owned()),
+        ]
+    );
+    assert_eq!(
+        pieces(&messages[..1])[0].clone().fixed(),
+        Piece::User("First".to_owned())
+    );
+}
+
+#[test]
+fn a_prompt_edited_in_place_moves_what_follows_it_in_the_document() {
+    let first = MessageId::new();
+    let second = MessageId::new();
+    let found = entries(&[
+        vec![
+            Piece::Prompt {
+                text: "Go".to_owned(),
+                message: first,
+            },
+            Piece::Text("Done.".to_owned()),
+        ],
+        vec![
+            Piece::Prompt {
+                text: "Again".to_owned(),
+                message: second,
+            },
+            tool("t1", "terminal", "ls"),
+        ],
+    ]);
+    let document = Document::new(&found, &HashMap::new(), &[], &[]);
+    assert_eq!(document.text, "Go\n\nDone.\n\nAgain\n\nRan a command\nls");
+    assert_eq!(document.prompts[0].range, 0..2);
+    assert_eq!(document.prompts[1].range, 11..16);
+    assert_eq!(document.prompt_at(2).unwrap().message, first);
+    assert_eq!(document.prompt_at(16).unwrap().message, second);
+    assert!(document.prompt_at(5).is_none());
+
+    let edited = document.with_prompt_text(&(0..2), "Go further");
+
+    assert_eq!(
+        edited.text,
+        "Go further\n\nDone.\n\nAgain\n\nRan a command\nls"
+    );
+    assert_eq!(edited.markdown, vec![0..10, 12..17, 19..24]);
+    assert_eq!(edited.prompts[0].range, 0..10);
+    assert_eq!(edited.prompts[1].range, 19..24);
+    let lines: Vec<_> = edited
+        .blocks
+        .iter()
+        .map(|placed| placed.line.clone())
+        .collect();
+    assert_eq!(lines, vec![0..0, 19..19, 26..39, 40..42]);
 }
