@@ -405,6 +405,11 @@ impl Runtime {
             .db
             .run(move |db| {
                 let checkout = db.checkout(checkout)?;
+                if db.is_without_project(checkout.workspace_id)? {
+                    return Err(DbError::PrivateThreadCheckout {
+                        checkout: checkout.id.to_string(),
+                    });
+                }
                 let root = db.workspace_root(checkout.workspace_id)?;
                 Ok((checkout.root, root))
             })

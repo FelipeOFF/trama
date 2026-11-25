@@ -78,6 +78,9 @@ pub enum DbError {
     /// e ele volta a sincronizar, quando a pessoa abre o checkout no caminho novo.
     #[error("o checkout {checkout} está indisponível")]
     CheckoutUnavailable { checkout: String },
+    /// A checkout owned by an existing thread without a project cannot host a new thread.
+    #[error("checkout {checkout} belongs to a thread without a project")]
+    PrivateThreadCheckout { checkout: String },
     /// O diretório do checkout não é um repositório git; nada foi gravado.
     #[error("o checkout {checkout} não é um repositório git")]
     NotARepository { checkout: String },

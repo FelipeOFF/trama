@@ -13,7 +13,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui::{AnyView, ClickEvent, EventEmitter, Task, anchored, deferred};
+use gpui::{AnyView, ClickEvent, EventEmitter, MouseButton, Task, anchored, deferred};
 use tokio::sync::broadcast::error::RecvError;
 use trama_core::{ThreadId, ThreadStatus, WorkspaceId};
 use trama_runtime::WaitingOn;
@@ -35,6 +35,7 @@ const ROW_HEIGHT: f32 = 27.0;
 /// Where a thread title starts, and how much each level of child threads indents it.
 const THREAD_INDENT: f32 = 30.0;
 const CHILD_INDENT: f32 = 16.0;
+const EMPTY_SIDEBAR: &str = "empty";
 
 /// What the person did in the sidebar that the window answers to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -349,7 +350,6 @@ impl Sidebar {
         };
         let first = label == "Projects";
         let hover = format!("section-header-{group}");
-        let menu_open = self.new_thread_menu == Some(group);
         h_flex()
             .id(SharedString::from(format!("section-{group}")))
             .debug_selector(|| format!("section-{group}"))
@@ -361,44 +361,53 @@ impl Sidebar {
             .justify_between()
             .cursor_pointer()
             .child(Label::new(label).color(Color::Muted))
-            .child(
-                div()
-                    .id(SharedString::from(format!(
-                        "sidebar-new-thread-area-{group}"
-                    )))
-                    .relative()
-                    .child(
-                        div()
-                            .debug_selector(move || format!("sidebar-new-thread-{group}"))
-                            .child(
-                                IconButton::new(
-                                    SharedString::from(format!("sidebar-new-thread-{group}")),
-                                    IconName::Plus,
-                                )
-                                .icon_size(IconSize::Small)
-                                .icon_color(Color::Muted)
-                                .when(!menu_open, |this| this.visible_on_hover(hover))
-                                .tooltip(ui::Tooltip::text("New Thread"))
-                                .on_click(cx.listener(
-                                    move |this, _: &ClickEvent, _, cx| {
-                                        cx.stop_propagation();
-                                        this.toggle_new_thread_menu(group, cx);
-                                    },
-                                )),
-                            ),
-                    )
-                    .when(menu_open, |this| {
-                        this.child(deferred(
-                            anchored()
-                                .anchor(gpui::Anchor::TopRight)
-                                .child(Self::render_new_thread_menu(cx)),
-                        ))
-                    }),
-            )
+            .child(self.render_new_thread_button(group, Some(hover), cx))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.toggle_group(group, cx);
             }))
             .into_any_element()
+    }
+
+    fn render_new_thread_button(
+        &self,
+        group: &'static str,
+        hover: Option<String>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let menu_open = self.new_thread_menu == Some(group);
+        div()
+            .relative()
+            .child(
+                div()
+                    .debug_selector(move || format!("sidebar-new-thread-{group}"))
+                    .child(
+                        IconButton::new(
+                            SharedString::from(format!("sidebar-new-thread-{group}")),
+                            IconName::Plus,
+                        )
+                        .icon_size(IconSize::Small)
+                        .icon_color(Color::Muted)
+                        .when_some(hover.filter(|_| !menu_open), |this, hover| {
+                            this.visible_on_hover(hover)
+                        })
+                        .tooltip(ui::Tooltip::text("New Thread"))
+                        .on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                // Outside dismissal can run earlier during the same mouse-up.
+                                this.new_thread_menu = (!menu_open).then_some(group);
+                                cx.notify();
+                            },
+                        )),
+                    ),
+            )
+            .when(menu_open, |this| {
+                this.child(deferred(
+                    anchored()
+                        .anchor(gpui::Anchor::TopRight)
+                        .child(Self::render_new_thread_menu(cx)),
+                ))
+            })
     }
 
     /// The menu of the "New Thread" button: "New Thread in", with "No Project".
@@ -413,10 +422,13 @@ impl Sidebar {
             .bg(color(style::ELEMENT_BACKGROUND))
             .border_1()
             .border_color(color(style::BORDER_VARIANT))
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.new_thread_menu = None;
-                cx.notify();
-            }))
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.new_thread_menu = None;
+                    cx.notify();
+                }),
+            )
             .child(
                 div()
                     .debug_selector(|| "new-thread-in".to_owned())
@@ -696,6 +708,15 @@ impl Render for Sidebar {
                     .min_h_0()
                     .pt_1()
                     .overflow_y_scroll()
+                    .when(self.loaded && rows.is_empty(), |this| {
+                        this.child(
+                            h_flex()
+                                .h(px(ROW_HEIGHT))
+                                .pr_1()
+                                .justify_end()
+                                .child(self.render_new_thread_button(EMPTY_SIDEBAR, None, cx)),
+                        )
+                    })
                     .children(rows.into_iter().map(|row| self.render_row(row, cx))),
             )
             .child(self.render_footer())

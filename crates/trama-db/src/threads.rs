@@ -156,6 +156,35 @@ pub fn clean_title(title: Option<&str>) -> Option<String> {
         .map(str::to_owned)
 }
 
+pub fn insert_thread(
+    tx: &Transaction<'_>,
+    id: ThreadId,
+    checkout: CheckoutId,
+    primary: Option<CheckoutId>,
+    title: Option<&str>,
+    now: Timestamp,
+) -> Result<Thread, DbError> {
+    let changed = tx.execute(
+        "INSERT INTO threads (id, workspace_id, checkout_id, title, archived,
+         mutation_version, created_at, updated_at, primary_checkout_id)
+         SELECT ?1, workspace_id, id, ?3, 0, 0, ?4, ?4, ?5 FROM checkouts WHERE id = ?2",
+        params![
+            id.as_bytes(),
+            checkout.as_bytes(),
+            clean_title(title),
+            now.as_millis(),
+            primary.as_ref().map(CheckoutId::as_bytes),
+        ],
+    )?;
+    if changed == 0 {
+        return Err(DbError::NotFound {
+            entity: "checkout",
+            id: checkout.to_string(),
+        });
+    }
+    load_thread(tx, id)
+}
+
 pub fn load_thread(conn: &rusqlite::Connection, id: ThreadId) -> Result<Thread, DbError> {
     conn.query_row(
         &format!("SELECT {THREAD_COLUMNS} FROM threads WHERE id = ?1"),
@@ -397,37 +426,7 @@ impl Db {
         primary: Option<CheckoutId>,
         title: Option<&str>,
     ) -> Result<Thread, DbError> {
-        let title = clean_title(title);
-        let primary = primary.map(|primary| primary.as_bytes().to_vec());
-        let id = self.write(|tx, clock| {
-            let workspace: Option<Vec<u8>> = tx
-                .query_row(
-                    "SELECT workspace_id FROM checkouts WHERE id = ?1",
-                    [checkout.as_bytes()],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            let workspace = workspace.ok_or_else(|| DbError::NotFound {
-                entity: "checkout",
-                id: checkout.to_string(),
-            })?;
-            let now = clock.now().as_millis();
-            tx.execute(
-                "INSERT INTO threads (id, workspace_id, checkout_id, title, archived,
-                 mutation_version, created_at, updated_at, primary_checkout_id)
-                 VALUES (?1, ?2, ?3, ?4, 0, 0, ?5, ?5, ?6)",
-                params![
-                    id.as_bytes(),
-                    workspace,
-                    checkout.as_bytes(),
-                    title,
-                    now,
-                    primary
-                ],
-            )?;
-            Ok(id)
-        })?;
-        self.thread(id)
+        self.write(|tx, clock| insert_thread(tx, id, checkout, primary, title, clock.now()))
     }
 
     /// Uma thread pelo id.

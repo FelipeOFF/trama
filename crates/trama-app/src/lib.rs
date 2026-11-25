@@ -116,7 +116,15 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-b", ToggleSidebar, Some("TramaWindow")),
         // As the reference's `NewEmptyThread` (#155).
-        KeyBinding::new("cmd-shift-n", NewEmptyThread, Some("TramaWindow")),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-shift-n"
+            } else {
+                "ctrl-shift-n"
+            },
+            NewEmptyThread,
+            Some("TramaWindow"),
+        ),
         KeyBinding::new("enter", Newline, editor),
         KeyBinding::new("backspace", Backspace, editor),
         KeyBinding::new("delete", Delete, editor),

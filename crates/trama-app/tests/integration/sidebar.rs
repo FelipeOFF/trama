@@ -6,10 +6,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use gpui::{Modifiers, MouseButton, TestAppContext, point, px};
+use std::sync::Arc;
 use trama_app::sidebar::REREAD_INTERVAL;
 use trama_app::sidebar_settings::{DEFAULT_WIDTH, SidebarSettings};
-use trama_core::ThreadId;
 use trama_core::external::SessionId;
+use trama_core::{FixedClock, ThreadId, Timestamp};
 use trama_db::Db;
 
 use crate::common::{Env, PATIENCE, Reply, answer, anthropic, bounds, held, shows, until};
@@ -307,9 +308,11 @@ fn cmd_b_hides_the_sidebar_and_the_title_bar_button_brings_it_back(cx: &mut Test
 
 #[gpui::test]
 fn threads_without_a_project_show_under_threads_with_their_status(cx: &mut TestAppContext) {
-    let env = Env::new();
+    let clock = Arc::new(FixedClock::at(Timestamp::from_millis(1_000)));
+    let env = Env::with(|options| options.with_clock(Arc::clone(&clock)));
     env.server.reply(failure());
     let idle = env.without_project();
+    clock.advance(1_000);
     let failed = env.without_project();
     env.prompt(failed, "Break it");
     let child = {
@@ -382,6 +385,27 @@ fn open_thread(
 }
 
 #[gpui::test]
+fn the_empty_sidebar_can_open_and_dismiss_the_no_project_menu(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let (window, cx) = env.open(cx);
+    assert!(!shows(cx, "section-projects".to_owned()));
+    assert!(!shows(cx, "section-threads".to_owned()));
+
+    let button = bounds(cx, "sidebar-new-thread-empty".to_owned()).center();
+    cx.simulate_click(button, Modifiers::none());
+    until(cx, |cx| shows(cx, "new-thread-no-project".to_owned()));
+    cx.simulate_click(button, Modifiers::none());
+    until(cx, |cx| !shows(cx, "new-thread-menu".to_owned()));
+
+    cx.simulate_click(button, Modifiers::none());
+    until(cx, |cx| shows(cx, "new-thread-no-project".to_owned()));
+    let choice = bounds(cx, "new-thread-no-project".to_owned()).center();
+    cx.simulate_click(choice, Modifiers::none());
+    until(cx, |cx| open_thread(&window, cx).is_some());
+    assert!(shows(cx, "section-threads".to_owned()));
+}
+
+#[gpui::test]
 fn no_project_in_the_new_thread_menu_opens_a_thread_without_a_project(cx: &mut TestAppContext) {
     let env = Env::new();
     env.server.reply(answer("Done."));
@@ -417,12 +441,12 @@ fn no_project_in_the_new_thread_menu_opens_a_thread_without_a_project(cx: &mut T
 }
 
 #[gpui::test]
-fn cmd_shift_n_opens_a_new_thread_without_a_project(cx: &mut TestAppContext) {
+fn the_new_empty_thread_shortcut_opens_a_thread_without_a_project(cx: &mut TestAppContext) {
     let env = Env::new();
     let (window, cx) = env.open(cx);
     assert!(!shows(cx, "section-threads".to_owned()));
 
-    cx.simulate_keystrokes("cmd-shift-n");
+    cx.simulate_keystrokes("secondary-shift-n");
 
     until(cx, |cx| open_thread(&window, cx).is_some());
     let thread = open_thread(&window, cx).unwrap();

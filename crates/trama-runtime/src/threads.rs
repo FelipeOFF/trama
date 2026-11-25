@@ -220,16 +220,18 @@ impl Runtime {
     /// as any thread.
     pub async fn create_thread_without_project(&self) -> Result<Thread, RuntimeError> {
         let managed = self.inner.instance.threads();
-        let thread = self
-            .inner
+        let events = self.inner.events.clone();
+        self.inner
             .db
-            .run(move |db| db.create_thread_without_project(&managed))
-            .await?;
-        self.inner.events.send(InstanceEvent::ThreadCreated {
-            thread: thread.id,
-            workspace: thread.workspace_id,
-        });
-        Ok(thread)
+            .run(move |db| {
+                let thread = db.create_thread_without_project(&managed)?;
+                events.send(InstanceEvent::ThreadCreated {
+                    thread: thread.id,
+                    workspace: thread.workspace_id,
+                });
+                Ok(thread)
+            })
+            .await
     }
 
     /// The project the thread belongs to, or none for a thread without a project.

@@ -9,7 +9,7 @@ use crate::common;
 use common::anthropic::{message_end, message_start, text_block};
 use common::{Env, Reply, TestServer, finish, text_blocks};
 use trama_core::{ContentBlock, Role, StopReason, ThreadStatus, TurnState};
-use trama_runtime::{InstanceEvent, Prompt, RuntimeError};
+use trama_runtime::{CheckoutMode, InstanceEvent, Prompt, RuntimeError};
 
 fn answer(text: &str) -> Reply {
     Reply::sse(message_start("msg_1", 12) + &text_block(0, &[text]) + &message_end("end_turn", 3))
@@ -42,6 +42,41 @@ async fn a_thread_without_a_project_lives_in_a_folder_of_the_instance_without_gi
             thread: thread.id,
             workspace: thread.workspace_id,
         }
+    );
+    assert_eq!(
+        events.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_private_checkout_cannot_host_another_root_thread() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let thread = env.runtime.create_thread_without_project().await.unwrap();
+
+    for mode in [CheckoutMode::Local, CheckoutMode::Isolated] {
+        let result = env
+            .runtime
+            .start_thread(thread.checkout_id, Prompt::text("Hi").with_checkout(mode))
+            .await;
+        assert!(matches!(
+            result,
+            Err(RuntimeError::Db(trama_db::DbError::PrivateThreadCheckout { checkout }))
+                if checkout == thread.checkout_id.to_string()
+        ));
+    }
+
+    let listed = env.runtime.instance_threads().await.unwrap();
+    assert_eq!(listed.threads.len(), 1);
+    assert_eq!(listed.threads[0].thread, thread);
+    assert!(
+        env.runtime
+            .transcript(thread.id)
+            .await
+            .unwrap()
+            .turns
+            .is_empty()
     );
 }
 

@@ -8,6 +8,7 @@ use rusqlite::{OptionalExtension, params};
 use trama_core::{CheckoutId, Thread, ThreadId, WorkspaceId};
 
 use crate::marker::Kind;
+use crate::threads::insert_thread;
 use crate::workspaces::{self, Marking, NewCheckout, Seen};
 use crate::{Db, DbError};
 
@@ -24,13 +25,23 @@ impl Db {
     pub fn create_thread_without_project(&mut self, managed: &Path) -> Result<Thread, DbError> {
         let thread = ThreadId::new();
         let root = managed.join(thread.to_string());
-        let invalid = |root: &Path, error: std::io::Error| DbError::InvalidDirectory {
-            path: root.to_path_buf(),
-            reason: error.to_string(),
-        };
-        fs::create_dir_all(&root).map_err(|error| invalid(&root, error))?;
-        let root = fs::canonicalize(&root).map_err(|error| invalid(&root, error))?;
-        let seen = Seen::of(root)?;
+        fs::create_dir_all(managed).map_err(|error| invalid_directory(managed, error))?;
+        fs::create_dir(&root).map_err(|error| invalid_directory(&root, error))?;
+        let created = self.register_thread_without_project(thread, &root);
+        if created.is_err() {
+            // Only clean up a directory created by this call, before any thread can use it.
+            let _ = fs::remove_dir_all(&root);
+        }
+        created
+    }
+
+    fn register_thread_without_project(
+        &mut self,
+        thread: ThreadId,
+        root: &Path,
+    ) -> Result<Thread, DbError> {
+        let seen =
+            Seen::of(fs::canonicalize(root).map_err(|error| invalid_directory(root, error))?)?;
         let workspace = WorkspaceId::new();
         let checkout = CheckoutId::new();
         self.write(|tx, clock| {
@@ -52,6 +63,7 @@ impl Db {
                 workspace_root: true,
             };
             workspaces::insert_checkouts(tx, std::slice::from_ref(&new), now)?;
+            let created = insert_thread(tx, thread, checkout, None, None, now)?;
             let marking = Marking {
                 seen: &seen,
                 workspace,
@@ -59,9 +71,8 @@ impl Db {
                 kind: Kind::Workspace,
             };
             workspaces::mark(tx, &[marking])?;
-            Ok(())
-        })?;
-        self.create_thread_in(thread, checkout, None, None)
+            Ok(created)
+        })
     }
 
     /// Whether the workspace only holds a thread without a project.
@@ -75,5 +86,12 @@ impl Db {
             )
             .optional()?;
         Ok(found.is_some())
+    }
+}
+
+fn invalid_directory(path: &Path, error: std::io::Error) -> DbError {
+    DbError::InvalidDirectory {
+        path: path.to_path_buf(),
+        reason: error.to_string(),
     }
 }
