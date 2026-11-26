@@ -43,7 +43,7 @@ pub enum Piece {
 /// The pieces of the recorded messages of one turn. The notices the runtime adds for the agent,
 /// such as the `<checkout-path>` block, are left out.
 ///
-/// A message of the person before the turn's first reply, with one text, is a [`Piece::Prompt`]:
+/// A message of the person before the turn's first reply is a [`Piece::Prompt`]:
 /// one of the prompts that opened the turn, which the runtime can edit.
 pub fn pieces<'a>(messages: impl IntoIterator<Item = &'a Message>) -> Vec<Piece> {
     message_pieces(messages, false)
@@ -58,17 +58,30 @@ fn message_pieces<'a>(messages: impl IntoIterator<Item = &'a Message>, locate: b
     let mut found = Vec::new();
     for message in messages {
         opening &= message.role == Role::User;
-        let mut shown: Vec<Piece> = content_pieces(message.role, &message.content).collect();
-        if let (true, [Piece::User(text)]) = (opening, shown.as_mut_slice()) {
-            shown = vec![Piece::Prompt {
-                text: std::mem::take(text),
-                message: message.id,
-            }];
+        let shown: Vec<_> =
+            content_pieces(message.role, &message.content, Some(message.id)).collect();
+        if shown.is_empty() {
+            continue;
         }
-        if locate && !shown.is_empty() {
+        if locate {
             found.push(Piece::MessageBoundary(message.id));
         }
-        found.extend(shown);
+        if opening && shown.iter().all(|piece| matches!(piece, Piece::User(_))) {
+            let text = shown
+                .iter()
+                .filter_map(|piece| match piece {
+                    Piece::User(text) => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            found.push(Piece::Prompt {
+                text,
+                message: message.id,
+            });
+        } else {
+            found.extend(shown);
+        }
     }
     found
 }
@@ -85,42 +98,51 @@ impl Piece {
     }
 }
 
-pub(crate) fn content_pieces(role: Role, content: &[ContentBlock]) -> impl Iterator<Item = Piece> {
-    content.iter().filter_map(move |block| match (role, block) {
-        (Role::User, ContentBlock::Text { text }) if !is_notice(text) => {
-            Some(Piece::User(text.clone()))
-        }
-        (Role::User, ContentBlock::Image(image)) => {
-            Some(Piece::User(crate::composer::image_line(&image.asset)))
-        }
-        // A recorded attachment is only shown; its line needs no id the draft knows.
-        (Role::User, ContentBlock::Attachment(attachment)) => Some(Piece::User(
-            crate::composer::attachment_line("sent", attachment),
-        )),
-        (Role::Assistant, ContentBlock::Text { text }) => Some(Piece::Text(text.clone())),
-        (Role::Assistant, ContentBlock::Thinking(reasoning)) => {
-            Some(Piece::Thinking(thinking_text(reasoning)))
-        }
-        (Role::Assistant, ContentBlock::ToolUse { id, name, input }) => Some(Piece::Tool {
-            id: id.clone(),
-            name: name.clone(),
-            title: tool_title(name, input),
-        }),
-        (
-            _,
-            ContentBlock::ToolResult {
-                tool_use_id,
-                content,
-                is_error,
-            },
-        ) => Some(Piece::Output {
-            id: tool_use_id.clone(),
-            content: content.clone(),
-            failed: *is_error,
-        }),
-        (Role::Assistant, ContentBlock::External(block)) => external_piece(block),
-        _ => None,
-    })
+pub(crate) fn content_pieces(
+    role: Role,
+    content: &[ContentBlock],
+    message: Option<MessageId>,
+) -> impl Iterator<Item = Piece> {
+    content
+        .iter()
+        .enumerate()
+        .filter_map(move |(index, block)| match (role, block) {
+            (Role::User, ContentBlock::Text { text }) if !is_notice(text) => {
+                Some(Piece::User(text.clone()))
+            }
+            (Role::User, ContentBlock::Image(image)) => {
+                Some(Piece::User(crate::composer::image_line(&image.asset)))
+            }
+            (Role::User, ContentBlock::Attachment(attachment)) => {
+                let id = crate::composer::recorded_attachment_id(message?, index);
+                Some(Piece::User(crate::composer::attachment_line(
+                    &id, attachment,
+                )))
+            }
+            (Role::Assistant, ContentBlock::Text { text }) => Some(Piece::Text(text.clone())),
+            (Role::Assistant, ContentBlock::Thinking(reasoning)) => {
+                Some(Piece::Thinking(thinking_text(reasoning)))
+            }
+            (Role::Assistant, ContentBlock::ToolUse { id, name, input }) => Some(Piece::Tool {
+                id: id.clone(),
+                name: name.clone(),
+                title: tool_title(name, input),
+            }),
+            (
+                _,
+                ContentBlock::ToolResult {
+                    tool_use_id,
+                    content,
+                    is_error,
+                },
+            ) => Some(Piece::Output {
+                id: tool_use_id.clone(),
+                content: content.clone(),
+                failed: *is_error,
+            }),
+            (Role::Assistant, ContentBlock::External(block)) => external_piece(block),
+            _ => None,
+        })
 }
 
 fn external_piece(block: &ExternalBlock) -> Option<Piece> {

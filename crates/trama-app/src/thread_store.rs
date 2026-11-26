@@ -112,7 +112,7 @@ impl Live {
             },
         );
         turn.extend(self.pieces.iter().cloned());
-        turn.extend(content_pieces(Role::Assistant, &self.external));
+        turn.extend(content_pieces(Role::Assistant, &self.external, None));
         turn
     }
 
@@ -209,7 +209,7 @@ pub struct Forked {
     /// The turn the fork's first prompt opened and the prompt, for the fork's store to follow.
     pub turn: Option<(TurnHandle, String)>,
     /// The first prompt to restore, when the fork was created but the send failed.
-    pub failure: Option<(String, String)>,
+    pub(crate) failure: Option<(composer::Draft, String)>,
 }
 
 impl std::fmt::Debug for Forked {
@@ -328,7 +328,7 @@ impl ThreadStore {
 
     /// Keeps the text the person attached to the draft and gives the id of its line.
     pub fn add_attachment(&mut self, attachment: Attachment) -> String {
-        let id = format!("paste-{}", self.attachments.len() + 1);
+        let id = format!("paste-{}", MessageId::new());
         self.attachments.insert(id.clone(), attachment);
         id
     }
@@ -336,6 +336,23 @@ impl ThreadStore {
     /// The blocks the draft's markdown sends, with its images and attachments.
     pub fn content(&self, text: &str) -> Vec<ContentBlock> {
         composer::blocks(text, &self.attachments)
+    }
+
+    pub(crate) fn draft(&self, text: String) -> composer::Draft {
+        let attachments = text
+            .lines()
+            .filter_map(composer::attachment_id)
+            .filter_map(|id| {
+                self.attachments
+                    .get(id)
+                    .map(|attachment| (id.to_owned(), attachment.clone()))
+            })
+            .collect();
+        composer::Draft { text, attachments }
+    }
+
+    pub(crate) fn restore_attachments(&mut self, attachments: HashMap<String, Attachment>) {
+        self.attachments.extend(attachments);
     }
 
     /// Keeps the image as an asset of the thread, for the draft to show and send.
@@ -403,7 +420,9 @@ impl ThreadStore {
                     .content
                     .iter()
                     .filter_map(|block| match block {
-                        trama_core::ContentBlock::Text { text } => Some(text.as_str()),
+                        ContentBlock::Text { text } => Some(text.as_str()),
+                        ContentBlock::Image(_) => Some("image"),
+                        ContentBlock::Attachment(attachment) => Some(attachment.name.as_str()),
                         _ => None,
                     })
                     .collect::<Vec<_>>()
@@ -462,20 +481,26 @@ impl ThreadStore {
     /// after it make way for a turn with the text. A turn under way stops first, as the reference's
     /// "Sending this edit will remove later messages and stop any in-progress response."
     pub fn edit(&mut self, message: MessageId, text: String, cx: &mut Context<Self>) {
-        let from = self
+        let original = self
             .recorded
             .iter()
-            .find(|record| record.messages.iter().any(|found| found.id == message))
-            .map(|record| record.turn.id);
-        let Some(from) = from.filter(|_| self.edit.is_none()) else {
+            .flat_map(|record| &record.messages)
+            .find(|found| found.id == message);
+        let Some(original) = original.filter(|_| self.edit.is_none()) else {
             self.rejected.push(text);
             self.fail(STALE_EDIT, cx);
             return;
         };
+        for (index, block) in original.content.iter().enumerate() {
+            if let ContentBlock::Attachment(attachment) = block {
+                let id = composer::recorded_attachment_id(message, index);
+                self.attachments.insert(id, attachment.clone());
+            }
+        }
         self.edit = Some(PendingEdit {
             message,
             text,
-            from,
+            from: original.turn_id,
         });
         self.error = None;
         if self.is_running() {
@@ -652,7 +677,7 @@ impl ThreadStore {
                 failure: None,
             })
         });
-        self.await_fork(made, Some(text), cx);
+        self.await_fork(made, Some(self.draft(text)), cx);
     }
 
     /// Start Review (L32): opens a fork whose first turn walks through the thread's changes.
@@ -675,7 +700,7 @@ impl ThreadStore {
     fn await_fork(
         &mut self,
         made: tokio::task::JoinHandle<Result<Forked, RuntimeError>>,
-        text: Option<String>,
+        draft: Option<composer::Draft>,
         cx: &Context<Self>,
     ) {
         self.forking += 1;
@@ -688,12 +713,16 @@ impl ThreadStore {
                         thread: fork,
                         turn: None,
                         failure: Some((
-                            text.clone()
-                                .unwrap_or_else(|| trama_runtime::REVIEW_PROMPT.to_owned()),
+                            draft.unwrap_or_else(|| composer::Draft {
+                                text: trama_runtime::REVIEW_PROMPT.to_owned(),
+                                attachments: HashMap::new(),
+                            }),
                             source.to_string(),
                         )),
                     }),
-                    made => flatten(made),
+                    made => flatten(made).inspect_err(|_| {
+                        this.rejected.extend(draft.map(|draft| draft.text));
+                    }),
                 };
                 match made {
                     Ok(forked) => {
@@ -701,7 +730,6 @@ impl ThreadStore {
                         cx.emit(ThreadStoreEvent::Forked);
                     }
                     Err(error) => {
-                        this.rejected.extend(text);
                         this.fail(&error, cx);
                         cx.emit(ThreadStoreEvent::ForkFailed);
                     }
@@ -723,8 +751,14 @@ impl ThreadStore {
         self.follow(handle, prompt, cx);
     }
 
-    pub fn restore_fork_prompt(&mut self, prompt: String, error: &str, cx: &mut Context<Self>) {
-        self.rejected.push(prompt);
+    pub(crate) fn restore_fork_prompt(
+        &mut self,
+        draft: composer::Draft,
+        error: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.restore_attachments(draft.attachments);
+        self.rejected.push(draft.text);
         self.fail(error, cx);
     }
 
@@ -817,6 +851,7 @@ impl ThreadStore {
                     self.notice = Some(IMAGES_NOT_SENT.to_owned());
                 }
                 if let TurnEvent::NextTurn { next, .. } = &event {
+                    self.notice = None;
                     self.live
                         .push(Live::new(next.turn.id, pieces(&next.messages)));
                     if self.edit.is_some() {

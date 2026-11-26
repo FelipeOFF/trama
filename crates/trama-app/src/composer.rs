@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 
-use trama_core::{Attachment, ContentBlock, ImageBlock};
+use trama_core::{Attachment, ContentBlock, ImageBlock, MessageId};
 
 /// The source of an image line that names an asset of the thread.
 pub const ASSET_SCHEME: &str = "asset://";
@@ -16,6 +16,16 @@ pub const ASSET_SCHEME: &str = "asset://";
 pub const ATTACHMENT_SCHEME: &str = "attachment://";
 /// The name of a pasted text kept as an attachment, as in the reference.
 pub const PASTED_TEXT_NAME: &str = "pasted-text.txt";
+
+#[derive(Debug)]
+pub(crate) struct Draft {
+    pub text: String,
+    pub attachments: HashMap<String, Attachment>,
+}
+
+pub(crate) fn recorded_attachment_id(message: MessageId, index: usize) -> String {
+    format!("{message}-{index}")
+}
 
 /// The line of an image of the thread.
 pub fn image_line(asset: &str) -> String {
@@ -89,14 +99,16 @@ fn image(line: &str) -> Option<ImageBlock> {
 }
 
 fn attachment(line: &str, attachments: &HashMap<String, Attachment>) -> Option<Attachment> {
-    let id = line
-        .trim()
+    attachments.get(attachment_id(line)?).cloned()
+}
+
+pub(crate) fn attachment_id(line: &str) -> Option<&str> {
+    line.trim()
         .strip_prefix('[')?
         .strip_suffix(')')?
         .split_once("](")?
         .1
-        .strip_prefix(ATTACHMENT_SCHEME)?;
-    attachments.get(id).cloned()
+        .strip_prefix(ATTACHMENT_SCHEME)
 }
 
 /// The media type of an asset, from its extension: the types the runtime keeps.

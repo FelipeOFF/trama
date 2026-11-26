@@ -9,6 +9,7 @@ use trama_core::{ThreadId, TurnId};
 use ui::prelude::*;
 
 use crate::account::AccountProvider;
+use crate::composer::Draft;
 use crate::host::Host;
 use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::sidebar_data::ThreadRow;
@@ -55,7 +56,7 @@ pub struct TramaWindow {
     stores: HashMap<ThreadId, Entity<ThreadStore>>,
     /// The window's subscription to the events of each store, such as a fork made (#142).
     store_events: HashMap<ThreadId, Subscription>,
-    drafts: HashMap<ThreadId, String>,
+    drafts: HashMap<ThreadId, Draft>,
     focus: FocusHandle,
     _subscription: Subscription,
     _sidebar_observer: Subscription,
@@ -171,8 +172,10 @@ impl TramaWindow {
             return;
         }
         if let Some(open) = &self.thread {
-            let draft = open.view.read(cx).draft_text(cx);
-            if !draft.is_empty() {
+            let view = open.view.read(cx);
+            let text = view.draft_text(cx);
+            if !text.is_empty() {
+                let draft = view.store().read(cx).draft(text);
                 self.drafts.insert(open.row.id, draft);
             }
         }
@@ -187,11 +190,12 @@ impl TramaWindow {
         let view = cx.new(|cx| {
             let mut view = ThreadView::new(store.clone(), settings, window, cx);
             if let Some(draft) = draft {
+                store.update(cx, |store, _| store.restore_attachments(draft.attachments));
                 let text = view.draft_text(cx);
                 let draft = if text.is_empty() {
-                    draft
+                    draft.text
                 } else {
-                    format!("{text}\n\n{draft}")
+                    format!("{text}\n\n{}", draft.text)
                 };
                 view.set_draft(&draft, window, cx);
             }

@@ -137,8 +137,10 @@ pub struct ThreadView {
     images: HashMap<String, Arc<Image>>,
     /// The images of the thread being read from their assets.
     loading: HashSet<String>,
+    pending_image_saves: usize,
+    send_after_image_save: Option<DraftSend>,
     /// The images the person folded or unfolded, by source; the others follow the setting.
-    folded: HashMap<String, bool>,
+    folded: HashMap<String, HashMap<usize, bool>>,
     image_display: ImageDisplay,
     paste_attachment_chars: usize,
     blocks: Vec<CustomBlockId>,
@@ -150,6 +152,13 @@ pub struct ThreadView {
     /// The menu of the transcript a right click opened, with the message clicked (#142).
     thread_menu: Option<ThreadMenu>,
     _subscriptions: Vec<Subscription>,
+}
+
+#[derive(Clone, Copy)]
+enum DraftSend {
+    Normal,
+    Now,
+    Fork,
 }
 
 /// The transcript's context menu: where it opened and the selected message, captured before a refresh.
@@ -222,6 +231,8 @@ impl ThreadView {
             request_forms: HashMap::new(),
             images: HashMap::new(),
             loading: HashSet::new(),
+            pending_image_saves: 0,
+            send_after_image_save: None,
             folded: HashMap::new(),
             image_display,
             paste_attachment_chars,
@@ -341,7 +352,7 @@ impl ThreadView {
     /// Starts editing the earlier prompt in place, with the caret where it was. A message the
     /// transcript does not show as an editable prompt is left alone.
     pub fn edit_prompt(&mut self, message: MessageId, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editing.is_some() {
+        if self.editing.is_some() || self.pending_image_saves > 0 {
             return;
         }
         let Some(prompt) = self
@@ -493,16 +504,34 @@ impl ThreadView {
     /// Whether the image of the line with the source is folded under its "image ⌄" label: as
     /// the person left it, or as `thread_layout.image_display` says.
     pub fn image_folded(&self, source: &str) -> bool {
+        self.image_occurrence_folded(source, 0)
+    }
+
+    fn image_occurrence_folded(&self, source: &str, occurrence: usize) -> bool {
         self.folded
             .get(source)
+            .and_then(|folded| folded.get(&occurrence))
             .copied()
             .unwrap_or(self.image_display == ImageDisplay::Collapsed)
     }
 
     /// Folds or unfolds the image of the line with the source under its "image ⌄" label.
     pub fn toggle_image(&mut self, source: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let folded = !self.image_folded(source);
-        self.folded.insert(source.to_owned(), folded);
+        self.toggle_image_occurrence(source, 0, window, cx);
+    }
+
+    fn toggle_image_occurrence(
+        &mut self,
+        source: &str,
+        occurrence: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let folded = !self.image_occurrence_folded(source, occurrence);
+        self.folded
+            .entry(source.to_owned())
+            .or_default()
+            .insert(occurrence, folded);
         self.rendered = None;
         self.render_markdown(window, cx);
         cx.notify();
@@ -562,7 +591,7 @@ impl ThreadView {
 
     /// Keeps the image as an asset of the thread, then puts its line in the draft.
     fn attach_image(
-        &self,
+        &mut self,
         bytes: Vec<u8>,
         format: ImageFormat,
         window: &Window,
@@ -574,17 +603,29 @@ impl ThreadView {
                 .update(cx, |store, cx| store.report(UNSUPPORTED_IMAGE, cx));
             return;
         };
+        self.pending_image_saves += 1;
         let image = Arc::new(Image::from_bytes(format, bytes.clone()));
         let saved = self.store.read(cx).save_image(bytes, media_type);
         cx.spawn_in(window, async move |this, cx| {
             let saved = saved.await;
-            this.update_in(cx, |this, window, cx| match flatten(saved) {
-                Ok(block) => {
-                    let line = composer::image_line(&block.asset);
-                    this.images.insert(asset_source(&block.asset), image);
-                    this.insert_line(&line, window, cx);
+            this.update_in(cx, |this, window, cx| {
+                this.pending_image_saves -= 1;
+                match flatten(saved) {
+                    Ok(block) => {
+                        let line = composer::image_line(&block.asset);
+                        this.images.insert(asset_source(&block.asset), image);
+                        this.insert_line(&line, window, cx);
+                    }
+                    Err(error) => {
+                        this.send_after_image_save = None;
+                        this.store.update(cx, |store, cx| store.report(&error, cx));
+                    }
                 }
-                Err(error) => this.store.update(cx, |store, cx| store.report(&error, cx)),
+                if this.pending_image_saves == 0
+                    && let Some(send) = this.send_after_image_save.take()
+                {
+                    this.submit_draft(send, window, cx);
+                }
             })
             .ok();
         })
@@ -667,16 +708,26 @@ impl ThreadView {
             self.send_edit(window, cx);
             return;
         }
-        if let Some(text) = self.take_draft(window, cx) {
-            self.store.update(cx, |store, cx| store.send(text, cx));
-        }
+        self.submit_draft(DraftSend::Normal, window, cx);
     }
 
     /// Sends the draft now, cancelling the turn under way (D16).
     pub fn send_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = self.take_draft(window, cx) {
-            self.store.update(cx, |store, cx| store.send_now(text, cx));
+        self.submit_draft(DraftSend::Now, window, cx);
+    }
+
+    fn submit_draft(&mut self, send: DraftSend, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending_image_saves > 0 {
+            self.send_after_image_save = Some(send);
+            return;
         }
+        let text = self.take_draft(window, cx);
+        self.store.update(cx, |store, cx| match (send, text) {
+            (DraftSend::Normal, Some(text)) => store.send(text, cx),
+            (DraftSend::Now, Some(text)) => store.send_now(text, cx),
+            (DraftSend::Fork, text) => store.send_to_fork(text, cx),
+            _ => {}
+        });
     }
 
     /// Answers the request of the card with the choice, and opens the page a question asks for.
@@ -742,9 +793,7 @@ impl ThreadView {
         if self.editing.is_some() {
             return;
         }
-        let text = self.take_draft(window, cx);
-        self.store
-            .update(cx, |store, cx| store.send_to_fork(text, cx));
+        self.submit_draft(DraftSend::Fork, window, cx);
         cx.notify();
     }
 
@@ -1079,18 +1128,22 @@ impl ThreadView {
             ));
         }
         let thumbnail = self.image_display == ImageDisplay::Thumbnail;
+        let mut occurrences = HashMap::new();
         for line in &plan.images {
             let source = image_source(&text[line.clone()]);
+            let occurrence = occurrences.entry(source).or_insert(0);
             blocks.push((
                 line.clone(),
                 BlockKind::Image {
                     image: self.images.get(source).cloned(),
-                    folded: self.image_folded(source),
+                    folded: self.image_occurrence_folded(source, *occurrence),
                     thumbnail,
                     source: source.into(),
+                    occurrence: *occurrence,
                     view: view.clone(),
                 },
             ));
+            *occurrence += 1;
         }
         for (line, label) in &plan.attachments {
             let label = SharedString::from(text[label.clone()].to_owned());
@@ -1507,6 +1560,7 @@ enum BlockKind {
         /// A small preview in place of the image at the column's width.
         thumbnail: bool,
         source: SharedString,
+        occurrence: usize,
         view: WeakEntity<ThreadView>,
     },
     /// A text the person attached, as a chip with its name and size.
@@ -1626,6 +1680,7 @@ fn block_properties(
             folded,
             thumbnail,
             source,
+            occurrence,
             view,
         } => {
             let rows = match (folded || image.is_none(), thumbnail) {
@@ -1638,6 +1693,7 @@ fn block_properties(
                 folded,
                 rows,
                 source,
+                occurrence,
             };
             (
                 replace,
@@ -1733,6 +1789,7 @@ struct ShownImage {
     /// The rows below the label the image takes: the thumbnail's or the full image's.
     rows: u8,
     source: SharedString,
+    occurrence: usize,
 }
 
 fn render_image(
@@ -1742,13 +1799,22 @@ fn render_image(
 ) -> AnyElement {
     let view = view.clone();
     let source = shown.source.clone();
+    let occurrence = shown.occurrence;
     let thumbnail = shown.rows == THUMBNAIL_ROWS;
     v_flex()
         .pl(cx.margins.gutter.full_width())
         .child(
             h_flex()
-                .id(ElementId::Name(format!("image-toggle-{source}").into()))
-                .debug_selector(|| "image-toggle".into())
+                .id(ElementId::Name(
+                    format!("image-toggle-{source}-{occurrence}").into(),
+                ))
+                .debug_selector(move || {
+                    if occurrence == 0 {
+                        "image-toggle".to_owned()
+                    } else {
+                        format!("image-toggle-{}", occurrence + 1)
+                    }
+                })
                 .gap_1()
                 .cursor_pointer()
                 .child(Label::new("image").color(Color::Muted))
@@ -1762,8 +1828,10 @@ fn render_image(
                     .color(Color::Muted),
                 )
                 .on_click(move |_, window, cx| {
-                    view.update(cx, |view, cx| view.toggle_image(&source, window, cx))
-                        .ok();
+                    view.update(cx, |view, cx| {
+                        view.toggle_image_occurrence(&source, occurrence, window, cx);
+                    })
+                    .ok();
                 }),
         )
         .when_some(
@@ -1783,7 +1851,11 @@ fn render_image(
                             } else {
                                 "pasted-image"
                             };
-                            name.to_owned()
+                            if occurrence == 0 {
+                                name.to_owned()
+                            } else {
+                                format!("{name}-{}", occurrence + 1)
+                            }
                         })
                         .mt_2()
                         .max_w(px(width))
