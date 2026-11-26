@@ -660,6 +660,14 @@ impl Runtime {
         self.titles.wait(None).await;
     }
 
+    /// Asks the model for a new title of the thread now ("Regenerate Title", #143), with the
+    /// model of its last turn, and keeps it with the summary, keywords and intents; returns the
+    /// title. A thread with no turn yet, or one whose agent gives its title, is refused with
+    /// [`RuntimeError::TitleNotGenerated`].
+    pub async fn regenerate_thread_title(&self, thread: ThreadId) -> Result<String, RuntimeError> {
+        crate::thread_title::regenerate(&self.inner, thread).await
+    }
+
     pub(crate) async fn wait_title(&self, thread: ThreadId) {
         self.titles.wait(Some(thread)).await;
     }

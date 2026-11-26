@@ -103,6 +103,51 @@ pub fn insert_place(
     Ok(checkout)
 }
 
+/// What a hidden workspace keeps beside its threads, erased in this order once its last thread is
+/// gone (L45): `?1` is the workspace.
+const LEFT_BEHIND: [&str; 12] = [
+    "DELETE FROM mount_files_behind WHERE checkout_id IN
+     (SELECT id FROM checkouts WHERE workspace_id = ?1)",
+    "DELETE FROM mount_files WHERE checkout_id IN
+     (SELECT id FROM checkouts WHERE workspace_id = ?1)",
+    "DELETE FROM mounts WHERE checkout_id IN (SELECT id FROM checkouts WHERE workspace_id = ?1)",
+    "DELETE FROM tree_changes WHERE tree_id IN (SELECT id FROM trees WHERE checkout_id IN
+     (SELECT id FROM checkouts WHERE workspace_id = ?1))",
+    "DELETE FROM blobs WHERE tree_id IN (SELECT id FROM trees WHERE checkout_id IN
+     (SELECT id FROM checkouts WHERE workspace_id = ?1))",
+    "DELETE FROM timelines WHERE tree_id IN (SELECT id FROM trees WHERE checkout_id IN
+     (SELECT id FROM checkouts WHERE workspace_id = ?1))",
+    "DELETE FROM trees WHERE checkout_id IN (SELECT id FROM checkouts WHERE workspace_id = ?1)",
+    "DELETE FROM isolated_checkouts WHERE origin_checkout_id IN
+     (SELECT id FROM checkouts WHERE workspace_id = ?1)",
+    "DELETE FROM thread_isolations WHERE origin_checkout_id IN
+     (SELECT id FROM checkouts WHERE workspace_id = ?1)",
+    "DELETE FROM checkouts WHERE workspace_id = ?1",
+    "DELETE FROM repositories WHERE workspace_id = ?1",
+    "DELETE FROM workspaces WHERE id = ?1",
+];
+
+/// Erases the hidden workspaces of threads without a project that have no thread left (L45),
+/// with their checkout and what the database kept of its folder. The caller removes the folders.
+pub fn erase_left_behind(tx: &Transaction<'_>, workspaces: &[Vec<u8>]) -> Result<(), DbError> {
+    for workspace in workspaces {
+        let used = tx
+            .query_row(
+                "SELECT 1 FROM threads WHERE workspace_id = ?1 LIMIT 1",
+                [workspace],
+                |_| Ok(()),
+            )
+            .optional()?;
+        if used.is_some() {
+            continue;
+        }
+        for statement in LEFT_BEHIND {
+            tx.execute(statement, [workspace])?;
+        }
+    }
+    Ok(())
+}
+
 fn invalid_directory(path: &Path, error: std::io::Error) -> DbError {
     DbError::InvalidDirectory {
         path: path.to_path_buf(),

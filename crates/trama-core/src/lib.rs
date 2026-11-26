@@ -50,7 +50,9 @@ pub use queue::QueuedMessage;
 pub use redaction::Redactions;
 pub use runner::{Runner, RunnerKind};
 pub use settings_change::{ChangedSetting, SettingsChange, SettingsChangeScope};
-pub use thread::{ChildLink, MutationVersion, Thread, ThreadMetadata, ThreadStatus};
+pub use thread::{
+    ChildLink, MergeIndicator, MutationVersion, Thread, ThreadMetadata, ThreadStatus,
+};
 #[cfg(any(test, feature = "test-support"))]
 pub use time::FixedClock;
 pub use time::{Clock, SystemClock, Timestamp};

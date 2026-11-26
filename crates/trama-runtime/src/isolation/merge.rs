@@ -281,7 +281,20 @@ pub async fn merge(
             outcome,
         });
     }
-    Ok(MergeReport { thread, pieces })
+    let report = MergeReport { thread, pieces };
+    let indicator = if report.incomplete() {
+        trama_core::MergeIndicator::Failed
+    } else {
+        trama_core::MergeIndicator::Merged
+    };
+    inner
+        .db
+        .run(move |db| db.set_merge_indicator(thread, Some(indicator)))
+        .await?;
+    inner
+        .events
+        .send(crate::InstanceEvent::ThreadChanged { thread });
+    Ok(report)
 }
 
 /// O merge de um worktree: confere que ele está limpo e roda o `git merge --no-ff`.

@@ -7,8 +7,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use trama_core::{
-    Checkout, QueuedMessage, Thread, ThreadId, ThreadMetadata, ThreadStatus, Timestamp, TurnId,
-    Workspace, WorkspaceId,
+    Checkout, MergeIndicator, QueuedMessage, Thread, ThreadId, ThreadMetadata, ThreadStatus,
+    Timestamp, TurnId, Workspace, WorkspaceId,
 };
 use trama_db::{Db, DbError, Opened, ThreadState, Transcript, WorkspaceAvailability};
 
@@ -27,8 +27,15 @@ pub struct ThreadSummary {
     pub parent: Option<ThreadId>,
     /// What the open turn waits for, if it waits (L18).
     pub waiting_on: Option<WaitingOn>,
-    /// Whether a turn ended after the person last opened the thread (Thread não lida).
+    /// Whether a turn ended after the person last opened the thread (Thread não lida), or the
+    /// person marked it as unread since.
     pub unread: bool,
+    /// Whether the person pinned the thread (#143).
+    pub pinned: bool,
+    /// Whether the person bookmarked the thread to find it later (#143).
+    pub bookmarked: bool,
+    /// How the last merge of the thread's checkout ended, until the person clears it.
+    pub merge: Option<MergeIndicator>,
 }
 
 /// What an open turn waits for before it goes on (L18).
@@ -57,6 +64,9 @@ impl ThreadSummary {
             parent,
             waiting_on,
             unread: state.unread,
+            pinned: state.marks.pinned,
+            bookmarked: state.marks.bookmarked,
+            merge: state.marks.merge,
             thread,
         }
     }
@@ -378,6 +388,68 @@ impl Runtime {
         Ok(())
     }
 
+    /// Pins the thread, or unpins it (#143). Every reader of the instance hears it.
+    pub async fn set_thread_pinned(
+        &self,
+        thread: ThreadId,
+        pinned: bool,
+    ) -> Result<(), RuntimeError> {
+        self.changed(thread, move |db| db.set_thread_pinned(thread, pinned))
+            .await
+    }
+
+    /// Bookmarks the thread to find it later, or removes the bookmark (#143).
+    pub async fn set_thread_bookmarked(
+        &self,
+        thread: ThreadId,
+        bookmarked: bool,
+    ) -> Result<(), RuntimeError> {
+        self.changed(thread, move |db| {
+            db.set_thread_bookmarked(thread, bookmarked)
+        })
+        .await
+    }
+
+    /// Marks the thread as unread (Thread não lida), until the person opens it again (#143).
+    pub async fn mark_thread_unread(&self, thread: ThreadId) -> Result<(), RuntimeError> {
+        self.changed(thread, move |db| db.mark_thread_unread(thread))
+            .await
+    }
+
+    /// Clears the indicator of the thread's last merge ("Clear Merge Indicators", #143).
+    pub async fn clear_merge_indicators(&self, thread: ThreadId) -> Result<(), RuntimeError> {
+        self.changed(thread, move |db| db.set_merge_indicator(thread, None))
+            .await
+    }
+
+    /// Renames the thread (#143). A title with only spaces leaves the thread without one, as
+    /// "Untitled Thread".
+    pub async fn rename_thread(&self, thread: ThreadId, title: String) -> Result<(), RuntimeError> {
+        self.inner
+            .db
+            .write(thread, move |db, version| {
+                db.rename_thread(thread, Some(&title), version)
+            })
+            .await?;
+        self.inner
+            .events
+            .send(InstanceEvent::ThreadChanged { thread });
+        Ok(())
+    }
+
+    /// Runs the change of the thread in the database and tells every reader of the instance.
+    async fn changed(
+        &self,
+        thread: ThreadId,
+        change: impl FnOnce(&mut Db) -> Result<(), DbError> + Send + 'static,
+    ) -> Result<(), RuntimeError> {
+        self.inner.db.run(change).await?;
+        self.inner
+            .events
+            .send(InstanceEvent::ThreadChanged { thread });
+        Ok(())
+    }
+
     /// O resumo, as keywords e os intents que o último pedido de título gravou na thread (H19);
     /// `None` antes do primeiro.
     pub async fn thread_metadata(
@@ -443,6 +515,9 @@ impl Runtime {
     /// apagado. A sessão dos hooks da thread acaba sem o `SessionEnd`, e um arquivo que não sai
     /// fica no disco, com um aviso no log.
     ///
+    /// A thread without a project takes its folder, `threads/<thread>`, and the hidden workspace
+    /// behind it along (L45).
+    ///
     /// Uma thread com checkout isolado leva a cópia junto; com trabalho não mesclado, ela é
     /// recusada com [`RuntimeError::UnmergedWork`], como em [`Runtime::delete_thread_with`] sem
     /// `discard`.
@@ -468,6 +543,9 @@ impl Runtime {
             removed(&transcript, fs::remove_file(&transcript));
             let files = self.inner.instance.thread_files(thread);
             removed(&files, fs::remove_dir_all(&files));
+            // A thread without a project takes its folder along (L45); the others have none.
+            let folder = self.inner.instance.threads().join(thread.to_string());
+            removed(&folder, fs::remove_dir_all(&folder));
             self.inner
                 .events
                 .send(crate::InstanceEvent::ThreadDeleted { thread });

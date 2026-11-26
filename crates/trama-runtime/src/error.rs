@@ -49,6 +49,9 @@ pub enum RuntimeError {
         asset: String,
         reason: String,
     },
+    /// The thread's title was not generated again ("Regenerate Title", #143).
+    #[error("the title of thread {thread} was not generated: {reason}")]
+    TitleNotGenerated { thread: ThreadId, reason: String },
     /// A thread não trabalha num checkout isolado.
     #[error("a thread {thread} não tem checkout isolado")]
     NotIsolated { thread: ThreadId },

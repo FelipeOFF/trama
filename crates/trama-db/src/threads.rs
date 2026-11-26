@@ -24,8 +24,11 @@ pub struct ThreadState {
     pub status: ThreadStatus,
     /// When the usage limit the open turn waits for resets (H07), if it waits.
     pub resume_at: Option<Timestamp>,
-    /// Whether a turn ended after the person last opened the thread (Thread não lida).
+    /// Whether a turn ended after the person last opened the thread (Thread não lida), or the
+    /// person marked it as unread since.
     pub unread: bool,
+    /// What the person keeps on the thread from its menu: pin, bookmark and the merge indicator.
+    pub marks: crate::thread_marks::Marks,
 }
 
 /// A visible thread of the instance, with its parent and its state.
@@ -39,11 +42,15 @@ pub struct ListedThread {
     pub without_project: bool,
 }
 
-/// Whether the thread `{thread}` has a turn that ended after the last one the person saw.
-const UNREAD: &str = "EXISTS (SELECT 1 FROM turns
+/// Whether the thread `{thread}` has a turn that ended after the last one the person saw, or the
+/// person marked it as unread after opening it.
+const UNREAD: &str = "(EXISTS (SELECT 1 FROM turns
      WHERE turns.thread_id = {thread} AND turns.finished_at IS NOT NULL
        AND turns.turn_index > coalesce(
-           (SELECT seen_turn FROM thread_reads WHERE thread_reads.thread_id = {thread}), -1))";
+           (SELECT seen_turn FROM thread_reads WHERE thread_reads.thread_id = {thread}), -1))
+     OR coalesce(
+           (SELECT marked_unread FROM thread_reads WHERE thread_reads.thread_id = {thread}), 0)
+        = 1)";
 
 type LastTurn = (ThreadStatus, Option<Timestamp>);
 
@@ -67,6 +74,7 @@ fn latest_statuses(tx: &Transaction<'_>) -> Result<HashMap<ThreadId, LastTurn>, 
 fn listed_threads(tx: &Transaction<'_>) -> Result<Vec<ListedThread>, DbError> {
     let mut statuses = latest_statuses(tx)?;
     let unread = UNREAD.replace("{thread}", "threads.id");
+    let marks = crate::thread_marks::MARKS.replace("{thread}", "threads.id");
     let without_project =
         crate::no_project::WITHOUT_PROJECT.replace("{workspace}", "threads.workspace_id");
     let mut statement = tx.prepare(&format!(
@@ -74,7 +82,7 @@ fn listed_threads(tx: &Transaction<'_>) -> Result<Vec<ListedThread>, DbError> {
                 coalesce(
                     (SELECT parent_thread_id FROM thread_children WHERE thread_id = threads.id),
                     (SELECT parent_thread_id FROM thread_forks WHERE thread_id = threads.id)),
-                {unread}, {without_project}
+                {unread}, {without_project}, {marks}
          FROM threads WHERE archived = 0 ORDER BY created_at DESC, id DESC"
     ))?;
     let rows = statement.query_map([], |row| {
@@ -83,10 +91,11 @@ fn listed_threads(tx: &Transaction<'_>) -> Result<Vec<ListedThread>, DbError> {
             row.get::<_, Option<Vec<u8>>>(9)?,
             row.get::<_, bool>(10)?,
             row.get::<_, bool>(11)?,
+            crate::thread_marks::Marks::read(row, 12)?,
         ))
     })?;
     rows.map(|row| {
-        let (raw, parent, unread, without_project) = row?;
+        let (raw, parent, unread, without_project, marks) = row?;
         let thread = raw.into_thread()?;
         let (status, resume_at) = statuses
             .remove(&thread.id)
@@ -99,6 +108,7 @@ fn listed_threads(tx: &Transaction<'_>) -> Result<Vec<ListedThread>, DbError> {
                 status,
                 resume_at,
                 unread,
+                marks,
             },
             without_project,
         })
@@ -234,8 +244,9 @@ pub fn claim_version(
 
 /// O que a thread apagada leva junto, na ordem em que as referências deixam apagar: cada statement
 /// recebe a lista das threads apagadas em `{list}`.
-const ERASED: [&str; 30] = [
+const ERASED: [&str; 31] = [
     "DELETE FROM thread_reads WHERE thread_id IN ({list})",
+    "DELETE FROM thread_marks WHERE thread_id IN ({list})",
     "DELETE FROM thread_state_blocks WHERE thread_id IN ({list})",
     "DELETE FROM isolated_checkouts WHERE thread_id IN ({list})",
     "DELETE FROM external_edit_writes WHERE thread_id IN ({list})",
@@ -348,15 +359,20 @@ impl Db {
                 Some(turn) => turn.thread_status()?.1,
                 None => (ThreadStatus::Idle, None),
             };
-            let unread = tx.query_row(
-                &format!("SELECT {}", UNREAD.replace("{thread}", "?1")),
+            let (unread, marks) = tx.query_row(
+                &format!(
+                    "SELECT {}, {}",
+                    UNREAD.replace("{thread}", "?1"),
+                    crate::thread_marks::MARKS.replace("{thread}", "?1")
+                ),
                 [thread.as_bytes()],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, crate::thread_marks::Marks::read(row, 1)?)),
             )?;
             Ok(ThreadState {
                 status,
                 resume_at,
                 unread,
+                marks,
             })
         })
     }
@@ -388,16 +404,17 @@ impl Db {
                 ReadThrough::Snapshot(seen) => (false, seen),
             };
             tx.execute(
-                "INSERT INTO thread_reads (thread_id, opened_at, seen_turn)
+                "INSERT INTO thread_reads (thread_id, opened_at, seen_turn, marked_unread)
                  VALUES (?1, ?2, CASE WHEN ?3 THEN (
                      SELECT max(turn_index) FROM turns
                      WHERE thread_id = ?1 AND finished_at IS NOT NULL
                  ) ELSE (
                      SELECT turn_index FROM turns
                      WHERE id = ?4 AND thread_id = ?1 AND finished_at IS NOT NULL
-                 ) END)
+                 ) END, 0)
                  ON CONFLICT (thread_id) DO UPDATE
                  SET opened_at = excluded.opened_at,
+                     marked_unread = 0,
                      seen_turn = CASE
                          WHEN excluded.seen_turn > coalesce(thread_reads.seen_turn, -1)
                          THEN excluded.seen_turn ELSE thread_reads.seen_turn END",
@@ -577,9 +594,18 @@ impl Db {
                     });
                 }
             }
+            let hidden = batch::select(
+                tx,
+                "SELECT DISTINCT workspace_id FROM threads WHERE id IN ({list})
+                 AND workspace_id IN (SELECT workspace_id FROM no_project_workspaces)",
+                &[],
+                &values,
+                |row| row.get::<_, Vec<u8>>(0),
+            )?;
             for statement in ERASED {
                 batch::execute(tx, statement, &[], &values)?;
             }
+            crate::no_project::erase_left_behind(tx, &hidden)?;
             crate::external_edits::collect(tx)?;
             Ok(threads)
         })

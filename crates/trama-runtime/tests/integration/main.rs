@@ -91,6 +91,7 @@ mod stream_redaction;
 mod system_prompt;
 mod terminal;
 mod thread_attention;
+mod thread_menu;
 mod thread_title;
 mod threads;
 mod token_redaction;

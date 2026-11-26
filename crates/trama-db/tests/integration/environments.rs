@@ -81,6 +81,7 @@ fn the_migration_runs_on_an_existing_database_and_keeps_its_data() {
     conn.execute_batch(
         "DROP TABLE thread_forks;
          DROP TABLE no_project_workspaces;
+         DROP TABLE thread_marks;
          DROP TABLE thread_reads;
          DROP TABLE thread_state_blocks;
          DROP TABLE external_edit_writes;

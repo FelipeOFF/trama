@@ -157,6 +157,57 @@ async fn generate(
     Ok(())
 }
 
+/// Generates the thread's title, summary, keywords and intents again, on demand ("Regenerate
+/// Title", #143), with the model of the thread's last turn, and returns the new title. A thread
+/// with no turn yet, or one whose title comes from its agent, is refused.
+pub async fn regenerate(inner: &Inner, thread: ThreadId) -> Result<String, RuntimeError> {
+    let refused = |reason: &str| RuntimeError::TitleNotGenerated {
+        thread,
+        reason: reason.to_owned(),
+    };
+    let last = inner
+        .db
+        .run(move |db| Ok(db.load_transcript(thread)?.turns.pop()))
+        .await?;
+    let Some(last) = last else {
+        return Err(refused("the thread has no conversation yet"));
+    };
+    let sent = last.turn.model;
+    let material = inner.db.run(move |db| gather(db, thread)).await?;
+    let settings = inner.live_settings(material.workspace_root.as_deref())?;
+    if sent.provider_id == crate::claude_agent::PROVIDER
+        || agents::external(&settings, &sent.provider_id)?
+    {
+        return Err(refused("the agent of the thread gives its title"));
+    }
+    let failed = |error: Failed| match error {
+        Failed::Runtime(error) => error,
+        other => refused(&other.to_string()),
+    };
+    let model = choose(inner, &settings, &sent, SentModel::Unprepared)
+        .await
+        .map_err(failed)?
+        .ok_or_else(|| refused("no model accepts the title request"))?;
+    let (title, metadata) = ask(inner, thread, &model, &material)
+        .await
+        .map_err(failed)?;
+    let request = material.request;
+    let kept = title.clone();
+    let saved = inner
+        .db
+        .write(thread, move |db, version| {
+            db.save_thread_metadata(thread, request, &kept, &metadata, version)
+        })
+        .await?;
+    if saved.is_none() {
+        return Err(refused("a newer title request saved first"));
+    }
+    inner
+        .events
+        .send(crate::InstanceEvent::ThreadChanged { thread });
+    Ok(title)
+}
+
 /// O que o pedido leva da thread.
 struct Material {
     /// O número do pedido, que decide quem grava quando dois terminam fora de ordem.

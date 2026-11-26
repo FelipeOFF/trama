@@ -59,6 +59,7 @@ fn the_upgrade_counts_the_threads_that_exist_as_read() {
     conn.execute_batch(
         "DROP TABLE thread_forks;
          DROP TABLE no_project_workspaces;
+         DROP TABLE thread_marks;
          DROP TABLE thread_reads;
          DELETE FROM schema_migrations WHERE version > 35;
          PRAGMA user_version = 35;",
