@@ -106,10 +106,16 @@ impl TramaWindow {
         if open.row.id != thread || !store.loaded() || open.read == ReadTranscript::Through(seen) {
             return;
         }
+        let opening = open.read == ReadTranscript::Loading;
         open.read = ReadTranscript::Through(seen);
         let runtime = self.host.runtime().clone();
         drop(self.host.spawn(async move {
-            if let Err(error) = runtime.mark_thread_seen(thread, seen).await {
+            let result = if opening {
+                runtime.mark_thread_seen(thread, seen).await
+            } else {
+                runtime.mark_thread_view_updated(thread, seen).await
+            };
+            if let Err(error) = result {
                 tracing::warn!(%thread, %error, "the thread could not be marked as read");
             }
         }));

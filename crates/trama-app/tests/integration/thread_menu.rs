@@ -18,7 +18,11 @@ fn row(thread: ThreadId) -> String {
 
 /// Opens the thread's menu with a right click on its row.
 fn open_menu(cx: &mut VisualTestContext, thread: ThreadId) {
-    let at = bounds(cx, row(thread)).center();
+    open_row_menu(cx, row(thread));
+}
+
+fn open_row_menu(cx: &mut VisualTestContext, selector: String) {
+    let at = bounds(cx, selector).center();
     cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
     cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
     until(cx, |cx| shows(cx, "sidebar-thread-menu".to_owned()));
@@ -205,6 +209,20 @@ fn rename_edits_the_title_in_the_row(cx: &mut gpui::TestAppContext) {
     cx.simulate_keystrokes("escape");
     until(cx, |cx| !shows(cx, format!("thread-rename-{thread}")));
     assert_eq!(title_of(&window, thread, cx), "Port the parser");
+
+    choose(cx, thread, MenuItem::Bookmark);
+    let bookmark = format!("bookmark-thread-{thread}");
+    until(cx, |cx| shows(cx, bookmark.clone()));
+    click(cx, "section-projects");
+    until(cx, |cx| !shows(cx, row(thread)));
+    open_row_menu(cx, bookmark);
+    click(cx, MenuItem::Rename.selector());
+    until(cx, |cx| shows(cx, format!("thread-rename-{thread}")));
+    cx.simulate_input("Review the parser");
+    cx.simulate_keystrokes("enter");
+    until(cx, |cx| {
+        title_of(&window, thread, cx) == "Review the parser"
+    });
 }
 
 #[gpui::test]
@@ -288,7 +306,7 @@ fn copy_options_copy_the_title_the_content_and_the_json(cx: &mut gpui::TestAppCo
 fn view_details_shows_the_thread_details(cx: &mut gpui::TestAppContext) {
     let env = Env::new();
     env.server.reply(answer("All green."));
-    let thread = env.answered("Check the build");
+    let thread = env.answered("<example>Check the build</example>");
     let (window, cx) = env.open(cx);
 
     choose(cx, thread, MenuItem::ViewDetails);
@@ -339,11 +357,15 @@ fn archive_takes_the_thread_out_of_the_sidebar(cx: &mut gpui::TestAppContext) {
     let kept = env.answered("Keep");
     env.server.reply(answer("Done."));
     let thread = env.answered("Check the build");
-    let (_window, cx) = env.open(cx);
+    let (window, cx) = env.open(cx);
+    click(cx, &row(thread));
 
     choose(cx, thread, MenuItem::Archive);
 
     until(cx, |cx| !shows(cx, row(thread)));
+    until(cx, |cx| {
+        window.read_with(cx, |window, cx| window.sidebar().read(cx).selected()) == Some(kept)
+    });
     assert!(shows(cx, row(kept)));
     assert!(db(&env).thread(thread).unwrap().archived);
 }
@@ -429,6 +451,15 @@ fn a_subthread_is_not_deleted_and_the_notice_says_why(cx: &mut gpui::TestAppCont
     ));
     click(cx, "dialog-cancel");
     until(cx, |cx| !shows(cx, "thread-notice".to_owned()));
+
+    choose(cx, parent, MenuItem::Archive);
+    until(cx, |cx| !shows(cx, row(parent)));
+    choose(cx, child.id, MenuItem::Delete);
+    until(cx, |cx| shows(cx, "thread-notice".to_owned()));
+    assert!(
+        matches!(dialog(&window, cx), Some(Dialog::Notice { message, .. })
+        if message == trama_app::sidebar::SUBTHREAD_DELETE_MESSAGE)
+    );
     assert!(db.thread(child.id).is_ok());
 }
 

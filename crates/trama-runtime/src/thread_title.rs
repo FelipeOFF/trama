@@ -165,15 +165,10 @@ pub async fn regenerate(inner: &Inner, thread: ThreadId) -> Result<String, Runti
         thread,
         reason: reason.to_owned(),
     };
-    let last = inner
-        .db
-        .run(move |db| Ok(db.load_transcript(thread)?.turns.pop()))
-        .await?;
-    let Some(last) = last else {
+    let material = inner.db.run(move |db| gather(db, thread)).await?;
+    let Some(sent) = &material.last_model else {
         return Err(refused("the thread has no conversation yet"));
     };
-    let sent = last.turn.model;
-    let material = inner.db.run(move |db| gather(db, thread)).await?;
     let settings = inner.live_settings(material.workspace_root.as_deref())?;
     if sent.provider_id == crate::claude_agent::PROVIDER
         || agents::external(&settings, &sent.provider_id)?
@@ -184,7 +179,7 @@ pub async fn regenerate(inner: &Inner, thread: ThreadId) -> Result<String, Runti
         Failed::Runtime(error) => error,
         other => refused(&other.to_string()),
     };
-    let model = choose(inner, &settings, &sent, SentModel::Unprepared)
+    let model = choose(inner, &settings, sent, SentModel::Unprepared)
         .await
         .map_err(failed)?
         .ok_or_else(|| refused("no model accepts the title request"))?;
@@ -200,7 +195,9 @@ pub async fn regenerate(inner: &Inner, thread: ThreadId) -> Result<String, Runti
         })
         .await?;
     if saved.is_none() {
-        return Err(refused("a newer title request saved first"));
+        return Err(refused(
+            "the title was updated while the model was generating it",
+        ));
     }
     inner
         .events
@@ -212,6 +209,7 @@ pub async fn regenerate(inner: &Inner, thread: ThreadId) -> Result<String, Runti
 struct Material {
     /// O número do pedido, que decide quem grava quando dois terminam fora de ordem.
     request: u64,
+    last_model: Option<ModelRef>,
     workspace_root: Option<PathBuf>,
     conversation: String,
     repositories: Vec<String>,
@@ -225,8 +223,13 @@ struct Material {
 /// de um pedido menor.
 fn gather(db: &mut Db, thread: ThreadId) -> Result<Material, DbError> {
     let request = db.request_thread_metadata(thread)?;
-    let record = db.thread(thread)?;
-    let conversation = conversation(&db.load_transcript(thread)?, &db.queue(thread)?);
+    let transcript = db.load_transcript(thread)?;
+    let workspace = transcript.thread.workspace_id;
+    let last_model = transcript
+        .turns
+        .last()
+        .map(|record| record.turn.model.clone());
+    let conversation = conversation(&transcript, &db.queue(thread)?);
     let scope = db.thread_scope(thread)?;
     let repositories = scope
         .repositories
@@ -234,7 +237,7 @@ fn gather(db: &mut Db, thread: ThreadId) -> Result<Material, DbError> {
         .filter_map(|listed| name(&scope.root, &listed.repository.path))
         .collect();
     let siblings = db
-        .list_threads(record.workspace_id, false)?
+        .list_threads(workspace, false)?
         .into_iter()
         .filter(|sibling| sibling.id != thread)
         .filter_map(|sibling| sibling.title)
@@ -242,7 +245,8 @@ fn gather(db: &mut Db, thread: ThreadId) -> Result<Material, DbError> {
         .collect();
     Ok(Material {
         request,
-        workspace_root: db.workspace_root(record.workspace_id)?,
+        last_model,
+        workspace_root: db.workspace_root(workspace)?,
         conversation,
         repositories,
         siblings,

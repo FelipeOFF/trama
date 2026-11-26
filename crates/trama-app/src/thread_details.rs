@@ -4,6 +4,7 @@
 //! statistics of its transcript, its model, tokens and cost, and the metadata the title request
 //! generated.
 
+use trama_core::external::{ExternalBlock, ExternalContent, MessageKind};
 use trama_core::{ContentBlock, Role, ThreadId, ThreadMetadata, ThreadStatus, Timestamp};
 use trama_runtime::{Runtime, RuntimeError, Transcript};
 
@@ -31,14 +32,47 @@ struct Statistics {
     characters: usize,
 }
 
+impl Statistics {
+    fn count_block(&mut self, role: Role, block: &ContentBlock) {
+        match block {
+            ContentBlock::Text { text }
+                if role != Role::User || !crate::transcript::is_notice(text) =>
+            {
+                self.characters += text.chars().count();
+            }
+            ContentBlock::Thinking(_) => self.thinking_blocks += 1,
+            ContentBlock::ToolUse { .. } | ContentBlock::External(ExternalBlock::ToolCall(_)) => {
+                self.tool_calls += 1;
+            }
+            ContentBlock::External(ExternalBlock::Message(message)) => match message.kind {
+                MessageKind::Thought => self.thinking_blocks += 1,
+                MessageKind::Agent => {
+                    self.characters += message
+                        .content
+                        .iter()
+                        .map(|block| match block {
+                            ExternalContent::Text { text } => text.chars().count(),
+                            _ => 0,
+                        })
+                        .sum::<usize>();
+                }
+                MessageKind::User => {}
+            },
+            _ => {}
+        }
+    }
+}
+
 fn statistics(transcript: &Transcript) -> Statistics {
     let mut counted = Statistics::default();
     for message in transcript.turns.iter().flat_map(|record| &record.messages) {
         match message.role {
             Role::User
-                if message.content.iter().any(
-                    |block| matches!(block, ContentBlock::Text { text } if !text.starts_with('<')),
-                ) =>
+                if message.content.iter().any(|block| match block {
+                    ContentBlock::Text { text } => !crate::transcript::is_notice(text),
+                    ContentBlock::Image(_) | ContentBlock::Attachment(_) => true,
+                    _ => false,
+                }) =>
             {
                 counted.user_messages += 1;
             }
@@ -46,12 +80,7 @@ fn statistics(transcript: &Transcript) -> Statistics {
             _ => {}
         }
         for block in &message.content {
-            match block {
-                ContentBlock::Text { text } => counted.characters += text.chars().count(),
-                ContentBlock::Thinking(_) => counted.thinking_blocks += 1,
-                ContentBlock::ToolUse { .. } => counted.tool_calls += 1,
-                _ => {}
-            }
+            counted.count_block(message.role, block);
         }
     }
     counted
@@ -78,10 +107,17 @@ impl ThreadDetails {
     pub async fn load(runtime: &Runtime, thread: ThreadId) -> Result<Self, RuntimeError> {
         let transcript = runtime.transcript(thread).await?;
         let project = runtime.thread_project(thread).await?;
-        let checkout = runtime.thread_checkout(thread).await?;
+        let place = if let Some(project) = project {
+            let root = match runtime.thread_isolation(thread).await? {
+                Some(isolation) if isolation.is_live() => isolation.root,
+                _ => runtime.thread_checkout(thread).await?.root,
+            };
+            Some((project.name, root.display().to_string()))
+        } else {
+            None
+        };
         let metadata = runtime.thread_metadata(thread).await?;
         let usage = runtime.thread_usage_report(thread, None).await?;
-        let place = project.map(|project| (project.name, checkout.root.display().to_string()));
         let cost = usage
             .total
             .costs

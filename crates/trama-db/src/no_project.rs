@@ -4,13 +4,13 @@
 use std::fs;
 use std::path::Path;
 
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{OptionalExtension, ToSql, Transaction, params};
 use trama_core::{CheckoutId, Thread, ThreadId, Timestamp, WorkspaceId};
 
 use crate::marker::Kind;
 use crate::threads::insert_thread;
 use crate::workspaces::{self, Marking, NewCheckout, Seen};
-use crate::{Db, DbError};
+use crate::{Db, DbError, batch};
 
 /// The name of the workspace behind a thread without a project; the person never sees it.
 const WORKSPACE_NAME: &str = "No Project";
@@ -104,46 +104,50 @@ pub fn insert_place(
 }
 
 /// What a hidden workspace keeps beside its threads, erased in this order once its last thread is
-/// gone (L45): `?1` is the workspace.
+/// gone (L45): `{list}` contains their workspace IDs.
 const LEFT_BEHIND: [&str; 12] = [
     "DELETE FROM mount_files_behind WHERE checkout_id IN
-     (SELECT id FROM checkouts WHERE workspace_id = ?1)",
+     (SELECT id FROM checkouts WHERE workspace_id IN ({list}))",
     "DELETE FROM mount_files WHERE checkout_id IN
-     (SELECT id FROM checkouts WHERE workspace_id = ?1)",
-    "DELETE FROM mounts WHERE checkout_id IN (SELECT id FROM checkouts WHERE workspace_id = ?1)",
+     (SELECT id FROM checkouts WHERE workspace_id IN ({list}))",
+    "DELETE FROM mounts WHERE checkout_id IN (SELECT id FROM checkouts WHERE workspace_id IN ({list}))",
     "DELETE FROM tree_changes WHERE tree_id IN (SELECT id FROM trees WHERE checkout_id IN
-     (SELECT id FROM checkouts WHERE workspace_id = ?1))",
+     (SELECT id FROM checkouts WHERE workspace_id IN ({list})))",
     "DELETE FROM blobs WHERE tree_id IN (SELECT id FROM trees WHERE checkout_id IN
-     (SELECT id FROM checkouts WHERE workspace_id = ?1))",
+     (SELECT id FROM checkouts WHERE workspace_id IN ({list})))",
     "DELETE FROM timelines WHERE tree_id IN (SELECT id FROM trees WHERE checkout_id IN
-     (SELECT id FROM checkouts WHERE workspace_id = ?1))",
-    "DELETE FROM trees WHERE checkout_id IN (SELECT id FROM checkouts WHERE workspace_id = ?1)",
+     (SELECT id FROM checkouts WHERE workspace_id IN ({list})))",
+    "DELETE FROM trees WHERE checkout_id IN (SELECT id FROM checkouts WHERE workspace_id IN ({list}))",
     "DELETE FROM isolated_checkouts WHERE origin_checkout_id IN
-     (SELECT id FROM checkouts WHERE workspace_id = ?1)",
+     (SELECT id FROM checkouts WHERE workspace_id IN ({list}))",
     "DELETE FROM thread_isolations WHERE origin_checkout_id IN
-     (SELECT id FROM checkouts WHERE workspace_id = ?1)",
-    "DELETE FROM checkouts WHERE workspace_id = ?1",
-    "DELETE FROM repositories WHERE workspace_id = ?1",
-    "DELETE FROM workspaces WHERE id = ?1",
+     (SELECT id FROM checkouts WHERE workspace_id IN ({list}))",
+    "DELETE FROM checkouts WHERE workspace_id IN ({list})",
+    "DELETE FROM repositories WHERE workspace_id IN ({list})",
+    "DELETE FROM workspaces WHERE id IN ({list})",
 ];
 
 /// Erases the hidden workspaces of threads without a project that have no thread left (L45),
 /// with their checkout and what the database kept of its folder. The caller removes the folders.
 pub fn erase_left_behind(tx: &Transaction<'_>, workspaces: &[Vec<u8>]) -> Result<(), DbError> {
-    for workspace in workspaces {
-        let used = tx
-            .query_row(
-                "SELECT 1 FROM threads WHERE workspace_id = ?1 LIMIT 1",
-                [workspace],
-                |_| Ok(()),
-            )
-            .optional()?;
-        if used.is_some() {
-            continue;
-        }
-        for statement in LEFT_BEHIND {
-            tx.execute(statement, [workspace])?;
-        }
+    let values: Vec<&dyn ToSql> = workspaces
+        .iter()
+        .map(|workspace| workspace as &dyn ToSql)
+        .collect();
+    let empty: Vec<Vec<u8>> = batch::select(
+        tx,
+        "SELECT id FROM workspaces WHERE id IN ({list})
+         AND NOT EXISTS (SELECT 1 FROM threads WHERE workspace_id = workspaces.id)",
+        &[],
+        &values,
+        |row| row.get(0),
+    )?;
+    let values: Vec<&dyn ToSql> = empty
+        .iter()
+        .map(|workspace| workspace as &dyn ToSql)
+        .collect();
+    for statement in LEFT_BEHIND {
+        batch::execute(tx, statement, &[], &values)?;
     }
     Ok(())
 }

@@ -129,5 +129,5 @@ fn upgrading_from_version_eight_keeps_turns_and_adds_the_pending_migrations() {
         .collect();
     assert_eq!(migrations, expected);
     assert_eq!(migrations[0], (9, "model_effort".to_owned()));
-    assert_eq!(migrations.last(), Some(&(41, "thread_marks".to_owned())));
+    assert!(migrations.contains(&(41, "thread_marks".to_owned())));
 }

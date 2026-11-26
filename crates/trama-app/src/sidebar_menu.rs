@@ -141,11 +141,13 @@ pub(super) struct ThreadMenu {
     pub thread: ThreadId,
     pub position: Point<Pixels>,
     pub copy_open: bool,
+    pub bookmark: bool,
 }
 
 /// The title the person is typing in the row ("Rename").
 pub(super) struct Rename {
     pub thread: ThreadId,
+    pub bookmark: bool,
     pub editor: Entity<Editor>,
     _blur: Subscription,
 }
@@ -165,6 +167,7 @@ impl Sidebar {
         &mut self,
         thread: ThreadId,
         position: Point<Pixels>,
+        bookmark: bool,
         cx: &mut Context<Self>,
     ) {
         self.new_thread_menu = None;
@@ -172,6 +175,7 @@ impl Sidebar {
             thread,
             position,
             copy_open: false,
+            bookmark,
         });
         cx.notify();
     }
@@ -217,10 +221,10 @@ impl Sidebar {
             cx.notify();
             return;
         }
-        self.thread_menu = None;
+        let bookmark = self.thread_menu.take().is_some_and(|menu| menu.bookmark);
         cx.notify();
         match item {
-            MenuItem::Rename => self.start_rename(&row, window, cx),
+            MenuItem::Rename => self.start_rename(&row, bookmark, window, cx),
             MenuItem::RegenerateTitle => self.regenerate_title(thread, cx),
             MenuItem::Fork => cx.emit(SidebarEvent::Fork(thread)),
             MenuItem::Review => cx.emit(SidebarEvent::Review(thread)),
@@ -266,11 +270,17 @@ impl Sidebar {
                 "Could not clear merge indicators",
                 cx,
             ),
-            _ => self.run(
-                async move { runtime.archive_thread(thread).await.map(drop) },
+            MenuItem::Archive => self.run_reporting(
+                async move { runtime.archive_thread(thread).await },
                 "Could not archive thread",
+                |sidebar, warnings, cx| {
+                    if !warnings.is_empty() {
+                        sidebar.notice("Archive", warnings.join("\n"), cx);
+                    }
+                },
                 cx,
             ),
+            _ => {}
         }
     }
 
@@ -281,12 +291,23 @@ impl Sidebar {
         failure: &'static str,
         cx: &Context<Self>,
     ) {
+        self.run_reporting(change, failure, |_, (), _| {}, cx);
+    }
+
+    fn run_reporting<T: Send + 'static>(
+        &self,
+        change: impl Future<Output = Result<T, trama_runtime::RuntimeError>> + Send + 'static,
+        failure: &'static str,
+        success: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+        cx: &Context<Self>,
+    ) {
         let done = self.host.spawn(change);
         cx.spawn(async move |this, cx| {
             let result = done.await;
             this.update(cx, |this, cx| {
-                if let Err(error) = settled(result) {
-                    this.notice(failure, error, cx);
+                match settled(result) {
+                    Ok(value) => success(this, value, cx),
+                    Err(error) => this.notice(failure, error, cx),
                 }
                 this.reload(cx);
             })
@@ -341,7 +362,13 @@ impl Sidebar {
         );
     }
 
-    fn start_rename(&mut self, row: &ThreadRow, window: &mut Window, cx: &mut Context<Self>) {
+    fn start_rename(
+        &mut self,
+        row: &ThreadRow,
+        bookmark: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let title = row.title.clone();
         let editor = cx.new(|cx| {
             let mut editor = Editor::single_line(window, cx);
@@ -354,6 +381,7 @@ impl Sidebar {
         let blur = cx.on_blur(&focus, window, |this, _, cx| this.cancel_rename(cx));
         self.rename = Some(Rename {
             thread: row.id,
+            bookmark,
             editor,
             _blur: blur,
         });

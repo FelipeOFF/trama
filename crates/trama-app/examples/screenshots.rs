@@ -201,7 +201,7 @@ fn menu_screens(
         Ok(())
     };
     sidebar(cx, &|sidebar, _, cx| {
-        sidebar.open_thread_menu(thread, at, cx);
+        sidebar.open_thread_menu(thread, at, false, cx);
     })?;
     wait(cx, window, |window, cx| {
         !window.sidebar().read(cx).thread_menu_items().is_empty()

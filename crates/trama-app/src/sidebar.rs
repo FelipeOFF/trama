@@ -272,7 +272,6 @@ impl Sidebar {
             if !self.settings.is_collapsed(BOOKMARKS_GROUP) {
                 rows.extend(bookmarked.into_iter().map(|mut row| {
                     row.depth = 0;
-                    row.parent = None;
                     row.has_children = false;
                     Row::Bookmark(row)
                 }));
@@ -286,7 +285,7 @@ impl Sidebar {
                 }
             }
         }
-        if !loose.is_empty() {
+        if !self.data.threads.is_empty() {
             rows.push(Row::Section("Threads"));
             if !self.settings.is_collapsed(THREADS_GROUP) {
                 self.thread_rows(&loose, &mut rows);
@@ -308,7 +307,7 @@ impl Sidebar {
     fn thread_rows(&self, threads: &[ThreadRow], rows: &mut Vec<Row>) {
         let mut hidden: HashSet<ThreadId> = HashSet::new();
         for thread in threads {
-            if let Some(parent) = thread.parent
+            if let Some(parent) = thread.parent.filter(|_| thread.depth > 0)
                 && (hidden.contains(&parent) || !self.expanded.contains(&parent))
             {
                 hidden.insert(thread.id);
@@ -354,14 +353,19 @@ impl Sidebar {
         match read {
             Ok(Ok(data)) => {
                 if data != self.data || !self.loaded {
-                    if self
+                    let removed = self
                         .selected
-                        .is_some_and(|thread| data.thread(thread).is_none())
-                    {
+                        .filter(|thread| data.thread(*thread).is_none());
+                    let neighbor =
+                        removed.and_then(|thread| self.unarchived_neighbor(thread, &data));
+                    if removed.is_some() {
                         self.selected = None;
                     }
                     self.data = data;
                     self.loaded = true;
+                    if let Some(thread) = neighbor {
+                        self.select(thread, cx);
+                    }
                     cx.notify();
                 }
                 for thread in std::mem::take(&mut self.opening) {
@@ -380,6 +384,26 @@ impl Sidebar {
             Ok(Err(error)) => tracing::warn!(%error, "the sidebar could not read the threads"),
             Err(error) => tracing::warn!(%error, "the sidebar's read of the threads stopped"),
         }
+    }
+
+    /// After the selected thread disappears, prefer the next surviving row, then the previous one.
+    fn unarchived_neighbor(&self, thread: ThreadId, data: &SidebarData) -> Option<ThreadId> {
+        let mut seen = HashSet::new();
+        let rows: Vec<_> = self
+            .rows()
+            .into_iter()
+            .filter_map(|row| match row {
+                Row::Thread(row) | Row::Bookmark(row) if seen.insert(row.id) => Some(row.id),
+                _ => None,
+            })
+            .collect();
+        let index = rows.iter().position(|&id| id == thread)?;
+        let remaining: HashSet<_> = data.all_threads().map(|row| row.id).collect();
+        rows[index + 1..]
+            .iter()
+            .chain(rows[..index].iter().rev())
+            .copied()
+            .find(|id| remaining.contains(id))
     }
 
     /// Reads the threads again on every event of the instance; a reader that fell behind reads
@@ -618,7 +642,7 @@ impl Sidebar {
                         })),
                 )
             })
-            .child(self.render_title(&thread, listed))
+            .child(self.render_title(&thread, !listed))
             .children(marks)
             .children(indicator)
             .when(thread.unread && !selected, |this| {
@@ -634,7 +658,7 @@ impl Sidebar {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                    this.open_thread_menu(id, event.position, cx);
+                    this.open_thread_menu(id, event.position, !listed, cx);
                 }),
             )
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -644,12 +668,12 @@ impl Sidebar {
     }
 
     /// The thread's title, the editor while the person renames it, or "Generating title…".
-    fn render_title(&self, thread: &ThreadRow, listed: bool) -> AnyElement {
+    fn render_title(&self, thread: &ThreadRow, bookmark: bool) -> AnyElement {
         let id = thread.id;
         if let Some(rename) = self
             .rename
             .as_ref()
-            .filter(|rename| listed && rename.thread == id)
+            .filter(|rename| rename.bookmark == bookmark && rename.thread == id)
         {
             return div()
                 .debug_selector(move || format!("thread-rename-{id}"))
@@ -794,7 +818,6 @@ fn split_pinned(threads: &[ThreadRow]) -> (Vec<ThreadRow>, Vec<ThreadRow>) {
             under = Some(row.depth);
             let mut moved = row.clone();
             moved.depth = 0;
-            moved.parent = None;
             pinned.push(moved);
         } else {
             rest.push(row.clone());

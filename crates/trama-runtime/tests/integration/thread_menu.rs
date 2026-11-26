@@ -6,10 +6,14 @@
 // Assertions and fixture setup fail the test right away.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
 
+use std::sync::Arc;
+use std::time::Duration;
+
 use crate::common;
 
 use common::anthropic::{message_end, message_start, text_block};
-use common::{Env, Reply, TestServer, finish, heard as until};
+use common::{Env, Piece, Reply, TestServer, finish, heard as until};
+use tokio::sync::Notify;
 use trama_core::{MergeIndicator, ThreadId};
 use trama_runtime::{InstanceEvent, Prompt, Runtime, ThreadSummary};
 
@@ -96,6 +100,11 @@ async fn a_thread_marked_unread_stays_unread_until_the_person_opens_it() {
         .turn
         .id;
     env.runtime
+        .mark_thread_view_updated(thread, Some(last))
+        .await
+        .unwrap();
+    assert!(summary(&env.runtime, thread).await.unread);
+    env.runtime
         .mark_thread_seen(thread, Some(last))
         .await
         .unwrap();
@@ -178,6 +187,51 @@ async fn regenerate_title_asks_the_model_for_a_new_title_and_keeps_it() {
         .as_str()
         .unwrap();
     assert!(asked.contains("USER: Hi"), "{asked}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_manual_title_wins_over_a_request_already_in_flight() {
+    let server = TestServer::start().await;
+    server.reply(answer("Done."));
+    server.side_reply(generated("Say hello"));
+    let env = Env::new(&server).await;
+    let thread = answered(&env, "Hi").await;
+    env.runtime.wait_titles().await;
+
+    let release = Arc::new(Notify::new());
+    let mut reply = generated("Old suggestion");
+    reply.body.insert(0, Piece::Wait(Arc::clone(&release)));
+    server.side_reply(reply);
+    let runtime = env.runtime.clone();
+    let generating = tokio::spawn(async move { runtime.regenerate_thread_title(thread).await });
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while server.side_requests().len() < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    env.runtime
+        .rename_thread(thread, "Manual title".to_owned())
+        .await
+        .unwrap();
+    release.notify_one();
+    assert!(matches!(
+        generating.await.unwrap(),
+        Err(trama_runtime::RuntimeError::TitleNotGenerated { .. })
+    ));
+    assert_eq!(
+        summary(&env.runtime, thread).await.thread.title.as_deref(),
+        Some("Manual title")
+    );
+    assert!(env.runtime.thread_metadata(thread).await.unwrap().is_some());
+
+    server.side_reply(generated("New suggestion"));
+    assert_eq!(
+        env.runtime.regenerate_thread_title(thread).await.unwrap(),
+        "New suggestion"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

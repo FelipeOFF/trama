@@ -56,7 +56,7 @@ type LastTurn = (ThreadStatus, Option<Timestamp>);
 
 enum ReadThrough {
     Latest,
-    Snapshot(Option<TurnId>),
+    Snapshot { seen: Option<TurnId>, opening: bool },
 }
 
 fn latest_statuses(tx: &Transaction<'_>) -> Result<HashMap<ThreadId, LastTurn>, DbError> {
@@ -389,7 +389,28 @@ impl Db {
         thread: ThreadId,
         seen: Option<TurnId>,
     ) -> Result<(), DbError> {
-        self.record_thread_read(thread, ReadThrough::Snapshot(seen))
+        self.record_thread_read(
+            thread,
+            ReadThrough::Snapshot {
+                seen,
+                opening: true,
+            },
+        )
+    }
+
+    /// Advances the visible transcript without clearing a manual unread mark.
+    pub fn mark_thread_view_updated(
+        &mut self,
+        thread: ThreadId,
+        seen: Option<TurnId>,
+    ) -> Result<(), DbError> {
+        self.record_thread_read(
+            thread,
+            ReadThrough::Snapshot {
+                seen,
+                opening: false,
+            },
+        )
     }
 
     fn record_thread_read(
@@ -399,9 +420,9 @@ impl Db {
     ) -> Result<(), DbError> {
         self.write(|tx, clock| {
             load_thread(tx, thread)?;
-            let (latest, seen) = match through {
-                ReadThrough::Latest => (true, None),
-                ReadThrough::Snapshot(seen) => (false, seen),
+            let (latest, seen, opening) = match through {
+                ReadThrough::Latest => (true, None, true),
+                ReadThrough::Snapshot { seen, opening } => (false, seen, opening),
             };
             tx.execute(
                 "INSERT INTO thread_reads (thread_id, opened_at, seen_turn, marked_unread)
@@ -414,7 +435,7 @@ impl Db {
                  ) END, 0)
                  ON CONFLICT (thread_id) DO UPDATE
                  SET opened_at = excluded.opened_at,
-                     marked_unread = 0,
+                     marked_unread = CASE WHEN ?5 THEN 0 ELSE thread_reads.marked_unread END,
                      seen_turn = CASE
                          WHEN excluded.seen_turn > coalesce(thread_reads.seen_turn, -1)
                          THEN excluded.seen_turn ELSE thread_reads.seen_turn END",
@@ -422,7 +443,8 @@ impl Db {
                     thread.as_bytes(),
                     clock.now().as_millis(),
                     latest,
-                    seen.as_ref().map(TurnId::as_bytes)
+                    seen.as_ref().map(TurnId::as_bytes),
+                    opening,
                 ],
             )?;
             Ok(())
@@ -520,6 +542,26 @@ impl Db {
         title: Option<&str>,
         expected: MutationVersion,
     ) -> Result<Thread, DbError> {
+        self.save_title(id, title, expected, false)
+    }
+
+    /// Saves a manual title and invalidates generation requests started before it.
+    pub fn rename_thread_manually(
+        &mut self,
+        id: ThreadId,
+        title: &str,
+        expected: MutationVersion,
+    ) -> Result<Thread, DbError> {
+        self.save_title(id, Some(title), expected, true)
+    }
+
+    fn save_title(
+        &mut self,
+        id: ThreadId,
+        title: Option<&str>,
+        expected: MutationVersion,
+        manual: bool,
+    ) -> Result<Thread, DbError> {
         let title = clean_title(title);
         self.write(|tx, clock| {
             claim_version(tx, id, expected, clock.now())?;
@@ -527,6 +569,13 @@ impl Db {
                 "UPDATE threads SET title = ?2 WHERE id = ?1",
                 params![id.as_bytes(), title],
             )?;
+            if manual {
+                tx.execute(
+                    "UPDATE thread_metadata SET title_invalidated_through = requested
+                     WHERE thread_id = ?1",
+                    [id.as_bytes()],
+                )?;
+            }
             load_thread(tx, id)
         })
     }

@@ -184,7 +184,7 @@ fn external_piece(block: &ExternalBlock) -> Option<Piece> {
 }
 
 /// Whether a text is a notice for the agent: one `<tag>…</tag>` element, as the state blocks.
-fn is_notice(text: &str) -> bool {
+pub(crate) fn is_notice(text: &str) -> bool {
     let text = text.trim();
     let Some(tag) = text
         .strip_prefix('<')

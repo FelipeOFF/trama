@@ -388,6 +388,22 @@ impl Runtime {
         Ok(())
     }
 
+    /// Acknowledges an update to the open transcript while preserving an explicit unread mark.
+    pub async fn mark_thread_view_updated(
+        &self,
+        thread: ThreadId,
+        seen: Option<TurnId>,
+    ) -> Result<(), RuntimeError> {
+        self.inner
+            .db
+            .run(move |db| db.mark_thread_view_updated(thread, seen))
+            .await?;
+        self.inner
+            .events
+            .send(InstanceEvent::ThreadOpened { thread });
+        Ok(())
+    }
+
     /// Pins the thread, or unpins it (#143). Every reader of the instance hears it.
     pub async fn set_thread_pinned(
         &self,
@@ -428,7 +444,7 @@ impl Runtime {
         self.inner
             .db
             .write(thread, move |db, version| {
-                db.rename_thread(thread, Some(&title), version)
+                db.rename_thread_manually(thread, &title, version)
             })
             .await?;
         self.inner

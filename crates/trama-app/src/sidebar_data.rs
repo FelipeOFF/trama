@@ -47,9 +47,9 @@ pub struct ThreadRow {
     pub waiting_on: Option<WaitingOn>,
     /// Whether a turn ended after the person last opened it.
     pub unread: bool,
-    /// The thread above it whose child it is, if it is shown in the list.
+    /// The thread above it whose child it is, even if the parent is archived.
     pub parent: Option<ThreadId>,
-    /// How deep it sits under the threads of the project: 0 for a thread without a parent.
+    /// The visual depth. A thread whose parent is hidden has depth 0.
     pub depth: usize,
     /// Whether child threads sit below it.
     pub has_children: bool,
@@ -117,7 +117,7 @@ pub fn rows(threads: impl IntoIterator<Item = ThreadSummary>) -> Vec<ThreadRow> 
             status: summary.status,
             waiting_on: summary.waiting_on,
             unread: summary.unread,
-            parent: parent_row.and(parent),
+            parent,
             depth,
             has_children: false,
             marks: Marks {
