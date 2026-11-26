@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use trama_core::{ThreadId, ThreadStatus, WorkspaceId};
+use trama_core::{MergeIndicator, ThreadId, ThreadStatus, WorkspaceId};
 use trama_runtime::{Runtime, RuntimeError, ThreadSummary, WaitingOn};
 
 /// The title of a thread that has none yet, as in the reference.
@@ -28,6 +28,15 @@ pub struct Project {
     pub threads: Vec<ThreadRow>,
 }
 
+/// What the person keeps on a thread from its menu (#143): whether it is pinned and bookmarked,
+/// and how its last merge ended.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Marks {
+    pub pinned: bool,
+    pub bookmarked: bool,
+    pub merge: Option<MergeIndicator>,
+}
+
 /// One thread of the list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThreadRow {
@@ -44,6 +53,10 @@ pub struct ThreadRow {
     pub depth: usize,
     /// Whether child threads sit below it.
     pub has_children: bool,
+    /// What the person keeps on it from its menu (#143).
+    pub marks: Marks,
+    /// Whether it has no project (#155), and so a folder of its own that deleting it removes.
+    pub without_project: bool,
 }
 
 impl SidebarData {
@@ -63,10 +76,11 @@ impl SidebarData {
                 }
             })
             .collect();
-        Ok(Self {
-            projects,
-            threads: rows(listed.threads),
-        })
+        let mut threads = rows(listed.threads);
+        for row in &mut threads {
+            row.without_project = true;
+        }
+        Ok(Self { projects, threads })
     }
 
     /// Every thread of the sidebar.
@@ -106,6 +120,12 @@ pub fn rows(threads: impl IntoIterator<Item = ThreadSummary>) -> Vec<ThreadRow> 
             parent: parent_row.and(parent),
             depth,
             has_children: false,
+            marks: Marks {
+                pinned: summary.pinned,
+                bookmarked: summary.bookmarked,
+                merge: summary.merge,
+            },
+            without_project: false,
         });
     }
     rows

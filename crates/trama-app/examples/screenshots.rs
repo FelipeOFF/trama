@@ -7,7 +7,10 @@
 //! the warning that sending removes the later messages (#141); and the fork (#142): the send
 //! menu with "Send to Fork", the transcript's menu with "Fork Thread" and "Start Review", and the
 //! fork open below the thread it came from, in its own copy of the checkout, with the
-//! introduction "This fork is isolated from its parent thread" (L43).
+//! introduction "This fork is isolated from its parent thread" (L43); and the thread's context
+//! menu in the sidebar (#143): its items, "Copy Options", a thread renamed in its row, the
+//! "Pinned" and "Bookmarks" sections with a merge indicator, "Thread Details" and the
+//! confirmation of "Delete".
 //!
 //! It opens a temporary instance, never the person's `~/.trama`, fills it with sample projects
 //! and threads straight in the database, and renders the main window off screen with GPUI's
@@ -145,6 +148,7 @@ fn run() -> Result<()> {
 
     let handle = attention_screens(&mut cx, window, &host, &tokio, &seeded, &out)?;
     no_project_screens(&mut cx, window, &seeded, &out)?;
+    menu_screens(&mut cx, window, &seeded, &out)?;
     drop(handle);
     for name in [
         "empty-state",
@@ -160,10 +164,92 @@ fn run() -> Result<()> {
         "usage-limit",
         "new-thread-menu",
         "no-project-thread",
+        "sidebar-thread-menu",
+        "sidebar-copy-options",
+        "sidebar-rename",
+        "sidebar-pinned",
+        "thread-details",
+        "delete-confirmation",
     ] {
         println!("{}", out.join(format!("{name}.png")).display());
     }
     Ok(())
+}
+
+/// The screenshots of the thread's context menu in the sidebar (#143).
+fn menu_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    seeded: &Seeded,
+    out: &Path,
+) -> Result<()> {
+    use trama_app::sidebar::MenuItem;
+    let thread = seeded.open;
+    let at = gpui::point(px(150.), px(250.));
+    let sidebar = |cx: &mut VisualTestAppContext,
+                   change: &dyn Fn(
+        &mut trama_app::Sidebar,
+        &mut gpui::Window,
+        &mut gpui::Context<trama_app::Sidebar>,
+    )|
+     -> Result<()> {
+        window.update(cx, |window, window_cx, cx| {
+            window
+                .sidebar()
+                .update(cx, |sidebar, cx| change(sidebar, window_cx, cx));
+        })?;
+        Ok(())
+    };
+    sidebar(cx, &|sidebar, _, cx| {
+        sidebar.open_thread_menu(thread, at, cx);
+    })?;
+    wait(cx, window, |window, cx| {
+        !window.sidebar().read(cx).thread_menu_items().is_empty()
+    })?;
+    save(cx, window, &out.join("sidebar-thread-menu.png"))?;
+    sidebar(cx, &|sidebar, window, cx| {
+        sidebar.choose(thread, MenuItem::CopyOptions, window, cx);
+    })?;
+    wait(cx, window, |_, _| true)?;
+    save(cx, window, &out.join("sidebar-copy-options.png"))?;
+    sidebar(cx, &|sidebar, window, cx| {
+        sidebar.choose(thread, MenuItem::Rename, window, cx);
+    })?;
+    wait(cx, window, |window, cx| {
+        window.sidebar().read(cx).renaming() == Some(thread)
+    })?;
+    save(cx, window, &out.join("sidebar-rename.png"))?;
+    sidebar(cx, &|sidebar, window, cx| {
+        sidebar.cancel_rename(cx);
+        sidebar.choose(thread, MenuItem::Pin, window, cx);
+        sidebar.choose(seeded.waiting, MenuItem::Bookmark, window, cx);
+    })?;
+    wait(cx, window, |window, cx| {
+        let data = window.sidebar().read(cx).data();
+        data.thread(thread).is_some_and(|row| row.marks.pinned)
+            && data
+                .thread(seeded.waiting)
+                .is_some_and(|row| row.marks.bookmarked)
+    })?;
+    save(cx, window, &out.join("sidebar-pinned.png"))?;
+    sidebar(cx, &|sidebar, window, cx| {
+        sidebar.choose(thread, MenuItem::ViewDetails, window, cx);
+    })?;
+    wait(cx, window, |window, cx| {
+        window.sidebar().read(cx).details().is_some()
+    })?;
+    save(cx, window, &out.join("thread-details.png"))?;
+    sidebar(cx, &|sidebar, window, cx| {
+        sidebar.dismiss_dialog(cx);
+        sidebar.choose(seeded.without_project, MenuItem::Delete, window, cx);
+    })?;
+    wait(cx, window, |window, cx| {
+        window.sidebar().read(cx).dialog().is_some()
+    })?;
+    save(cx, window, &out.join("delete-confirmation.png"))?;
+    sidebar(cx, &|sidebar, _, cx| {
+        sidebar.dismiss_dialog(cx);
+    })
 }
 
 /// The screenshots of the images and the pasted text (L40): the pasted image folded under its
@@ -511,6 +597,8 @@ fn seed(dir: &Path, instance: &Instance) -> Result<Seeded> {
     let version = db.thread(child.id)?.mutation_version;
     db.rename_thread(child.id, Some("List the phases of the plan"), version)?;
     db.mark_thread_opened(status.id)?;
+    // The indicator of a merge, until "Clear Merge Indicators" (#143).
+    db.set_merge_indicator(failed.id, Some(trama_core::MergeIndicator::Merged))?;
     Ok(Seeded {
         open: status.id,
         without_project: hooks.id,

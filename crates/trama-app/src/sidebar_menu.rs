@@ -1,0 +1,683 @@
+//! The context menu of a thread in the sidebar (L32, #143), with the items of the reference
+//! (`build_thread_item_context_menu`): "Rename", "Regenerate Title", "Copy Options" ›, "Pin",
+//! "Bookmark", "Mark as Unread", "Fork Thread", "Start Review", "View Details", "Clear Merge
+//! Indicators", "Archive" and "Delete", and the dialogs they open. Share and Copy Share Link wait
+//! for the server's milestone.
+
+use editor::Editor;
+use gpui::{ClickEvent, ClipboardItem, Entity, Focusable as _, Point, Stateful, Subscription};
+use trama_core::ThreadId;
+use ui::prelude::*;
+
+use super::{Sidebar, SidebarEvent};
+use crate::sidebar_data::ThreadRow;
+use crate::style::{self, color};
+use crate::thread_details::ThreadDetails;
+use crate::thread_export;
+
+/// What deleting a thread says, as the reference without the Cloud Runner, which Trama has not.
+pub const DELETE_MESSAGE: &str = "Deletes the thread and its subthreads from this device.";
+/// What deleting a thread without a project says: its folder goes with it (L45).
+pub const DELETE_WITH_FOLDER_MESSAGE: &str = "Deletes the thread and its subthreads from this \
+    device, with its folder and the files in it.";
+/// Why a subthread is not deleted, as the reference.
+pub const SUBTHREAD_DELETE_MESSAGE: &str = "Subthreads can only be archived. To delete one, \
+    delete its top-level thread, which also deletes all of its subthreads.";
+/// The row's title while the model writes a new one, as the reference.
+pub const GENERATING_TITLE: &str = "Generating title…";
+
+/// An item of the thread's context menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuItem {
+    Rename,
+    RegenerateTitle,
+    CopyOptions,
+    Pin,
+    Bookmark,
+    Unread,
+    Fork,
+    Review,
+    ViewDetails,
+    ClearMergeIndicators,
+    Archive,
+    Delete,
+}
+
+/// What "Copy Options" copies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopyOption {
+    Title,
+    Content,
+    Json,
+}
+
+impl CopyOption {
+    const ALL: [Self; 3] = [Self::Title, Self::Content, Self::Json];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Title => "Thread Title",
+            Self::Content => "Thread Content",
+            Self::Json => "Thread Content as JSON",
+        }
+    }
+
+    const fn selector(self) -> &'static str {
+        match self {
+            Self::Title => "thread-menu-copy-title",
+            Self::Content => "thread-menu-copy-content",
+            Self::Json => "thread-menu-copy-json",
+        }
+    }
+}
+
+impl MenuItem {
+    /// The items of the thread's menu, in order, with their texts for the thread as it is now:
+    /// "Pin" or "Unpin", "Bookmark" or "Remove Bookmark", "Mark as Unread" or "Mark as Read", and
+    /// "Clear Merge Indicators" only when the thread has one.
+    pub fn for_thread(row: &ThreadRow) -> Vec<(Self, &'static str)> {
+        let mut items = vec![
+            (Self::Rename, "Rename"),
+            (Self::RegenerateTitle, "Regenerate Title"),
+            (Self::CopyOptions, "Copy Options"),
+            (Self::Pin, if row.marks.pinned { "Unpin" } else { "Pin" }),
+            (
+                Self::Bookmark,
+                if row.marks.bookmarked {
+                    "Remove Bookmark"
+                } else {
+                    "Bookmark"
+                },
+            ),
+            (
+                Self::Unread,
+                if row.unread {
+                    "Mark as Read"
+                } else {
+                    "Mark as Unread"
+                },
+            ),
+            (Self::Fork, "Fork Thread"),
+            (Self::Review, "Start Review"),
+            (Self::ViewDetails, "View Details"),
+        ];
+        if row.marks.merge.is_some() {
+            items.push((Self::ClearMergeIndicators, "Clear Merge Indicators"));
+        }
+        items.push((Self::Archive, "Archive"));
+        items.push((Self::Delete, "Delete"));
+        items
+    }
+
+    /// The debug selector of the item, the same as its element id.
+    pub const fn selector(self) -> &'static str {
+        match self {
+            Self::Rename => "thread-menu-rename",
+            Self::RegenerateTitle => "thread-menu-regenerate-title",
+            Self::CopyOptions => "thread-menu-copy-options",
+            Self::Pin => "thread-menu-pin",
+            Self::Bookmark => "thread-menu-bookmark",
+            Self::Unread => "thread-menu-unread",
+            Self::Fork => "sidebar-fork-thread",
+            Self::Review => "sidebar-start-review",
+            Self::ViewDetails => "thread-menu-view-details",
+            Self::ClearMergeIndicators => "thread-menu-clear-merge-indicators",
+            Self::Archive => "thread-menu-archive",
+            Self::Delete => "thread-menu-delete",
+        }
+    }
+
+    const fn description(self) -> Option<&'static str> {
+        match self {
+            Self::Review => Some(crate::thread_view::START_REVIEW_DESCRIPTION),
+            _ => None,
+        }
+    }
+}
+
+/// The open menu: the thread, where the person clicked and whether "Copy Options" is open.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ThreadMenu {
+    pub thread: ThreadId,
+    pub position: Point<Pixels>,
+    pub copy_open: bool,
+}
+
+/// The title the person is typing in the row ("Rename").
+pub(super) struct Rename {
+    pub thread: ThreadId,
+    pub editor: Entity<Editor>,
+    _blur: Subscription,
+}
+
+/// A dialog over the window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Dialog {
+    /// Asks before deleting the thread, with what goes with it.
+    Delete { thread: ThreadId, message: String },
+    /// Tells the person why what they asked did not happen.
+    Notice { title: String, message: String },
+}
+
+impl Sidebar {
+    /// Opens the context menu of the thread where the person clicked.
+    pub fn open_thread_menu(
+        &mut self,
+        thread: ThreadId,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.new_thread_menu = None;
+        self.thread_menu = Some(ThreadMenu {
+            thread,
+            position,
+            copy_open: false,
+        });
+        cx.notify();
+    }
+
+    /// The items of the open context menu, with their texts.
+    pub fn thread_menu_items(&self) -> Vec<(MenuItem, &'static str)> {
+        self.thread_menu
+            .and_then(|menu| self.data.thread(menu.thread))
+            .map(MenuItem::for_thread)
+            .unwrap_or_default()
+    }
+
+    /// The dialog shown over the window, if one is.
+    pub const fn dialog(&self) -> Option<&Dialog> {
+        self.dialog.as_ref()
+    }
+
+    /// The details the "Thread Details" modal shows, once read.
+    pub const fn details(&self) -> Option<&ThreadDetails> {
+        self.details.as_ref()
+    }
+
+    /// The thread whose title the person is typing, if one.
+    pub fn renaming(&self) -> Option<ThreadId> {
+        self.rename.as_ref().map(|rename| rename.thread)
+    }
+
+    /// Does what the item of the thread's menu says.
+    pub fn choose(
+        &mut self,
+        thread: ThreadId,
+        item: MenuItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(row) = self.data.thread(thread).cloned() else {
+            return;
+        };
+        if item == MenuItem::CopyOptions {
+            if let Some(menu) = &mut self.thread_menu {
+                menu.copy_open = !menu.copy_open;
+            }
+            cx.notify();
+            return;
+        }
+        self.thread_menu = None;
+        cx.notify();
+        match item {
+            MenuItem::Rename => self.start_rename(&row, window, cx),
+            MenuItem::RegenerateTitle => self.regenerate_title(thread, cx),
+            MenuItem::Fork => cx.emit(SidebarEvent::Fork(thread)),
+            MenuItem::Review => cx.emit(SidebarEvent::Review(thread)),
+            MenuItem::ViewDetails => self.view_details(thread, cx),
+            MenuItem::Delete => self.ask_delete(&row, cx),
+            _ => self.change(&row, item, cx),
+        }
+    }
+
+    /// The items that change the thread in the runtime: pin, bookmark, read state, the merge
+    /// indicator and the archive.
+    fn change(&self, row: &ThreadRow, item: MenuItem, cx: &Context<Self>) {
+        let (runtime, thread, marks, unread) =
+            (self.host.runtime().clone(), row.id, row.marks, row.unread);
+        match item {
+            MenuItem::Pin => self.run(
+                async move { runtime.set_thread_pinned(thread, !marks.pinned).await },
+                "Could not pin thread",
+                cx,
+            ),
+            MenuItem::Bookmark => self.run(
+                async move {
+                    runtime
+                        .set_thread_bookmarked(thread, !marks.bookmarked)
+                        .await
+                },
+                "Could not bookmark thread",
+                cx,
+            ),
+            MenuItem::Unread => self.run(
+                async move {
+                    if unread {
+                        runtime.mark_thread_opened(thread).await
+                    } else {
+                        runtime.mark_thread_unread(thread).await
+                    }
+                },
+                "Could not mark thread",
+                cx,
+            ),
+            MenuItem::ClearMergeIndicators => self.run(
+                async move { runtime.clear_merge_indicators(thread).await },
+                "Could not clear merge indicators",
+                cx,
+            ),
+            _ => self.run(
+                async move { runtime.archive_thread(thread).await.map(drop) },
+                "Could not archive thread",
+                cx,
+            ),
+        }
+    }
+
+    /// Runs a change of the thread on the runtime; a refusal shows in a notice with the title.
+    fn run(
+        &self,
+        change: impl Future<Output = Result<(), trama_runtime::RuntimeError>> + Send + 'static,
+        failure: &'static str,
+        cx: &Context<Self>,
+    ) {
+        let done = self.host.spawn(change);
+        cx.spawn(async move |this, cx| {
+            let result = done.await;
+            this.update(cx, |this, cx| {
+                if let Err(error) = settled(result) {
+                    this.notice(failure, error, cx);
+                }
+                this.reload(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn notice(&mut self, title: &str, message: String, cx: &mut Context<Self>) {
+        self.dialog = Some(Dialog::Notice {
+            title: title.to_owned(),
+            message,
+        });
+        cx.notify();
+    }
+
+    /// Closes the dialog without doing anything.
+    pub fn dismiss_dialog(&mut self, cx: &mut Context<Self>) {
+        self.dialog = None;
+        self.details = None;
+        cx.notify();
+    }
+
+    fn ask_delete(&mut self, row: &ThreadRow, cx: &mut Context<Self>) {
+        if row.parent.is_some() {
+            self.notice("Delete", SUBTHREAD_DELETE_MESSAGE.to_owned(), cx);
+            return;
+        }
+        let message = if row.without_project {
+            DELETE_WITH_FOLDER_MESSAGE
+        } else {
+            DELETE_MESSAGE
+        };
+        self.dialog = Some(Dialog::Delete {
+            thread: row.id,
+            message: message.to_owned(),
+        });
+        cx.notify();
+    }
+
+    /// Deletes the thread the dialog asked about.
+    pub fn confirm_delete(&mut self, cx: &mut Context<Self>) {
+        let Some(Dialog::Delete { thread, .. }) = self.dialog.take() else {
+            return;
+        };
+        cx.notify();
+        let runtime = self.host.runtime().clone();
+        self.run(
+            async move { runtime.delete_thread(thread).await },
+            "Could not delete thread",
+            cx,
+        );
+    }
+
+    fn start_rename(&mut self, row: &ThreadRow, window: &mut Window, cx: &mut Context<Self>) {
+        let title = row.title.clone();
+        let editor = cx.new(|cx| {
+            let mut editor = Editor::single_line(window, cx);
+            editor.set_text(title, window, cx);
+            editor.select_all(&editor::actions::SelectAll, window, cx);
+            editor
+        });
+        let focus = editor.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        let blur = cx.on_blur(&focus, window, |this, _, cx| this.cancel_rename(cx));
+        self.rename = Some(Rename {
+            thread: row.id,
+            editor,
+            _blur: blur,
+        });
+        cx.notify();
+    }
+
+    /// Gives the thread the title typed in its row; a blank one leaves the title as it was.
+    pub fn confirm_rename(&mut self, cx: &mut Context<Self>) {
+        let Some(rename) = self.rename.take() else {
+            return;
+        };
+        cx.notify();
+        let title = rename.editor.read(cx).text(cx);
+        if title.trim().is_empty() {
+            return;
+        }
+        let (runtime, thread) = (self.host.runtime().clone(), rename.thread);
+        self.run(
+            async move { runtime.rename_thread(thread, title).await },
+            "Could not rename thread",
+            cx,
+        );
+    }
+
+    /// Leaves the title as it was.
+    pub fn cancel_rename(&mut self, cx: &mut Context<Self>) {
+        if self.rename.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn regenerate_title(&mut self, thread: ThreadId, cx: &Context<Self>) {
+        if !self.regenerating.insert(thread) {
+            return;
+        }
+        let runtime = self.host.runtime().clone();
+        let done = self
+            .host
+            .spawn(async move { runtime.regenerate_thread_title(thread).await });
+        cx.spawn(async move |this, cx| {
+            let result = done.await;
+            this.update(cx, |this, cx| {
+                this.regenerating.remove(&thread);
+                if let Err(error) = settled(result) {
+                    this.notice("Could not regenerate the title", error, cx);
+                }
+                this.reload(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Copies the thread's title, content or JSON to the clipboard.
+    pub fn copy(&mut self, thread: ThreadId, option: CopyOption, cx: &mut Context<Self>) {
+        self.thread_menu = None;
+        cx.notify();
+        if option == CopyOption::Title {
+            if let Some(row) = self.data.thread(thread) {
+                cx.write_to_clipboard(ClipboardItem::new_string(row.title.clone()));
+            }
+            return;
+        }
+        let runtime = self.host.runtime().clone();
+        let read = self
+            .host
+            .spawn(async move { runtime.transcript(thread).await });
+        cx.spawn(async move |this, cx| {
+            let read = read.await;
+            this.update(cx, |this, cx| match settled(read) {
+                Ok(transcript) => {
+                    let text = if option == CopyOption::Json {
+                        thread_export::content_json(&transcript)
+                    } else {
+                        thread_export::content_markdown(&transcript)
+                    };
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+                Err(error) => this.notice("Could not copy thread", error, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn view_details(&self, thread: ThreadId, cx: &Context<Self>) {
+        let runtime = self.host.runtime().clone();
+        let read = self
+            .host
+            .spawn(async move { ThreadDetails::load(&runtime, thread).await });
+        cx.spawn(async move |this, cx| {
+            let read = read.await;
+            this.update(cx, |this, cx| {
+                match settled(read) {
+                    Ok(details) => this.details = Some(details),
+                    Err(error) => this.notice("Could not read thread details", error, cx),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(super) fn render_thread_menu(&self, menu: ThreadMenu, cx: &Context<Self>) -> AnyElement {
+        let thread = menu.thread;
+        let items = self.thread_menu_items();
+        let main = panel("sidebar-thread-menu").children(items.into_iter().map(|(item, label)| {
+            let separated = matches!(item, MenuItem::Fork | MenuItem::Archive);
+            v_flex()
+                .when(separated, |this| {
+                    this.child(div().my_1().h(px(1.)).bg(color(style::BORDER_VARIANT)))
+                })
+                .child(
+                    menu_row(item.selector(), label, item.description())
+                        .when(item == MenuItem::CopyOptions, |row| {
+                            row.child(
+                                Icon::new(IconName::ChevronRight)
+                                    .size(IconSize::XSmall)
+                                    .color(Color::Muted),
+                            )
+                        })
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.choose(thread, item, window, cx);
+                        })),
+                )
+        }));
+        h_flex()
+            .id("sidebar-thread-menus")
+            .items_start()
+            .gap_1()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.thread_menu = None;
+                cx.notify();
+            }))
+            .child(main)
+            .when(menu.copy_open, |this| {
+                this.child(
+                    panel("thread-menu-copy-submenu").children(CopyOption::ALL.map(|option| {
+                        menu_row(option.selector(), option.label(), None).on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.copy(thread, option, cx);
+                            },
+                        ))
+                    })),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// The dialog or the details modal over the window, centered on it.
+    pub(super) fn render_overlay(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
+        let body = if let Some(details) = &self.details {
+            render_details(details, cx)
+        } else {
+            render_dialog(self.dialog.as_ref()?, cx)
+        };
+        let size = window.viewport_size();
+        Some(
+            gpui::deferred(
+                gpui::anchored()
+                    .position(gpui::point(size.width / 2., size.height / 5.))
+                    .anchor(gpui::Anchor::TopCenter)
+                    .child(body),
+            )
+            .with_priority(1)
+            .into_any_element(),
+        )
+    }
+}
+
+/// The outcome of work run on the runtime's tokio threads, with its error as text.
+fn settled<T>(
+    result: Result<Result<T, trama_runtime::RuntimeError>, tokio::task::JoinError>,
+) -> Result<T, String> {
+    result
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())
+}
+
+fn panel(id: &'static str) -> Stateful<Div> {
+    v_flex()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .p_1()
+        .min_w(px(200.))
+        .rounded_md()
+        .bg(color(style::ELEMENT_BACKGROUND))
+        .border_1()
+        .border_color(color(style::BORDER_VARIANT))
+}
+
+fn menu_row(
+    id: &'static str,
+    label: &'static str,
+    description: Option<&'static str>,
+) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .px_2()
+        .py_0p5()
+        .gap_2()
+        .justify_between()
+        .rounded_sm()
+        .cursor_pointer()
+        .hover(|row| row.bg(color(style::ROW_HOVER)))
+        .child(
+            v_flex()
+                .child(Label::new(label).size(LabelSize::Small))
+                .when_some(description, |row, description| {
+                    row.child(
+                        Label::new(description)
+                            .size(LabelSize::XSmall)
+                            .color(Color::Muted),
+                    )
+                }),
+        )
+}
+
+fn modal(id: &'static str, width: f32) -> Stateful<Div> {
+    v_flex()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .occlude()
+        .w(px(width))
+        .p_3()
+        .gap_2()
+        .rounded_lg()
+        .bg(color(style::ELEMENT_BACKGROUND))
+        .border_1()
+        .border_color(color(style::BORDER_VARIANT))
+        .shadow_lg()
+}
+
+fn render_dialog(dialog: &Dialog, cx: &Context<Sidebar>) -> AnyElement {
+    let (title, message, confirm) = match dialog {
+        Dialog::Delete { message, .. } => ("Delete", message.as_str(), true),
+        Dialog::Notice { title, message } => (title.as_str(), message.as_str(), false),
+    };
+    let id = if confirm {
+        "thread-delete-confirmation"
+    } else {
+        "thread-notice"
+    };
+    modal(id, 360.)
+        .child(Label::new(title.to_owned()))
+        .child(
+            Label::new(message.to_owned())
+                .size(LabelSize::Small)
+                .color(Color::Muted),
+        )
+        .child(
+            h_flex()
+                .mt_1()
+                .gap_2()
+                .justify_end()
+                .child(
+                    div().debug_selector(|| "dialog-cancel".to_owned()).child(
+                        Button::new("dialog-cancel", if confirm { "Cancel" } else { "OK" })
+                            .style(ButtonStyle::Subtle)
+                            .on_click(cx.listener(|this, _, _, cx| this.dismiss_dialog(cx))),
+                    ),
+                )
+                .when(confirm, |this| {
+                    this.child(
+                        div().debug_selector(|| "dialog-delete".to_owned()).child(
+                            Button::new("dialog-delete", "Delete")
+                                .style(ButtonStyle::Tinted(ui::TintColor::Error))
+                                .on_click(cx.listener(|this, _, _, cx| this.confirm_delete(cx))),
+                        ),
+                    )
+                }),
+        )
+        .into_any_element()
+}
+
+fn render_details(details: &ThreadDetails, cx: &Context<Sidebar>) -> AnyElement {
+    modal("thread-details-modal", 440.)
+        .child(
+            h_flex()
+                .justify_between()
+                .child(Label::new("Thread Details"))
+                .child(
+                    div()
+                        .debug_selector(|| "close-thread-details".to_owned())
+                        .child(
+                            IconButton::new("close-thread-details", IconName::Close)
+                                .icon_size(IconSize::Small)
+                                .on_click(cx.listener(|this, _, _, cx| this.dismiss_dialog(cx))),
+                        ),
+                ),
+        )
+        .child(
+            v_flex()
+                .id("thread-details-content")
+                .max_h(px(640.))
+                .overflow_y_scroll()
+                .gap_2()
+                .children(details.sections.iter().map(|section| {
+                    v_flex()
+                        .gap_0p5()
+                        .child(
+                            Label::new(section.heading)
+                                .size(LabelSize::XSmall)
+                                .color(Color::Muted),
+                        )
+                        .children(section.rows.iter().map(|(label, value)| {
+                            h_flex()
+                                .gap_3()
+                                .justify_between()
+                                .child(
+                                    Label::new(*label)
+                                        .size(LabelSize::Small)
+                                        .color(Color::Muted),
+                                )
+                                .child(div().min_w_0().child(
+                                    Label::new(value.clone()).size(LabelSize::Small).truncate(),
+                                ))
+                        }))
+                })),
+        )
+        .into_any_element()
+}

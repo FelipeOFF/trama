@@ -21,6 +21,9 @@ const COLLAPSED_KEY: &str = "sidebar.collapsed";
 pub const PROJECTS_GROUP: &str = "projects";
 /// The group of the "Threads" section, as kept in `sidebar.collapsed`.
 pub const THREADS_GROUP: &str = "threads";
+/// The groups of the "Pinned" and "Bookmarks" sections (#143), as kept in `sidebar.collapsed`.
+pub const PINNED_GROUP: &str = "pinned";
+pub const BOOKMARKS_GROUP: &str = "bookmarks";
 
 /// The sidebar's settings and the file that keeps them.
 #[derive(Debug, Clone, PartialEq)]

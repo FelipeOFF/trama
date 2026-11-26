@@ -1,0 +1,474 @@
+//! The context menu of a thread in the sidebar (L32, #143), in the GPUI test context: each item
+//! with the reference's text, and what it does to the thread through the runtime.
+
+// Assertions and fixture setup fail the test right away.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use gpui::{Entity, Modifiers, MouseButton, VisualTestContext};
+use trama_app::TramaWindow;
+use trama_app::sidebar::{DELETE_MESSAGE, DELETE_WITH_FOLDER_MESSAGE, Dialog, MenuItem};
+use trama_core::{MergeIndicator, ThreadId};
+use trama_db::Db;
+
+use crate::common::{Env, Piece, Reply, answer, anthropic, bounds, shows, until};
+
+fn row(thread: ThreadId) -> String {
+    format!("thread-{thread}")
+}
+
+/// Opens the thread's menu with a right click on its row.
+fn open_menu(cx: &mut VisualTestContext, thread: ThreadId) {
+    let at = bounds(cx, row(thread)).center();
+    cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    until(cx, |cx| shows(cx, "sidebar-thread-menu".to_owned()));
+}
+
+/// Clicks the element with the selector, once the window shows it.
+fn click(cx: &mut VisualTestContext, selector: &str) {
+    until(cx, |cx| shows(cx, selector.to_owned()));
+    let at = bounds(cx, selector.to_owned()).center();
+    cx.simulate_click(at, Modifiers::none());
+}
+
+/// Opens the thread's menu and clicks the item.
+fn choose(cx: &mut VisualTestContext, thread: ThreadId, item: MenuItem) {
+    open_menu(cx, thread);
+    click(cx, item.selector());
+}
+
+fn labels(window: &Entity<TramaWindow>, cx: &VisualTestContext) -> Vec<&'static str> {
+    window.read_with(cx, |window, cx| {
+        window
+            .sidebar()
+            .read(cx)
+            .thread_menu_items()
+            .into_iter()
+            .map(|(_, label)| label)
+            .collect()
+    })
+}
+
+fn title_of(window: &Entity<TramaWindow>, thread: ThreadId, cx: &VisualTestContext) -> String {
+    window.read_with(cx, |window, cx| {
+        window
+            .sidebar()
+            .read(cx)
+            .data()
+            .thread(thread)
+            .unwrap()
+            .title
+            .clone()
+    })
+}
+
+/// Waits for the title requests of the turns that ended, so a test's reply goes to its own.
+fn wait_titles(env: &Env) {
+    let runtime = env.runtime().clone();
+    env.tokio
+        .block_on(env.host.spawn(async move { runtime.wait_titles().await }))
+        .unwrap();
+}
+
+fn db(env: &Env) -> Db {
+    Db::open(
+        &env.runtime().instance().database(),
+        trama_core::SystemClock,
+    )
+    .unwrap()
+}
+
+#[gpui::test]
+fn the_menu_has_the_items_of_the_reference(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Check the build");
+    let (window, cx) = env.open(cx);
+
+    open_menu(cx, thread);
+
+    assert_eq!(
+        labels(&window, cx),
+        [
+            "Rename",
+            "Regenerate Title",
+            "Copy Options",
+            "Pin",
+            "Bookmark",
+            "Mark as Read",
+            "Fork Thread",
+            "Start Review",
+            "View Details",
+            "Archive",
+            "Delete",
+        ]
+    );
+    for (item, _) in window.read_with(cx, |window, cx| {
+        window.sidebar().read(cx).thread_menu_items()
+    }) {
+        assert!(shows(cx, item.selector().to_owned()), "{item:?}");
+    }
+    click(cx, MenuItem::CopyOptions.selector());
+    for selector in [
+        "thread-menu-copy-title",
+        "thread-menu-copy-content",
+        "thread-menu-copy-json",
+    ] {
+        until(cx, |cx| shows(cx, selector.to_owned()));
+    }
+}
+
+#[gpui::test]
+fn pin_and_bookmark_put_the_thread_in_their_sections_and_stay(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("Done."));
+    let other = env.answered("Other");
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Check the build");
+    let (window, cx) = env.open(cx);
+    assert!(!shows(cx, "section-pinned".to_owned()));
+    assert!(!shows(cx, "section-bookmarks".to_owned()));
+
+    choose(cx, thread, MenuItem::Pin);
+    until(cx, |cx| shows(cx, "section-pinned".to_owned()));
+    choose(cx, thread, MenuItem::Bookmark);
+    until(cx, |cx| shows(cx, format!("bookmark-thread-{thread}")));
+
+    assert!(env.summary(thread).pinned);
+    assert!(env.summary(thread).bookmarked);
+    let pinned = bounds(cx, "section-pinned".to_owned()).origin.y;
+    let projects = bounds(cx, "section-projects".to_owned()).origin.y;
+    let at = bounds(cx, row(thread)).origin.y;
+    assert!(pinned < at && at < projects);
+    assert!(bounds(cx, row(other)).origin.y > projects);
+    assert!(shows(cx, "section-bookmarks".to_owned()));
+    assert!(shows(cx, format!("thread-bookmark-indicator-{thread}")));
+    open_menu(cx, thread);
+    let shown = labels(&window, cx);
+    assert!(
+        shown.contains(&"Unpin") && shown.contains(&"Remove Bookmark"),
+        "{shown:?}"
+    );
+
+    click(cx, MenuItem::Pin.selector());
+    until(cx, |cx| !shows(cx, "section-pinned".to_owned()));
+    choose(cx, thread, MenuItem::Bookmark);
+    until(cx, |cx| !shows(cx, "section-bookmarks".to_owned()));
+    assert!(!env.summary(thread).pinned);
+    assert!(!env.summary(thread).bookmarked);
+}
+
+#[gpui::test]
+fn mark_as_unread_marks_the_thread_until_mark_as_read(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Check the build");
+    db(&env).mark_thread_opened(thread).unwrap();
+    let (window, cx) = env.open(cx);
+    assert!(!shows(cx, format!("thread-status-unread-{thread}")));
+
+    choose(cx, thread, MenuItem::Unread);
+
+    until(cx, |cx| shows(cx, format!("thread-status-unread-{thread}")));
+    assert!(env.is_unread(thread));
+    open_menu(cx, thread);
+    assert!(labels(&window, cx).contains(&"Mark as Read"));
+    click(cx, MenuItem::Unread.selector());
+    until(cx, |cx| {
+        !shows(cx, format!("thread-status-unread-{thread}"))
+    });
+    assert!(!env.is_unread(thread));
+}
+
+#[gpui::test]
+fn rename_edits_the_title_in_the_row(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Check the build");
+    let (window, cx) = env.open(cx);
+
+    choose(cx, thread, MenuItem::Rename);
+    until(cx, |cx| shows(cx, format!("thread-rename-{thread}")));
+    cx.simulate_input("Port the parser");
+    cx.simulate_keystrokes("enter");
+
+    until(cx, |cx| title_of(&window, thread, cx) == "Port the parser");
+    assert_eq!(
+        env.summary(thread).thread.title.as_deref(),
+        Some("Port the parser")
+    );
+    assert!(!shows(cx, format!("thread-rename-{thread}")));
+
+    choose(cx, thread, MenuItem::Rename);
+    until(cx, |cx| shows(cx, format!("thread-rename-{thread}")));
+    cx.simulate_input("Something else");
+    cx.simulate_keystrokes("escape");
+    until(cx, |cx| !shows(cx, format!("thread-rename-{thread}")));
+    assert_eq!(title_of(&window, thread, cx), "Port the parser");
+}
+
+#[gpui::test]
+fn regenerate_title_shows_the_wait_and_then_the_new_title(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Check the build");
+    let release = std::sync::Arc::new(tokio::sync::Notify::new());
+    let json = serde_json::json!({ "title": "Check that the build passes" }).to_string();
+    let mut reply = Reply::sse(
+        anthropic::message_start("msg_t", 40)
+            + &anthropic::text_block(0, &[&json])
+            + &anthropic::message_end("end_turn", 30),
+    );
+    reply
+        .body
+        .insert(0, Piece::Wait(std::sync::Arc::clone(&release)));
+    wait_titles(&env);
+    let (window, cx) = env.open(cx);
+    env.server.side_reply(reply);
+
+    choose(cx, thread, MenuItem::RegenerateTitle);
+
+    until(cx, |cx| {
+        shows(cx, format!("thread-generating-title-{thread}"))
+    });
+    release.notify_one();
+    until(cx, |cx| {
+        title_of(&window, thread, cx) == "Check that the build passes"
+    });
+    until(cx, |cx| {
+        !shows(cx, format!("thread-generating-title-{thread}"))
+    });
+}
+
+#[gpui::test]
+fn copy_options_copy_the_title_the_content_and_the_json(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("All green."));
+    let thread = env.answered("Check the build");
+    wait_titles(&env);
+    db(&env)
+        .rename_thread(
+            thread,
+            Some("Check the build"),
+            env.summary(thread).thread.mutation_version,
+        )
+        .unwrap();
+    let (_window, cx) = env.open(cx);
+    let clipboard = |cx: &VisualTestContext| {
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap_or_default()
+    };
+
+    open_menu(cx, thread);
+    click(cx, MenuItem::CopyOptions.selector());
+    click(cx, "thread-menu-copy-title");
+    until(cx, |cx| clipboard(cx) == "Check the build");
+
+    open_menu(cx, thread);
+    click(cx, MenuItem::CopyOptions.selector());
+    click(cx, "thread-menu-copy-content");
+    until(cx, |cx| {
+        clipboard(cx) == "## User\n\nCheck the build\n\n## Assistant\n\nAll green.\n"
+    });
+
+    open_menu(cx, thread);
+    click(cx, MenuItem::CopyOptions.selector());
+    click(cx, "thread-menu-copy-json");
+    until(cx, |cx| clipboard(cx).starts_with('{'));
+    let json: serde_json::Value = serde_json::from_str(&clipboard(cx)).unwrap();
+    assert_eq!(json["thread"]["id"], thread.to_string());
+    assert_eq!(json["thread"]["title"], "Check the build");
+    let messages = json["turns"][0]["messages"].as_array().unwrap();
+    assert_eq!(messages.first().unwrap()["role"], "user");
+    assert_eq!(messages.last().unwrap()["role"], "assistant");
+}
+
+#[gpui::test]
+fn view_details_shows_the_thread_details(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("All green."));
+    let thread = env.answered("Check the build");
+    let (window, cx) = env.open(cx);
+
+    choose(cx, thread, MenuItem::ViewDetails);
+
+    until(cx, |cx| shows(cx, "thread-details-modal".to_owned()));
+    let details = window.read_with(cx, |window, cx| {
+        window.sidebar().read(cx).details().cloned().unwrap()
+    });
+    assert_eq!(
+        details.value("Thread ID"),
+        Some(thread.to_string().as_str())
+    );
+    assert_eq!(details.value("Project"), Some("project"));
+    assert_eq!(details.value("User messages"), Some("1"));
+    assert_eq!(details.value("Assistant messages"), Some("1"));
+    assert_eq!(details.value("Model"), Some("claude-opus-5-5"));
+    click(cx, "close-thread-details");
+    until(cx, |cx| !shows(cx, "thread-details-modal".to_owned()));
+}
+
+#[gpui::test]
+fn clear_merge_indicators_takes_the_indicator_off_the_row(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Check the build");
+    db(&env)
+        .set_merge_indicator(thread, Some(MergeIndicator::Merged))
+        .unwrap();
+    let (window, cx) = env.open(cx);
+    assert!(shows(cx, format!("thread-land-result-{thread}-merged")));
+    open_menu(cx, thread);
+    assert!(labels(&window, cx).contains(&"Clear Merge Indicators"));
+
+    click(cx, MenuItem::ClearMergeIndicators.selector());
+
+    until(cx, |cx| {
+        !shows(cx, format!("thread-land-result-{thread}-merged"))
+    });
+    assert_eq!(env.summary(thread).merge, None);
+    open_menu(cx, thread);
+    assert!(!labels(&window, cx).contains(&"Clear Merge Indicators"));
+}
+
+#[gpui::test]
+fn archive_takes_the_thread_out_of_the_sidebar(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("Done."));
+    let kept = env.answered("Keep");
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Check the build");
+    let (_window, cx) = env.open(cx);
+
+    choose(cx, thread, MenuItem::Archive);
+
+    until(cx, |cx| !shows(cx, row(thread)));
+    assert!(shows(cx, row(kept)));
+    assert!(db(&env).thread(thread).unwrap().archived);
+}
+
+fn dialog(window: &Entity<TramaWindow>, cx: &VisualTestContext) -> Option<Dialog> {
+    window.read_with(cx, |window, cx| window.sidebar().read(cx).dialog().cloned())
+}
+
+#[gpui::test]
+fn delete_asks_first_and_cancel_keeps_the_thread(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Check the build");
+    let (window, cx) = env.open(cx);
+
+    choose(cx, thread, MenuItem::Delete);
+
+    until(cx, |cx| shows(cx, "thread-delete-confirmation".to_owned()));
+    assert_eq!(
+        dialog(&window, cx),
+        Some(Dialog::Delete {
+            thread,
+            message: DELETE_MESSAGE.to_owned()
+        })
+    );
+    click(cx, "dialog-cancel");
+    until(cx, |cx| !shows(cx, "thread-delete-confirmation".to_owned()));
+    assert!(shows(cx, row(thread)));
+
+    choose(cx, thread, MenuItem::Delete);
+    click(cx, "dialog-delete");
+    until(cx, |cx| !shows(cx, row(thread)));
+    assert!(db(&env).thread(thread).is_err());
+}
+
+#[gpui::test]
+fn deleting_a_thread_without_a_project_warns_its_files_go_too(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    let thread = env.without_project();
+    let folder = env.runtime().instance().threads().join(thread.to_string());
+    std::fs::write(folder.join("notes.md"), "draft\n").unwrap();
+    let (window, cx) = env.open(cx);
+
+    choose(cx, thread, MenuItem::Delete);
+    until(cx, |cx| shows(cx, "thread-delete-confirmation".to_owned()));
+    assert_eq!(
+        dialog(&window, cx),
+        Some(Dialog::Delete {
+            thread,
+            message: DELETE_WITH_FOLDER_MESSAGE.to_owned()
+        })
+    );
+    click(cx, "dialog-delete");
+
+    until(cx, |cx| !shows(cx, row(thread)));
+    assert!(!folder.exists());
+}
+
+#[gpui::test]
+fn a_subthread_is_not_deleted_and_the_notice_says_why(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("Done."));
+    let parent = env.answered("Check the build");
+    let mut db = db(&env);
+    let version = db.thread(parent).unwrap().mutation_version;
+    let child = db
+        .child_thread(
+            parent,
+            &trama_core::external::SessionId::new("child"),
+            version,
+        )
+        .unwrap();
+    let (window, cx) = env.open(cx);
+    click(cx, &format!("thread-children-{parent}"));
+
+    choose(cx, child.id, MenuItem::Delete);
+
+    until(cx, |cx| shows(cx, "thread-notice".to_owned()));
+    assert!(matches!(
+        dialog(&window, cx),
+        Some(Dialog::Notice { message, .. })
+            if message == trama_app::sidebar::SUBTHREAD_DELETE_MESSAGE
+    ));
+    click(cx, "dialog-cancel");
+    until(cx, |cx| !shows(cx, "thread-notice".to_owned()));
+    assert!(db.thread(child.id).is_ok());
+}
+
+#[gpui::test]
+fn a_refused_change_says_why_in_a_notice(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    let thread = env.without_project();
+    let (window, cx) = env.open(cx);
+
+    choose(cx, thread, MenuItem::RegenerateTitle);
+
+    until(cx, |cx| shows(cx, "thread-notice".to_owned()));
+    assert!(matches!(
+        dialog(&window, cx),
+        Some(Dialog::Notice { title, message })
+            if title == "Could not regenerate the title" && message.contains("no conversation")
+    ));
+    click(cx, "dialog-cancel");
+    until(cx, |cx| !shows(cx, "thread-notice".to_owned()));
+    assert!(!shows(cx, format!("thread-generating-title-{thread}")));
+}
+
+#[gpui::test]
+fn a_running_thread_is_not_deleted_and_the_notice_says_why(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    let (reply, release) = crate::common::held("Done.");
+    env.server.reply(reply);
+    let handle = env.start("Check the build");
+    let thread = handle.thread();
+    let (window, cx) = env.open(cx);
+
+    choose(cx, thread, MenuItem::Delete);
+    click(cx, "dialog-delete");
+
+    until(cx, |cx| shows(cx, "thread-notice".to_owned()));
+    assert!(matches!(
+        dialog(&window, cx),
+        Some(Dialog::Notice { title, .. }) if title == "Could not delete thread"
+    ));
+    assert!(shows(cx, row(thread)));
+    release.notify_one();
+    env.finish(handle);
+}

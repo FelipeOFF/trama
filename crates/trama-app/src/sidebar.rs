@@ -8,6 +8,10 @@
 //! The header of each section has the "New Thread" button, shown on hover as the reference
 //! (`render_section_header` → `render_new_thread_button`). Its menu, "New Thread in", creates a
 //! thread without a project with "No Project" (#155) and opens it.
+//!
+//! A right click on a thread opens its context menu (#143, `sidebar_menu.rs`). The pinned threads
+//! move to the "Pinned" section on top, with the threads below them, and the bookmarked ones are
+//! also listed under "Bookmarks", as the reference's sections.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -15,7 +19,7 @@ use std::time::Duration;
 
 use gpui::{AnyView, ClickEvent, EventEmitter, MouseButton, Task, anchored, deferred};
 use tokio::sync::broadcast::error::RecvError;
-use trama_core::{ThreadId, ThreadStatus, WorkspaceId};
+use trama_core::{MergeIndicator, ThreadId, ThreadStatus, WorkspaceId};
 use trama_runtime::WaitingOn;
 use ui::prelude::*;
 
@@ -23,8 +27,18 @@ use crate::account::{AccountProvider, initials};
 use crate::attention::{self, WAITING_FOR_INPUT};
 use crate::host::Host;
 use crate::sidebar_data::{Project, SidebarData, ThreadRow};
-use crate::sidebar_settings::{PROJECTS_GROUP, SidebarSettings, THREADS_GROUP};
+use crate::sidebar_settings::{
+    BOOKMARKS_GROUP, PINNED_GROUP, PROJECTS_GROUP, SidebarSettings, THREADS_GROUP,
+};
 use crate::style::{self, color};
+use crate::thread_details::ThreadDetails;
+
+#[path = "sidebar_menu.rs"]
+mod context_menu;
+pub use context_menu::{
+    CopyOption, DELETE_MESSAGE, DELETE_WITH_FOLDER_MESSAGE, Dialog, GENERATING_TITLE, MenuItem,
+    SUBTHREAD_DELETE_MESSAGE,
+};
 
 /// How often the sidebar reads the database again, to see the turns of other processes. The
 /// turns of this process come through the instance event channel right away.
@@ -56,6 +70,8 @@ pub enum Row {
         name: String,
     },
     Thread(ThreadRow),
+    /// A bookmarked thread, listed again under "Bookmarks".
+    Bookmark(ThreadRow),
 }
 
 /// The sidebar and what it lists.
@@ -70,7 +86,12 @@ pub struct Sidebar {
     selected: Option<ThreadId>,
     /// The section whose "New Thread" menu is open.
     new_thread_menu: Option<&'static str>,
-    thread_menu: Option<(ThreadId, gpui::Point<Pixels>)>,
+    thread_menu: Option<context_menu::ThreadMenu>,
+    rename: Option<context_menu::Rename>,
+    /// The threads whose new title the model is writing ("Regenerate Title").
+    regenerating: HashSet<ThreadId>,
+    dialog: Option<Dialog>,
+    details: Option<ThreadDetails>,
     /// The threads just created, to open once the sidebar lists them.
     opening: Vec<ThreadId>,
     reloading: bool,
@@ -105,6 +126,10 @@ impl Sidebar {
             selected: None,
             new_thread_menu: None,
             thread_menu: None,
+            rename: None,
+            regenerating: HashSet::new(),
+            dialog: None,
+            details: None,
             opening: Vec::new(),
             reloading: false,
             reload_again: false,
@@ -216,31 +241,67 @@ impl Sidebar {
 
     /// The rows the sidebar shows, in order, with the folded groups and children left out.
     pub fn rows(&self) -> Vec<Row> {
+        let mut pinned = Vec::new();
+        let projects: Vec<(&Project, Vec<ThreadRow>)> = self
+            .data
+            .projects
+            .iter()
+            .map(|project| {
+                let (taken, rest) = split_pinned(&project.threads);
+                pinned.extend(taken);
+                (project, rest)
+            })
+            .collect();
+        let (taken, loose) = split_pinned(&self.data.threads);
+        pinned.extend(taken);
+        let bookmarked: Vec<ThreadRow> = self
+            .data
+            .all_threads()
+            .filter(|row| row.marks.bookmarked)
+            .cloned()
+            .collect();
         let mut rows = Vec::new();
-        if !self.data.projects.is_empty() {
+        if !pinned.is_empty() {
+            rows.push(Row::Section("Pinned"));
+            if !self.settings.is_collapsed(PINNED_GROUP) {
+                self.thread_rows(&pinned, &mut rows);
+            }
+        }
+        if !bookmarked.is_empty() {
+            rows.push(Row::Section("Bookmarks"));
+            if !self.settings.is_collapsed(BOOKMARKS_GROUP) {
+                rows.extend(bookmarked.into_iter().map(|mut row| {
+                    row.depth = 0;
+                    row.parent = None;
+                    row.has_children = false;
+                    Row::Bookmark(row)
+                }));
+            }
+        }
+        if !projects.is_empty() {
             rows.push(Row::Section("Projects"));
             if !self.settings.is_collapsed(PROJECTS_GROUP) {
-                for project in &self.data.projects {
-                    self.project_rows(project, &mut rows);
+                for (project, threads) in &projects {
+                    self.project_rows(project, threads, &mut rows);
                 }
             }
         }
-        if !self.data.threads.is_empty() {
+        if !loose.is_empty() {
             rows.push(Row::Section("Threads"));
             if !self.settings.is_collapsed(THREADS_GROUP) {
-                self.thread_rows(&self.data.threads, &mut rows);
+                self.thread_rows(&loose, &mut rows);
             }
         }
         rows
     }
 
-    fn project_rows(&self, project: &Project, rows: &mut Vec<Row>) {
+    fn project_rows(&self, project: &Project, threads: &[ThreadRow], rows: &mut Vec<Row>) {
         rows.push(Row::Project {
             id: project.id,
             name: project.name.clone(),
         });
         if !self.settings.is_collapsed(&project.id.to_string()) {
-            self.thread_rows(&project.threads, rows);
+            self.thread_rows(threads, rows);
         }
     }
 
@@ -350,21 +411,23 @@ impl Sidebar {
         })
     }
 
-    fn render_row(&self, row: Row, cx: &Context<Self>) -> AnyElement {
+    fn render_row(&self, row: Row, first: bool, cx: &Context<Self>) -> AnyElement {
         match row {
-            Row::Section(label) => self.render_section(label, cx),
+            Row::Section(label) => self.render_section(label, first, cx),
             Row::Project { id, name } => self.render_project(id, name, cx),
-            Row::Thread(thread) => self.render_thread(thread, cx),
+            Row::Thread(thread) => self.render_thread(thread, "thread", cx),
+            Row::Bookmark(thread) => self.render_thread(thread, "bookmark-thread", cx),
         }
     }
 
-    fn render_section(&self, label: &'static str, cx: &Context<Self>) -> AnyElement {
-        let group = if label == "Projects" {
-            PROJECTS_GROUP
-        } else {
-            THREADS_GROUP
+    fn render_section(&self, label: &'static str, first: bool, cx: &Context<Self>) -> AnyElement {
+        let group = match label {
+            "Projects" => PROJECTS_GROUP,
+            "Pinned" => PINNED_GROUP,
+            "Bookmarks" => BOOKMARKS_GROUP,
+            _ => THREADS_GROUP,
         };
-        let first = label == "Projects";
+        let creates = matches!(label, "Projects" | "Threads");
         let hover = format!("section-header-{group}");
         h_flex()
             .id(SharedString::from(format!("section-{group}")))
@@ -377,7 +440,9 @@ impl Sidebar {
             .justify_between()
             .cursor_pointer()
             .child(Label::new(label).color(Color::Muted))
-            .child(self.render_new_thread_button(group, Some(hover), cx))
+            .when(creates, |this| {
+                this.child(self.render_new_thread_button(group, Some(hover), cx))
+            })
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.toggle_group(group, cx);
             }))
@@ -503,17 +568,19 @@ impl Sidebar {
             .into_any_element()
     }
 
-    fn render_thread(&self, thread: ThreadRow, cx: &Context<Self>) -> AnyElement {
+    fn render_thread(&self, thread: ThreadRow, prefix: &str, cx: &Context<Self>) -> AnyElement {
         let id = thread.id;
-        let selected = self.selected == Some(id);
+        let listed = prefix == "thread";
+        let selected = self.selected == Some(id) && listed;
         let expanded = self.expanded.contains(&id);
         #[expect(
             clippy::cast_precision_loss,
             reason = "the depth of a thread is a handful of levels"
         )]
         let indent = (thread.depth as f32).mul_add(CHILD_INDENT, THREAD_INDENT);
-        let selector = format!("thread-{id}");
+        let selector = format!("{prefix}-{id}");
         let indicator = attention_indicator(&thread);
+        let marks = listed.then(|| marks(&thread));
         h_flex()
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector)
@@ -551,12 +618,8 @@ impl Sidebar {
                         })),
                 )
             })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(Label::new(thread.title).truncate()),
-            )
+            .child(self.render_title(&thread, listed))
+            .children(marks)
             .children(indicator)
             .when(thread.unread && !selected, |this| {
                 this.child(
@@ -571,9 +634,7 @@ impl Sidebar {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                    this.new_thread_menu = None;
-                    this.thread_menu = Some((id, event.position));
-                    cx.notify();
+                    this.open_thread_menu(id, event.position, cx);
                 }),
             )
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -582,55 +643,35 @@ impl Sidebar {
             .into_any_element()
     }
 
-    fn render_thread_menu(thread: ThreadId, cx: &Context<Self>) -> impl IntoElement {
-        let item =
-            |id: &'static str, title: &'static str, description: Option<&'static str>, event| {
-                v_flex()
-                    .id(id)
-                    .debug_selector(move || id.to_owned())
-                    .px_2()
-                    .py_0p5()
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .hover(|row| row.bg(color(style::ROW_HOVER)))
-                    .child(Label::new(title).size(LabelSize::Small))
-                    .when_some(description, |row, description| {
-                        row.child(
-                            Label::new(description)
-                                .size(LabelSize::XSmall)
-                                .color(Color::Muted),
-                        )
-                    })
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.thread_menu = None;
-                        cx.emit(event);
-                        cx.notify();
-                    }))
-            };
-        v_flex()
-            .id("sidebar-thread-menu")
-            .p_1()
-            .min_w(px(200.))
-            .rounded_md()
-            .bg(color(style::ELEMENT_BACKGROUND))
-            .border_1()
-            .border_color(color(style::BORDER_VARIANT))
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.thread_menu = None;
-                cx.notify();
-            }))
-            .child(item(
-                "sidebar-fork-thread",
-                "Fork Thread",
-                None,
-                SidebarEvent::Fork(thread),
-            ))
-            .child(item(
-                "sidebar-start-review",
-                "Start Review",
-                Some(crate::thread_view::START_REVIEW_DESCRIPTION),
-                SidebarEvent::Review(thread),
-            ))
+    /// The thread's title, the editor while the person renames it, or "Generating title…".
+    fn render_title(&self, thread: &ThreadRow, listed: bool) -> AnyElement {
+        let id = thread.id;
+        if let Some(rename) = self
+            .rename
+            .as_ref()
+            .filter(|rename| listed && rename.thread == id)
+        {
+            return div()
+                .debug_selector(move || format!("thread-rename-{id}"))
+                .key_context("ThreadRename")
+                .flex_1()
+                .min_w_0()
+                .child(rename.editor.clone())
+                .into_any_element();
+        }
+        if self.regenerating.contains(&id) {
+            return div()
+                .debug_selector(move || format!("thread-generating-title-{id}"))
+                .flex_1()
+                .min_w_0()
+                .child(Label::new(GENERATING_TITLE).color(Color::Muted).truncate())
+                .into_any_element();
+        }
+        div()
+            .flex_1()
+            .min_w_0()
+            .child(Label::new(thread.title.clone()).truncate())
+            .into_any_element()
     }
 
     fn render_footer(&self) -> impl IntoElement {
@@ -690,6 +731,84 @@ impl Sidebar {
                         }),
                 )
             })
+    }
+}
+
+/// The marks of the row: the bookmark and the result of the last merge, with the reference's
+/// tooltips.
+fn marks(thread: &ThreadRow) -> AnyElement {
+    let id = thread.id;
+    h_flex()
+        .flex_none()
+        .gap_1()
+        .when(thread.marks.bookmarked, |this| {
+            this.child(
+                div()
+                    .debug_selector(move || format!("thread-bookmark-indicator-{id}"))
+                    .child(
+                        Icon::new(IconName::Bookmark)
+                            .size(IconSize::XSmall)
+                            .color(Color::Muted),
+                    ),
+            )
+        })
+        .when_some(thread.marks.merge, |this, merge| {
+            let (name, icon, tint, tooltip) = match merge {
+                MergeIndicator::Merged => {
+                    ("merged", IconName::Check, Color::Success, "Merged Changes")
+                }
+                MergeIndicator::Failed => (
+                    "failed",
+                    IconName::XCircle,
+                    Color::Error,
+                    "Failed to Merge Changes",
+                ),
+            };
+            this.child(
+                div()
+                    .id(SharedString::from(format!("land-result-{id}")))
+                    .debug_selector(move || format!("thread-land-result-{id}-{name}"))
+                    .child(Icon::new(icon).size(IconSize::XSmall).color(tint))
+                    .tooltip(ui::Tooltip::text(tooltip)),
+            )
+        })
+        .into_any_element()
+}
+
+/// Splits a list of rows in sidebar order: the pinned threads, each with the threads below it,
+/// and the rest.
+fn split_pinned(threads: &[ThreadRow]) -> (Vec<ThreadRow>, Vec<ThreadRow>) {
+    let (mut pinned, mut rest) = (Vec::new(), Vec::new());
+    let mut under: Option<usize> = None;
+    for row in threads {
+        if let Some(depth) = under {
+            if row.depth > depth {
+                let mut moved = row.clone();
+                moved.depth -= depth;
+                pinned.push(moved);
+                continue;
+            }
+            under = None;
+        }
+        if row.marks.pinned {
+            under = Some(row.depth);
+            let mut moved = row.clone();
+            moved.depth = 0;
+            moved.parent = None;
+            pinned.push(moved);
+        } else {
+            rest.push(row.clone());
+        }
+    }
+    mark_children(&mut pinned);
+    mark_children(&mut rest);
+    (pinned, rest)
+}
+
+fn mark_children(rows: &mut [ThreadRow]) {
+    for index in 0..rows.len() {
+        let depth = rows[index].depth;
+        rows[index].has_children = rows.get(index + 1).is_some_and(|next| next.depth > depth);
     }
 }
 
@@ -771,8 +890,9 @@ fn note_view(note: String, cx: &mut App) -> AnyView {
 }
 
 impl Render for Sidebar {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = self.rows();
+        let overlay = self.render_overlay(window, cx);
         v_flex()
             .size_full()
             .bg(color(style::SIDEBAR_BACKGROUND))
@@ -792,15 +912,22 @@ impl Render for Sidebar {
                                 .child(self.render_new_thread_button(EMPTY_SIDEBAR, None, cx)),
                         )
                     })
-                    .children(rows.into_iter().map(|row| self.render_row(row, cx))),
+                    .children(
+                        rows.into_iter()
+                            .enumerate()
+                            .map(|(index, row)| self.render_row(row, index == 0, cx)),
+                    ),
             )
             .child(self.render_footer())
-            .when_some(self.thread_menu, |sidebar, (thread, position)| {
+            .when_some(self.thread_menu, |sidebar, menu| {
                 sidebar.child(deferred(
                     anchored()
-                        .position(position)
-                        .child(Self::render_thread_menu(thread, cx)),
+                        .position(menu.position)
+                        .child(self.render_thread_menu(menu, cx)),
                 ))
             })
+            .children(overlay)
+            .on_action(cx.listener(|this, _: &::menu::Confirm, _, cx| this.confirm_rename(cx)))
+            .on_action(cx.listener(|this, _: &::menu::Cancel, _, cx| this.cancel_rename(cx)))
     }
 }

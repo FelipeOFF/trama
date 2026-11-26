@@ -14,6 +14,8 @@ pub mod sidebar;
 pub mod sidebar_data;
 pub mod sidebar_settings;
 pub mod style;
+pub mod thread_details;
+pub mod thread_export;
 pub mod thread_store;
 pub mod thread_view;
 pub mod transcript;
@@ -173,6 +175,9 @@ fn key_bindings() -> Vec<KeyBinding> {
             FocusPreviousRequestField,
             Some("RequestForm > Editor"),
         ),
+        // The title typed in the row of the thread being renamed (#143).
+        KeyBinding::new("enter", menu::Confirm, Some("ThreadRename > Editor")),
+        KeyBinding::new("escape", menu::Cancel, Some("ThreadRename > Editor")),
     ]
 }
 

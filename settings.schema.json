@@ -682,7 +682,7 @@
           "type": ["array", "null"],
           "items": { "type": "string" },
           "default": [],
-          "description": "Os grupos recolhidos: `projects`, a seção Projects; `threads`, a seção Threads; e o id de cada workspace com as threads recolhidas. Vale na próxima abertura do app."
+          "description": "Os grupos recolhidos: `projects`, a seção Projects; `threads`, a seção Threads; `pinned`, a seção Pinned; `bookmarks`, a seção Bookmarks; e o id de cada workspace com as threads recolhidas. Vale na próxima abertura do app."
         }
       }
     },

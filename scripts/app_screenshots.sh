@@ -8,7 +8,10 @@
 # place, with the warning that sending removes the later messages (#141), and the fork (#142): the
 # send menu with "Send to Fork", the transcript's menu with "Fork Thread" and "Start Review", and
 # the fork open below the thread it came from, in its own copy of the checkout and with the
-# introduction "This fork is isolated from its parent thread" (L43), from sample data in a
+# introduction "This fork is isolated from its parent thread" (L43), and the thread's context menu
+# in the sidebar (#143): its items, "Copy Options", a thread renamed in its row, the "Pinned" and
+# "Bookmarks" sections with a merge indicator, "Thread Details" and the confirmation of "Delete",
+# from sample data in a
 # temporary instance (never ~/.trama). The request comes from a turn on a local fake provider,
 # with no network.
 #

@@ -247,8 +247,12 @@ fn a_large_paste_becomes_an_attachment_that_reaches_the_agent(cx: &mut TestAppCo
             .is_some_and(|content| content.iter().any(|block| block["text"] == attached))
     });
     // The transcript shows the attachment as its chip.
+    // The reread transcript has both prompts, not only the live turn's text.
     until(cx, |cx| {
-        view.read_with(cx, |view, _| view.document().text.ends_with("Read it."))
+        view.read_with(cx, |view, _| {
+            let document = view.document();
+            document.text.ends_with("Read it.") && document.prompts.len() == 2
+        })
     });
     let end = view.read_with(cx, |view, _| {
         view.document().prompts[1].range.start + "See the log".len()
