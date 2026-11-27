@@ -7,7 +7,11 @@
 
 use std::sync::Arc;
 
-use gpui::{App, RenderImage, SMOOTH_SVG_SCALE_FACTOR, Size, px, size};
+use gpui::{App, DevicePixels, RenderImage, SMOOTH_SVG_SCALE_FACTOR, Size, SvgSize, px, size};
+use quick_xml::{
+    Reader,
+    events::{BytesStart, Event},
+};
 use ratex_layout::{LayoutOptions, layout, to_display_list, validate_layout};
 use ratex_svg::{SvgOptions, render_to_svg};
 use ratex_types::{color::Color as MathColor, math_style::MathStyle};
@@ -29,12 +33,12 @@ pub struct DrawingKey {
     pub source: String,
 }
 
-/// How a drawing stands: still drawing, drawn, or not drawable, with why.
-#[derive(Clone, Debug)]
+/// The cached image or its render task. Dropping a pending entry cancels its task.
+#[derive(Debug)]
 pub enum Drawn {
-    Pending,
+    Pending { _task: gpui::Task<()> },
     Ready(Arc<RenderImage>),
-    Failed(String),
+    Failed,
 }
 
 /// Whether a code fence's language asks for a Mermaid diagram (`mermaid`, with any words after it).
@@ -49,6 +53,9 @@ pub fn is_mermaid(language: &str) -> bool {
 const MATH_FONT_SIZE: f64 = 18.0;
 /// The space around a formula, in pixels.
 const MATH_PADDING: f64 = 2.0;
+/// The largest drawing in the transcript, in logical pixels.
+const MAX_WIDTH: f32 = 640.0;
+const MAX_HEIGHT: f32 = 480.0;
 
 /// The SVG of the drawing, in the app's theme.
 pub fn svg(key: &DrawingKey, theme: &mermaid_render::MermaidTheme) -> Result<String, String> {
@@ -82,18 +89,58 @@ pub fn math_svg(latex: &str) -> Result<String, String> {
     ))
 }
 
-/// Draws the SVG to an image at the screen's density.
+/// Draws the SVG at 2× the display size, bounding the allocation before rasterizing.
 pub fn rasterize(renderer: &gpui::SvgRenderer, svg: &str) -> Result<Arc<RenderImage>, String> {
+    let size = raster_size(svg).ok_or_else(|| "the SVG has no valid viewBox".to_owned())?;
     let parsed = renderer
         .parse_svg(svg.as_bytes())
         .map_err(|error| error.to_string())?;
     renderer
-        .render_parsed(&parsed, 1.0)
+        .render_parsed(&parsed, SvgSize::ExactSize(size))
         .map_err(|error| error.to_string())
 }
 
+fn raster_size(svg: &str) -> Option<Size<DevicePixels>> {
+    let mut reader = Reader::from_str(svg);
+    let root = loop {
+        match reader.read_event().ok()? {
+            Event::Start(root) | Event::Empty(root) => break root,
+            Event::Eof => return None,
+            _ => {}
+        }
+    };
+    let (width, height) = view_box_dimensions(&root)?;
+    // RaTeX emits viewport dimensions in points, while Mermaid uses pixels or percentages.
+    let units = if root
+        .try_get_attribute("width")
+        .ok()?
+        .is_some_and(|attr| attr.value.ends_with(b"pt"))
+    {
+        4.0 / 3.0
+    } else {
+        1.0
+    };
+    let scale = (MAX_WIDTH / width).min(MAX_HEIGHT / height).min(units);
+    // The scaled dimensions are positive and bounded by twice the display size.
+    #[allow(clippy::cast_possible_truncation)]
+    let device = |axis: f32| DevicePixels((axis * scale * SMOOTH_SVG_SCALE_FACTOR).max(1.0) as i32);
+    Some(size(device(width), device(height)))
+}
+
+fn view_box_dimensions(root: &BytesStart<'_>) -> Option<(f32, f32)> {
+    let view_box = root.try_get_attribute("viewBox").ok()??;
+    let mut dimensions = std::str::from_utf8(&view_box.value)
+        .ok()?
+        .split_ascii_whitespace()
+        .skip(2);
+    let width = dimensions.next()?.parse::<f32>().ok()?;
+    let height = dimensions.next()?.parse::<f32>().ok()?;
+    (width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0)
+        .then_some((width, height))
+}
+
 /// The size a drawn image takes in the transcript: its own, shrunk to fit the column.
-pub fn display_size(image: &RenderImage, max_width: f32, max_height: f32) -> Size<Pixels> {
+pub fn display_size(image: &RenderImage, max_width: Pixels) -> Size<Pixels> {
     let device = image.size(0);
     // A drawing is far smaller than the 2^24 pixels an `f32` holds exactly.
     #[allow(clippy::cast_precision_loss)]
@@ -101,7 +148,7 @@ pub fn display_size(image: &RenderImage, max_width: f32, max_height: f32) -> Siz
         device.width.0 as f32 / SMOOTH_SVG_SCALE_FACTOR,
         device.height.0 as f32 / SMOOTH_SVG_SCALE_FACTOR,
     );
-    let fit = (max_width / width).min(max_height / height).min(1.0);
+    let fit = (f32::from(max_width) / width).min(1.0);
     size(px(width * fit), px(height * fit))
 }
 

@@ -6,14 +6,25 @@
 // Assertions and fixture setup fail the test right away.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
-use trama_app::{ThreadView, TramaWindow};
+use gpui::{DevicePixels, Entity, Modifiers, TestAppContext, VisualTestContext, size};
+use trama_app::{ThreadView, TramaWindow, drawing};
 use trama_core::ThreadId;
 
 use crate::common::{Env, answer, bounds, loaded, shows, until};
 
 const DIAGRAM: &str = "```mermaid\nflowchart LR\n  Draft --> Review --> Merge\n```";
 const FORMULA: &str = "$$\n\\int_0^1 x^2\\,dx = \\frac{1}{3}\n$$";
+
+#[gpui::test]
+fn a_large_svg_is_rasterized_at_its_display_size(cx: &TestAppContext) {
+    cx.update(|cx| {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 5000 2500">
+            <rect width="5000" height="2500" />
+        </svg>"#;
+        let image = drawing::rasterize(&cx.svg_renderer(), svg).unwrap();
+        assert_eq!(image.size(0), size(DevicePixels(1280), DevicePixels(640)));
+    });
+}
 
 fn open_thread(
     window: &Entity<TramaWindow>,
@@ -68,18 +79,46 @@ fn a_mermaid_diagram_and_a_display_formula_show_drawn(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_diagram_switches_between_its_preview_and_its_source(cx: &mut TestAppContext) {
+fn a_diagram_fits_the_transcript_after_the_window_narrows(cx: &mut TestAppContext) {
     let env = Env::new();
     env.server.reply(answer(DIAGRAM));
     let thread = env.answered("Draw the flow");
     let (window, cx) = env.open(cx);
     open_thread(&window, thread, cx);
     until(cx, |cx| shows(cx, "mermaid-diagram".to_owned()));
+    let original = bounds(cx, "mermaid-diagram".to_owned());
+
+    let narrow = gpui::px(580.);
+    cx.simulate_resize(size(narrow, gpui::px(780.)));
+
+    until(cx, |cx| {
+        shows(cx, "mermaid-diagram".to_owned())
+            && bounds(cx, "mermaid-diagram".to_owned()).size.width < original.size.width
+    });
+    let diagram = bounds(cx, "mermaid-diagram".to_owned());
+    assert!(diagram.right() <= narrow, "{diagram:?}");
+    assert!(diagram.size.height < original.size.height, "{diagram:?}");
+}
+
+#[gpui::test]
+fn identical_diagrams_switch_between_preview_and_source_independently(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let diagram = "flowchart LR\n  Draft --> Review --> Merge";
+    env.server.reply(answer(&format!(
+        "  ~~~mermaid\n{diagram}\n  ~~~~\n\n````mermaid\n{diagram}\n````"
+    )));
+    let thread = env.answered("Draw the flow");
+    let (window, cx) = env.open(cx);
+    open_thread(&window, thread, cx);
+    until(cx, |cx| {
+        shows(cx, "mermaid-diagram".to_owned()) && shows(cx, "mermaid-diagram-2".to_owned())
+    });
 
     let source = bounds(cx, "mermaid-source-tab".to_owned()).center();
     cx.simulate_click(source, Modifiers::none());
     until(cx, |cx| shows(cx, "mermaid-source".to_owned()));
     assert!(!shows(cx, "mermaid-diagram".to_owned()));
+    assert!(shows(cx, "mermaid-diagram-2".to_owned()));
 
     let preview = bounds(cx, "mermaid-preview-tab".to_owned()).center();
     cx.simulate_click(preview, Modifiers::none());
@@ -121,7 +160,12 @@ fn a_formula_typed_in_the_draft_is_drawn_and_goes_away_with_it(cx: &mut TestAppC
     let view = open_thread(&window, thread, cx);
 
     view.update_in(cx, |view, window, cx| {
-        view.set_draft(&format!("{FORMULA}\nso"), window, cx);
+        let draft = format!("{FORMULA}\nso");
+        view.set_draft(&draft, window, cx);
+        assert_eq!(view.pending_drawings(), 1);
+        view.set_draft("so", window, cx);
+        assert_eq!(view.pending_drawings(), 0);
+        view.set_draft(&draft, window, cx);
     });
     until(cx, |cx| shows(cx, "math-formula".to_owned()));
 

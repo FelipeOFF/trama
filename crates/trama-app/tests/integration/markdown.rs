@@ -312,6 +312,19 @@ fn an_unclosed_formula_and_inline_dollars_stay_text() {
 }
 
 #[test]
+fn code_fences_close_only_with_a_matching_marker_and_at_least_the_opening_width() {
+    let text = "  ````mermaid\nflowchart LR\n```\n~~~~~\n  `````\nafter";
+    let plan = preview(text, text.len());
+    assert_eq!(plan.code_blocks.len(), 1);
+    let code = &plan.code_blocks[0];
+    assert_eq!(code.language, "mermaid");
+    assert_eq!(&text[code.code.clone()], "flowchart LR\n```\n~~~~~");
+    assert!(decorations("    ~~~mermaid").is_empty());
+    let invalid = "```mer`maid\nafter";
+    assert!(preview(invalid, invalid.len()).code_blocks.is_empty());
+}
+
+#[test]
 fn a_formula_away_from_the_caret_is_rendered_and_under_it_shows_its_source() {
     let text = "$$\nx\n$$\nend";
 

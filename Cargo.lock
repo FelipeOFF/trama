@@ -10827,6 +10827,7 @@ dependencies = [
  "language",
  "menu",
  "mermaid_render",
+ "quick-xml 0.41.0",
  "ratex-layout",
  "ratex-parser",
  "ratex-svg",

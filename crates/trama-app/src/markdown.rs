@@ -125,11 +125,19 @@ fn lines(text: &str, mut start: usize) -> Vec<(usize, &str)> {
 /// runs to the end of the text, as one being typed.
 fn code_block(end: usize, lines: &[(usize, &str)], index: usize) -> Option<(Decoration, usize)> {
     let (start, line) = lines[index];
-    let language = line.strip_prefix("```")?.trim().to_owned();
+    let (marker, width, info) = code_fence(line)?;
+    if marker == b'`' && info.contains('`') {
+        return None;
+    }
+    let language = info.trim().to_owned();
     let code_start = (start + line.len() + 1).min(end);
     let close = lines[index + 1..]
         .iter()
-        .position(|(_, line)| line.trim_end() == "```")
+        .position(|(_, line)| {
+            code_fence(line).is_some_and(|(character, count, rest)| {
+                character == marker && count >= width && rest.trim().is_empty()
+            })
+        })
         .map(|offset| index + 1 + offset);
     let (code_end, end, next) = match close {
         Some(close) => {
@@ -150,6 +158,17 @@ fn code_block(end: usize, lines: &[(usize, &str)], index: usize) -> Option<(Deco
         },
         next,
     ))
+}
+
+/// A Markdown fence starts with three or more matching markers after at most three spaces.
+fn code_fence(line: &str) -> Option<(u8, usize, &str)> {
+    let fence = line.trim_start_matches(' ');
+    let marker = *fence.as_bytes().first()?;
+    if line.len() - fence.len() > 3 || !matches!(marker, b'`' | b'~') {
+        return None;
+    }
+    let width = fence.bytes().take_while(|&byte| byte == marker).count();
+    (width >= 3).then(|| (marker, width, &fence[width..]))
 }
 
 /// The delimiters of a display formula: `$$ … $$` and `\[ … \]`.
