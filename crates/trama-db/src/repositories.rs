@@ -35,6 +35,9 @@ pub struct ThreadScope {
     pub members: Vec<Member>,
     /// O membro principal gravado na thread, quando há um.
     pub primary: Option<CheckoutId>,
+    /// The projects attached to the thread (#150, L31), by alias, beside its own checkout or the
+    /// members of its virtual workspace; none from [`Db::checkout_scope`].
+    pub attachments: Vec<Member>,
 }
 
 impl ThreadScope {
@@ -411,6 +414,7 @@ impl Db {
             let mut scope = scope(tx, loaded.checkout_id)?;
             scope.primary = members::primary_of(tx, thread)?;
             isolated_members(tx, thread, &mut scope)?;
+            scope.attachments = crate::attachments::attachments_of(tx, thread)?;
             Ok(scope)
         })
     }
@@ -482,5 +486,6 @@ fn scope(tx: &Transaction<'_>, checkout: CheckoutId) -> Result<ThreadScope, DbEr
         repositories,
         members,
         primary: None,
+        attachments: Vec::new(),
     })
 }

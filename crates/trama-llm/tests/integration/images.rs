@@ -25,10 +25,8 @@ fn prompt() -> Vec<ContentBlock> {
             media_type: "image/png".to_owned(),
             data: Some(DATA.to_owned()),
         }),
-        ContentBlock::Attachment(Attachment {
-            name: "pasted-text.txt".to_owned(),
-            text: "a\nb".to_owned(),
-        }),
+        // An attachment the runtime did not keep goes with its text.
+        ContentBlock::Attachment(Attachment::new("pasted-text.txt", "a\nb")),
     ]
 }
 

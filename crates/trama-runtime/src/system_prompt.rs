@@ -61,7 +61,8 @@ const EXTERNAL_EDITS: &str = "Other Trama threads, commands (including the ones 
 /// contexto, que muda sem mudar os bytes do system prompt.
 const PATH_NOTE: &str = "The absolute path comes in a `<checkout-path>` notice at the end of the \
                          context: first in the thread, again when it changes, as when the thread \
-                         moves to an isolated checkout, and after a compaction.";
+                         moves to an isolated checkout, and after a compaction. The notice also \
+                         lists the projects the person attached to the thread, by alias.";
 
 const SETTINGS: &str = "When the person asks to see or change a setting, use the \
                         `trama_settings` tool, not the file tools or the terminal: it checks each \

@@ -5,6 +5,7 @@
 
 mod adoption;
 mod agent_usage;
+mod attachments;
 mod availability;
 mod batch;
 mod children;
@@ -57,6 +58,7 @@ mod workspaces;
 pub use agent_usage::{
     AgentCost, AgentTurnCost, AgentTurnUsage, ThreadUsage, UsageGapCounts, UsageSnapshot,
 };
+pub use attachments::alias_refusal;
 pub use availability::ActionAvailability;
 pub use compaction::{
     ArchiveAvailability, ArchiveUnavailable, CompactAvailability, CompactUnavailable,

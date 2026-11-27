@@ -406,6 +406,7 @@ async fn start(
     // A cópia isolada sem git entra na linha do tempo antes do turno.
     notify_synced(&events, crate::isolation::sync_copies(&inner, thread).await);
     let (members, start) = crate::tools::members_of(&scope);
+    let attached = crate::tools::attached_of(&scope);
     let external_edits = external_edits::for_turn(&inner, thread, &scope);
     let folders = scope.roots();
     let root = scope.root;
@@ -446,6 +447,7 @@ async fn start(
         root,
         members,
         start,
+        attached,
         workspace_root,
         settings_root,
         instructions,

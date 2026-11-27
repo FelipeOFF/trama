@@ -77,7 +77,8 @@ struct Place {
     checkout_id: CheckoutId,
     /// A pasta da sessão: a do checkout ou, num workspace virtual, a do membro principal (K34).
     checkout_root: PathBuf,
-    /// Os outros membros do workspace virtual, que vão como `additional_directories`.
+    /// Os outros membros do workspace virtual, e the projects attached to the thread, que vão
+    /// como `additional_directories`.
     additional: Vec<PathBuf>,
     setup: SessionSetup,
     binding: Option<SessionBinding>,
@@ -684,10 +685,12 @@ fn place(db: &Db, thread: ThreadId, home: Option<&Path>) -> Result<Place, DbErro
         .unwrap_or_else(|| checkout.root.clone());
     let scope = crate::virtual_workspace::thread_scope(db, thread)?;
     let start = scope.start();
+    // The projects attached to the thread (#150) join the members as additional directories.
     let additional: Vec<PathBuf> = scope
         .roots()
         .into_iter()
         .filter(|root| *root != start && scope.folders().is_virtual())
+        .chain(scope.attachments.iter().map(|member| member.root.clone()))
         .collect();
     let mut setup = SessionSetup::new(thread, &start)
         .workspace(workspace)
@@ -768,7 +771,7 @@ fn split(transcript: &Transcript, turn: TurnId) -> (Vec<Message>, String) {
         for message in record.messages.iter().filter(|m| m.role == Role::User) {
             text.extend(message.content.iter().filter_map(|block| match block {
                 ContentBlock::Text { text } => Some(text.clone()),
-                ContentBlock::Attachment(attachment) => Some(attachment.as_model_text()),
+                ContentBlock::Attachment(attachment) => Some(attachment.as_inline_text()),
                 _ => None,
             }));
         }

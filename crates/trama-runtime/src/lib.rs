@@ -130,6 +130,8 @@ mod agent_requests;
 mod agent_title;
 mod agents;
 mod assets;
+mod attached_projects;
+mod attachments;
 pub mod auth;
 mod auxiliary;
 mod bridge;

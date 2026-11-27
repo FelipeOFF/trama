@@ -663,7 +663,20 @@ impl Runtime {
         } else {
             prompt.content
         };
-        skill_command::expand(&self.inner, target, provider, content, events, model).await
+        let mut expanded =
+            skill_command::expand(&self.inner, target, provider, content, events, model).await?;
+        // The texts attached to the prompt are kept among the thread's files, and the model reads
+        // them on demand by their URI (L46).
+        let instance = self.inner.instance.clone();
+        let content = std::mem::take(&mut expanded.content);
+        expanded.content = tokio::task::spawn_blocking(move || {
+            let mut content = content;
+            crate::attachments::keep(&instance, target.thread, &mut content);
+            content
+        })
+        .await
+        .map_err(|_| RuntimeError::Stopped)?;
+        Ok(expanded)
     }
 
     /// O modelo que responde aos hooks `prompt` do envio à thread no modelo `model` (I16): o que o

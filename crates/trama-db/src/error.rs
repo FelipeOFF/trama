@@ -96,6 +96,13 @@ pub enum DbError {
     /// A highlight needs some text of the conversation; nothing was written.
     #[error("Select some text of the conversation to highlight.")]
     EmptyHighlight,
+    /// The alias can't name a project attached to the thread; nothing was written.
+    #[error("The alias `{alias}` can't name a project of the thread: {reason}.")]
+    AttachmentAlias { alias: String, reason: String },
+    /// The project is already part of the thread, as its own checkout, a member of its virtual
+    /// workspace or another attachment; nothing was written.
+    #[error("This project is already part of thread {thread}.")]
+    AlreadyAttached { thread: String },
     /// O caminho registrado do checkout não existe mais. As threads dele voltam a aceitar prompt,
     /// e ele volta a sincronizar, quando a pessoa abre o checkout no caminho novo.
     #[error("o checkout {checkout} está indisponível")]

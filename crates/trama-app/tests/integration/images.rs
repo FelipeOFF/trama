@@ -2,7 +2,7 @@
 //! runtime inside the app over the fake provider: a pasted or dropped image shows in the draft
 //! and goes to the provider, the thread shows its images when it opens again, each folds under
 //! its "image ⌄" label, `thread_layout.image_display` changes how they show, and a large paste
-//! becomes an attachment that reaches the agent.
+//! becomes an attachment whose URI reaches the agent.
 
 // Assertions and fixture setup fail the test right away.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -209,7 +209,7 @@ fn thumbnail_images_show_small(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_large_paste_becomes_an_attachment_that_reaches_the_agent(cx: &mut TestAppContext) {
+fn a_large_paste_becomes_an_attachment_whose_uri_reaches_the_agent(cx: &mut TestAppContext) {
     let env = Env::new();
     env.server.reply(answer("Done."));
     let thread = env.answered("Check the build");
@@ -240,12 +240,24 @@ fn a_large_paste_becomes_an_attachment_that_reaches_the_agent(cx: &mut TestAppCo
     assert_eq!(draft(&view, cx), text);
     env.server.reply(answer("Read it."));
     cx.simulate_keystrokes(trama_app::composer_settings::send_keys());
-    let attached = format!("<attachment name=\"pasted-text.txt\">\n{log}\n</attachment>");
-    until(cx, |_| {
-        last_sent(&env)
-            .as_array()
-            .is_some_and(|content| content.iter().any(|block| block["text"] == attached))
-    });
+    // The agent gets the attachment's URI, and reads it with `read_file` when it needs it (L46).
+    let reference = |content: &serde_json::Value| {
+        content.as_array().and_then(|content| {
+            content.iter().find_map(|block| {
+                block["text"]
+                    .as_str()
+                    .filter(|text| {
+                        text.starts_with(
+                            "<attachment name=\"pasted-text.txt\" lines=\"3\" \
+                             uri=\"attachment://",
+                        ) && !text.contains("the build failed")
+                    })
+                    .map(str::to_owned)
+            })
+        })
+    };
+    until(cx, |_| reference(&last_sent(&env)).is_some());
+    let attached = reference(&last_sent(&env)).unwrap();
     // The transcript shows the attachment as its chip.
     // The reread transcript has both prompts, not only the live turn's text.
     until(cx, |cx| {

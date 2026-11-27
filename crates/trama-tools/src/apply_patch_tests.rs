@@ -19,6 +19,7 @@ fn the_error_of_an_anchor_that_does_not_match_does_not_carry_the_restored_value(
         workspace_root: dir.path().to_path_buf(),
         root: dir.path().to_path_buf(),
         members: Vec::new(),
+        attached: Vec::new(),
         start: None,
         redactions,
         cancel: CancellationToken::new(),

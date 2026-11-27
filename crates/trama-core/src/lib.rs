@@ -46,7 +46,10 @@ pub use ids::{
     QueuedId, RepositoryId, RunnerId, TagId, ThreadId, TimelineId, TreeId, TurnId, WorkspaceId,
 };
 pub use machine::{LoadLevel, MachineLoad, MachineResource, ResourceLoad};
-pub use message::{Attachment, ContentBlock, ImageBlock, Message, MessageContent, Reasoning, Role};
+pub use message::{
+    ATTACHMENT_SCHEME, Attachment, ContentBlock, ImageBlock, Message, MessageContent, Reasoning,
+    Role,
+};
 pub use model::Effort;
 pub use names::UnknownName;
 pub use queue::QueuedMessage;

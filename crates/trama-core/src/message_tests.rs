@@ -465,8 +465,8 @@ fn an_image_and_an_attachment_come_back_through_storage_without_the_image_bytes(
         data: Some("iVBORw0KGgo=".to_owned()),
     };
     let attachment = Attachment {
-        name: "pasted-text.txt".to_owned(),
-        text: "line one\nline two".to_owned(),
+        id: "4f1c".to_owned(),
+        ..Attachment::new("pasted-text.txt", "line one\nline two")
     };
     let blocks = [
         ContentBlock::Image(image.clone()),

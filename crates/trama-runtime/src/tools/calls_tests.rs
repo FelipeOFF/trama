@@ -99,6 +99,8 @@ async fn calls() -> (tempfile::TempDir, Calls) {
         workspace_root: root.clone(),
         root,
         members: Vec::new(),
+        attached: Vec::new(),
+        attachment_files: None,
         start: None,
         pages: Pages::new(db, turn.thread_id, turn.id),
         instructions: NestedInstructions::default(),

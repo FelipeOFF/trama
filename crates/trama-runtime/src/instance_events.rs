@@ -77,6 +77,9 @@ pub enum InstanceEvent {
     /// A terminal of the thread opened, ended, went to the background or came back inline
     /// (#146), in [`crate::Runtime::terminals`].
     TerminalsChanged { thread: ThreadId },
+    /// A project was attached to the thread or taken out of it (#150), in
+    /// [`crate::Runtime::thread_attachments`].
+    AttachmentsChanged { thread: ThreadId },
 }
 
 /// The sending side of the channel, shared by everything the runtime runs.

@@ -44,10 +44,7 @@ pub fn attachment_line(id: &str, attachment: &Attachment) -> String {
 
 /// The text kept as an attachment when it reaches the size from which a paste becomes one.
 pub fn pasted(text: &str, attachment_chars: usize) -> Option<Attachment> {
-    (text.chars().count() >= attachment_chars).then(|| Attachment {
-        name: PASTED_TEXT_NAME.to_owned(),
-        text: text.to_owned(),
-    })
+    (text.chars().count() >= attachment_chars).then(|| Attachment::new(PASTED_TEXT_NAME, text))
 }
 
 /// The blocks of the message the draft sends: its text, with each image line as the image and

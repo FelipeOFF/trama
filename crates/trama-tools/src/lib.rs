@@ -75,6 +75,10 @@ pub struct Context {
     /// Os membros do workspace virtual, numa thread na raiz dele (K33): um caminho começa pelo
     /// apelido de um membro (`api/src/x.rs`) ou é absoluto dentro de um. Vazio fora dele.
     pub members: Vec<path::Member>,
+    /// The projects attached to the thread (#150), reached like members: a path starts with the
+    /// alias (`api/src/x.rs`) or is absolute inside one. In a plain checkout, any other path stays
+    /// in the checkout.
+    pub attached: Vec<path::Member>,
     /// Onde o terminal começa, quando não é a raiz: o membro principal (K34).
     pub start: Option<PathBuf>,
     /// O conjunto de redação do momento, com que as tools de arquivo leem o arquivo redigido

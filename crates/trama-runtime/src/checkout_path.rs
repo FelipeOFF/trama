@@ -3,8 +3,9 @@
 //!
 //! O bloco vai no primeiro turno da thread, quando o caminho muda (a thread é isolada, a cópia é
 //! recolhida ou o checkout é reaberto num caminho novo) e de novo na primeira rodada depois de uma
-//! compactação. Num workspace virtual, ele traz cada membro, `apelido -> caminho`. No ACP, vai no
-//! texto da abertura do turno.
+//! compactação. Num workspace virtual, ele traz cada membro, `apelido -> caminho`. It also lists the
+//! projects attached to the thread (#150), `alias -> path`, so it goes again when one is attached
+//! or taken out. No ACP, vai no texto da abertura do turno.
 
 use std::fmt::Write as _;
 
@@ -104,5 +105,25 @@ fn block(scope: &ThreadScope) -> String {
             );
         }
     }
+    attachments(&mut body, scope);
     BLOCK.wrap(&body)
+}
+
+/// The projects attached to the thread (#150), which the tools reach by alias; nothing without
+/// one, so a thread without attachments keeps the block it had.
+fn attachments(body: &mut String, scope: &ThreadScope) {
+    let Some(first) = scope.attachments.first() else {
+        return;
+    };
+    let _ = writeln!(body, "Projects attached to this thread, by alias:");
+    for member in &scope.attachments {
+        let _ = writeln!(body, "- `{}` -> {}", member.alias, member.root.display());
+    }
+    let _ = writeln!(
+        body,
+        "In the file tools, a path that starts with an alias, as in `{}/README.md`, or an \
+         absolute path inside one reaches that project. The terminal reaches them by their \
+         absolute paths.",
+        first.alias
+    );
 }

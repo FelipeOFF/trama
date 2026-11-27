@@ -375,7 +375,9 @@ fn new_terminal_in_the_mentions_opens_a_shell(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
-fn a_terminal_in_the_mentions_reaches_the_agent_with_its_screen(cx: &mut gpui::TestAppContext) {
+fn a_terminal_in_the_mentions_reaches_the_agent_as_an_attachment_of_its_screen(
+    cx: &mut gpui::TestAppContext,
+) {
     let env = with_shell();
     let (_window, view, _thread, cx) = opened(&env, cx);
     view.update(cx, ThreadView::open_terminal);
@@ -411,7 +413,10 @@ fn a_terminal_in_the_mentions_reaches_the_agent_with_its_screen(cx: &mut gpui::T
     );
     env.server.reply(answer("Nothing failed."));
     cx.simulate_keystrokes(send_keys());
-    until(cx, |_| asked(&env, "sum=42"));
+    // The screen is kept as an attachment of the thread, which the agent reads by its URI (L46).
+    let uri = format!("/terminal-{id}.txt");
+    until(cx, |_| asked(&env, "attachment://") && asked(&env, &uri));
+    assert!(!asked(&env, "sum=42"));
 }
 
 #[gpui::test]

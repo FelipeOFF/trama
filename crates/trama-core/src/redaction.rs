@@ -607,6 +607,7 @@ impl Snapshot {
             ContentBlock::Attachment(attachment) => ContentBlock::Attachment(Attachment {
                 text: self.owned(attachment.text),
                 name: self.owned(attachment.name),
+                id: attachment.id,
             }),
             // O evento de cache só tem nomes de tools e de seções, hashes e contagens.
             kept @ (ContentBlock::Thinking(_)

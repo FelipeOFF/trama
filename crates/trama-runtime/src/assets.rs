@@ -158,8 +158,10 @@ pub fn count<'a>(messages: impl Iterator<Item = &'a Message>) -> usize {
         .count()
 }
 
-/// Copies the thread's assets before the fork is published.
+/// Copies the thread's assets, and the texts attached to its messages (L46), before the fork is
+/// published.
 pub fn copy(instance: &Instance, from: ThreadId, to: ThreadId) -> io::Result<()> {
+    crate::attachments::copy(instance, from, to)?;
     let (source, target) = (folder(instance, from), folder(instance, to));
     let entries = match fs::read_dir(&source) {
         Ok(entries) => entries,

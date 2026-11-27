@@ -1,7 +1,8 @@
 //! Images and pasted text sent to a thread (L40): an image is kept as an asset of the thread,
 //! goes inline to a model that reads images and as a note, with a notice to the person, to one
-//! that does not; an attachment reaches the model as text; and the thread's images stay with it,
-//! after a restart and in its forks.
+//! that does not; an external agent gets an attachment as text; and the thread's images stay with
+//! it, after a restart and in its forks. The attachments a provider model reads on demand are in
+//! `attachments.rs` (L46).
 
 // Assertions and fixture setup fail the test right away.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -129,40 +130,6 @@ async fn an_asset_name_that_leaves_the_thread_is_refused() {
     assert!(
         matches!(saved, Err(RuntimeError::Asset { .. })),
         "{saved:?}"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn an_attachment_reaches_the_model_as_text() {
-    let server = TestServer::start().await;
-    let env = Env::new(&server).await;
-    let thread = thread(&env, &server).await;
-
-    server.reply(answer("Read it."));
-    finish(started(
-        env.runtime
-            .prompt_thread(
-                thread,
-                Prompt::new(vec![
-                    ContentBlock::Text {
-                        text: "See the log".to_owned(),
-                    },
-                    ContentBlock::Attachment(Attachment {
-                        name: "pasted-text.txt".to_owned(),
-                        text: "line 1\nline 2".to_owned(),
-                    }),
-                ]),
-            )
-            .await,
-    ))
-    .await;
-
-    assert_eq!(
-        last_message(&server),
-        json!([
-            { "type": "text", "text": "See the log" },
-            { "type": "text", "text": "<attachment name=\"pasted-text.txt\">\nline 1\nline 2\n</attachment>" },
-        ])
     );
 }
 
@@ -325,10 +292,7 @@ async fn an_acp_agent_gets_the_image_as_a_link_and_the_attachment_as_text() {
             asset: "../../outside.png".to_owned(),
             ..image.clone()
         }),
-        ContentBlock::Attachment(Attachment {
-            name: "pasted-text.txt".to_owned(),
-            text: "log".to_owned(),
-        }),
+        ContentBlock::Attachment(Attachment::new("pasted-text.txt", "log")),
     ])
     .with_model(ModelSpec::new("claude-agent", "default"));
     finish(started(env.runtime.prompt_thread(thread, prompt).await)).await;

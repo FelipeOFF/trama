@@ -48,6 +48,8 @@ pub struct TurnContext {
     pub members: Vec<trama_tools::path::Member>,
     /// Onde o terminal começa: o membro principal, num workspace virtual (K34).
     pub start: Option<PathBuf>,
+    /// The projects attached to the thread (#150), which the tools reach by alias.
+    pub attached: Vec<trama_tools::path::Member>,
     pub workspace_root: PathBuf,
     /// A raiz do workspace de onde vêm as settings da thread, se o banco a tem.
     pub settings_root: Option<PathBuf>,
@@ -94,6 +96,11 @@ impl TurnContext {
             root: self.root.clone(),
             members: self.members.clone(),
             start: self.start.clone(),
+            attached: self.attached.clone(),
+            attachment_files: Some(crate::attachments::folder(
+                &self.inner.instance,
+                self.turn.thread_id,
+            )),
             pages: Pages::new(self.inner.db.clone(), self.turn.thread_id, self.turn.id),
             instructions: self.instructions.clone(),
             cancel: CancellationToken::new(),

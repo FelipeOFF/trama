@@ -201,6 +201,8 @@ impl Call {
                 .unwrap_or_else(|| place.root.clone()),
             root: place.root.clone(),
             members: Vec::new(),
+            attached: Vec::new(),
+            attachment_files: None,
             start: None,
             external_edits: None,
             instructions: NestedInstructions::default(),

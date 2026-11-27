@@ -88,7 +88,8 @@ pub enum ContentBlock {
     Machine(MachineLoad),
     /// An image the person sent, kept as an asset of the thread (L40).
     Image(ImageBlock),
-    /// A text the person attached, such as a large paste (L40). The model reads it in full.
+    /// A text the person attached, such as a large paste (L40). The model gets its
+    /// `attachment://` URI and reads it on demand with `read_file` (L46).
     Attachment(Attachment),
 }
 
@@ -111,12 +112,51 @@ pub struct Attachment {
     /// The name it shows under, such as `pasted-text.txt`.
     pub name: String,
     pub text: String,
+    /// The id the runtime kept the text under among the thread's files (L46), which its
+    /// `attachment://` URI carries; empty until the message is sent, and in a message recorded
+    /// before it, whose text the model reads in full.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
 }
 
+/// The scheme of the URI an attachment is read by (L46), as in the reference.
+pub const ATTACHMENT_SCHEME: &str = "attachment://";
+
 impl Attachment {
-    /// The attachment as the model reads it: its text inside an `<attachment>` element with its
-    /// name.
+    /// A text to attach under the name, not kept yet.
+    pub fn new(name: impl Into<String>, text: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            text: text.into(),
+            id: String::new(),
+        }
+    }
+
+    /// The URI `read_file` reads the attachment by, `attachment://<id>/<name>`; `None` before
+    /// it is kept.
+    pub fn uri(&self) -> Option<String> {
+        (!self.id.is_empty()).then(|| format!("{ATTACHMENT_SCHEME}{}/{}", self.id, self.name))
+    }
+
+    /// The attachment as the model reads it (L46): an `<attachment>` element with its name, its
+    /// size and the URI that `read_file` reads it by, as in the reference. An attachment that was
+    /// never kept, as in a message recorded before, goes with its text.
     pub fn as_model_text(&self) -> String {
+        let Some(uri) = self.uri() else {
+            return self.as_inline_text();
+        };
+        let lines = self.text.lines().count();
+        format!(
+            "<attachment name=\"{}\" lines=\"{lines}\" uri=\"{uri}\">\nThe person attached \
+             this text. Read it with `read_file` at `{uri}`, by line ranges when it is large.\n\
+             </attachment>",
+            self.name
+        )
+    }
+
+    /// The attachment with its whole text inside an `<attachment>` element with its name, for an
+    /// external agent, which has no `read_file` of the Trama.
+    pub fn as_inline_text(&self) -> String {
         format!(
             "<attachment name=\"{}\">\n{}\n</attachment>",
             self.name, self.text

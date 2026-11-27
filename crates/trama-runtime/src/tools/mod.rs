@@ -107,6 +107,11 @@ pub struct ToolContext {
     pub members: Vec<trama_tools::path::Member>,
     /// Onde o terminal começa: o membro principal, num workspace virtual (K34).
     pub start: Option<PathBuf>,
+    /// The projects attached to the thread (#150), which the tools reach by alias.
+    pub attached: Vec<trama_tools::path::Member>,
+    /// The folder of the texts attached to the thread's messages, such as a large paste (L46),
+    /// which `read_file` reads by their `attachment://` URI; `None` outside a turn.
+    pub attachment_files: Option<PathBuf>,
     /// Os arquivos de instrução aninhados que as tools anexam ao que leem ou editam (H16).
     pub instructions: NestedInstructions,
     /// As saídas longas guardadas na thread.
@@ -154,6 +159,18 @@ pub fn members_of(
     (members, start)
 }
 
+/// The projects attached to the thread (#150), as the tools reach them.
+pub fn attached_of(scope: &trama_db::ThreadScope) -> Vec<trama_tools::path::Member> {
+    scope
+        .attachments
+        .iter()
+        .map(|member| trama_tools::path::Member {
+            alias: member.alias.clone(),
+            root: member.root.clone(),
+        })
+        .collect()
+}
+
 impl ToolContext {
     /// O que as tools do `trama-tools` enxergam da chamada: o checkout, a redação e o
     /// cancelamento.
@@ -162,6 +179,7 @@ impl ToolContext {
             workspace_root: self.workspace_root.clone(),
             root: self.root.clone(),
             members: self.members.clone(),
+            attached: self.attached.clone(),
             start: self.start.clone(),
             redactions: self.redactions.clone(),
             cancel: self.cancel.clone(),

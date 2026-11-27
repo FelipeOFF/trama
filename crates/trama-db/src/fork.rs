@@ -269,6 +269,7 @@ fn finish_fork(
         ],
     )?;
     copy_transcript(tx, origin, fork, turn_limit, seq_limit)?;
+    crate::attachments::copy(tx, origin, fork)?;
     tx.execute(
         "INSERT INTO thread_reads (thread_id, opened_at, seen_turn)
                  VALUES (?1, ?2, (SELECT max(turn_index) FROM turns WHERE thread_id = ?1))",

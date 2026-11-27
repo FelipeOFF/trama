@@ -11,6 +11,8 @@ mod acp_environments;
 mod acp_request_redaction;
 mod agent_usage;
 mod app_socket;
+mod attached_projects;
+mod attachments;
 mod auth;
 mod auxiliary_usage;
 mod cache_aware_compaction;

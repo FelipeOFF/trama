@@ -785,7 +785,7 @@
           "type": ["integer", "null"],
           "minimum": 1,
           "default": 2000,
-          "description": "A partir de quantos caracteres um texto colado no compositor vira anexo: o rascunho mostra uma linha `pasted-text.txt` com o número de linhas, e o agente recebe o texto inteiro, dentro de um `<attachment name=\"pasted-text.txt\">`. Um texto menor entra no rascunho como foi colado. Vale na próxima thread aberta."
+          "description": "A partir de quantos caracteres um texto colado no compositor vira anexo: o rascunho mostra uma linha `pasted-text.txt` com o número de linhas, e o agente recebe a URI `attachment://<id>/pasted-text.txt`, que ele lê com o `read_file` quando precisa (L46); um agente externo (ACP) recebe o texto inteiro. Um texto menor entra no rascunho como foi colado. Vale na próxima thread aberta."
         }
       }
     },

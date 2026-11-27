@@ -317,10 +317,10 @@ impl ThreadView {
         let Some(entity) = self.terminals.read(cx).terminal(terminal.id, cx) else {
             return;
         };
-        let attachment = Attachment {
-            name: format!("terminal-{}.txt", terminal.id),
-            text: entity.read(cx).screen_text(),
-        };
+        let attachment = Attachment::new(
+            format!("terminal-{}.txt", terminal.id),
+            entity.read(cx).screen_text(),
+        );
         let line = self.store.update(cx, |store, _| {
             let id = store.add_attachment(attachment.clone());
             composer::attachment_line(&id, &attachment)
