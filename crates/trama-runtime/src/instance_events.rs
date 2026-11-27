@@ -9,7 +9,9 @@
 //! A reader that falls behind loses the oldest events and gets
 //! [`tokio::sync::broadcast::error::RecvError::Lagged`]; it should then read the threads again.
 
-use tokio::sync::broadcast;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use tokio::sync::{broadcast, mpsc};
 use trama_core::{ThreadId, ThreadStatus, Timestamp, TurnId, WorkspaceId};
 
 use crate::open_requests::RequestKey;
@@ -75,12 +77,14 @@ pub enum InstanceEvent {
 #[derive(Debug, Clone)]
 pub struct InstanceEvents {
     sender: broadcast::Sender<InstanceEvent>,
+    inboxes: Arc<Mutex<Vec<mpsc::UnboundedSender<InstanceEvent>>>>,
 }
 
 impl Default for InstanceEvents {
     fn default() -> Self {
         Self {
             sender: broadcast::channel(CAPACITY).0,
+            inboxes: Arc::default(),
         }
     }
 }
@@ -91,8 +95,37 @@ impl InstanceEvents {
         self.sender.subscribe()
     }
 
+    /// Starts an Inbox from its open requests and queues subsequent notification events, even
+    /// while the Inbox is waiting on the database.
+    pub(crate) fn subscribe_inbox(
+        &self,
+        pending: impl FnOnce() -> Vec<InstanceEvent>,
+    ) -> mpsc::UnboundedReceiver<InstanceEvent> {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        let mut inboxes = self.inboxes.lock().unwrap_or_else(PoisonError::into_inner);
+        for event in pending() {
+            let _ = sender.send(event);
+        }
+        inboxes.push(sender);
+        receiver
+    }
+
     /// Sends the event to every reader; without readers, nobody hears it.
     pub fn send(&self, event: InstanceEvent) {
+        if matches!(
+            event,
+            InstanceEvent::RequestOpened { .. }
+                | InstanceEvent::RequestClosed { .. }
+                | InstanceEvent::ThreadCreated { .. }
+                | InstanceEvent::ThreadDeleted { .. }
+                | InstanceEvent::TurnEnded { .. }
+                | InstanceEvent::TurnWaiting { .. }
+        ) {
+            self.inboxes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .retain(|sender| sender.send(event.clone()).is_ok());
+        }
         let _ = self.sender.send(event);
     }
 }
@@ -123,27 +156,5 @@ pub async fn turn_ended(inner: &Inner, thread: ThreadId, turn: TurnId) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_slow_subscriber_does_not_delay_the_sender_or_a_reader_keeping_up() {
-        let events = InstanceEvents::default();
-        let mut slow = events.subscribe();
-        let mut fast = events.subscribe();
-        let event = InstanceEvent::ThreadChanged {
-            thread: ThreadId::new(),
-        };
-
-        for _ in 0..=CAPACITY {
-            events.send(event.clone());
-            assert_eq!(fast.try_recv(), Ok(event.clone()));
-        }
-
-        assert_eq!(
-            slow.try_recv(),
-            Err(broadcast::error::TryRecvError::Lagged(1))
-        );
-        assert_eq!(slow.try_recv(), Ok(event));
-    }
-}
+#[path = "instance_events_tests.rs"]
+mod tests;

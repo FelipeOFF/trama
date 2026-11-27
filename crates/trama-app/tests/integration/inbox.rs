@@ -14,10 +14,12 @@ use serde_json::json;
 use trama_app::TramaWindow;
 use trama_app::inbox::{InboxFilter, SUBAGENT_CREATED, TURN_FAILED, TURN_FINISHED};
 use trama_core::{FixedClock, ThreadId, Timestamp};
-use trama_runtime::{ModelSpec, Prompt, WaitingOn};
+use trama_runtime::{InstanceEvent, ModelSpec, Prompt, WaitingOn};
 
-use crate::common::agent::{FakeAgent, turn_steps};
-use crate::common::{Env, Reply, answer, anthropic, bounds, shows, tool_use_block, until};
+use crate::common::agent::{FakeAgent, answered_then_idle, request, turn_steps};
+use crate::common::{
+    Env, PATIENCE, Reply, answer, anthropic, bounds, shows, tool_use_block, until,
+};
 
 const START: Timestamp = Timestamp::from_millis(1_763_312_400_000);
 
@@ -36,6 +38,15 @@ fn open_inbox(window: &Entity<TramaWindow>, cx: &mut VisualTestContext) {
         shows(cx, "inbox-popover".to_owned())
             && window.read_with(cx, |window, _| window.inbox_open())
     });
+}
+
+fn inbox_shortcut(cx: &mut VisualTestContext, key: &str) {
+    let modifier = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    cx.simulate_keystrokes(&format!("{modifier}-{key}"));
 }
 
 /// What the Inbox says of its notifications about the thread, the newest first.
@@ -136,6 +147,56 @@ fn an_open_request_shows_until_it_is_answered_from_the_thread_it_opens(cx: &mut 
 }
 
 #[gpui::test]
+fn the_inbox_shows_a_question_already_open_when_the_window_starts(cx: &mut TestAppContext) {
+    let mut steps = turn_steps();
+    let question = json!(7);
+    steps.push(request(
+        &question,
+        "elicitation/create",
+        json!({
+            "sessionId": "sess-1", "mode": "form", "message": "Which branch?",
+            "requestedSchema": {
+                "type": "object", "required": ["branch"],
+                "properties": {"branch": {"type": "string"}},
+            },
+        }),
+    ));
+    steps.extend(answered_then_idle(&question));
+    let agent = FakeAgent::new(steps);
+    let env = Env::with_agent(&agent);
+    let mut events = env.runtime().subscribe();
+    let handle = env.start_prompt(
+        env.project(),
+        Prompt::text("Ask first").with_model(ModelSpec::new("claude-agent", "default")),
+    );
+    let thread = handle.thread();
+    env.tokio.block_on(async {
+        tokio::time::timeout(PATIENCE, async {
+            loop {
+                if matches!(events.recv().await.unwrap(), InstanceEvent::RequestOpened { thread: id, .. } if id == thread) {
+                    break;
+                }
+            }
+        }).await.unwrap();
+    });
+
+    let (window, cx) = env.open(cx);
+    open_inbox(&window, cx);
+    until(cx, |cx| shows(cx, item("request", thread)));
+    assert_eq!(labels(&window, thread, cx), ["Needs input"]);
+    click(cx, &item("request", thread));
+    until(cx, |cx| {
+        open_title(&window, cx) == Some(thread) && shows(cx, "request-choice-cancel".to_owned())
+    });
+    click(cx, "request-choice-cancel");
+    env.finish(handle);
+    open_inbox(&window, cx);
+    until(cx, |cx| {
+        !shows(cx, item("request", thread)) && shows(cx, item("finished", thread))
+    });
+}
+
+#[gpui::test]
 fn the_usage_limit_shows_with_the_time_the_turn_resumes(cx: &mut TestAppContext) {
     let clock = Arc::new(FixedClock::at(START));
     let env = Env::with(|options| {
@@ -167,6 +228,42 @@ fn the_usage_limit_shows_with_the_time_the_turn_resumes(cx: &mut TestAppContext)
     clock.advance(resume_at.as_millis() - START.as_millis());
     env.finish(handle);
     until(cx, |cx| shows(cx, item("finished", thread)));
+}
+
+#[gpui::test]
+fn a_terminal_usage_limit_shows_the_reset_without_promising_a_resume(cx: &mut TestAppContext) {
+    let env = Env::new();
+    fs::write(env.settings_file(), r#"{ "auto_resume": false }"#).unwrap();
+    let (window, cx) = env.open(cx);
+    env.server.reply(
+        anthropic::api_error(429, "rate_limit_error", "usage limit").header("retry-after", "3600"),
+    );
+    let known = env.answered("Wait for a known reset");
+    env.server
+        .reply(anthropic::api_error(402, "billing_error", "out of credit"));
+    let unknown = env.answered("Hit a limit without a reset");
+    open_inbox(&window, cx);
+    until(cx, |cx| {
+        shows(cx, item("usage-limit", known)) && shows(cx, item("usage-limit", unknown))
+    });
+    window.read_with(cx, |window, cx| {
+        let inbox = window.inbox().read(cx);
+        let detail = |id| {
+            inbox
+                .items()
+                .iter()
+                .find(|item| item.notification.thread == id)
+                .unwrap()
+                .label()
+                .1
+        };
+        assert!(
+            detail(known)
+                .unwrap()
+                .starts_with("The usage limit resets at ")
+        );
+        assert_eq!(detail(unknown), None);
+    });
 }
 
 #[gpui::test]
@@ -205,7 +302,12 @@ fn a_subagent_s_child_thread_shows_in_the_inbox_and_opens(cx: &mut TestAppContex
                 .find(|item| item.label().0 == SUBAGENT_CREATED)
                 .map(|item| item.notification.thread)
         });
-        child.is_some_and(|child| shows(cx, item("subagent", child)))
+        // The completion notices insert rows above the creation notice.
+        child.is_some_and(|child| {
+            shows(cx, item("subagent", child))
+                && shows(cx, item("finished", child))
+                && shows(cx, item("finished", parent))
+        })
     });
     let child = child.unwrap();
     assert_ne!(child, parent);
@@ -239,7 +341,7 @@ fn unread_shows_only_the_unread_and_cmd_shift_r_marks_everything_read(cx: &mut T
     assert!(!shows(cx, item("finished", first)));
     assert!(shows(cx, item("finished", second)));
 
-    cx.simulate_keystrokes("cmd-shift-r");
+    inbox_shortcut(cx, "shift-r");
     until(cx, |cx| !shows(cx, item("finished", second)));
     assert!(shows(cx, "inbox-empty".to_owned()));
     assert_eq!(
@@ -251,13 +353,64 @@ fn unread_shows_only_the_unread_and_cmd_shift_r_marks_everything_read(cx: &mut T
         InboxFilter::Unread
     );
 
-    cx.simulate_keystrokes("cmd-2");
+    inbox_shortcut(cx, "2");
     until(cx, |cx| shows(cx, "inbox-filter-all-checked".to_owned()));
     assert!(shows(cx, item("finished", first)) && shows(cx, item("finished", second)));
-    cx.simulate_keystrokes("cmd-1");
+    inbox_shortcut(cx, "1");
     until(cx, |cx| shows(cx, "inbox-filter-unread-checked".to_owned()));
     cx.simulate_keystrokes("escape");
     until(cx, |cx| !shows(cx, "inbox-popover".to_owned()));
+}
+
+#[gpui::test]
+fn clicking_the_open_inbox_button_closes_the_popover(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let (window, cx) = env.open(cx);
+    open_inbox(&window, cx);
+    click(cx, "inbox-trigger");
+    until(cx, |cx| !shows(cx, "inbox-popover".to_owned()));
+    assert!(!window.read_with(cx, |window, _| window.inbox_open()));
+    open_inbox(&window, cx);
+    click(cx, "empty-state-logo");
+    until(cx, |cx| !shows(cx, "inbox-popover".to_owned()));
+}
+
+#[gpui::test]
+fn an_inbox_item_opens_an_archived_thread_outside_the_archive_group(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let (window, cx) = env.open(cx);
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Archive this");
+    let runtime = env.runtime().clone();
+    env.tokio
+        .block_on(env.host.spawn(async move {
+            runtime.archive_thread(thread).await.unwrap();
+        }))
+        .unwrap();
+    until(cx, |cx| {
+        window.read_with(cx, |window, cx| {
+            window
+                .sidebar()
+                .read(cx)
+                .data()
+                .archived
+                .iter()
+                .any(|row| row.id == thread)
+        })
+    });
+
+    open_inbox(&window, cx);
+    until(cx, |cx| shows(cx, item("finished", thread)));
+    click(cx, &item("finished", thread));
+    until(cx, |cx| open_title(&window, cx) == Some(thread));
+
+    let runtime = env.runtime().clone();
+    env.tokio
+        .block_on(env.host.spawn(async move {
+            runtime.delete_thread(thread).await.unwrap();
+        }))
+        .unwrap();
+    until(cx, |cx| open_title(&window, cx).is_none());
 }
 
 #[gpui::test]

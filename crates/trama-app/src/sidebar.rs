@@ -162,6 +162,8 @@ pub struct Sidebar {
     /// The threads whose child threads are shown; the others keep them folded, as the reference.
     expanded: HashSet<ThreadId>,
     selected: Option<ThreadId>,
+    /// The Inbox can open an archived thread outside the Archive grouping.
+    inbox_selection: Option<ThreadId>,
     /// The section whose "New Thread" menu is open.
     header_menu: Option<HeaderMenu>,
     /// The lists whose threads beyond the limit per project are shown ("Show more").
@@ -214,6 +216,7 @@ impl Sidebar {
             settings,
             expanded: HashSet::new(),
             selected: None,
+            inbox_selection: None,
             header_menu: None,
             shown_all: HashSet::new(),
             shown_children: HashSet::new(),
@@ -242,7 +245,7 @@ impl Sidebar {
         &self.data
     }
 
-    /// A thread available to open in the current grouping.
+    /// A thread available to open in the current grouping or explicitly selected by the Inbox.
     pub fn listed_thread(&self, thread: ThreadId) -> Option<&ThreadRow> {
         self.listed_thread_in(&self.data, thread)
     }
@@ -252,7 +255,7 @@ impl Sidebar {
         data: &'a SidebarData,
         thread: ThreadId,
     ) -> Option<&'a ThreadRow> {
-        if self.settings.list.group_by == GroupBy::State {
+        if self.settings.list.group_by == GroupBy::State || self.inbox_selection == Some(thread) {
             data.any_thread(thread)
         } else {
             data.thread(thread)
@@ -281,6 +284,25 @@ impl Sidebar {
 
     /// Opens the thread. An unread thread stays in "Unread" until another one is opened.
     pub fn select(&mut self, thread: ThreadId, cx: &mut Context<Self>) {
+        self.inbox_selection = None;
+        self.select_thread(thread, cx);
+    }
+
+    pub(crate) fn open_from_inbox(&mut self, thread: ThreadId, cx: &mut Context<Self>) {
+        if self.data.any_thread(thread).is_some() {
+            self.select_inbox_thread(thread, cx);
+        } else {
+            self.inbox_selection = Some(thread);
+            self.reload(cx);
+        }
+    }
+
+    fn select_inbox_thread(&mut self, thread: ThreadId, cx: &mut Context<Self>) {
+        self.inbox_selection = self.data.thread(thread).is_none().then_some(thread);
+        self.select_thread(thread, cx);
+    }
+
+    fn select_thread(&mut self, thread: ThreadId, cx: &mut Context<Self>) {
         let unread = self.kept_unread == Some(thread)
             || self
                 .data
@@ -623,6 +645,9 @@ impl Sidebar {
                     });
                     if removed.is_some() {
                         self.selected = None;
+                        if self.inbox_selection == removed {
+                            self.inbox_selection = None;
+                        }
                     }
                     self.data = data;
                     self.loaded = true;
@@ -634,21 +659,31 @@ impl Sidebar {
                     }
                     cx.notify();
                 }
-                for thread in std::mem::take(&mut self.opening) {
-                    if self.data.thread(thread).is_none() {
-                        self.opening.push(thread);
-                        continue;
-                    }
-                    let mut parent = self.data.thread(thread).and_then(|row| row.parent);
-                    while let Some(shown) = parent {
-                        self.expanded.insert(shown);
-                        parent = self.data.thread(shown).and_then(|row| row.parent);
-                    }
-                    self.select(thread, cx);
-                }
+                self.open_pending_threads(cx);
             }
             Ok(Err(error)) => tracing::warn!(%error, "the sidebar could not read the threads"),
             Err(error) => tracing::warn!(%error, "the sidebar's read of the threads stopped"),
+        }
+    }
+
+    fn open_pending_threads(&mut self, cx: &mut Context<Self>) {
+        for thread in std::mem::take(&mut self.opening) {
+            let Some(row) = self.data.thread(thread) else {
+                self.opening.push(thread);
+                continue;
+            };
+            let mut parent = row.parent;
+            while let Some(shown) = parent {
+                self.expanded.insert(shown);
+                parent = self.data.thread(shown).and_then(|row| row.parent);
+            }
+            self.select(thread, cx);
+        }
+        if let Some(thread) = self.inbox_selection
+            && self.selected != Some(thread)
+            && self.data.any_thread(thread).is_some()
+        {
+            self.select_inbox_thread(thread, cx);
         }
     }
 

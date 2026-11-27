@@ -129,6 +129,24 @@ impl OpenRequests {
             .collect()
     }
 
+    pub(crate) fn get(&self, thread: ThreadId, key: RequestKey) -> Option<OpenRequest> {
+        self.lock()
+            .get(&key)
+            .filter(|entry| entry.open.thread == thread && entry.open.request.is_pending())
+            .map(|entry| entry.open.clone())
+    }
+
+    pub(crate) fn inbox_events(&self) -> Vec<InstanceEvent> {
+        self.lock()
+            .values()
+            .filter(|entry| entry.open.request.is_pending())
+            .map(|entry| InstanceEvent::RequestOpened {
+                thread: entry.open.thread,
+                request: entry.open.key,
+            })
+            .collect()
+    }
+
     /// Whether the thread has a request open.
     pub fn waits(&self, thread: ThreadId) -> bool {
         self.lock()

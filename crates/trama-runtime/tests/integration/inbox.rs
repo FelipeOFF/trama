@@ -75,6 +75,7 @@ async fn a_finished_turn_makes_a_notification_with_the_thread_and_the_time() {
     let handle = env.start("Check the build").await;
     let (thread, turn) = (handle.thread(), handle.turn());
     finish(handle).await;
+    env.clock.advance(1_000);
 
     let made = notifications_until_idle(&env.runtime, &mut events, thread).await;
     assert_eq!(made.len(), 1, "{made:?}");
@@ -143,6 +144,7 @@ async fn the_usage_limit_makes_a_notification_with_the_time_the_turn_resumes() {
     let InboxSubject::UsageLimit {
         turn: waiting,
         resume_at: Some(resume_at),
+        will_resume: true,
     } = notification.subject
     else {
         panic!("the usage limit: {notification:?}");
@@ -194,6 +196,14 @@ async fn a_request_makes_a_notification_until_it_closes() {
         panic!("a permission request: {open:?}");
     };
     assert_eq!(prompt.request().title, "Run cargo test?");
+    let seeded = env.runtime.subscribe_inbox().try_recv().unwrap();
+    assert_eq!(
+        seeded,
+        InstanceEvent::RequestOpened {
+            thread,
+            request: open.key,
+        }
+    );
     // Once closed, the same event no longer makes a notification.
     let event = InstanceEvent::RequestOpened {
         thread,

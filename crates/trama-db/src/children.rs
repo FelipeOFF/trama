@@ -108,6 +108,21 @@ impl Db {
         })
     }
 
+    /// A thread's parent when the runtime created it for a subagent.
+    pub fn subagent_parent(&self, thread: ThreadId) -> Result<Option<ThreadId>, DbError> {
+        self.read(|tx| {
+            tx.query_row(
+                "SELECT parent_thread_id FROM thread_children WHERE thread_id = ?1",
+                [thread.as_bytes()],
+                |row| row.get::<_, Vec<u8>>(0),
+            )
+            .optional()?
+            .map(|parent| ThreadId::from_bytes(&parent))
+            .transpose()
+            .map_err(DbError::from)
+        })
+    }
+
     /// Abre na thread filha um turno sem mensagem da pessoa, já em `streaming`, para o trabalho do
     /// subagente. Como todo turno, ele não abre se a thread tem um turno aberto.
     pub fn start_child_turn(

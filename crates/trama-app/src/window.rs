@@ -119,8 +119,16 @@ impl TramaWindow {
 
     /// Opens the Inbox's popover, with the keys on it, or closes it.
     pub fn toggle_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.inbox_open = !self.inbox_open;
-        if self.inbox_open {
+        self.set_inbox_open(!self.inbox_open, window, cx);
+    }
+
+    fn set_inbox_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let open = open && self.sidebar_open;
+        if self.inbox_open == open {
+            return;
+        }
+        self.inbox_open = open;
+        if open {
             window.focus(&self.inbox.focus_handle(cx), cx);
         } else {
             window.focus(&self.focus, cx);
@@ -135,17 +143,10 @@ impl TramaWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.inbox_open {
-            self.toggle_inbox(window, cx);
-        }
+        self.set_inbox_open(false, window, cx);
         if let InboxEvent::Open(thread) = *event {
-            self.sidebar.update(cx, |sidebar, cx| {
-                if sidebar.listed_thread(thread).is_some() {
-                    sidebar.select(thread, cx);
-                } else {
-                    sidebar.open_when_listed(thread, cx);
-                }
-            });
+            self.sidebar
+                .update(cx, |sidebar, cx| sidebar.open_from_inbox(thread, cx));
         }
     }
 
@@ -194,8 +195,11 @@ impl TramaWindow {
     }
 
     /// Shows or hides the sidebar.
-    pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+    pub fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar_open = !self.sidebar_open;
+        if !self.sidebar_open {
+            self.set_inbox_open(false, window, cx);
+        }
         cx.notify();
     }
 
@@ -340,6 +344,7 @@ impl TramaWindow {
     }
 
     fn render_sidebar_title_bar(&self, cx: &Context<Self>) -> impl IntoElement {
+        let inbox_open = self.inbox_open;
         let icon = |id: &'static str, name: IconName| {
             IconButton::new(id, name)
                 .icon_size(IconSize::Small)
@@ -357,8 +362,9 @@ impl TramaWindow {
                 h_flex()
                     .gap_1()
                     .child(
-                        icon("toggle-sidebar", IconName::ThreadsSidebarLeftOpen)
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+                        icon("toggle-sidebar", IconName::ThreadsSidebarLeftOpen).on_click(
+                            cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx)),
+                        ),
                     )
                     // The command palette comes with M6c.
                     .child(icon("open-command-palette", IconName::MagnifyingGlass).disabled(true)),
@@ -371,11 +377,12 @@ impl TramaWindow {
                     .child(
                         div().debug_selector(|| "inbox-trigger".to_owned()).child(
                             icon("inbox-trigger", IconName::Envelope)
-                                .toggle_state(self.inbox_open)
+                                .toggle_state(inbox_open)
                                 .tooltip(ui::Tooltip::text("Inbox"))
-                                .on_click(cx.listener(|this, _, window, cx| {
+                                .on_click(cx.listener(move |this, _, window, cx| {
                                     cx.stop_propagation();
-                                    this.toggle_inbox(window, cx);
+                                    // Outside dismissal can run earlier during the same mouse-up.
+                                    this.set_inbox_open(!inbox_open, window, cx);
                                 })),
                         ),
                     ),
@@ -397,7 +404,9 @@ impl TramaWindow {
                         IconButton::new("reopen-sidebar", IconName::ThreadsSidebarLeftClosed)
                             .icon_size(IconSize::Small)
                             .icon_color(Color::Muted)
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx)),
+                            ),
                     ),
                 )
             })
@@ -442,7 +451,9 @@ impl Render for TramaWindow {
         h_flex()
             .key_context("TramaWindow")
             .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
+            .on_action(
+                cx.listener(|this, _: &ToggleSidebar, window, cx| this.toggle_sidebar(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &ToggleInbox, window, cx| {
                 this.toggle_inbox(window, cx);
             }))

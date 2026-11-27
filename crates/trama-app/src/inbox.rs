@@ -9,10 +9,10 @@
 //! notifications come from its server, with invitations and forks; these live in the app's
 //! memory from the moment it opened.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
-use gpui::{ClickEvent, Entity, EventEmitter, FocusHandle, Focusable, Task};
-use tokio::sync::broadcast::error::RecvError;
+use gpui::{ClickEvent, Entity, EventEmitter, FocusHandle, Focusable, MouseButton, Task};
 use trama_core::ThreadId;
 use trama_runtime::{InboxNotification, InboxSubject, InstanceEvent};
 use ui::prelude::*;
@@ -80,9 +80,14 @@ impl InboxItem {
             }
             InboxSubject::UsageLimit {
                 resume_at: Some(at),
+                will_resume: true,
                 ..
             } => (USAGE_LIMIT.to_owned(), Some(usage_limit_notice(*at))),
-            _ => (USAGE_LIMIT.to_owned(), None),
+            InboxSubject::UsageLimit { resume_at, .. } => (
+                USAGE_LIMIT.to_owned(),
+                resume_at.map(|at| format!("The usage limit resets at {}.", time_of_day(at))),
+            ),
+            _ => ("Notification".to_owned(), None),
         }
     }
 }
@@ -139,18 +144,12 @@ impl Inbox {
         }
     }
 
-    /// Reads the instance channel in order, so a request that closes leaves after it came. A
-    /// reader that fell behind loses the events it missed.
+    /// Reads the Inbox's instance events in order, even while a notification waits on the database.
     fn follow_events(host: &Arc<Host>, cx: &Context<Self>) -> Task<()> {
-        let mut events = host.runtime().subscribe();
+        let mut events = host.runtime().subscribe_inbox();
         let host = Arc::clone(host);
         cx.spawn(async move |this, cx| {
-            loop {
-                let event = match events.recv().await {
-                    Ok(event) => event,
-                    Err(RecvError::Lagged(_)) => continue,
-                    Err(RecvError::Closed) => break,
-                };
+            while let Some(event) = events.recv().await {
                 let runtime = host.runtime().clone();
                 let read = event.clone();
                 let made = host
@@ -192,6 +191,14 @@ impl Inbox {
     }
 
     fn push(&mut self, notification: InboxNotification, cx: &mut Context<Self>) {
+        // A request opening during subscription can arrive in both the snapshot and the stream.
+        if let InboxSubject::Request(open) = &notification.subject
+            && self.items.iter().any(|item| {
+                matches!(&item.notification.subject, InboxSubject::Request(other) if other.key == open.key)
+            })
+        {
+            return;
+        }
         self.items.insert(
             0,
             InboxItem {
@@ -249,16 +256,6 @@ impl Inbox {
         cx.notify();
     }
 
-    fn title(&self, item: &InboxItem, cx: &App) -> String {
-        let thread = item.notification.thread;
-        self.sidebar
-            .read(cx)
-            .listed_thread(thread)
-            .map(|row| row.title.clone())
-            .or_else(|| item.notification.title.clone())
-            .unwrap_or_else(|| UNTITLED.to_owned())
-    }
-
     fn render_header(&self, cx: &Context<Self>) -> impl IntoElement {
         let filter = |id: &'static str, label: &'static str, value: InboxFilter| {
             let checked = self.filter == value;
@@ -301,9 +298,8 @@ impl Inbox {
             )
     }
 
-    fn render_item(&self, item: &InboxItem, cx: &Context<Self>) -> AnyElement {
+    fn render_item(item: &InboxItem, title: &str, cx: &Context<Self>) -> AnyElement {
         let (label, detail) = item.label();
-        let title = self.title(item, cx);
         let selector = format!("inbox-item-{}-{}", item.kind(), item.notification.thread);
         let unread = (!item.read).then(|| format!("{selector}-unread"));
         let id = item.id;
@@ -342,7 +338,11 @@ impl Inbox {
                                     .color(Color::Muted)
                                     .flex_none(),
                             )
-                            .child(Label::new(title).size(LabelSize::Small).truncate()),
+                            .child(
+                                Label::new(title.to_owned())
+                                    .size(LabelSize::Small)
+                                    .truncate(),
+                            ),
                     )
                     .when_some(detail.filter(|text| !text.is_empty()), |this, detail| {
                         this.child(
@@ -365,9 +365,22 @@ impl Inbox {
 
 impl Render for Inbox {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let data = self.sidebar.read(cx).data();
+        let titles: HashMap<_, _> = data
+            .all_threads()
+            .chain(&data.archived)
+            .map(|row| (row.id, row.title.as_str()))
+            .collect();
         let items: Vec<AnyElement> = self
             .visible()
-            .map(|item| self.render_item(item, cx))
+            .map(|item| {
+                let title = titles
+                    .get(&item.notification.thread)
+                    .copied()
+                    .or(item.notification.title.as_deref())
+                    .unwrap_or(UNTITLED);
+                Self::render_item(item, title, cx)
+            })
             .collect();
         let empty = match self.filter {
             InboxFilter::All => NO_NOTIFICATIONS,
@@ -399,7 +412,10 @@ impl Render for Inbox {
                 }),
             )
             .on_action(cx.listener(|_, _: &menu::Cancel, _, cx| cx.emit(InboxEvent::Dismiss)))
-            .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(InboxEvent::Dismiss)))
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|_, _, _, cx| cx.emit(InboxEvent::Dismiss)),
+            )
             .child(self.render_header(cx))
             .child(
                 v_flex()
