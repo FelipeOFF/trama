@@ -169,14 +169,11 @@ fn into_notification(row: Row) -> Result<StoredNotification, DbError> {
 
 fn select(
     tx: &Transaction<'_>,
-    filter: &str,
-    bound: Option<i64>,
-    limit: i64,
+    query: &str,
+    params: impl rusqlite::Params,
 ) -> Result<Vec<StoredNotification>, DbError> {
-    let mut statement = tx.prepare(&format!(
-        "{SELECT} WHERE ?1 IS NULL OR n.id {filter} ?1 ORDER BY n.id DESC LIMIT ?2"
-    ))?;
-    let rows = statement.query_map(params![bound, limit], read_row)?;
+    let mut statement = tx.prepare_cached(&format!("{SELECT} {query}"))?;
+    let rows = statement.query_map(params, read_row)?;
     rows.map(|row| into_notification(row?)).collect()
 }
 
@@ -272,9 +269,17 @@ impl Db {
         before: Option<NotificationId>,
         size: usize,
     ) -> Result<InboxPage, DbError> {
-        let limit = i64::try_from(size).unwrap_or(i64::MAX);
+        let limit = i64::try_from(size).unwrap_or(i64::MAX).saturating_add(1);
         self.read(|tx| {
-            let mut notifications = select(tx, "<", before.map(NotificationId::get), limit + 1)?;
+            let mut notifications = if let Some(before) = before {
+                select(
+                    tx,
+                    "WHERE n.id < ?1 ORDER BY n.id DESC LIMIT ?2",
+                    params![before.get(), limit],
+                )?
+            } else {
+                select(tx, "ORDER BY n.id DESC LIMIT ?1", [limit])?
+            };
             let older = notifications.len() > size;
             notifications.truncate(size);
             Ok(InboxPage {
@@ -289,21 +294,37 @@ impl Db {
     pub fn inbox_since(&self, after: NotificationId) -> Result<InboxPage, DbError> {
         self.read(|tx| {
             Ok(InboxPage {
-                notifications: select(tx, ">", Some(after.get()), -1)?,
+                notifications: select(tx, "WHERE n.id > ?1 ORDER BY n.id DESC", [after.get()])?,
                 older: false,
                 unread: unread(tx)?,
             })
         })
     }
 
+    /// Refreshes the loaded range, including additions, read changes and deletions.
+    pub fn inbox_loaded_since(&self, oldest: NotificationId) -> Result<InboxPage, DbError> {
+        self.read(|tx| {
+            let oldest = oldest.get();
+            Ok(InboxPage {
+                notifications: select(tx, "WHERE n.id >= ?1 ORDER BY n.id DESC", [oldest])?,
+                older: tx.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM inbox_notifications WHERE id < ?1)",
+                    [oldest],
+                    |row| row.get(0),
+                )?,
+                unread: unread(tx)?,
+            })
+        })
+    }
+
     /// Marks the notification read; one already read keeps its time.
-    pub fn mark_inbox_notification_read(&mut self, id: NotificationId) -> Result<(), DbError> {
+    pub fn mark_inbox_notification_read(&mut self, id: NotificationId) -> Result<usize, DbError> {
         self.write(|tx, clock| {
             tx.execute(
                 "UPDATE inbox_notifications SET read_at = ?2 WHERE id = ?1 AND read_at IS NULL",
                 params![id.get(), clock.now().as_millis()],
             )?;
-            Ok(())
+            unread(tx)
         })
     }
 

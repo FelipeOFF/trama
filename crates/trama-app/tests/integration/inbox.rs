@@ -552,6 +552,85 @@ fn the_older_notifications_load_a_page_at_a_time(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_inbox_keeps_older_pages_when_the_first_events_arrive_together(cx: &mut TestAppContext) {
+    let env = Env::with(|options| options.with_inbox_page(1));
+    let (window, cx) = env.open(cx);
+    open_inbox(&window, cx);
+    until(cx, |cx| {
+        window.read_with(cx, |window, cx| window.inbox().read(cx).loaded())
+    });
+
+    // Both turns finish while this test holds the GPUI thread.
+    env.server.reply(answer("Done."));
+    let older = env.answered("First");
+    env.server.reply(answer("Done."));
+    let newer = env.answered("Second");
+    until(cx, |cx| shows(cx, item("finished", newer)));
+    assert!(shows(cx, "inbox-load-older".to_owned()));
+    assert!(!shows(cx, item("finished", older)));
+
+    click(cx, "inbox-filter-unread");
+    window.update(cx, |window, cx| {
+        window.inbox().update(cx, |inbox, cx| {
+            inbox.load_older(cx);
+            inbox.mark_all_read();
+        });
+    });
+    until(cx, |cx| {
+        shows(cx, "inbox-empty".to_owned()) && !shows(cx, "inbox-load-older".to_owned())
+    });
+    assert!(kept_read(&env, older) && kept_read(&env, newer));
+
+    click(cx, "inbox-filter-all");
+    until(cx, |cx| {
+        shows(cx, item("finished", older)) && shows(cx, item("finished", newer))
+    });
+    assert!(!shows(cx, format!("{}-unread", item("finished", older))));
+}
+
+#[gpui::test]
+fn reopening_the_inbox_refreshes_notifications_written_by_another_runtime(cx: &mut TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("Done."));
+    let existing = env.answered("Before opening the app");
+    let (window, cx) = env.open(cx);
+    open_inbox(&window, cx);
+    until(cx, |cx| shows(cx, item("finished", existing)));
+    click(cx, "inbox-trigger");
+    until(cx, |cx| !shows(cx, "inbox-popover".to_owned()));
+
+    let other = env.restarted_host();
+    let runtime = other.runtime().clone();
+    let project = env.project();
+    env.server.reply(answer("Done separately."));
+    let handle = env
+        .tokio
+        .block_on(other.spawn(async move {
+            let opened = runtime.open_workspace(project).await.unwrap();
+            runtime
+                .start_thread(opened.opened.checkout.id, Prompt::text("From the CLI"))
+                .await
+                .unwrap()
+        }))
+        .unwrap();
+    let external = handle.thread();
+    env.finish(handle);
+    let runtime = other.runtime().clone();
+    env.tokio
+        .block_on(other.spawn(async move { runtime.delete_thread(existing).await.unwrap() }))
+        .unwrap();
+
+    open_inbox(&window, cx);
+    until(cx, |cx| {
+        shows(cx, item("finished", external)) && !shows(cx, item("finished", existing))
+    });
+    assert_eq!(
+        window.read_with(cx, |window, cx| window.inbox().read(cx).unread()),
+        1
+    );
+}
+
+#[gpui::test]
 fn the_forks_of_fork_thread_and_start_review_show_in_the_inbox_and_open(cx: &mut TestAppContext) {
     let env = Env::new();
     env.server.reply(answer("Done."));

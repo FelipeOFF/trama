@@ -599,6 +599,15 @@ async fn wait_for_limit(
             db.pause_turn(id, Some(reply.clone()), resume_at, usage, version)
         })
         .await?;
+    crate::inbox::notify(
+        &context.inner,
+        crate::InstanceEvent::TurnWaiting {
+            thread,
+            turn: id,
+            resume_at,
+        },
+    )
+    .await;
     context.notify(TurnEvent::Waiting { resume_at });
     if !until(context, resume_at).await {
         return Ok(false);

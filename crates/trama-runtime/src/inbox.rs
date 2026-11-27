@@ -179,8 +179,24 @@ impl Runtime {
         Ok(page.into())
     }
 
+    /// Refreshes the loaded range after another runtime may have written to the same database.
+    pub async fn inbox_loaded_since(
+        &self,
+        oldest: Option<NotificationId>,
+    ) -> Result<InboxPage, RuntimeError> {
+        let Some(oldest) = oldest else {
+            return self.inbox_page(None).await;
+        };
+        let page = self
+            .inner
+            .db
+            .run(move |db| db.inbox_loaded_since(oldest))
+            .await?;
+        Ok(page.into())
+    }
+
     /// Marks the kept notification read.
-    pub async fn mark_inbox_read(&self, id: NotificationId) -> Result<(), RuntimeError> {
+    pub async fn mark_inbox_read(&self, id: NotificationId) -> Result<usize, RuntimeError> {
         self.inner
             .db
             .run(move |db| db.mark_inbox_notification_read(id))

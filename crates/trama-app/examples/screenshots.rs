@@ -903,9 +903,9 @@ fn inbox_screens(
     wait(cx, window, |window, _| window.inbox_open())?;
     save(cx, window, &out.join("inbox.png"))?;
     window.update(cx, |window, _, cx| {
-        window.inbox().update(cx, |inbox, cx| {
+        window.inbox().update(cx, |inbox, _| {
             if let Some(id) = inbox.items().last().map(trama_app::inbox::InboxItem::id) {
-                inbox.activate(id, cx);
+                inbox.activate(id);
             }
         });
     })?;

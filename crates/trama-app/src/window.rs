@@ -129,6 +129,7 @@ impl TramaWindow {
         }
         self.inbox_open = open;
         if open {
+            self.inbox.read(cx).refresh();
             window.focus(&self.inbox.focus_handle(cx), cx);
         } else {
             window.focus(&self.focus, cx);

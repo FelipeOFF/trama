@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use gpui::{ClickEvent, Entity, EventEmitter, FocusHandle, Focusable, MouseButton, Task};
+use tokio::sync::mpsc;
 use trama_core::ThreadId;
 use trama_runtime::{
     InboxId, InboxNotification, InboxPage, InboxSubject, InstanceEvent, NotificationId,
@@ -130,9 +131,15 @@ pub enum InboxEvent {
     Dismiss,
 }
 
+enum Command {
+    Refresh,
+    LoadOlder,
+    MarkAllRead,
+    Open(InboxId),
+}
+
 /// The Inbox's notifications, its filter and its popover.
 pub struct Inbox {
-    host: Arc<Host>,
     sidebar: Entity<Sidebar>,
     /// The newest first: the open requests and the loaded pages of the kept notifications.
     items: Vec<InboxItem>,
@@ -141,11 +148,12 @@ pub struct Inbox {
     /// Whether older kept notifications remain to load.
     older: bool,
     /// The page of older notifications on its way, if one is.
-    loading_older: Option<Task<()>>,
+    loading_older: bool,
     /// How many kept notifications the person has not read, the ones not loaded too.
     kept_unread: usize,
     filter: InboxFilter,
     focus: FocusHandle,
+    commands: mpsc::UnboundedSender<Command>,
     _events: Task<()>,
 }
 
@@ -172,65 +180,46 @@ impl Inbox {
     /// The Inbox, which reads its first page and follows the instance channel from now on. The
     /// sidebar gives the threads their current titles.
     pub fn new(host: Arc<Host>, sidebar: Entity<Sidebar>, cx: &mut Context<Self>) -> Self {
-        let events = Self::follow_events(&host, cx);
+        let (commands, receiver) = mpsc::unbounded_channel();
+        let events = Self::follow_events(host, receiver, cx);
         Self {
-            host,
             sidebar,
             items: Vec::new(),
             loaded: false,
             older: false,
-            loading_older: None,
+            loading_older: false,
             kept_unread: 0,
             filter: InboxFilter::All,
             focus: cx.focus_handle(),
+            commands,
             _events: events,
         }
     }
 
-    /// Reads the first page, then the Inbox's instance events in order, even while a read waits
-    /// on the database: the events that came meanwhile wait in the channel.
-    fn follow_events(host: &Arc<Host>, cx: &Context<Self>) -> Task<()> {
+    /// Applies each database result before starting the next operation, so a delayed page
+    /// cannot bring back deleted rows or undo a read.
+    fn follow_events(
+        host: Arc<Host>,
+        mut commands: mpsc::UnboundedReceiver<Command>,
+        cx: &Context<Self>,
+    ) -> Task<()> {
         let mut events = host.runtime().subscribe_inbox();
-        let host = Arc::clone(host);
         cx.spawn(async move |this, cx| {
             let runtime = host.runtime().clone();
             let first = host
                 .spawn(async move { runtime.inbox_page(None).await })
                 .await;
             if this
-                .update(cx, |this, cx| this.install_first(first, cx))
+                .update(cx, |this, cx| this.install_page(first, cx))
                 .is_err()
             {
                 return;
             }
-            while let Some(event) = events.recv().await {
-                let runtime = host.runtime().clone();
-                let applied = match event {
-                    InstanceEvent::RequestOpened { .. } => {
-                        let made = host
-                            .spawn(async move { runtime.inbox_notification(&event).await })
-                            .await;
-                        this.update(cx, |this, cx| match made {
-                            Ok(Ok(Some(notification))) => this.push_request(notification, cx),
-                            Ok(Ok(None)) => {}
-                            Ok(Err(error)) => {
-                                tracing::warn!(%error, "the inbox could not read a request");
-                            }
-                            Err(error) => tracing::warn!(%error, "the inbox's read stopped"),
-                        })
-                    }
-                    InstanceEvent::RequestClosed { .. } | InstanceEvent::ThreadDeleted { .. } => {
-                        this.update(cx, |this, cx| this.forget(&event, cx))
-                    }
-                    _ => {
-                        let Ok(newest) = this.read_with(cx, |this, _| this.newest()) else {
-                            break;
-                        };
-                        let newer = host
-                            .spawn(async move { runtime.inbox_since(newest).await })
-                            .await;
-                        this.update(cx, |this, cx| this.install_newer(newer, cx))
-                    }
+            loop {
+                let applied = tokio::select! {
+                    Some(command) = commands.recv() => Self::apply_command(&host, &this, cx, command).await,
+                    Some(event) = events.recv() => Self::apply_event(&host, &this, cx, event).await,
+                    else => break,
                 };
                 if applied.is_err() {
                     break;
@@ -239,16 +228,139 @@ impl Inbox {
         })
     }
 
-    fn install_first(
+    #[expect(
+        clippy::future_not_send,
+        reason = "GPUI drives this future on the UI thread"
+    )]
+    async fn apply_event(
+        host: &Host,
+        inbox: &gpui::WeakEntity<Self>,
+        cx: &mut gpui::AsyncApp,
+        event: InstanceEvent,
+    ) -> gpui::Result<()> {
+        let runtime = host.runtime().clone();
+        match event {
+            InstanceEvent::RequestOpened { .. } => {
+                let made = host
+                    .spawn(async move { runtime.inbox_notification(&event).await })
+                    .await;
+                inbox.update(cx, |this, cx| {
+                    if let Some(Some(notification)) = Self::result(made) {
+                        this.push_request(notification, cx);
+                    }
+                })?;
+            }
+            InstanceEvent::RequestClosed { .. } => {
+                inbox.update(cx, |this, cx| this.forget(&event, cx))?;
+            }
+            _ => {
+                let newest = inbox.update(cx, |this, cx| {
+                    this.forget(&event, cx);
+                    this.newest()
+                })?;
+                let newer = host
+                    .spawn(async move { runtime.inbox_since(newest).await })
+                    .await;
+                inbox.update(cx, |this, cx| {
+                    this.install_newer(newer, newest.is_none(), cx);
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    #[expect(
+        clippy::future_not_send,
+        reason = "GPUI drives this future on the UI thread"
+    )]
+    async fn apply_command(
+        host: &Host,
+        inbox: &gpui::WeakEntity<Self>,
+        cx: &mut gpui::AsyncApp,
+        command: Command,
+    ) -> gpui::Result<()> {
+        let runtime = host.runtime().clone();
+        match command {
+            Command::Refresh => {
+                let oldest = inbox.read_with(cx, |this, _| this.oldest())?;
+                let page = host
+                    .spawn(async move { runtime.inbox_loaded_since(oldest).await })
+                    .await;
+                inbox.update(cx, |this, cx| {
+                    if let Some(page) = Self::result(page) {
+                        this.items.retain(|item| item.stored().is_none());
+                        this.older = page.older;
+                        this.kept_unread = page.unread;
+                        this.items.extend(
+                            page.notifications
+                                .into_iter()
+                                .map(|notification| InboxItem { notification }),
+                        );
+                        cx.notify();
+                    }
+                })?;
+            }
+            Command::LoadOlder => {
+                let before = inbox.read_with(cx, |this, _| this.oldest())?;
+                let page = host
+                    .spawn(async move { runtime.inbox_page(before).await })
+                    .await;
+                inbox.update(cx, |this, cx| {
+                    this.loading_older = false;
+                    this.install_page(page, cx);
+                })?;
+            }
+            Command::MarkAllRead => {
+                let saved = host
+                    .spawn(async move { runtime.mark_all_inbox_read().await })
+                    .await;
+                inbox.update(cx, |this, cx| {
+                    if Self::result(saved).is_some() {
+                        for item in &mut this.items {
+                            item.notification.read = true;
+                        }
+                        this.kept_unread = 0;
+                        cx.notify();
+                    }
+                })?;
+            }
+            Command::Open(id) => {
+                let item = inbox.read_with(cx, |this, _| {
+                    this.items
+                        .iter()
+                        .find(|item| item.id() == id)
+                        .map(|item| (item.notification.thread, item.read()))
+                })?;
+                if let Some((thread, read)) = item {
+                    let unread = if let (InboxId::Stored(kept), false) = (id, read) {
+                        Self::result(
+                            host.spawn(async move { runtime.mark_inbox_read(kept).await })
+                                .await,
+                        )
+                    } else {
+                        None
+                    };
+                    inbox.update(cx, |this, cx| this.open(id, thread, unread, cx))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn install_page(
         &mut self,
         first: Result<Result<InboxPage, RuntimeError>, impl std::fmt::Display>,
         cx: &mut Context<Self>,
     ) {
         self.loaded = true;
-        if let Some(page) = Self::page(first) {
+        if let Some(page) = Self::result(first) {
             self.older = page.older;
             self.kept_unread = page.unread;
-            self.add_older(page.notifications);
+            self.items.extend(
+                page.notifications
+                    .into_iter()
+                    .map(|notification| InboxItem { notification }),
+            );
         }
         cx.notify();
     }
@@ -256,58 +368,47 @@ impl Inbox {
     fn install_newer(
         &mut self,
         newer: Result<Result<InboxPage, RuntimeError>, impl std::fmt::Display>,
+        first_page: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(page) = Self::page(newer) else {
+        let Some(page) = Self::result(newer) else {
             return;
         };
+        if first_page {
+            self.older = page.older;
+        }
         self.kept_unread = page.unread;
-        let fresh: Vec<InboxItem> = page
-            .notifications
-            .into_iter()
-            .filter(|notification| !self.has(notification.id))
-            .map(|notification| InboxItem { notification })
-            .collect();
-        self.items.splice(0..0, fresh);
+        self.items.splice(
+            0..0,
+            page.notifications
+                .into_iter()
+                .map(|notification| InboxItem { notification }),
+        );
         cx.notify();
     }
 
-    fn page(
-        read: Result<Result<InboxPage, RuntimeError>, impl std::fmt::Display>,
-    ) -> Option<InboxPage> {
-        match read {
-            Ok(Ok(page)) => Some(page),
+    fn result<T>(result: Result<Result<T, RuntimeError>, impl std::fmt::Display>) -> Option<T> {
+        match result {
+            Ok(Ok(value)) => Some(value),
             Ok(Err(error)) => {
-                tracing::warn!(%error, "the inbox could not read its notifications");
+                tracing::warn!(%error, "the inbox database operation failed");
                 None
             }
             Err(error) => {
-                tracing::warn!(%error, "the inbox's read stopped");
+                tracing::warn!(%error, "the inbox database task stopped");
                 None
-            }
-        }
-    }
-
-    fn has(&self, id: InboxId) -> bool {
-        self.items.iter().any(|item| item.id() == id)
-    }
-
-    fn add_older(&mut self, notifications: Vec<InboxNotification>) {
-        for notification in notifications {
-            if !self.has(notification.id) {
-                self.items.push(InboxItem { notification });
             }
         }
     }
 
     /// The newest kept notification loaded, which the newer ones come after.
     fn newest(&self) -> Option<NotificationId> {
-        self.items.iter().filter_map(InboxItem::stored).max()
+        self.items.iter().find_map(InboxItem::stored)
     }
 
     /// The oldest kept notification loaded, which the older pages come before.
     fn oldest(&self) -> Option<NotificationId> {
-        self.items.iter().filter_map(InboxItem::stored).min()
+        self.items.iter().rev().find_map(InboxItem::stored)
     }
 
     /// Takes out what the event ends: a request that closed, or a deleted thread's notifications.
@@ -318,13 +419,6 @@ impl Inbox {
                 .items
                 .retain(|item| item.id() != InboxId::Request(request)),
             InstanceEvent::ThreadDeleted { thread } => {
-                let gone = self
-                    .items
-                    .iter()
-                    .filter(|item| item.notification.thread == thread)
-                    .filter(|item| item.stored().is_some() && !item.read())
-                    .count();
-                self.kept_unread = self.kept_unread.saturating_sub(gone);
                 self.items.retain(|item| item.notification.thread != thread);
             }
             _ => {}
@@ -336,7 +430,7 @@ impl Inbox {
 
     fn push_request(&mut self, notification: InboxNotification, cx: &mut Context<Self>) {
         // A request opening during subscription can arrive in both the snapshot and the stream.
-        if self.has(notification.id) {
+        if self.items.iter().any(|item| item.id() == notification.id) {
             return;
         }
         self.items.insert(0, InboxItem { notification });
@@ -345,28 +439,15 @@ impl Inbox {
 
     /// Brings the page of notifications older than the loaded ones.
     pub fn load_older(&mut self, cx: &mut Context<Self>) {
-        if !self.older || self.loading_older.is_some() {
+        if !self.older || self.loading_older {
             return;
         }
-        let runtime = self.host.runtime().clone();
-        let before = self.oldest();
-        let read = self
-            .host
-            .spawn(async move { runtime.inbox_page(before).await });
-        self.loading_older = Some(cx.spawn(async move |this, cx| {
-            let page = read.await;
-            this.update(cx, |this, cx| {
-                this.loading_older = None;
-                if let Some(page) = Self::page(page) {
-                    this.older = page.older;
-                    this.kept_unread = page.unread;
-                    this.add_older(page.notifications);
-                }
-                cx.notify();
-            })
-            .ok();
-        }));
+        self.loading_older = self.commands.send(Command::LoadOlder).is_ok();
         cx.notify();
+    }
+
+    pub(crate) fn refresh(&self) {
+        let _ = self.commands.send(Command::Refresh);
     }
 
     /// Every notification loaded, the newest first.
@@ -421,45 +502,32 @@ impl Inbox {
     }
 
     /// Marks every notification as read ("Mark All As Read"), the ones not loaded too.
-    pub fn mark_all_read(&mut self, cx: &mut Context<Self>) {
-        for item in &mut self.items {
-            item.notification.read = true;
-        }
-        self.kept_unread = 0;
-        let runtime = self.host.runtime().clone();
-        self.save(async move { runtime.mark_all_inbox_read().await });
-        cx.notify();
+    pub fn mark_all_read(&self) {
+        let _ = self.commands.send(Command::MarkAllRead);
     }
 
     /// Reads the notification and opens its thread.
-    pub fn activate(&mut self, id: InboxId, cx: &mut Context<Self>) {
-        let Some(item) = self.items.iter_mut().find(|item| item.id() == id) else {
-            return;
-        };
-        let thread = item.notification.thread;
-        if !item.notification.read {
+    pub fn activate(&self, id: InboxId) {
+        let _ = self.commands.send(Command::Open(id));
+    }
+
+    fn open(
+        &mut self,
+        id: InboxId,
+        thread: ThreadId,
+        unread: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(unread) = unread {
+            self.kept_unread = unread;
+        }
+        if (unread.is_some() || matches!(id, InboxId::Request(_)))
+            && let Some(item) = self.items.iter_mut().find(|item| item.id() == id)
+        {
             item.notification.read = true;
-            if let InboxId::Stored(kept) = id {
-                self.kept_unread = self.kept_unread.saturating_sub(1);
-                let runtime = self.host.runtime().clone();
-                self.save(async move { runtime.mark_inbox_read(kept).await });
-            }
         }
         cx.emit(InboxEvent::Open(thread));
         cx.notify();
-    }
-
-    /// Writes what the person read in the database, in the runtime's threads.
-    fn save(
-        &self,
-        write: impl std::future::Future<Output = Result<(), RuntimeError>> + Send + 'static,
-    ) {
-        // The write goes on alone: the Inbox already shows what the person read.
-        drop(self.host.spawn(async move {
-            if let Err(error) = write.await {
-                tracing::warn!(%error, "the inbox could not save what was read");
-            }
-        }));
     }
 
     fn render_header(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -523,7 +591,7 @@ impl Inbox {
             .items_start()
             .cursor_pointer()
             .hover(|this| this.bg(color(style::ROW_HOVER)))
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.activate(id, cx)))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, _| this.activate(id)))
             .child(
                 div().pt(px(7.)).w(px(6.)).flex_none().child(
                     div()
@@ -576,7 +644,7 @@ impl Inbox {
 impl Inbox {
     /// "Load Older Notifications", or "Loading…" while the page is on its way.
     fn render_load_older(&self, cx: &Context<Self>) -> impl IntoElement {
-        let loading = self.loading_older.is_some();
+        let loading = self.loading_older;
         div()
             .debug_selector(|| "inbox-load-older".to_owned())
             .px_2()
@@ -635,8 +703,8 @@ impl Render for Inbox {
                 }),
             )
             .on_action(
-                cx.listener(|this, _: &MarkAllInboxNotificationsRead, _, cx| {
-                    this.mark_all_read(cx);
+                cx.listener(|this, _: &MarkAllInboxNotificationsRead, _, _| {
+                    this.mark_all_read();
                 }),
             )
             .on_action(cx.listener(|_, _: &menu::Cancel, _, cx| cx.emit(InboxEvent::Dismiss)))
@@ -679,8 +747,8 @@ impl Render for Inbox {
                                 Button::new("inbox-mark-all-read", "Mark All As Read")
                                     .label_size(LabelSize::Small)
                                     .disabled(self.unread() == 0)
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        this.mark_all_read(cx);
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, _| {
+                                        this.mark_all_read();
                                     })),
                             ),
                     ),
