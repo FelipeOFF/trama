@@ -52,8 +52,8 @@ fn message_of(tx: &Transaction<'_>, thread: ThreadId, message: MessageId) -> Res
 
 impl Db {
     /// Keeps the excerpt of the thread's message, which starts at `offset` in the text the
-    /// transcript shows for it, with the note trimmed: a blank note is none. A blank excerpt is
-    /// refused with [`DbError::EmptyHighlight`], and a message of another thread as not found.
+    /// transcript shows with folds open. A blank note is none, a blank excerpt is refused with
+    /// [`DbError::EmptyHighlight`], and a message of another thread is reported as not found.
     pub fn add_highlight(
         &mut self,
         thread: ThreadId,
@@ -65,6 +65,8 @@ impl Db {
         if excerpt.trim().is_empty() {
             return Err(DbError::EmptyHighlight);
         }
+        let excerpt = self.redacted_text(excerpt);
+        let note = highlight_note(note).map(|note| self.redacted_text(&note));
         self.write(|tx, clock| {
             load_thread(tx, thread)?;
             message_of(tx, thread, message)?;
@@ -72,9 +74,9 @@ impl Db {
                 id: HighlightId::new(),
                 thread,
                 message,
-                excerpt: excerpt.to_owned(),
+                excerpt,
                 offset,
-                note: highlight_note(note),
+                note,
                 created_at: clock.now(),
             };
             tx.execute(

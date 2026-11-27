@@ -6,6 +6,7 @@
 use trama_core::{Highlight, HighlightId, MessageId, ThreadId};
 
 use crate::instance_events::InstanceEvent;
+use crate::runtime::refresh_redaction;
 use crate::{Runtime, RuntimeError};
 
 /// An excerpt of a message of the thread to highlight.
@@ -14,7 +15,7 @@ pub struct NewHighlight {
     /// The message the excerpt was taken from.
     pub message: MessageId,
     pub excerpt: String,
-    /// Where the excerpt starts in the text the transcript shows for the message.
+    /// Where the excerpt starts in the message's transcript text with folds open, in bytes.
     pub offset: usize,
     pub note: Option<String>,
 }
@@ -28,6 +29,12 @@ impl Runtime {
         thread: ThreadId,
         highlight: NewHighlight,
     ) -> Result<Highlight, RuntimeError> {
+        let checkout = self
+            .inner
+            .db
+            .run(move |db| Ok(db.thread(thread)?.checkout_id))
+            .await?;
+        refresh_redaction(&self.inner, checkout).await;
         let added = self
             .inner
             .db

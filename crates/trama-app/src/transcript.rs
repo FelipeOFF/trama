@@ -501,6 +501,8 @@ pub enum Block {
         key: String,
         label: String,
         open: bool,
+        /// Bytes the fold hides from the message's transcript, including line breaks.
+        hidden_bytes: usize,
     },
     /// One action of an open group.
     Action(Action),
@@ -639,37 +641,70 @@ impl Document {
             .and_then(|(_, message)| *message)
     }
 
-    /// The message the offset is in and where the offset falls from the start of the text the
-    /// transcript shows for that message.
-    pub(crate) fn message_offset(&self, offset: usize) -> Option<(MessageId, usize)> {
-        let message = self.message_at(offset)?;
+    /// Anchors a selection wholly inside one recorded message, in its fully expanded text.
+    pub(crate) fn highlight_anchor(&self, selection: Range<usize>) -> Option<(MessageId, usize)> {
+        let message = self.message_at(selection.start)?;
         let range = self.message_range(message)?;
-        Some((message, offset.saturating_sub(range.start)))
-    }
-
-    /// Where the excerpt of a highlight of the message is in the document now: the occurrence in
-    /// the message's text closest to `offset` from its start, or else the first one anywhere, as
-    /// a fold opened or closed moves the text around it.
-    pub fn locate(&self, message: MessageId, excerpt: &str, offset: usize) -> Option<Range<usize>> {
-        if excerpt.is_empty() {
+        if selection.end > range.end {
             return None;
         }
-        let occurrences = |within: Range<usize>| {
-            let text = self.text.get(within.clone()).unwrap_or_default();
-            text.match_indices(excerpt)
-                .map(move |(start, _)| within.start + start)
-                .collect::<Vec<_>>()
-        };
-        let start = self
-            .message_range(message)
-            .and_then(|range| {
-                let wanted = range.start + offset;
-                occurrences(range)
-                    .into_iter()
-                    .min_by_key(|start| start.abs_diff(wanted))
+        let mut offset = selection.start - range.start;
+        for (_, at, hidden) in self.folds_in(range) {
+            if at >= selection.end {
+                break;
+            }
+            if at > selection.start {
+                return None;
+            }
+            offset += hidden;
+        }
+        Some((message, offset))
+    }
+
+    /// Where the excerpt sits at its saved offset, if that text is visible in the message.
+    pub fn locate(&self, message: MessageId, excerpt: &str, offset: usize) -> Option<Range<usize>> {
+        let range = self.message_range(message)?;
+        let mut start = range.start.checked_add(offset)?;
+        for (_, at, hidden) in self.folds_in(range.clone()) {
+            if start < at {
+                break;
+            }
+            start = start.checked_sub(hidden)?;
+            if start < at {
+                return None;
+            }
+        }
+        let end = start.checked_add(excerpt.len())?;
+        (!excerpt.is_empty()
+            && end <= range.end
+            && self.text.get(start..end) == Some(excerpt)
+            && !self
+                .folds_in(range)
+                .any(|(_, at, _)| start < at && at < end))
+        .then_some(start..end)
+    }
+
+    pub(crate) fn closed_folds(&self, message: MessageId) -> impl Iterator<Item = &str> {
+        self.message_range(message)
+            .into_iter()
+            .flat_map(|range| self.folds_in(range))
+            .map(|(key, _, _)| key)
+    }
+
+    fn folds_in(&self, range: Range<usize>) -> impl Iterator<Item = (&str, usize, usize)> {
+        self.blocks
+            .iter()
+            .filter_map(move |placed| match &placed.block {
+                Block::Fold {
+                    key, hidden_bytes, ..
+                } if *hidden_bytes > 0
+                    && range.start < placed.line.end
+                    && placed.line.end <= range.end =>
+                {
+                    Some((key.as_str(), placed.line.end, *hidden_bytes))
+                }
+                _ => None,
             })
-            .or_else(|| occurrences(0..self.text.len()).first().copied())?;
-        Some(start..start + excerpt.len())
     }
 
     /// The text of the entries of the message, from the end of the entry before them.
@@ -770,7 +805,8 @@ impl Document {
                 self.markdown_line(text);
             }
             Entry::Thinking { key, text } => {
-                self.fold(key, THINKING, open);
+                let hidden_bytes = usize::from(!open && !text.is_empty()) * (1 + text.trim().len());
+                self.fold(key, THINKING, open, hidden_bytes);
                 if open && !text.is_empty() {
                     self.muted_lines(text);
                 }
@@ -781,7 +817,21 @@ impl Document {
                 actions,
                 thinking,
             } => {
-                self.fold(key, summary, open);
+                let hidden_bytes = if open {
+                    0
+                } else {
+                    thinking
+                        .iter()
+                        .map(|text| text.trim())
+                        .filter(|text| !text.is_empty())
+                        .map(|text| 1 + text.len())
+                        .sum::<usize>()
+                        + actions
+                            .iter()
+                            .map(|action| 1 + one_line(&action.title).len())
+                            .sum::<usize>()
+                };
+                self.fold(key, summary, open, hidden_bytes);
                 if open {
                     for text in thinking.iter().filter(|text| !text.trim().is_empty()) {
                         self.muted_lines(text);
@@ -820,13 +870,14 @@ impl Document {
         self.text.len()
     }
 
-    fn fold(&mut self, key: &str, label: &str, open: bool) {
+    fn fold(&mut self, key: &str, label: &str, open: bool, hidden_bytes: usize) {
         self.placed_line(
             label,
             Block::Fold {
                 key: key.to_owned(),
                 label: label.to_owned(),
                 open,
+                hidden_bytes,
             },
         );
     }

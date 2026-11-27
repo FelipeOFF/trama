@@ -12,8 +12,7 @@ pub struct Highlight {
     pub message: MessageId,
     /// The text the person selected.
     pub excerpt: String,
-    /// Where the excerpt starts in the message, in bytes of the text the transcript shows for it,
-    /// to tell apart two equal excerpts of one message.
+    /// Where the excerpt starts in the message, in bytes of its transcript text with folds open.
     pub offset: usize,
     /// The person's note, never blank.
     pub note: Option<String>,

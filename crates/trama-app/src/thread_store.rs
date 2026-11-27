@@ -294,7 +294,6 @@ impl ThreadStore {
         };
         this.reload_requests();
         this.reload(cx);
-        this.reload_highlights(cx);
         this.load_place(cx);
         this.attach(cx);
         this
@@ -488,20 +487,18 @@ impl ThreadStore {
 
     /// Deletes the thread's highlight ("Delete Highlight").
     pub fn delete_highlight(&mut self, highlight: HighlightId, cx: &mut Context<Self>) {
-        self.highlights.retain(|kept| kept.id != highlight);
-        cx.notify();
         let (runtime, thread) = (self.host.runtime().clone(), self.thread);
         let deleted = self
             .host
             .spawn(async move { runtime.delete_highlight(thread, highlight).await });
         cx.spawn(async move |this, cx| {
-            if let Err(error) = flatten(deleted.await) {
-                this.update(cx, |this, cx| {
-                    this.fail(&error, cx);
-                    this.reload_highlights(cx);
-                })
-                .ok();
-            }
+            let result = flatten(deleted.await);
+            this.update(cx, |this, cx| match result {
+                Ok(true) => {}
+                Ok(false) => this.reload_highlights(cx),
+                Err(error) => this.fail(&error, cx),
+            })
+            .ok();
         })
         .detach();
     }
@@ -515,10 +512,11 @@ impl ThreadStore {
         self.loading_highlights = Some(cx.spawn(async move |this, cx| {
             let read = read.await;
             this.update(cx, |this, cx| match flatten(read) {
-                Ok(highlights) => {
+                Ok(highlights) if this.highlights != highlights => {
                     this.highlights = highlights;
                     cx.notify();
                 }
+                Ok(_) => {}
                 Err(error) => {
                     tracing::warn!(%thread, %error, "the thread's highlights could not be read");
                 }
@@ -1000,6 +998,7 @@ impl ThreadStore {
     /// Reads the transcript and the queue again. A read already under way reads once more when it
     /// ends. With no turn followed, the live pieces give way to what was recorded.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
+        self.reload_highlights(cx);
         if self.reloading {
             self.reload_again = true;
             return;
@@ -1109,8 +1108,7 @@ impl ThreadStore {
                         this.reload(cx);
                         this.attach(cx);
                     }
-                    // An edit of an earlier prompt takes the highlights of what it removes.
-                    if !matches!(change, Change::Requests) {
+                    if matches!(change, Change::Highlights) {
                         this.reload_highlights(cx);
                     }
                 });

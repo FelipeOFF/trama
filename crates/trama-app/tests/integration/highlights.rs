@@ -7,10 +7,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
-use trama_app::{ThreadView, TramaWindow};
+use trama_app::{ThreadView, TramaWindow, sidebar::REREAD_INTERVAL, transcript::Block};
 use trama_core::{Highlight, ThreadId};
+use trama_runtime::Prompt;
 
-use crate::common::{Env, answer, bounds, shows, until};
+use crate::common::{Env, Reply, answer, anthropic, bounds, shows, thinking_block, until};
 
 const ANSWER: &str = "The parser reads one token at a time.";
 
@@ -62,6 +63,33 @@ fn click(cx: &mut VisualTestContext, selector: &str) {
 fn open_drawer(cx: &mut VisualTestContext) {
     click(cx, "toggle-right-sidebar");
     until(cx, |cx| shows(cx, "highlights-panel".to_owned()));
+}
+
+fn delete_entry(cx: &mut VisualTestContext, entry: &str) {
+    let at = bounds(cx, entry.to_owned()).center();
+    cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    until(cx, |cx| shows(cx, "highlight-menu-delete".to_owned()));
+    click(cx, "highlight-menu-delete");
+}
+
+fn set_thinking_open(view: &Entity<ThreadView>, cx: &mut VisualTestContext, open: bool) {
+    view.update_in(cx, |view, window, cx| {
+        let (key, was_open) = view
+            .document()
+            .blocks
+            .iter()
+            .find_map(|placed| match &placed.block {
+                Block::Fold {
+                    key, label, open, ..
+                } if label == "Thinking" => Some((key.clone(), *open)),
+                _ => None,
+            })
+            .expect("the transcript has a thinking fold");
+        if open != was_open {
+            view.toggle_fold(&key, window, cx);
+        }
+    });
 }
 
 #[gpui::test]
@@ -151,14 +179,68 @@ fn delete_highlight_takes_it_out_of_the_panel(cx: &mut TestAppContext) {
     let entry = format!("highlight-{}", kept(&env, thread)[0].id);
     until(cx, |cx| shows(cx, entry.clone()));
 
-    let at = bounds(cx, entry.clone()).center();
-    cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
-    cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
-    until(cx, |cx| shows(cx, "highlight-menu-delete".to_owned()));
-    click(cx, "highlight-menu-delete");
+    delete_entry(cx, &entry);
 
+    until(cx, |_| kept(&env, thread).is_empty());
     until(cx, |cx| !shows(cx, entry.clone()));
-    assert!(kept(&env, thread).is_empty());
+    assert!(shows(cx, "highlights-empty".to_owned()));
+}
+
+#[gpui::test]
+fn deleting_an_already_deleted_highlight_refreshes_the_panel(cx: &mut TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer(ANSWER));
+    let thread = env.answered("How does the parser work?");
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, thread, cx);
+    open_drawer(cx);
+    select_and_open_menu(&view, "one token", cx);
+    click(cx, "thread-menu-highlight-selection");
+    until(cx, |_| kept(&env, thread).len() == 1);
+    let id = kept(&env, thread)[0].id;
+    let entry = format!("highlight-{id}");
+    until(cx, |cx| shows(cx, entry.clone()));
+
+    let other = env.other_runtime();
+    assert!(
+        env.tokio
+            .block_on(other.delete_highlight(thread, id))
+            .unwrap()
+    );
+
+    delete_entry(cx, &entry);
+    until(cx, |cx| shows(cx, "highlights-empty".to_owned()));
+}
+
+#[gpui::test]
+fn an_edit_in_another_runtime_removes_the_highlights_of_the_deleted_messages(
+    cx: &mut TestAppContext,
+) {
+    let env = Env::new();
+    env.server.reply(answer(ANSWER));
+    let thread = env.answered("How does the parser work?");
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, thread, cx);
+    open_drawer(cx);
+    select_and_open_menu(&view, "one token", cx);
+    click(cx, "thread-menu-highlight-selection");
+    until(cx, |_| kept(&env, thread).len() == 1);
+    let entry = format!("highlight-{}", kept(&env, thread)[0].id);
+    until(cx, |cx| shows(cx, entry.clone()));
+
+    let prompt = view.read_with(cx, |view, _| view.document().prompts[0].message);
+    env.server.reply(answer("The parser has changed."));
+    let other = env.other_runtime();
+    let handle = env
+        .tokio
+        .block_on(other.edit_message(thread, prompt, Prompt::text("How did the parser change?")))
+        .unwrap();
+    env.finish(handle);
+
+    until(cx, |cx| {
+        cx.executor().advance_clock(REREAD_INTERVAL);
+        !shows(cx, entry.clone())
+    });
     assert!(shows(cx, "highlights-empty".to_owned()));
 }
 
@@ -190,10 +272,9 @@ fn the_drawer_key_shows_and_hides_the_drawer_with_its_highlights_panel(cx: &mut 
 }
 
 #[gpui::test]
-fn the_panel_jumps_to_the_occurrence_highlighted_when_the_text_repeats(cx: &mut TestAppContext) {
+fn the_panel_jumps_to_the_highlight_when_occurrences_overlap(cx: &mut TestAppContext) {
     let env = Env::new();
-    env.server
-        .reply(answer("Read one token, then one token more."));
+    env.server.reply(answer("Read aaaa."));
     let thread = env.answered("How does the parser work?");
     let (window, cx) = env.open(cx);
     let at = bounds(cx, format!("thread-{thread}")).center();
@@ -202,18 +283,16 @@ fn the_panel_jumps_to_the_occurrence_highlighted_when_the_text_repeats(cx: &mut 
         window.read_with(cx, |window, cx| {
             window
                 .thread_view()
-                .is_some_and(|view| view.read(cx).document().text.ends_with("token more."))
+                .is_some_and(|view| view.read(cx).document().text.ends_with("aaaa."))
         })
     });
     let view = window.read_with(cx, |window, _| window.thread_view().cloned().unwrap());
     open_drawer(cx);
-    let second = view.read_with(cx, |view, _| {
-        view.document().text.rfind("one token").unwrap()
-    });
+    let middle = view.read_with(cx, |view, _| view.document().text.find("aaaa").unwrap() + 1);
 
     view.update_in(cx, |view, window, cx| {
-        view.select_transcript(second..second + "one token".len(), window, cx);
-        view.open_thread_menu(second, point(px(240.), px(120.)), cx);
+        view.select_transcript(middle..middle + 2, window, cx);
+        view.open_thread_menu(middle, point(px(240.), px(120.)), cx);
     });
     click(cx, "thread-menu-highlight-selection");
     until(cx, |_| kept(&env, thread).len() == 1);
@@ -223,8 +302,81 @@ fn the_panel_jumps_to_the_occurrence_highlighted_when_the_text_repeats(cx: &mut 
     click(cx, &entry);
 
     until(cx, |cx| {
-        view.read_with(cx, ThreadView::selected_range) == (second..second + 9)
+        view.read_with(cx, ThreadView::selected_range) == (middle..middle + 2)
     });
+}
+
+#[gpui::test]
+fn revealing_a_highlight_opens_its_fold_even_if_another_message_contains_the_text(
+    cx: &mut TestAppContext,
+) {
+    let env = Env::new();
+    env.server.reply(Reply::sse(
+        anthropic::message_start("msg_1", 12)
+            + &thinking_block(0, "Check the parser")
+            + &anthropic::text_block(1, &[ANSWER])
+            + &anthropic::message_end("end_turn", 3),
+    ));
+    let thread = env.answered("Check the parser");
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, thread, cx);
+    open_drawer(cx);
+
+    set_thinking_open(&view, cx, false);
+    select_and_open_menu(&view, "one token", cx);
+    click(cx, "thread-menu-highlight-selection");
+    until(cx, |_| kept(&env, thread).len() == 1);
+    let prose_entry = format!("highlight-{}", kept(&env, thread)[0].id);
+    until(cx, |cx| shows(cx, prose_entry.clone()));
+
+    set_thinking_open(&view, cx, true);
+    view.update_in(cx, |view, window, cx| view.move_caret_to(0, window, cx));
+    click(cx, &prose_entry);
+    until(cx, |cx| {
+        view.read_with(cx, ThreadView::selected_text) == "one token"
+    });
+
+    view.update_in(cx, |view, window, cx| {
+        let text = "Check the parser";
+        let start = view.document().text.rfind(text).unwrap();
+        assert_ne!(start, 0);
+        view.select_transcript(start..start + text.len(), window, cx);
+        view.open_thread_menu(start, point(px(240.), px(120.)), cx);
+    });
+    click(cx, "thread-menu-highlight-selection");
+    until(cx, |_| kept(&env, thread).len() == 2);
+    let entry = format!("highlight-{}", kept(&env, thread)[0].id);
+    until(cx, |cx| shows(cx, entry.clone()));
+
+    set_thinking_open(&view, cx, false);
+    view.update_in(cx, |view, window, cx| {
+        view.move_caret_to(0, window, cx);
+        assert_eq!(view.document().text.matches("Check the parser").count(), 1);
+        assert!(view.selected_range(cx).is_empty());
+    });
+    click(cx, &entry);
+    until(cx, |cx| {
+        view.read_with(cx, |view, cx| {
+            view.selected_range(cx).start > 0 && view.selected_text(cx) == "Check the parser"
+        })
+    });
+}
+
+#[gpui::test]
+fn a_selection_across_two_messages_cannot_create_a_highlight(cx: &mut TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer(ANSWER));
+    let thread = env.answered("How does the parser work?");
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, thread, cx);
+
+    view.update_in(cx, |view, window, cx| {
+        view.select_transcript(0..view.document().text.len(), window, cx);
+        view.open_thread_menu(0, point(px(240.), px(120.)), cx);
+    });
+    until(cx, |cx| shows(cx, "thread-menu".to_owned()));
+    assert!(!shows(cx, "thread-menu-highlight-selection".to_owned()));
+    assert!(kept(&env, thread).is_empty());
 }
 
 #[gpui::test]

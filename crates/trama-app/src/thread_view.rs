@@ -55,7 +55,7 @@ use crate::{
 };
 
 mod prefixes;
-use trama_core::{HighlightId, MessageId};
+use trama_core::{Highlight, HighlightId, MessageId};
 use trama_runtime::{NewHighlight, TerminalId};
 
 /// Rows of the transcript an inline terminal takes: its screen, its header and the padding.
@@ -277,7 +277,6 @@ impl ThreadView {
             cx.subscribe_in(&editor, window, Self::on_editor_event),
             cx.observe_in(&store, window, |this, _, window, cx| {
                 this.sync_history(window, cx);
-                this.paint_highlights(cx);
             }),
             cx.on_release_in(window, |this, window, cx| {
                 for drawn in this.drawings.drain().map(|(_, drawn)| drawn) {
@@ -478,6 +477,7 @@ impl ThreadView {
         });
         self.rendered = None;
         self.render_markdown(window, cx);
+        self.paint_highlights(cx);
         cx.notify();
     }
 
@@ -500,6 +500,7 @@ impl ThreadView {
         });
         self.rendered = None;
         self.render_markdown(window, cx);
+        self.paint_highlights(cx);
         cx.notify();
     }
 
@@ -1228,9 +1229,7 @@ impl ThreadView {
             .to_owned()
     }
 
-    /// The excerpt of the recorded transcript in the selected range, trimmed, as a highlight of the
-    /// message it starts in. None for an empty selection, a selection in the draft or in the live
-    /// turn, which the runtime has not recorded, or while an earlier prompt is edited.
+    /// The trimmed selection, when it falls entirely within a recorded message and no edit is open.
     fn highlight_of(&self, Range { start, end }: Range<usize>) -> Option<NewHighlight> {
         if self.editing.is_some() {
             return None;
@@ -1241,7 +1240,9 @@ impl ThreadView {
             return None;
         }
         let start = start + (selected.len() - selected.trim_start().len());
-        let (message, offset) = self.document.message_offset(start)?;
+        let (message, offset) = self
+            .document
+            .highlight_anchor(start..start + excerpt.len())?;
         Some(NewHighlight {
             message,
             excerpt: excerpt.to_owned(),
@@ -1337,9 +1338,7 @@ impl ThreadView {
         }
     }
 
-    /// Selects the excerpt of the highlight in the transcript and scrolls to it, as a click on
-    /// it in the Highlights panel does. A highlight whose text the transcript no longer shows,
-    /// or one asked for while an earlier prompt is edited, moves nothing.
+    /// Selects and scrolls to the saved excerpt, expanding its message's folds if needed.
     pub fn reveal_highlight(
         &mut self,
         highlight: HighlightId,
@@ -1349,21 +1348,44 @@ impl ThreadView {
         if self.editing.is_some() {
             return;
         }
-        let store = self.store.read(cx);
-        let Some(range) = store
+        let highlight = self
+            .store
+            .read(cx)
             .highlights()
             .iter()
             .find(|kept| kept.id == highlight)
-            .and_then(|kept| {
-                self.document
-                    .locate(kept.message, &kept.excerpt, kept.offset)
-            })
-        else {
+            .cloned();
+        let Some(kept) = highlight else {
+            return;
+        };
+        let range = self
+            .document
+            .locate(kept.message, &kept.excerpt, kept.offset)
+            .or_else(|| self.expand_highlight(&kept, window, cx));
+        let Some(range) = range else {
             return;
         };
         self.select_transcript(range, window, cx);
         window.focus(&self.editor.focus_handle(cx), cx);
         cx.notify();
+    }
+
+    fn expand_highlight(
+        &mut self,
+        kept: &Highlight,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        let mut folds = self.document.closed_folds(kept.message).peekable();
+        folds.peek()?;
+        let mut toggled = self.toggled.clone();
+        toggled.extend(folds.map(|key| (key.to_owned(), true)));
+        let entries = located_entries(&self.store.read(cx).turns());
+        let expanded = Document::with_messages(&entries, &toggled, &[], &[]);
+        let range = expanded.locate(kept.message, &kept.excerpt, kept.offset)?;
+        self.toggled = toggled;
+        self.sync_history(window, cx);
+        Some(range)
     }
 
     /// Tints the excerpts of the thread's highlights in the transcript.
@@ -1485,6 +1507,7 @@ impl ThreadView {
             &store.queue(),
         );
         if document == self.document {
+            self.paint_highlights(cx);
             cx.notify();
             return;
         }
@@ -1528,6 +1551,7 @@ impl ThreadView {
         }
         self.rendered = None;
         self.render_markdown(window, cx);
+        self.paint_highlights(cx);
         self.editor.update(cx, |editor, cx| {
             editor.request_autoscroll(Autoscroll::newest(), cx);
         });
@@ -3065,7 +3089,9 @@ fn render_transcript_block(
 ) -> AnyElement {
     match block {
         Block::Avatar => render_avatar(cx),
-        Block::Fold { key, label, open } => render_fold(key, label, *open, view, cx),
+        Block::Fold {
+            key, label, open, ..
+        } => render_fold(key, label, *open, view, cx),
         Block::Action(action) => render_action(action, cx),
         Block::Queue(messages) => render_queue(messages, cx),
         Block::Request(card) => render_request(card, view, form, cx),

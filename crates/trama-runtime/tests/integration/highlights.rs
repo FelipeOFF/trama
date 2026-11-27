@@ -76,6 +76,14 @@ async fn a_highlight_with_or_without_a_note_stays_with_the_thread_until_deleted(
         )
         .await
         .unwrap();
+    assert_eq!(
+        until(&mut events, |event| matches!(
+            event,
+            InstanceEvent::HighlightsChanged { .. }
+        ))
+        .await,
+        InstanceEvent::HighlightsChanged { thread }
+    );
 
     assert_eq!(plain.excerpt, "one token");
     assert_eq!(plain.message, reply);
@@ -106,6 +114,37 @@ async fn a_highlight_with_or_without_a_note_stays_with_the_thread_until_deleted(
             .await
             .unwrap()
     );
+    assert!(matches!(
+        events.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_highlight_obeys_redaction_settings_when_a_runtime_reopens_the_thread() {
+    let server = TestServer::start().await;
+    server.reply(answer("A sample response."));
+    let env = Env::new(&server).await;
+    let thread = answered(&env, "First").await;
+    let reply = messages(&env.runtime, thread, Role::Assistant).await[0];
+    std::fs::write(
+        env.runtime.instance().settings(),
+        r#"{"redaction":{"patterns":[{"type":"sample","regex":"sample_[0-9]+"}]}}"#,
+    )
+    .unwrap();
+    let other = env.other_runtime(&server, |options| options).await;
+
+    let added = other
+        .add_highlight(
+            thread,
+            excerpt(reply, "sample_1234", 2, Some("Note sample_5678")),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(added.excerpt, "[redacted:sample]");
+    assert_eq!(added.note.as_deref(), Some("Note [redacted:sample]"));
+    assert_eq!(env.runtime.highlights(thread).await.unwrap(), [added]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

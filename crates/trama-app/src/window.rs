@@ -402,6 +402,7 @@ impl TramaWindow {
         // The sidebar also polls SQLite for turns that run outside this process.
         if row.status != open.row.status
             || row.waiting_on != open.row.waiting_on
+            || row.times != open.row.times
             || row.unread && !open.row.unread
         {
             let store = open.view.read(cx).store().clone();
