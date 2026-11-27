@@ -71,7 +71,7 @@ use trama_db::Db;
 use trama_runtime::{Instance, Options, Prompt};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 50] = [
+const SCREENS: [&str; 52] = [
     "empty-state",
     "thread",
     "composer",
@@ -122,6 +122,8 @@ const SCREENS: [&str; 50] = [
     "highlight-note",
     "highlights-panel",
     "highlight-reveal",
+    "add-project-menu",
+    "attached-project",
 ];
 
 /// How long the script waits for the window before giving up.
@@ -222,6 +224,7 @@ fn run() -> Result<()> {
     prefix_screens(&mut cx, window, &out)?;
     drawing_screens(&mut cx, window, &host, &tokio, &server, &seeded, &out)?;
     highlight_screens(&mut cx, window, &seeded, &out)?;
+    attached_project_screens(&mut cx, window, &host, &tokio, &seeded, dir.path(), &out)?;
     drop(handle);
     for name in SCREENS {
         println!("{}", out.join(format!("{name}.png")).display());
@@ -1197,6 +1200,73 @@ fn highlight_screens(
     wait(cx, window, |_, _| true)?;
     save(cx, window, &out.join("highlight-reveal.png"))?;
     window.update(cx, |window, _, cx| window.toggle_right_drawer(cx))?;
+    Ok(())
+}
+
+/// The screenshots of "Add Project to Thread" (#150): the menu of the bar's folder button, with
+/// the other projects and "Open Git Project…", and the bar with the project attached.
+fn attached_project_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    host: &Arc<Host>,
+    tokio: &tokio::runtime::Runtime,
+    seeded: &Seeded,
+    dir: &Path,
+    out: &Path,
+) -> Result<()> {
+    let thread = seeded.open;
+    let docs = dir.join("Projects/cortex-docs");
+    std::fs::create_dir_all(&docs)?;
+    let billing = dir.join("Projects/billing-api");
+    std::fs::create_dir_all(&billing)?;
+    for project in [&billing, &docs] {
+        let runtime = host.runtime().clone();
+        let project = project.clone();
+        tokio.block_on(host.spawn(async move { runtime.open_workspace(project).await }))??;
+    }
+    window.update(cx, |window, _, cx| {
+        window
+            .sidebar()
+            .update(cx, |sidebar, cx| sidebar.select(thread, cx));
+    })?;
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            let store = view.read(cx).store().read(cx);
+            store.thread() == thread
+                && store
+                    .place()
+                    .is_some_and(|place| place.attachable.len() >= 2)
+        })
+    })?;
+    window.update(cx, |window, native, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| view.toggle_add_project_menu(native, cx));
+        }
+    })?;
+    wait(cx, window, |window, cx| {
+        window
+            .thread_view()
+            .is_some_and(|view| view.read(cx).add_project_menu_open())
+    })?;
+    save(cx, window, &out.join("add-project-menu.png"))?;
+    window.update(cx, |window, native, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| view.toggle_add_project_menu(native, cx));
+        }
+    })?;
+    let runtime = host.runtime().clone();
+    tokio
+        .block_on(host.spawn(async move { runtime.attach_project(thread, &docs, None).await }))??;
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            view.read(cx)
+                .store()
+                .read(cx)
+                .place()
+                .is_some_and(|place| place.attached.len() == 1)
+        })
+    })?;
+    save(cx, window, &out.join("attached-project.png"))?;
     Ok(())
 }
 

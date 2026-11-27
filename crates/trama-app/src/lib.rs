@@ -85,6 +85,8 @@ mod app_actions {
             OpenLinkAtCursor,
             /// Create Inline Terminal: opens a shell in the transcript, in the thread's checkout.
             OpenInteractiveShell,
+            /// Opens the picker for adding a project to the current thread.
+            AddProject,
             /// Keeps the selected text of the conversation as a highlight of the thread.
             HighlightSelection,
             /// Keeps the selected text of the conversation as a highlight, with a note.
@@ -111,7 +113,7 @@ mod app_actions {
 }
 use app_actions::OpenLinkAtCursor;
 pub use app_actions::{
-    CancelGeneration, HighlightSelection, HighlightSelectionWithNote,
+    AddProject, CancelGeneration, HighlightSelection, HighlightSelectionWithNote,
     MarkAllInboxNotificationsRead, MentionPickerCancel, MentionPickerConfirm,
     MentionPickerConfirmAndSend, MentionPickerInvoke, MentionPickerNext, MentionPickerPrev,
     NewEmptyThread, OpenInteractiveShell, Quit, SendMessage, SendMessageToFork,
@@ -239,6 +241,12 @@ fn key_bindings() -> Vec<KeyBinding> {
         ),
         KeyBinding::new("escape", CancelGeneration, Some("ThreadView > Editor")),
         KeyBinding::new("alt-enter", OpenLinkAtCursor, Some("ThreadView > Editor")),
+        // "Add Project to Thread", as the reference's in its `ThreadView` context (#150).
+        KeyBinding::new(
+            secondary("cmd-shift-a", "ctrl-shift-a"),
+            AddProject,
+            Some("ThreadView"),
+        ),
         KeyBinding::new("enter", SubmitRequestForm, Some("RequestForm > Editor")),
         KeyBinding::new("tab", FocusNextRequestField, Some("RequestForm > Editor")),
         KeyBinding::new(

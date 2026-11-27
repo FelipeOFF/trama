@@ -10,7 +10,7 @@
 //! way, through the socket's [`Watch`] of the thread: from its first event, as it comes.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{AppContext as _, Context, Entity, Task};
@@ -42,7 +42,22 @@ pub struct Place {
     pub project: Option<String>,
     /// The checkout's branch; none outside git or on a detached head.
     pub branch: Option<String>,
+    /// The projects attached to the thread (#150), by when they were added.
+    pub attached: Vec<AttachedProject>,
+    /// The projects "Add Project to Thread" offers: the others of the instance, most recently
+    /// opened first.
+    pub attachable: Vec<trama_runtime::AttachableProject>,
 }
+
+/// A project attached to the thread (#150): the alias the agent reaches it by, and its folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttachedProject {
+    pub alias: String,
+    pub root: PathBuf,
+}
+
+/// What the reference says when a project could not be added to the thread.
+pub const ADD_PROJECT_FAILED: &str = "Couldn't add the project.";
 
 /// The pieces of the turn under way, as its events bring them.
 #[derive(Debug, Clone)]
@@ -1057,10 +1072,22 @@ impl ThreadStore {
         let thread = self.thread;
         let read = self.host.spawn(async move {
             let parent = runtime.fork_parent(thread).await?;
+            let attached = runtime
+                .thread_attachments(thread)
+                .await?
+                .into_iter()
+                .map(|member| AttachedProject {
+                    alias: member.alias,
+                    root: member.root,
+                })
+                .collect();
+            let attachable = runtime.attachable_projects(thread).await?;
             let Some(project) = runtime.thread_project(thread).await? else {
                 let place = Place {
                     project: None,
                     branch: None,
+                    attached,
+                    attachable,
                 };
                 return Ok::<_, RuntimeError>((place, parent));
             };
@@ -1068,6 +1095,8 @@ impl ThreadStore {
             let place = Place {
                 project: Some(project.name),
                 branch: branch(&checkout.root),
+                attached,
+                attachable,
             };
             Ok((place, parent))
         });
@@ -1085,6 +1114,71 @@ impl ThreadStore {
             })
             .ok();
         }));
+    }
+
+    /// Reads again the projects "Add Project to Thread" offers, since a project may have been
+    /// added to the instance after the place was read.
+    pub fn reload_attachable(&mut self, cx: &mut Context<Self>) -> Task<()> {
+        let runtime = self.host.runtime().clone();
+        let thread = self.thread;
+        let read = self
+            .host
+            .spawn(async move { runtime.attachable_projects(thread).await });
+        cx.spawn(async move |this, cx| {
+            let read = flatten(read.await);
+            this.update(cx, |this, cx| match read {
+                Ok(attachable) => {
+                    if let Some(place) = this.place.as_mut() {
+                        place.attachable = attachable;
+                        cx.notify();
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(thread = %this.thread, %error, "the projects could not be read");
+                }
+            })
+            .ok();
+        })
+    }
+
+    /// Attaches the folder to the thread under its folder's name (#150, "Add Project to Thread");
+    /// the place is read again when the runtime tells the attachments changed.
+    pub fn attach_project(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+        let runtime = self.host.runtime().clone();
+        let thread = self.thread;
+        let attached = self
+            .host
+            .spawn(async move { runtime.attach_project(thread, &dir, None).await });
+        cx.spawn(async move |this, cx| {
+            let attached = flatten(attached.await);
+            this.update(cx, |this, cx| {
+                if let Err(error) = attached {
+                    this.fail(&format!("{ADD_PROJECT_FAILED} {error}"), cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Takes the attached project out of the thread ("Removes a project folder from the current
+    /// thread.").
+    pub fn detach_project(&mut self, alias: String, cx: &mut Context<Self>) {
+        let runtime = self.host.runtime().clone();
+        let thread = self.thread;
+        let removed = self
+            .host
+            .spawn(async move { runtime.detach_project(thread, &alias).await });
+        cx.spawn(async move |this, cx| {
+            let removed = flatten(removed.await);
+            this.update(cx, |this, cx| {
+                if let Err(error) = removed {
+                    this.fail(&error, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Reads the thread again when this runtime tells it changed, such as a turn another view
@@ -1111,6 +1205,9 @@ impl ThreadStore {
                     if matches!(change, Change::Highlights) {
                         this.reload_highlights(cx);
                     }
+                    if matches!(change, Change::Place) {
+                        this.load_place(cx);
+                    }
                 });
                 if updated.is_err() {
                     break;
@@ -1127,6 +1224,8 @@ enum Change {
     Requests,
     Both,
     Highlights,
+    /// The projects attached to the thread (#150).
+    Place,
 }
 
 fn concerns(event: &InstanceEvent, thread: ThreadId) -> Option<Change> {
@@ -1151,6 +1250,7 @@ fn concerns(event: &InstanceEvent, thread: ThreadId) -> Option<Change> {
             thread: changed, ..
         } => (changed, Change::Requests),
         InstanceEvent::HighlightsChanged { thread: changed } => (changed, Change::Highlights),
+        InstanceEvent::AttachmentsChanged { thread: changed } => (changed, Change::Place),
         _ => return None,
     };
     (*changed == thread).then_some(change)

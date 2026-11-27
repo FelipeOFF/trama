@@ -228,6 +228,7 @@ pub(crate) use trama_tools::regular_file;
 pub use agent_requests::{ElicitationPrompt, PermissionPrompt};
 pub use agents::SECTION as AGENTS_SETTING;
 pub use assets::IMAGE_UNREADABLE;
+pub use attached_projects::AttachableProject;
 pub use claude_agent::PROVIDER as CLAUDE_AGENT;
 pub use compaction::{JEV_SETTING, METHOD_SETTING as COMPACTION_METHOD_SETTING};
 pub use credentials::{KEY_FILE_VAR, KeyFile};

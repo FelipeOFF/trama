@@ -27,7 +27,8 @@
 # under its "Source" tab, and a diagram and a formula that do not draw, shown as code, and the
 # Destaques (#149): the right-side drawer with the empty Highlights panel, the transcript's menu
 # with "Highlight Selection", the note of a new highlight, the panel with the thread's highlights
-# tinted in the transcript, and a highlight the panel jumped to, from
+# tinted in the transcript, and a highlight the panel jumped to, and "Add Project to Thread"
+# (#150): the menu of the bar's folder button and the bar with the project attached, from
 # sample data in a temporary instance (never
 # ~/.trama). The request comes from a turn on a local
 # fake provider, with no network.

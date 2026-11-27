@@ -50,11 +50,13 @@ use crate::terminal::{
 use crate::thread_store::{STALE_EDIT, ThreadStore};
 use crate::transcript::{Action, ActionKind, Block, Document, OUTPUT_LINES, located_entries};
 use crate::{
-    CancelGeneration, HighlightSelection, HighlightSelectionWithNote, OpenInteractiveShell,
-    OpenLinkAtCursor, SendMessage, SendMessageToFork,
+    AddProject, CancelGeneration, HighlightSelection, HighlightSelectionWithNote,
+    OpenInteractiveShell, OpenLinkAtCursor, SendMessage, SendMessageToFork,
 };
 
+mod attached_projects;
 mod prefixes;
+pub use attached_projects::{ADD_PROJECT_TO_THREAD, OPEN_GIT_PROJECT, REMOVE_PROJECT};
 use trama_core::{Highlight, HighlightId, MessageId};
 use trama_runtime::{NewHighlight, TerminalId};
 
@@ -182,6 +184,8 @@ pub struct ThreadView {
     terminal_blocks: HashMap<TerminalId, CustomBlockId>,
     terminal_events: HashMap<TerminalId, Subscription>,
     terminal_menu: PopoverMenuHandle<ContextMenu>,
+    /// The menu of "Add Project to Thread" (#150).
+    add_project_menu: PopoverMenuHandle<ContextMenu>,
     /// The `@` or `/` picker of the word at the caret (#147), and the start of a word whose
     /// picker the person closed.
     picker: Option<Picker>,
@@ -322,6 +326,7 @@ impl ThreadView {
             terminal_blocks: HashMap::new(),
             terminal_events: HashMap::new(),
             terminal_menu: PopoverMenuHandle::default(),
+            add_project_menu: PopoverMenuHandle::default(),
             picker: None,
             picker_dismissed: None,
             picker_scroll: gpui::ScrollHandle::new(),
@@ -1950,13 +1955,9 @@ impl ThreadView {
                         place.and_then(|place| Some((place.project?, place.branch))),
                         |this, (project, branch)| this.child(checkout_chip(project, branch)),
                     )
+                    .children(self.render_attached_projects(cx))
                     // "Add Project to Thread" (#150) also applies to a thread without a project.
-                    .child(
-                        div()
-                            .debug_selector(|| "bar-add-project".to_owned())
-                            .pl_1()
-                            .child(muted(IconName::FolderAdd)),
-                    ),
+                    .child(self.render_add_project_button()),
             )
             .child(
                 h_flex()
@@ -3432,6 +3433,9 @@ impl Render for ThreadView {
             }))
             .on_action(cx.listener(|this, _: &OpenLinkAtCursor, _, cx| this.open_link(cx)))
             .on_action(cx.listener(|this, _: &OpenInteractiveShell, _, cx| this.open_terminal(cx)))
+            .on_action(cx.listener(|this, _: &AddProject, window, cx| {
+                this.toggle_add_project_menu(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &HighlightSelection, window, cx| {
                 this.highlight_selection(window, cx);
             }))

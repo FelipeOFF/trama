@@ -336,3 +336,27 @@ async fn a_fork_keeps_the_attachments_and_deleting_the_thread_takes_them_along()
         1
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_picker_offers_the_other_projects_but_the_attached_ones() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let thread = thread(&env, &server).await;
+    let api = other_project(&env, "api");
+    let web = other_project(&env, "web");
+    env.runtime.open_workspace(&api).await.unwrap();
+    env.runtime.open_workspace(&web).await.unwrap();
+
+    let offered = env.runtime.attachable_projects(thread).await.unwrap();
+
+    let roots: Vec<&PathBuf> = offered.iter().map(|project| &project.root).collect();
+    assert_eq!(roots, [&web, &api]);
+    assert_eq!(offered[0].name, "web");
+    env.runtime
+        .attach_project(thread, &api, None)
+        .await
+        .unwrap();
+    let offered = env.runtime.attachable_projects(thread).await.unwrap();
+    let roots: Vec<&PathBuf> = offered.iter().map(|project| &project.root).collect();
+    assert_eq!(roots, [&web]);
+}

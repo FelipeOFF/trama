@@ -6,6 +6,7 @@
 mod common;
 
 mod account;
+mod attached_projects;
 mod attention;
 mod drawing;
 mod edit_message;

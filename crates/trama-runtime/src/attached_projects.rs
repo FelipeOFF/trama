@@ -5,13 +5,22 @@
 //! where the terminal and the external agent start. Every change reaches every reader of the
 //! instance as [`InstanceEvent::AttachmentsChanged`].
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use trama_core::ThreadId;
 use trama_db::Member;
 
 use crate::instance_events::InstanceEvent;
 use crate::{Runtime, RuntimeError};
+
+/// A project the picker of "Add Project to Thread" offers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttachableProject {
+    /// The project's name, as the sidebar shows it.
+    pub name: String,
+    /// The folder that attaching it adds to the thread.
+    pub root: PathBuf,
+}
 
 /// The alias an attachment gets when none is asked for and its folder's name is not one.
 const FALLBACK_ALIAS: &str = "project";
@@ -72,6 +81,43 @@ impl Runtime {
                 .send(InstanceEvent::AttachmentsChanged { thread });
         }
         Ok(removed)
+    }
+
+    /// The projects the picker of "Add Project to Thread" offers: each project of the instance
+    /// with its root, the most recently opened first, but the thread's own and the ones already
+    /// attached.
+    pub async fn attachable_projects(
+        &self,
+        thread: ThreadId,
+    ) -> Result<Vec<AttachableProject>, RuntimeError> {
+        self.inner
+            .db
+            .run(move |db| {
+                let own = db.thread(thread)?.workspace_id;
+                let attached: Vec<PathBuf> = db
+                    .thread_attachments(thread)?
+                    .into_iter()
+                    .map(|member| member.root)
+                    .collect();
+                let workspaces: Vec<_> = db
+                    .list_workspaces()?
+                    .into_iter()
+                    .filter(|workspace| workspace.id != own)
+                    .collect();
+                let ids: Vec<_> = workspaces.iter().map(|workspace| workspace.id).collect();
+                let roots = db.workspace_roots(&ids)?;
+                Ok(workspaces
+                    .into_iter()
+                    .filter_map(|workspace| {
+                        let root = roots.get(&workspace.id).cloned().flatten()?;
+                        (!attached.contains(&root)).then_some(AttachableProject {
+                            name: workspace.name,
+                            root,
+                        })
+                    })
+                    .collect())
+            })
+            .await
     }
 
     /// The projects attached to the thread, by when they were added.
