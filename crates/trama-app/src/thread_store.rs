@@ -29,6 +29,7 @@ use trama_runtime::{
 use crate::attention::web_page;
 use crate::composer;
 use crate::host::Host;
+use crate::mention_picker::SkillChoice;
 use crate::terminal::ThreadTerminals;
 use crate::transcript::{Piece, content_pieces, pieces, recorded_pieces};
 
@@ -379,6 +380,63 @@ impl ThreadStore {
         let (runtime, thread) = (self.host.runtime().clone(), self.thread);
         self.host
             .spawn(async move { runtime.save_image(thread, bytes, media_type).await })
+    }
+
+    /// The `limit` files of the thread's checkout that best match the query, for the mentions
+    /// (#147), best first.
+    pub fn search_files(
+        &self,
+        query: String,
+        limit: usize,
+    ) -> tokio::task::JoinHandle<Result<Vec<String>, RuntimeError>> {
+        let (runtime, thread) = (self.host.runtime().clone(), self.thread);
+        self.host.spawn(async move {
+            let checkout = runtime.thread_checkout(thread).await?;
+            let found = runtime.search_files(checkout.id, &query, limit).await?;
+            Ok(found.into_iter().map(|found| found.path).collect())
+        })
+    }
+
+    /// The skills the person can invoke with `/name` in the thread's checkout (#147).
+    pub fn invocable_skills(
+        &self,
+    ) -> tokio::task::JoinHandle<Result<Vec<SkillChoice>, RuntimeError>> {
+        let (runtime, thread) = (self.host.runtime().clone(), self.thread);
+        self.host.spawn(async move {
+            let checkout = runtime.thread_checkout(thread).await?;
+            let catalog = runtime.skills(checkout.root).await?;
+            Ok(catalog
+                .skills()
+                .iter()
+                .filter(|skill| skill.user_invocable)
+                .map(|skill| SkillChoice {
+                    name: skill.name.clone(),
+                    description: skill.description.clone(),
+                })
+                .collect())
+        })
+    }
+
+    /// Archives the thread, as the `/archive` command (#147); what the runtime warns of shows as
+    /// the thread's notice.
+    pub fn archive(&mut self, cx: &Context<Self>) {
+        let (runtime, thread) = (self.host.runtime().clone(), self.thread);
+        let archived = self
+            .host
+            .spawn(async move { runtime.archive_thread(thread).await });
+        cx.spawn(async move |this, cx| {
+            let archived = archived.await;
+            this.update(cx, |this, cx| match flatten(archived) {
+                Ok(warnings) if warnings.is_empty() => {}
+                Ok(warnings) => {
+                    this.notice = Some(warnings.join("\n"));
+                    cx.notify();
+                }
+                Err(error) => this.fail(&error, cx),
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Reads the bytes of one of the thread's images.

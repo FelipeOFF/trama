@@ -16,7 +16,9 @@
 //! that failed, under "All" and under "Unread"; and "New Thread in" (#156): the menu with the
 //! projects and "No Project", the project's menu with "New Thread in…" and the empty thread it
 //! opens in the project; and the inline terminal (#146): a shell in the transcript, and then in
-//! the background, with the composer bar's "Running Terminals" menu.
+//! the background, with the composer bar's "Running Terminals" menu; and the composer's prefixes
+//! (#147): the `@` picker with the checkout's files, the thread's terminals and the skills, and
+//! the `/` picker with the commands and the skills.
 //!
 //! It opens a temporary instance, never the person's `~/.trama`, fills it with sample projects
 //! and threads straight in the database, and renders the main window off screen with GPUI's
@@ -67,7 +69,7 @@ use trama_db::Db;
 use trama_runtime::{Instance, Options, Prompt};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 40] = [
+const SCREENS: [&str; 42] = [
     "empty-state",
     "thread",
     "composer",
@@ -108,6 +110,8 @@ const SCREENS: [&str; 40] = [
     "new-thread-in-project",
     "inline-terminal",
     "background-terminals-menu",
+    "mention-picker",
+    "slash-picker",
 ];
 
 /// How long the script waits for the window before giving up.
@@ -141,6 +145,7 @@ fn run() -> Result<()> {
         Reply::json(200, json!({ "data": [model()], "has_more": false })),
     );
     server.reply(merge_call());
+    sample_skill(dir.path())?;
     let host = Arc::new(Host::open(instance, options(dir.path(), &server))?);
 
     let mut cx = VisualTestAppContext::with_asset_source(
@@ -204,6 +209,7 @@ fn run() -> Result<()> {
     inbox_screens(&mut cx, window, &host, &tokio, &server, &seeded, &out)?;
     new_thread_in_screens(&mut cx, window, &out)?;
     terminal_screens(&mut cx, window, &out)?;
+    prefix_screens(&mut cx, window, &out)?;
     drop(handle);
     for name in SCREENS {
         println!("{}", out.join(format!("{name}.png")).display());
@@ -938,6 +944,66 @@ fn terminal_screens(
                 .any(|row| row.background_terminals == 1)
     })?;
     save(cx, window, &out.join("background-terminals-menu.png"))?;
+    Ok(())
+}
+
+/// A skill of the sample person and files of the sample project, for the pickers of the
+/// composer (#147).
+fn sample_skill(dir: &Path) -> Result<()> {
+    let cortex = dir.join("cortex");
+    std::fs::create_dir_all(cortex.join("src"))?;
+    for file in ["src/main.rs", "src/routes.rs", "Cargo.toml", "README.md"] {
+        std::fs::write(cortex.join(file), "")?;
+    }
+    let skill = dir.join("home/.agents/skills/release-notes");
+    std::fs::create_dir_all(&skill)?;
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: release-notes\ndescription: Writes the release notes from the merged changes\n---\nWrite the release notes.\n",
+    )?;
+    Ok(())
+}
+
+/// The screenshots of the composer's prefixes (#147): the `@` picker and the `/` picker over the
+/// draft.
+fn prefix_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    out: &Path,
+) -> Result<()> {
+    let shows = |window: &TramaWindow, cx: &gpui::App, label: &str| {
+        window.thread_view().is_some_and(|view| {
+            view.read(cx)
+                .picker_labels(cx)
+                .is_some_and(|labels| labels.iter().any(|item| item == label))
+        })
+    };
+    let draft = |cx: &mut VisualTestAppContext, text: &'static str| {
+        window.update(cx, |window, native, cx| {
+            if let Some(view) = window.thread_view() {
+                view.update(cx, |view, cx| view.set_draft(text, native, cx));
+            }
+        })
+    };
+    // The terminals' menu of the screen before closes first.
+    window.update(cx, |window, native, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| {
+                if view.terminal_menu_open() {
+                    view.toggle_terminal_menu(native, cx);
+                }
+            });
+        }
+    })?;
+    draft(cx, "Check the entry point in @")?;
+    wait(cx, window, |window, cx| {
+        shows(window, cx, "src/main.rs") && shows(window, cx, "/release-notes")
+    })?;
+    save(cx, window, &out.join("mention-picker.png"))?;
+    draft(cx, "/")?;
+    wait(cx, window, |window, cx| shows(window, cx, "/release-notes"))?;
+    save(cx, window, &out.join("slash-picker.png"))?;
+    draft(cx, "")?;
     Ok(())
 }
 

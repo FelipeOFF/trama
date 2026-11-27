@@ -39,6 +39,7 @@ use crate::composer;
 use crate::composer_settings::{self, ImageDisplay, modifier_label};
 use crate::highlight;
 use crate::markdown::{Preview, caret_line, preview_sections, web_link_at};
+use crate::mention_picker::{Picker, SkillChoice};
 use crate::request_form::RequestForm;
 use crate::style::{self, color};
 use crate::terminal::{
@@ -50,6 +51,8 @@ use crate::transcript::{Action, ActionKind, Block, Document, OUTPUT_LINES, locat
 use crate::{
     CancelGeneration, OpenInteractiveShell, OpenLinkAtCursor, SendMessage, SendMessageToFork,
 };
+
+mod prefixes;
 use trama_core::MessageId;
 use trama_runtime::TerminalId;
 
@@ -168,6 +171,13 @@ pub struct ThreadView {
     terminal_blocks: HashMap<TerminalId, CustomBlockId>,
     terminal_events: HashMap<TerminalId, Subscription>,
     terminal_menu: PopoverMenuHandle<ContextMenu>,
+    /// The `@` or `/` picker of the word at the caret (#147), and the start of a word whose
+    /// picker the person closed.
+    picker: Option<Picker>,
+    picker_dismissed: Option<usize>,
+    /// The skills the person can invoke in the thread, once read.
+    skills: Option<Vec<SkillChoice>>,
+    loading_skills: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -279,6 +289,10 @@ impl ThreadView {
             terminal_blocks: HashMap::new(),
             terminal_events: HashMap::new(),
             terminal_menu: PopoverMenuHandle::default(),
+            picker: None,
+            picker_dismissed: None,
+            skills: None,
+            loading_skills: false,
             _subscriptions: subscriptions,
         };
         this.sync_terminals(window, cx);
@@ -1205,6 +1219,7 @@ impl ThreadView {
             EditorEvent::Edited { .. } | EditorEvent::SelectionsChanged { .. }
         ) {
             self.render_markdown(window, cx);
+            self.sync_picker(window, cx);
             cx.notify();
         }
     }
@@ -2687,7 +2702,10 @@ impl Render for ThreadView {
         } else {
             SEND_WITH_ENTER_CONTEXT
         });
-        v_flex()
+        if self.picker_takes_keys(cx) {
+            context.add(prefixes::PICKER_CONTEXT);
+        }
+        Self::with_picker_actions(v_flex(), cx)
             .key_context(context)
             .on_action(cx.listener(|this, _: &SendMessage, window, cx| this.send(window, cx)))
             .on_action(cx.listener(|this, _: &SendMessageToFork, window, cx| {
@@ -2706,15 +2724,7 @@ impl Render for ThreadView {
             .bg(color(style::CONTENT_BACKGROUND))
             .text_color(color(style::TEXT))
             .font_family(PROSE_FONT)
-            .child(
-                div().flex_1().min_h_0().w_full().pl(px(50.)).pt_2().child(
-                    div()
-                        .debug_selector(|| "transcript-editor".to_owned())
-                        .size_full()
-                        .max_w(px(760.))
-                        .child(self.editor.clone()),
-                ),
-            )
+            .child(self.render_transcript(cx))
             .when(self.shows_fork_introduction(cx), |this| {
                 this.child(Self::render_fork_introduction(cx))
             })

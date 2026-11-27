@@ -1,0 +1,337 @@
+//! The composer's prefixes (#147, L40) in the GPUI test context, as the reference's: `@` (and
+//! ctrl-space) opens the mention picker with the checkout's files, the thread's terminals and the
+//! skills, and the chosen mention reaches the agent as a reference; `/` lists the commands and the
+//! skills and runs the chosen one; and `?` at the start of the draft is typed, the draft going to
+//! the agent, as in the reference without its chat mode.
+
+// Assertions and fixture setup fail the test right away.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::fs;
+
+use gpui::{Entity, Modifiers, VisualTestContext};
+use trama_app::composer_settings::send_keys;
+use trama_app::terminal::InlineTerminal;
+use trama_app::{ThreadView, TramaWindow};
+use trama_core::ThreadId;
+
+use crate::common::{Env, answer, bounds, shows, until};
+
+fn open_thread(
+    window: &Entity<TramaWindow>,
+    thread: ThreadId,
+    cx: &mut VisualTestContext,
+) -> Entity<ThreadView> {
+    let at = bounds(cx, format!("thread-{thread}")).center();
+    cx.simulate_click(at, Modifiers::none());
+    until(cx, |cx| {
+        window.read_with(cx, |window, cx| {
+            window.thread_view().is_some_and(|view| {
+                let store = view.read(cx).store().read(cx);
+                store.thread() == thread && store.loaded()
+            })
+        })
+    });
+    window.read_with(cx, |window, _| window.thread_view().cloned().unwrap())
+}
+
+/// An empty thread of the project, open in the window.
+fn opened<'a>(
+    env: &Env,
+    cx: &'a mut gpui::TestAppContext,
+) -> (
+    Entity<TramaWindow>,
+    Entity<ThreadView>,
+    ThreadId,
+    &'a mut VisualTestContext,
+) {
+    env.workspace_checkout();
+    let workspace = env.workspace();
+    let runtime = env.runtime().clone();
+    let thread = env
+        .tokio
+        .block_on(async move { runtime.create_thread(workspace).await })
+        .unwrap()
+        .id;
+    let (window, cx) = env.open(cx);
+    until(cx, |cx| shows(cx, format!("thread-{thread}")));
+    let view = open_thread(&window, thread, cx);
+    (window, view, thread, cx)
+}
+
+fn draft(view: &Entity<ThreadView>, cx: &VisualTestContext) -> String {
+    view.read_with(cx, ThreadView::draft_text)
+}
+
+/// The labels of the picker's items, in order; none while it is closed.
+fn items(view: &Entity<ThreadView>, cx: &VisualTestContext) -> Option<Vec<String>> {
+    view.read_with(cx, ThreadView::picker_labels)
+}
+
+fn lists(view: &Entity<ThreadView>, cx: &VisualTestContext, label: &str) -> bool {
+    items(view, cx).is_some_and(|items| items.iter().any(|item| item == label))
+}
+
+/// Whether the fake provider got a turn request whose messages have the text.
+fn asked(env: &Env, text: &str) -> bool {
+    env.server.requests().iter().any(|request| {
+        request.path.starts_with("/v1/messages")
+            && request.json()["messages"].to_string().contains(text)
+    })
+}
+
+#[gpui::test]
+fn an_at_sign_lists_the_checkout_files_and_the_chosen_one_reaches_the_agent_as_a_reference(
+    cx: &mut gpui::TestAppContext,
+) {
+    let env = Env::new();
+    fs::create_dir(env.project().join("docs")).unwrap();
+    fs::write(env.project().join("docs/guide.md"), "# Guide\n").unwrap();
+    fs::write(env.project().join("notes.txt"), "notes\n").unwrap();
+    let (_window, view, _thread, cx) = opened(&env, cx);
+
+    cx.simulate_input("Read @gui");
+
+    until(cx, |cx| lists(&view, cx, "docs/guide.md"));
+    assert!(shows(cx, "mention-picker".to_owned()));
+    assert!(!lists(&view, cx, "notes.txt"), "{:?}", items(&view, cx));
+    cx.simulate_keystrokes("enter");
+
+    assert_eq!(draft(&view, cx), "Read @docs/guide.md ");
+    assert_eq!(items(&view, cx), None);
+    env.server.reply(answer("Read it."));
+    cx.simulate_keystrokes(send_keys());
+    until(cx, |_| asked(&env, "worktree://"));
+    assert!(asked(&env, "[docs/guide.md]("), "the mention became a link");
+}
+
+/// A skill the person can invoke, in her own skills folder.
+fn skill(env: &Env, name: &str, description: &str, body: &str) {
+    let dir = env.dir.path().join("home/.agents/skills").join(name);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("SKILL.md"),
+        format!("---\nname: {name}\ndescription: {description}\n---\n{body}\n"),
+    )
+    .unwrap();
+}
+
+#[gpui::test]
+fn ctrl_space_opens_the_mentions_at_the_caret(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    fs::write(env.project().join("notes.txt"), "notes\n").unwrap();
+    let (_window, view, _thread, cx) = opened(&env, cx);
+
+    cx.simulate_input("Look at");
+    cx.simulate_keystrokes("ctrl-space");
+
+    assert_eq!(draft(&view, cx), "Look at @");
+    until(cx, |cx| lists(&view, cx, "notes.txt"));
+    assert!(lists(&view, cx, "New Terminal"), "{:?}", items(&view, cx));
+}
+
+#[gpui::test]
+fn the_mentions_list_the_skills_and_one_goes_to_the_start_of_the_draft(
+    cx: &mut gpui::TestAppContext,
+) {
+    let env = Env::new();
+    skill(&env, "notes", "Writes release notes", "Write the notes.");
+    let (_window, view, _thread, cx) = opened(&env, cx);
+
+    cx.simulate_input("Please @not");
+
+    until(cx, |cx| lists(&view, cx, "/notes"));
+    cx.simulate_keystrokes("tab");
+    assert_eq!(draft(&view, cx), "/notes Please ");
+}
+
+#[gpui::test]
+fn a_slash_lists_the_commands_and_the_skills_and_sends_the_chosen_skill(
+    cx: &mut gpui::TestAppContext,
+) {
+    let env = Env::new();
+    skill(
+        &env,
+        "notes",
+        "Writes release notes",
+        "Write the notes in RELEASE.md.",
+    );
+    let (_window, view, _thread, cx) = opened(&env, cx);
+
+    cx.simulate_input("/");
+    until(cx, |cx| lists(&view, cx, "/notes"));
+    assert_eq!(
+        items(&view, cx).unwrap(),
+        ["/fork", "/review", "/archive", "/notes"]
+    );
+    assert!(shows(cx, "mention-item-/review".to_owned()));
+
+    cx.simulate_input("no");
+    until(cx, |cx| {
+        items(&view, cx).is_some_and(|items| items == ["/notes"])
+    });
+    env.server.reply(answer("Written."));
+    // The send keys take the skill and send the message (`MentionPickerConfirmAndSend`).
+    cx.simulate_keystrokes(send_keys());
+
+    until(cx, |_| asked(&env, "Write the notes in RELEASE.md."));
+    assert_eq!(draft(&view, cx), "");
+}
+
+#[gpui::test]
+fn a_slash_without_a_match_says_so_and_the_keys_stay_with_the_composer(
+    cx: &mut gpui::TestAppContext,
+) {
+    let env = Env::new();
+    let (_window, view, _thread, cx) = opened(&env, cx);
+
+    cx.simulate_input("/zzz");
+
+    until(cx, |cx| shows(cx, "mention-empty".to_owned()));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(draft(&view, cx), "/zzz\n");
+}
+
+#[gpui::test]
+fn the_archive_command_runs_when_chosen(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    let (_window, view, thread, cx) = opened(&env, cx);
+
+    cx.simulate_input("/arch");
+    until(cx, |cx| {
+        items(&view, cx).is_some_and(|items| items == ["/archive"])
+    });
+    cx.simulate_keystrokes("enter");
+
+    assert_eq!(draft(&view, cx), "");
+    until(cx, |cx| !shows(cx, format!("thread-{thread}")));
+    let db = trama_db::Db::open(
+        &env.runtime().instance().database(),
+        trama_core::SystemClock,
+    )
+    .unwrap();
+    assert!(db.thread(thread).unwrap().archived);
+}
+
+#[gpui::test]
+fn the_arrows_move_the_choice_and_escape_closes_the_picker(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    skill(&env, "alpha", "The first", "First.");
+    skill(&env, "beta", "The second", "Second.");
+    let (_window, view, _thread, cx) = opened(&env, cx);
+
+    cx.simulate_input("/");
+    until(cx, |cx| {
+        items(&view, cx).is_some_and(|items| items.len() == 5)
+    });
+    cx.simulate_keystrokes("escape");
+    assert_eq!(items(&view, cx), None);
+    cx.simulate_input("x");
+    assert_eq!(items(&view, cx), None, "the closed word stays closed");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(draft(&view, cx), "/x\n");
+
+    cx.simulate_input("/");
+    until(cx, |cx| {
+        items(&view, cx).is_some_and(|items| items.len() == 5)
+    });
+    // From /archive: down to /beta, then up to /alpha.
+    cx.simulate_keystrokes("down down down down up enter");
+    assert_eq!(draft(&view, cx), "/alpha /x\n");
+}
+
+#[gpui::test]
+fn a_question_mark_at_the_start_is_typed_and_the_draft_goes_to_the_agent(
+    cx: &mut gpui::TestAppContext,
+) {
+    let env = Env::new();
+    let (_window, view, _thread, cx) = opened(&env, cx);
+
+    cx.simulate_input("?Why is the build red");
+    assert_eq!(draft(&view, cx), "?Why is the build red");
+    env.server.reply(answer("A test failed."));
+    cx.simulate_keystrokes(send_keys());
+
+    until(cx, |_| asked(&env, "?Why is the build red"));
+}
+
+/// A runtime whose interactive shell is `/bin/sh`.
+fn with_shell() -> Env {
+    Env::with(|options| {
+        options
+            .with_env_vars([("PATH", "/usr/bin:/bin")])
+            .with_setting("terminal.shell", "/bin/sh")
+    })
+}
+
+fn terminals(view: &Entity<ThreadView>, cx: &VisualTestContext) -> Vec<Entity<InlineTerminal>> {
+    view.read_with(cx, |view, cx| view.terminals().read(cx).all().to_vec())
+}
+
+#[gpui::test]
+fn new_terminal_in_the_mentions_opens_a_shell(cx: &mut gpui::TestAppContext) {
+    let env = with_shell();
+    let (_window, view, _thread, cx) = opened(&env, cx);
+
+    cx.simulate_input("Run @new");
+    until(cx, |cx| lists(&view, cx, "New Terminal"));
+    cx.simulate_keystrokes("enter");
+
+    until(cx, |cx| terminals(&view, cx).len() == 1);
+    assert_eq!(draft(&view, cx), "Run ");
+}
+
+#[gpui::test]
+fn a_terminal_in_the_mentions_reaches_the_agent_with_its_screen(cx: &mut gpui::TestAppContext) {
+    let env = with_shell();
+    let (_window, view, _thread, cx) = opened(&env, cx);
+    view.update(cx, ThreadView::open_terminal);
+    until(cx, |cx| terminals(&view, cx).len() == 1);
+    let terminal = terminals(&view, cx).remove(0);
+    let id = terminal.read_with(cx, |terminal, _| terminal.id());
+    until(cx, |cx| shows(cx, format!("inline-terminal-{id}")));
+    cx.simulate_input("echo sum=$((40+2))");
+    cx.simulate_keystrokes("enter");
+    until(cx, |cx| {
+        terminal.read_with(cx, |terminal, _| terminal.screen_text().contains("sum=42"))
+    });
+    view.update_in(cx, ThreadView::focus_composer);
+
+    cx.simulate_input("What failed? @sh");
+    until(cx, |cx| {
+        items(&view, cx).is_some_and(|items| items.iter().any(|item| item.starts_with("sh — ")))
+    });
+    cx.simulate_keystrokes("enter");
+
+    let text = draft(&view, cx);
+    assert!(
+        text.starts_with(&format!("What failed? \n[terminal-{id}.txt · ")),
+        "{text}"
+    );
+    env.server.reply(answer("Nothing failed."));
+    cx.simulate_keystrokes(send_keys());
+    until(cx, |_| asked(&env, "sum=42"));
+}
+
+#[gpui::test]
+fn a_click_on_the_fork_command_opens_a_fork_of_the_thread(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Check the build");
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, thread, cx);
+
+    cx.simulate_input("/");
+    until(cx, |cx| shows(cx, "mention-item-/fork".to_owned()));
+    let at = bounds(cx, "mention-item-/fork".to_owned()).center();
+    cx.simulate_click(at, Modifiers::none());
+
+    assert_eq!(draft(&view, cx), "");
+    until(cx, |cx| {
+        window.read_with(cx, |window, cx| {
+            window
+                .thread_view()
+                .is_some_and(|view| view.read(cx).store().read(cx).fork_parent() == Some(thread))
+        })
+    });
+}

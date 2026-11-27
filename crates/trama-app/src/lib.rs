@@ -10,6 +10,7 @@ pub mod highlight;
 pub mod host;
 pub mod inbox;
 pub mod markdown;
+pub mod mention_picker;
 mod request_form;
 pub mod sidebar;
 pub mod sidebar_data;
@@ -78,6 +79,18 @@ mod app_actions {
             OpenLinkAtCursor,
             /// Create Inline Terminal: opens a shell in the transcript, in the thread's checkout.
             OpenInteractiveShell,
+            /// Opens the mention picker at the caret.
+            MentionPickerInvoke,
+            /// Selects the next item of the mention picker.
+            MentionPickerNext,
+            /// Selects the previous item of the mention picker.
+            MentionPickerPrev,
+            /// Inserts the selected mention, or runs the selected command.
+            MentionPickerConfirm,
+            /// Inserts a selected skill and submits the composed message.
+            MentionPickerConfirmAndSend,
+            /// Closes the mention picker.
+            MentionPickerCancel,
             SubmitRequestForm,
             FocusNextRequestField,
             FocusPreviousRequestField,
@@ -86,9 +99,10 @@ mod app_actions {
 }
 use app_actions::OpenLinkAtCursor;
 pub use app_actions::{
-    CancelGeneration, MarkAllInboxNotificationsRead, NewEmptyThread, OpenInteractiveShell, Quit,
-    SendMessage, SendMessageToFork, ShowAllInboxNotifications, ShowUnreadInboxNotifications,
-    ToggleInbox, ToggleSidebar,
+    CancelGeneration, MarkAllInboxNotificationsRead, MentionPickerCancel, MentionPickerConfirm,
+    MentionPickerConfirmAndSend, MentionPickerInvoke, MentionPickerNext, MentionPickerPrev,
+    NewEmptyThread, OpenInteractiveShell, Quit, SendMessage, SendMessageToFork,
+    ShowAllInboxNotifications, ShowUnreadInboxNotifications, ToggleInbox, ToggleSidebar,
 };
 use app_actions::{FocusNextRequestField, FocusPreviousRequestField, SubmitRequestForm};
 
@@ -137,7 +151,7 @@ fn key_bindings() -> Vec<KeyBinding> {
     };
     use zed_actions::editor::{MoveDown, MoveUp};
     let editor = Some("Editor");
-    vec![
+    let mut bindings = vec![
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-b", ToggleSidebar, Some("TramaWindow")),
         // As the reference's `NewEmptyThread` (#155).
@@ -220,6 +234,33 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("up", menu::SelectPrevious, Some("menu")),
         KeyBinding::new("enter", menu::Confirm, Some("menu")),
         KeyBinding::new("escape", menu::Cancel, Some("menu")),
+    ];
+    // Last, so they win in the composer while the picker has items.
+    bindings.extend(picker_bindings());
+    bindings
+}
+
+/// The mention picker's keys, as the reference's (#147).
+fn picker_bindings() -> Vec<KeyBinding> {
+    let picker = Some("MentionPickerOpen > Editor");
+    vec![
+        KeyBinding::new(
+            "ctrl-space",
+            MentionPickerInvoke,
+            Some("ThreadView > Editor"),
+        ),
+        KeyBinding::new("up", MentionPickerPrev, picker),
+        KeyBinding::new("ctrl-p", MentionPickerPrev, picker),
+        KeyBinding::new("down", MentionPickerNext, picker),
+        KeyBinding::new("ctrl-n", MentionPickerNext, picker),
+        KeyBinding::new(
+            composer_settings::send_keys(),
+            MentionPickerConfirmAndSend,
+            picker,
+        ),
+        KeyBinding::new("enter", MentionPickerConfirm, picker),
+        KeyBinding::new("tab", MentionPickerConfirm, picker),
+        KeyBinding::new("escape", MentionPickerCancel, picker),
     ]
 }
 
