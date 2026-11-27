@@ -392,6 +392,18 @@ impl ThreadStore {
         self.cancel.is_some()
     }
 
+    pub(crate) fn has_open_turn(&self) -> bool {
+        self.is_running()
+            || self
+                .recorded
+                .last()
+                .is_some_and(|record| record.turn.state.is_open())
+    }
+
+    pub(crate) const fn is_forking(&self) -> bool {
+        self.forking > 0
+    }
+
     pub const fn place(&self) -> Option<&Place> {
         self.place.as_ref()
     }
@@ -801,7 +813,7 @@ impl ThreadStore {
             || self.compacting.is_some()
             || !self.rejected.is_empty()
             || self.edit.is_some()
-            || self.forking > 0
+            || self.is_forking()
             || !self.forks.is_empty()
     }
 
@@ -1051,12 +1063,16 @@ impl ThreadStore {
             this.update(cx, |this, cx| {
                 this.forking -= 1;
                 let made = match made {
-                    Ok(Err(RuntimeError::ForkPrompt { fork, source })) => Ok(Forked {
+                    Ok(Err(RuntimeError::ForkPrompt {
+                        fork,
+                        source,
+                        retry_text,
+                    })) => Ok(Forked {
                         thread: fork,
                         turn: None,
                         failure: Some((
                             draft.unwrap_or_else(|| composer::Draft {
-                                text: fallback,
+                                text: retry_text.unwrap_or(fallback),
                                 attachments: HashMap::new(),
                                 model: None,
                             }),

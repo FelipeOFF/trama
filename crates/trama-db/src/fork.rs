@@ -9,7 +9,7 @@ use rusqlite::{OptionalExtension, ToSql, Transaction, params};
 use trama_core::{CheckoutId, CompactionId, MessageId, Thread, ThreadId, Timestamp, TurnId};
 
 use crate::threads::load_thread;
-use crate::turns::ensure_accepts_prompt;
+use crate::turns::{ensure_accepts_prompt, open_turn_id};
 use crate::{Db, DbError, Isolation, batch};
 
 /// What the person forked the thread for.
@@ -126,7 +126,7 @@ impl Db {
         self.write(|tx, clock| {
             let now = clock.now();
             let source = load_thread(tx, origin)?;
-            ensure_accepts_prompt(tx, &source)?;
+            check_origin(tx, &source, kind)?;
             let (turn_limit, seq_limit) = boundary(tx, origin, through)?;
             let fork = ThreadId::new();
             tx.execute(
@@ -168,7 +168,7 @@ impl Db {
         self.write(|tx, clock| {
             let now = clock.now();
             let source = load_thread(tx, origin)?;
-            ensure_accepts_prompt(tx, &source)?;
+            check_origin(tx, &source, kind)?;
             let (turn_limit, seq_limit) = boundary(tx, origin, through)?;
             let checkout: CheckoutId = crate::no_project::insert_place(tx, &seen, now)?;
             tx.execute(
@@ -224,6 +224,14 @@ impl Db {
             .map_err(DbError::from)
         })
     }
+}
+
+fn check_origin(tx: &Transaction<'_>, origin: &Thread, kind: ForkKind) -> Result<(), DbError> {
+    ensure_accepts_prompt(tx, origin)?;
+    if kind == ForkKind::Land && open_turn_id(tx, origin.id)?.is_some() {
+        return Err(DbError::LandWhileRunning);
+    }
+    Ok(())
 }
 
 pub fn check_published(conn: &rusqlite::Connection, id: ThreadId) -> Result<(), DbError> {

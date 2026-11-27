@@ -13,13 +13,13 @@ use std::time::Duration;
 
 use serde_json::json;
 use trama_core::{LandOutcome, LandReport, LandResult, MergeIndicator, ThreadId};
-use trama_db::ForkKind;
+use trama_db::{DbError, ForkKind};
 use trama_runtime::{
     BUILTIN_LAND_SKILL, CREATE_MERGE_SKILL_PROMPT, Prompt, Runtime, RuntimeError, ThreadSummary,
 };
 
 use crate::common::anthropic::{message_end, message_start, text_block};
-use crate::common::{Reply, finish};
+use crate::common::{Ending, Reply, finish};
 use crate::isolation::{Scene, done, editing, git, repository, tool_call};
 
 fn answer(text: &str) -> Reply {
@@ -165,6 +165,10 @@ async fn a_project_skill_marked_land_is_found_and_runs_and_a_failure_shows_as_fa
     let scene = Scene::new(json!({})).await;
     let project = scene.project();
     repository(&project);
+    scene.server.reply(done());
+    let (origin, _) = scene.run(Prompt::text("start")).await;
+    let runtime = &scene.env.runtime;
+    assert!(runtime.merge_skills(origin).await.unwrap().is_empty());
     skill(
         &project,
         "ship",
@@ -176,10 +180,9 @@ async fn a_project_skill_marked_land_is_found_and_runs_and_a_failure_shows_as_fa
         "notes",
         "---\nname: notes\ndescription: Writes notes\n---\nWrite notes.\n",
     );
-    scene.server.reply(done());
-    let (origin, _) = scene.run(Prompt::text("start")).await;
-
-    let skills = scene.env.runtime.merge_skills(origin).await.unwrap();
+    let fallback = runtime.land(origin, None).await;
+    assert!(matches!(fallback, Err(RuntimeError::MergeSkillsChanged)));
+    let skills = runtime.merge_skills(origin).await.unwrap();
     assert_eq!(
         skills
             .iter()
@@ -240,12 +243,36 @@ async fn a_skill_without_the_land_role_cannot_run_as_merge() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn merge_waits_for_the_parent_turn_to_finish() {
+    let scene = Scene::new(json!({})).await;
+    repository(&scene.project());
+    scene
+        .server
+        .reply(Reply::sse(message_start("msg_1", 12)).ending(Ending::Hang));
+    let runtime = &scene.env.runtime;
+    let handle = runtime
+        .start_thread(scene.checkout().await, Prompt::text("start"))
+        .await
+        .unwrap();
+    let refused = runtime.land(handle.thread(), None).await;
+    handle.cancel();
+    finish(handle).await;
+
+    assert!(matches!(
+        refused,
+        Err(RuntimeError::Db(DbError::LandWhileRunning))
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_land_turn_without_the_block_leaves_no_result() {
     let scene = Scene::new(json!({})).await;
     repository(&scene.project());
     scene.server.reply(done());
     let (origin, _) = scene.run(Prompt::text("start")).await;
-    scene.server.reply(answer("I could not finish."));
+    scene.server.reply(answer(
+        "An example would be:\n```xml\n<land-result outcome=\"landed\" />\n```\n\nI could not finish.",
+    ));
     let landed = scene.env.runtime.land(origin, None).await.unwrap();
     finish(landed.sent.started().unwrap()).await;
     scene.server.reply(done());
@@ -294,4 +321,5 @@ async fn create_merge_skill_opens_a_fork_that_asks_how_the_skill_should_work() {
     let requests = sent(&scene);
     assert!(requests.contains("Help me create a merge skill for this project."));
     assert!(CREATE_MERGE_SKILL_PROMPT.contains("trama-action: land"));
+    assert!(CREATE_MERGE_SKILL_PROMPT.contains("install only the skill files"));
 }

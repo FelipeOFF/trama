@@ -35,7 +35,7 @@ fn the_last_block_wins_and_quotes_are_optional() {
 #[test]
 fn missing_attributes_stay_empty_and_an_unknown_outcome_is_no_result() {
     assert_eq!(
-        LandReport::find("<land-result outcome=\"landed\">"),
+        LandReport::find("<land-result outcome=\"landed\" />"),
         Some(LandReport {
             outcome: LandOutcome::Landed,
             target: None,
@@ -46,6 +46,18 @@ fn missing_attributes_stay_empty_and_an_unknown_outcome_is_no_result() {
     assert_eq!(LandReport::find("<land-result outcome=\"maybe\" />"), None);
     assert_eq!(LandReport::find("no block here"), None);
     assert_eq!(LandReport::find("<land-result outcome=\"landed\""), None);
+}
+
+#[test]
+fn examples_and_opening_tags_are_not_results() {
+    for text in [
+        "```xml\n<land-result outcome=\"landed\" />\n```",
+        "Example: <land-result outcome=\"landed\" />",
+        "<land-result outcome=\"landed\" />\nThe merge stopped.",
+        "<land-result outcome=\"landed\">",
+    ] {
+        assert_eq!(LandReport::find(text), None, "{text}");
+    }
 }
 
 #[test]

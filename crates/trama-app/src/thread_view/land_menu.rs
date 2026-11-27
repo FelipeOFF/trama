@@ -31,6 +31,7 @@ pub const SKILL_DISCOVERY_FAILED: &str =
     "Skill discovery failed. Try again before creating a thread.";
 /// The reference's refusals while the thread is busy.
 pub const WAIT_FOR_RESPONSE: &str = "Wait for the current response to finish before running Merge.";
+const WAIT_FOR_FORK: &str = "Wait for the subthread to open before running Merge.";
 pub const SUBMIT_DRAFT_FIRST: &str = "You have some text typed that you haven't submitted. \
 Please submit or delete it before running Merge.";
 
@@ -49,8 +50,11 @@ impl ThreadView {
 
     /// Why Merge cannot start now, as the reference says: a turn runs, or a draft waits.
     pub fn merge_blocker(&self, cx: &App) -> Option<&'static str> {
-        if self.store.read(cx).is_running() {
+        let store = self.store.read(cx);
+        if store.has_open_turn() {
             Some(WAIT_FOR_RESPONSE)
+        } else if store.is_forking() {
+            Some(WAIT_FOR_FORK)
         } else if !self.draft_text(cx).trim().is_empty() {
             Some(SUBMIT_DRAFT_FIRST)
         } else {

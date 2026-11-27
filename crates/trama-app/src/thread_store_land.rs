@@ -33,9 +33,7 @@ impl ThreadStore {
         let found = self
             .host
             .spawn(async move { runtime.merge_skills(thread).await });
-        if !matches!(self.merge_skills, MergeSkills::Found(_)) {
-            self.merge_skills = MergeSkills::Finding;
-        }
+        self.merge_skills = MergeSkills::Finding;
         self.finding_merge_skills = Some(cx.spawn(async move |this, cx| {
             let found = found.await;
             this.update(cx, |this, cx| {

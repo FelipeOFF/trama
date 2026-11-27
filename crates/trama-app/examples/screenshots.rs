@@ -1422,9 +1422,14 @@ fn land_screens(
         }
     })?;
     wait(cx, window, |window, cx| {
-        window
-            .thread_view()
-            .is_some_and(|view| view.read(cx).merge_menu_open())
+        window.thread_view().is_some_and(|view| {
+            let view = view.read(cx);
+            view.merge_menu_open()
+                && matches!(
+                    view.store().read(cx).merge_skills(),
+                    trama_app::thread_store::MergeSkills::Found(_)
+                )
+        })
     })?;
     save(cx, window, &out.join("land-menu.png"))?;
     server.reply(answer(

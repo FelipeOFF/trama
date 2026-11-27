@@ -6,7 +6,7 @@
 //!
 //! The block is `<land-result outcome="landed|failed" target=… commit=… ci-status=…>`: the values
 //! may be quoted with `"` or `'`, or bare, and the tag may close itself or hold text up to
-//! `</land-result>`. The last block of the text counts.
+//! `</land-result>`. The reply must end with the complete block.
 
 use std::fmt::Write as _;
 
@@ -53,16 +53,23 @@ pub struct LandReport {
 }
 
 impl LandReport {
-    /// The last `<land-result>` block of the text, if it has one with a known outcome.
+    /// The terminal `<land-result>` block of the reply, if it has a known outcome.
     pub fn find(text: &str) -> Option<Self> {
         let opening = format!("<{LAND_RESULT_TAG}");
-        let start = text.rfind(&opening)?;
-        let rest = &text[start + opening.len()..];
+        let (before, rest) = text.trim_end().rsplit_once(&opening)?;
+        if !before.rsplit('\n').next()?.trim().is_empty() {
+            return None;
+        }
         if !rest.starts_with(|c: char| c.is_whitespace() || c == '>' || c == '/') {
             return None;
         }
-        let end = rest.find('>')?;
-        let attributes = attributes(rest[..end].trim_end_matches('/'));
+        let (head, tail) = rest.split_once('>')?;
+        let head = match head.strip_suffix('/') {
+            Some(head) if tail.is_empty() => head,
+            None if tail.ends_with("</land-result>") => head,
+            _ => return None,
+        };
+        let attributes = attributes(head);
         let value = |name: &str| {
             attributes
                 .iter()

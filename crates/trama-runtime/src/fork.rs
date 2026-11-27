@@ -68,12 +68,22 @@ impl Runtime {
         fork: Thread,
         prompt: Prompt,
     ) -> Result<(Thread, Sent), RuntimeError> {
+        self.prompt_fork_with_retry(fork, prompt, None).await
+    }
+
+    pub(crate) async fn prompt_fork_with_retry(
+        &self,
+        fork: Thread,
+        prompt: Prompt,
+        retry_text: Option<&str>,
+    ) -> Result<(Thread, Sent), RuntimeError> {
         let sent = self
             .prompt_thread(fork.id, prompt)
             .await
             .map_err(|source| RuntimeError::ForkPrompt {
                 fork: fork.id,
                 source: Box::new(source),
+                retry_text: retry_text.map(str::to_owned),
             })?;
         Ok((fork, sent))
     }

@@ -4,12 +4,30 @@
 
 use rusqlite::{OptionalExtension as _, params};
 use trama_core::{
-    LandOutcome, LandReport, LandResult, MergeIndicator, ThreadId, Timestamp, TurnId,
+    LandOutcome, LandReport, LandResult, MergeIndicator, Message, ThreadId, Timestamp, TurnId,
 };
 
+use crate::turns::{MESSAGE_COLUMNS, read_message};
 use crate::{Db, DbError};
 
 impl Db {
+    /// Assistant messages of the completed land turn, in reply order.
+    pub fn land_replies(&self, land: ThreadId, turn: TurnId) -> Result<Vec<Message>, DbError> {
+        self.read(|tx| {
+            let mut statement = tx.prepare(&format!(
+                "SELECT {MESSAGE_COLUMNS} FROM messages
+                 WHERE turn_id = ?1 AND thread_id = ?2 AND role = 'assistant'
+                   AND EXISTS (SELECT 1 FROM turns WHERE id = ?1 AND state = 'completed')
+                   AND EXISTS (SELECT 1 FROM thread_forks WHERE thread_id = ?2 AND kind = 'land')
+                 ORDER BY seq"
+            ))?;
+            statement
+                .query_map(params![turn.as_bytes(), land.as_bytes()], read_message)?
+                .map(|row| Ok(row?.into_message()?.value))
+                .collect()
+        })
+    }
+
     /// Keeps the result the turn `turn` of the land thread `land` reported on the thread it came
     /// from, and sets that thread's merge indicator. `None`, with nothing kept, when `land` is not
     /// a land thread, its origin was deleted or the turn already reported.
@@ -24,8 +42,10 @@ impl Db {
                 .query_row(
                     "SELECT parent_thread_id FROM thread_forks
                      WHERE thread_id = ?1 AND kind = 'land'
+                       AND EXISTS (SELECT 1 FROM turns WHERE id = ?2 AND thread_id = ?1
+                                   AND state = 'completed')
                        AND parent_thread_id IN (SELECT id FROM threads)",
-                    [land.as_bytes()],
+                    params![land.as_bytes(), turn.as_bytes()],
                     |row| row.get(0),
                 )
                 .optional()?;

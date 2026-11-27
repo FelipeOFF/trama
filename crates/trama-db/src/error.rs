@@ -86,6 +86,9 @@ pub enum DbError {
     /// The thread has an open turn, so its messages cannot be edited; nothing was written.
     #[error("thread {thread} has an open turn, so its messages cannot be edited")]
     EditWhileRunning { thread: String },
+    /// Merge cannot fork a thread while it has an open turn.
+    #[error("Wait for the current response to finish before running Merge.")]
+    LandWhileRunning,
     /// The message is not a prompt of the person that opened a turn of the thread, so it cannot
     /// be edited; nothing was written.
     #[error("message {message} did not open a turn of the person, so it cannot be edited")]

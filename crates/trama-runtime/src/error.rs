@@ -44,9 +44,16 @@ pub enum RuntimeError {
         "`{name}` is not a merge skill of this thread: its frontmatter needs `metadata: {{ trama-action: land }}`"
     )]
     MergeSkillNotFound { name: String },
+    /// A land skill appeared after the Merge menu offered the built-in one.
+    #[error("The available merge skills changed. Choose Merge again to select a skill.")]
+    MergeSkillsChanged,
     /// The fork is ready, but its first prompt was refused.
     #[error("o fork {fork} foi criado, mas o primeiro envio falhou: {source}")]
-    ForkPrompt { fork: ThreadId, source: Box<Self> },
+    ForkPrompt {
+        fork: ThreadId,
+        source: Box<Self>,
+        retry_text: Option<String>,
+    },
     /// An asset of the thread, such as an image the person sent (L40), was not saved or read.
     #[error("the asset {asset:?} of thread {thread} was not saved or read: {reason}")]
     Asset {

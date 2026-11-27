@@ -15,14 +15,15 @@
 use std::fmt::Write as _;
 
 use trama_core::external::{ExternalBlock, ExternalContent, MessageKind};
-use trama_core::{ContentBlock, LandReport, LandResult, Role, Thread, ThreadId, TurnId};
+use trama_core::{ContentBlock, LandReport, LandResult, Thread, ThreadId, TurnId};
 use trama_db::ForkKind;
-use trama_extensions::{SkillAction, SkillSource, builtin_land_skill};
+use trama_extensions::{Catalog, SkillAction, SkillSource, builtin_land_skill};
 
 pub use trama_extensions::BUILTIN_LAND_SKILL;
 
 use crate::runtime::Inner;
-use crate::{InstanceEvent, Prompt, Runtime, RuntimeError, Sent, Skill};
+use crate::skills::{self, SkillSettings};
+use crate::{InstanceEvent, Prompt, Runtime, RuntimeError, Sent, Skill, system_prompt};
 
 /// What "Create Merge Skill" asks the agent, the reference's prompt and how Trama finds the skill.
 pub const CREATE_MERGE_SKILL_PROMPT: &str = "Help me create a merge skill for this project. \
@@ -30,9 +31,10 @@ Propose how it should work and ask for my approval before creating it. Don't mer
 yet.\n\nThe Merge button discovers skills whose frontmatter contains `metadata: { trama-action: \
 land }`. Put the skill in `.trama/skills/<name>/SKILL.md` of the project. It usually commits, \
 pushes, opens a pull request and waits for CI, and it ends with a `<land-result \
-outcome=\"landed|failed\" target=… commit=… ci-status=…>` block. This thread works in an isolated \
-copy of the project: once the person approves the skill, commit it and bring it to the project \
-with the `merge_checkout` tool.";
+outcome=\"landed|failed\" target=… commit=… ci-status=…>` block. Once the person approves the \
+skill, install only the skill files in the project. This checkout inherits the parent thread's \
+work, so prepare a patch containing only the skill files and ask the person to apply it if you \
+cannot install them directly.";
 
 /// A skill the Merge button can run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,9 +68,18 @@ impl Runtime {
     /// The land skills of the thread's checkout, in name order: the skills of the person, the
     /// project and the plugins marked `trama-action: land`. Empty when only the built-in one runs.
     pub async fn merge_skills(&self, thread: ThreadId) -> Result<Vec<MergeSkill>, RuntimeError> {
-        let checkout = self.thread_checkout(thread).await?;
-        let catalog = self.skills(checkout.root).await?;
+        let catalog = self.merge_skill_catalog(thread).await?;
         Ok(catalog.land_skills().map(MergeSkill::from).collect())
+    }
+
+    async fn merge_skill_catalog(&self, thread: ThreadId) -> Result<Catalog, RuntimeError> {
+        let place = self
+            .inner
+            .db
+            .run(move |db| system_prompt::place(db, thread))
+            .await?;
+        let settings = self.inner.settings(place.workspace_root.as_deref())?;
+        skills::load(&self.inner, &SkillSettings::read(&settings)?, place.roots()).await
     }
 
     /// Merge (the reference's `LandChanges`): forks the thread through its last finished turn
@@ -80,17 +91,15 @@ impl Runtime {
         thread: ThreadId,
         skill: Option<String>,
     ) -> Result<LandFork, RuntimeError> {
+        let catalog = self.merge_skill_catalog(thread).await?;
         let skill = match skill {
-            None => builtin_land_skill(),
-            Some(name) => {
-                let checkout = self.thread_checkout(thread).await?;
-                let catalog = self.skills(checkout.root).await?;
-                catalog
-                    .get(&name)
-                    .filter(|skill| skill.action == Some(SkillAction::Land))
-                    .cloned()
-                    .ok_or(RuntimeError::MergeSkillNotFound { name })?
-            }
+            Some(name) => catalog
+                .get(&name)
+                .filter(|skill| skill.action == Some(SkillAction::Land))
+                .cloned()
+                .ok_or(RuntimeError::MergeSkillNotFound { name })?,
+            None if catalog.land_skills().next().is_none() => builtin_land_skill(),
+            None => return Err(RuntimeError::MergeSkillsChanged),
         };
         self.fork_with(thread, ForkKind::Land, land_prompt(&skill))
             .await
@@ -114,7 +123,9 @@ impl Runtime {
         prompt: String,
     ) -> Result<LandFork, RuntimeError> {
         let fork = self.fork(thread, None, kind).await?;
-        let (thread, sent) = self.prompt_fork(fork, Prompt::text(prompt.clone())).await?;
+        let (thread, sent) = self
+            .prompt_fork_with_retry(fork, Prompt::text(prompt.clone()), Some(&prompt))
+            .await?;
         Ok(LandFork {
             thread,
             sent,
@@ -157,20 +168,12 @@ pub async fn turn_ended(inner: &Inner, thread: ThreadId, turn: TurnId) {
     let recorded = inner
         .db
         .run(move |db| {
-            if !matches!(db.fork_origin(thread)?, Some((_, ForkKind::Land))) {
-                return Ok(None);
+            let mut replies = String::new();
+            for message in db.land_replies(thread, turn)? {
+                for block in &message.content {
+                    append_reply(&mut replies, block);
+                }
             }
-            let transcript = db.load_transcript(thread)?;
-            let replies = transcript
-                .turns
-                .iter()
-                .filter(|record| record.turn.id == turn)
-                .flat_map(|record| &record.messages)
-                .filter(|message| message.role == Role::Assistant)
-                .flat_map(|message| &message.content)
-                .filter_map(reply_text)
-                .collect::<Vec<_>>()
-                .join("\n");
             let Some(report) = LandReport::find(&replies) else {
                 return Ok(None);
             };
@@ -188,18 +191,21 @@ pub async fn turn_ended(inner: &Inner, thread: ThreadId, turn: TurnId) {
     }
 }
 
-/// The text of a block of the agent's reply.
-fn reply_text(block: &ContentBlock) -> Option<&str> {
+/// Adds the text of one block of the agent's reply.
+fn append_reply(replies: &mut String, block: &ContentBlock) {
     match block {
-        ContentBlock::Text { text } => Some(text),
+        ContentBlock::Text { text } => {
+            let _ = writeln!(replies, "{text}");
+        }
         ContentBlock::External(ExternalBlock::Message(message))
             if message.kind == MessageKind::Agent =>
         {
-            message.content.iter().find_map(|content| match content {
-                ExternalContent::Text { text } => Some(text.as_str()),
-                _ => None,
-            })
+            for content in &message.content {
+                if let ExternalContent::Text { text } = content {
+                    let _ = writeln!(replies, "{text}");
+                }
+            }
         }
-        _ => None,
+        _ => {}
     }
 }
