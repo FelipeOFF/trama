@@ -71,6 +71,33 @@ fn open_title(window: &Entity<TramaWindow>, cx: &VisualTestContext) -> Option<Th
     })
 }
 
+/// Whether the window shows the thread with its transcript read: before the first read comes
+/// back, the request card sits higher and moves down when the messages above it arrive.
+fn shows_loaded(window: &Entity<TramaWindow>, thread: ThreadId, cx: &VisualTestContext) -> bool {
+    window.read_with(cx, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            let store = view.read(cx).store().read(cx);
+            store.thread() == thread && store.loaded()
+        })
+    })
+}
+
+/// Answers the request of the open thread with the choice, once the transcript is read, and
+/// waits for its card to go.
+fn answer_request(
+    window: &Entity<TramaWindow>,
+    thread: ThreadId,
+    choice: &str,
+    cx: &mut VisualTestContext,
+) {
+    let selector = format!("request-choice-{choice}");
+    until(cx, |cx| {
+        shows_loaded(window, thread, cx) && shows(cx, selector.clone())
+    });
+    click(cx, &selector);
+    until(cx, |cx| !shows(cx, "request-card".to_owned()));
+}
+
 #[gpui::test]
 fn the_turns_that_finished_or_failed_show_in_the_inbox(cx: &mut TestAppContext) {
     let env = Env::new();
@@ -132,12 +159,10 @@ fn an_open_request_shows_until_it_is_answered_from_the_thread_it_opens(cx: &mut 
     assert_ne!(open_title(&window, cx), Some(thread));
 
     click(cx, &item("request", thread));
-    until(cx, |cx| {
-        open_title(&window, cx) == Some(thread) && shows(cx, "request-choice-allow".to_owned())
-    });
+    until(cx, |cx| open_title(&window, cx) == Some(thread));
     assert!(!window.read_with(cx, |window, _| window.inbox_open()));
     assert_ne!(Some(other), open_title(&window, cx));
-    click(cx, "request-choice-allow");
+    answer_request(&window, thread, "allow", cx);
     env.finish(handle);
 
     open_inbox(&window, cx);
@@ -185,10 +210,8 @@ fn the_inbox_shows_a_question_already_open_when_the_window_starts(cx: &mut TestA
     until(cx, |cx| shows(cx, item("request", thread)));
     assert_eq!(labels(&window, thread, cx), ["Needs input"]);
     click(cx, &item("request", thread));
-    until(cx, |cx| {
-        open_title(&window, cx) == Some(thread) && shows(cx, "request-choice-cancel".to_owned())
-    });
-    click(cx, "request-choice-cancel");
+    until(cx, |cx| open_title(&window, cx) == Some(thread));
+    answer_request(&window, thread, "cancel", cx);
     env.finish(handle);
     open_inbox(&window, cx);
     until(cx, |cx| {
