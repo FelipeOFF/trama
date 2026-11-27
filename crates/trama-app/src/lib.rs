@@ -25,6 +25,7 @@ pub mod thread_list;
 pub mod thread_store;
 pub mod thread_view;
 pub mod transcript;
+pub mod vim_mode;
 pub mod window;
 
 use std::sync::Arc;
@@ -45,6 +46,7 @@ pub use thread_view::{
     CURRENT_MACHINE, FORK_INTRODUCTION, FORK_INTRODUCTION_TITLE, HIDE_CONTEXT_BREAKDOWN,
     ThreadView, VIEW_CONTEXT_BREAKDOWN, breakdown_rows, tokens, usage_description, used_share,
 };
+pub use vim_mode::set_vim_mode;
 pub use window::TramaWindow;
 
 #[expect(
@@ -148,10 +150,10 @@ pub fn init(cx: &mut App) -> Result<(), Error> {
     theme_settings::reload_theme(cx);
     release_channel::init(semver::Version::new(0, 1, 0), cx);
     editor::init(cx);
+    vim_mode::init(cx);
     load_fonts(cx)?;
     cx.on_action(|_: &Quit, cx| cx.quit());
-    cx.bind_keys(key_bindings());
-    cx.bind_keys(composer_selector_bindings());
+    bind_keys(false, cx);
     Ok(())
 }
 
@@ -170,13 +172,58 @@ fn load_fonts(cx: &App) -> Result<(), Error> {
     Ok(())
 }
 
-fn key_bindings() -> Vec<KeyBinding> {
+/// Binds the app's keys, with Zed's Vim keys when Vim mode is on (#154). The Vim keys come after
+/// the editing keys, which they replace in normal mode, and before the app's own, so ⌘↩ still
+/// sends and the pickers keep their keys.
+pub(crate) fn bind_keys(vim: bool, cx: &mut App) {
+    let mut bindings = editing_bindings();
+    if vim {
+        bindings.extend(vim_mode::key_bindings(cx));
+        // Vim's ⎋ in normal mode stays in the editor; the composer's comes first, and leaves ⎋ to
+        // Vim when there is no turn or edit to cancel.
+        bindings.push(KeyBinding::new(
+            "escape",
+            CancelGeneration,
+            Some("ThreadView > Editor && vim_mode == normal"),
+        ));
+    }
+    bindings.extend(app_bindings());
+    bindings.extend(composer_selector_bindings());
+    cx.clear_key_bindings();
+    cx.bind_keys(bindings);
+}
+
+/// The editors' keys, which Vim's replace in normal mode, and ⎋, which cancels the turn or the
+/// edit of an earlier prompt.
+fn editing_bindings() -> Vec<KeyBinding> {
     use editor::actions::{
         Backspace, Copy, Cut, Delete, MoveLeft, MoveRight, Newline, Paste, Redo, SelectAll,
         SelectLeft, SelectRight, Undo,
     };
     use zed_actions::editor::{MoveDown, MoveUp};
     let editor = Some("Editor");
+    vec![
+        KeyBinding::new("enter", Newline, editor),
+        KeyBinding::new("backspace", Backspace, editor),
+        KeyBinding::new("delete", Delete, editor),
+        KeyBinding::new("left", MoveLeft, editor),
+        KeyBinding::new("right", MoveRight, editor),
+        KeyBinding::new("up", MoveUp, editor),
+        KeyBinding::new("down", MoveDown, editor),
+        KeyBinding::new("shift-left", SelectLeft, editor),
+        KeyBinding::new("shift-right", SelectRight, editor),
+        KeyBinding::new("cmd-a", SelectAll, editor),
+        KeyBinding::new("cmd-z", Undo, editor),
+        KeyBinding::new("cmd-shift-z", Redo, editor),
+        KeyBinding::new("cmd-c", Copy, editor),
+        KeyBinding::new("cmd-x", Cut, editor),
+        KeyBinding::new("cmd-v", Paste, editor),
+        KeyBinding::new("shift-enter", Newline, editor),
+        KeyBinding::new("escape", CancelGeneration, Some("ThreadView > Editor")),
+    ]
+}
+
+fn app_bindings() -> Vec<KeyBinding> {
     let mut bindings = vec![
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-b", ToggleSidebar, Some("TramaWindow")),
@@ -213,22 +260,6 @@ fn key_bindings() -> Vec<KeyBinding> {
             Some("Inbox"),
         ),
         KeyBinding::new("escape", menu::Cancel, Some("Inbox")),
-        KeyBinding::new("enter", Newline, editor),
-        KeyBinding::new("backspace", Backspace, editor),
-        KeyBinding::new("delete", Delete, editor),
-        KeyBinding::new("left", MoveLeft, editor),
-        KeyBinding::new("right", MoveRight, editor),
-        KeyBinding::new("up", MoveUp, editor),
-        KeyBinding::new("down", MoveDown, editor),
-        KeyBinding::new("shift-left", SelectLeft, editor),
-        KeyBinding::new("shift-right", SelectRight, editor),
-        KeyBinding::new("cmd-a", SelectAll, editor),
-        KeyBinding::new("cmd-z", Undo, editor),
-        KeyBinding::new("cmd-shift-z", Redo, editor),
-        KeyBinding::new("cmd-c", Copy, editor),
-        KeyBinding::new("cmd-x", Cut, editor),
-        KeyBinding::new("cmd-v", Paste, editor),
-        KeyBinding::new("shift-enter", Newline, editor),
         // After the editor's own, so they win in the composer (L39): the modifier sends, or ↩ does.
         KeyBinding::new(
             composer_settings::send_keys(),
@@ -247,7 +278,6 @@ fn key_bindings() -> Vec<KeyBinding> {
             SendMessageToFork,
             Some("SendMessageWithEnter > Editor"),
         ),
-        KeyBinding::new("escape", CancelGeneration, Some("ThreadView > Editor")),
         KeyBinding::new("alt-enter", OpenLinkAtCursor, Some("ThreadView > Editor")),
         // "Add Project to Thread", as the reference's in its `ThreadView` context (#150).
         KeyBinding::new(

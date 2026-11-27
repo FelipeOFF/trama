@@ -35,6 +35,8 @@ alacritty_terminal = { git = "https://github.com/zed-industries/alacritty", rev 
 # Zed v1.29.3 (L01, L33): GPUI and the Zed UI crates come from the Zed repository, pinned to the
 # full commit of the tag. They are not published on crates.io at this version.
 assets = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
+# The palette filter the `vim` crate updates when Vim mode turns on or off (#154).
+command_palette_hooks = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
 component = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
 editor = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
 # As in the Zed workspace: the platform features come through `gpui_platform`.
@@ -54,6 +56,8 @@ theme = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f7
 theme_settings = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
 ui = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
 util = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
+# The composer's Vim mode (#154, L38): Zed's Vim over Zed's editor.
+vim = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
 zed_actions = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
 trama-acp = { path = "crates/trama-acp" }
 trama-core = { path = "crates/trama-core" }

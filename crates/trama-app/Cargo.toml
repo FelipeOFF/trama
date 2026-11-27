@@ -13,6 +13,8 @@ publish.workspace = true
 alacritty_terminal.workspace = true
 # The fonts (IBM Plex Sans and Lilex) and icons the Zed crates look up by path.
 assets.workspace = true
+# The palette filter the `vim` crate expects to find set up.
+command_palette_hooks.workspace = true
 component.workspace = true
 # The spike's editor (#135, L24) and what it needs set up: settings, theme settings, release
 # channel, buffers and its actions.
@@ -56,6 +58,8 @@ tree-sitter-rust.workspace = true
 trama-core.workspace = true
 trama-runtime.workspace = true
 url.workspace = true
+# The composer's Vim mode (#154, L38), with Zed's Vim keymap.
+vim.workspace = true
 
 [dev-dependencies]
 # The provider's fake server and scripts come from the tests of trama-llm, included by path, with

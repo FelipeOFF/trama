@@ -71,7 +71,7 @@ use trama_db::Db;
 use trama_runtime::{Instance, Options, Prompt};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 58] = [
+const SCREENS: [&str; 61] = [
     "empty-state",
     "thread",
     "composer",
@@ -130,6 +130,9 @@ const SCREENS: [&str; 58] = [
     "land-menu",
     "land-thread",
     "land-result",
+    "composer-vim-normal",
+    "composer-vim-visual",
+    "composer-vim-insert",
 ];
 
 /// How long the script waits for the window before giving up.
@@ -233,6 +236,7 @@ fn run() -> Result<()> {
     attached_project_screens(&mut cx, window, &host, &tokio, &seeded, dir.path(), &out)?;
     composer_bar_screens(&mut cx, window, &host, &seeded, &out)?;
     land_screens(&mut cx, window, &server, &seeded, &out)?;
+    vim_screens(&mut cx, window, &out)?;
     drop(handle);
     for name in SCREENS {
         println!("{}", out.join(format!("{name}.png")).display());
@@ -1465,6 +1469,65 @@ fn land_screens(
         })
     })?;
     save(cx, window, &out.join("land-result.png"))
+}
+
+/// The screenshots of the composer's Vim mode (#154): a draft in normal mode, with the block
+/// caret, a word selected in visual mode, and a line opened below with `o`, in insert mode.
+fn vim_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    out: &Path,
+) -> Result<()> {
+    cx.update(|cx| trama_app::set_vim_mode(true, cx))?;
+    window.update(cx, |window, window_cx, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| {
+                view.set_draft("", window_cx, cx);
+                view.focus_composer(window_cx, cx);
+            });
+        }
+    })?;
+    let mode = |cx: &mut VisualTestAppContext| -> Result<Option<String>> {
+        Ok(window.update(cx, |window, window_cx, cx| {
+            window
+                .thread_view()
+                .cloned()
+                .and_then(|view| view.update(cx, |view, cx| view.vim_mode(window_cx, cx)))
+        })?)
+    };
+    if mode(cx)?.as_deref() != Some("normal") {
+        return Err("the composer did not open in Vim's normal mode".into());
+    }
+    cx.simulate_keystrokes(window.into(), "i");
+    cx.simulate_input(
+        window.into(),
+        "Rename the parser module and update its callers.",
+    );
+    cx.simulate_keystrokes(window.into(), "escape b b");
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            view.read(cx).draft_text(cx) == "Rename the parser module and update its callers."
+        })
+    })?;
+    save(cx, window, &out.join("composer-vim-normal.png"))?;
+    cx.simulate_keystrokes(window.into(), "v e");
+    if mode(cx)?.as_deref() != Some("visual") {
+        return Err("the composer did not enter Vim's visual mode".into());
+    }
+    wait(cx, window, |_, _| true)?;
+    save(cx, window, &out.join("composer-vim-visual.png"))?;
+    cx.simulate_keystrokes(window.into(), "escape o");
+    cx.simulate_input(window.into(), "Keep the public API as it is");
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            view.read(cx)
+                .draft_text(cx)
+                .ends_with("\nKeep the public API as it is")
+        })
+    })?;
+    save(cx, window, &out.join("composer-vim-insert.png"))?;
+    cx.update(|cx| trama_app::set_vim_mode(false, cx))?;
+    Ok(())
 }
 
 fn wait(

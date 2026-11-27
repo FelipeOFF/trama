@@ -30,4 +30,5 @@ mod terminal;
 mod thread_menu;
 mod thread_view;
 mod transcript;
+mod vim;
 mod window;

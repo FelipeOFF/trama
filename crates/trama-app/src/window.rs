@@ -21,6 +21,7 @@ use crate::sidebar_data::ThreadRow;
 use crate::style::{self, color};
 use crate::thread_store::{ThreadStore, ThreadStoreEvent};
 use crate::thread_view::ThreadView;
+use crate::vim_mode;
 use crate::{
     NewEmptyThread, ToggleHighlightsPanel, ToggleInbox, ToggleRightSidebar, ToggleSidebar,
 };
@@ -100,6 +101,11 @@ impl TramaWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        // Before any composer opens, so Vim takes it from the start (#154).
+        let vim = vim_mode::vim_mode(&host.runtime().instance().settings());
+        if let Err(error) = vim_mode::set_vim_mode(vim, cx) {
+            tracing::warn!(%error, "the Vim mode could not be set");
+        }
         let sidebar = cx.new(|cx| Sidebar::new(Arc::clone(&host), account, cx));
         let subscription = cx.subscribe_in(&sidebar, window, Self::on_sidebar_event);
         let sidebar_observer = cx.observe(&sidebar, Self::refresh_thread);

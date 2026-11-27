@@ -32,7 +32,9 @@
 # composer bar's controls (#151): the ring's menu with the context breakdown, the model selector
 # with the catalog and the runner selector with "Current Machine" on, and the Merge button
 # (#153): its menu with the built-in skill and "Create Merge Skill", the land thread that ran it and
-# the thread it came from with the `<land-result>` in its transcript and its row, from
+# the thread it came from with the `<land-result>` in its transcript and its row, and the
+# composer's Vim mode (#154): a draft in normal mode, a word selected in visual mode and a line
+# opened with `o` in insert mode, from
 # sample data in a temporary instance (never
 # ~/.trama). The request comes from a turn on a local
 # fake provider, with no network.

@@ -800,6 +800,12 @@
       "x-scope": "instance",
       "default": false,
       "description": "Junta as threads não lidas na seção Unread, logo abaixo de Pinned, como a setting experimental `native.unread_section` da referência. Uma thread aberta a partir de Unread fica lá até a pessoa abrir outra, e então volta ao lugar de sempre. Com `false`, a thread não lida fica no lugar dela, só com o indicador de não lida. Vale na próxima abertura do app."
+    },
+    "vim_mode": {
+      "type": ["boolean", "null"],
+      "x-scope": "instance",
+      "default": false,
+      "description": "Liga o modo Vim no compositor do app desktop: o compositor abre em modo normal e aceita os motions, os operadores e o `i`, o `a` e o `o` do Vim, com o keymap Vim do Zed. ⌘↩ (Ctrl+↩ fora do macOS) continua enviando nos dois modos; ⎋ volta ao modo normal e, no modo normal, cancela a geração. A referência não tem modo Vim: é um acréscimo do Trama. Com `false`, o compositor é o de sempre. Vale na próxima abertura do app."
     }
   },
   "$defs": {

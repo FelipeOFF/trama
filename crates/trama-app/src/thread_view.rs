@@ -371,6 +371,15 @@ impl ThreadView {
         &self.store
     }
 
+    /// The composer's Vim mode, as Zed's Vim names it (`normal`, `insert`, `visual`…), or `None`
+    /// when Vim mode is off.
+    pub fn vim_mode(&self, window: &mut Window, cx: &mut App) -> Option<String> {
+        self.editor
+            .update(cx, |editor, cx| editor.key_context(window, cx))
+            .get("vim_mode")
+            .map(ToString::to_string)
+    }
+
     /// The draft at the end of the transcript.
     pub fn draft_text(&self, cx: &App) -> String {
         self.draft.read(cx).text()
@@ -1112,12 +1121,16 @@ impl ThreadView {
         self.store.read(cx).cancel();
     }
 
-    /// ⎋: gives up the edit of an earlier prompt, or else cancels the turn under way.
-    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// ⎋: gives up the edit of an earlier prompt, or else cancels the turn under way. Whether it
+    /// had either to cancel; when not, ⎋ is left to the editor, as Vim's in normal mode (#154).
+    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.editing.is_some() {
             self.cancel_edit(window, cx);
+            true
         } else {
+            let running = self.store.read(cx).is_running();
             self.cancel(cx);
+            running
         }
     }
 
@@ -2542,6 +2555,8 @@ fn transcript_editor(
         sizing_behavior: SizingBehavior::Default,
     };
     let mut editor = Editor::new(mode, multibuffer, None, window, cx);
+    // Vim takes the composer when Vim mode is on (#154), as in Zed's agent composer.
+    editor.set_use_modal_editing(true);
     editor.set_show_gutter(false, cx);
     editor.set_show_line_numbers(false, cx);
     editor.set_show_indent_guides(false, cx);
@@ -3472,7 +3487,9 @@ impl Render for ThreadView {
                 this.send_to_fork(window, cx);
             }))
             .on_action(cx.listener(|this, _: &CancelGeneration, window, cx| {
-                this.escape(window, cx);
+                if !this.escape(window, cx) {
+                    cx.propagate();
+                }
             }))
             .on_action(cx.listener(|this, _: &OpenLinkAtCursor, _, cx| this.open_link(cx)))
             .on_action(cx.listener(|this, _: &OpenInteractiveShell, _, cx| this.open_terminal(cx)))
