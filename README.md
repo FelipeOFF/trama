@@ -12,6 +12,29 @@ Harness desktop local-first de agentes de codificação, em Rust. Threads persis
 | `trama-acp` | Agentes externos pelo ACP v2, assíncrono sobre tokio: sobe o processo do agente, abre uma sessão por thread no checkout montado e entrega o turno aos pedaços, em eventos externos do `trama-core`, até o fim concluído, cancelado ou com falha. |
 | `trama-jev` | Porte do [fast-jev-compaction](https://github.com/tamaratran/fast-jev-compaction): o Jev, da TypeSafe, decide quais tool calls antigas e quais resultados saem da thread ou ficam truncados, e o resto fica literal. Fala com o System One por um transporte injetável e não conhece o runtime. |
 
+## Instalar o app no macOS
+
+O `scripts/install_app.sh` compila o `trama-app` em release, monta o `Trama.app` (o `Info.plist` com a versão do workspace, o ícone e o binário com os assets embutidos), assina o pacote ad hoc e o instala em `~/Applications`. Depois disso, o Trama abre pelo Dock, pelo Finder ou pelo Spotlight. Para atualizar, rode o script de novo: o pacote novo substitui o antigo, e um app aberto passa a usar a versão nova quando for fechado e aberto de novo.
+
+```sh
+scripts/install_app.sh
+```
+
+O script não abre o app nem mexe na instância (`~/.trama`). Antes do build de release, ele confere o disco onde o build grava (o `CARGO_TARGET_DIR` ou o `target/`) e para com menos de 20 GiB livres; `TRAMA_APP_MIN_FREE_GIB=<n>` muda esse limite. O build limpo leva mais de 10 minutos.
+
+A assinatura ad hoc (`codesign -s -`) vale para abrir o app no Mac que o compilou, sem o aviso de app danificado; `codesign --verify --strict ~/Applications/Trama.app` a confere. A assinatura com conta de desenvolvedor e a notarização ficam para quando o app for distribuído.
+
+O `Info.plist` e o ícone ficam em `scripts/macos/`. O `AppIcon.icns` sai do `AppIcon.svg`, com o [librsvg](https://gitlab.gnome.org/GNOME/librsvg) e o `iconutil`:
+
+```sh
+cd scripts/macos && mkdir AppIcon.iconset
+for n in 16 32 128 256 512; do
+  rsvg-convert -w $n -h $n AppIcon.svg -o AppIcon.iconset/icon_${n}x${n}.png
+  rsvg-convert -w $((n * 2)) -h $((n * 2)) AppIcon.svg -o AppIcon.iconset/icon_${n}x${n}@2x.png
+done
+iconutil -c icns AppIcon.iconset -o AppIcon.icns && rm -r AppIcon.iconset
+```
+
 ## Desenvolvimento
 
 O portão local usa Rust estável, Python 3.9+ (somente biblioteca padrão) e estas ferramentas de desenvolvimento:
