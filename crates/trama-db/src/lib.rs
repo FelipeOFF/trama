@@ -18,6 +18,7 @@ mod error;
 mod external_edits;
 mod fork;
 mod git;
+mod highlights;
 mod inbox;
 mod isolation;
 mod leases;

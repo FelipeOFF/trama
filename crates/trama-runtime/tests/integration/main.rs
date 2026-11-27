@@ -41,6 +41,7 @@ mod fetch;
 mod file_references;
 mod fork;
 mod fork_isolation;
+mod highlights;
 mod hook_secrets;
 mod hook_sources;
 mod hooks;

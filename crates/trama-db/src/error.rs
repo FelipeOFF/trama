@@ -93,6 +93,9 @@ pub enum DbError {
     /// The tag cannot have the name; nothing was written.
     #[error(transparent)]
     TagName(#[from] crate::TagNameRefusal),
+    /// A highlight needs some text of the conversation; nothing was written.
+    #[error("Select some text of the conversation to highlight.")]
+    EmptyHighlight,
     /// O caminho registrado do checkout não existe mais. As threads dele voltam a aceitar prompt,
     /// e ele volta a sincronizar, quando a pessoa abre o checkout no caminho novo.
     #[error("o checkout {checkout} está indisponível")]

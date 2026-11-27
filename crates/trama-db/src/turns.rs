@@ -481,6 +481,10 @@ pub fn write_reply(
                 });
             }
             if content.is_empty() {
+                tx.execute(
+                    "DELETE FROM thread_highlights WHERE message_id = ?1",
+                    [message.as_bytes()],
+                )?;
                 tx.execute("DELETE FROM messages WHERE id = ?1", [message.as_bytes()])?;
             } else {
                 replace_content(tx, saved, content)?;

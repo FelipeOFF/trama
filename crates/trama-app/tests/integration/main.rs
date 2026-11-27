@@ -11,6 +11,7 @@ mod drawing;
 mod edit_message;
 mod fork;
 mod highlight;
+mod highlights;
 mod images;
 mod inbox;
 mod markdown;

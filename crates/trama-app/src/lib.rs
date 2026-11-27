@@ -8,6 +8,7 @@ pub mod composer;
 pub mod composer_settings;
 pub mod drawing;
 pub mod highlight;
+pub mod highlights_panel;
 pub mod host;
 pub mod inbox;
 pub mod markdown;
@@ -54,6 +55,10 @@ mod app_actions {
             ToggleSidebar,
             /// Creates a new thread without an associated project.
             NewEmptyThread,
+            /// Shows or hides the right sidebar.
+            ToggleRightSidebar,
+            /// Shows or hides the conversation's saved text and notes.
+            ToggleHighlightsPanel,
         ]
     );
     gpui::actions!(
@@ -80,6 +85,10 @@ mod app_actions {
             OpenLinkAtCursor,
             /// Create Inline Terminal: opens a shell in the transcript, in the thread's checkout.
             OpenInteractiveShell,
+            /// Keeps the selected text of the conversation as a highlight of the thread.
+            HighlightSelection,
+            /// Keeps the selected text of the conversation as a highlight, with a note.
+            HighlightSelectionWithNote,
             /// Opens the mention picker at the caret.
             MentionPickerInvoke,
             /// Selects the next item of the mention picker.
@@ -102,10 +111,12 @@ mod app_actions {
 }
 use app_actions::OpenLinkAtCursor;
 pub use app_actions::{
-    CancelGeneration, MarkAllInboxNotificationsRead, MentionPickerCancel, MentionPickerConfirm,
+    CancelGeneration, HighlightSelection, HighlightSelectionWithNote,
+    MarkAllInboxNotificationsRead, MentionPickerCancel, MentionPickerConfirm,
     MentionPickerConfirmAndSend, MentionPickerInvoke, MentionPickerNext, MentionPickerPrev,
     NewEmptyThread, OpenInteractiveShell, Quit, SendMessage, SendMessageToFork,
-    ShowAllInboxNotifications, ShowUnreadInboxNotifications, ToggleInbox, ToggleSidebar,
+    ShowAllInboxNotifications, ShowUnreadInboxNotifications, ToggleHighlightsPanel, ToggleInbox,
+    ToggleRightSidebar, ToggleSidebar,
 };
 use app_actions::{
     FocusNextRequestField, FocusPreviousRequestField, MentionPickerDismissOnNav, SubmitRequestForm,
@@ -167,6 +178,12 @@ fn key_bindings() -> Vec<KeyBinding> {
                 "ctrl-shift-n"
             },
             NewEmptyThread,
+            Some("TramaWindow"),
+        ),
+        // The reference's "Toggle Right-Side Drawer" (#149).
+        KeyBinding::new(
+            secondary("cmd-r", "ctrl-r"),
+            ToggleRightSidebar,
             Some("TramaWindow"),
         ),
         // The inbox's keys, as the reference's in its `Inbox` context (#152).
@@ -232,6 +249,9 @@ fn key_bindings() -> Vec<KeyBinding> {
         // The title typed in the row of the thread being renamed (#143).
         KeyBinding::new("enter", menu::Confirm, Some("ThreadRename > Editor")),
         KeyBinding::new("escape", menu::Cancel, Some("ThreadRename > Editor")),
+        // The note typed for a new highlight (#149).
+        KeyBinding::new("enter", menu::Confirm, Some("HighlightNote > Editor")),
+        KeyBinding::new("escape", menu::Cancel, Some("HighlightNote > Editor")),
         // The name typed in the tag manager (#145).
         KeyBinding::new("enter", menu::Confirm, Some("TagName > Editor")),
         KeyBinding::new("escape", menu::Cancel, Some("TagName > Editor")),

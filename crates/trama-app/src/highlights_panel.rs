@@ -1,0 +1,204 @@
+//! The Highlights panel of the right-side drawer (#149, L34).
+//!
+//! It lists the Destaques of the open thread, the newest first, each with its note. A click
+//! selects the excerpt in the transcript and scrolls to it; a right click offers "Delete
+//! Highlight".
+//!
+//! No image of the reference shows the panel open, so it follows the look of the other panels:
+//! rows on the content background, the hovered one a little lighter.
+
+use gpui::{Entity, MouseButton, Subscription, anchored, deferred};
+use trama_core::{Highlight, HighlightId};
+use ui::prelude::*;
+
+use crate::style::{self, color};
+use crate::thread_view::ThreadView;
+
+/// The reference's description of the panel's button.
+pub const HIGHLIGHTS_DESCRIPTION: &str = "Shows or hides the conversation's saved text and notes.";
+pub const EMPTY_TITLE: &str = "No Highlights";
+pub const EMPTY_HINT: &str = "Select text in the conversation and choose Highlight Selection.";
+
+/// The panel, for the thread the window shows.
+#[derive(Default)]
+pub struct HighlightsPanel {
+    view: Option<Entity<ThreadView>>,
+    /// The highlight a right click opened the menu of, and where.
+    menu: Option<(HighlightId, gpui::Point<Pixels>)>,
+    observer: Option<Subscription>,
+}
+
+impl std::fmt::Debug for HighlightsPanel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HighlightsPanel")
+            .field("menu", &self.menu.map(|(highlight, _)| highlight))
+            .finish_non_exhaustive()
+    }
+}
+
+impl HighlightsPanel {
+    /// Shows the highlights of the thread of the view, or none without a thread.
+    pub fn set_view(&mut self, view: Option<Entity<ThreadView>>, cx: &mut Context<Self>) {
+        if self.view == view {
+            return;
+        }
+        self.observer = view.as_ref().map(|view| {
+            let store = view.read(cx).store().clone();
+            cx.observe(&store, |_, _, cx| cx.notify())
+        });
+        self.view = view;
+        self.menu = None;
+        cx.notify();
+    }
+
+    /// The highlights listed, the newest first.
+    pub fn highlights<'a>(&self, cx: &'a App) -> &'a [Highlight] {
+        self.view
+            .as_ref()
+            .map_or(&[], |view| view.read(cx).store().read(cx).highlights())
+    }
+
+    /// Jumps to the highlight in the transcript.
+    pub fn reveal(&mut self, highlight: HighlightId, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        if let Some(view) = &self.view {
+            view.update(cx, |view, cx| view.reveal_highlight(highlight, window, cx));
+        }
+        cx.notify();
+    }
+
+    /// "Delete Highlight".
+    pub fn delete(&mut self, highlight: HighlightId, cx: &mut Context<Self>) {
+        self.menu = None;
+        if let Some(view) = &self.view {
+            let store = view.read(cx).store().clone();
+            store.update(cx, |store, cx| store.delete_highlight(highlight, cx));
+        }
+        cx.notify();
+    }
+
+    fn render_entry(highlight: &Highlight, cx: &Context<Self>) -> impl IntoElement {
+        let id = highlight.id;
+        let selector = format!("highlight-{id}");
+        v_flex()
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector)
+            .px_2()
+            .py_1p5()
+            .gap_1()
+            .rounded_sm()
+            .cursor_pointer()
+            .hover(|this| this.bg(color(style::ROW_HOVER)))
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .items_start()
+                    .child(
+                        div()
+                            .w(px(2.))
+                            .h(px(16.))
+                            .flex_none()
+                            .rounded_sm()
+                            .bg(color(style::HIGHLIGHT_BORDER)),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_size(px(13.))
+                            .line_height(px(18.))
+                            .line_clamp(3)
+                            .text_color(color(style::TEXT))
+                            .child(highlight.excerpt.clone()),
+                    ),
+            )
+            .when_some(highlight.note.clone(), |this, note| {
+                let selector = format!("highlight-note-{id}");
+                this.child(
+                    div()
+                        .debug_selector(move || selector)
+                        .pl(px(8.))
+                        .text_size(px(12.))
+                        .line_height(px(16.))
+                        .line_clamp(3)
+                        .text_color(color(style::TEXT_MUTED))
+                        .child(note),
+                )
+            })
+            .on_click(cx.listener(move |this, _, window, cx| this.reveal(id, window, cx)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                    this.menu = Some((id, event.position));
+                    cx.notify();
+                }),
+            )
+    }
+
+    fn render_menu(highlight: HighlightId, cx: &Context<Self>) -> impl IntoElement {
+        v_flex()
+            .id("highlight-menu")
+            .debug_selector(|| "highlight-menu".to_owned())
+            .p_1()
+            .min_w(px(160.))
+            .rounded_md()
+            .bg(color(style::ELEMENT_BACKGROUND))
+            .border_1()
+            .border_color(color(style::BORDER_VARIANT))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.menu = None;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .id("highlight-menu-delete")
+                    .debug_selector(|| "highlight-menu-delete".to_owned())
+                    .px_2()
+                    .py_0p5()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .hover(|this| this.bg(color(style::ROW_HOVER)))
+                    .child(Label::new("Delete Highlight").size(LabelSize::Small))
+                    .on_click(cx.listener(move |this, _, _, cx| this.delete(highlight, cx))),
+            )
+    }
+}
+
+fn render_empty() -> impl IntoElement {
+    v_flex()
+        .debug_selector(|| "highlights-empty".to_owned())
+        .px_3()
+        .py_2()
+        .gap_1()
+        .child(Label::new(EMPTY_TITLE).size(LabelSize::Small))
+        .child(
+            Label::new(EMPTY_HINT)
+                .size(LabelSize::XSmall)
+                .color(Color::Muted),
+        )
+}
+
+impl Render for HighlightsPanel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let entries: Vec<_> = self
+            .highlights(cx)
+            .iter()
+            .map(|highlight| Self::render_entry(highlight, cx).into_any_element())
+            .collect();
+        v_flex()
+            .id("highlights-panel")
+            .debug_selector(|| "highlights-panel".to_owned())
+            .size_full()
+            .p_1()
+            .gap_0p5()
+            .overflow_y_scroll()
+            .when(entries.is_empty(), |this| this.child(render_empty()))
+            .children(entries)
+            .when_some(self.menu, |this, (highlight, position)| {
+                this.child(deferred(
+                    anchored()
+                        .position(position)
+                        .child(Self::render_menu(highlight, cx)),
+                ))
+            })
+    }
+}

@@ -152,6 +152,7 @@ mod file_index;
 mod fork;
 mod gemini;
 mod git;
+mod highlights;
 mod hook_mcp;
 mod hook_model;
 mod hook_secrets;
@@ -230,6 +231,7 @@ pub use compaction::{JEV_SETTING, METHOD_SETTING as COMPACTION_METHOD_SETTING};
 pub use credentials::{KEY_FILE_VAR, KeyFile};
 pub use error::RuntimeError;
 pub use fork::REVIEW_PROMPT;
+pub use highlights::NewHighlight;
 pub use hooks::{
     ALLOWED_HTTP_HOOK_URLS_SETTING, CLAUDE_CODE_SETTING, DISABLE_ALL_HOOKS_SETTING, HOOKS_SETTING,
     HTTP_HOOK_ALLOWED_ENV_VARS_SETTING, HookList,

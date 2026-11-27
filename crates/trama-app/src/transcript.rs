@@ -639,6 +639,55 @@ impl Document {
             .and_then(|(_, message)| *message)
     }
 
+    /// The message the offset is in and where the offset falls from the start of the text the
+    /// transcript shows for that message.
+    pub(crate) fn message_offset(&self, offset: usize) -> Option<(MessageId, usize)> {
+        let message = self.message_at(offset)?;
+        let range = self.message_range(message)?;
+        Some((message, offset.saturating_sub(range.start)))
+    }
+
+    /// Where the excerpt of a highlight of the message is in the document now: the occurrence in
+    /// the message's text closest to `offset` from its start, or else the first one anywhere, as
+    /// a fold opened or closed moves the text around it.
+    pub fn locate(&self, message: MessageId, excerpt: &str, offset: usize) -> Option<Range<usize>> {
+        if excerpt.is_empty() {
+            return None;
+        }
+        let occurrences = |within: Range<usize>| {
+            let text = self.text.get(within.clone()).unwrap_or_default();
+            text.match_indices(excerpt)
+                .map(move |(start, _)| within.start + start)
+                .collect::<Vec<_>>()
+        };
+        let start = self
+            .message_range(message)
+            .and_then(|range| {
+                let wanted = range.start + offset;
+                occurrences(range)
+                    .into_iter()
+                    .min_by_key(|start| start.abs_diff(wanted))
+            })
+            .or_else(|| occurrences(0..self.text.len()).first().copied())?;
+        Some(start..start + excerpt.len())
+    }
+
+    /// The text of the entries of the message, from the end of the entry before them.
+    fn message_range(&self, message: MessageId) -> Option<Range<usize>> {
+        let first = self
+            .message_ends
+            .iter()
+            .position(|(_, shown)| *shown == Some(message))?;
+        let last = self
+            .message_ends
+            .iter()
+            .rposition(|(_, shown)| *shown == Some(message))?;
+        let start = first
+            .checked_sub(1)
+            .map_or(0, |before| self.message_ends[before].0);
+        Some(start..self.message_ends[last].0)
+    }
+
     /// The editable prompt whose text holds the offset, its end included.
     pub fn prompt_at(&self, offset: usize) -> Option<&EditablePrompt> {
         self.prompts

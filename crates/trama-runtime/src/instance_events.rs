@@ -71,6 +71,9 @@ pub enum InstanceEvent {
     },
     /// The usage limit reset, and the turn that waited for it runs again.
     TurnResumed { thread: ThreadId, turn: TurnId },
+    /// A highlight of the thread was added or deleted (#149), in
+    /// [`crate::Runtime::highlights`].
+    HighlightsChanged { thread: ThreadId },
     /// A terminal of the thread opened, ended, went to the background or came back inline
     /// (#146), in [`crate::Runtime::terminals`].
     TerminalsChanged { thread: ThreadId },

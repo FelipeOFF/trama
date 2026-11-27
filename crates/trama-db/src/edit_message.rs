@@ -24,7 +24,9 @@ const RESET: [&str; 2] = [
 
 /// What the removed turns take along, in the order the references allow: `?1` is the thread and
 /// `?2` the index of its first removed turn.
-const REMOVED: [&str; 14] = [
+const REMOVED: [&str; 15] = [
+    "DELETE FROM thread_highlights WHERE message_id IN
+     (SELECT id FROM messages WHERE turn_id IN ({turns}))",
     "DELETE FROM turn_checkout_threads WHERE turn_id IN ({turns})",
     "DELETE FROM turn_environments WHERE turn_id IN ({turns})",
     "DELETE FROM tool_environments WHERE turn_id IN ({turns})",

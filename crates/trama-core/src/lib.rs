@@ -8,6 +8,7 @@ pub mod compaction;
 pub mod environment;
 pub mod evolution;
 pub mod external;
+pub mod highlight;
 pub mod hook_notice;
 pub mod hooks;
 pub mod ids;
@@ -37,11 +38,12 @@ pub use compaction::{
 };
 pub use environment::LOCAL_MACHINE;
 pub use evolution::{Decoded, EvolutionError, Evolving, Step};
+pub use highlight::{Highlight, highlight_note};
 pub use hook_notice::{HookNotice, HookNoticeKind};
 pub use hooks::{HookEvent, StopFailureError, TurnEndHook, UnknownHookEvent};
 pub use ids::{
-    CheckoutId, CompactionId, DatabaseId, FileId, IdError, LeaseOwnerId, MessageId, QueuedId,
-    RepositoryId, RunnerId, TagId, ThreadId, TimelineId, TreeId, TurnId, WorkspaceId,
+    CheckoutId, CompactionId, DatabaseId, FileId, HighlightId, IdError, LeaseOwnerId, MessageId,
+    QueuedId, RepositoryId, RunnerId, TagId, ThreadId, TimelineId, TreeId, TurnId, WorkspaceId,
 };
 pub use machine::{LoadLevel, MachineLoad, MachineResource, ResourceLoad};
 pub use message::{Attachment, ContentBlock, ImageBlock, Message, MessageContent, Reasoning, Role};

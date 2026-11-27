@@ -17,13 +17,14 @@ use gpui::{AppContext as _, Context, Entity, Task};
 use serde_json::{Map, Value};
 use tokio::sync::{broadcast::error::RecvError, mpsc};
 use trama_core::{
-    Attachment, ContentBlock, ImageBlock, MessageId, QueuedMessage, Role, ThreadId, Timestamp,
-    TurnId, TurnState, external,
+    Attachment, ContentBlock, Highlight, HighlightId, ImageBlock, MessageId, QueuedMessage, Role,
+    ThreadId, Timestamp, TurnId, TurnState, external,
 };
 use trama_runtime::ipc::Watch;
 use trama_runtime::{
-    DbError, ElicitationAnswer, ElicitationMode, InstanceEvent, OpenRequest, PermissionAnswer,
-    PersonRequest, Prompt, RuntimeError, Sent, TurnCancellation, TurnEvent, TurnHandle, TurnRecord,
+    DbError, ElicitationAnswer, ElicitationMode, InstanceEvent, NewHighlight, OpenRequest,
+    PermissionAnswer, PersonRequest, Prompt, RuntimeError, Sent, TurnCancellation, TurnEvent,
+    TurnHandle, TurnRecord,
 };
 
 use crate::attention::web_page;
@@ -205,6 +206,9 @@ pub struct ThreadStore {
     loading_place: Option<Task<()>>,
     /// The thread's inline terminals (#146), which outlive its view.
     terminals: Entity<ThreadTerminals>,
+    /// The thread's highlights (#149), the newest first, and the read of them under way.
+    highlights: Vec<Highlight>,
+    loading_highlights: Option<Task<()>>,
     _events: Task<()>,
 }
 
@@ -284,10 +288,13 @@ impl ThreadStore {
             notice: None,
             loading_place: None,
             terminals,
+            highlights: Vec::new(),
+            loading_highlights: None,
             _events: events,
         };
         this.reload_requests();
         this.reload(cx);
+        this.reload_highlights(cx);
         this.load_place(cx);
         this.attach(cx);
         this
@@ -457,6 +464,67 @@ impl ThreadStore {
         self.reload_requests();
         cx.notify();
         page
+    }
+
+    /// The thread's highlights (#149), the newest first.
+    pub fn highlights(&self) -> &[Highlight] {
+        &self.highlights
+    }
+
+    /// Keeps the excerpt as a highlight of the thread; the store reads the highlights again when
+    /// the runtime tells they changed.
+    pub fn add_highlight(&mut self, highlight: NewHighlight, cx: &mut Context<Self>) {
+        let (runtime, thread) = (self.host.runtime().clone(), self.thread);
+        let added = self
+            .host
+            .spawn(async move { runtime.add_highlight(thread, highlight).await });
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = flatten(added.await) {
+                this.update(cx, |this, cx| this.fail(&error, cx)).ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Deletes the thread's highlight ("Delete Highlight").
+    pub fn delete_highlight(&mut self, highlight: HighlightId, cx: &mut Context<Self>) {
+        self.highlights.retain(|kept| kept.id != highlight);
+        cx.notify();
+        let (runtime, thread) = (self.host.runtime().clone(), self.thread);
+        let deleted = self
+            .host
+            .spawn(async move { runtime.delete_highlight(thread, highlight).await });
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = flatten(deleted.await) {
+                this.update(cx, |this, cx| {
+                    this.fail(&error, cx);
+                    this.reload_highlights(cx);
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Reads the thread's highlights again, in place of a read under way.
+    fn reload_highlights(&mut self, cx: &Context<Self>) {
+        let (runtime, thread) = (self.host.runtime().clone(), self.thread);
+        let read = self
+            .host
+            .spawn(async move { runtime.highlights(thread).await });
+        self.loading_highlights = Some(cx.spawn(async move |this, cx| {
+            let read = read.await;
+            this.update(cx, |this, cx| match flatten(read) {
+                Ok(highlights) => {
+                    this.highlights = highlights;
+                    cx.notify();
+                }
+                Err(error) => {
+                    tracing::warn!(%thread, %error, "the thread's highlights could not be read");
+                }
+            })
+            .ok();
+        }));
     }
 
     fn reload_requests(&mut self) {
@@ -1041,6 +1109,10 @@ impl ThreadStore {
                         this.reload(cx);
                         this.attach(cx);
                     }
+                    // An edit of an earlier prompt takes the highlights of what it removes.
+                    if !matches!(change, Change::Requests) {
+                        this.reload_highlights(cx);
+                    }
                 });
                 if updated.is_err() {
                     break;
@@ -1056,6 +1128,7 @@ enum Change {
     Transcript,
     Requests,
     Both,
+    Highlights,
 }
 
 fn concerns(event: &InstanceEvent, thread: ThreadId) -> Option<Change> {
@@ -1079,6 +1152,7 @@ fn concerns(event: &InstanceEvent, thread: ThreadId) -> Option<Change> {
         | InstanceEvent::RequestClosed {
             thread: changed, ..
         } => (changed, Change::Requests),
+        InstanceEvent::HighlightsChanged { thread: changed } => (changed, Change::Highlights),
         _ => return None,
     };
     (*changed == thread).then_some(change)

@@ -1,5 +1,8 @@
-//! The main window (images 2 and 3): the sidebar on the left, with the traffic lights in its
-//! title bar, and the open thread on the right, or the τ when no thread is open.
+//! The main window (images 2 and 3).
+//!
+//! The sidebar on the left, with the traffic lights in its title bar, the open thread in the
+//! middle, or the τ when no thread is open, and the right-side drawer, with the Highlights panel
+//! (#149). The file tree and the Changes panel join the drawer in M6b.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -10,6 +13,7 @@ use ui::prelude::*;
 
 use crate::account::AccountProvider;
 use crate::composer::Draft;
+use crate::highlights_panel::{HIGHLIGHTS_DESCRIPTION, HighlightsPanel};
 use crate::host::Host;
 use crate::inbox::{Inbox, InboxEvent};
 use crate::sidebar::{Sidebar, SidebarEvent};
@@ -17,12 +21,16 @@ use crate::sidebar_data::ThreadRow;
 use crate::style::{self, color};
 use crate::thread_store::{ThreadStore, ThreadStoreEvent};
 use crate::thread_view::ThreadView;
-use crate::{NewEmptyThread, ToggleInbox, ToggleSidebar};
+use crate::{
+    NewEmptyThread, ToggleHighlightsPanel, ToggleInbox, ToggleRightSidebar, ToggleSidebar,
+};
 
 /// The height of the title bars, as the reference: `max(1.75 rem, 34 px)`.
 pub const TITLE_BAR_HEIGHT: f32 = 34.0;
 /// Room left in the sidebar's title bar for the traffic lights.
 const TRAFFIC_LIGHTS_WIDTH: f32 = 78.0;
+/// The width of the right-side drawer.
+const DRAWER_WIDTH: f32 = 280.0;
 
 /// What the person drags to resize the sidebar.
 #[derive(Debug, Clone, Copy)]
@@ -32,6 +40,13 @@ impl Render for DraggedSidebar {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         gpui::Empty
     }
+}
+
+/// The right-side drawer (#149): whether it shows, and whether it shows the Highlights panel.
+#[derive(Debug, Clone, Copy)]
+struct RightDrawer {
+    open: bool,
+    highlights: bool,
 }
 
 /// The open thread: its title and its view.
@@ -56,6 +71,8 @@ pub struct TramaWindow {
     /// The local Inbox (#152), and whether its popover is open.
     inbox: Entity<Inbox>,
     inbox_open: bool,
+    drawer: RightDrawer,
+    highlights: Entity<HighlightsPanel>,
     thread: Option<OpenThread>,
     stores: HashMap<ThreadId, Entity<ThreadStore>>,
     /// The window's subscription to the events of each store, such as a fork made (#142).
@@ -96,6 +113,11 @@ impl TramaWindow {
             sidebar_open: true,
             inbox,
             inbox_open: false,
+            drawer: RightDrawer {
+                open: false,
+                highlights: true,
+            },
+            highlights: cx.new(|_| HighlightsPanel::default()),
             thread: None,
             stores: HashMap::new(),
             store_events: HashMap::new(),
@@ -173,6 +195,45 @@ impl TramaWindow {
                 tracing::warn!(%thread, %error, "the thread could not be marked as read");
             }
         }));
+    }
+
+    /// Whether the right-side drawer shows.
+    pub const fn right_drawer_open(&self) -> bool {
+        self.drawer.open
+    }
+
+    /// Whether the drawer shows the Highlights panel when it is open.
+    pub const fn highlights_open(&self) -> bool {
+        self.drawer.highlights
+    }
+
+    /// The Highlights panel of the drawer.
+    pub const fn highlights_panel(&self) -> &Entity<HighlightsPanel> {
+        &self.highlights
+    }
+
+    /// "Toggle Right Sidebar": shows or hides the right-side drawer.
+    pub fn toggle_right_drawer(&mut self, cx: &mut Context<Self>) {
+        self.drawer.open = !self.drawer.open;
+        cx.notify();
+    }
+
+    /// Shows or hides the Highlights panel, opening the drawer to show it.
+    pub fn toggle_highlights(&mut self, cx: &mut Context<Self>) {
+        if self.drawer.open {
+            self.drawer.highlights = !self.drawer.highlights;
+        } else {
+            self.drawer.open = true;
+            self.drawer.highlights = true;
+        }
+        cx.notify();
+    }
+
+    /// Points the Highlights panel at the open thread.
+    fn sync_highlights(&self, cx: &mut Context<Self>) {
+        let view = self.thread_view().cloned();
+        self.highlights
+            .update(cx, |panel, cx| panel.set_view(view, cx));
     }
 
     /// The sidebar.
@@ -279,6 +340,7 @@ impl TramaWindow {
             read: ReadTranscript::Loading,
             _observer: observer,
         });
+        self.sync_highlights(cx);
         self.record_read(store, cx);
         cx.notify();
     }
@@ -333,6 +395,7 @@ impl TramaWindow {
         let Some(open) = &mut self.thread else { return };
         let Some(row) = sidebar.read(cx).listed_thread(open.row.id).cloned() else {
             self.thread = None;
+            self.sync_highlights(cx);
             cx.notify();
             return;
         };
@@ -421,6 +484,62 @@ impl TramaWindow {
             .when_some(self.open_thread_title(), |this, title| {
                 this.child(Label::new(title.to_owned()).color(Color::Muted).truncate())
             })
+            .when(!self.drawer.open, |this| {
+                this.child(div().flex_1()).child(drawer_toggle(false, cx))
+            })
+    }
+
+    /// The drawer's header, in the title bar's strip: the Highlights button on the left and the
+    /// drawer's toggle on the right, as image 6, without a title.
+    fn render_drawer_title_bar(&self, cx: &Context<Self>) -> impl IntoElement {
+        let active = self.drawer.highlights;
+        h_flex()
+            .h(px(TITLE_BAR_HEIGHT))
+            .flex_none()
+            .px_2()
+            .justify_between()
+            .bg(color(style::TITLE_BAR_BACKGROUND))
+            .border_b_1()
+            .border_color(color(style::BORDER_VARIANT))
+            .child(
+                div()
+                    .debug_selector(|| "toggle-highlights-panel".to_owned())
+                    .child(
+                        IconButton::new("toggle-highlights-panel", IconName::TextSnippet)
+                            .icon_size(IconSize::Small)
+                            .icon_color(if active {
+                                Color::Custom(color(style::ACTIVE_ICON))
+                            } else {
+                                Color::Muted
+                            })
+                            .toggle_state(active)
+                            .tooltip(|_, cx| {
+                                ui::Tooltip::with_meta(
+                                    "Highlights",
+                                    Some(&ToggleHighlightsPanel),
+                                    HIGHLIGHTS_DESCRIPTION,
+                                    cx,
+                                )
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_highlights(cx))),
+                    ),
+            )
+            .child(drawer_toggle(true, cx))
+    }
+
+    fn render_drawer(&self, cx: &Context<Self>) -> impl IntoElement {
+        v_flex()
+            .debug_selector(|| "right-drawer".to_owned())
+            .h_full()
+            .w(px(DRAWER_WIDTH))
+            .flex_none()
+            .bg(color(style::CONTENT_BACKGROUND))
+            .border_l_1()
+            .border_color(color(style::BORDER_VARIANT))
+            .child(self.render_drawer_title_bar(cx))
+            .when(self.drawer.highlights, |this| {
+                this.child(div().flex_1().min_h_0().child(self.highlights.clone()))
+            })
     }
 
     fn render_content(&self) -> AnyElement {
@@ -429,6 +548,24 @@ impl TramaWindow {
             None => empty_state().into_any_element(),
         }
     }
+}
+
+/// The button that shows or hides the right-side drawer ("Toggle Right Sidebar").
+fn drawer_toggle(open: bool, cx: &Context<TramaWindow>) -> impl IntoElement {
+    let icon = if open {
+        IconName::ThreadsSidebarRightOpen
+    } else {
+        IconName::ThreadsSidebarRightClosed
+    };
+    div()
+        .debug_selector(|| "toggle-right-sidebar".to_owned())
+        .child(
+            IconButton::new("toggle-right-sidebar", icon)
+                .icon_size(IconSize::Small)
+                .icon_color(Color::Muted)
+                .tooltip(ui::Tooltip::text("Toggle Right Sidebar"))
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_right_drawer(cx))),
+        )
 }
 
 /// The center without an open thread: only the τ, faint, in the middle.
@@ -464,6 +601,12 @@ impl Render for TramaWindow {
             )
             .on_action(cx.listener(|this, _: &ToggleInbox, window, cx| {
                 this.toggle_inbox(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleRightSidebar, _, cx| {
+                this.toggle_right_drawer(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleHighlightsPanel, _, cx| {
+                this.toggle_highlights(cx);
             }))
             .on_action(cx.listener(|this, _: &NewEmptyThread, _, cx| {
                 this.sidebar.update(cx, Sidebar::new_thread_without_project);
@@ -533,5 +676,6 @@ impl Render for TramaWindow {
                     .child(self.render_content_title_bar(cx))
                     .child(div().flex_1().min_h_0().child(self.render_content())),
             )
+            .when(self.drawer.open, |this| this.child(self.render_drawer(cx)))
     }
 }

@@ -170,6 +170,11 @@ define_id!(
     TagId
 );
 
+define_id!(
+    /// The identity of a Destaque of a thread (#149).
+    HighlightId
+);
+
 #[cfg(test)]
 #[path = "ids_tests.rs"]
 mod tests;

@@ -50,12 +50,13 @@ use crate::terminal::{
 use crate::thread_store::{STALE_EDIT, ThreadStore};
 use crate::transcript::{Action, ActionKind, Block, Document, OUTPUT_LINES, located_entries};
 use crate::{
-    CancelGeneration, OpenInteractiveShell, OpenLinkAtCursor, SendMessage, SendMessageToFork,
+    CancelGeneration, HighlightSelection, HighlightSelectionWithNote, OpenInteractiveShell,
+    OpenLinkAtCursor, SendMessage, SendMessageToFork,
 };
 
 mod prefixes;
-use trama_core::MessageId;
-use trama_runtime::TerminalId;
+use trama_core::{HighlightId, MessageId};
+use trama_runtime::{NewHighlight, TerminalId};
 
 /// Rows of the transcript an inline terminal takes: its screen, its header and the padding.
 const TERMINAL_BLOCK_ROWS: u32 = TERMINAL_ROWS as u32 + 1;
@@ -86,6 +87,11 @@ const CODE: HighlightKey = HighlightKey::ConsoleAnsiHighlight(2);
 const RAW_HEADING: HighlightKey = HighlightKey::ConsoleAnsiHighlight(3);
 const LINK: HighlightKey = HighlightKey::ConsoleAnsiHighlight(4);
 const MUTED: HighlightKey = HighlightKey::ConsoleAnsiHighlight(5);
+/// The excerpts of the thread's highlights (#149), tinted in the transcript.
+const HIGHLIGHTED: HighlightKey = HighlightKey::ConsoleAnsiHighlight(6);
+
+/// The key context of the note typed for a new highlight.
+pub const HIGHLIGHT_NOTE_CONTEXT: &str = "HighlightNote";
 
 /// The reference's warning while the person edits an earlier prompt.
 pub const EDIT_WARNING_TITLE: &str = "You're editing an earlier message";
@@ -185,7 +191,16 @@ pub struct ThreadView {
     /// The skills the person can invoke, read for the current picker.
     skills: Option<Vec<SkillChoice>>,
     picker_skills_load: Option<gpui::Task<()>>,
+    /// The highlight that waits for the note the person types (#149).
+    pending_note: Option<PendingNote>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// A highlight with a note, while the person types the note.
+struct PendingNote {
+    highlight: NewHighlight,
+    editor: Entity<Editor>,
+    position: gpui::Point<Pixels>,
 }
 
 #[derive(Clone, Copy)]
@@ -195,11 +210,13 @@ enum DraftSend {
     Fork,
 }
 
-/// The transcript's context menu: where it opened and the selected message, captured before a refresh.
-#[derive(Debug, Clone, Copy)]
+/// The transcript's context menu: where it opened, the selected message and the selected excerpt,
+/// captured before a refresh.
+#[derive(Debug, Clone)]
 struct ThreadMenu {
     target: Option<ForkTarget>,
     position: gpui::Point<Pixels>,
+    selection: Option<NewHighlight>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -260,6 +277,7 @@ impl ThreadView {
             cx.subscribe_in(&editor, window, Self::on_editor_event),
             cx.observe_in(&store, window, |this, _, window, cx| {
                 this.sync_history(window, cx);
+                this.paint_highlights(cx);
             }),
             cx.on_release_in(window, |this, window, cx| {
                 for drawn in this.drawings.drain().map(|(_, drawn)| drawn) {
@@ -311,6 +329,7 @@ impl ThreadView {
             picker_file_search: None,
             skills: None,
             picker_skills_load: None,
+            pending_note: None,
             _subscriptions: subscriptions,
         };
         this.sync_terminals(window, cx);
@@ -1143,6 +1162,19 @@ impl ThreadView {
         position: gpui::Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
+        let selected = self.selected_range(cx);
+        self.show_thread_menu(offset, selected, position, cx);
+    }
+
+    /// Opens the transcript's menu with the selection the editor has, which a right click passes
+    /// along while the editor is busy with the click.
+    fn show_thread_menu(
+        &mut self,
+        offset: usize,
+        selected: Range<usize>,
+        position: gpui::Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
         self.send_menu_open = false;
         let target = if self.editing.is_some() {
             None
@@ -1151,8 +1183,219 @@ impl ThreadView {
         } else {
             self.document.message_at(offset).map(ForkTarget::Message)
         };
-        self.thread_menu = Some(ThreadMenu { target, position });
+        let selection = self.highlight_of(selected);
+        self.thread_menu = Some(ThreadMenu {
+            target,
+            position,
+            selection,
+        });
         cx.notify();
+    }
+
+    /// Selects the range of the transcript, as dragging over it does.
+    pub fn select_transcript(
+        &mut self,
+        range: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let range = MultiBufferOffset(range.start)..MultiBufferOffset(range.end);
+        self.editor.update(cx, |editor, cx| {
+            editor.change_selections(
+                SelectionEffects::scroll(Autoscroll::center()),
+                window,
+                cx,
+                |selections| selections.select_ranges([range]),
+            );
+        });
+    }
+
+    /// Where the newest selection of the document is.
+    pub fn selected_range(&self, cx: &App) -> Range<usize> {
+        let editor = self.editor.read(cx);
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let selection = editor.selections.newest_anchor();
+        selection.start.to_offset(&snapshot).0..selection.end.to_offset(&snapshot).0
+    }
+
+    /// The text the newest selection of the document holds.
+    pub fn selected_text(&self, cx: &App) -> String {
+        let snapshot = self.editor.read(cx).buffer().read(cx).snapshot(cx);
+        snapshot
+            .text()
+            .get(self.selected_range(cx))
+            .unwrap_or_default()
+            .to_owned()
+    }
+
+    /// The excerpt of the recorded transcript in the selected range, trimmed, as a highlight of the
+    /// message it starts in. None for an empty selection, a selection in the draft or in the live
+    /// turn, which the runtime has not recorded, or while an earlier prompt is edited.
+    fn highlight_of(&self, Range { start, end }: Range<usize>) -> Option<NewHighlight> {
+        if self.editing.is_some() {
+            return None;
+        }
+        let selected = self.document.text.get(start..end)?;
+        let excerpt = selected.trim();
+        if excerpt.is_empty() {
+            return None;
+        }
+        let start = start + (selected.len() - selected.trim_start().len());
+        let (message, offset) = self.document.message_offset(start)?;
+        Some(NewHighlight {
+            message,
+            excerpt: excerpt.to_owned(),
+            offset,
+            note: None,
+        })
+    }
+
+    /// Whether the transcript's menu offers to highlight the selection.
+    pub fn thread_menu_highlights(&self) -> bool {
+        self.thread_menu
+            .as_ref()
+            .is_some_and(|menu| menu.selection.is_some())
+    }
+
+    /// "Highlight Selection": keeps the selected excerpt as a highlight of the thread.
+    pub fn highlight_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(highlight) = self.take_selection(cx) {
+            self.store
+                .update(cx, |store, cx| store.add_highlight(highlight, cx));
+        }
+        window.focus(&self.editor.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    /// "Highlight Selection With Note": asks for the note, and keeps the excerpt with it once
+    /// the person confirms; ⎋ keeps nothing.
+    pub fn highlight_selection_with_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let position = self
+            .thread_menu
+            .as_ref()
+            .map_or_else(|| window.mouse_position(), |menu| menu.position);
+        let Some(highlight) = self.take_selection(cx) else {
+            cx.notify();
+            return;
+        };
+        let editor = cx.new(|cx| {
+            let mut editor = Editor::single_line(window, cx);
+            editor.set_placeholder_text("Add a note", window, cx);
+            editor
+        });
+        window.focus(&editor.focus_handle(cx), cx);
+        self.pending_note = Some(PendingNote {
+            highlight,
+            editor,
+            position,
+        });
+        cx.notify();
+    }
+
+    /// Whether the view asks for the note of a new highlight.
+    pub const fn asks_highlight_note(&self) -> bool {
+        self.pending_note.is_some()
+    }
+
+    /// Replaces the note typed for the new highlight, as if the person typed it.
+    pub fn set_highlight_note(&mut self, note: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pending) = &self.pending_note {
+            pending
+                .editor
+                .update(cx, |editor, cx| editor.set_text(note, window, cx));
+        }
+    }
+
+    /// Keeps the new highlight with the note typed, as ↩ in the note does.
+    pub fn confirm_highlight_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pending) = self.pending_note.take() else {
+            return;
+        };
+        let note = pending.editor.read(cx).text(cx);
+        let highlight = NewHighlight {
+            note: Some(note),
+            ..pending.highlight
+        };
+        self.store
+            .update(cx, |store, cx| store.add_highlight(highlight, cx));
+        window.focus(&self.editor.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    /// Drops the new highlight that waits for its note, as ⎋ in the note does.
+    pub fn cancel_highlight_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending_note = None;
+        window.focus(&self.editor.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    /// The excerpt the open menu captured, or else the selection now; the menu closes.
+    fn take_selection(&mut self, cx: &App) -> Option<NewHighlight> {
+        match self.thread_menu.take() {
+            Some(menu) => menu.selection,
+            None => self.highlight_of(self.selected_range(cx)),
+        }
+    }
+
+    /// Selects the excerpt of the highlight in the transcript and scrolls to it, as a click on
+    /// it in the Highlights panel does. A highlight whose text the transcript no longer shows,
+    /// or one asked for while an earlier prompt is edited, moves nothing.
+    pub fn reveal_highlight(
+        &mut self,
+        highlight: HighlightId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editing.is_some() {
+            return;
+        }
+        let store = self.store.read(cx);
+        let Some(range) = store
+            .highlights()
+            .iter()
+            .find(|kept| kept.id == highlight)
+            .and_then(|kept| {
+                self.document
+                    .locate(kept.message, &kept.excerpt, kept.offset)
+            })
+        else {
+            return;
+        };
+        self.select_transcript(range, window, cx);
+        window.focus(&self.editor.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    /// Tints the excerpts of the thread's highlights in the transcript.
+    fn paint_highlights(&self, cx: &mut Context<Self>) {
+        let ranges: Vec<Range<usize>> = if self.editing.is_some() {
+            Vec::new()
+        } else {
+            self.store
+                .read(cx)
+                .highlights()
+                .iter()
+                .filter_map(|kept| {
+                    self.document
+                        .locate(kept.message, &kept.excerpt, kept.offset)
+                })
+                .collect()
+        };
+        self.editor.update(cx, |editor, cx| {
+            editor.clear_highlights(HIGHLIGHTED, cx);
+            if ranges.is_empty() {
+                return;
+            }
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let anchors = ranges
+                .iter()
+                .map(|range| {
+                    snapshot.anchor_after(MultiBufferOffset(range.start))
+                        ..snapshot.anchor_before(MultiBufferOffset(range.end))
+                })
+                .collect();
+            editor.highlight_text(HIGHLIGHTED, anchors, highlighted_style(), cx);
+        });
     }
 
     /// A right click on the transcript opens the view's own menu instead of the editor's.
@@ -1162,8 +1405,14 @@ impl ThreadView {
             editor.set_custom_context_menu(move |editor, point, window, cx| {
                 let offset = point.to_offset(&editor.display_snapshot(cx), language::Bias::Left);
                 let position = window.mouse_position();
-                view.update(cx, |view, cx| view.open_thread_menu(offset.0, position, cx))
-                    .ok();
+                let snapshot = editor.buffer().read(cx).snapshot(cx);
+                let selection = editor.selections.newest_anchor();
+                let selected =
+                    selection.start.to_offset(&snapshot).0..selection.end.to_offset(&snapshot).0;
+                view.update(cx, |view, cx| {
+                    view.show_thread_menu(offset.0, selected, position, cx);
+                })
+                .ok();
                 None
             });
         });
@@ -1949,6 +2198,67 @@ impl ThreadView {
             )
     }
 
+    /// The transcript's menu and the note of a new highlight, over the view.
+    fn with_overlays(&self, view: Div, cx: &Context<Self>) -> Div {
+        view.when_some(
+            self.thread_menu.as_ref().map(|menu| menu.position),
+            |this, position| {
+                this.child(deferred(
+                    anchored()
+                        .position(position)
+                        .child(self.render_thread_menu(cx)),
+                ))
+            },
+        )
+        .when_some(self.pending_note.as_ref(), |this, pending| {
+            this.child(deferred(
+                anchored()
+                    .position(pending.position)
+                    .child(Self::render_highlight_note(pending, cx)),
+            ))
+        })
+    }
+
+    /// The card where the person types the note of a new highlight: ↩ keeps it, ⎋ drops it.
+    fn render_highlight_note(pending: &PendingNote, cx: &Context<Self>) -> impl IntoElement {
+        v_flex()
+            .id("highlight-note")
+            .debug_selector(|| "highlight-note".to_owned())
+            .key_context(HIGHLIGHT_NOTE_CONTEXT)
+            .on_action(cx.listener(|this, _: &::menu::Confirm, window, cx| {
+                this.confirm_highlight_note(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &::menu::Cancel, window, cx| {
+                this.cancel_highlight_note(window, cx);
+            }))
+            .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                this.cancel_highlight_note(window, cx);
+            }))
+            .w(px(280.))
+            .p_2()
+            .gap_1p5()
+            .rounded_md()
+            .bg(color(style::ELEMENT_BACKGROUND))
+            .border_1()
+            .border_color(color(style::BORDER_VARIANT))
+            .child(
+                Label::new(pending.highlight.excerpt.clone())
+                    .size(LabelSize::Small)
+                    .color(Color::Muted)
+                    .truncate(),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "highlight-note-editor".to_owned())
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(color(style::BORDER_VARIANT))
+                    .child(pending.editor.clone()),
+            )
+    }
+
     fn render_thread_menu(&self, cx: &Context<Self>) -> impl IntoElement {
         let item = |id: &'static str, label: &'static str, description: Option<&'static str>| {
             v_flex()
@@ -1968,7 +2278,8 @@ impl ThreadView {
                     )
                 })
         };
-        let target = self.thread_menu.and_then(|menu| menu.target);
+        let target = self.thread_menu.as_ref().and_then(|menu| menu.target);
+        let highlights = self.thread_menu_highlights();
         v_flex()
             .id("thread-menu")
             .debug_selector(|| "thread-menu".to_owned())
@@ -1982,6 +2293,28 @@ impl ThreadView {
                 this.thread_menu = None;
                 cx.notify();
             }))
+            .when(highlights, |menu| {
+                menu.child(
+                    item(
+                        "thread-menu-highlight-selection",
+                        "Highlight Selection",
+                        None,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.highlight_selection(window, cx);
+                    })),
+                )
+                .child(
+                    item(
+                        "thread-menu-highlight-selection-with-note",
+                        "Highlight Selection With Note",
+                        None,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.highlight_selection_with_note(window, cx);
+                    })),
+                )
+            })
             .when(target.is_some(), |menu| {
                 menu.child(
                     item("thread-menu-fork-thread", "Fork Thread", None).on_click(
@@ -2005,6 +2338,14 @@ impl ThreadView {
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.open_terminal(cx))),
             )
+    }
+}
+
+/// The tint of a highlighted excerpt in the transcript.
+fn highlighted_style() -> HighlightStyle {
+    HighlightStyle {
+        background_color: Some(color(style::HIGHLIGHT_BACKGROUND)),
+        ..HighlightStyle::default()
     }
 }
 
@@ -3054,7 +3395,7 @@ impl Render for ThreadView {
         if self.picker_takes_keys(cx) {
             context.add(prefixes::PICKER_CONTEXT);
         }
-        Self::with_picker_actions(v_flex(), cx)
+        let view = Self::with_picker_actions(v_flex(), cx)
             .key_context(context)
             .on_action(cx.listener(|this, _: &SendMessage, window, cx| this.send(window, cx)))
             .on_action(cx.listener(|this, _: &SendMessageToFork, window, cx| {
@@ -3065,6 +3406,14 @@ impl Render for ThreadView {
             }))
             .on_action(cx.listener(|this, _: &OpenLinkAtCursor, _, cx| this.open_link(cx)))
             .on_action(cx.listener(|this, _: &OpenInteractiveShell, _, cx| this.open_terminal(cx)))
+            .on_action(cx.listener(|this, _: &HighlightSelection, window, cx| {
+                this.highlight_selection(window, cx);
+            }))
+            .on_action(
+                cx.listener(|this, _: &HighlightSelectionWithNote, window, cx| {
+                    this.highlight_selection_with_note(window, cx);
+                }),
+            )
             .capture_action(cx.listener(Self::paste))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.drop_paths(paths.paths(), window, cx);
@@ -3128,13 +3477,7 @@ impl Render for ThreadView {
                     )
                 },
             )
-            .when_some(self.thread_menu, |this, menu| {
-                this.child(deferred(
-                    anchored()
-                        .position(menu.position)
-                        .child(self.render_thread_menu(cx)),
-                ))
-            })
-            .child(self.render_bar(cx))
+            .child(self.render_bar(cx));
+        self.with_overlays(view, cx)
     }
 }

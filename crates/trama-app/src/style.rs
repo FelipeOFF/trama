@@ -34,6 +34,12 @@ pub const TEXT_PLACEHOLDER: u32 = 0x0087_8d96;
 pub const ACCENT: u32 = 0x0073_ade8;
 pub const SEND_ENABLED: u32 = 0x0072_a4ef;
 pub const SEND_DISABLED: u32 = 0x009b_a2ab;
+/// The icon of an active button of the right-side drawer, as the reference's (image 6).
+pub const ACTIVE_ICON: u32 = 0x0085_aef9;
+/// The tint of a highlighted excerpt in the transcript (#149).
+pub const HIGHLIGHT_BACKGROUND: u32 = 0x003d_3522;
+/// The mark beside a highlight in the Highlights panel.
+pub const HIGHLIGHT_BORDER: u32 = 0x00e5_c07b;
 /// The τ of the empty center, faint on the content background.
 pub const LOGO: u32 = 0x002a_2d33;
 

@@ -24,7 +24,10 @@
 # count in the sidebar, and the composer's prefixes (#147): the `@` picker with the checkout's
 # files, the terminals and the skills, and the `/` picker with the commands and the skills, and
 # the drawn blocks of the transcript (#148): a Mermaid diagram and a display formula, the diagram
-# under its "Source" tab, and a diagram and a formula that do not draw, shown as code, from
+# under its "Source" tab, and a diagram and a formula that do not draw, shown as code, and the
+# Destaques (#149): the right-side drawer with the empty Highlights panel, the transcript's menu
+# with "Highlight Selection", the note of a new highlight, the panel with the thread's highlights
+# tinted in the transcript, and a highlight the panel jumped to, from
 # sample data in a temporary instance (never
 # ~/.trama). The request comes from a turn on a local
 # fake provider, with no network.

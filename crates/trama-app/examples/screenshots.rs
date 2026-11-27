@@ -18,7 +18,9 @@
 //! opens in the project; and the inline terminal (#146): a shell in the transcript, and then in
 //! the background, with the composer bar's "Running Terminals" menu; and the composer's prefixes
 //! (#147): the `@` picker with the checkout's files, the thread's terminals and the skills, and
-//! the `/` picker with the commands and the skills.
+//! the `/` picker with the commands and the skills; and the Destaques (#149): the transcript's
+//! menu with "Highlight Selection", the note of a new highlight, and the right-side drawer with
+//! the Highlights panel, empty and then with the thread's highlights tinted in the transcript.
 //!
 //! It opens a temporary instance, never the person's `~/.trama`, fills it with sample projects
 //! and threads straight in the database, and renders the main window off screen with GPUI's
@@ -69,7 +71,7 @@ use trama_db::Db;
 use trama_runtime::{Instance, Options, Prompt};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 45] = [
+const SCREENS: [&str; 50] = [
     "empty-state",
     "thread",
     "composer",
@@ -115,6 +117,11 @@ const SCREENS: [&str; 45] = [
     "drawing",
     "drawing-source",
     "drawing-invalid",
+    "highlights-empty",
+    "highlight-menu",
+    "highlight-note",
+    "highlights-panel",
+    "highlight-reveal",
 ];
 
 /// How long the script waits for the window before giving up.
@@ -214,6 +221,7 @@ fn run() -> Result<()> {
     terminal_screens(&mut cx, window, &out)?;
     prefix_screens(&mut cx, window, &out)?;
     drawing_screens(&mut cx, window, &host, &tokio, &server, &seeded, &out)?;
+    highlight_screens(&mut cx, window, &seeded, &out)?;
     drop(handle);
     for name in SCREENS {
         println!("{}", out.join(format!("{name}.png")).display());
@@ -1091,6 +1099,110 @@ fn drawing_screens(
     save(cx, window, &out.join("drawing-invalid.png"))?;
     Ok(())
 }
+
+/// The screenshots of the Destaques (#149): the drawer with the empty Highlights panel, the
+/// transcript's menu over a selection, the note of a new highlight, the panel with the thread's
+/// highlights tinted in the transcript, and a highlight the panel jumped to.
+fn highlight_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    seeded: &Seeded,
+    out: &Path,
+) -> Result<()> {
+    let thread = seeded.open;
+    window.update(cx, |window, _, cx| {
+        window
+            .sidebar()
+            .update(cx, |sidebar, cx| sidebar.select(thread, cx));
+        window.toggle_right_drawer(cx);
+    })?;
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            let view = view.read(cx);
+            view.store().read(cx).thread() == thread
+                && view.document().text.contains(HIGHLIGHTED_FIRST)
+        })
+    })?;
+    save(cx, window, &out.join("highlights-empty.png"))?;
+    let select = |cx: &mut VisualTestAppContext, excerpt: &str, menu: bool| {
+        window.update(cx, |window, native, cx| {
+            if let Some(view) = window.thread_view() {
+                view.update(cx, |view, cx| {
+                    let Some(start) = view.document().text.find(excerpt) else {
+                        return;
+                    };
+                    view.select_transcript(start..start + excerpt.len(), native, cx);
+                    if menu {
+                        view.open_thread_menu(start, gpui::point(px(520.), px(260.)), cx);
+                    }
+                });
+            }
+        })
+    };
+    select(cx, HIGHLIGHTED_FIRST, true)?;
+    wait(cx, window, |window, cx| {
+        window
+            .thread_view()
+            .is_some_and(|view| view.read(cx).thread_menu_highlights())
+    })?;
+    save(cx, window, &out.join("highlight-menu.png"))?;
+    window.update(cx, |window, native, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| view.highlight_selection(native, cx));
+        }
+    })?;
+    select(cx, HIGHLIGHTED_SECOND, true)?;
+    window.update(cx, |window, native, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| {
+                view.highlight_selection_with_note(native, cx);
+            });
+        }
+    })?;
+    window.update(cx, |window, native, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| {
+                view.set_highlight_note("Check the open PRs before the phases", native, cx);
+            });
+        }
+    })?;
+    wait(cx, window, |window, cx| {
+        window
+            .thread_view()
+            .is_some_and(|view| view.read(cx).asks_highlight_note())
+    })?;
+    save(cx, window, &out.join("highlight-note.png"))?;
+    window.update(cx, |window, native, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| view.confirm_highlight_note(native, cx));
+        }
+    })?;
+    wait(cx, window, |window, cx| {
+        window.highlights_panel().read(cx).highlights(cx).len() == 2
+    })?;
+    save(cx, window, &out.join("highlights-panel.png"))?;
+    window.update(cx, |window, native, cx| {
+        let last = window
+            .highlights_panel()
+            .read(cx)
+            .highlights(cx)
+            .last()
+            .map(|highlight| highlight.id);
+        if let Some(highlight) = last {
+            window
+                .highlights_panel()
+                .update(cx, |panel, cx| panel.reveal(highlight, native, cx));
+        }
+    })?;
+    wait(cx, window, |_, _| true)?;
+    save(cx, window, &out.join("highlight-reveal.png"))?;
+    window.update(cx, |window, _, cx| window.toggle_right_drawer(cx))?;
+    Ok(())
+}
+
+/// The excerpts of the open thread the screenshots highlight.
+const HIGHLIGHTED_FIRST: &str = "Only **cortex-api** has local changes.";
+const HIGHLIGHTED_SECOND: &str = "Let me also check the phases directory for v1.12.";
 
 /// The pasted image of the draft, as in image 8.
 const PASTED_IMAGE: &[u8] = include_bytes!("../assets/pasted-screenshot.png");
