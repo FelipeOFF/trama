@@ -42,7 +42,28 @@ const END_REASON: &str = "other";
 pub struct Sessions {
     started: Mutex<HashMap<ThreadId, Place>>,
     compacted: Mutex<HashSet<ThreadId>>,
+    /// The threads compacted between turns ("Compact Now", #151): their next turn resends what
+    /// the marker may have taken out of the model's context, as after a compaction in a round.
+    compacted_between_turns: Mutex<HashSet<ThreadId>>,
+    /// The threads "Compact Now" is compacting.
+    compacting: Mutex<HashSet<ThreadId>>,
     instructions: Mutex<HashMap<ThreadId, instruction_hooks::Seen>>,
+}
+
+/// The claim of "Compact Now" on a thread, given back when dropped.
+pub struct CompactionClaim<'a> {
+    sessions: &'a Sessions,
+    thread: ThreadId,
+}
+
+impl Drop for CompactionClaim<'_> {
+    fn drop(&mut self) {
+        self.sessions
+            .compacting
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.thread);
+    }
 }
 
 /// Onde a thread começou: o checkout dela e a raiz do workspace de onde vêm as settings.
@@ -112,6 +133,36 @@ impl Sessions {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(thread);
+    }
+
+    /// Marks the thread as compacted between turns (#151): its next turn fires the
+    /// `SessionStart` with `compact` and resends the state blocks.
+    pub fn mark_compacted_between_turns(&self, thread: ThreadId) {
+        self.mark_compacted(thread);
+        self.compacted_between_turns
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(thread);
+    }
+
+    /// Takes the mark of a compaction between turns and tells whether it was there.
+    pub fn take_compacted_between_turns(&self, thread: ThreadId) -> bool {
+        self.compacted_between_turns
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&thread)
+    }
+
+    /// Claims the thread for "Compact Now"; `None` while it is being compacted already.
+    pub fn claim_compaction(&self, thread: ThreadId) -> Option<CompactionClaim<'_>> {
+        self.compacting
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(thread)
+            .then_some(CompactionClaim {
+                sessions: self,
+                thread,
+            })
     }
 
     /// Tira a marca da compactação nativa da thread e diz se ela estava lá.

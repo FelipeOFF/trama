@@ -277,6 +277,54 @@ impl Agents {
         Ok(Some(Ok(agent)))
     }
 
+    /// The models the external agent `provider` offers a new session in `checkout` (#151): the
+    /// choices of its model option. It starts the agent as a turn would, except the Claude Agent
+    /// when it is not installed, which is never installed here; `None` when the agent has no
+    /// model option or the Claude Agent is not installed.
+    pub async fn offered_models(
+        &self,
+        provider: &str,
+        checkout: &Path,
+        settings: &Settings,
+    ) -> Result<Option<Vec<trama_core::external::ConfigChoice>>, Failure> {
+        let started = if provider == claude_agent::PROVIDER {
+            let overridden =
+                (self.env)(trama_acp::EXECUTABLE_ENV).is_some_and(|path| !path.is_empty());
+            let installed = trama_acp::install::Installer::new(&self.installs)
+                .current()
+                .is_some();
+            if !overridden && !installed && self.claude.lock().await.is_none() {
+                return Ok(None);
+            }
+            self.claude().await
+        } else {
+            match declared(settings, provider) {
+                Ok(Some(declaration)) => {
+                    self.declared(provider, declaration, (settings, checkout))
+                        .await
+                }
+                _ => return Ok(None),
+            }
+        }?;
+        let options = started
+            .session_options(checkout)
+            .await
+            .map_err(|error| failure(provider, &error))?;
+        let Some(option) = options.as_deref().and_then(model_option) else {
+            return Ok(None);
+        };
+        let trama_core::external::ConfigValue::Select { choices, .. } = &option.value else {
+            return Ok(None);
+        };
+        Ok(Some(match choices {
+            trama_core::external::ConfigChoices::Ungrouped(choices) => choices.clone(),
+            trama_core::external::ConfigChoices::Grouped(groups) => groups
+                .iter()
+                .flat_map(|group| group.choices.iter().cloned())
+                .collect(),
+        }))
+    }
+
     /// O agente do turno que a fila abre depois de um turno do `provider` (H53): o declarado sobe
     /// de novo quando a declaração dele mudou nas settings, e o processo anterior acaba quando os
     /// turnos e as sessões que ainda o usam terminam. Sem uma declaração que valha, fica o agente

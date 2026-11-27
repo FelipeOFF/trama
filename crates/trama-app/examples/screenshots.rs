@@ -71,7 +71,7 @@ use trama_db::Db;
 use trama_runtime::{Instance, Options, Prompt};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 52] = [
+const SCREENS: [&str; 55] = [
     "empty-state",
     "thread",
     "composer",
@@ -124,6 +124,9 @@ const SCREENS: [&str; 52] = [
     "highlight-reveal",
     "add-project-menu",
     "attached-project",
+    "context-menu",
+    "model-selector",
+    "runner-selector",
 ];
 
 /// How long the script waits for the window before giving up.
@@ -225,6 +228,7 @@ fn run() -> Result<()> {
     drawing_screens(&mut cx, window, &host, &tokio, &server, &seeded, &out)?;
     highlight_screens(&mut cx, window, &seeded, &out)?;
     attached_project_screens(&mut cx, window, &host, &tokio, &seeded, dir.path(), &out)?;
+    composer_bar_screens(&mut cx, window, &host, &seeded, &out)?;
     drop(handle);
     for name in SCREENS {
         println!("{}", out.join(format!("{name}.png")).display());
@@ -1267,6 +1271,96 @@ fn attached_project_screens(
         })
     })?;
     save(cx, window, &out.join("attached-project.png"))?;
+    Ok(())
+}
+
+/// The screenshots of the composer bar's controls (#151): the ring's menu with the breakdown of
+/// the context, the model selector with the catalog, and the runner selector with "Current
+/// Machine" on. The open thread's last request is recorded with a large input, as a long thread's.
+fn composer_bar_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    host: &Arc<Host>,
+    seeded: &Seeded,
+    out: &Path,
+) -> Result<()> {
+    let thread = seeded.open;
+    let mut db = Db::open(&host.runtime().instance().database(), SystemClock)?;
+    let now = SystemClock.now();
+    db.record_requests(&[trama_db::RequestUsage {
+        thread: Some(thread),
+        round: None,
+        attempt: 0,
+        purpose: trama_core::Purpose::Conversation,
+        access_provider: "anthropic".to_owned(),
+        model_provider: "anthropic".to_owned(),
+        model: "claude-opus-5-5".to_owned(),
+        usage: trama_core::TokenUsage {
+            input: 12_000,
+            cache_read: 398_000,
+            output: 2_400,
+            ..trama_core::TokenUsage::default()
+        },
+        pricing_tier: trama_core::PricingTier::Standard,
+        requested_ttl: None,
+        requested_at: now,
+        local_day: "2026-11-27".to_owned(),
+    }])?;
+    let view = |window: &TramaWindow| window.thread_view().cloned();
+    window.update(cx, |window, native, cx| {
+        if let Some(view) = view(window) {
+            view.update(cx, |view, cx| {
+                view.store()
+                    .update(cx, trama_app::ThreadStore::load_context);
+                view.toggle_context_menu(cx);
+                view.toggle_context_breakdown(cx);
+                let _ = native;
+            });
+        }
+    })?;
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            view.read(cx)
+                .store()
+                .read(cx)
+                .context_usage()
+                .is_some_and(|usage| usage.used.is_some())
+        })
+    })?;
+    save(cx, window, &out.join("context-menu.png"))?;
+    window.update(cx, |window, native, cx| {
+        if let Some(view) = view(window) {
+            view.update(cx, |view, cx| {
+                view.toggle_context_menu(cx);
+                view.toggle_model_menu(native, cx);
+            });
+        }
+    })?;
+    wait(cx, window, |window, cx| {
+        window
+            .thread_view()
+            .is_some_and(|view| view.read(cx).store().read(cx).catalog().is_some())
+    })?;
+    save(cx, window, &out.join("model-selector.png"))?;
+    window.update(cx, |window, native, cx| {
+        if let Some(view) = view(window) {
+            view.update(cx, |view, cx| {
+                view.toggle_model_menu(native, cx);
+                view.toggle_runner_menu(native, cx);
+            });
+        }
+    })?;
+    wait(cx, window, |window, cx| {
+        window
+            .thread_view()
+            .is_some_and(|view| view.read(cx).runner_menu_open())
+    })?;
+    save(cx, window, &out.join("runner-selector.png"))?;
+    window.update(cx, |window, native, cx| {
+        if let Some(view) = view(window) {
+            view.update(cx, |view, cx| view.toggle_runner_menu(native, cx));
+        }
+    })?;
     Ok(())
 }
 

@@ -526,7 +526,7 @@ pub fn record_queued(
 /// o manda ao modelo numa mensagem do turno. Sem bloco anterior na thread, vale o de um turno só no
 /// `@localmachine`, que o system prompt já diz. Com o sandbox ligado, avisa uma vez por turno que
 /// os remotos citados não têm sandbox (R16).
-pub async fn opened(context: &TurnContext) -> Result<(), RuntimeError> {
+pub async fn opened(context: &TurnContext) -> Result<bool, RuntimeError> {
     let environments = &context.environments;
     if context.terminal.sandbox {
         for name in environments.remotes() {
@@ -548,7 +548,7 @@ pub async fn opened(context: &TurnContext) -> Result<(), RuntimeError> {
     if sent {
         tracing::debug!(turn = %context.turn.id, "the turn sent a new environment block");
     }
-    Ok(())
+    Ok(sent)
 }
 
 /// Grava o bloco que vale no turno e diz se ele vai ao modelo: só quando muda o que valia antes,

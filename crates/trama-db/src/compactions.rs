@@ -40,6 +40,75 @@ impl Db {
         self.insert_compaction(turn, through, content, true, expected)
     }
 
+    /// Records the marker of a compaction the person asked for between turns ("Compact Now",
+    /// #151), on the thread's last turn, which has ended. It replaces the thread's messages through
+    /// `through`, inclusive. A thread with an open turn is refused with
+    /// [`DbError::ThreadRunning`], and one without turns with [`DbError::NotFound`].
+    pub fn record_idle_compaction(
+        &mut self,
+        thread: ThreadId,
+        through: MessageId,
+        content: CompactionContent,
+        without_usage: bool,
+        expected: MutationVersion,
+    ) -> Result<Compaction, DbError> {
+        let (version, json) = evolution::encode(&content)?;
+        self.write(|tx, clock| {
+            let now = clock.now();
+            if crate::turns::open_turn_id(tx, thread)?.is_some() {
+                return Err(DbError::ThreadRunning {
+                    thread: thread.to_string(),
+                });
+            }
+            let turn: Option<Vec<u8>> = tx
+                .query_row(
+                    "SELECT id FROM turns WHERE thread_id = ?1 ORDER BY turn_index DESC LIMIT 1",
+                    [thread.as_bytes()],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let turn = turn
+                .map(|bytes| TurnId::from_bytes(&bytes))
+                .transpose()?
+                .ok_or_else(|| DbError::NotFound {
+                    entity: "turno",
+                    id: thread.to_string(),
+                })?;
+            if !in_thread(tx, through, thread)? {
+                return Err(DbError::NotFound {
+                    entity: "mensagem",
+                    id: through.to_string(),
+                });
+            }
+            claim_version(tx, thread, expected, now)?;
+            let id = CompactionId::new();
+            tx.execute(
+                "INSERT INTO thread_compactions
+                 (id, thread_id, turn_id, through, content_json, content_version, created_at,
+                  without_usage)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    id.as_bytes(),
+                    thread.as_bytes(),
+                    turn.as_bytes(),
+                    through.as_bytes(),
+                    json,
+                    version,
+                    now.as_millis(),
+                    without_usage,
+                ],
+            )?;
+            Ok(Compaction {
+                id,
+                thread_id: thread,
+                turn_id: turn,
+                through,
+                content: content.clone(),
+                created_at: now,
+            })
+        })
+    }
+
     /// Quantas compactações gravadas a partir de `since` ficaram sem uso.
     pub fn compactions_without_usage(&self, since: Timestamp) -> Result<u64, DbError> {
         compactions_without_usage_in(&self.conn, since, None)

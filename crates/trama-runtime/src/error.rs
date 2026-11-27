@@ -116,6 +116,9 @@ pub enum RuntimeError {
         /// O motivo dos hooks que recusaram, um por linha; vazio quando nenhum disse por quê.
         reason: String,
     },
+    /// "Compact Now" did not compact the thread (#151).
+    #[error(transparent)]
+    CompactNow(#[from] crate::compaction::CompactNowRefusal),
     /// O modelo não está no catálogo do provider.
     #[error("o modelo `{model}` não está no catálogo do provider `{provider}`")]
     UnknownModel { provider: String, model: String },

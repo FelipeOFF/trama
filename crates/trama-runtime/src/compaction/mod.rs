@@ -14,8 +14,10 @@
 //! antes do request que passaria do limiar de contexto longo do preço do modelo (J42); nos de
 //! compactação nativa, pelo resumo, para que esse request não saia.
 
+mod context;
 mod hooks;
 mod jev;
+mod manual;
 mod settings;
 mod summary;
 mod trigger;
@@ -39,7 +41,9 @@ use crate::session;
 use crate::usage::{self, Requested};
 use crate::{RuntimeError, TurnEvent};
 
+pub use context::{ContextBreakdown, ContextUsage};
 pub use jev::{JEV_SETTING, Jev};
+pub use manual::CompactNowRefusal;
 pub use settings::{CompactionSettings, METHOD_SETTING, SummaryRequest};
 pub use summary::{Summary, fitted};
 pub use view::View;

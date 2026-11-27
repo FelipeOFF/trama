@@ -55,8 +55,14 @@ use crate::{
 };
 
 mod attached_projects;
+mod composer_bar;
 mod prefixes;
 pub use attached_projects::{ADD_PROJECT_TO_THREAD, OPEN_GIT_PROJECT, REMOVE_PROJECT};
+pub use composer_bar::{
+    CHANGE_WHERE_TURNS_RUN, CLOUD_RUNNERS, COMPACT_NOW, COMPACTING, CONTEXT_UNAVAILABLE,
+    CURRENT_MACHINE, HIDE_CONTEXT_BREAKDOWN, VIEW_CONTEXT_BREAKDOWN, breakdown_rows, tokens,
+    usage_description, used_share,
+};
 use trama_core::{Highlight, HighlightId, MessageId};
 use trama_runtime::{NewHighlight, TerminalId};
 
@@ -186,6 +192,8 @@ pub struct ThreadView {
     terminal_menu: PopoverMenuHandle<ContextMenu>,
     /// The menu of "Add Project to Thread" (#150).
     add_project_menu: PopoverMenuHandle<ContextMenu>,
+    /// The composer bar's ring, model and runner menus (#151).
+    bar: composer_bar::BarMenus,
     /// The `@` or `/` picker of the word at the caret (#147), and the start of a word whose
     /// picker the person closed.
     picker: Option<Picker>,
@@ -281,6 +289,8 @@ impl ThreadView {
             cx.subscribe_in(&editor, window, Self::on_editor_event),
             cx.observe_in(&store, window, |this, _, window, cx| {
                 this.sync_history(window, cx);
+                this.refresh_model_menu(window, cx);
+                cx.notify();
             }),
             cx.on_release_in(window, |this, window, cx| {
                 for drawn in this.drawings.drain().map(|(_, drawn)| drawn) {
@@ -327,6 +337,7 @@ impl ThreadView {
             terminal_events: HashMap::new(),
             terminal_menu: PopoverMenuHandle::default(),
             add_project_menu: PopoverMenuHandle::default(),
+            bar: composer_bar::BarMenus::default(),
             picker: None,
             picker_dismissed: None,
             picker_scroll: gpui::ScrollHandle::new(),
@@ -1937,7 +1948,6 @@ impl ThreadView {
         let store = self.store.read(cx);
         let muted = |name| Icon::new(name).size(IconSize::Small).color(Color::Muted);
         let place = store.place().cloned();
-        let model = store.model().unwrap_or_default().to_owned();
         let running = store.is_running();
         let can_send = self.can_send(cx);
         h_flex()
@@ -1963,14 +1973,10 @@ impl ThreadView {
                 h_flex()
                     .gap_2p5()
                     .child(self.render_terminals_button(cx))
-                    .child(muted(IconName::LoadCircle))
+                    .child(self.render_context_ring(cx))
+                    .child(self.render_runner_selector(cx))
                     .child(muted(IconName::Chat))
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .child(muted(IconName::AiAnthropic))
-                            .child(Label::new(model).size(LabelSize::Small)),
-                    )
+                    .child(self.render_model_selector(cx))
                     .when(running && can_send, |this| {
                         this.child(
                             div().debug_selector(|| "send-now".to_owned()).child(

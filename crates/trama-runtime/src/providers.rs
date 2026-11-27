@@ -540,6 +540,43 @@ impl Providers {
         .flatten()
     }
 
+    /// The providers whose models the model selector lists (#151): the built-in ones with a
+    /// credential, in the order of the default model, and the custom ones of the settings.
+    pub async fn listed(&self, settings: &Settings) -> Vec<String> {
+        let credentials = Arc::clone(&self.credentials);
+        let mut ids: Vec<String> = tokio::task::spawn_blocking(move || {
+            Builtin::ALL
+                .into_iter()
+                .filter(|builtin| matches!(credentials.resolve(&builtin.credential()), Ok(Some(_))))
+                .map(|builtin| builtin.id().to_owned())
+                .collect()
+        })
+        .await
+        .unwrap_or_default();
+        ids.extend(
+            settings
+                .keys(SECTION)
+                .into_iter()
+                .filter(|id| Builtin::from_id(id).is_none() && exists(id, settings)),
+        );
+        ids
+    }
+
+    /// The models of the provider's catalog that converse, for the model selector (#151).
+    pub async fn chat_models(
+        &self,
+        id: &str,
+        settings: &Settings,
+    ) -> Result<Result<Vec<Model>, trama_llm::Failure>, RuntimeError> {
+        let provider = self.build(id, settings)?;
+        Ok(provider.models().await.map(|models| {
+            models
+                .into_iter()
+                .filter(|model| chats(&model.id))
+                .collect()
+        }))
+    }
+
     /// O provider com este id, pronto para o turno.
     pub fn build(&self, id: &str, settings: &Settings) -> Result<Arc<dyn Provider>, RuntimeError> {
         let key = format!("{SECTION}.{id}");

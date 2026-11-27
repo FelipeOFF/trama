@@ -351,18 +351,40 @@ async fn begin_round(
     after_compaction: bool,
 ) -> Result<(), RuntimeError> {
     reload.round(context, model).await?;
+    // A compaction between turns (#151) took the blocks out of the model's context as one in a
+    // round does: the opening round sends them again.
+    let compacted_between_turns = opening
+        && context
+            .inner
+            .sessions
+            .take_compacted_between_turns(context.turn.thread_id);
     session::start(context).await?;
     if opening {
-        instruction_hooks::opened(context).await?;
-        model_switch::opened(context).await?;
-        environments::opened(context).await?;
+        opened(context, compacted_between_turns).await?;
     } else if after_compaction {
         environments::after_compaction(context).await?;
     }
-    state_blocks(context, reload, after_compaction && !opening).await?;
+    let resent = (after_compaction && !opening) || compacted_between_turns;
+    state_blocks(context, reload, resent).await?;
     hooks::deliver_later(context).await?;
     machine::deliver(context).await?;
     transcript::sync(&context.inner, context.turn.thread_id).await;
+    Ok(())
+}
+
+/// What the opening round of the turn fires and sends: the `InstructionsLoaded`, the
+/// `PostModelSwitch` and the environment block, which goes again after a compaction between
+/// turns (#151) even unchanged.
+async fn opened(
+    context: &mut TurnContext,
+    compacted_between_turns: bool,
+) -> Result<(), RuntimeError> {
+    instruction_hooks::opened(context).await?;
+    model_switch::opened(context).await?;
+    let sent = environments::opened(context).await?;
+    if compacted_between_turns && !sent {
+        environments::after_compaction(context).await?;
+    }
     Ok(())
 }
 

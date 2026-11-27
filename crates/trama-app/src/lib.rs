@@ -40,7 +40,11 @@ pub use account::{AccountProvider, LocalAccount};
 pub use host::Host;
 pub use sidebar::Sidebar;
 pub use thread_store::ThreadStore;
-pub use thread_view::{FORK_INTRODUCTION, FORK_INTRODUCTION_TITLE, ThreadView};
+pub use thread_view::{
+    CHANGE_WHERE_TURNS_RUN, CLOUD_RUNNERS, COMPACT_NOW, COMPACTING, CONTEXT_UNAVAILABLE,
+    CURRENT_MACHINE, FORK_INTRODUCTION, FORK_INTRODUCTION_TITLE, HIDE_CONTEXT_BREAKDOWN,
+    ThreadView, VIEW_CONTEXT_BREAKDOWN, breakdown_rows, tokens, usage_description, used_share,
+};
 pub use window::TramaWindow;
 
 #[expect(

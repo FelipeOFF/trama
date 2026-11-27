@@ -22,9 +22,9 @@ use trama_core::{
 };
 use trama_runtime::ipc::Watch;
 use trama_runtime::{
-    DbError, ElicitationAnswer, ElicitationMode, InstanceEvent, NewHighlight, OpenRequest,
-    PermissionAnswer, PersonRequest, Prompt, RuntimeError, Sent, TurnCancellation, TurnEvent,
-    TurnHandle, TurnRecord,
+    ContextUsage, DbError, ElicitationAnswer, ElicitationMode, InstanceEvent, ModelCatalog,
+    ModelSpec, NewHighlight, OpenRequest, PermissionAnswer, PersonRequest, Prompt, RuntimeError,
+    Sent, TurnCancellation, TurnEvent, TurnHandle, TurnRecord,
 };
 
 use crate::attention::web_page;
@@ -165,6 +165,8 @@ struct Submission {
     text: String,
     content: Vec<ContentBlock>,
     now: bool,
+    /// The model the person chose in the selector (#151), which the turn runs on.
+    model: Option<ModelSpec>,
 }
 
 /// What the thread shows when the turn's model does not read images (L40).
@@ -184,6 +186,16 @@ struct PendingEdit {
     from: TurnId,
 }
 
+/// The catalog of the model selector (#151), how many times it was read, and whether the next
+/// opening of the selector only shows the one just read.
+#[derive(Default)]
+struct Catalog {
+    read: Option<ModelCatalog>,
+    loads: u64,
+    loading: Option<Task<()>>,
+    shown: bool,
+}
+
 /// The open thread.
 pub struct ThreadStore {
     host: Arc<Host>,
@@ -194,6 +206,8 @@ pub struct ThreadStore {
     /// The thread this one is a fork of (#142), once read.
     fork_parent: Option<ThreadId>,
     model: Option<String>,
+    /// The model of the last turn, as the context usage read it.
+    thread_model: Option<ModelSpec>,
     loaded: bool,
     /// Keep ended live turns visible until a snapshot includes their final records.
     live: Vec<Live>,
@@ -224,6 +238,13 @@ pub struct ThreadStore {
     /// The thread's highlights (#149), the newest first, and the read of them under way.
     highlights: Vec<Highlight>,
     loading_highlights: Option<Task<()>>,
+    /// The model the person chose for the next turn (#151), and the catalog of the selector.
+    chosen_model: Option<ModelSpec>,
+    catalog: Catalog,
+    /// The use of the context window the ring shows, and "Compact Now" under way.
+    context: Option<ContextUsage>,
+    loading_context: Option<Task<()>>,
+    compacting: Option<Task<()>>,
     _events: Task<()>,
 }
 
@@ -286,6 +307,7 @@ impl ThreadStore {
             place: None,
             fork_parent: None,
             model: None,
+            thread_model: None,
             loaded: false,
             live: Vec::new(),
             cancel: None,
@@ -305,6 +327,11 @@ impl ThreadStore {
             terminals,
             highlights: Vec::new(),
             loading_highlights: None,
+            chosen_model: None,
+            catalog: Catalog::default(),
+            context: None,
+            loading_context: None,
+            compacting: None,
             _events: events,
         };
         this.reload_requests();
@@ -354,6 +381,135 @@ impl ThreadStore {
     /// The model of the thread's last turn.
     pub fn model(&self) -> Option<&str> {
         self.model.as_deref()
+    }
+
+    /// The model the next turn runs on, when the person chose one in the selector (#151) or the
+    /// last turn tells it.
+    pub fn next_model(&self) -> Option<&ModelSpec> {
+        self.chosen_model.as_ref().or(self.thread_model.as_ref())
+    }
+
+    /// The model's name in the bar, as the reference's "kimi-for-coding": its id.
+    pub fn model_label(&self) -> String {
+        self.next_model()
+            .map(|spec| spec.model.clone())
+            .unwrap_or_default()
+    }
+
+    /// Chooses the model of the next turn (#151); the turn under way keeps its own.
+    pub fn choose_model(&mut self, spec: ModelSpec, cx: &mut Context<Self>) {
+        self.chosen_model = Some(spec);
+        self.load_context(cx);
+        cx.notify();
+    }
+
+    /// The catalog of the model selector, once read.
+    pub const fn catalog(&self) -> Option<&ModelCatalog> {
+        self.catalog.read.as_ref()
+    }
+
+    /// How many times the catalog was read, for the open selector to show the new one.
+    pub const fn catalog_loads(&self) -> u64 {
+        self.catalog.loads
+    }
+
+    /// The selector opens: it reads the catalog again, unless it opens again only to show the
+    /// catalog just read.
+    pub fn open_catalog(&mut self, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.catalog.shown) {
+            self.load_catalog(cx);
+        }
+    }
+
+    /// The selector opens again to show the catalog just read, without reading it once more.
+    pub const fn show_catalog(&mut self) {
+        self.catalog.shown = true;
+    }
+
+    /// Reads the catalog of the model selector again: the providers' models and the agents'.
+    pub fn load_catalog(&mut self, cx: &mut Context<Self>) {
+        let runtime = self.host.runtime().clone();
+        let thread = self.thread;
+        let read = self
+            .host
+            .spawn(async move { runtime.model_catalog(thread).await });
+        self.catalog.loading = Some(cx.spawn(async move |this, cx| {
+            let read = flatten(read.await);
+            this.update(cx, |this, cx| {
+                match read {
+                    Ok(catalog) => this.catalog.read = Some(catalog),
+                    Err(error) => {
+                        tracing::warn!(%thread, %error, "the model catalog could not be read");
+                        this.catalog.read = Some(ModelCatalog::default());
+                    }
+                }
+                this.catalog.loads += 1;
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// The use of the context window, once read (#151).
+    pub const fn context_usage(&self) -> Option<&ContextUsage> {
+        self.context.as_ref()
+    }
+
+    /// Reads the use of the context window again.
+    pub fn load_context(&mut self, cx: &mut Context<Self>) {
+        let runtime = self.host.runtime().clone();
+        let thread = self.thread;
+        let read = self
+            .host
+            .spawn(async move { runtime.context_usage(thread).await });
+        self.loading_context = Some(cx.spawn(async move |this, cx| {
+            let read = flatten(read.await);
+            this.update(cx, |this, cx| match read {
+                Ok(usage) => {
+                    this.thread_model = usage
+                        .model
+                        .as_ref()
+                        .map(|model| ModelSpec::new(&model.provider_id, &model.model_id));
+                    this.context = Some(usage);
+                    cx.notify();
+                }
+                Err(error) => {
+                    tracing::warn!(%thread, %error, "the context usage could not be read");
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// Whether "Compact Now" is compacting the thread.
+    pub const fn compacting(&self) -> bool {
+        self.compacting.is_some()
+    }
+
+    /// "Compact Now" (#151): compacts the idle thread; a refusal shows as the thread's error.
+    pub fn compact_now(&mut self, cx: &mut Context<Self>) {
+        if self.compacting.is_some() {
+            return;
+        }
+        self.error = None;
+        let runtime = self.host.runtime().clone();
+        let thread = self.thread;
+        let compacted = self
+            .host
+            .spawn(async move { runtime.compact_now(thread).await });
+        self.compacting = Some(cx.spawn(async move |this, cx| {
+            let compacted = flatten(compacted.await);
+            this.update(cx, |this, cx| {
+                this.compacting = None;
+                if let Err(error) = compacted {
+                    this.fail(&error, cx);
+                }
+                this.load_context(cx);
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
     }
 
     pub fn error(&self) -> Option<&str> {
@@ -712,6 +868,7 @@ impl ThreadStore {
                 text,
                 content,
                 now: false,
+                model: self.chosen_model.clone(),
             },
             cx,
         );
@@ -725,6 +882,7 @@ impl ThreadStore {
                 text,
                 content,
                 now: true,
+                model: self.chosen_model.clone(),
             },
             cx,
         );
@@ -741,7 +899,10 @@ impl ThreadStore {
         cx.spawn(async move |this, cx| {
             loop {
                 let runtime = host.runtime().clone();
-                let prompt = Prompt::new(std::mem::take(&mut submission.content));
+                let mut prompt = Prompt::new(std::mem::take(&mut submission.content));
+                if let Some(model) = submission.model.clone() {
+                    prompt = prompt.with_model(model);
+                }
                 let sent = host
                     .spawn(async move {
                         if submission.now {
@@ -1014,6 +1175,7 @@ impl ThreadStore {
     /// ends. With no turn followed, the live pieces give way to what was recorded.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         self.reload_highlights(cx);
+        self.load_context(cx);
         if self.reloading {
             self.reload_again = true;
             return;

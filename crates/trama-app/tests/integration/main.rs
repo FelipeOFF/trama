@@ -8,6 +8,7 @@ mod common;
 mod account;
 mod attached_projects;
 mod attention;
+mod composer_bar;
 mod drawing;
 mod edit_message;
 mod fork;

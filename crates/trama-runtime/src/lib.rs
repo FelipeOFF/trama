@@ -174,6 +174,7 @@ mod mcp_elicitation;
 mod mcp_prompt;
 mod mcp_servers;
 mod model;
+mod model_catalog;
 mod model_switch;
 mod nested;
 mod open_requests;
@@ -230,7 +231,10 @@ pub use agents::SECTION as AGENTS_SETTING;
 pub use assets::IMAGE_UNREADABLE;
 pub use attached_projects::AttachableProject;
 pub use claude_agent::PROVIDER as CLAUDE_AGENT;
-pub use compaction::{JEV_SETTING, METHOD_SETTING as COMPACTION_METHOD_SETTING};
+pub use compaction::{
+    CompactNowRefusal, ContextBreakdown, ContextUsage, JEV_SETTING,
+    METHOD_SETTING as COMPACTION_METHOD_SETTING,
+};
 pub use credentials::{KEY_FILE_VAR, KeyFile};
 pub use error::RuntimeError;
 pub use fork::REVIEW_PROMPT;
@@ -259,6 +263,7 @@ pub use model::{
     ChosenModel, DEFAULT_MODEL, DEFAULT_PROVIDER, MODEL_SETTING, ModelSource, ModelSpec,
     ModelSpecError,
 };
+pub use model_catalog::{AGENT_CONFIGURED_MODEL, CatalogModel, CatalogSource, ModelCatalog};
 pub use open_requests::{OpenRequest, PersonRequest, RequestKey};
 pub use options::Options;
 pub use plugins::ENABLED_PLUGINS_SETTING;

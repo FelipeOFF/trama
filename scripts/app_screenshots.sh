@@ -28,7 +28,9 @@
 # Destaques (#149): the right-side drawer with the empty Highlights panel, the transcript's menu
 # with "Highlight Selection", the note of a new highlight, the panel with the thread's highlights
 # tinted in the transcript, and a highlight the panel jumped to, and "Add Project to Thread"
-# (#150): the menu of the bar's folder button and the bar with the project attached, from
+# (#150): the menu of the bar's folder button and the bar with the project attached, and the
+# composer bar's controls (#151): the ring's menu with the context breakdown, the model selector
+# with the catalog and the runner selector with "Current Machine" on, from
 # sample data in a temporary instance (never
 # ~/.trama). The request comes from a turn on a local
 # fake provider, with no network.

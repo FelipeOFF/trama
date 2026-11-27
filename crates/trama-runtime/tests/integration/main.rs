@@ -28,6 +28,7 @@ mod claude_agent_sessions;
 mod claude_agent_titles;
 mod compact_model_hooks;
 mod compaction;
+mod composer_bar;
 mod config_instruction_hooks;
 mod declared_agents;
 mod default_model;
