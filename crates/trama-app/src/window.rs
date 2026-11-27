@@ -156,6 +156,12 @@ impl TramaWindow {
     ) {
         let thread = match *event {
             SidebarEvent::Selected(thread) => thread,
+            SidebarEvent::CheckoutChanged(thread) => {
+                if let Some(store) = self.stores.get(&thread) {
+                    store.update(cx, |store, cx| store.load_place(cx));
+                }
+                return;
+            }
             SidebarEvent::Fork(thread) => {
                 self.thread_store(thread, cx)
                     .update(cx, |store, cx| store.fork(None, cx));

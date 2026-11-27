@@ -498,6 +498,8 @@ async fn the_timeline_merge_lists_the_files_both_sides_changed() {
     scene.server.reply(done());
     let (thread, _) = scene.run(Prompt::text("mude")).await;
     fs::write(scene.project().join("a.txt"), "um\nDOIS\n").unwrap();
+    scene.env.runtime.archive_thread(thread).await.unwrap();
+    scene.env.runtime.unarchive_thread(thread).await.unwrap();
 
     let report = scene.env.runtime.merge_thread(thread).await.unwrap();
 
@@ -1644,10 +1646,68 @@ async fn a_remount_that_fails_leaves_the_thread_local_and_keeps_the_branch() {
         "{notices:?}"
     );
     assert!(!archived(&scene, thread).await);
+    assert_eq!(
+        fs::read_to_string(copy.join("in-the-way.txt")).unwrap(),
+        "x\n"
+    );
     let isolation = scene.env.runtime.thread_isolation(thread).await.unwrap();
     assert!(!isolation.unwrap().is_live());
     let branch = git(&scene.project(), &["branch", "--list", "trama/*"]);
     assert!(!branch.trim().is_empty(), "the branch keeps the work");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_runtime_cannot_unarchive_while_the_first_mounts_the_copy() {
+    let scene = Scene::new(isolated()).await;
+    repository(&scene.project());
+    scene.server.reply(editing("a.txt", "um\n", "dois\n"));
+    scene.server.reply(done());
+    let (thread, _) = scene.run(Prompt::text("mude")).await;
+    let copy = scene.copy(thread).await;
+    scene.env.runtime.archive_thread(thread).await.unwrap();
+
+    let ready = scene.env.dir.path().join("remount-ready");
+    let release = scene.env.dir.path().join("remount-release");
+    let mut settings = isolated();
+    settings["hooks"] = json!({
+        "WorktreeCreate": [{ "hooks": [{ "type": "command", "command": format!(
+            "touch '{}'; while [ ! -f '{}' ]; do sleep 0.05; done",
+            ready.display(), release.display()
+        ) }] }],
+    });
+    fs::write(
+        scene.env.runtime.instance().settings(),
+        settings.to_string(),
+    )
+    .unwrap();
+    let other = scene
+        .env
+        .other_runtime(&scene.server, |options| {
+            options.with_machine_sampler(FakeMachine::default())
+        })
+        .await;
+    let runtime = scene.env.runtime.clone();
+    let first = tokio::spawn(async move { runtime.unarchive_thread(thread).await });
+    let ready = tokio::time::timeout(common::PATIENCE, async {
+        while !ready.is_file() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    let second = other.unarchive_thread(thread).await;
+    let still_archived = archived(&scene, thread).await;
+    fs::write(release, "continue").unwrap();
+
+    ready.expect("the first remount did not reach its hook");
+    assert!(
+        matches!(second, Err(RuntimeError::IsolationRefused { .. })),
+        "{second:?}"
+    );
+    assert!(still_archived);
+    first.await.unwrap().unwrap();
+    assert!(!archived(&scene, thread).await);
+    assert_eq!(fs::read_to_string(copy.join("a.txt")).unwrap(), "dois\n");
+    assert!(other.unarchive_thread(thread).await.unwrap().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]

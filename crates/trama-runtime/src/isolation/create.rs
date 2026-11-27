@@ -117,24 +117,54 @@ impl Plan {
 
     /// Points the pieces at where they start: the fork's parent, or what kept the work of the
     /// archived copy; a new thread's copy starts from the origin.
-    fn start_from(&mut self, start: &Start) {
+    fn start_from(&mut self, start: &Start) -> Result<(), String> {
         match start {
             Start::Parent(parent) => self.inherit(parent.as_ref()),
-            Start::Remount(previous) => self.keep(previous),
+            Start::Remount(previous) => self.keep(previous)?,
             Start::Origin => {}
         }
+        Ok(())
     }
 
     /// Points each piece at what kept its work in the archived copy `previous`, by its label.
-    fn keep(&mut self, previous: &Isolation) {
-        for piece in &mut self.pieces {
-            piece.kept = previous
-                .pieces
-                .iter()
-                .find(|kept| kept.label == piece.label)
-                .and_then(Kept::of)
-                .filter(|kept| matches!(kept, Kept::Branch(_)) == piece.git);
+    fn keep(&mut self, previous: &Isolation) -> Result<(), String> {
+        for archived in &previous.pieces {
+            let Some(kept) = Kept::of(archived) else {
+                continue;
+            };
+            let Some(piece) = self.pieces.iter_mut().find(|piece| {
+                piece.label == archived.label
+                    && piece.origin == archived.origin
+                    && piece.git == matches!(kept, Kept::Branch(_))
+            }) else {
+                return Err(format!(
+                    "a origem da peça {} mudou desde o arquivamento",
+                    super::PieceLabel::of(&archived.label)
+                ));
+            };
+            piece.kept = Some(kept);
         }
+        Ok(())
+    }
+
+    /// Checks the sources and disk, then claims the root so rollback only removes this copy.
+    async fn reserve(&mut self, inner: &Inner, start: &Start, disk_min: f64) -> Result<(), String> {
+        self.start_from(start)?;
+        if let Some(free) = free_disk(inner, &self.base).await
+            && free < disk_min
+        {
+            return Err(format!(
+                "o disco tem só {free:.1} GiB livres, abaixo do mínimo de {disk_min} GiB de \
+                 `machine.disk_min_free_gib`"
+            ));
+        }
+        if self.reserved.as_ref() == Some(&self.base) {
+            return Ok(());
+        }
+        let parent = self.base.parent().map_or(Ok(()), std::fs::create_dir_all);
+        parent
+            .and_then(|()| std::fs::create_dir(&self.base))
+            .map_err(|error| format!("{}: {error}", self.base.display()))
     }
 
     /// What kept the work of the piece with the label, if it is mounted again.
@@ -267,29 +297,20 @@ async fn make(
             return Ok(None);
         }
     };
-    plan.start_from(&start);
-    if let Some(free) = free_disk(inner, &plan.base).await
-        && free < settings.disk_min_gib
-    {
+    let fallback = |plan: &Plan, reason: String| {
         plan.release();
         notify(format!(
-            "o disco tem só {free:.1} GiB livres, abaixo do mínimo de {} GiB de \
-             `machine.disk_min_free_gib`: o checkout isolado não foi criado, e a thread fica em \
-             local",
-            settings.disk_min_gib
+            "o checkout isolado não foi criado: {reason}; a thread fica em local"
         ));
-        return Ok(None);
+        Ok(None)
+    };
+    if let Err(reason) = plan.reserve(inner, &start, settings.disk_min_gib).await {
+        return fallback(&plan, reason);
     }
     let env = git::environment(inner.home.as_deref());
     let made = match build(inner, &plan, &settings, &env, &notify).await {
         Ok(made) => made,
-        Err(reason) => {
-            plan.release();
-            notify(format!(
-                "o checkout isolado não foi criado: {reason}; a thread fica em local"
-            ));
-            return Ok(None);
-        }
+        Err(reason) => return fallback(&plan, reason),
     };
     let ready = prepare_all(
         inner,
@@ -302,13 +323,17 @@ async fn make(
     .await;
     if let Err(reason) = ready {
         undo(inner, &plan, &made, &env).await;
-        plan.release();
-        notify(format!(
-            "o checkout isolado não foi criado: {reason}; a thread fica em local"
-        ));
-        return Ok(None);
+        return fallback(&plan, reason);
     }
-    let isolation = record(inner, (thread, origin), &plan, &made, &env).await?;
+    let isolation = record(
+        inner,
+        (thread, origin),
+        &plan,
+        &made,
+        &env,
+        matches!(start, Start::Remount(_)),
+    )
+    .await?;
     notify(created(&isolation));
     Ok(Some(isolation))
 }
@@ -319,6 +344,7 @@ async fn record(
     plan: &Plan,
     made: &[NewPiece],
     env: &[(OsString, OsString)],
+    unarchive: bool,
 ) -> Result<Isolation, RuntimeError> {
     let works_in = plan
         .works_in_root
@@ -329,7 +355,14 @@ async fn record(
     let recorded_pieces = made.to_vec();
     let recorded = inner
         .db
-        .run(move |db| db.record_isolation(thread, origin, &base, works_in, &recorded_pieces))
+        .run(move |db| {
+            let record = if unarchive {
+                Db::record_remounted_isolation
+            } else {
+                Db::record_isolation
+            };
+            record(db, thread, origin, &base, works_in, &recorded_pieces)
+        })
         .await;
     if recorded.is_err() {
         undo(inner, plan, made, env).await;
@@ -640,27 +673,16 @@ async fn timeline(inner: &Inner, plan: &Plan, piece: &Planned) -> Result<NewPiec
     inner
         .db
         .run(move |db| {
-            // The timeline that kept the edits of the archived copy is mounted again (K13).
-            let fork = match kept.map(|timeline| db.timeline(timeline)).transpose()? {
-                Some(timeline) if !timeline.archived => timeline,
-                _ => {
-                    db.sync_only(copied)?;
-                    let mounted = db.mounted_timeline(copied)?.ok_or(DbError::NotFound {
-                        entity: "linha do tempo montada",
-                        id: copied.to_string(),
-                    })?;
-                    db.fork_timeline(mounted.id)?
-                }
-            };
+            let fork = timeline_to_mount(db, copied, kept)?;
             let mounted = match &managed {
-                Some(managed) => db.mount_isolated(fork.id, &dir, managed),
-                None => db.mount_timeline(fork.id, &dir),
+                Some(managed) => db.mount_isolated(fork, &dir, managed),
+                None => db.mount_timeline(fork, &dir),
             };
             let checkout = match mounted {
                 Ok(checkout) => checkout,
                 Err(error) => {
-                    if kept != Some(fork.id) {
-                        db.archive_timeline(fork.id)?;
+                    if kept != Some(fork) {
+                        db.archive_timeline(fork)?;
                     }
                     return Err(error);
                 }
@@ -672,11 +694,30 @@ async fn timeline(inner: &Inner, plan: &Plan, piece: &Planned) -> Result<NewPiec
                 root: checkout.root,
                 kind: IsolationKind::Timeline,
                 branch: None,
-                timeline: Some(fork.id),
+                timeline: Some(fork),
             })
         })
         .await
         .map_err(|error| error.to_string())
+}
+
+/// Reuses the timeline that kept the edits, or forks a new one after the old one was released.
+fn timeline_to_mount(
+    db: &mut Db,
+    copied: CheckoutId,
+    kept: Option<TimelineId>,
+) -> Result<TimelineId, DbError> {
+    match kept.map(|timeline| db.timeline(timeline)).transpose() {
+        Ok(Some(timeline)) if !timeline.archived => return Ok(timeline.id),
+        Ok(_) | Err(DbError::NotFound { .. }) => {}
+        Err(error) => return Err(error),
+    }
+    db.sync_only(copied)?;
+    let mounted = db.mounted_timeline(copied)?.ok_or(DbError::NotFound {
+        entity: "linha do tempo montada",
+        id: copied.to_string(),
+    })?;
+    Ok(db.fork_timeline(mounted.id)?.id)
 }
 
 /// A peça com git: um worktree numa branch nova, no commit atual da origem ou no da

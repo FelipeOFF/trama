@@ -264,10 +264,42 @@ impl Db {
         works_in: Option<CheckoutId>,
         new: &[NewPiece],
     ) -> Result<Isolation, DbError> {
+        self.record_copy(thread, origin, root, works_in, new, false)
+    }
+
+    /// Records a remounted checkout and makes its thread visible in the same write.
+    pub fn record_remounted_isolation(
+        &mut self,
+        thread: ThreadId,
+        origin: CheckoutId,
+        root: &Path,
+        works_in: Option<CheckoutId>,
+        new: &[NewPiece],
+    ) -> Result<Isolation, DbError> {
+        self.record_copy(thread, origin, root, works_in, new, true)
+    }
+
+    fn record_copy(
+        &mut self,
+        thread: ThreadId,
+        origin: CheckoutId,
+        root: &Path,
+        works_in: Option<CheckoutId>,
+        new: &[NewPiece],
+        unarchive: bool,
+    ) -> Result<Isolation, DbError> {
         let root = crate::workspaces::path_text(root)?.to_owned();
         self.write(|tx, clock| {
-            load_thread(tx, thread)?;
-            let now = clock.now().as_millis();
+            let found = load_thread(tx, thread)?;
+            let now = clock.now();
+            if unarchive {
+                crate::threads::claim_version(tx, thread, found.mutation_version, now)?;
+                tx.execute(
+                    "UPDATE threads SET archived = 0 WHERE id = ?1",
+                    [thread.as_bytes()],
+                )?;
+            }
+            let now = now.as_millis();
             if let Some(checkout) = works_in {
                 tx.execute(
                     "UPDATE threads SET checkout_id = ?2 WHERE id = ?1",
@@ -791,10 +823,23 @@ fn insert_pieces(
         .collect();
     batch::rows(
         tx,
-        "INSERT OR REPLACE INTO isolated_checkouts
+        "INSERT INTO isolated_checkouts
              (thread_id, origin_checkout_id, checkout_id, label, root_path, kind, branch,
               timeline_id, fork_mark, origin_mark, created_at, removed_at)
-         VALUES {rows}",
+         VALUES {rows}
+         ON CONFLICT (thread_id, label) DO UPDATE SET
+             origin_checkout_id = excluded.origin_checkout_id,
+             checkout_id = excluded.checkout_id,
+             root_path = excluded.root_path,
+             kind = excluded.kind,
+             branch = excluded.branch,
+             timeline_id = excluded.timeline_id,
+             fork_mark = CASE WHEN isolated_checkouts.timeline_id = excluded.timeline_id
+                 THEN isolated_checkouts.fork_mark ELSE excluded.fork_mark END,
+             origin_mark = CASE WHEN isolated_checkouts.timeline_id = excluded.timeline_id
+                 THEN isolated_checkouts.origin_mark ELSE excluded.origin_mark END,
+             created_at = excluded.created_at,
+             removed_at = excluded.removed_at",
         &rows,
     )
 }

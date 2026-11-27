@@ -62,6 +62,8 @@ const EMPTY_SIDEBAR: &str = "empty";
 pub enum SidebarEvent {
     /// The person opened the thread.
     Selected(ThreadId),
+    /// The open thread now works in a different checkout.
+    CheckoutChanged(ThreadId),
     Fork(ThreadId),
     Review(ThreadId),
 }
@@ -599,6 +601,11 @@ impl Sidebar {
                     });
                     let neighbor =
                         removed.and_then(|thread| self.unarchived_neighbor(thread, &data));
+                    let checkout_changed = self.selected.filter(|&thread| {
+                        self.listed_thread(thread)
+                            .zip(self.listed_thread_in(&data, thread))
+                            .is_some_and(|(old, new)| old.checkout_id != new.checkout_id)
+                    });
                     if removed.is_some() {
                         self.selected = None;
                     }
@@ -606,6 +613,9 @@ impl Sidebar {
                     self.loaded = true;
                     if let Some(thread) = neighbor {
                         self.select(thread, cx);
+                    }
+                    if let Some(thread) = checkout_changed {
+                        cx.emit(SidebarEvent::CheckoutChanged(thread));
                     }
                     cx.notify();
                 }

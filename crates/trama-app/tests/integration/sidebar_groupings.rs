@@ -541,6 +541,7 @@ fn the_first_drag_preserves_other_lists_and_pinned_has_its_own_order(cx: &mut Te
 fn unread_row() -> ThreadRow {
     ThreadRow {
         id: ThreadId::new(),
+        checkout_id: trama_core::CheckoutId::new(),
         title: "A thread".to_owned(),
         status: ThreadStatus::Idle,
         waiting_on: None,

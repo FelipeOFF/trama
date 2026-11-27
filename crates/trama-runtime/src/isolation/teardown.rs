@@ -615,13 +615,20 @@ impl Runtime {
     /// Uma thread com um turno aberto de reserva viva trabalha na cópia agora: o arquivamento
     /// é recusado com [`trama_db::DbError::ThreadRunning`], e nada muda.
     pub async fn archive_thread(&self, thread: ThreadId) -> Result<Vec<String>, RuntimeError> {
-        let (isolation, seen) = self
+        let _lock = super::lock_checkout(&self.inner, thread)?;
+        let (isolation, found) = self
             .inner
             .db
-            .run(move |db| Ok((db.isolation(thread)?, db.thread(thread)?.last_prompted_at)))
+            .run(move |db| Ok((db.isolation(thread)?, db.thread(thread)?)))
             .await?;
-        let notices = match isolation.filter(Isolation::is_live) {
-            Some(isolation) => remove(&self.inner, &isolation, (false, seen)).await?,
+        let live = isolation.filter(Isolation::is_live);
+        if found.archived && live.is_none() {
+            return Ok(Vec::new());
+        }
+        let notices = match live {
+            Some(isolation) => {
+                remove(&self.inner, &isolation, (false, found.last_prompted_at)).await?
+            }
             None => Vec::new(),
         };
         self.inner
@@ -646,11 +653,27 @@ impl Runtime {
     ) -> Result<(), RuntimeError> {
         // The forks go with the thread, each with its own copy (L43): every copy is checked
         // before any is removed, so a refusal leaves them all.
+        let before = self
+            .inner
+            .db
+            .run(move |db| db.family_isolations(thread))
+            .await?
+            .threads;
+        let _locks = before
+            .iter()
+            .map(|&id| super::lock_checkout(&self.inner, id))
+            .collect::<Result<Vec<_>, _>>()?;
         let family = self
             .inner
             .db
             .run(move |db| db.family_isolations(thread))
             .await?;
+        if family.threads != before {
+            return Err(trama_db::DbError::ThreadFamilyChanged {
+                thread: thread.to_string(),
+            }
+            .into());
+        }
         if !discard {
             let copies: Vec<_> = family
                 .checkouts
@@ -728,7 +751,7 @@ impl Runtime {
             let settings =
                 IsolationSettings::read(&self.inner.live_settings(workspace_root.as_deref())?)?;
             if let Some(reason) = idle_reason(&found, &isolation, &settings, now) {
-                idle.push((isolation, reason, found.last_prompted_at));
+                idle.push((isolation, reason, (found.last_prompted_at, found.archived)));
             }
         }
         let copies: Vec<Isolation> = idle
@@ -737,11 +760,11 @@ impl Runtime {
             .collect();
         let lefts = unmerged_all(&self.inner, &copies).await?;
         let mut pruned = Vec::new();
-        for ((isolation, reason, seen), left) in idle.into_iter().zip(lefts) {
+        for ((isolation, reason, observed), left) in idle.into_iter().zip(lefts) {
             let mut removed = left.is_empty() || discard;
             if removed {
-                match remove(&self.inner, &isolation, (discard, seen)).await {
-                    Ok(_) => {}
+                match prune_copy(&self.inner, &isolation, discard, observed).await {
+                    Ok(dropped) => removed = dropped,
                     // Um turno que abriu depois da conta trabalha na cópia: ela fica.
                     Err(RuntimeError::Db(trama_db::DbError::ThreadRunning { .. })) => {
                         removed = false;
@@ -759,6 +782,31 @@ impl Runtime {
         }
         Ok(pruned)
     }
+}
+
+async fn prune_copy(
+    inner: &Arc<Inner>,
+    isolation: &Isolation,
+    discard: bool,
+    (seen, archived): (Option<Timestamp>, bool),
+) -> Result<bool, RuntimeError> {
+    let thread = isolation.thread;
+    let Some(_lock) = super::try_checkout_lock(inner, thread)? else {
+        return Ok(false);
+    };
+    let (current, current_archived) = inner
+        .db
+        .run(move |db| {
+            let current = db.isolation(thread)?;
+            let current_archived = current.is_some() && db.thread(thread)?.archived;
+            Ok((current, current_archived))
+        })
+        .await?;
+    if current.as_ref() != Some(isolation) || current_archived != archived {
+        return Ok(false);
+    }
+    remove(inner, isolation, (discard, seen)).await?;
+    Ok(true)
 }
 
 #[cfg(test)]

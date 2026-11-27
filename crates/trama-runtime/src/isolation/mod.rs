@@ -22,12 +22,14 @@ mod teardown;
 pub mod tool;
 
 use std::collections::BTreeMap;
+use std::fs::{self, File, TryLockError};
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use trama_core::ThreadId;
 use trama_db::Isolation;
 
+use crate::runtime::Inner;
 use crate::settings::Settings;
 use crate::{Runtime, RuntimeError, SettingsError};
 
@@ -211,6 +213,7 @@ impl Runtime {
     /// Uma thread com turno aberto, ou já isolada, é recusada. Com pouco disco, ou quando a cópia
     /// não pôde nascer, a thread fica em `local`, e o motivo vem nos avisos.
     pub async fn isolate_thread(&self, thread: ThreadId) -> Result<Isolated, RuntimeError> {
+        let _lock = lock_checkout(&self.inner, thread)?;
         let (found, open, isolation) = self
             .inner
             .db
@@ -257,6 +260,7 @@ impl Runtime {
     /// comes back in `local`, with the reason in the notices. A thread that is not archived stays
     /// as it is. Returns the notices for the person.
     pub async fn unarchive_thread(&self, thread: ThreadId) -> Result<Vec<String>, RuntimeError> {
+        let _lock = lock_checkout(&self.inner, thread)?;
         let (found, isolation) = self
             .inner
             .db
@@ -267,25 +271,58 @@ impl Runtime {
         }
         // The copy is made while the thread is still archived, so no turn starts in the original
         // folder in between.
-        let shown = if let Some(previous) = isolation.filter(|isolation| !isolation.is_live()) {
-            let (events, mut notices) = tokio::sync::mpsc::unbounded_channel();
-            remount(&self.inner, &found, previous, &events).await?;
-            drop(events);
-            notices_of(&mut notices).await
-        } else {
-            Vec::new()
-        };
-        self.inner
-            .db
-            .write(thread, move |db, version| {
-                db.set_archived(thread, false, version)
-            })
-            .await?;
+        let (remounted, shown) =
+            if let Some(previous) = isolation.filter(|isolation| !isolation.is_live()) {
+                let (events, mut notices) = tokio::sync::mpsc::unbounded_channel();
+                let remounted = remount(&self.inner, &found, previous, &events).await?;
+                drop(events);
+                (remounted.is_some(), notices_of(&mut notices).await)
+            } else {
+                (false, Vec::new())
+            };
+        if !remounted {
+            self.inner
+                .db
+                .write(thread, move |db, version| {
+                    db.set_archived(thread, false, version)
+                })
+                .await?;
+        }
         self.inner
             .events
             .send(crate::InstanceEvent::ThreadUnarchived { thread });
         Ok(shown)
     }
+}
+
+/// Serializes checkout changes across runtimes without holding a database transaction over I/O.
+/// Keep the file in place so concurrent callers always try to lock the same inode.
+fn try_checkout_lock(inner: &Inner, thread: ThreadId) -> Result<Option<File>, RuntimeError> {
+    let lock = || {
+        let directory = inner.instance.dir().join("checkout-locks");
+        fs::create_dir_all(&directory)?;
+        let file = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(directory.join(thread.to_string()))?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(file)),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(error)) => Err(error),
+        }
+    };
+    lock().map_err(|error| RuntimeError::IsolationRefused {
+        thread,
+        reason: error.to_string(),
+    })
+}
+
+fn lock_checkout(inner: &Inner, thread: ThreadId) -> Result<File, RuntimeError> {
+    try_checkout_lock(inner, thread)?.ok_or_else(|| RuntimeError::IsolationRefused {
+        thread,
+        reason: "o checkout está em outra operação".to_owned(),
+    })
 }
 
 /// The notices a copy's creation sent, for the person: the isolation's and the hooks'.

@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use trama_core::{MergeIndicator, ThreadId, ThreadStatus, Timestamp, WorkspaceId};
+use trama_core::{CheckoutId, MergeIndicator, ThreadId, ThreadStatus, Timestamp, WorkspaceId};
 use trama_runtime::{ChildKind, Runtime, RuntimeError, ThreadOrder, ThreadSummary, WaitingOn};
 
 /// The title of a thread that has none yet, as in the reference.
@@ -47,6 +47,7 @@ pub struct Marks {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThreadRow {
     pub id: ThreadId,
+    pub checkout_id: CheckoutId,
     pub title: String,
     pub status: ThreadStatus,
     /// What its open turn waits for: the person or the usage limit (L18).
@@ -180,6 +181,7 @@ pub fn rows(threads: impl IntoIterator<Item = ThreadSummary>) -> Vec<ThreadRow> 
         positions.insert(id, rows.len());
         rows.push(ThreadRow {
             id,
+            checkout_id: summary.thread.checkout_id,
             title: summary.thread.title.unwrap_or_else(|| UNTITLED.to_owned()),
             status: summary.status,
             waiting_on: summary.waiting_on,

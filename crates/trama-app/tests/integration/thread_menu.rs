@@ -510,6 +510,35 @@ fn a_running_thread_is_not_deleted_and_the_notice_says_why(cx: &mut gpui::TestAp
 #[gpui::test]
 fn unarchive_brings_an_archived_thread_back_to_the_list(cx: &mut gpui::TestAppContext) {
     let env = Env::new();
+    let git = |args: &[&str]| {
+        let mut command = std::process::Command::new("git");
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("GIT_") {
+                command.env_remove(name);
+            }
+        }
+        let status = command
+            .current_dir(env.project())
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+            ])
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["commit", "-qm", "Initial", "--allow-empty"]);
+    std::fs::write(
+        env.settings_file(),
+        r#"{ "workspace": { "new_thread_checkout": "isolated" } }"#,
+    )
+    .unwrap();
     env.server.reply(answer("Done."));
     let thread = env.answered("Archive me");
     let runtime = env.runtime().clone();
@@ -527,6 +556,20 @@ fn unarchive_brings_an_archived_thread_back_to_the_list(cx: &mut gpui::TestAppCo
         });
     });
     until(cx, |cx| shows(cx, format!("thread-{thread}")));
+    click(cx, &row(thread));
+    let branch = |cx: &VisualTestContext| {
+        window.read_with(cx, |window, cx| {
+            window
+                .thread_view()?
+                .read(cx)
+                .store()
+                .read(cx)
+                .place()?
+                .branch
+                .clone()
+        })
+    };
+    until(cx, |cx| branch(cx).as_deref() == Some("main"));
 
     open_menu(cx, thread);
     until(cx, |cx| shows(cx, "thread-menu-unarchive".to_owned()));
@@ -542,4 +585,15 @@ fn unarchive_brings_an_archived_thread_back_to_the_list(cx: &mut gpui::TestAppCo
         })
     });
     assert!(!env.summary(thread).thread.archived);
+    until(cx, |cx| {
+        branch(cx).is_some_and(|name| name.starts_with("trama/"))
+    });
+
+    let other = env.other_runtime();
+    env.tokio.block_on(other.archive_thread(thread)).unwrap();
+    until(cx, |cx| {
+        cx.executor()
+            .advance_clock(trama_app::sidebar::REREAD_INTERVAL);
+        branch(cx).as_deref() == Some("main")
+    });
 }

@@ -200,6 +200,7 @@ pub struct ThreadStore {
     attachments: HashMap<String, Attachment>,
     /// A notice of the turn for the person, such as images its model did not read.
     notice: Option<String>,
+    loading_place: Option<Task<()>>,
     _events: Task<()>,
 }
 
@@ -271,6 +272,7 @@ impl ThreadStore {
             forks: VecDeque::new(),
             attachments: HashMap::new(),
             notice: None,
+            loading_place: None,
             _events: events,
         };
         this.reload_requests();
@@ -933,7 +935,7 @@ impl ThreadStore {
         self.loaded = true;
     }
 
-    fn load_place(&self, cx: &Context<Self>) {
+    pub(crate) fn load_place(&mut self, cx: &Context<Self>) {
         let runtime = self.host.runtime().clone();
         let thread = self.thread;
         let read = self.host.spawn(async move {
@@ -952,7 +954,7 @@ impl ThreadStore {
             };
             Ok((place, parent))
         });
-        cx.spawn(async move |this, cx| {
+        self.loading_place = Some(cx.spawn(async move |this, cx| {
             let place = read.await;
             this.update(cx, |this, cx| match flatten(place) {
                 Ok((place, parent)) => {
@@ -965,8 +967,7 @@ impl ThreadStore {
                 }
             })
             .ok();
-        })
-        .detach();
+        }));
     }
 
     /// Reads the thread again when this runtime tells it changed, such as a turn another view

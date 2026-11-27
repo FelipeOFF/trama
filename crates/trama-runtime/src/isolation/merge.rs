@@ -241,6 +241,7 @@ pub async fn merge(
     inner: &crate::runtime::Inner,
     thread: ThreadId,
 ) -> Result<MergeReport, RuntimeError> {
+    let _lock = super::lock_checkout(inner, thread)?;
     let isolation = inner
         .db
         .run(move |db| db.isolation(thread))

@@ -24,6 +24,7 @@ use crate::common::{Env, answer, bounds, shows, until};
 fn row(id: ThreadId, parent: Option<ThreadId>, kind: Option<ChildKind>) -> ThreadRow {
     ThreadRow {
         id,
+        checkout_id: trama_core::CheckoutId::new(),
         title: "A thread".to_owned(),
         status: ThreadStatus::Idle,
         waiting_on: None,
