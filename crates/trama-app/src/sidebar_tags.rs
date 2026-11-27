@@ -10,6 +10,8 @@
 //! thread's menu and in the filter menu, opens the manager, which creates, renames, recolors and
 //! deletes the tags. The row shows a dot for each tag, or their names with "Show Tag Names".
 
+use std::collections::HashMap;
+
 use editor::Editor;
 use gpui::{ClickEvent, Entity, Focusable as _};
 use trama_core::{TagColor, TagId, ThreadId};
@@ -63,6 +65,9 @@ struct QuickTagDot {
     name: String,
     checked: bool,
 }
+
+const QUICK_TAG_ROW_WIDTH: f32 = 216.;
+const QUICK_TAGS_MAX_HEIGHT: f32 = 112.;
 
 /// A tag's dot.
 fn dot(tag: TagColor, size: f32) -> Div {
@@ -320,45 +325,64 @@ impl Sidebar {
             h_flex()
                 .id("quick-tag-row")
                 .debug_selector(|| "quick-tag-row".to_owned())
+                .max_w(px(QUICK_TAG_ROW_WIDTH))
+                .max_h(px(QUICK_TAGS_MAX_HEIGHT))
+                .flex_wrap()
+                .overflow_y_scroll()
                 .px_2()
                 .py_1()
                 .gap_1p5()
-                .children(shortcuts.into_iter().map(|shortcut| {
-                    let id = match shortcut.target {
-                        QuickTag::Color(tag) => format!("quick-tag-{}", tag.as_str()),
-                        QuickTag::Tag(tag) => format!("quick-tag-{tag}"),
-                    };
-                    let selector = if shortcut.checked {
-                        format!("{id}-checked")
-                    } else {
-                        id.clone()
-                    };
-                    let (target, checked) = (shortcut.target, shortcut.checked);
-                    div()
-                        .id(SharedString::from(id))
-                        .debug_selector(move || selector)
-                        .size(px(16.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded_full()
-                        .cursor_pointer()
-                        .when(checked, |this| {
-                            this.border_1().border_color(color(style::TEXT))
-                        })
-                        .hover(|this| this.bg(color(style::ROW_HOVER)))
-                        .child(dot(shortcut.color, 10.))
-                        .tooltip(ui::Tooltip::text(shortcut.name))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            cx.stop_propagation();
-                            match target {
-                                QuickTag::Color(tag) => this.toggle_color_tag(thread, tag, cx),
-                                QuickTag::Tag(tag) => {
-                                    this.set_thread_tag(thread, tag, !checked, cx);
-                                }
-                            }
-                        }))
-                }))
+                .children(
+                    shortcuts
+                        .into_iter()
+                        .enumerate()
+                        .map(|(position, shortcut)| {
+                            let id = match shortcut.target {
+                                QuickTag::Color(tag) => format!("quick-tag-{}", tag.as_str()),
+                                QuickTag::Tag(tag) => format!("quick-tag-{tag}"),
+                            };
+                            let selector = if shortcut.checked {
+                                format!("{id}-checked")
+                            } else {
+                                id.clone()
+                            };
+                            let target = shortcut.target;
+                            div()
+                                .id(SharedString::from(format!("{id}-{position}")))
+                                .debug_selector(move || selector)
+                                .flex_none()
+                                .size(px(16.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_full()
+                                .cursor_pointer()
+                                .when(shortcut.checked, |this| {
+                                    this.border_1().border_color(color(style::TEXT))
+                                })
+                                .hover(|this| this.bg(color(style::ROW_HOVER)))
+                                .child(dot(shortcut.color, 10.))
+                                .tooltip(ui::Tooltip::text(shortcut.name))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    match target {
+                                        QuickTag::Color(tag) => {
+                                            this.toggle_color_tag(thread, tag, cx);
+                                        }
+                                        QuickTag::Tag(tag) => {
+                                            let runtime = this.host.runtime().clone();
+                                            this.run(
+                                                async move {
+                                                    runtime.toggle_thread_tag(thread, tag).await
+                                                },
+                                                "Could not tag thread",
+                                                cx,
+                                            );
+                                        }
+                                    }
+                                }))
+                        }),
+                )
                 .into_any_element()
         })
     }
@@ -367,22 +391,23 @@ impl Sidebar {
     /// tags that still exist, in the settings' order, or the eight color shortcuts when the
     /// setting is unset.
     fn quick_tags(&self, thread: ThreadId) -> Vec<QuickTagDot> {
-        let applied = |tag: TagId| {
-            self.data
-                .any_thread(thread)
-                .is_some_and(|row| row.tags.contains(&tag))
-        };
-        match &self.settings.list.favorite_tags {
-            Some(favorites) => favorites
-                .iter()
-                .filter_map(|id| self.data.tag(*id))
-                .map(|tag| QuickTagDot {
-                    target: QuickTag::Tag(tag.id),
-                    color: tag.color,
-                    name: tag.name.clone(),
-                    checked: applied(tag.id),
-                })
-                .collect(),
+        match self.settings.list.favorite_tags.as_deref() {
+            Some([]) => Vec::new(),
+            Some(favorites) => {
+                let catalog: HashMap<_, _> =
+                    self.data.tags.iter().map(|tag| (tag.id, tag)).collect();
+                let row = self.data.any_thread(thread);
+                favorites
+                    .iter()
+                    .filter_map(|id| catalog.get(id))
+                    .map(|tag| QuickTagDot {
+                        target: QuickTag::Tag(tag.id),
+                        color: tag.color,
+                        name: tag.name.clone(),
+                        checked: row.is_some_and(|row| row.tags.contains(&tag.id)),
+                    })
+                    .collect()
+            }
             None => TagColor::ALL
                 .into_iter()
                 .map(|tag| {

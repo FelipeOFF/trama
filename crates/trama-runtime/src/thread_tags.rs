@@ -87,6 +87,21 @@ impl Runtime {
         .await
     }
 
+    /// Toggles an existing tag on the thread, ignoring a tag that was deleted.
+    pub async fn toggle_thread_tag(
+        &self,
+        thread: ThreadId,
+        tag: TagId,
+    ) -> Result<(), RuntimeError> {
+        self.change_tags(move |db, events| {
+            if db.toggle_thread_tag(thread, tag)? {
+                threads_changed(events, [thread]);
+            }
+            Ok(())
+        })
+        .await
+    }
+
     /// Applies the tag to the thread, or takes it off.
     pub async fn set_thread_tag(
         &self,

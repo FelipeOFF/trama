@@ -529,6 +529,70 @@ fn the_favorite_tags_show_as_dots_in_their_order_and_toggle_the_tag(cx: &mut gpu
 }
 
 #[gpui::test]
+fn a_long_favorite_list_keeps_its_last_dot_clickable(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Fix the parser");
+    let favorites: Vec<_> = (1..=46)
+        .map(|i| {
+            create(&env, &format!("Favorite {i}"), TagColor::Blue)
+                .id
+                .to_string()
+        })
+        .collect();
+    set_favorites(&env, &serde_json::json!(favorites));
+    let (_window, cx) = env.open(cx);
+    open_menu(cx, thread);
+
+    let first = format!("quick-tag-{}", favorites.first().unwrap());
+    let last = format!("quick-tag-{}", favorites.last().unwrap());
+    let row = "quick-tag-row".to_owned();
+    until(cx, |cx| shows(cx, first.clone()) && shows(cx, row.clone()));
+    let row_bounds = bounds(cx, row.clone());
+    assert!(!shows(cx, last.clone()) || !row_bounds.contains(&bounds(cx, last.clone()).center()));
+    cx.simulate_event(gpui::ScrollEvent {
+        position: row_bounds.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-160.))),
+        modifiers: Modifiers::none(),
+        touch_phase: gpui::TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
+    });
+    until(cx, |cx| {
+        shows(cx, last.clone())
+            && bounds(cx, row.clone()).contains(&bounds(cx, last.clone()).center())
+    });
+    click(cx, &last);
+    until(cx, |cx| shows(cx, format!("{last}-checked")));
+    assert_eq!(names_of(&env, thread), ["Favorite 46"]);
+}
+
+#[gpui::test]
+fn a_favorite_click_toggles_the_tag_in_the_database_even_with_a_stale_dot(
+    cx: &mut gpui::TestAppContext,
+) {
+    let env = Env::new();
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Fix the parser");
+    let parser = create(&env, "Parser", TagColor::Orange);
+    set_favorites(&env, &serde_json::json!([parser.id.to_string()]));
+    let (_window, cx) = env.open(cx);
+    open_menu(cx, thread);
+    let selector = format!("quick-tag-{}", parser.id);
+    until(cx, |cx| shows(cx, selector.clone()));
+
+    let mut db = trama_db::Db::open(
+        &env.runtime().instance().database(),
+        trama_core::SystemClock,
+    )
+    .unwrap();
+    assert!(db.set_thread_tag(thread, parser.id, true).unwrap());
+    assert!(shows(cx, selector.clone()));
+    click(cx, &selector);
+
+    until(cx, |_| tags(&env).of(thread).is_empty());
+}
+
+#[gpui::test]
 fn null_keeps_the_color_shortcuts_an_empty_list_shows_no_dot_and_an_edit_shows_in_the_next_menu(
     cx: &mut gpui::TestAppContext,
 ) {

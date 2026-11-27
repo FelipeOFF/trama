@@ -224,6 +224,50 @@ async fn a_color_shortcut_gives_the_first_tag_of_the_color_or_a_new_one_named_af
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn toggling_a_tag_publishes_one_thread_change_and_ignores_a_deleted_tag() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let thread = env
+        .runtime
+        .create_thread_without_project()
+        .await
+        .unwrap()
+        .id;
+    let tag = env
+        .runtime
+        .create_tag("Parser", TagColor::Orange)
+        .await
+        .unwrap();
+    let mut events = env.runtime.subscribe();
+
+    for expected in [vec![tag.id], vec![]] {
+        env.runtime.toggle_thread_tag(thread, tag.id).await.unwrap();
+        assert_eq!(
+            env.runtime.thread_tags().await.unwrap().of(thread),
+            expected
+        );
+        assert_eq!(
+            events.try_recv().unwrap(),
+            InstanceEvent::ThreadChanged { thread }
+        );
+        assert!(events.try_recv().is_err());
+    }
+
+    env.runtime.delete_tag(tag.id).await.unwrap();
+    assert_eq!(events.try_recv().unwrap(), InstanceEvent::TagsChanged);
+    env.runtime.toggle_thread_tag(thread, tag.id).await.unwrap();
+    assert!(
+        env.runtime
+            .thread_tags()
+            .await
+            .unwrap()
+            .of(thread)
+            .is_empty()
+    );
+    assert!(events.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn apply_tags_to_subthreads_gives_every_thread_below_the_tags_of_the_thread() {
     let server = TestServer::start().await;
     let env = Env::new(&server).await;

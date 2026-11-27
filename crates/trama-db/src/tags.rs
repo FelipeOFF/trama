@@ -117,6 +117,13 @@ fn remove(tx: &Transaction<'_>, thread: ThreadId, tag: TagId) -> Result<bool, Db
     Ok(removed == 1)
 }
 
+fn toggle(tx: &Transaction<'_>, thread: ThreadId, tag: TagId, at: i64) -> Result<(), DbError> {
+    if !remove(tx, thread, tag)? {
+        apply(tx, thread, tag, at)?;
+    }
+    Ok(())
+}
+
 /// The first tag of the color, or a new one with a free name based on the color.
 fn color_tag(tx: &Transaction<'_>, color: TagColor, at: i64) -> Result<(Tag, bool), DbError> {
     let known = tags(tx)?;
@@ -222,15 +229,26 @@ impl Db {
         })
     }
 
+    /// Toggles an existing tag on the thread. Returns whether the thread changed.
+    pub fn toggle_thread_tag(&mut self, thread: ThreadId, tag: TagId) -> Result<bool, DbError> {
+        self.write(|tx, clock| {
+            load_thread(tx, thread)?;
+            match load_tag(tx, tag) {
+                Ok(_) => toggle(tx, thread, tag, clock.now().as_millis())?,
+                Err(DbError::NotFound { .. }) => return Ok(false),
+                Err(error) => return Err(error),
+            }
+            Ok(true)
+        })
+    }
+
     /// Toggles the first tag of the color on the thread. Returns whether it created a tag.
     pub fn toggle_color_tag(&mut self, thread: ThreadId, color: TagColor) -> Result<bool, DbError> {
         self.write(|tx, clock| {
             load_thread(tx, thread)?;
             let at = clock.now().as_millis();
             let (tag, created) = color_tag(tx, color, at)?;
-            if !remove(tx, thread, tag.id)? {
-                apply(tx, thread, tag.id, at)?;
-            }
+            toggle(tx, thread, tag.id, at)?;
             Ok(created)
         })
     }
