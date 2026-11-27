@@ -322,16 +322,7 @@ impl Sidebar {
                 "Could not clear merge indicators",
                 cx,
             ),
-            MenuItem::Archive => self.run_reporting(
-                async move { runtime.archive_thread(thread).await },
-                "Could not archive thread",
-                |sidebar, warnings, cx| {
-                    if !warnings.is_empty() {
-                        sidebar.notice("Archive", warnings.join("\n"), cx);
-                    }
-                },
-                cx,
-            ),
+            MenuItem::Archive => self.archive_thread(thread, cx),
             MenuItem::Unarchive => self.run_reporting(
                 async move { runtime.unarchive_thread(thread).await },
                 "Could not unarchive thread",
@@ -344,6 +335,20 @@ impl Sidebar {
             ),
             _ => {}
         }
+    }
+
+    pub(crate) fn archive_thread(&self, thread: ThreadId, cx: &Context<Self>) {
+        let runtime = self.host.runtime().clone();
+        self.run_reporting(
+            async move { runtime.archive_thread(thread).await },
+            "Could not archive thread",
+            |sidebar, warnings, cx| {
+                if !warnings.is_empty() {
+                    sidebar.notice("Archive", warnings.join("\n"), cx);
+                }
+            },
+            cx,
+        );
     }
 
     /// Runs a change of the thread on the runtime; a refusal shows in a notice with the title.

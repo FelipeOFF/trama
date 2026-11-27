@@ -300,6 +300,11 @@ impl TramaWindow {
                         this.sidebar
                             .update(cx, |sidebar, cx| sidebar.select(thread, cx));
                     }
+                    ThreadStoreEvent::ArchiveRequested => {
+                        let thread = store.read(cx).thread();
+                        this.sidebar
+                            .update(cx, |sidebar, cx| sidebar.archive_thread(thread, cx));
+                    }
                 },
             ),
         );

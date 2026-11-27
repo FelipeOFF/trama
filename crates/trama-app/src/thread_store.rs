@@ -233,6 +233,8 @@ pub enum ThreadStoreEvent {
     Forked,
     /// The origin needs to be visible to show why the fork was refused.
     ForkFailed,
+    /// The composer asked the sidebar to archive the thread.
+    ArchiveRequested,
 }
 
 impl gpui::EventEmitter<ThreadStoreEvent> for ThreadStore {}
@@ -415,28 +417,6 @@ impl ThreadStore {
                 })
                 .collect())
         })
-    }
-
-    /// Archives the thread, as the `/archive` command (#147); what the runtime warns of shows as
-    /// the thread's notice.
-    pub fn archive(&mut self, cx: &Context<Self>) {
-        let (runtime, thread) = (self.host.runtime().clone(), self.thread);
-        let archived = self
-            .host
-            .spawn(async move { runtime.archive_thread(thread).await });
-        cx.spawn(async move |this, cx| {
-            let archived = archived.await;
-            this.update(cx, |this, cx| match flatten(archived) {
-                Ok(warnings) if warnings.is_empty() => {}
-                Ok(warnings) => {
-                    this.notice = Some(warnings.join("\n"));
-                    cx.notify();
-                }
-                Err(error) => this.fail(&error, cx),
-            })
-            .ok();
-        })
-        .detach();
     }
 
     /// Reads the bytes of one of the thread's images.

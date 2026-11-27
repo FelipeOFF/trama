@@ -19,6 +19,7 @@ use crate::mention_picker::{
     TerminalChoice, Trigger, token_at,
 };
 use crate::style::{self, color};
+use crate::thread_store::ThreadStoreEvent;
 use crate::{
     MentionPickerCancel, MentionPickerConfirm, MentionPickerConfirmAndSend, MentionPickerInvoke,
     MentionPickerNext, MentionPickerPrev,
@@ -349,7 +350,9 @@ impl ThreadView {
         match command {
             Command::Fork => self.store.update(cx, |store, cx| store.fork(None, cx)),
             Command::Review => self.start_review(window, cx),
-            Command::Archive => self.store.update(cx, |store, cx| store.archive(cx)),
+            Command::Archive => self
+                .store
+                .update(cx, |_, cx| cx.emit(ThreadStoreEvent::ArchiveRequested)),
         }
     }
 
