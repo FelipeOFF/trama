@@ -610,6 +610,28 @@ fn nested_activity_moves_the_parent_in_time_but_does_not_change_its_creation() {
 }
 
 #[test]
+fn a_child_without_an_answer_does_not_move_its_parents_last_response() {
+    let (mut parent, mut child) = (unread_row(), unread_row());
+    parent.times.last_response = Some(Timestamp::from_millis(1_000));
+    child.depth = 1;
+    child.parent = Some(parent.id);
+    child.times.created = Timestamp::from_millis(1_795_608_000_000);
+    let data = SidebarData {
+        threads: vec![parent.clone(), child],
+        ..SidebarData::default()
+    };
+    let settings = ThreadListSettings {
+        group_by: GroupBy::Time,
+        sort_by: SortBy::LastResponse,
+        ..ThreadListSettings::default()
+    };
+    assert_eq!(
+        listed(&data, &settings, None),
+        [("January 1970".to_owned(), vec![parent.id])]
+    );
+}
+
+#[test]
 fn the_open_thread_stays_in_its_place_even_when_unread() {
     let (open, other) = (unread_row(), unread_row());
     let data = SidebarData {

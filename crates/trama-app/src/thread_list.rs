@@ -118,11 +118,13 @@ impl SortBy {
     /// The time the thread is ordered and grouped by. The manual order has none of its own, so
     /// the grouping by time uses the last prompt, as the reference ("Manual sorting rolls back to
     /// Last Prompted"). A thread not yet prompted or answered counts from its creation.
-    const fn time(self, node: &Node) -> Timestamp {
+    fn time(self, node: &Node) -> Timestamp {
         match self {
             Self::Creation => node.row.times.created,
-            Self::LastPrompted | Self::Manual => node.last_prompted,
-            Self::LastResponse => node.last_response,
+            Self::LastPrompted | Self::Manual => {
+                node.last_prompted.unwrap_or(node.row.times.created)
+            }
+            Self::LastResponse => node.last_response.unwrap_or(node.row.times.created),
         }
     }
 }
@@ -422,8 +424,8 @@ impl TimeBucket {
 pub struct Node {
     pub row: ThreadRow,
     pub children: Vec<Self>,
-    last_prompted: Timestamp,
-    last_response: Timestamp,
+    last_prompted: Option<Timestamp>,
+    last_response: Option<Timestamp>,
 }
 
 impl Node {
@@ -432,12 +434,14 @@ impl Node {
         // The reference uses activity in nested threads when ordering the top-level thread.
         let last_prompted = children
             .iter()
-            .map(|child| child.last_prompted)
-            .fold(times.last_prompted.unwrap_or(times.created), Ord::max);
+            .filter_map(|child| child.last_prompted)
+            .chain(times.last_prompted)
+            .max();
         let last_response = children
             .iter()
-            .map(|child| child.last_response)
-            .fold(times.last_response.unwrap_or(times.created), Ord::max);
+            .filter_map(|child| child.last_response)
+            .chain(times.last_response)
+            .max();
         Self {
             row: row.clone(),
             children,
@@ -544,11 +548,13 @@ pub fn sections(
     let mut loose = forest(&data.threads, settings.subthreads);
     let mut pinned = Vec::new();
     let mut unread = Vec::new();
+    let mut bookmarked = Vec::new();
     for list in projects
         .iter_mut()
         .map(|(_, _, threads)| threads)
         .chain(std::iter::once(&mut loose))
     {
+        collect_bookmarks(list, &mut bookmarked);
         pinned.extend(take(list, &|row| row.marks.pinned));
         if settings.unread_section {
             unread.extend(take(list, &|row| {
@@ -556,12 +562,6 @@ pub fn sections(
             }));
         }
     }
-    let bookmarked: Vec<Node> = data
-        .all_threads()
-        .filter(|row| row.marks.bookmarked && settings.subthreads.shows(row.kind))
-        .map(|row| Node::new(row, Vec::new()))
-        .collect();
-
     let mut sections = vec![
         Section::new(PINNED_GROUP, "Pinned", SectionKind::Pinned).with_list({
             sort_list(&mut pinned, sort, true, true);
@@ -625,6 +625,15 @@ pub fn sections(
     sections
 }
 
+fn collect_bookmarks(nodes: &[Node], bookmarks: &mut Vec<Node>) {
+    for node in nodes {
+        if node.row.marks.bookmarked {
+            bookmarks.push(Node::new(&node.row, Vec::new()));
+        }
+        collect_bookmarks(&node.children, bookmarks);
+    }
+}
+
 /// The trees of a list where each child thread comes right below its parent, one level deeper,
 /// without the child threads of a hidden kind and the threads below them.
 fn forest(rows: &[ThreadRow], shown: SubthreadVisibility) -> Vec<Node> {
@@ -671,16 +680,18 @@ fn take(nodes: &mut Vec<Node>, matches: &dyn Fn(&ThreadRow) -> bool) -> Vec<Node
 
 /// The trees in the order of `sort`.
 ///
-/// Top-level threads go newest first by its time; child threads keep the order of their creation
-/// (H11). In the manual order, the threads the person dragged follow their places, and the others
-/// keep theirs: a new top-level thread on top, a new child below its siblings.
+/// Threads go newest first by activity. In Creation Time, child threads keep their creation
+/// sequence (H11). In the manual order, the threads the person dragged follow their places, and
+/// the others keep theirs: a new top-level thread on top, a new child below its siblings.
 pub fn sorted(mut nodes: Vec<Node>, sort: SortBy) -> Vec<Node> {
     sort_list(&mut nodes, sort, true, false);
     nodes
 }
 
 fn sort_list(nodes: &mut [Node], sort: SortBy, top: bool, pinned: bool) {
-    if top && sort != SortBy::Manual {
+    if matches!(sort, SortBy::LastPrompted | SortBy::LastResponse)
+        || top && sort == SortBy::Creation
+    {
         nodes.sort_by_key(|node| std::cmp::Reverse(sort.time(node)));
     }
     if pinned || sort == SortBy::Manual {

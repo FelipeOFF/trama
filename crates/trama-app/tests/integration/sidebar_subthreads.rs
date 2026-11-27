@@ -14,7 +14,7 @@ use trama_app::sidebar::Row;
 use trama_app::sidebar_data::{Marks, SidebarData, ThreadRow, Times};
 use trama_app::sidebar_settings::SidebarSettings;
 use trama_app::thread_list::{
-    self, Flat, SubthreadFilter, SubthreadVisibility, ThreadListSettings,
+    self, Flat, SortBy, SubthreadFilter, SubthreadVisibility, ThreadListSettings,
 };
 use trama_core::{ThreadId, ThreadStatus, Timestamp};
 use trama_runtime::ChildKind;
@@ -70,6 +70,7 @@ fn a_hidden_kind_of_child_thread_leaves_the_sidebar_with_the_threads_below_it() 
     );
     let mut nested = row(below_plain, Some(plain), Some(ChildKind::Subagent));
     nested.depth = 2;
+    nested.marks.bookmarked = true;
     let mut bookmarked = row(review, Some(parent), Some(ChildKind::Review));
     bookmarked.marks.bookmarked = true;
     let data = SidebarData {
@@ -99,6 +100,11 @@ fn a_hidden_kind_of_child_thread_leaves_the_sidebar_with_the_threads_below_it() 
         listed(&data, &settings),
         [(parent, 0, true), (review, 1, false), (subagent, 1, false)]
     );
+    let now: jiff::Zoned = "2026-11-25T12:00:00+00:00[UTC]".parse().unwrap();
+    let sections = thread_list::sections(&data, &settings, None, None, &now);
+    let bookmarks = &sections[0];
+    assert_eq!(bookmarks.label, "Bookmarks");
+    assert_eq!(thread_list::ids(&bookmarks.blocks[0].threads), [review]);
 
     settings.subthreads = SubthreadVisibility::default()
         .with(SubthreadFilter::Reviews, false)
@@ -107,7 +113,6 @@ fn a_hidden_kind_of_child_thread_leaves_the_sidebar_with_the_threads_below_it() 
         listed(&data, &settings),
         [(parent, 0, true), (plain, 1, false)]
     );
-    let now: jiff::Zoned = "2026-11-25T12:00:00+00:00[UTC]".parse().unwrap();
     let labels: Vec<String> = thread_list::sections(&data, &settings, None, None, &now)
         .into_iter()
         .map(|section| section.label)
@@ -132,11 +137,13 @@ fn the_limit_of_children_cuts_each_parent_in_its_order_until_show_more() {
             .iter()
             .map(|child| row(*child, Some(parent), Some(ChildKind::Plain))),
     );
+    rows[6].times.last_response = Some(Timestamp::from_millis(2_000));
     let data = SidebarData {
         threads: rows,
         ..SidebarData::default()
     };
     let settings = ThreadListSettings {
+        sort_by: SortBy::LastResponse,
         subthreads_per_thread: Some(5),
         ..ThreadListSettings::default()
     };
@@ -164,7 +171,8 @@ fn the_limit_of_children_cuts_each_parent_in_its_order_until_show_more() {
         })
         .collect();
     assert_eq!(threads[0], parent);
-    assert_eq!(threads[1..], children[..5]);
+    assert_eq!(threads[1], children[5]);
+    assert_eq!(threads[2..], children[..4]);
     assert_eq!(
         cut.last(),
         Some(&Flat::MoreChildren {
