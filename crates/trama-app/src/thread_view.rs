@@ -37,6 +37,7 @@ use ui::{ContextMenu, PopoverMenu, PopoverMenuHandle};
 use crate::attention::{RequestCard, usage_limit_notice};
 use crate::composer;
 use crate::composer_settings::{self, ImageDisplay, modifier_label};
+use crate::drawing::{self, DrawingKey, DrawingKind, Drawn};
 use crate::highlight;
 use crate::markdown::{Preview, caret_line, preview_sections, web_link_at};
 use crate::mention_picker::{Picker, SkillChoice};
@@ -72,6 +73,11 @@ const THUMBNAIL_WIDTH: f32 = 180.0;
 const PROSE_FONT: &str = ".ZedSans";
 const CODE_FONT: &str = ".ZedMono";
 const PROSE_FONT_SIZE: f32 = 15.0;
+/// The height of a line of prose, which the blocks' rows are counted in.
+const PROSE_LINE_HEIGHT: f32 = PROSE_FONT_SIZE * 1.4;
+/// The widest and tallest a diagram or a formula is shown; a larger one shrinks to fit.
+const DRAWING_WIDTH: f32 = 640.0;
+const DRAWING_HEIGHT: f32 = 480.0;
 const CODE_FONT_SIZE: f32 = 13.0;
 
 /// Tags the folds that hide markdown markers, so a new pass removes only them.
@@ -155,6 +161,10 @@ pub struct ThreadView {
     /// The images the person folded or unfolded, by source; the others follow the setting.
     folded: HashMap<String, HashMap<usize, bool>>,
     image_display: ImageDisplay,
+    /// The Mermaid diagrams and the formulas of the document (#148), drawn or being drawn.
+    drawings: HashMap<DrawingKey, Drawn>,
+    /// The diagrams the person switched to their source.
+    drawing_sources: HashSet<String>,
     paste_attachment_chars: usize,
     blocks: Vec<CustomBlockId>,
     /// The text and caret line of the last markdown pass, so a pass runs only on a change.
@@ -279,6 +289,8 @@ impl ThreadView {
             send_after_image_save: None,
             folded: HashMap::new(),
             image_display,
+            drawings: HashMap::new(),
+            drawing_sources: HashSet::new(),
             paste_attachment_chars,
             blocks: Vec::new(),
             rendered: None,
@@ -880,6 +892,97 @@ impl ThreadView {
         }
     }
 
+    /// Draws the diagrams and formulas the document shows, and lets go of the ones it no longer
+    /// shows.
+    fn draw(&mut self, keys: Vec<DrawingKey>, window: &mut Window, cx: &mut Context<Self>) {
+        let shown: HashSet<&DrawingKey> = keys.iter().collect();
+        let gone: Vec<DrawingKey> = self
+            .drawings
+            .keys()
+            .filter(|key| !shown.contains(key))
+            .cloned()
+            .collect();
+        for key in gone {
+            if let Some(Drawn::Ready(image)) = self.drawings.remove(&key) {
+                cx.drop_image(image, Some(window));
+            }
+        }
+        let missing: Vec<DrawingKey> = keys
+            .into_iter()
+            .filter(|key| !self.drawings.contains_key(key))
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        let theme = drawing::mermaid_theme(cx);
+        for key in missing {
+            self.drawings.insert(key.clone(), Drawn::Pending);
+            let renderer = cx.svg_renderer();
+            let theme = theme.clone();
+            cx.spawn_in(window, async move |this, cx| {
+                let job = key.clone();
+                let drawn = cx
+                    .background_spawn(async move {
+                        // A source the renderers choke on is shown as code, not a crash.
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            drawing::svg(&job, &theme)
+                                .and_then(|svg| drawing::rasterize(&renderer, &svg))
+                        }))
+                        .unwrap_or_else(|_| Err("the renderer panicked".to_owned()))
+                    })
+                    .await;
+                this.update_in(cx, |this, window, cx| {
+                    let drawn = match drawn {
+                        Ok(image) => Drawn::Ready(image),
+                        Err(error) => {
+                            tracing::debug!(%error, kind = ?key.kind, "a drawing did not render");
+                            Drawn::Failed(error)
+                        }
+                    };
+                    // A drawing the document dropped meanwhile is not kept.
+                    if let Some(slot) = this.drawings.get_mut(&key) {
+                        *slot = drawn;
+                        this.rendered = None;
+                        this.render_markdown(window, cx);
+                        cx.notify();
+                    } else if let Drawn::Ready(image) = drawn {
+                        cx.drop_image(image, Some(window));
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
+    }
+
+    /// How many diagrams and formulas of the document are still being drawn.
+    pub fn pending_drawings(&self) -> usize {
+        self.drawings
+            .values()
+            .filter(|drawn| matches!(drawn, Drawn::Pending))
+            .count()
+    }
+
+    /// Switches a diagram between its drawing ("Preview") and its source ("Source").
+    pub fn show_drawing_source(
+        &mut self,
+        source: &str,
+        show: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = if show {
+            self.drawing_sources.insert(source.to_owned())
+        } else {
+            self.drawing_sources.remove(source)
+        };
+        if changed {
+            self.rendered = None;
+            self.render_markdown(window, cx);
+            cx.notify();
+        }
+    }
+
     /// Opens or folds the thinking or the group of actions with the key.
     pub fn toggle_fold(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         let open = self
@@ -1263,6 +1366,7 @@ impl ThreadView {
             .filter(|source| !self.images.contains_key(source))
             .collect();
         self.load_images(missing, window, cx);
+        self.draw(drawing_keys(&text, &plan), window, cx);
         let blocks = self.blocks(&document, &text, &plan, draft_start, cx);
         let mut terminals = Vec::new();
         for (index, (_, kind)) in blocks.iter().enumerate() {
@@ -1362,15 +1466,74 @@ impl ThreadView {
             blocks.push((line.clone(), BlockKind::Attachment(label)));
         }
         let syntax = cx.theme().syntax().clone();
+        let mut drawn = HashMap::new();
+        let mut code_blocks = 0;
+        let mut code = |code: String, highlights| {
+            code_blocks += 1;
+            BlockKind::Code {
+                code,
+                highlights,
+                occurrence: code_blocks - 1,
+            }
+        };
         for block in &plan.code_blocks {
-            let code = text[block.code.clone()].to_owned();
-            let highlights = highlight::highlights(&code, &block.language, &syntax);
-            blocks.push((block.lines.clone(), BlockKind::Code { code, highlights }));
+            let source = text[block.code.clone()].to_owned();
+            let highlights = highlight::highlights(&source, &block.language, &syntax);
+            let kind = if drawing::is_mermaid(&block.language) {
+                self.drawn_block(DrawingKind::Mermaid, &source, &highlights, &mut drawn, cx)
+            } else {
+                None
+            };
+            blocks.push((
+                block.lines.clone(),
+                kind.unwrap_or_else(|| code(source, highlights)),
+            ));
+        }
+        for formula in &plan.formulas {
+            let latex = text[formula.formula.clone()].to_owned();
+            let kind = self.drawn_block(DrawingKind::Math, &latex, &[], &mut drawn, cx);
+            blocks.push((
+                formula.lines.clone(),
+                kind.unwrap_or_else(|| code(latex, Vec::new())),
+            ));
         }
         for table in &plan.tables {
             blocks.push((table.lines.clone(), BlockKind::Table(table.rows.clone())));
         }
         blocks
+    }
+
+    /// The block of a diagram or a formula once it is drawn; before that, or when it does not
+    /// draw, the caller shows it as code. `occurrences` counts the drawings of each kind, for
+    /// their selectors.
+    fn drawn_block(
+        &self,
+        kind: DrawingKind,
+        source: &str,
+        highlights: &[(Range<usize>, HighlightStyle)],
+        occurrences: &mut HashMap<DrawingKind, usize>,
+        cx: &Context<Self>,
+    ) -> Option<BlockKind> {
+        let key = DrawingKey {
+            kind,
+            source: source.to_owned(),
+        };
+        let Some(Drawn::Ready(image)) = self.drawings.get(&key) else {
+            return None;
+        };
+        let occurrence = occurrences.entry(kind).or_insert(0);
+        let block = BlockKind::Drawing(ShownDrawing {
+            kind,
+            image: image.clone(),
+            size: drawing::display_size(image, DRAWING_WIDTH, DRAWING_HEIGHT),
+            showing_source: self.drawing_sources.contains(source),
+            source: key.source,
+            highlights: highlights.to_vec(),
+            occurrence: *occurrence,
+            view: cx.entity().downgrade(),
+        });
+        *occurrence += 1;
+        Some(block)
     }
 
     /// The reference's warning while the person edits an earlier prompt.
@@ -1904,11 +2067,72 @@ enum BlockKind {
     Code {
         code: String,
         highlights: Vec<(Range<usize>, HighlightStyle)>,
+        /// Which code block of the document it is, for its selector.
+        occurrence: usize,
     },
     Table(Vec<Vec<String>>),
+    /// A drawn Mermaid diagram or formula (#148).
+    Drawing(ShownDrawing),
     Transcript(Block, WeakEntity<ThreadView>, Option<Entity<RequestForm>>),
     /// An inline terminal of the thread (#146).
     Terminal(Entity<InlineTerminal>),
+}
+
+/// A drawn diagram or formula as the transcript shows it.
+#[derive(Clone)]
+struct ShownDrawing {
+    kind: DrawingKind,
+    image: Arc<gpui::RenderImage>,
+    size: gpui::Size<Pixels>,
+    /// Whether a diagram shows its source, under the "Source" tab.
+    showing_source: bool,
+    source: String,
+    highlights: Vec<(Range<usize>, HighlightStyle)>,
+    occurrence: usize,
+    view: WeakEntity<ThreadView>,
+}
+
+impl ShownDrawing {
+    /// The rows it takes: the tabs of a diagram, and its image or its source with the padding.
+    fn rows(&self) -> u32 {
+        let tabs = u32::from(self.kind == DrawingKind::Mermaid);
+        let body = if self.showing_source {
+            u32::try_from(self.source.lines().count()).unwrap_or(0) + 1
+        } else {
+            let height = f32::from(self.size.height) + PROSE_LINE_HEIGHT / 2.0;
+            // The quotient is a small positive row count.
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let rows = (height / PROSE_LINE_HEIGHT).ceil() as u32;
+            rows.max(1)
+        };
+        tabs + body
+    }
+
+    /// The debug selector of its image: the first of a kind is plain, the next ones are numbered.
+    fn selector(&self, name: &str) -> String {
+        if self.occurrence == 0 {
+            name.to_owned()
+        } else {
+            format!("{name}-{}", self.occurrence + 1)
+        }
+    }
+}
+
+/// The diagrams and formulas the preview shows drawn.
+fn drawing_keys(text: &str, plan: &Preview) -> Vec<DrawingKey> {
+    let diagrams = plan
+        .code_blocks
+        .iter()
+        .filter(|block| drawing::is_mermaid(&block.language))
+        .map(|block| DrawingKey {
+            kind: DrawingKind::Mermaid,
+            source: text[block.code.clone()].to_owned(),
+        });
+    let formulas = plan.formulas.iter().map(|formula| DrawingKey {
+        kind: DrawingKind::Math,
+        source: text[formula.formula.clone()].to_owned(),
+    });
+    diagrams.chain(formulas).collect()
 }
 
 fn transcript_editor(
@@ -2044,15 +2268,24 @@ fn block_properties(
             1,
             Arc::new(move |cx: &mut BlockContext| render_attachment(&label, cx)),
         ),
-        BlockKind::Code { code, highlights } => (
+        BlockKind::Code {
+            code,
+            highlights,
+            occurrence,
+        } => (
             replace,
             u32::try_from(code.lines().count()).unwrap_or(0) + 1,
-            Arc::new(move |cx: &mut BlockContext| render_code(&code, &highlights, cx)),
+            Arc::new(move |cx: &mut BlockContext| render_code(&code, &highlights, occurrence, cx)),
         ),
         BlockKind::Table(rows) => (
             replace,
             u32::try_from(rows.len()).unwrap_or(0) + 1,
             Arc::new(move |cx: &mut BlockContext| render_table(&rows, cx)),
+        ),
+        BlockKind::Drawing(shown) => (
+            replace,
+            shown.rows(),
+            Arc::new(move |cx: &mut BlockContext| render_drawing(&shown, cx)),
         ),
         BlockKind::Terminal(terminal) => (
             BlockPlacement::Below(range.start),
@@ -2307,6 +2540,7 @@ pub const UNSUPPORTED_IMAGE: &str = "Only PNG, JPEG, GIF and WebP images can be 
 fn render_code(
     code: &str,
     highlights: &[(Range<usize>, HighlightStyle)],
+    occurrence: usize,
     cx: &mut BlockContext,
 ) -> AnyElement {
     let line_height = cx.line_height;
@@ -2317,7 +2551,13 @@ fn render_code(
         .h_full()
         .child(
             div()
-                .debug_selector(|| "code-block".into())
+                .debug_selector(move || {
+                    if occurrence == 0 {
+                        "code-block".to_owned()
+                    } else {
+                        format!("code-block-{}", occurrence + 1)
+                    }
+                })
                 .size_full()
                 .px_3()
                 .py(line_height / 4.)
@@ -2332,6 +2572,91 @@ fn render_code(
                 .text_color(color(style::TEXT))
                 .child(StyledText::new(code.to_owned()).with_highlights(highlights.to_vec())),
         )
+        .into_any_element()
+}
+
+/// A drawn diagram or formula. A diagram has the reference's "Preview" and "Source" tabs.
+fn render_drawing(shown: &ShownDrawing, cx: &mut BlockContext) -> AnyElement {
+    let line_height = cx.line_height;
+    let tab = |label: &'static str, source: bool| {
+        let view = shown.view.clone();
+        let diagram = shown.source.clone();
+        let selected = shown.showing_source == source;
+        let name = if source {
+            "mermaid-source-tab"
+        } else {
+            "mermaid-preview-tab"
+        };
+        div()
+            .debug_selector({
+                let selector = shown.selector(name);
+                move || selector
+            })
+            .child(
+                Button::new(
+                    ElementId::Name(format!("{name}-{}", shown.occurrence).into()),
+                    label,
+                )
+                .label_size(LabelSize::Small)
+                .size(ButtonSize::Compact)
+                .toggle_state(selected)
+                .on_click(move |_, window, cx| {
+                    view.update(cx, |view, cx| {
+                        view.show_drawing_source(&diagram, source, window, cx);
+                    })
+                    .ok();
+                }),
+            )
+    };
+    let body = if shown.showing_source {
+        div()
+            .debug_selector({
+                let selector = shown.selector("mermaid-source");
+                move || selector
+            })
+            .w_full()
+            .flex_1()
+            .px_3()
+            .py(line_height / 4.)
+            .overflow_hidden()
+            .rounded_md()
+            .border_1()
+            .border_color(color(style::BORDER))
+            .bg(color(style::CODE_BACKGROUND))
+            .font_family(CODE_FONT)
+            .text_size(px(CODE_FONT_SIZE))
+            .line_height(line_height)
+            .text_color(color(style::TEXT))
+            .child(StyledText::new(shown.source.clone()).with_highlights(shown.highlights.clone()))
+            .into_any_element()
+    } else {
+        let name = match shown.kind {
+            DrawingKind::Mermaid => "mermaid-diagram",
+            DrawingKind::Math => "math-formula",
+        };
+        img(shown.image.clone())
+            .debug_selector({
+                let selector = shown.selector(name);
+                move || selector
+            })
+            .w(shown.size.width)
+            .h(shown.size.height)
+            .into_any_element()
+    };
+    v_flex()
+        .pl(cx.margins.gutter.full_width())
+        .pr_4()
+        .h_full()
+        .when(shown.kind == DrawingKind::Mermaid, |this| {
+            this.child(
+                h_flex()
+                    .h(line_height)
+                    .gap_0p5()
+                    .child(tab("Preview", false))
+                    .child(tab("Source", true)),
+            )
+        })
+        .child(div().flex_1().py(line_height / 4.).child(body))
         .into_any_element()
 }
 

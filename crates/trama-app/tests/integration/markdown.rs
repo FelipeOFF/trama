@@ -1,5 +1,5 @@
 use trama_app::markdown::{
-    Decoration, RenderedCode, RenderedHeading, RenderedTable, decorations, preview,
+    Decoration, RenderedCode, RenderedHeading, RenderedMath, RenderedTable, decorations, preview,
     preview_outside, preview_sections, web_link_at,
 };
 
@@ -271,4 +271,56 @@ fn an_attachment_line_becomes_one_chip_with_its_label_and_a_link_stays_a_link() 
     let plan = preview(text, 0);
     assert_eq!(plan.attachments, vec![(4..54, 5..31)]);
     assert_eq!(plan.links.len(), 1);
+}
+
+#[test]
+fn a_display_formula_between_dollar_lines_takes_its_lines_and_its_latex() {
+    let text = "intro\n$$\n\\frac{a}{b}\n$$\nafter";
+
+    assert_eq!(
+        decorations(text),
+        vec![Decoration::Math {
+            lines: 6..23,
+            formula: 9..20,
+        }]
+    );
+}
+
+#[test]
+fn a_one_line_formula_and_a_bracket_formula_are_formulas_too() {
+    let text = "$$ x^2 $$\n\\[\ny\n\\]";
+
+    assert_eq!(
+        decorations(text),
+        vec![
+            Decoration::Math {
+                lines: 0..9,
+                formula: 3..6,
+            },
+            Decoration::Math {
+                lines: 10..17,
+                formula: 13..14,
+            },
+        ]
+    );
+}
+
+#[test]
+fn an_unclosed_formula_and_inline_dollars_stay_text() {
+    assert!(decorations("$$\nstill typing").is_empty());
+    assert!(decorations("costs $5 or $6").is_empty());
+}
+
+#[test]
+fn a_formula_away_from_the_caret_is_rendered_and_under_it_shows_its_source() {
+    let text = "$$\nx\n$$\nend";
+
+    assert_eq!(
+        preview(text, text.len()).formulas,
+        vec![RenderedMath {
+            lines: 0..7,
+            formula: 3..4,
+        }]
+    );
+    assert!(preview(text, 3).formulas.is_empty());
 }

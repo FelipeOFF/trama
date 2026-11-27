@@ -61,6 +61,12 @@ pub enum Decoration {
         lines: Range<usize>,
         rows: Vec<Vec<String>>,
     },
+    /// A display formula: its lines, from `$$` (or `\[`) to `$$` (or `\]`), and its LaTeX. As
+    /// in the reference, only these blocks are drawn; a `$` inside a line stays text.
+    Math {
+        lines: Range<usize>,
+        formula: Range<usize>,
+    },
 }
 
 /// Reads `text` line by line and returns its decorations in text order.
@@ -89,6 +95,9 @@ fn decorations_in(text: &str, section: Range<usize>) -> Vec<Decoration> {
         let (start, line) = lines[index];
         if let Some((block, next)) = code_block(section.end, &lines, index) {
             found.push(block);
+            index = next;
+        } else if let Some((formula, next)) = math_block(&lines, index) {
+            found.push(formula);
             index = next;
         } else if let Some((table, next)) = table(&lines, index) {
             found.push(table);
@@ -140,6 +149,50 @@ fn code_block(end: usize, lines: &[(usize, &str)], index: usize) -> Option<(Deco
             code: code_start..code_end,
         },
         next,
+    ))
+}
+
+/// The delimiters of a display formula: `$$ … $$` and `\[ … \]`.
+const MATH_DELIMITERS: [(&str, &str); 2] = [("$$", "$$"), ("\\[", "\\]")];
+
+/// A display formula that opens at the line, and the line after it: on one line, as
+/// `$$ x $$`, or from a line with only the opening delimiter to one with only the closing one.
+/// A formula that never closes stays text.
+fn math_block(lines: &[(usize, &str)], index: usize) -> Option<(Decoration, usize)> {
+    let (start, line) = lines[index];
+    let trimmed = line.trim();
+    let indent = line.len() - line.trim_start().len();
+    let (open, close) = MATH_DELIMITERS
+        .into_iter()
+        .find(|(open, _)| trimmed.starts_with(open))?;
+    if trimmed == open {
+        let last = lines[index + 1..]
+            .iter()
+            .position(|(_, line)| line.trim() == close)
+            .map(|offset| index + 1 + offset)?;
+        let (close_start, close_line) = lines[last];
+        let formula_start = start + line.len() + 1;
+        let formula = formula_start..close_start.saturating_sub(1).max(formula_start);
+        return Some((
+            Decoration::Math {
+                lines: start..close_start + close_line.len(),
+                formula,
+            },
+            last + 1,
+        ));
+    }
+    let inner = trimmed.strip_prefix(open)?.strip_suffix(close)?;
+    let content = inner.trim();
+    if content.is_empty() {
+        return None;
+    }
+    let content_start = start + indent + open.len() + (inner.len() - inner.trim_start().len());
+    Some((
+        Decoration::Math {
+            lines: start..start + line.len(),
+            formula: content_start..content_start + content.len(),
+        },
+        index + 1,
     ))
 }
 
@@ -321,6 +374,13 @@ pub struct RenderedCode {
     pub code: Range<usize>,
 }
 
+/// A display formula shown drawn: the lines it replaces and its LaTeX.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RenderedMath {
+    pub lines: Range<usize>,
+    pub formula: Range<usize>,
+}
+
 /// A table shown rendered: the lines it replaces and the cells, the header row first.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RenderedTable {
@@ -354,6 +414,8 @@ pub struct Preview {
     pub attachments: Vec<(Range<usize>, Range<usize>)>,
     pub code_blocks: Vec<RenderedCode>,
     pub tables: Vec<RenderedTable>,
+    /// Display formulas, drawn.
+    pub formulas: Vec<RenderedMath>,
 }
 
 pub fn preview(text: &str, caret: usize) -> Preview {
@@ -427,7 +489,9 @@ fn extent_of(decoration: &Decoration) -> Range<usize> {
         | Decoration::Code { span, .. }
         | Decoration::Link { span, .. } => span.start..span.start,
         Decoration::Bullet { marker } => marker.start..marker.start,
-        Decoration::CodeBlock { lines, .. } | Decoration::Table { lines, .. } => lines.clone(),
+        Decoration::CodeBlock { lines, .. }
+        | Decoration::Table { lines, .. }
+        | Decoration::Math { lines, .. } => lines.clone(),
     }
 }
 
@@ -463,7 +527,8 @@ impl Preview {
     /// Adds a decoration that takes lines of its own or opens one.
     fn add_block(&mut self, decoration: Decoration, editing: bool) {
         match decoration {
-            Decoration::Bullet { .. } | Decoration::Table { .. } if editing => {}
+            Decoration::Bullet { .. } | Decoration::Table { .. } | Decoration::Math { .. }
+                if editing => {}
             Decoration::Bullet { marker } => self.bullets.push(marker),
             Decoration::Image { line, .. } => self.images.push(line),
             Decoration::Attachment { line, label } => self.attachments.push((line, label)),
@@ -478,6 +543,9 @@ impl Preview {
                 code,
             }),
             Decoration::Table { lines, rows } => self.tables.push(RenderedTable { lines, rows }),
+            Decoration::Math { lines, formula } => {
+                self.formulas.push(RenderedMath { lines, formula });
+            }
             // `add` takes the headings and the inline spans.
             Decoration::Heading { .. }
             | Decoration::Strong { .. }

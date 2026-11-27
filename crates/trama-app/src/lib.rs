@@ -6,6 +6,7 @@ pub mod account;
 pub mod attention;
 pub mod composer;
 pub mod composer_settings;
+pub mod drawing;
 pub mod highlight;
 pub mod host;
 pub mod inbox;

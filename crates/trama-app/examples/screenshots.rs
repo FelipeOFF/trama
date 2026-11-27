@@ -69,7 +69,7 @@ use trama_db::Db;
 use trama_runtime::{Instance, Options, Prompt};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 42] = [
+const SCREENS: [&str; 45] = [
     "empty-state",
     "thread",
     "composer",
@@ -112,6 +112,9 @@ const SCREENS: [&str; 42] = [
     "background-terminals-menu",
     "mention-picker",
     "slash-picker",
+    "drawing",
+    "drawing-source",
+    "drawing-invalid",
 ];
 
 /// How long the script waits for the window before giving up.
@@ -210,6 +213,7 @@ fn run() -> Result<()> {
     new_thread_in_screens(&mut cx, window, &out)?;
     terminal_screens(&mut cx, window, &out)?;
     prefix_screens(&mut cx, window, &out)?;
+    drawing_screens(&mut cx, window, &host, &tokio, &server, &seeded, &out)?;
     drop(handle);
     for name in SCREENS {
         println!("{}", out.join(format!("{name}.png")).display());
@@ -1004,6 +1008,87 @@ fn prefix_screens(
     wait(cx, window, |window, cx| shows(window, cx, "/release-notes"))?;
     save(cx, window, &out.join("slash-picker.png"))?;
     draft(cx, "")?;
+    Ok(())
+}
+
+/// The diagram of the drawing screens' answer.
+const DIAGRAM: &str = "flowchart LR\n  Draft --> Review --> Merge\n  Review -->|changes| Draft";
+
+/// The drawn blocks of the transcript (#148): an answer with a Mermaid diagram and a display
+/// formula, the diagram under its "Source" tab, and an answer whose diagram and formula do not
+/// draw, shown as code.
+fn drawing_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    host: &Arc<Host>,
+    tokio: &tokio::runtime::Runtime,
+    server: &TestServer,
+    seeded: &Seeded,
+    out: &Path,
+) -> Result<()> {
+    let thread = seeded.without_project;
+    let prompt = |text: &'static str| -> Result<()> {
+        let runtime = host.runtime().clone();
+        let sent = tokio.block_on(host.spawn(async move {
+            runtime
+                .prompt_thread(
+                    thread,
+                    Prompt::text(text).with_model(trama_runtime::ModelSpec::new(
+                        "anthropic",
+                        "claude-opus-5-5",
+                    )),
+                )
+                .await
+        }))??;
+        if let trama_runtime::Sent::Started(mut handle) = sent {
+            tokio.block_on(async { while handle.next_event().await.is_some() {} });
+        }
+        Ok(())
+    };
+    let settled = |window: &TramaWindow, cx: &gpui::App, last: &str| {
+        window.thread_view().is_some_and(|view| {
+            let view = view.read(cx);
+            let store = view.store().read(cx);
+            store.thread() == thread
+                && store.loaded()
+                && view.document().text.contains(last)
+                && view.pending_drawings() == 0
+        })
+    };
+    server.reply(answer(&format!(
+        "The review loop:\n\n```mermaid\n{DIAGRAM}\n```\n\nAnd the share of the work each \
+         review takes:\n\n$$\nr = \\frac{{1}}{{n}}\\sum_{{i=1}}^{{n}} \\frac{{t_i}}{{T}}\n$$\n\nBoth \
+         stay in the transcript as source."
+    )));
+    prompt("Draw the review loop")?;
+    window.update(cx, |window, _, cx| {
+        window
+            .sidebar()
+            .update(cx, |sidebar, cx| sidebar.select(thread, cx));
+    })?;
+    wait(cx, window, |window, cx| settled(window, cx, "as source."))?;
+    save(cx, window, &out.join("drawing.png"))?;
+    let show_source = |cx: &mut VisualTestAppContext, show: bool| {
+        window.update(cx, |window, native, cx| {
+            if let Some(view) = window.thread_view() {
+                view.update(cx, |view, cx| {
+                    view.show_drawing_source(DIAGRAM, show, native, cx);
+                });
+            }
+        })
+    };
+    show_source(cx, true)?;
+    wait(cx, window, |window, cx| settled(window, cx, "as source."))?;
+    save(cx, window, &out.join("drawing-source.png"))?;
+    show_source(cx, false)?;
+    server.reply(answer(
+        "This one does not draw:\n\n```mermaid\nflowchart LR\n  Draft -->\n```\n\n$$\n\\frac{1}{\n$$\n\nSo it stays code.",
+    ));
+    prompt("Draw a broken one")?;
+    wait(cx, window, |window, cx| {
+        settled(window, cx, "So it stays code.")
+    })?;
+    save(cx, window, &out.join("drawing-invalid.png"))?;
     Ok(())
 }
 

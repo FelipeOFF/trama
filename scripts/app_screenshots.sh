@@ -22,7 +22,9 @@
 # empty thread it opens in the project, and the inline terminal (#146): a shell in the
 # transcript, then in the background with the composer bar's "Running Terminals" menu and the
 # count in the sidebar, and the composer's prefixes (#147): the `@` picker with the checkout's
-# files, the terminals and the skills, and the `/` picker with the commands and the skills, from
+# files, the terminals and the skills, and the `/` picker with the commands and the skills, and
+# the drawn blocks of the transcript (#148): a Mermaid diagram and a display formula, the diagram
+# under its "Source" tab, and a diagram and a formula that do not draw, shown as code, from
 # sample data in a temporary instance (never
 # ~/.trama). The request comes from a turn on a local
 # fake provider, with no network.

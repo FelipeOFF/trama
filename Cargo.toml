@@ -43,6 +43,10 @@ gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "d01b134c
 icons = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
 language = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
 menu = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
+# The transcript's Mermaid diagrams (#148, L36): Zed's crate over `merman` (MIT OR Apache-2.0),
+# which draws them to SVG in the theme's colors, as the reference does. It enables merman's
+# Cytoscape layout only, not the EPL-2.0 ELK one.
+mermaid_render = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
 release_channel = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
 settings = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
 syntax_theme = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
@@ -88,6 +92,12 @@ ignore = "0.4"
 image = { version = "0.25", default-features = false, features = ["png"] }
 indexmap = { version = "2", features = ["serde"] }
 jiff = "0.2"
+# The transcript's formulas (#148, L36), as the reference: RaTeX (MIT) parses and lays out the
+# LaTeX, and draws it to SVG with the embedded KaTeX fonts.
+ratex-layout = "0.1.16"
+ratex-parser = "0.1.16"
+ratex-svg = { version = "0.1.16", features = ["embed-fonts"] }
+ratex-types = "0.1.16"
 # Confere os argumentos de uma tool MCP contra o schema dela (I33), sem buscar `$ref` fora dele.
 jsonschema = { version = "0.61", default-features = false }
 # A chave de cifra das credenciais fora do macOS: a API dos stores do sistema e os stores do

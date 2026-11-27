@@ -29,6 +29,12 @@ icons.workspace = true
 jiff.workspace = true
 language.workspace = true
 menu.workspace = true
+# The Mermaid diagrams and the formulas of the transcript (#148).
+mermaid_render.workspace = true
+ratex-layout.workspace = true
+ratex-parser.workspace = true
+ratex-svg.workspace = true
+ratex-types.workspace = true
 release_channel.workspace = true
 semver.workspace = true
 settings.workspace = true

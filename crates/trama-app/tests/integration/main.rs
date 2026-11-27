@@ -7,6 +7,7 @@ mod common;
 
 mod account;
 mod attention;
+mod drawing;
 mod edit_message;
 mod fork;
 mod highlight;
