@@ -62,10 +62,10 @@ class InstallAppTests(unittest.TestCase):
     def tearDown(self):
         self.directory.cleanup()
 
-    def install(self, **env):
+    def install(self, cwd=None, **env):
         return subprocess.run(["/bin/sh", str(self.root / "scripts" / "install_app.sh")],
-                              cwd=self.root, env={**self.env, **env}, capture_output=True,
-                              text=True, check=False)
+                              cwd=cwd or self.root, env={**self.env, **env},
+                              capture_output=True, text=True, check=False)
 
     def assert_installed(self, result):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -131,6 +131,16 @@ class InstallAppTests(unittest.TestCase):
         verify = subprocess.run(["codesign", "--verify", "--strict", str(self.app)],
                                 capture_output=True, text=True, check=False)
         self.assertEqual(verify.returncode, 0, verify.stderr)
+
+    def test_builds_in_the_repository_from_any_folder_and_honors_cargo_target_dir(self):
+        result = self.install(cwd=self.home, CARGO_TARGET_DIR="build")
+
+        self.assert_installed(result)
+        # A relative CARGO_TARGET_DIR is the repository's, where the script runs cargo.
+        self.assertTrue((self.root / "build" / "release" / "trama-app").exists())
+        self.assertTrue((self.root / "build" / "app" / "Trama.app").is_dir())
+        self.assertFalse((self.root / "target").exists())
+        self.assertTrue((self.app / "Contents" / "MacOS" / "trama-app").exists())
 
     def test_stops_before_the_build_when_the_disk_lacks_space(self):
         result = self.install(TRAMA_APP_MIN_FREE_GIB="1000000")
