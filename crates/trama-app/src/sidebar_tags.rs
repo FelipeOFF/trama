@@ -1,8 +1,10 @@
 //! The tags in the sidebar (#145, L27), as the reference's `QuickTagMenu`, tag picker and tag
 //! manager.
 //!
-//! The thread's menu has a row of the eight color shortcuts: each applies, or takes off, the first
-//! tag of its color, and creates one named after the color when there is none. "Auto-tag Thread"
+//! The thread's menu has a row of dots: the favorite tags of `thread_list.favorite_tags` (#158), in
+//! their order, each applying or taking off its tag, or, while the setting is unset, the eight
+//! color shortcuts, each applying or taking off the first tag of its color, and creating one named
+//! after the color when there is none. "Auto-tag Thread"
 //! asks the model to choose among the tags, "More Tags…" lists every tag to apply or take off, and
 //! "Apply Tag to Subthreads" gives the threads below the thread's tags. "Manage Tags…", in the
 //! thread's menu and in the filter menu, opens the manager, which creates, renames, recolors and
@@ -43,6 +45,23 @@ struct TagEdit {
     saving: bool,
     /// Why the last save was refused.
     error: Option<String>,
+}
+
+/// What a dot of the thread's menu stands for, as the reference's `QuickTagShortcut`.
+#[derive(Debug, Clone, Copy)]
+enum QuickTag {
+    /// The first tag of the color, made when there is none.
+    Color(TagColor),
+    /// A favorite tag (`thread_list.favorite_tags`).
+    Tag(TagId),
+}
+
+/// A dot of the thread's menu, with its tooltip and whether the thread has its tag.
+struct QuickTagDot {
+    target: QuickTag,
+    color: TagColor,
+    name: String,
+    checked: bool,
 }
 
 /// A tag's dot.
@@ -288,48 +307,97 @@ impl Sidebar {
         );
     }
 
-    /// The color shortcuts of the thread's menu (`quick-tag-row`), each checked when the thread
-    /// has the tag it stands for.
-    pub(super) fn render_quick_tags(&self, thread: ThreadId, cx: &Context<Self>) -> AnyElement {
-        h_flex()
-            .id("quick-tag-row")
-            .debug_selector(|| "quick-tag-row".to_owned())
-            .px_2()
-            .py_1()
-            .gap_1p5()
-            .children(TagColor::ALL.map(|tag| {
-                let shortcut = self.color_shortcut(thread, tag);
-                let checked = shortcut.is_some_and(|(_, on)| on);
-                let name = shortcut
-                    .and_then(|(id, _)| self.data.tag(id))
-                    .map_or_else(|| tag.label().to_owned(), |known| known.name.clone());
-                let id = format!("quick-tag-{}", tag.as_str());
-                let selector = if checked {
-                    format!("{id}-checked")
-                } else {
-                    id.clone()
-                };
-                div()
-                    .id(SharedString::from(id))
-                    .debug_selector(move || selector)
-                    .size(px(16.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .cursor_pointer()
-                    .when(checked, |this| {
-                        this.border_1().border_color(color(style::TEXT))
-                    })
-                    .hover(|this| this.bg(color(style::ROW_HOVER)))
-                    .child(dot(tag, 10.))
-                    .tooltip(ui::Tooltip::text(name))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        this.toggle_color_tag(thread, tag, cx);
-                    }))
-            }))
-            .into_any_element()
+    /// The dots of the thread's menu (`quick-tag-row`), each checked when the thread has its tag:
+    /// the favorite tags, in their order, or the color shortcuts while there are none. With no dot,
+    /// the menu has no row.
+    pub(super) fn render_quick_tags(
+        &self,
+        thread: ThreadId,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let shortcuts = self.quick_tags(thread);
+        (!shortcuts.is_empty()).then(|| {
+            h_flex()
+                .id("quick-tag-row")
+                .debug_selector(|| "quick-tag-row".to_owned())
+                .px_2()
+                .py_1()
+                .gap_1p5()
+                .children(shortcuts.into_iter().map(|shortcut| {
+                    let id = match shortcut.target {
+                        QuickTag::Color(tag) => format!("quick-tag-{}", tag.as_str()),
+                        QuickTag::Tag(tag) => format!("quick-tag-{tag}"),
+                    };
+                    let selector = if shortcut.checked {
+                        format!("{id}-checked")
+                    } else {
+                        id.clone()
+                    };
+                    let (target, checked) = (shortcut.target, shortcut.checked);
+                    div()
+                        .id(SharedString::from(id))
+                        .debug_selector(move || selector)
+                        .size(px(16.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .cursor_pointer()
+                        .when(checked, |this| {
+                            this.border_1().border_color(color(style::TEXT))
+                        })
+                        .hover(|this| this.bg(color(style::ROW_HOVER)))
+                        .child(dot(shortcut.color, 10.))
+                        .tooltip(ui::Tooltip::text(shortcut.name))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            match target {
+                                QuickTag::Color(tag) => this.toggle_color_tag(thread, tag, cx),
+                                QuickTag::Tag(tag) => {
+                                    this.set_thread_tag(thread, tag, !checked, cx);
+                                }
+                            }
+                        }))
+                }))
+                .into_any_element()
+        })
+    }
+
+    /// The dots of the thread's menu, as the reference's `quick_tag_menu_items`: the favorite
+    /// tags that still exist, in the settings' order, or the eight color shortcuts when the
+    /// setting is unset.
+    fn quick_tags(&self, thread: ThreadId) -> Vec<QuickTagDot> {
+        let applied = |tag: TagId| {
+            self.data
+                .any_thread(thread)
+                .is_some_and(|row| row.tags.contains(&tag))
+        };
+        match &self.settings.list.favorite_tags {
+            Some(favorites) => favorites
+                .iter()
+                .filter_map(|id| self.data.tag(*id))
+                .map(|tag| QuickTagDot {
+                    target: QuickTag::Tag(tag.id),
+                    color: tag.color,
+                    name: tag.name.clone(),
+                    checked: applied(tag.id),
+                })
+                .collect(),
+            None => TagColor::ALL
+                .into_iter()
+                .map(|tag| {
+                    let shortcut = self.color_shortcut(thread, tag);
+                    QuickTagDot {
+                        target: QuickTag::Color(tag),
+                        color: tag,
+                        name: shortcut
+                            .and_then(|(id, _)| self.data.tag(id))
+                            .map_or_else(|| tag.label().to_owned(), |known| known.name.clone()),
+                        checked: shortcut.is_some_and(|(_, on)| on),
+                    }
+                })
+                .collect(),
+        }
     }
 
     /// "More Tags…": every tag, checked when the thread has it.

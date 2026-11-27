@@ -194,6 +194,10 @@ pub struct ThreadListSettings {
     pub show_tag_names: bool,
     /// The selected tag IDs. An empty selection shows all threads.
     pub tags: Vec<TagId>,
+    /// The tags shown as dots in the thread's context menu, in this order (`favorite_tags`), as
+    /// the reference's `portable.thread_list.favorite_tags`. `None` keeps the eight color
+    /// shortcuts; an empty list shows no dot.
+    pub favorite_tags: Option<Vec<TagId>>,
 }
 
 /// A kind of child thread the sidebar can hide, as a field of the reference's
@@ -303,6 +307,7 @@ pub const SUBTHREADS_PER_THREAD_KEY: &str = "subthreads_per_thread";
 pub const SUBTHREADS_KEY: &str = "subthreads";
 pub const SHOW_TAG_NAMES_KEY: &str = "show_tag_names";
 pub const TAGS_KEY: &str = "tags";
+pub const FAVORITE_TAGS_KEY: &str = "favorite_tags";
 
 impl ThreadListSettings {
     /// The choices in the settings; a key that is missing or holds an unknown value gives its
@@ -353,6 +358,7 @@ impl ThreadListSettings {
                 .into_iter()
                 .filter_map(|id| id.parse().ok())
                 .collect(),
+            favorite_tags: read_favorite_tags(value(FAVORITE_TAGS_KEY).as_ref()),
         }
     }
 
@@ -363,6 +369,19 @@ impl ThreadListSettings {
             .filter(|id| data.tag(*id).is_some())
             .collect()
     }
+}
+
+/// The favorite tags of the settings file: a list keeps its IDs in order, without the entries that
+/// are not IDs; anything else, `null` included, keeps the color shortcuts.
+fn read_favorite_tags(value: Option<&Value>) -> Option<Vec<TagId>> {
+    let items = value?.as_array()?;
+    Some(
+        items
+            .iter()
+            .filter_map(Value::as_str)
+            .filter_map(|id| id.parse().ok())
+            .collect(),
+    )
 }
 
 /// A limit of the settings file; "all", or anything else, shows all.

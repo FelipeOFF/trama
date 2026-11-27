@@ -15,8 +15,9 @@
 # and by state, the limit per project with "Show more" and a thread dragged to a new place, and the
 # child threads (L53): the limit of children under a parent with its own "Show more", and the menu
 # of an archived thread with "Unarchive", and the tags (#145): the dots in the rows, the thread's
-# menu with the color shortcuts and "More Tags…", the tag manager and its editor, "Show Tag Names"
-# and the grouping by tag, and the local Inbox (#152): the open request, a turn that finished and
+# menu with the color shortcuts and "More Tags…", the menu with the favorite tags (#158), the tag
+# manager and its editor, "Show Tag Names" and the grouping by tag, and the local Inbox (#152): the
+# open request, a turn that finished and
 # one that failed and the fork (L59), under "All" and under "Unread", and "New Thread in" (#156):
 # the menu with the projects and "No Project", the project's menu with "New Thread in…" and the
 # empty thread it opens in the project, and the inline terminal (#146): a shell in the

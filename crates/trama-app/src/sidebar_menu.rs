@@ -192,6 +192,7 @@ impl Sidebar {
     ) {
         self.header_menu = None;
         self.project_menu = None;
+        self.settings.reload_favorite_tags();
         self.thread_menu = Some(ThreadMenu {
             thread,
             position,
@@ -567,7 +568,7 @@ impl Sidebar {
                     this.child(div().my_1().h(px(1.)).bg(color(style::BORDER_VARIANT)))
                 })
                 .when(item == MenuItem::AutoTag, |this| {
-                    this.child(self.render_quick_tags(thread, cx))
+                    this.children(self.render_quick_tags(thread, cx))
                 })
                 .child(
                     menu_row(item.selector(), label, item.description())

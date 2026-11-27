@@ -102,3 +102,26 @@ fn collapsing_a_group_keeps_another_edit_made_since_opening_the_sidebar() {
     assert!(saved.is_collapsed("threads"));
     assert!((saved.width - 320.0).abs() < f32::EPSILON);
 }
+
+#[test]
+fn the_favorite_tags_come_again_from_the_file_and_a_broken_file_keeps_the_color_shortcuts() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("settings.json");
+    let tag = trama_core::TagId::new();
+    fs::write(
+        &file,
+        serde_json::json!({ "thread_list": { "favorite_tags": ["not an id", tag.to_string()] } })
+            .to_string(),
+    )
+    .unwrap();
+    let mut settings = SidebarSettings::load(file.clone());
+    assert_eq!(settings.list.favorite_tags, Some(vec![tag]));
+
+    fs::write(&file, r#"{ "thread_list": { "favorite_tags": "all" } }"#).unwrap();
+    settings.reload_favorite_tags();
+    assert_eq!(settings.list.favorite_tags, None);
+
+    fs::write(&file, r#"{ "thread_list": { "favorite_tags": [] } }"#).unwrap();
+    settings.reload_favorite_tags();
+    assert_eq!(settings.list.favorite_tags, Some(Vec::new()));
+}

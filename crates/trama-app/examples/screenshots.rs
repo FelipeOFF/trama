@@ -11,8 +11,9 @@
 //! menu in the sidebar (#143): its items, "Copy Options", a thread renamed in its row, the
 //! "Pinned" and "Bookmarks" sections with a merge indicator, "Thread Details" and the
 //! confirmation of "Delete"; and the tags (#145): the dots in the rows, the thread's menu with
-//! the color shortcuts and "More Tags…", the tag manager and its editor, "Show Tag Names" and the
-//! grouping by tag; and the local Inbox (#152): the open request, a turn that finished and one
+//! the color shortcuts and "More Tags…", the menu with the favorite tags (#158), the tag manager
+//! and its editor, "Show Tag Names" and the grouping by tag; and the local Inbox (#152): the open
+//! request, a turn that finished and one
 //! that failed, under "All" and under "Unread"; and "New Thread in" (#156): the menu with the
 //! projects and "No Project", the project's menu with "New Thread in…" and the empty thread it
 //! opens in the project; and the inline terminal (#146): a shell in the transcript, and then in
@@ -71,7 +72,7 @@ use trama_db::Db;
 use trama_runtime::{Instance, Options, Prompt};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 61] = [
+const SCREENS: [&str; 62] = [
     "empty-state",
     "thread",
     "composer",
@@ -101,6 +102,7 @@ const SCREENS: [&str; 61] = [
     "sidebar-unarchive-menu",
     "sidebar-tags",
     "sidebar-tags-menu",
+    "sidebar-favorite-tags-menu",
     "sidebar-tag-manager",
     "sidebar-tag-editor",
     "sidebar-tag-names",
@@ -427,7 +429,7 @@ fn tag_screens(
     };
     let runtime = host.runtime().clone();
     let (open, waiting, loose) = (seeded.open, seeded.waiting, seeded.without_project);
-    let parser = tokio.block_on(async move {
+    let (parser, review) = tokio.block_on(async move {
         let parser = runtime.create_tag("Parser", TagColor::Orange).await?;
         let docs = runtime.create_tag("Docs", TagColor::Lime).await?;
         let review = runtime.create_tag("Review", TagColor::Purple).await?;
@@ -435,7 +437,7 @@ fn tag_screens(
         runtime.set_thread_tag(open, review.id, true).await?;
         runtime.set_thread_tag(waiting, docs.id, true).await?;
         runtime.set_thread_tag(loose, parser.id, true).await?;
-        Ok::<_, trama_runtime::RuntimeError>(parser.id)
+        Ok::<_, trama_runtime::RuntimeError>((parser.id, review.id))
     })?;
     sidebar(cx, &|sidebar, _, cx| {
         sidebar.dismiss_dialog(cx);
@@ -459,6 +461,7 @@ fn tag_screens(
         !window.sidebar().read(cx).thread_menu_items().is_empty()
     })?;
     save(cx, window, &out.join("sidebar-tags-menu.png"))?;
+    favorite_tags_screen(cx, window, host, open, [review, parser], out)?;
     sidebar(cx, &|sidebar, _, cx| sidebar.open_tag_manager(cx))?;
     wait(cx, window, |window, cx| {
         window.sidebar().read(cx).tag_manager_open()
@@ -483,6 +486,57 @@ fn tag_screens(
     })?;
     wait(cx, window, |_, _| true)?;
     save(cx, window, &out.join("sidebar-group-tag.png"))
+}
+
+/// The screenshot of the favorite tags (#158): the agent sets them, and the thread's menu shows
+/// their dots, in the list's order, in place of the color shortcuts. The key goes away after it.
+fn favorite_tags_screen(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    host: &Arc<Host>,
+    thread: trama_core::ThreadId,
+    tags: [trama_core::TagId; 2],
+    out: &Path,
+) -> Result<()> {
+    let settings = host.runtime().instance().settings();
+    let favorites = |list: Option<&[trama_core::TagId]>| {
+        trama_runtime::edit_settings_file(&settings, |root| {
+            let list_settings = root
+                .entry("thread_list")
+                .or_insert_with(|| serde_json::json!({}));
+            if let Some(object) = list_settings.as_object_mut() {
+                match list {
+                    Some(ids) => {
+                        object.insert(
+                            "favorite_tags".to_owned(),
+                            ids.iter().map(ToString::to_string).collect(),
+                        );
+                    }
+                    None => {
+                        object.remove("favorite_tags");
+                    }
+                }
+            }
+        })
+    };
+    favorites(Some(&tags))?;
+    window.update(cx, |window, _, cx| {
+        window.sidebar().update(cx, |sidebar, cx| {
+            sidebar.open_thread_menu(thread, gpui::point(px(150.), px(120.)), false, cx);
+        });
+    })?;
+    wait(cx, window, |window, cx| {
+        window
+            .sidebar()
+            .read(cx)
+            .settings()
+            .list
+            .favorite_tags
+            .is_some()
+    })?;
+    save(cx, window, &out.join("sidebar-favorite-tags-menu.png"))?;
+    favorites(None)?;
+    Ok(())
 }
 
 /// The screenshots of the child threads and the archive (L53): the limit of children under a

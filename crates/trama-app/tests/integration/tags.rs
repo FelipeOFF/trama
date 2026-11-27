@@ -474,3 +474,86 @@ fn a_thread_shows_in_its_first_tag_section() {
         ]
     );
 }
+
+/// Writes `thread_list.favorite_tags` in the instance's settings file, as the agent would.
+fn set_favorites(env: &Env, favorites: &serde_json::Value) {
+    std::fs::write(
+        env.settings_file(),
+        serde_json::json!({ "thread_list": { "favorite_tags": favorites } }).to_string(),
+    )
+    .unwrap();
+}
+
+#[gpui::test]
+fn the_favorite_tags_show_as_dots_in_their_order_and_toggle_the_tag(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Fix the parser");
+    let parser = create(&env, "Parser", TagColor::Orange);
+    let review = create(&env, "Review", TagColor::Purple);
+    let gone = TagId::new();
+    set_favorites(
+        &env,
+        &serde_json::json!([
+            review.id.to_string(),
+            gone.to_string(),
+            parser.id.to_string()
+        ]),
+    );
+    let (_window, cx) = env.open(cx);
+
+    open_menu(cx, thread);
+    let (first, second) = (
+        format!("quick-tag-{}", review.id),
+        format!("quick-tag-{}", parser.id),
+    );
+    until(cx, |cx| {
+        shows(cx, first.clone()) && shows(cx, second.clone())
+    });
+    assert!(bounds(cx, first.clone()).left() < bounds(cx, second.clone()).left());
+    assert!(!shows(cx, format!("quick-tag-{gone}")));
+    for shortcut in TagColor::ALL {
+        assert!(!shows(cx, format!("quick-tag-{}", shortcut.as_str())));
+    }
+
+    click(cx, &second);
+    until(cx, |cx| shows(cx, format!("{second}-checked")));
+    assert_eq!(names_of(&env, thread), ["Parser"]);
+    click(cx, &first);
+    until(cx, |cx| shows(cx, format!("{first}-checked")));
+    assert_eq!(names_of(&env, thread), ["Parser", "Review"]);
+    click(cx, &format!("{second}-checked"));
+    until(cx, |cx| shows(cx, second.clone()));
+    assert_eq!(names_of(&env, thread), ["Review"]);
+    assert_eq!(tags(&env).tags.len(), 2, "a favorite never creates a tag");
+}
+
+#[gpui::test]
+fn null_keeps_the_color_shortcuts_an_empty_list_shows_no_dot_and_an_edit_shows_in_the_next_menu(
+    cx: &mut gpui::TestAppContext,
+) {
+    let env = Env::new();
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Fix the parser");
+    let parser = create(&env, "Parser", TagColor::Orange);
+    set_favorites(&env, &serde_json::Value::Null);
+    let (_window, cx) = env.open(cx);
+
+    open_menu(cx, thread);
+    until(cx, |cx| {
+        TagColor::ALL
+            .iter()
+            .all(|tag| shows(cx, format!("quick-tag-{}", tag.as_str())))
+    });
+
+    // The agent empties the list while the app is open.
+    set_favorites(&env, &serde_json::json!([]));
+    open_menu(cx, thread);
+    until(cx, |cx| !shows(cx, "quick-tag-row".to_owned()));
+    assert!(shows(cx, MenuItem::AutoTag.selector().to_owned()));
+
+    set_favorites(&env, &serde_json::json!([parser.id.to_string()]));
+    open_menu(cx, thread);
+    until(cx, |cx| shows(cx, format!("quick-tag-{}", parser.id)));
+    assert!(!shows(cx, "quick-tag-orange".to_owned()));
+}

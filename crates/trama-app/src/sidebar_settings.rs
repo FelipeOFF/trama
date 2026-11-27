@@ -2,8 +2,8 @@
 //!
 //! The agent can read and change them too: the width and the folded groups (`sidebar.*`) come
 //! back as the person left them, and the grouping, the order, the limit per project, the owners
-//! shown, the child threads shown (`thread_list.*`, #144) and whether the rows show their tags'
-//! names (#145) too.
+//! shown, the child threads shown (`thread_list.*`, #144), whether the rows show their tags'
+//! names (#145) and the favorite tags of the thread's menu (#158) too.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -163,6 +163,18 @@ impl SidebarSettings {
     pub fn set_show_tag_names(&mut self, shown: bool) {
         self.list.show_tag_names = shown;
         self.save_list(SHOW_TAG_NAMES_KEY, Value::from(shown));
+    }
+
+    /// Reads the favorite tags again from the file, so an edit by the agent shows in the next
+    /// context menu; a file that cannot be read keeps the color shortcuts.
+    pub fn reload_favorite_tags(&mut self) {
+        self.list.favorite_tags = match read(&self.file) {
+            Ok((_, _, list)) => list.favorite_tags,
+            Err(error) => {
+                tracing::warn!(%error, "the favorite tags could not be read; using the color shortcuts");
+                None
+            }
+        };
     }
 
     /// Adds or removes a tag in the sidebar's filter.
