@@ -35,7 +35,7 @@ pub use block::{opened, round};
 pub use merge::{GitMerge, MergeReport, PieceMerge, PieceOutcome};
 pub use teardown::{Ahead, CheckoutListing, Left, PieceLeft, Pruned, Unmerged};
 
-pub use create::{create, fork_copy};
+pub use create::{create, fork_copy, remount};
 pub use teardown::sync_copies;
 
 /// A setting do checkout das threads novas.
@@ -244,19 +244,63 @@ impl Runtime {
         )
         .await?;
         drop(events);
-        let mut shown = Vec::new();
-        while let Some(event) = notices.recv().await {
-            if let crate::TurnEvent::IsolationNotice { notice } = event {
-                shown.push(notice);
-            } else if let crate::TurnEvent::Hook(notice) = event {
-                shown.push(notice.text);
-            }
-        }
         Ok(Isolated {
             isolation,
-            notices: shown,
+            notices: notices_of(&mut notices).await,
         })
     }
+
+    /// Brings the thread back from the archive (L53), with its isolated checkout mounted again as
+    /// K13 allows: a piece with git goes back as a worktree on the branch that kept its work, and
+    /// a piece without git with its timeline. A piece whose work was merged and let go gets a new
+    /// copy, as a new thread's. When the copy cannot be made, as with too little disk, the thread
+    /// comes back in `local`, with the reason in the notices. A thread that is not archived stays
+    /// as it is. Returns the notices for the person.
+    pub async fn unarchive_thread(&self, thread: ThreadId) -> Result<Vec<String>, RuntimeError> {
+        let (found, isolation) = self
+            .inner
+            .db
+            .run(move |db| Ok((db.thread(thread)?, db.isolation(thread)?)))
+            .await?;
+        if !found.archived {
+            return Ok(Vec::new());
+        }
+        // The copy is made while the thread is still archived, so no turn starts in the original
+        // folder in between.
+        let shown = if let Some(previous) = isolation.filter(|isolation| !isolation.is_live()) {
+            let (events, mut notices) = tokio::sync::mpsc::unbounded_channel();
+            remount(&self.inner, &found, previous, &events).await?;
+            drop(events);
+            notices_of(&mut notices).await
+        } else {
+            Vec::new()
+        };
+        self.inner
+            .db
+            .write(thread, move |db, version| {
+                db.set_archived(thread, false, version)
+            })
+            .await?;
+        self.inner
+            .events
+            .send(crate::InstanceEvent::ThreadUnarchived { thread });
+        Ok(shown)
+    }
+}
+
+/// The notices a copy's creation sent, for the person: the isolation's and the hooks'.
+async fn notices_of(
+    events: &mut tokio::sync::mpsc::UnboundedReceiver<crate::TurnEvent>,
+) -> Vec<String> {
+    let mut shown = Vec::new();
+    while let Some(event) = events.recv().await {
+        if let crate::TurnEvent::IsolationNotice { notice } = event {
+            shown.push(notice);
+        } else if let crate::TurnEvent::Hook(notice) = event {
+            shown.push(notice.text);
+        }
+    }
+    shown
 }
 
 #[cfg(test)]

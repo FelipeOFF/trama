@@ -485,6 +485,11 @@ impl Db {
         })
     }
 
+    /// The timeline with the id, archived or not.
+    pub fn timeline(&self, id: TimelineId) -> Result<Timeline, DbError> {
+        self.read(|tx| timeline(tx, id))
+    }
+
     /// A linha do tempo montada no checkout, se ele já monta uma.
     pub fn mounted_timeline(&self, checkout: CheckoutId) -> Result<Option<Timeline>, DbError> {
         mounted(&self.conn, checkout)

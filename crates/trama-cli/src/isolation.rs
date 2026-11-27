@@ -1,5 +1,5 @@
 //! O checkout isolado pelo CLI (#129, K11, K13, K14 e K19): `trama thread isolate`, `merge`,
-//! `archive` e `delete`, e `trama checkout list` e `prune`.
+//! `archive`, `unarchive` (L53) e `delete`, e `trama checkout list` e `prune`.
 //!
 //! O resultado vai ao stdout, e os avisos, ao stderr, numa linha cada, como os do `trama run`.
 
@@ -60,19 +60,35 @@ async fn thread_execute(
                 output::COMPLETED
             }
         }
+        ThreadCommand::List { .. } | ThreadCommand::Show { .. } => output::USAGE,
+        other => lifecycle(&runtime, other, err, &mut shown).await?,
+    };
+    Ok((shown, status))
+}
+
+/// Archives, unarchives (L53) or deletes the thread, and says so in `shown`.
+async fn lifecycle(
+    runtime: &Runtime,
+    command: ThreadCommand,
+    err: &mut impl Write,
+    shown: &mut String,
+) -> Result<u8, RuntimeError> {
+    match command {
         ThreadCommand::Archive { thread } => {
             notices(err, &runtime.archive_thread(thread).await?);
             let _ = writeln!(shown, "thread arquivada: {thread}");
-            output::COMPLETED
+        }
+        ThreadCommand::Unarchive { thread } => {
+            notices(err, &runtime.unarchive_thread(thread).await?);
+            let _ = writeln!(shown, "thread unarchived: {thread}");
         }
         ThreadCommand::Delete { thread, discard } => {
             runtime.delete_thread_with(thread, discard).await?;
             let _ = writeln!(shown, "thread apagada: {thread}");
-            output::COMPLETED
         }
-        ThreadCommand::List { .. } | ThreadCommand::Show { .. } => output::USAGE,
-    };
-    Ok((shown, status))
+        _ => return Ok(output::USAGE),
+    }
+    Ok(output::COMPLETED)
 }
 
 fn notices(err: &mut impl Write, notices: &[String]) {

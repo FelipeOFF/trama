@@ -1502,3 +1502,175 @@ async fn archiving_a_thread_with_a_turn_working_in_its_copy_is_refused_and_keeps
             .archived
     );
 }
+
+/// Whether the runtime lists the thread among the archived ones.
+async fn archived(scene: &Scene, thread: ThreadId) -> bool {
+    let (_, archived) = scene
+        .env
+        .runtime
+        .instance_threads_with_archive()
+        .await
+        .unwrap();
+    archived
+        .projects
+        .iter()
+        .flat_map(|project| &project.threads)
+        .chain(&archived.threads)
+        .any(|summary| summary.thread.id == thread)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unarchiving_mounts_the_worktree_again_on_the_branch_that_kept_the_work() {
+    let scene = Scene::new(isolated()).await;
+    repository(&scene.project());
+    scene.server.reply(editing("a.txt", "um\n", "dois\n"));
+    scene.server.reply(done());
+    let (thread, _) = scene.run(Prompt::text("mude")).await;
+    let copy = scene.copy(thread).await;
+    let before = scene.env.runtime.thread_isolation(thread).await.unwrap();
+    let branch = before.unwrap().pieces[0].branch.clone().unwrap();
+    scene.env.runtime.archive_thread(thread).await.unwrap();
+    assert!(!copy.exists());
+    let mut events = scene.env.runtime.subscribe();
+
+    let notices = scene.env.runtime.unarchive_thread(thread).await.unwrap();
+
+    assert!(
+        notices
+            .iter()
+            .any(|notice| notice.contains("checkout isolado em")),
+        "{notices:?}"
+    );
+    assert!(!archived(&scene, thread).await);
+    let again = scene
+        .env
+        .runtime
+        .thread_isolation(thread)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(again.is_live());
+    assert_eq!(again.root, copy);
+    assert_eq!(again.pieces[0].branch.as_deref(), Some(branch.as_str()));
+    assert_eq!(fs::read_to_string(copy.join("a.txt")).unwrap(), "dois\n");
+    assert_eq!(
+        git(&copy, &["rev-parse", "--abbrev-ref", "HEAD"]).trim(),
+        branch
+    );
+    let unarchived = trama_runtime::InstanceEvent::ThreadUnarchived { thread };
+    while events.recv().await.unwrap() != unarchived {}
+
+    let report = scene.env.runtime.merge_thread(thread).await.unwrap();
+
+    assert!(!report.incomplete(), "{report:?}");
+    assert_eq!(
+        fs::read_to_string(scene.project().join("a.txt")).unwrap(),
+        "dois\n"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_git_unarchiving_mounts_the_timeline_that_kept_the_edits() {
+    let scene = Scene::new(isolated()).await;
+    fs::write(scene.project().join("a.txt"), "um\n").unwrap();
+    scene.server.reply(editing("a.txt", "um\n", "dois\n"));
+    scene.server.reply(done());
+    let (thread, _) = scene.run(Prompt::text("mude")).await;
+    let copy = scene.copy(thread).await;
+    scene.env.runtime.archive_thread(thread).await.unwrap();
+    assert!(!copy.exists());
+
+    scene.env.runtime.unarchive_thread(thread).await.unwrap();
+
+    assert_eq!(scene.copy(thread).await, copy);
+    assert_eq!(fs::read_to_string(copy.join("a.txt")).unwrap(), "dois\n");
+    let report = scene.env.runtime.merge_thread(thread).await.unwrap();
+    assert!(!report.incomplete(), "{report:?}");
+    assert_eq!(
+        fs::read_to_string(scene.project().join("a.txt")).unwrap(),
+        "dois\n"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn work_already_merged_comes_back_in_a_new_copy_of_the_original_folder() {
+    let scene = Scene::new(isolated()).await;
+    repository(&scene.project());
+    scene.server.reply(editing("a.txt", "um\n", "dois\n"));
+    scene.server.reply(done());
+    let (thread, _) = scene.run(Prompt::text("mude")).await;
+    let copy = scene.copy(thread).await;
+    git(&copy, &["commit", "-qam", "dois"]);
+    scene.env.runtime.merge_thread(thread).await.unwrap();
+    scene.env.runtime.archive_thread(thread).await.unwrap();
+    let left = git(&scene.project(), &["branch", "--list", "trama/*"]);
+    assert!(left.trim().is_empty(), "the merged branch went: {left}");
+
+    scene.env.runtime.unarchive_thread(thread).await.unwrap();
+
+    let again = scene
+        .env
+        .runtime
+        .thread_isolation(thread)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(again.is_live());
+    assert_eq!(
+        fs::read_to_string(again.root.join("a.txt")).unwrap(),
+        "dois\n"
+    );
+    assert!(again.pieces[0].branch.is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_remount_that_fails_leaves_the_thread_local_and_keeps_the_branch() {
+    let scene = Scene::new(isolated()).await;
+    repository(&scene.project());
+    scene.server.reply(editing("a.txt", "um\n", "dois\n"));
+    scene.server.reply(done());
+    let (thread, _) = scene.run(Prompt::text("mude")).await;
+    let copy = scene.copy(thread).await;
+    scene.env.runtime.archive_thread(thread).await.unwrap();
+    fs::create_dir_all(&copy).unwrap();
+    fs::write(copy.join("in-the-way.txt"), "x\n").unwrap();
+
+    let notices = scene.env.runtime.unarchive_thread(thread).await.unwrap();
+
+    assert!(
+        notices
+            .iter()
+            .any(|notice| notice.contains("a thread fica em local")),
+        "{notices:?}"
+    );
+    assert!(!archived(&scene, thread).await);
+    let isolation = scene.env.runtime.thread_isolation(thread).await.unwrap();
+    assert!(!isolation.unwrap().is_live());
+    let branch = git(&scene.project(), &["branch", "--list", "trama/*"]);
+    assert!(!branch.trim().is_empty(), "the branch keeps the work");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unarchiving_a_local_thread_only_brings_it_back() {
+    let scene = Scene::new(json!({})).await;
+    scene.server.reply(done());
+    let (thread, _) = scene.run(Prompt::text("oi")).await;
+    scene.env.runtime.archive_thread(thread).await.unwrap();
+    assert!(archived(&scene, thread).await);
+
+    let notices = scene.env.runtime.unarchive_thread(thread).await.unwrap();
+    let again = scene.env.runtime.unarchive_thread(thread).await.unwrap();
+
+    assert!(notices.is_empty(), "{notices:?}");
+    assert!(again.is_empty(), "{again:?}");
+    assert!(!archived(&scene, thread).await);
+    assert!(
+        scene
+            .env
+            .runtime
+            .thread_isolation(thread)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}

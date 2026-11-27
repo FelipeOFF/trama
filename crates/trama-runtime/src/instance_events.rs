@@ -33,6 +33,8 @@ pub enum InstanceEvent {
     ThreadOrderChanged,
     /// The thread moved to the archive.
     ThreadArchived { thread: ThreadId },
+    /// The thread came back from the archive (L53).
+    ThreadUnarchived { thread: ThreadId },
     /// The thread was deleted, with everything of it.
     ThreadDeleted { thread: ThreadId },
     /// A turn of the thread started to run in this runtime.

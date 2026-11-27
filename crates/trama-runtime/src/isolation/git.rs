@@ -181,6 +181,26 @@ pub fn add_worktree(
     }
 }
 
+/// Creates the worktree in `target` on `branch`, which already exists.
+pub fn attach_worktree(
+    env: &[(OsString, OsString)],
+    origin: &Path,
+    branch: &str,
+    target: &Path,
+) -> Result<(), String> {
+    let target = target.to_string_lossy();
+    let ran = run(
+        env,
+        origin,
+        &["worktree", "add", "--quiet", "--", &target, branch],
+    );
+    if ran.success {
+        Ok(())
+    } else {
+        Err(ran.reason())
+    }
+}
+
 /// Tira o worktree em `target` do repositório, apagando a pasta.
 pub fn remove_worktree(
     env: &[(OsString, OsString)],

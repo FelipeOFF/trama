@@ -61,7 +61,7 @@ use trama_db::Db;
 use trama_runtime::{Instance, Options, Prompt};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 25] = [
+const SCREENS: [&str; 27] = [
     "empty-state",
     "thread",
     "composer",
@@ -87,6 +87,8 @@ const SCREENS: [&str; 25] = [
     "sidebar-show-more",
     "sidebar-group-state",
     "sidebar-manual-order",
+    "sidebar-show-more-children",
+    "sidebar-unarchive-menu",
 ];
 
 /// How long the script waits for the window before giving up.
@@ -335,7 +337,74 @@ fn grouping_screens(
     })?;
     save(cx, window, &out.join("sidebar-group-state.png"))?;
     manual_order_screen(cx, window, &older, out)?;
-    sidebar(cx, &|sidebar, cx| sidebar.set_sort_by(SortBy::Creation, cx))
+    sidebar(cx, &|sidebar, cx| sidebar.set_sort_by(SortBy::Creation, cx))?;
+    subthread_screens(cx, window, host, seeded, archived, out)
+}
+
+/// The screenshots of the child threads and the archive (L53): the limit of children under a
+/// parent with its own "Show more", and the menu of an archived thread with "Unarchive".
+fn subthread_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    host: &Arc<Host>,
+    seeded: &Seeded,
+    archived: ThreadId,
+    out: &Path,
+) -> Result<()> {
+    use trama_app::sidebar::Row;
+    use trama_app::thread_list::GroupBy;
+    let mut db = Db::open(&host.runtime().instance().database(), SystemClock)?;
+    let parent = seeded.open;
+    for number in 101..107 {
+        let version = db.thread(parent)?.mutation_version;
+        let session = SessionId::new(format!("sample-review-{number}"));
+        let child = db.child_thread(parent, &session, version)?;
+        let version = db.thread(child.id)?.mutation_version;
+        db.rename_thread(child.id, Some(&format!("Review PR #{number}")), version)?;
+    }
+    window.update(cx, |window, _, cx| {
+        window.sidebar().update(cx, |sidebar, cx| {
+            sidebar.set_group_by(GroupBy::Project, cx);
+            sidebar.set_subthreads_per_thread(Some(5), cx);
+            sidebar.reload(cx);
+        });
+    })?;
+    let more =
+        |window: &TramaWindow, cx: &gpui::App| {
+            window.sidebar().read(cx).rows().iter().any(
+                |row| matches!(row, Row::MoreChildren { parent: shown, .. } if *shown == parent),
+            )
+        };
+    wait(cx, window, |window, cx| {
+        window
+            .sidebar()
+            .read(cx)
+            .data()
+            .all_threads()
+            .filter(|row| row.parent == Some(parent))
+            .count()
+            > 5
+    })?;
+    if !window.read_with(cx, |window, cx| more(window, cx))? {
+        window.update(cx, |window, _, cx| {
+            window
+                .sidebar()
+                .update(cx, |sidebar, cx| sidebar.toggle_children(parent, cx));
+        })?;
+    }
+    wait(cx, window, more)?;
+    save(cx, window, &out.join("sidebar-show-more-children.png"))?;
+    window.update(cx, |window, _, cx| {
+        window.sidebar().update(cx, |sidebar, cx| {
+            sidebar.set_subthreads_per_thread(None, cx);
+            sidebar.set_group_by(GroupBy::State, cx);
+            sidebar.open_thread_menu(archived, gpui::point(px(120.), px(735.)), false, cx);
+        });
+    })?;
+    wait(cx, window, |window, cx| {
+        !window.sidebar().read(cx).thread_menu_items().is_empty()
+    })?;
+    save(cx, window, &out.join("sidebar-unarchive-menu.png"))
 }
 
 /// Threads in cortex created days and months ago, for the grouping by time and the limit per

@@ -1,5 +1,5 @@
 //! O checkout isolado pelo binário (#129): `trama run --checkout`, o `--continue` a partir da
-//! pasta original, `trama thread isolate|merge|archive|delete` e `trama checkout list|prune`.
+//! pasta original, `trama thread isolate|merge|archive|unarchive|delete` e `trama checkout list|prune`.
 
 // Asserções e preparação de fixtures devem falhar imediatamente no teste.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -183,6 +183,24 @@ async fn checkout_list_shows_the_copies_and_archive_and_prune_remove_them() {
     );
     let empty = output(cli.trama(&server).args(["checkout", "list"])).await;
     assert_eq!(stdout(&empty), "nenhum checkout isolado\n");
+
+    let unarchived = output(
+        cli.trama(&server)
+            .args(["thread", "unarchive", &thread.to_string()]),
+    )
+    .await;
+
+    assert_eq!(unarchived.status.code(), Some(0), "{}", stderr(&unarchived));
+    assert_eq!(
+        stdout(&unarchived),
+        format!("thread unarchived: {thread}\n")
+    );
+    assert!(
+        stderr(&unarchived).contains("checkout isolado em"),
+        "{}",
+        stderr(&unarchived)
+    );
+    assert_eq!(fs::read_to_string(copy.join("a.txt")).unwrap(), "dois\n");
 }
 
 /// Roda o git dos testes, sem a config de quem roda os testes.

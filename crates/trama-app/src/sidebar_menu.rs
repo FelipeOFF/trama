@@ -1,8 +1,9 @@
 //! The context menu of a thread in the sidebar (L32, #143), with the items of the reference
 //! (`build_thread_item_context_menu`): "Rename", "Regenerate Title", "Copy Options" ›, "Pin",
 //! "Bookmark", "Mark as Unread", "Fork Thread", "Start Review", "View Details", "Clear Merge
-//! Indicators", "Archive" and "Delete", and the dialogs they open. Share and Copy Share Link wait
-//! for the server's milestone.
+//! Indicators", "Archive" and "Delete", and the dialogs they open. An archived thread has "Copy
+//! Options", "View Details", "Unarchive" (L53) and "Delete". Share and Copy Share Link wait for
+//! the server's milestone.
 
 use editor::Editor;
 use gpui::{ClickEvent, ClipboardItem, Entity, Focusable as _, Point, Stateful, Subscription};
@@ -40,6 +41,7 @@ pub enum MenuItem {
     ViewDetails,
     ClearMergeIndicators,
     Archive,
+    Unarchive,
     Delete,
 }
 
@@ -123,6 +125,7 @@ impl MenuItem {
             Self::ViewDetails => "thread-menu-view-details",
             Self::ClearMergeIndicators => "thread-menu-clear-merge-indicators",
             Self::Archive => "thread-menu-archive",
+            Self::Unarchive => "thread-menu-unarchive",
             Self::Delete => "thread-menu-delete",
         }
     }
@@ -193,6 +196,7 @@ impl Sidebar {
                             MenuItem::CopyOptions | MenuItem::ViewDetails | MenuItem::Delete
                         )
                     });
+                    items.insert(items.len() - 1, (MenuItem::Unarchive, "Unarchive"));
                 }
                 items
             })
@@ -287,6 +291,16 @@ impl Sidebar {
                 |sidebar, warnings, cx| {
                     if !warnings.is_empty() {
                         sidebar.notice("Archive", warnings.join("\n"), cx);
+                    }
+                },
+                cx,
+            ),
+            MenuItem::Unarchive => self.run_reporting(
+                async move { runtime.unarchive_thread(thread).await },
+                "Could not unarchive thread",
+                |sidebar, notices, cx| {
+                    if !notices.is_empty() {
+                        sidebar.notice("Unarchive", notices.join("\n"), cx);
                     }
                 },
                 cx,
@@ -502,7 +516,10 @@ impl Sidebar {
         let thread = menu.thread;
         let items = self.thread_menu_items();
         let main = panel("sidebar-thread-menu").children(items.into_iter().map(|(item, label)| {
-            let separated = matches!(item, MenuItem::Fork | MenuItem::Archive);
+            let separated = matches!(
+                item,
+                MenuItem::Fork | MenuItem::Archive | MenuItem::Unarchive
+            );
             v_flex()
                 .when(separated, |this| {
                     this.child(div().my_1().h(px(1.)).bg(color(style::BORDER_VARIANT)))

@@ -267,6 +267,12 @@ pub enum ThreadCommand {
         #[arg(value_name = "ID")]
         thread: ThreadId,
     },
+    /// Brings the thread back from the archive and mounts its isolated checkout again, with the
+    /// work the archive kept on the branch or in Trama.
+    Unarchive {
+        #[arg(value_name = "ID")]
+        thread: ThreadId,
+    },
     /// Apaga a thread e as filhas dela, com a cópia. Com trabalho não mesclado, mostra o que se
     /// perde e só apaga com --discard.
     Delete {

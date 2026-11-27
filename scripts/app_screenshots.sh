@@ -12,8 +12,10 @@
 # in the sidebar (#143): its items, "Copy Options", a thread renamed in its row, the "Pinned" and
 # "Bookmarks" sections with a merge indicator, "Thread Details" and the confirmation of "Delete",
 # and the sidebar's groupings (#144): the filter menu, the "Unread" section, the grouping by time
-# and by state, the limit per project with "Show more" and a thread dragged to a new place, from
-# sample data in a temporary instance (never ~/.trama). The request comes from a turn on a local
+# and by state, the limit per project with "Show more" and a thread dragged to a new place, and the
+# child threads (L53): the limit of children under a parent with its own "Show more", and the menu
+# of an archived thread with "Unarchive", from sample data in a temporary instance (never
+# ~/.trama). The request comes from a turn on a local
 # fake provider, with no network.
 #
 # Usage: scripts/app_screenshots.sh [output directory]

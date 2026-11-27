@@ -1,5 +1,6 @@
 //! The context menu of a thread in the sidebar (L32, #143), in the GPUI test context: each item
-//! with the reference's text, and what it does to the thread through the runtime.
+//! with the reference's text, and what it does to the thread through the runtime, and "Unarchive"
+//! in the menu of an archived thread (L53).
 
 // Assertions and fixture setup fail the test right away.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -504,4 +505,41 @@ fn a_running_thread_is_not_deleted_and_the_notice_says_why(cx: &mut gpui::TestAp
     assert!(shows(cx, row(thread)));
     release.notify_one();
     env.finish(handle);
+}
+
+#[gpui::test]
+fn unarchive_brings_an_archived_thread_back_to_the_list(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Archive me");
+    let runtime = env.runtime().clone();
+    env.tokio
+        .block_on(
+            env.host
+                .spawn(async move { runtime.archive_thread(thread).await.unwrap() }),
+        )
+        .unwrap();
+    let (window, cx) = env.open(cx);
+    assert!(!shows(cx, format!("thread-{thread}")));
+    window.update(cx, |window, cx| {
+        window.sidebar().update(cx, |sidebar, cx| {
+            sidebar.set_group_by(trama_app::thread_list::GroupBy::State, cx);
+        });
+    });
+    until(cx, |cx| shows(cx, format!("thread-{thread}")));
+
+    open_menu(cx, thread);
+    until(cx, |cx| shows(cx, "thread-menu-unarchive".to_owned()));
+    assert_eq!(
+        labels(&window, cx),
+        ["Copy Options", "View Details", "Unarchive", "Delete"]
+    );
+    click(cx, "thread-menu-unarchive");
+
+    until(cx, |cx| {
+        window.read_with(cx, |window, cx| {
+            window.sidebar().read(cx).data().thread(thread).is_some()
+        })
+    });
+    assert!(!env.summary(thread).thread.archived);
 }

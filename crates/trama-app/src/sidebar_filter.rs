@@ -208,7 +208,7 @@ impl Sidebar {
             }))
             .child(separator())
             .child(heading("Threads Per Project"))
-            .children(limit_options(
+            .child(limit_options(
                 "threads-per-project",
                 list.threads_per_project,
                 Self::set_threads_per_project,
@@ -216,7 +216,7 @@ impl Sidebar {
             ))
             .child(separator())
             .child(heading("Subthreads Per Thread"))
-            .children(limit_options(
+            .child(limit_options(
                 "subthreads-per-thread",
                 list.subthreads_per_thread,
                 Self::set_subthreads_per_thread,
@@ -225,24 +225,45 @@ impl Sidebar {
     }
 }
 
-/// The choices of a limit, "5" to "All", each with the id `filter-<name>-<choice>`.
+/// The choices of a limit, "5" to "All", side by side so the menu fits the window, each with the
+/// id `filter-<name>-<choice>`; the one in effect is highlighted.
 fn limit_options(
     name: &'static str,
     current: Option<usize>,
     choose: fn(&mut Sidebar, Option<usize>, &mut Context<Sidebar>),
     cx: &Context<Sidebar>,
-) -> [Stateful<Div>; 5] {
-    THREAD_LIMITS.map(|limit| {
-        let label = limit_label(limit);
-        option(
-            format!("filter-{name}-{}", label.to_lowercase()),
-            label,
-            current == limit,
-        )
-        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            choose(this, limit, cx);
+) -> impl IntoElement {
+    h_flex()
+        .px_1()
+        .py_0p5()
+        .gap_0p5()
+        .children(THREAD_LIMITS.map(|limit| {
+            let label = limit_label(limit);
+            let id = format!("filter-{name}-{}", label.to_lowercase());
+            let checked = current == limit;
+            let selector = if checked {
+                format!("{id}-checked")
+            } else {
+                id.clone()
+            };
+            div()
+                .id(SharedString::from(id))
+                .debug_selector(move || selector)
+                .px_1p5()
+                .py_0p5()
+                .rounded_sm()
+                .cursor_pointer()
+                .when(checked, |chip| chip.bg(color(style::ROW_SELECTED)))
+                .hover(|chip| chip.bg(color(style::ROW_HOVER)))
+                .child(Label::new(label).size(LabelSize::Small).color(if checked {
+                    Color::Accent
+                } else {
+                    Color::Default
+                }))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    choose(this, limit, cx);
+                }))
         }))
-    })
 }
 
 fn heading(text: &'static str) -> impl IntoElement {
