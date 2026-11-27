@@ -531,16 +531,46 @@ impl Runtime {
     /// a new thread's: as the prompt asks, or as `workspace.new_thread_checkout` says.
     async fn first_isolation(
         &self,
-        (thread, checkout, workspace_root): (ThreadId, CheckoutId, Option<&Path>),
+        turn: &Turn,
+        (checkout, workspace_root): (CheckoutId, Option<&Path>),
         named: Option<&str>,
         mode: Option<crate::CheckoutMode>,
         events: &mpsc::UnboundedSender<crate::TurnEvent>,
     ) -> Result<(), RuntimeError> {
-        let Some(named) = named else {
+        let Some(named) = named.filter(|_| turn.index == 0) else {
             return Ok(());
         };
-        Box::pin(self.start_isolation(thread, (checkout, workspace_root), named, mode, events))
-            .await
+        let isolated = async {
+            if self.checkout_mode(workspace_root, mode)? == crate::CheckoutMode::Isolated {
+                let _lease = Lease::hold(&self.inner, turn.id, CancellationToken::new()).await?;
+                Box::pin(crate::isolation::create_for_first_turn(
+                    &self.inner,
+                    (turn.thread_id, turn.id),
+                    named,
+                    checkout,
+                    events,
+                ))
+                .await?;
+            }
+            Ok(())
+        }
+        .await;
+        match isolated {
+            Err(
+                error @ RuntimeError::Db(
+                    DbError::TurnClosed { .. }
+                    | DbError::TurnLeased { .. }
+                    | DbError::LeaseLost { .. },
+                ),
+            ) => Err(error),
+            Err(error) => {
+                let notice =
+                    format!("o checkout isolado não foi criado: {error}; a thread fica em local");
+                let _ = events.send(crate::TurnEvent::IsolationNotice { notice });
+                Ok(())
+            }
+            Ok(()) => Ok(()),
+        }
     }
 
     /// O modo de checkout de uma thread nova no checkout: o pedido no prompt ou o da setting
@@ -834,7 +864,13 @@ impl Runtime {
             .await?;
         let content = with_notices(expanded.content, switched);
         let submitted = self
-            .submit(thread, content, model.clone(), (cited, checked.divergences))
+            .submit(
+                thread,
+                content,
+                model.clone(),
+                (cited, checked.divergences),
+                found.first,
+            )
             .await?;
         expanded.invocation.record(&self.inner, thread).await?;
         let mut named = named;
@@ -853,7 +889,8 @@ impl Runtime {
             }
         };
         self.first_isolation(
-            (thread, found.checkout, found.place.1.as_deref()),
+            &turn,
+            (found.checkout, found.place.1.as_deref()),
             named.as_deref(),
             mode,
             &events.0,
@@ -966,7 +1003,8 @@ impl Runtime {
         self.record_cited(turn.id, cited, checked).await?;
         expanded.invocation.record(&self.inner, thread).await?;
         self.first_isolation(
-            (thread, found.checkout, found.place.1.as_deref()),
+            &turn,
+            (found.checkout, found.place.1.as_deref()),
             named.as_deref(),
             mode,
             &events.0,
@@ -1123,15 +1161,22 @@ impl Runtime {
         content: Vec<ContentBlock>,
         model: ModelRef,
         (cited, divergences): (Vec<environments::TurnEnvironment>, Vec<String>),
+        first: bool,
     ) -> Result<Submitted, RuntimeError> {
+        let owner = first.then_some(self.inner.owner);
         self.inner
             .db
             .write(thread, move |db, version| {
                 if let Some(refusal) = refusal(db, thread)? {
                     return Ok(Err(refusal));
                 }
-                let submitted =
-                    db.submit_prompt(thread, content.clone(), model.clone(), version)?;
+                let submitted = db.submit_prompt_with_owner(
+                    thread,
+                    content.clone(),
+                    model.clone(),
+                    version,
+                    owner,
+                )?;
                 match &submitted {
                     Submitted::Started { turn, .. } => {
                         environments::record(db, turn.id, &cited, &divergences)?;

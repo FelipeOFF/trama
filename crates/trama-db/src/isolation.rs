@@ -9,7 +9,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, ToSql, Transaction, params};
-use trama_core::{CheckoutId, FileId, ThreadId, TimelineId, Timestamp};
+use trama_core::{CheckoutId, FileId, LeaseOwnerId, ThreadId, TimelineId, Timestamp, TurnId};
 use trama_sync::{Content, Heads};
 
 use crate::stored::unknown;
@@ -249,6 +249,30 @@ fn drop_checkouts_in(tx: &Transaction<'_>, checkouts: &[CheckoutId]) -> Result<(
     Ok(())
 }
 
+enum CopyTarget {
+    Existing,
+    Remount,
+    FirstTurn(TurnId, LeaseOwnerId),
+}
+
+fn check_turn_lease(
+    tx: &Transaction<'_>,
+    turn: TurnId,
+    owner: LeaseOwnerId,
+    now: Timestamp,
+) -> Result<(), DbError> {
+    let open = crate::turns::load_turn(tx, turn)?.state.is_open();
+    let leased = crate::leases::lease_of(tx, turn)?
+        .is_some_and(|lease| lease.owner == owner && lease.expires_at >= now);
+    if open && leased {
+        Ok(())
+    } else {
+        Err(DbError::LeaseLost {
+            turn: turn.to_string(),
+        })
+    }
+}
+
 impl Db {
     /// Grava o checkout isolado da thread: o checkout de origem, a pasta da cópia e as peças. Com
     /// `works_in`, a thread passa a trabalhar nesse checkout, a raiz da cópia; sem ele, como na
@@ -264,7 +288,7 @@ impl Db {
         works_in: Option<CheckoutId>,
         new: &[NewPiece],
     ) -> Result<Isolation, DbError> {
-        self.record_copy(thread, origin, root, works_in, new, false)
+        self.record_copy(thread, origin, root, works_in, new, CopyTarget::Existing)
     }
 
     /// Records a remounted checkout and makes its thread visible in the same write.
@@ -276,7 +300,27 @@ impl Db {
         works_in: Option<CheckoutId>,
         new: &[NewPiece],
     ) -> Result<Isolation, DbError> {
-        self.record_copy(thread, origin, root, works_in, new, true)
+        self.record_copy(thread, origin, root, works_in, new, CopyTarget::Remount)
+    }
+
+    /// Publishes the first turn's copy while the turn still belongs to its executor.
+    pub fn record_first_turn_isolation(
+        &mut self,
+        (turn, owner): (TurnId, LeaseOwnerId),
+        origin: CheckoutId,
+        root: &Path,
+        works_in: Option<CheckoutId>,
+        new: &[NewPiece],
+    ) -> Result<Isolation, DbError> {
+        let thread = self.turn(turn)?.thread_id;
+        self.record_copy(
+            thread,
+            origin,
+            root,
+            works_in,
+            new,
+            CopyTarget::FirstTurn(turn, owner),
+        )
     }
 
     fn record_copy(
@@ -286,13 +330,16 @@ impl Db {
         root: &Path,
         works_in: Option<CheckoutId>,
         new: &[NewPiece],
-        unarchive: bool,
+        target: CopyTarget,
     ) -> Result<Isolation, DbError> {
         let root = crate::workspaces::path_text(root)?.to_owned();
         self.write(|tx, clock| {
             let found = load_thread(tx, thread)?;
             let now = clock.now();
-            if unarchive {
+            if let CopyTarget::FirstTurn(turn, owner) = target {
+                check_turn_lease(tx, turn, owner, now)?;
+            }
+            if matches!(target, CopyTarget::Remount) {
                 crate::threads::claim_version(tx, thread, found.mutation_version, now)?;
                 tx.execute(
                     "UPDATE threads SET archived = 0 WHERE id = ?1",

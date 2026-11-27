@@ -4,14 +4,14 @@ use std::collections::HashMap;
 
 use rusqlite::{OptionalExtension, Transaction, params};
 use trama_core::{
-    Availability, CacheWriteSplit, Compaction, ContentBlock, Decoded, Message, MessageId, ModelRef,
-    MutationVersion, QueuedMessage, Role, Runner, RunnerId, RunnerKind, Thread, ThreadId,
-    ThreadStatus, Timestamp, TokenUsage, Turn, TurnId, TurnState,
+    Availability, CacheWriteSplit, Compaction, ContentBlock, Decoded, LeaseOwnerId, Message,
+    MessageId, ModelRef, MutationVersion, QueuedMessage, Role, Runner, RunnerId, RunnerKind,
+    Thread, ThreadId, ThreadStatus, Timestamp, TokenUsage, Turn, TurnId, TurnState,
 };
 
 use crate::compactions::{self, load_compactions};
 use crate::content::{self, Evolved};
-use crate::leases::pass_lease;
+use crate::leases::{UNCLAIMED_LEASE, after, pass_lease, write_lease};
 use crate::queue::{decode_queue, enqueue, read_queue, take_queue};
 use crate::stored::{non_negative, parse, saturated, unknown};
 use crate::threads::{claim_version, load_thread};
@@ -766,6 +766,18 @@ impl Db {
         model: ModelRef,
         expected: MutationVersion,
     ) -> Result<Submitted, DbError> {
+        self.submit_prompt_with_owner(thread, content, model, expected, None)
+    }
+
+    /// Submits a prompt and reserves a newly opened turn for its runtime in the same write.
+    pub fn submit_prompt_with_owner(
+        &mut self,
+        thread: ThreadId,
+        content: Vec<ContentBlock>,
+        model: ModelRef,
+        expected: MutationVersion,
+        owner: Option<LeaseOwnerId>,
+    ) -> Result<Submitted, DbError> {
         let content = self.redacted(content);
         self.write(|tx, clock| {
             let now = clock.now();
@@ -777,6 +789,9 @@ impl Db {
                 return Ok(Submitted::Queued(enqueue(tx, thread, &content, now)?));
             }
             let (turn, mut messages) = open_turn_after_queue(tx, thread, &model, content, now)?;
+            if let Some(owner) = owner {
+                write_lease(tx, turn.id, owner, after(now, UNCLAIMED_LEASE))?;
+            }
             let message = messages
                 .pop()
                 .ok_or_else(|| unknown("messages", "o prompt não gerou mensagem"))?;

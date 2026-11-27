@@ -12,7 +12,9 @@ use std::time::Duration;
 
 use serde_json::Map;
 use tokio::sync::mpsc;
-use trama_core::{CheckoutId, HookEvent, MachineResource, Thread, ThreadId, TimelineId, Vcs};
+use trama_core::{
+    CheckoutId, HookEvent, MachineResource, Thread, ThreadId, TimelineId, TurnId, Vcs,
+};
 use trama_db::{Db, DbError, IsolatedPiece, Isolation, IsolationKind, NewPiece};
 use trama_hooks::Firing;
 use trama_llm::CancellationToken;
@@ -121,7 +123,7 @@ impl Plan {
         match start {
             Start::Parent(parent) => self.inherit(parent.as_ref()),
             Start::Remount(previous) => self.keep(previous)?,
-            Start::Origin => {}
+            Start::Origin | Start::FirstTurn(_) => {}
         }
         Ok(())
     }
@@ -196,6 +198,39 @@ pub async fn create(
     make(inner, thread, title, origin, Start::Origin, events).await
 }
 
+/// Creates a project thread's first checkout under the same lock as manual checkout changes.
+pub async fn create_for_first_turn(
+    inner: &Arc<Inner>,
+    (thread, turn): (ThreadId, TurnId),
+    title: &str,
+    origin: CheckoutId,
+    events: &mpsc::UnboundedSender<TurnEvent>,
+) -> Result<(), RuntimeError> {
+    let _lock = loop {
+        if let Some(lock) = super::try_checkout_lock(inner, thread)? {
+            break lock;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    if inner
+        .db
+        .run(move |db| db.isolation(thread))
+        .await?
+        .is_none()
+    {
+        make(
+            inner,
+            thread,
+            Some(title),
+            origin,
+            Start::FirstTurn(turn),
+            events,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 /// Creates the isolated checkout of the fork `fork` of the thread `parent` (L43): a copy of where
 /// `parent` works now, its own copy when it has a live one, with what it has not committed. The
 /// copy's origin is the checkout the parent's work goes back to, so archiving the parent leaves
@@ -249,6 +284,8 @@ pub async fn remount(
 enum Start {
     /// From the origin, as a new thread's copy, at the origin's commit or the starting branch.
     Origin,
+    /// From the origin, published only while this first turn still owns its lease.
+    FirstTurn(TurnId),
     /// From where the fork's parent works (L43): its live copy, if it has one, or the origin.
     Parent(Option<Isolation>),
     /// From what kept the work of the copy the archive removed.
@@ -325,15 +362,7 @@ async fn make(
         undo(inner, &plan, &made, &env).await;
         return fallback(&plan, reason);
     }
-    let isolation = record(
-        inner,
-        (thread, origin),
-        &plan,
-        &made,
-        &env,
-        matches!(start, Start::Remount(_)),
-    )
-    .await?;
+    let isolation = record(inner, (thread, origin), &plan, &made, &env, &start).await?;
     notify(created(&isolation));
     Ok(Some(isolation))
 }
@@ -344,7 +373,7 @@ async fn record(
     plan: &Plan,
     made: &[NewPiece],
     env: &[(OsString, OsString)],
-    unarchive: bool,
+    start: &Start,
 ) -> Result<Isolation, RuntimeError> {
     let works_in = plan
         .works_in_root
@@ -353,9 +382,23 @@ async fn record(
         .map(|piece| piece.checkout);
     let base = std::fs::canonicalize(&plan.base).unwrap_or_else(|_| plan.base.clone());
     let recorded_pieces = made.to_vec();
+    let first_turn = match start {
+        Start::FirstTurn(turn) => Some((*turn, inner.owner)),
+        _ => None,
+    };
+    let unarchive = matches!(start, Start::Remount(_));
     let recorded = inner
         .db
         .run(move |db| {
+            if let Some(turn) = first_turn {
+                return db.record_first_turn_isolation(
+                    turn,
+                    origin,
+                    &base,
+                    works_in,
+                    &recorded_pieces,
+                );
+            }
             let record = if unarchive {
                 Db::record_remounted_isolation
             } else {
