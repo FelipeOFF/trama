@@ -156,6 +156,7 @@ mod hook_mcp;
 mod hook_model;
 mod hook_secrets;
 mod hooks;
+mod inbox;
 mod instance;
 mod instance_events;
 mod instruction_hooks;
@@ -232,6 +233,7 @@ pub use hooks::{
     ALLOWED_HTTP_HOOK_URLS_SETTING, CLAUDE_CODE_SETTING, DISABLE_ALL_HOOKS_SETTING, HOOKS_SETTING,
     HTTP_HOOK_ALLOWED_ENV_VARS_SETTING, HookList,
 };
+pub use inbox::{InboxNotification, InboxSubject};
 pub use instance::Instance;
 pub use instance_events::InstanceEvent;
 pub use isolation::tool::{ConfirmationPrompt, NAME as MERGE_CHECKOUT_TOOL};
