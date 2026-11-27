@@ -50,9 +50,10 @@ async fn the_order_the_person_drags_stays_with_the_threads_for_every_process() {
 
     assert!(
         env.runtime
-            .set_thread_order(vec![first], vec![ThreadId::new()])
+            .set_thread_order([first, ThreadId::new()], vec![first], Vec::new())
             .await
-            .is_err()
+            .unwrap()
+            .is_none()
     );
     assert_eq!(summary(&env.runtime, first).await.manual_position, None);
     assert!(matches!(
@@ -60,10 +61,17 @@ async fn the_order_the_person_drags_stays_with_the_threads_for_every_process() {
         Err(tokio::sync::broadcast::error::TryRecvError::Empty)
     ));
 
-    env.runtime
-        .set_thread_order(vec![third, first, second], vec![second, first])
-        .await
-        .unwrap();
+    assert!(
+        env.runtime
+            .set_thread_order(
+                [third, first],
+                vec![third, first, second],
+                vec![second, first]
+            )
+            .await
+            .unwrap()
+            .is_some()
+    );
 
     until(&mut events, |event| {
         matches!(event, InstanceEvent::ThreadOrderChanged)
@@ -85,12 +93,26 @@ async fn the_order_the_person_drags_stays_with_the_threads_for_every_process() {
 
     // Dragging again moves only what the person moved.
     env.runtime
-        .set_thread_order(vec![first, third], Vec::new())
+        .set_thread_order([first, third], vec![first, third], Vec::new())
         .await
         .unwrap();
     assert_eq!(summary(&env.runtime, first).await.manual_position, Some(0));
     assert_eq!(summary(&env.runtime, third).await.manual_position, Some(1));
     assert_eq!(summary(&env.runtime, second).await.manual_position, Some(2));
+
+    // A thread temporarily absent from the list keeps its position. A different thread deleted
+    // since the sidebar read its snapshot does not prevent a drop between surviving threads.
+    env.runtime
+        .set_thread_order(
+            [second, first],
+            vec![second, ThreadId::new(), first],
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(summary(&env.runtime, second).await.manual_position, Some(0));
+    assert_eq!(summary(&env.runtime, third).await.manual_position, Some(1));
+    assert_eq!(summary(&env.runtime, first).await.manual_position, Some(3));
 }
 
 #[tokio::test(flavor = "multi_thread")]

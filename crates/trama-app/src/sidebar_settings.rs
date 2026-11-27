@@ -109,6 +109,22 @@ impl SidebarSettings {
         self.save_list(SORT_BY_KEY, Value::from(sort_by.as_str()));
     }
 
+    /// A drag chooses Manual only if the sort preference is still the one the drag started with.
+    pub fn select_manual_after_drag(&mut self, previous: SortBy) {
+        if previous == SortBy::Manual {
+            return;
+        }
+        match edit_settings_file(&self.file, |root| {
+            if list_sort(root) == previous {
+                object(root, "thread_list")
+                    .insert(SORT_BY_KEY.to_owned(), Value::from(SortBy::Manual.as_str()));
+            }
+        }) {
+            Ok(root) => self.list.sort_by = list_sort(&root),
+            Err(error) => tracing::warn!(%error, "the manual sidebar sort could not be saved"),
+        }
+    }
+
     /// Limits the top-level threads of each project, or shows them all with `None`, and keeps the
     /// choice.
     pub fn set_threads_per_project(&mut self, limit: Option<usize>) {
@@ -156,6 +172,14 @@ pub const fn clamp_width(width: f32) -> f32 {
 }
 
 type Read = (Option<f32>, Option<Vec<String>>, ThreadListSettings);
+
+fn list_sort(root: &Map<String, Value>) -> SortBy {
+    root.get("thread_list")
+        .and_then(|list| list.get(SORT_BY_KEY))
+        .and_then(Value::as_str)
+        .and_then(SortBy::parse)
+        .unwrap_or_default()
+}
 
 fn read(file: &Path) -> Result<Read, trama_runtime::SettingsError> {
     let settings = Settings::load([(SettingsScope::Instance, file)])?;

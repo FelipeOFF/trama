@@ -1,6 +1,8 @@
 //! What the person keeps on a thread from its context menu (#143, L32): pin, bookmark, the
 //! thread marked unread by hand and the indicator of its last merge.
 
+use std::collections::{BTreeSet, HashMap, HashSet};
+
 use rusqlite::{Transaction, params};
 use trama_core::{MergeIndicator, ThreadId};
 
@@ -46,8 +48,60 @@ impl Marks {
     }
 }
 
-fn write_order(tx: &Transaction<'_>, column: &str, threads: &[ThreadId]) -> Result<(), DbError> {
-    let mut positions = 0_i64..;
+/// The positions assigned by a sidebar drag.
+#[derive(Debug)]
+pub struct ThreadOrder {
+    pub ordinary: HashMap<ThreadId, i64>,
+    pub pinned: HashMap<ThreadId, i64>,
+}
+
+/// Reuse the moved threads' positions and leave the positions of other threads reserved.
+fn order_positions(
+    tx: &Transaction<'_>,
+    column: &str,
+    threads: &[ThreadId],
+) -> Result<BTreeSet<i64>, DbError> {
+    let moved: HashSet<&[u8]> = threads
+        .iter()
+        .map(|thread| thread.as_bytes().as_slice())
+        .collect();
+    let mut statement = tx.prepare(&format!(
+        "SELECT thread_id, {column} FROM thread_marks WHERE {column} IS NOT NULL"
+    ))?;
+    let rows = statement.query_map([], |row| {
+        Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, i64>(1)?))
+    })?;
+    let mut used = HashMap::new();
+    for row in rows {
+        let (thread, position) = row?;
+        let available = moved.contains(thread.as_slice());
+        used.entry(position)
+            .and_modify(|shared| *shared &= available)
+            .or_insert(available);
+    }
+    let mut positions: BTreeSet<_> = used
+        .iter()
+        .filter_map(|(&position, &available)| available.then_some(position))
+        .collect();
+    let needed = threads.len().saturating_sub(positions.len());
+    positions.extend(
+        (0..)
+            .filter(|position| !used.contains_key(position))
+            .take(needed),
+    );
+    Ok(positions)
+}
+
+fn write_order(
+    tx: &Transaction<'_>,
+    column: &str,
+    threads: &[ThreadId],
+) -> Result<HashMap<ThreadId, i64>, DbError> {
+    if threads.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let mut positions = order_positions(tx, column, threads)?.into_iter();
+    let mut written = HashMap::with_capacity(threads.len());
     // Keep each statement below SQLite's variable limit, including with a large archive.
     for batch in threads.chunks(400) {
         let values = vec!["(?, ?)"; batch.len()].join(", ");
@@ -57,13 +111,21 @@ fn write_order(tx: &Transaction<'_>, column: &str, threads: &[ThreadId]) -> Resu
             .flat_map(|(thread, position)| [thread.as_bytes() as &dyn rusqlite::ToSql, position]);
         tx.execute(
             &format!(
-                "INSERT INTO thread_marks (thread_id, {column}) VALUES {values}
+                "WITH requested(thread_id, position) AS (VALUES {values})
+                 INSERT INTO thread_marks (thread_id, {column})
+                 SELECT requested.thread_id, requested.position
+                 FROM requested JOIN threads ON threads.id = requested.thread_id
+                 WHERE true
                  ON CONFLICT (thread_id) DO UPDATE SET {column} = excluded.{column}"
             ),
             rusqlite::params_from_iter(bound),
         )?;
+        written.extend(
+            rows.into_iter()
+                .map(|(thread, position)| (*thread, position)),
+        );
     }
-    Ok(())
+    Ok(written)
 }
 
 impl Db {
@@ -113,15 +175,27 @@ impl Db {
         })
     }
 
-    /// Saves both lists in one transaction. Each list is ordered with the first thread on top.
+    /// Saves the displayed order, with the first thread on top and other positions reserved.
+    /// If either endpoint of the drag was deleted, returns `false` without changing the order.
     pub fn set_thread_order(
         &mut self,
+        moved: [ThreadId; 2],
         threads: &[ThreadId],
         pinned: &[ThreadId],
-    ) -> Result<(), DbError> {
+    ) -> Result<Option<ThreadOrder>, DbError> {
         self.write(|tx, _| {
-            write_order(tx, "manual_position", threads)?;
-            write_order(tx, "pinned_position", pinned)
+            let endpoints = tx.query_row(
+                "SELECT count(*) FROM threads WHERE id IN (?1, ?2)",
+                params![moved[0].as_bytes(), moved[1].as_bytes()],
+                |row| row.get::<_, i64>(0),
+            )?;
+            if endpoints != 2 {
+                return Ok(None);
+            }
+            Ok(Some(ThreadOrder {
+                ordinary: write_order(tx, "manual_position", threads)?,
+                pinned: write_order(tx, "pinned_position", pinned)?,
+            }))
         })
     }
 

@@ -467,22 +467,39 @@ fn the_first_drag_preserves_other_lists_and_pinned_has_its_own_order(cx: &mut Te
         [loose_newer, loose_older]
     );
 
+    let runtime = env.runtime().clone();
+    let set_pinned = |thread, pinned| {
+        env.tokio
+            .block_on(runtime.set_thread_pinned(thread, pinned))
+            .unwrap();
+    };
+    set_pinned(older, true);
+    set_pinned(newer, true);
+    until(cx, |cx| {
+        threads_under(&window, cx, "Pinned") == [older, newer]
+    });
+    drag(cx, newer, older);
+    until(cx, |cx| {
+        threads_under(&window, cx, "Pinned") == [newer, older]
+    });
+    assert_eq!(
+        SidebarSettings::load(env.settings_file()).list.sort_by,
+        SortBy::LastPrompted
+    );
+    set_pinned(older, false);
+    set_pinned(newer, false);
+    until(cx, |cx| {
+        threads_under(&window, cx, "Projects") == [older, newer]
+    });
+
     drag(cx, loose_older, loose_newer);
     until(cx, |cx| {
         threads_under(&window, cx, "Threads") == [loose_older, loose_newer]
     });
     assert_eq!(threads_under(&window, cx, "Projects"), [older, newer]);
 
-    let pin = |pinned| {
-        let runtime = env.runtime().clone();
-        env.tokio
-            .block_on(env.host.spawn(async move {
-                runtime.set_thread_pinned(older, pinned).await.unwrap();
-                runtime.set_thread_pinned(newer, pinned).await.unwrap();
-            }))
-            .unwrap();
-    };
-    pin(true);
+    set_pinned(older, true);
+    set_pinned(newer, true);
     until(cx, |cx| {
         threads_under(&window, cx, "Pinned") == [newer, older]
     });
@@ -494,7 +511,19 @@ fn the_first_drag_preserves_other_lists_and_pinned_has_its_own_order(cx: &mut Te
     until(cx, |cx| {
         threads_under(&window, cx, "Pinned") == [newer, older]
     });
-    pin(false);
+    set_pinned(older, false);
+    set_pinned(newer, false);
+    until(cx, |cx| {
+        threads_under(&window, cx, "Projects") == [older, newer]
+    });
+
+    set_pinned(older, true);
+    until(cx, |cx| threads_under(&window, cx, "Pinned") == [older]);
+    drag(cx, loose_newer, loose_older);
+    until(cx, |cx| {
+        threads_under(&window, cx, "Threads") == [loose_newer, loose_older]
+    });
+    set_pinned(older, false);
     until(cx, |cx| {
         threads_under(&window, cx, "Projects") == [older, newer]
     });

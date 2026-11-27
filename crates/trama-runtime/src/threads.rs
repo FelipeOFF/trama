@@ -223,21 +223,25 @@ impl Runtime {
         ))
     }
 
-    /// Saves the regular and pinned sidebar orders together and notifies readers once.
+    /// Saves a sidebar drag and notifies readers once, unless an endpoint no longer exists.
     pub async fn set_thread_order(
         &self,
+        moved: [ThreadId; 2],
         threads: Vec<ThreadId>,
         pinned: Vec<ThreadId>,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<Option<trama_db::ThreadOrder>, RuntimeError> {
         if threads.is_empty() && pinned.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
-        self.inner
+        let saved = self
+            .inner
             .db
-            .run(move |db| db.set_thread_order(&threads, &pinned))
+            .run(move |db| db.set_thread_order(moved, &threads, &pinned))
             .await?;
-        self.inner.events.send(InstanceEvent::ThreadOrderChanged);
-        Ok(())
+        if saved.is_some() {
+            self.inner.events.send(InstanceEvent::ThreadOrderChanged);
+        }
+        Ok(saved)
     }
 
     fn by_project(

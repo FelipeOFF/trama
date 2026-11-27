@@ -77,7 +77,7 @@ pub use repositories::{ListedRepository, ThreadScope};
 pub use send_now::SendNowRequest;
 pub use skill_invocations::SkillInvocation;
 pub use sync::{SyncWarning, Synced};
-pub use thread_marks::Marks as ThreadMarks;
+pub use thread_marks::{Marks as ThreadMarks, ThreadOrder};
 pub use thread_settings::AcceptedSettings;
 pub use threads::{ListedThread, ThreadState};
 pub use tool_outputs::RetainedOutput;

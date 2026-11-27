@@ -17,6 +17,8 @@ use trama_runtime::Settings;
 
 use crate::sidebar_data::{SidebarData, ThreadRow};
 
+pub(crate) const PINNED_GROUP: &str = "pinned";
+
 /// How the sidebar groups its threads, as the reference's `SidebarGrouping`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum GroupBy {
@@ -103,7 +105,7 @@ impl SortBy {
         }
     }
 
-    fn parse(text: &str) -> Option<Self> {
+    pub(crate) fn parse(text: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|sort| sort.as_str() == text)
     }
 
@@ -422,7 +424,7 @@ pub fn sections(
         .collect();
 
     let mut sections = vec![
-        Section::new("pinned", "Pinned", SectionKind::Pinned).with_list({
+        Section::new(PINNED_GROUP, "Pinned", SectionKind::Pinned).with_list({
             sort_list(&mut pinned, sort, true, true);
             pinned
         }),
@@ -542,8 +544,11 @@ pub fn sorted(mut nodes: Vec<Node>, sort: SortBy) -> Vec<Node> {
 }
 
 fn sort_list(nodes: &mut [Node], sort: SortBy, top: bool, pinned: bool) {
-    match sort {
-        SortBy::Manual => nodes.sort_by_key(|node| {
+    if top && sort != SortBy::Manual {
+        nodes.sort_by_key(|node| std::cmp::Reverse(sort.time(&node.row)));
+    }
+    if pinned || sort == SortBy::Manual {
+        nodes.sort_by_key(|node| {
             let marks = node.row.marks;
             let position = if pinned {
                 marks.pinned_position
@@ -554,9 +559,7 @@ fn sort_list(nodes: &mut [Node], sort: SortBy, top: bool, pinned: bool) {
                 Some(position) => (top, position),
                 None => (!top, 0),
             }
-        }),
-        _ if top => nodes.sort_by_key(|node| std::cmp::Reverse(sort.time(&node.row))),
-        _ => {}
+        });
     }
     for node in nodes {
         sort_list(&mut node.children, sort, false, pinned);
@@ -586,8 +589,8 @@ pub(crate) struct ManualOrder {
     pub pinned: Vec<ThreadId>,
 }
 
-/// Moves a thread within its siblings and records the displayed order. The first move captures
-/// both lists so other sections keep their current order when switching to Manual.
+/// Moves a thread within its siblings. The first ordinary move captures the displayed order of
+/// each ordinary list, so those lists keep their order when switching to Manual.
 pub(crate) fn move_thread(
     mut sections: Vec<Section>,
     group: &str,
@@ -602,31 +605,32 @@ pub(crate) fn move_thread(
             .find(|block| block.group == group)?;
         Some((section.kind, block))
     })?;
-    if !move_siblings(&mut block.threads, thread, target) {
-        return None;
+    let siblings = move_siblings(&mut block.threads, thread, target)?;
+    if kind == SectionKind::Pinned {
+        return Some(ManualOrder {
+            pinned: ids(siblings),
+            ..ManualOrder::default()
+        });
+    }
+    if sort == SortBy::Manual {
+        return Some(ManualOrder {
+            ordinary: ids(siblings),
+            ..ManualOrder::default()
+        });
     }
     let mut order = ManualOrder::default();
-    let moved_pinned = kind == SectionKind::Pinned;
     for section in sections {
-        let pinned = section.kind == SectionKind::Pinned;
-        if section.kind == SectionKind::Bookmarks
-            || (sort == SortBy::Manual && pinned != moved_pinned)
-        {
+        if matches!(section.kind, SectionKind::Pinned | SectionKind::Bookmarks) {
             continue;
         }
-        let ids = if pinned {
-            &mut order.pinned
-        } else {
-            &mut order.ordinary
-        };
         for block in section.blocks {
-            append_ids(block.threads, ids);
+            append_ids(block.threads, &mut order.ordinary);
         }
     }
     Some(order)
 }
 
-fn move_siblings(nodes: &mut [Node], thread: ThreadId, target: ThreadId) -> bool {
+fn move_siblings(nodes: &mut [Node], thread: ThreadId, target: ThreadId) -> Option<&[Node]> {
     let from = nodes.iter().position(|node| node.row.id == thread);
     let to = nodes.iter().position(|node| node.row.id == target);
     if let (Some(from), Some(to)) = (from, to) {
@@ -635,11 +639,11 @@ fn move_siblings(nodes: &mut [Node], thread: ThreadId, target: ThreadId) -> bool
         } else {
             nodes[to..=from].rotate_right(1);
         }
-        return true;
+        return Some(nodes);
     }
     nodes
         .iter_mut()
-        .any(|node| move_siblings(&mut node.children, thread, target))
+        .find_map(|node| move_siblings(&mut node.children, thread, target))
 }
 
 fn append_ids(nodes: Vec<Node>, ids: &mut Vec<ThreadId>) {

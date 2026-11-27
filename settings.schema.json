@@ -700,7 +700,7 @@
         "sort_by": {
           "enum": ["creation", "last_prompted", "last_response", "manual", null],
           "default": "creation",
-          "description": "A ordem das threads de cada lista: `creation` (Creation Time), a mais nova primeiro; `last_prompted` (Last Prompted), a do prompt mais recente primeiro; `last_response` (Last Response), a da resposta mais recente primeiro, pelo fim do último turno que o agente respondeu (um turno que falhou ou foi cancelado antes de qualquer resposta do agente não conta); `manual` (Manual), a ordem em que a pessoa arrastou as threads, guardada no runtime, com as threads nunca arrastadas no topo. Uma thread sem prompt ou sem resposta conta pela criação. As threads filhas ficam na ordem em que foram criadas, salvo na ordem manual. Arrastar uma thread grava `manual`. Vale na hora no app aberto e na próxima abertura."
+          "description": "A ordem das threads de cada lista: `creation` (Creation Time), a mais nova primeiro; `last_prompted` (Last Prompted), a do prompt mais recente primeiro; `last_response` (Last Response), a da resposta mais recente primeiro, pelo fim do último turno que o agente respondeu (um turno que falhou ou foi cancelado antes de qualquer resposta do agente não conta); `manual` (Manual), a ordem em que a pessoa arrastou as threads, guardada no runtime, com as threads nunca arrastadas no topo. Uma thread sem prompt ou sem resposta conta pela criação. As threads filhas ficam na ordem em que foram criadas, salvo na ordem manual. Arrastar uma thread fora de Pinned grava `manual`. Pinned mantém a própria ordem. Vale na hora no app aberto e na próxima abertura."
         },
         "threads_per_project": {
           "enum": [5, 10, 25, 50, "all", null],

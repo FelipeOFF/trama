@@ -34,7 +34,7 @@ use crate::sidebar_data::{SidebarData, ThreadRow};
 use crate::sidebar_settings::{PROJECTS_GROUP, SidebarSettings, THREADS_GROUP};
 use crate::style::{self, color};
 use crate::thread_details::ThreadDetails;
-use crate::thread_list::{self, GroupBy, Section, SectionKind, SortBy};
+use crate::thread_list::{self, GroupBy, PINNED_GROUP, Section, SectionKind};
 
 #[path = "sidebar_filter.rs"]
 mod filter;
@@ -431,7 +431,7 @@ impl Sidebar {
         block: &str,
         cx: &mut Context<Self>,
     ) {
-        if thread == target || self.saving_order || self.settings.list.group_by == GroupBy::Time {
+        if thread == target || !self.can_reorder_in(block) {
             return;
         }
         let sort = self.settings.list.sort_by;
@@ -442,17 +442,24 @@ impl Sidebar {
         self.saving_order = true;
         cx.notify();
         let runtime = self.host.runtime().clone();
-        let ordinary = order.ordinary.clone();
-        let pinned = order.pinned.clone();
-        let saved = self
-            .host
-            .spawn(async move { runtime.set_thread_order(ordinary, pinned).await });
+        let saved = self.host.spawn(async move {
+            runtime
+                .set_thread_order([thread, target], order.ordinary, order.pinned)
+                .await
+        });
         cx.spawn(async move |this, cx| {
             let result = saved.await;
             this.update(cx, |this, cx| {
                 this.saving_order = false;
                 match result {
-                    Ok(Ok(())) => this.apply_order(order, sort),
+                    Ok(Ok(Some(order))) => {
+                        this.order_revision += 1;
+                        this.data.apply_order(&order);
+                        if !order.ordinary.is_empty() && this.settings.list.sort_by == sort {
+                            this.settings.select_manual_after_drag(sort);
+                        }
+                    }
+                    Ok(Ok(None)) => {}
                     Ok(Err(error)) => {
                         tracing::warn!(%error, "the order of the threads could not be kept");
                     }
@@ -468,12 +475,9 @@ impl Sidebar {
         .detach();
     }
 
-    fn apply_order(&mut self, order: thread_list::ManualOrder, previous_sort: SortBy) {
-        self.order_revision += 1;
-        self.data.apply_order(&order.ordinary, &order.pinned);
-        if previous_sort != SortBy::Manual && self.settings.list.sort_by == previous_sort {
-            self.settings.set_sort_by(SortBy::Manual);
-        }
+    fn can_reorder_in(&self, block: &str) -> bool {
+        !self.saving_order
+            && (block == PINNED_GROUP || self.settings.list.group_by != GroupBy::Time)
     }
 
     fn thread_rows(&self, threads: &[ThreadRow], block: &str, rows: &mut Vec<Row>) {
@@ -832,8 +836,7 @@ impl Sidebar {
         cx: &Context<Self>,
     ) -> AnyElement {
         let id = thread.id;
-        let drag =
-            block.filter(|_| !self.saving_order && self.settings.list.group_by != GroupBy::Time);
+        let drag = block.filter(|block| self.can_reorder_in(block));
         let title = thread.title.clone();
         let listed = prefix == "thread";
         let selected = self.selected == Some(id) && listed;

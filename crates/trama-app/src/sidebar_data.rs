@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use trama_core::{MergeIndicator, ThreadId, ThreadStatus, Timestamp, WorkspaceId};
-use trama_runtime::{Runtime, RuntimeError, ThreadSummary, WaitingOn};
+use trama_runtime::{Runtime, RuntimeError, ThreadOrder, ThreadSummary, WaitingOn};
 
 /// The title of a thread that has none yet, as in the reference.
 pub const UNTITLED: &str = "Untitled Thread";
@@ -144,11 +144,7 @@ impl SidebarData {
     }
 
     /// Applies a committed reorder without waiting for the next snapshot.
-    pub fn apply_order(&mut self, ordinary: &[ThreadId], pinned: &[ThreadId]) {
-        let positions =
-            |threads: &[ThreadId]| threads.iter().copied().zip(0..).collect::<HashMap<_, _>>();
-        let ordinary = positions(ordinary);
-        let pinned = positions(pinned);
+    pub fn apply_order(&mut self, order: &ThreadOrder) {
         for row in self
             .projects
             .iter_mut()
@@ -156,10 +152,10 @@ impl SidebarData {
             .chain(&mut self.threads)
             .chain(&mut self.archived)
         {
-            if let Some(&position) = ordinary.get(&row.id) {
+            if let Some(&position) = order.ordinary.get(&row.id) {
                 row.marks.manual_position = Some(position);
             }
-            if let Some(&position) = pinned.get(&row.id) {
+            if let Some(&position) = order.pinned.get(&row.id) {
                 row.marks.pinned_position = Some(position);
             }
         }
