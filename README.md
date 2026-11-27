@@ -14,13 +14,13 @@ Harness desktop local-first de agentes de codificação, em Rust. Threads persis
 
 ## Instalar o app no macOS
 
-O `scripts/install_app.sh` compila o `trama-app` em release, monta o `Trama.app` (o `Info.plist` com a versão do workspace, o ícone e o binário com os assets embutidos), assina o pacote ad hoc e o instala em `~/Applications`. Depois disso, o Trama abre pelo Dock, pelo Finder ou pelo Spotlight. Para atualizar, rode o script de novo: o pacote novo substitui o antigo, e um app aberto passa a usar a versão nova quando for fechado e aberto de novo.
+O `scripts/install_app.sh` usa Cargo e Python 3 para compilar o `trama-app` em release, montar o `Trama.app` (o `Info.plist` com a versão do workspace, o ícone e o binário com os assets embutidos), assinar o pacote ad hoc e instalá-lo em `~/Applications`. Depois disso, o Trama abre pelo Dock, pelo Finder ou pelo Spotlight. Para atualizar, rode o script de novo: o pacote novo só substitui o antigo depois de a assinatura ser verificada. Se o app estiver aberto, feche e abra de novo para usar a versão nova.
 
 ```sh
 scripts/install_app.sh
 ```
 
-O script não abre o app nem mexe na instância (`~/.trama`). Antes do build de release, ele confere o disco onde o build grava (o `CARGO_TARGET_DIR` ou o `target/`) e para com menos de 20 GiB livres; `TRAMA_APP_MIN_FREE_GIB=<n>` muda esse limite. O build limpo leva mais de 10 minutos.
+O script não abre o app nem mexe na instância (`~/.trama`). Antes do build de release, ele confere o disco no diretório de build informado pelo Cargo e para com menos de 20 GiB livres; `TRAMA_APP_MIN_FREE_GIB=<n>` muda esse limite. O build limpo leva cerca de 10 minutos nesta máquina.
 
 A assinatura ad hoc (`codesign -s -`) vale para abrir o app no Mac que o compilou, sem o aviso de app danificado; `codesign --verify --strict ~/Applications/Trama.app` a confere. A assinatura com conta de desenvolvedor e a notarização ficam para quando o app for distribuído.
 
