@@ -145,6 +145,9 @@ async fn only_a_turn_with_a_reply_moves_the_last_response() {
     server.reply(api_error(400, "invalid_request_error", "refused"));
     server.reply(Reply::sse(message_start("msg_2", 12)).ending(Ending::Hang));
     server.reply(Reply::sse(
+        message_start("empty", 12) + &message_end("end_turn", 0),
+    ));
+    server.reply(Reply::sse(
         message_start("msg_3", 12)
             + &block_start(0, json!({ "type": "text", "text": "" }))
             + &delta(0, json!({ "type": "text_delta", "text": "Half" }))
@@ -165,6 +168,9 @@ async fn only_a_turn_with_a_reply_moves_the_last_response() {
     cancelling.cancel();
     let cancelled = ended(cancelling).await;
     assert_eq!(cancelled.turn.state, TurnState::Cancelled);
+    env.clock.advance(60_000);
+    let empty = ended(prompted(&env, thread).await).await;
+    assert!(matches!(empty.turn.state, TurnState::Completed { .. }));
     assert_eq!(
         summary(&env.runtime, thread).await.last_response_at,
         answered_at
