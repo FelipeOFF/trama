@@ -40,6 +40,7 @@ pub struct Marks {
     pub merge: Option<MergeIndicator>,
     /// The place of the thread in the order the person dragged (#144), the smallest first.
     pub manual_position: Option<i64>,
+    pub pinned_position: Option<i64>,
 }
 
 /// One thread of the list.
@@ -141,6 +142,28 @@ impl SidebarData {
             .chain(&self.archived)
             .find(|row| row.id == id)
     }
+
+    /// Applies a committed reorder without waiting for the next snapshot.
+    pub fn apply_order(&mut self, ordinary: &[ThreadId], pinned: &[ThreadId]) {
+        let positions =
+            |threads: &[ThreadId]| threads.iter().copied().zip(0..).collect::<HashMap<_, _>>();
+        let ordinary = positions(ordinary);
+        let pinned = positions(pinned);
+        for row in self
+            .projects
+            .iter_mut()
+            .flat_map(|project| &mut project.threads)
+            .chain(&mut self.threads)
+            .chain(&mut self.archived)
+        {
+            if let Some(&position) = ordinary.get(&row.id) {
+                row.marks.manual_position = Some(position);
+            }
+            if let Some(&position) = pinned.get(&row.id) {
+                row.marks.pinned_position = Some(position);
+            }
+        }
+    }
 }
 
 /// The rows of a list where each child thread comes right below its parent: the depth comes from
@@ -171,6 +194,7 @@ pub fn rows(threads: impl IntoIterator<Item = ThreadSummary>) -> Vec<ThreadRow> 
                 bookmarked: summary.bookmarked,
                 merge: summary.merge,
                 manual_position: summary.manual_position,
+                pinned_position: summary.pinned_position,
             },
             without_project: false,
             times: Times {

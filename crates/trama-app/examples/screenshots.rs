@@ -377,11 +377,10 @@ fn manual_order_screen(
             .sidebar()
             .read(cx)
             .sections()
-            .iter()
-            .flat_map(|section| section.blocks.clone())
+            .into_iter()
+            .flat_map(|section| section.blocks)
             .find(|block| {
-                trama_app::thread_list::siblings(&block.threads, first).is_some()
-                    && block.project.is_some()
+                block.project.is_some() && block.threads.iter().any(|node| node.row.id == first)
             })
             .map(|block| block.group)
     })?;

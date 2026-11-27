@@ -39,6 +39,8 @@ pub struct ThreadSummary {
     /// The place of the thread in the order the person dragged in the sidebar (#144), the
     /// smallest first; `None` until it is dragged.
     pub manual_position: Option<i64>,
+    /// The place of the thread in Pinned, which has its own manual order.
+    pub pinned_position: Option<i64>,
     /// When the last turn that ended came back (#144, "Last Response").
     pub last_response_at: Option<Timestamp>,
 }
@@ -73,6 +75,7 @@ impl ThreadSummary {
             bookmarked: state.marks.bookmarked,
             merge: state.marks.merge,
             manual_position: state.marks.manual_position,
+            pinned_position: state.marks.pinned_position,
             last_response_at: state.last_response_at,
             thread,
         }
@@ -220,20 +223,20 @@ impl Runtime {
         ))
     }
 
-    /// Puts the threads in the order given, the first on top, as the person dragged them in the
-    /// sidebar (#144). The threads left out keep their places. Every reader of the instance
-    /// hears it.
-    pub async fn set_thread_order(&self, threads: Vec<ThreadId>) -> Result<(), RuntimeError> {
-        let moved = threads.clone();
+    /// Saves the regular and pinned sidebar orders together and notifies readers once.
+    pub async fn set_thread_order(
+        &self,
+        threads: Vec<ThreadId>,
+        pinned: Vec<ThreadId>,
+    ) -> Result<(), RuntimeError> {
+        if threads.is_empty() && pinned.is_empty() {
+            return Ok(());
+        }
         self.inner
             .db
-            .run(move |db| db.set_thread_order(&moved))
+            .run(move |db| db.set_thread_order(&threads, &pinned))
             .await?;
-        for thread in threads {
-            self.inner
-                .events
-                .send(InstanceEvent::ThreadChanged { thread });
-        }
+        self.inner.events.send(InstanceEvent::ThreadOrderChanged);
         Ok(())
     }
 

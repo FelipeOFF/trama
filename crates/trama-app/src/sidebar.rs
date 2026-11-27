@@ -106,6 +106,13 @@ enum HeaderMenu {
     Filter,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReloadState {
+    Idle,
+    Reading,
+    Queued,
+}
+
 /// A thread the person drags to another place in its list.
 #[derive(Debug, Clone)]
 pub struct DraggedThread {
@@ -148,10 +155,11 @@ pub struct Sidebar {
     regenerating: HashSet<ThreadId>,
     dialog: Option<Dialog>,
     details: Option<ThreadDetails>,
+    saving_order: bool,
+    order_revision: u64,
     /// The threads just created, to open once the sidebar lists them.
     opening: Vec<ThreadId>,
-    reloading: bool,
-    reload_again: bool,
+    reload_state: ReloadState,
     tasks: Vec<Task<()>>,
 }
 
@@ -188,9 +196,10 @@ impl Sidebar {
             regenerating: HashSet::new(),
             dialog: None,
             details: None,
+            saving_order: false,
+            order_revision: 0,
             opening: Vec::new(),
-            reloading: false,
-            reload_again: false,
+            reload_state: ReloadState::Idle,
             tasks: Vec::new(),
         };
         this.tasks = vec![this.follow_events(cx), Self::reread(cx)];
@@ -422,45 +431,49 @@ impl Sidebar {
         block: &str,
         cx: &mut Context<Self>,
     ) {
-        if thread == target || self.settings.list.group_by == GroupBy::Time {
+        if thread == target || self.saving_order || self.settings.list.group_by == GroupBy::Time {
             return;
         }
-        let Some(mut order) = self
-            .sections()
-            .iter()
-            .flat_map(|section| &section.blocks)
-            .find(|found| found.group == block)
-            .and_then(|found| thread_list::siblings(&found.threads, target))
+        let sort = self.settings.list.sort_by;
+        let Some(order) = thread_list::move_thread(self.sections(), block, thread, target, sort)
         else {
             return;
         };
-        let (Some(from), Some(to)) = (
-            order.iter().position(|id| *id == thread),
-            order.iter().position(|id| *id == target),
-        ) else {
-            return;
-        };
-        order.remove(from);
-        order.insert(to, thread);
-        for (position, id) in (0..).zip(&order) {
-            if let Some(row) = self.data.thread_mut(*id) {
-                row.marks.manual_position = Some(position);
-            }
-        }
-        if self.settings.list.sort_by != SortBy::Manual {
-            self.settings.set_sort_by(SortBy::Manual);
-        }
+        self.saving_order = true;
         cx.notify();
         let runtime = self.host.runtime().clone();
+        let ordinary = order.ordinary.clone();
+        let pinned = order.pinned.clone();
         let saved = self
             .host
-            .spawn(async move { runtime.set_thread_order(order).await });
-        cx.spawn(async move |_, _| match saved.await {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => tracing::warn!(%error, "the order of the threads could not be kept"),
-            Err(error) => tracing::warn!(%error, "keeping the order of the threads stopped"),
+            .spawn(async move { runtime.set_thread_order(ordinary, pinned).await });
+        cx.spawn(async move |this, cx| {
+            let result = saved.await;
+            this.update(cx, |this, cx| {
+                this.saving_order = false;
+                match result {
+                    Ok(Ok(())) => this.apply_order(order, sort),
+                    Ok(Err(error)) => {
+                        tracing::warn!(%error, "the order of the threads could not be kept");
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "keeping the order of the threads stopped");
+                    }
+                }
+                this.reload(cx);
+                cx.notify();
+            })
+            .ok();
         })
         .detach();
+    }
+
+    fn apply_order(&mut self, order: thread_list::ManualOrder, previous_sort: SortBy) {
+        self.order_revision += 1;
+        self.data.apply_order(&order.ordinary, &order.pinned);
+        if previous_sort != SortBy::Manual && self.settings.list.sort_by == previous_sort {
+            self.settings.set_sort_by(SortBy::Manual);
+        }
     }
 
     fn thread_rows(&self, threads: &[ThreadRow], block: &str, rows: &mut Vec<Row>) {
@@ -481,12 +494,13 @@ impl Sidebar {
 
     /// Reads the threads again. A read already under way reads once more when it ends.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
-        if self.reloading {
-            self.reload_again = true;
+        if self.reload_state != ReloadState::Idle {
+            self.reload_state = ReloadState::Queued;
             return;
         }
-        self.reloading = true;
+        self.reload_state = ReloadState::Reading;
         let host = Arc::clone(&self.host);
+        let mut order_revision = self.order_revision;
         cx.spawn(async move |this, cx| {
             loop {
                 let runtime = host.runtime().clone();
@@ -494,9 +508,16 @@ impl Sidebar {
                     .spawn(async move { SidebarData::load(&runtime).await })
                     .await;
                 let again = this.update(cx, |this, cx| {
-                    this.apply(read, cx);
-                    let again = std::mem::take(&mut this.reload_again);
-                    this.reloading = again;
+                    if order_revision == this.order_revision {
+                        this.apply(read, cx);
+                    }
+                    order_revision = this.order_revision;
+                    let again = this.reload_state == ReloadState::Queued;
+                    this.reload_state = if again {
+                        ReloadState::Reading
+                    } else {
+                        ReloadState::Idle
+                    };
                     again
                 });
                 if !matches!(again, Ok(true)) {
@@ -811,7 +832,8 @@ impl Sidebar {
         cx: &Context<Self>,
     ) -> AnyElement {
         let id = thread.id;
-        let drag = block.filter(|_| self.settings.list.group_by != GroupBy::Time);
+        let drag =
+            block.filter(|_| !self.saving_order && self.settings.list.group_by != GroupBy::Time);
         let title = thread.title.clone();
         let listed = prefix == "thread";
         let selected = self.selected == Some(id) && listed;

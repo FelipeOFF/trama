@@ -83,6 +83,19 @@ fn choose(cx: &mut VisualTestContext, option: &str) {
     cx.run_until_parked();
 }
 
+fn drag(cx: &mut VisualTestContext, thread: ThreadId, target: ThreadId) {
+    let from = bounds(cx, row(thread)).center();
+    let to = bounds(cx, row(target)).center();
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(
+        from + point(px(0.), px(-4.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+}
+
 #[test]
 fn the_time_buckets_follow_the_persons_days_weeks_and_months() {
     // Wednesday, 25 November 2026, at noon in UTC.
@@ -318,15 +331,21 @@ fn the_limit_per_project_hides_the_last_threads_until_show_more(cx: &mut TestApp
     let clock = Arc::new(FixedClock::at(Timestamp::from_millis(1_000)));
     let env = Env::with(|options| options.with_clock(Arc::clone(&clock)));
     let mut threads = Vec::new();
+    let mut project_threads = Vec::new();
     for _ in 0..6 {
         threads.push(env.without_project());
+        env.server.reply(answer("Done."));
+        project_threads.push(env.answered("Project thread"));
         clock.advance(1_000);
     }
     let oldest = threads[0];
+    let project_oldest = project_threads[0];
+    let project = env.summary(project_oldest).thread.workspace_id;
+    let more_project = format!("more-threads-{project}");
     let (window, cx) = env.open(cx);
     assert_eq!(threads_under(&window, cx, "Threads").len(), 6);
 
-    open_filter_menu(cx, "threads");
+    open_filter_menu(cx, "projects");
     assert!(shows(
         cx,
         "filter-threads-per-project-all-checked".to_owned()
@@ -338,6 +357,15 @@ fn the_limit_per_project_hides_the_last_threads_until_show_more(cx: &mut TestApp
     assert_eq!(shown.len(), 5);
     assert!(!shown.contains(&oldest));
     assert!(!shows(cx, row(oldest)));
+    assert_eq!(
+        threads_under(&window, cx, "Projects"),
+        project_threads[1..]
+            .iter()
+            .rev()
+            .copied()
+            .collect::<Vec<_>>()
+    );
+    assert!(shows(cx, more_project.clone()));
     assert_eq!(
         SidebarSettings::load(env.settings_file())
             .list
@@ -351,6 +379,10 @@ fn the_limit_per_project_hides_the_last_threads_until_show_more(cx: &mut TestApp
             .update(cx, trama_app::Sidebar::toggle_filter_menu);
     });
     until(cx, |cx| !shows(cx, "thread-list-filter-menu".to_owned()));
+    choose(cx, &more_project);
+    until(cx, |cx| shows(cx, row(project_oldest)));
+    assert_eq!(threads_under(&window, cx, "Threads").len(), 5);
+    choose(cx, &more_project);
     choose(cx, "more-threads-threads");
     until(cx, |cx| shows(cx, row(oldest)));
     assert_eq!(threads_under(&window, cx, "Threads").len(), 6);
@@ -380,17 +412,10 @@ fn dragging_a_thread_moves_it_and_the_order_stays(cx: &mut TestAppContext) {
         [newest, middle, oldest]
     );
 
-    let from = bounds(cx, row(oldest)).center();
-    let to = bounds(cx, row(newest)).center();
-    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
-    cx.simulate_mouse_move(
-        from + point(px(0.), px(-4.)),
-        MouseButton::Left,
-        Modifiers::none(),
-    );
-    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
-    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
-    cx.run_until_parked();
+    drag(cx, oldest, newest);
+    until(cx, |cx| {
+        threads_under(&window, cx, "Threads") == [oldest, newest, middle]
+    });
 
     assert_eq!(
         threads_under(&window, cx, "Threads"),
@@ -413,6 +438,66 @@ fn dragging_a_thread_moves_it_and_the_order_stays(cx: &mut TestAppContext) {
         threads_under(&window, cx, "Threads"),
         [oldest, newest, middle]
     );
+}
+
+#[gpui::test]
+fn the_first_drag_preserves_other_lists_and_pinned_has_its_own_order(cx: &mut TestAppContext) {
+    let clock = Arc::new(FixedClock::at(Timestamp::from_millis(1_000)));
+    let env = Env::with(|options| options.with_clock(Arc::clone(&clock)));
+    for _ in 0..3 {
+        env.server.reply(answer("Done."));
+    }
+    let older = env.answered("Older");
+    clock.advance(1_000);
+    let newer = env.answered("Newer");
+    clock.advance(1_000);
+    env.prompt(older, "Follow up");
+    let loose_older = env.without_project();
+    clock.advance(1_000);
+    let loose_newer = env.without_project();
+    std::fs::write(
+        env.settings_file(),
+        r#"{ "thread_list": { "sort_by": "last_prompted" } }"#,
+    )
+    .unwrap();
+    let (window, cx) = env.open(cx);
+    assert_eq!(threads_under(&window, cx, "Projects"), [older, newer]);
+    assert_eq!(
+        threads_under(&window, cx, "Threads"),
+        [loose_newer, loose_older]
+    );
+
+    drag(cx, loose_older, loose_newer);
+    until(cx, |cx| {
+        threads_under(&window, cx, "Threads") == [loose_older, loose_newer]
+    });
+    assert_eq!(threads_under(&window, cx, "Projects"), [older, newer]);
+
+    let pin = |pinned| {
+        let runtime = env.runtime().clone();
+        env.tokio
+            .block_on(env.host.spawn(async move {
+                runtime.set_thread_pinned(older, pinned).await.unwrap();
+                runtime.set_thread_pinned(newer, pinned).await.unwrap();
+            }))
+            .unwrap();
+    };
+    pin(true);
+    until(cx, |cx| {
+        threads_under(&window, cx, "Pinned") == [newer, older]
+    });
+    drag(cx, older, newer);
+    until(cx, |cx| {
+        threads_under(&window, cx, "Pinned") == [older, newer]
+    });
+    drag(cx, newer, older);
+    until(cx, |cx| {
+        threads_under(&window, cx, "Pinned") == [newer, older]
+    });
+    pin(false);
+    until(cx, |cx| {
+        threads_under(&window, cx, "Projects") == [older, newer]
+    });
 }
 
 fn unread_row() -> ThreadRow {

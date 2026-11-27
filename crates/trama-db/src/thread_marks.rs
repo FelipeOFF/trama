@@ -1,14 +1,13 @@
 //! What the person keeps on a thread from its context menu (#143, L32): pin, bookmark, the
 //! thread marked unread by hand and the indicator of its last merge.
 
-use rusqlite::params;
+use rusqlite::{Transaction, params};
 use trama_core::{MergeIndicator, ThreadId};
 
 use crate::threads::load_thread;
 use crate::{Db, DbError};
 
-/// The marks of the thread `{thread}`, as four columns: pinned, bookmarked, the merge result and
-/// the place in the manual order.
+/// The marks of the thread `{thread}`: pin, bookmark, merge result and both manual positions.
 pub const MARKS: &str = "(SELECT pinned_at IS NOT NULL FROM thread_marks
                            WHERE thread_marks.thread_id = {thread}),
                           (SELECT bookmarked_at IS NOT NULL FROM thread_marks
@@ -16,6 +15,8 @@ pub const MARKS: &str = "(SELECT pinned_at IS NOT NULL FROM thread_marks
                           (SELECT merge_result FROM thread_marks
                            WHERE thread_marks.thread_id = {thread}),
                           (SELECT manual_position FROM thread_marks
+                           WHERE thread_marks.thread_id = {thread}),
+                          (SELECT pinned_position FROM thread_marks
                            WHERE thread_marks.thread_id = {thread})";
 
 /// The marks of a thread, read from the columns of [`MARKS`] that start at `first`.
@@ -26,6 +27,8 @@ pub struct Marks {
     pub merge: Option<MergeIndicator>,
     /// The place of the thread in the order the person dragged (#144), the smallest first.
     pub manual_position: Option<i64>,
+    /// Position in Pinned, separate from the position the thread returns to when unpinned.
+    pub pinned_position: Option<i64>,
 }
 
 impl Marks {
@@ -38,8 +41,29 @@ impl Marks {
                 .as_deref()
                 .and_then(MergeIndicator::parse),
             manual_position: row.get(first + 3)?,
+            pinned_position: row.get(first + 4)?,
         })
     }
+}
+
+fn write_order(tx: &Transaction<'_>, column: &str, threads: &[ThreadId]) -> Result<(), DbError> {
+    let mut positions = 0_i64..;
+    // Keep each statement below SQLite's variable limit, including with a large archive.
+    for batch in threads.chunks(400) {
+        let values = vec!["(?, ?)"; batch.len()].join(", ");
+        let rows: Vec<_> = batch.iter().zip(positions.by_ref()).collect();
+        let bound = rows
+            .iter()
+            .flat_map(|(thread, position)| [thread.as_bytes() as &dyn rusqlite::ToSql, position]);
+        tx.execute(
+            &format!(
+                "INSERT INTO thread_marks (thread_id, {column}) VALUES {values}
+                 ON CONFLICT (thread_id) DO UPDATE SET {column} = excluded.{column}"
+            ),
+            rusqlite::params_from_iter(bound),
+        )?;
+    }
+    Ok(())
 }
 
 impl Db {
@@ -89,29 +113,15 @@ impl Db {
         })
     }
 
-    /// Puts the threads in the order given, the first on top, among the threads listed with
-    /// them (#144). The threads left out keep their places.
-    pub fn set_thread_order(&mut self, threads: &[ThreadId]) -> Result<(), DbError> {
-        if threads.is_empty() {
-            return Ok(());
-        }
-        let values = vec!["(?, ?)"; threads.len()].join(", ");
-        let positions: Vec<i64> = (0..).take(threads.len()).collect();
-        let bound: Vec<&dyn rusqlite::ToSql> = threads
-            .iter()
-            .zip(&positions)
-            .flat_map(|(thread, position)| [thread.as_bytes() as &dyn rusqlite::ToSql, position])
-            .collect();
+    /// Saves both lists in one transaction. Each list is ordered with the first thread on top.
+    pub fn set_thread_order(
+        &mut self,
+        threads: &[ThreadId],
+        pinned: &[ThreadId],
+    ) -> Result<(), DbError> {
         self.write(|tx, _| {
-            // Every thread exists, or the foreign key refuses the whole order.
-            tx.execute(
-                &format!(
-                    "INSERT INTO thread_marks (thread_id, manual_position) VALUES {values}
-                     ON CONFLICT (thread_id) DO UPDATE SET manual_position = excluded.manual_position"
-                ),
-                bound.as_slice(),
-            )?;
-            Ok(())
+            write_order(tx, "manual_position", threads)?;
+            write_order(tx, "pinned_position", pinned)
         })
     }
 

@@ -30,6 +30,13 @@ impl Sidebar {
     /// Groups the threads another way and keeps the choice.
     pub fn set_group_by(&mut self, group_by: GroupBy, cx: &mut Context<Self>) {
         self.settings.set_group_by(group_by);
+        if self
+            .selected
+            .is_some_and(|thread| self.listed_thread(thread).is_none())
+        {
+            self.selected = None;
+            self.kept_unread = None;
+        }
         cx.notify();
     }
 

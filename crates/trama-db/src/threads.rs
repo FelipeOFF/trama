@@ -55,7 +55,8 @@ const UNREAD: &str = "(EXISTS (SELECT 1 FROM turns
         = 1)";
 
 /// When the last turn of the thread `{thread}` that ended came back.
-const LAST_RESPONSE: &str = "(SELECT max(finished_at) FROM turns WHERE turns.thread_id = {thread})";
+const LAST_RESPONSE: &str = "(SELECT max(finished_at) FROM turns
+    WHERE turns.thread_id = {thread} AND finished_at IS NOT NULL)";
 
 type LastTurn = (ThreadStatus, Option<Timestamp>);
 type InstanceThreadLists = (Vec<Workspace>, Vec<ListedThread>, Vec<ListedThread>);

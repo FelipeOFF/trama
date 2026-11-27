@@ -45,13 +45,25 @@ async fn the_order_the_person_drags_stays_with_the_threads_for_every_process() {
     assert_eq!(summary(&env.runtime, first).await.manual_position, None);
     let mut events = env.runtime.subscribe();
 
+    assert!(
+        env.runtime
+            .set_thread_order(vec![first], vec![ThreadId::new()])
+            .await
+            .is_err()
+    );
+    assert_eq!(summary(&env.runtime, first).await.manual_position, None);
+    assert!(matches!(
+        events.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
+
     env.runtime
-        .set_thread_order(vec![third, first, second])
+        .set_thread_order(vec![third, first, second], vec![second, first])
         .await
         .unwrap();
 
     until(&mut events, |event| {
-        matches!(event, InstanceEvent::ThreadChanged { .. })
+        matches!(event, InstanceEvent::ThreadOrderChanged)
     })
     .await;
     let other = env.other_runtime(&server, |options| options).await;
@@ -61,10 +73,16 @@ async fn the_order_the_person_drags_stays_with_the_threads_for_every_process() {
         summary(&other, second).await.manual_position,
     ];
     assert_eq!(positions, [Some(0), Some(1), Some(2)]);
+    assert_eq!(summary(&other, second).await.pinned_position, Some(0));
+    assert_eq!(summary(&other, first).await.pinned_position, Some(1));
+    assert!(matches!(
+        events.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
 
     // Dragging again moves only what the person moved.
     env.runtime
-        .set_thread_order(vec![first, third])
+        .set_thread_order(vec![first, third], Vec::new())
         .await
         .unwrap();
     assert_eq!(summary(&env.runtime, first).await.manual_position, Some(0));

@@ -388,7 +388,10 @@ pub fn sections(
     selected: Option<ThreadId>,
     now: &jiff::Zoned,
 ) -> Vec<Section> {
-    let sort = settings.sort_by;
+    let sort = match (settings.group_by, settings.sort_by) {
+        (GroupBy::Time, SortBy::Manual) => SortBy::LastPrompted,
+        (_, sort) => sort,
+    };
     let mut projects: Vec<(WorkspaceId, String, Vec<Node>)> = data
         .projects
         .iter()
@@ -419,7 +422,10 @@ pub fn sections(
         .collect();
 
     let mut sections = vec![
-        Section::new("pinned", "Pinned", SectionKind::Pinned).with_list(sorted(pinned, sort)),
+        Section::new("pinned", "Pinned", SectionKind::Pinned).with_list({
+            sort_list(&mut pinned, sort, true, true);
+            pinned
+        }),
         Section::new("unread", "Unread", SectionKind::Unread).with_list(sorted(unread, sort)),
         Section::new("bookmarks", "Bookmarks", SectionKind::Bookmarks).with_list(bookmarked),
     ];
@@ -448,12 +454,8 @@ pub fn sections(
         }
         GroupBy::Time => {
             let mut buckets: Vec<(TimeBucket, Vec<Node>)> = Vec::new();
-            let time_sort = match sort {
-                SortBy::Manual => SortBy::LastPrompted,
-                other => other,
-            };
-            for node in sorted(everything(), time_sort) {
-                let bucket = TimeBucket::for_timestamp(time_sort.time(&node.row), now);
+            for node in sorted(everything(), sort) {
+                let bucket = TimeBucket::for_timestamp(sort.time(&node.row), now);
                 match buckets.iter_mut().find(|(known, _)| *known == bucket) {
                     Some((_, nodes)) => nodes.push(node),
                     None => buckets.push((bucket, vec![node])),
@@ -535,23 +537,29 @@ fn take(nodes: &mut Vec<Node>, matches: &dyn Fn(&ThreadRow) -> bool) -> Vec<Node
 /// (H11). In the manual order, the threads the person dragged follow their places, and the others
 /// keep theirs: a new top-level thread on top, a new child below its siblings.
 pub fn sorted(mut nodes: Vec<Node>, sort: SortBy) -> Vec<Node> {
-    sort_list(&mut nodes, sort, true);
+    sort_list(&mut nodes, sort, true, false);
     nodes
 }
 
-fn sort_list(nodes: &mut [Node], sort: SortBy, top: bool) {
+fn sort_list(nodes: &mut [Node], sort: SortBy, top: bool, pinned: bool) {
     match sort {
-        SortBy::Manual => nodes.sort_by_key(|node| match node.row.marks.manual_position {
-            Some(position) if top => (1, position),
-            Some(position) => (0, position),
-            None if top => (0, 0),
-            None => (1, 0),
+        SortBy::Manual => nodes.sort_by_key(|node| {
+            let marks = node.row.marks;
+            let position = if pinned {
+                marks.pinned_position
+            } else {
+                marks.manual_position
+            };
+            match position {
+                Some(position) => (top, position),
+                None => (!top, 0),
+            }
         }),
         _ if top => nodes.sort_by_key(|node| std::cmp::Reverse(sort.time(&node.row))),
         _ => {}
     }
     for node in nodes {
-        sort_list(&mut node.children, sort, false);
+        sort_list(&mut node.children, sort, false, pinned);
     }
 }
 
@@ -571,13 +579,72 @@ pub fn ids(nodes: &[Node]) -> Vec<ThreadId> {
     nodes.iter().map(|node| node.row.id).collect()
 }
 
-/// The list of siblings that holds the thread, in the block: the top-level threads or the child
-/// threads of one parent.
-pub fn siblings(nodes: &[Node], thread: ThreadId) -> Option<Vec<ThreadId>> {
-    if nodes.iter().any(|node| node.row.id == thread) {
-        return Some(ids(nodes));
+/// The two orders stored for the sidebar.
+#[derive(Debug, Default)]
+pub(crate) struct ManualOrder {
+    pub ordinary: Vec<ThreadId>,
+    pub pinned: Vec<ThreadId>,
+}
+
+/// Moves a thread within its siblings and records the displayed order. The first move captures
+/// both lists so other sections keep their current order when switching to Manual.
+pub(crate) fn move_thread(
+    mut sections: Vec<Section>,
+    group: &str,
+    thread: ThreadId,
+    target: ThreadId,
+    sort: SortBy,
+) -> Option<ManualOrder> {
+    let (kind, block) = sections.iter_mut().find_map(|section| {
+        let block = section
+            .blocks
+            .iter_mut()
+            .find(|block| block.group == group)?;
+        Some((section.kind, block))
+    })?;
+    if !move_siblings(&mut block.threads, thread, target) {
+        return None;
+    }
+    let mut order = ManualOrder::default();
+    let moved_pinned = kind == SectionKind::Pinned;
+    for section in sections {
+        let pinned = section.kind == SectionKind::Pinned;
+        if section.kind == SectionKind::Bookmarks
+            || (sort == SortBy::Manual && pinned != moved_pinned)
+        {
+            continue;
+        }
+        let ids = if pinned {
+            &mut order.pinned
+        } else {
+            &mut order.ordinary
+        };
+        for block in section.blocks {
+            append_ids(block.threads, ids);
+        }
+    }
+    Some(order)
+}
+
+fn move_siblings(nodes: &mut [Node], thread: ThreadId, target: ThreadId) -> bool {
+    let from = nodes.iter().position(|node| node.row.id == thread);
+    let to = nodes.iter().position(|node| node.row.id == target);
+    if let (Some(from), Some(to)) = (from, to) {
+        if from < to {
+            nodes[from..=to].rotate_left(1);
+        } else {
+            nodes[to..=from].rotate_right(1);
+        }
+        return true;
     }
     nodes
-        .iter()
-        .find_map(|node| siblings(&node.children, thread))
+        .iter_mut()
+        .any(|node| move_siblings(&mut node.children, thread, target))
+}
+
+fn append_ids(nodes: Vec<Node>, ids: &mut Vec<ThreadId>) {
+    for node in nodes {
+        ids.push(node.row.id);
+        append_ids(node.children, ids);
+    }
 }

@@ -29,6 +29,8 @@ pub enum InstanceEvent {
     },
     /// The thread changed, such as its title.
     ThreadChanged { thread: ThreadId },
+    /// The manual sidebar order has been saved.
+    ThreadOrderChanged,
     /// The thread moved to the archive.
     ThreadArchived { thread: ThreadId },
     /// The thread was deleted, with everything of it.
