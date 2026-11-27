@@ -191,6 +191,7 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) {
         self.header_menu = None;
+        self.project_menu = None;
         self.thread_menu = Some(ThreadMenu {
             thread,
             position,

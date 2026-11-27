@@ -13,7 +13,9 @@
 //! confirmation of "Delete"; and the tags (#145): the dots in the rows, the thread's menu with
 //! the color shortcuts and "More Tags…", the tag manager and its editor, "Show Tag Names" and the
 //! grouping by tag; and the local Inbox (#152): the open request, a turn that finished and one
-//! that failed, under "All" and under "Unread".
+//! that failed, under "All" and under "Unread"; and "New Thread in" (#156): the menu with the
+//! projects and "No Project", the project's menu with "New Thread in…" and the empty thread it
+//! opens in the project.
 //!
 //! It opens a temporary instance, never the person's `~/.trama`, fills it with sample projects
 //! and threads straight in the database, and renders the main window off screen with GPUI's
@@ -64,7 +66,7 @@ use trama_db::Db;
 use trama_runtime::{Instance, Options, Prompt};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 35] = [
+const SCREENS: [&str; 38] = [
     "empty-state",
     "thread",
     "composer",
@@ -100,6 +102,9 @@ const SCREENS: [&str; 35] = [
     "sidebar-group-tag",
     "inbox",
     "inbox-unread",
+    "new-thread-in-menu",
+    "project-menu",
+    "new-thread-in-project",
 ];
 
 /// How long the script waits for the window before giving up.
@@ -194,6 +199,7 @@ fn run() -> Result<()> {
     grouping_screens(&mut cx, window, &host, &tokio, &seeded, &out)?;
     tag_screens(&mut cx, window, &host, &tokio, &seeded, &out)?;
     inbox_screens(&mut cx, window, &host, &tokio, &server, &seeded, &out)?;
+    new_thread_in_screens(&mut cx, window, &out)?;
     drop(handle);
     for name in SCREENS {
         println!("{}", out.join(format!("{name}.png")).display());
@@ -807,6 +813,64 @@ fn no_project_screens(
         !window.sidebar().read(cx).new_thread_menu_open()
     })?;
     save(cx, window, &out.join("no-project-thread.png"))?;
+    Ok(())
+}
+
+/// The screenshots of "New Thread in" (#156): the menu of the "Projects" section with the
+/// projects and "No Project", the project's context menu with "New Thread in…", and the empty
+/// thread it opens in the project, whose bar shows the project's checkout. They come last: the new
+/// thread would change the screens after them.
+fn new_thread_in_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    out: &Path,
+) -> Result<()> {
+    use trama_app::thread_list::GroupBy;
+    window.update(cx, |window, _, cx| {
+        window.sidebar().update(cx, |sidebar, cx| {
+            sidebar.set_group_by(GroupBy::Project, cx);
+            sidebar.toggle_new_thread_menu(trama_app::sidebar_settings::PROJECTS_GROUP, cx);
+        });
+    })?;
+    wait(cx, window, |window, cx| {
+        window.sidebar().read(cx).new_thread_menu_open()
+    })?;
+    save(cx, window, &out.join("new-thread-in-menu.png"))?;
+    let cortex = window.update(cx, |window, _, cx| {
+        let sidebar = window.sidebar().read(cx);
+        sidebar
+            .data()
+            .projects
+            .iter()
+            .find(|project| project.name == "cortex")
+            .map(|project| project.id)
+    })?;
+    let Some(cortex) = cortex else {
+        return Err("the sample instance has no cortex project".into());
+    };
+    window.update(cx, |window, _, cx| {
+        window.sidebar().update(cx, |sidebar, cx| {
+            sidebar.toggle_new_thread_menu(trama_app::sidebar_settings::PROJECTS_GROUP, cx);
+            sidebar.open_project_menu(cortex, gpui::point(px(120.), px(505.)), cx);
+        });
+    })?;
+    wait(cx, window, |window, cx| {
+        !window.sidebar().read(cx).new_thread_menu_open()
+    })?;
+    save(cx, window, &out.join("project-menu.png"))?;
+    window.update(cx, |window, _, cx| {
+        window
+            .sidebar()
+            .update(cx, |sidebar, cx| sidebar.new_thread_in(cortex, cx));
+    })?;
+    wait(cx, window, |window, cx| {
+        window.open_thread_title() == Some("Untitled Thread")
+            && window.thread_view().is_some_and(|view| {
+                let store = view.read(cx).store().read(cx);
+                store.loaded() && store.place().is_some()
+            })
+    })?;
+    save(cx, window, &out.join("new-thread-in-project.png"))?;
     Ok(())
 }
 

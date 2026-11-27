@@ -6,8 +6,9 @@
 //! did.
 //!
 //! The header of each section has the "New Thread" button, shown on hover as the reference
-//! (`render_section_header` → `render_new_thread_button`). Its menu, "New Thread in", creates a
-//! thread without a project with "No Project" (#155) and opens it.
+//! (`render_section_header` → `render_new_thread_button`). Its menu, "New Thread in", lists the
+//! projects and "No Project" (#155, #156, `sidebar_new_thread.rs`), and a right click on a
+//! project opens its menu, with "New Thread in…". The thread is created empty and opened.
 //!
 //! A right click on a thread opens its context menu (#143, `sidebar_menu.rs`). The pinned threads
 //! move to the "Pinned" section on top, with the threads below them, the unread ones to "Unread",
@@ -44,6 +45,9 @@ mod filter;
 
 #[path = "sidebar_menu.rs"]
 mod context_menu;
+
+#[path = "sidebar_new_thread.rs"]
+mod new_thread;
 
 #[path = "sidebar_tags.rs"]
 mod tags;
@@ -173,6 +177,7 @@ pub struct Sidebar {
     /// The thread opened from "Unread", which stays there until another is opened.
     kept_unread: Option<ThreadId>,
     thread_menu: Option<context_menu::ThreadMenu>,
+    project_menu: Option<new_thread::ProjectMenu>,
     rename: Option<context_menu::Rename>,
     /// The threads whose new title the model is writing ("Regenerate Title").
     regenerating: HashSet<ThreadId>,
@@ -222,6 +227,7 @@ impl Sidebar {
             shown_children: HashSet::new(),
             kept_unread: None,
             thread_menu: None,
+            project_menu: None,
             rename: None,
             regenerating: HashSet::new(),
             dialog: None,
@@ -335,30 +341,6 @@ impl Sidebar {
     /// Whether a "New Thread" menu is open.
     pub const fn new_thread_menu_open(&self) -> bool {
         matches!(self.header_menu, Some(HeaderMenu::NewThread(_)))
-    }
-
-    /// Creates a thread without a project (#155, "No Project") and opens it once listed.
-    pub fn new_thread_without_project(&mut self, cx: &mut Context<Self>) {
-        self.header_menu = None;
-        cx.notify();
-        let runtime = self.host.runtime().clone();
-        let created = self
-            .host
-            .spawn(async move { runtime.create_thread_without_project().await });
-        cx.spawn(async move |this, cx| {
-            let created = created.await;
-            this.update(cx, |this, cx| match created {
-                Ok(Ok(thread)) => {
-                    this.open_when_listed(thread.id, cx);
-                }
-                Ok(Err(error)) => {
-                    tracing::warn!(%error, "the thread without a project could not be created");
-                }
-                Err(error) => tracing::warn!(%error, "the creation of the thread stopped"),
-            })
-            .ok();
-        })
-        .detach();
     }
 
     /// Folds or unfolds a group (`projects`, `threads` or a workspace id) and keeps the choice.
@@ -910,57 +892,9 @@ impl Sidebar {
                 this.child(deferred(
                     anchored()
                         .anchor(gpui::Anchor::TopRight)
-                        .child(Self::render_new_thread_menu(cx)),
+                        .child(self.render_new_thread_menu(cx)),
                 ))
             })
-    }
-
-    /// The menu of the "New Thread" button: "New Thread in", with "No Project".
-    fn render_new_thread_menu(cx: &Context<Self>) -> impl IntoElement {
-        v_flex()
-            .id("new-thread-menu")
-            .debug_selector(|| "new-thread-menu".to_owned())
-            .mt_1()
-            .p_1()
-            .min_w(px(160.))
-            .rounded_md()
-            .bg(color(style::ELEMENT_BACKGROUND))
-            .border_1()
-            .border_color(color(style::BORDER_VARIANT))
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.header_menu = None;
-                    cx.notify();
-                }),
-            )
-            .child(
-                div()
-                    .debug_selector(|| "new-thread-in".to_owned())
-                    .px_2()
-                    .py_0p5()
-                    .child(
-                        Label::new("New Thread in")
-                            .size(LabelSize::Small)
-                            .color(Color::Muted),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .id("new-thread-no-project")
-                    .debug_selector(|| "new-thread-no-project".to_owned())
-                    .px_2()
-                    .py_0p5()
-                    .gap_2()
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .hover(|this| this.bg(color(style::ROW_HOVER)))
-                    .child(Label::new("No Project").size(LabelSize::Small))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        this.new_thread_without_project(cx);
-                    })),
-            )
     }
 
     fn render_project(&self, id: WorkspaceId, name: String, cx: &Context<Self>) -> AnyElement {
@@ -986,6 +920,12 @@ impl Sidebar {
                 .color(Color::Muted),
             )
             .child(Label::new(name).truncate())
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                    this.open_project_menu(id, event.position, cx);
+                }),
+            )
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.toggle_group(&group, cx);
             }))
@@ -1357,6 +1297,13 @@ impl Render for Sidebar {
                     anchored()
                         .position(menu.position)
                         .child(self.render_thread_menu(menu, cx)),
+                ))
+            })
+            .when_some(self.project_menu, |sidebar, menu| {
+                sidebar.child(deferred(
+                    anchored()
+                        .position(menu.position)
+                        .child(Self::render_project_menu(menu, cx)),
                 ))
             })
             .children(overlay)
