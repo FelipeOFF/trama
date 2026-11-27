@@ -263,6 +263,13 @@ impl Runtime {
         &self.inner.instance
     }
 
+    /// The current time in the instance's local time zone.
+    pub fn local_now(&self) -> jiff::Zoned {
+        jiff::Timestamp::from_millisecond(self.inner.clock.now().as_millis())
+            .unwrap_or_else(|_| jiff::Timestamp::now())
+            .to_zoned(self.inner.time_zone.clone())
+    }
+
     /// A new reader of the instance event channel (#136): it hears what this runtime does to the
     /// threads from now on, beside every other reader.
     pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<crate::InstanceEvent> {

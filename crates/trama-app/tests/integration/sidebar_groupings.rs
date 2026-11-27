@@ -6,11 +6,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
 use trama_app::TramaWindow;
-use trama_app::sidebar::Row;
+use trama_app::sidebar::{REREAD_INTERVAL, Row};
 use trama_app::sidebar_data::{Marks, SidebarData, ThreadRow, Times};
 use trama_app::sidebar_settings::SidebarSettings;
 use trama_app::thread_list::{self, GroupBy, Owners, SortBy, ThreadListSettings, TimeBucket};
@@ -58,14 +57,6 @@ fn threads_under(
         }
         threads
     })
-}
-
-fn now() -> Timestamp {
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_millis();
-    Timestamp::from_millis(i64::try_from(millis).unwrap())
 }
 
 /// Opens the filter menu from the header of the first section, shown on hover.
@@ -154,10 +145,15 @@ fn the_time_buckets_follow_the_persons_days_weeks_and_months() {
 
 #[gpui::test]
 fn each_grouping_shows_the_sections_of_the_reference(cx: &mut TestAppContext) {
+    let tuesday: jiff::Zoned = "2026-11-24T12:00:00+00:00[UTC]".parse().unwrap();
     let clock = Arc::new(FixedClock::at(Timestamp::from_millis(
-        now().as_millis() - DAY,
+        tuesday.timestamp().as_millisecond(),
     )));
-    let env = Env::with(|options| options.with_clock(Arc::clone(&clock)));
+    let env = Env::with(|options| {
+        options
+            .with_clock(Arc::clone(&clock))
+            .with_time_zone(tuesday.time_zone().clone())
+    });
     let yesterday = env.without_project();
     let archived = env.without_project();
     clock.advance(DAY);
@@ -186,6 +182,19 @@ fn each_grouping_shows_the_sections_of_the_reference(cx: &mut TestAppContext) {
         GroupBy::Time
     );
     assert!(!shows(cx, "thread-list-filter-menu".to_owned()));
+
+    clock.advance(DAY);
+    until(cx, |cx| {
+        cx.executor().advance_clock(REREAD_INTERVAL);
+        shows(cx, "section-this_week".to_owned())
+    });
+    assert_eq!(section_labels(&window, cx), ["Yesterday", "This Week"]);
+    assert_eq!(threads_under(&window, cx, "Yesterday"), [today]);
+    assert_eq!(threads_under(&window, cx, "This Week"), [yesterday]);
+    let header = bounds(cx, "section-yesterday".to_owned()).center();
+    cx.simulate_mouse_move(header, None, Modifiers::none());
+    choose(cx, "sidebar-new-thread-threads");
+    until(cx, |cx| shows(cx, "new-thread-no-project".to_owned()));
 
     let set = |cx: &mut VisualTestContext, group_by| {
         window.update(cx, |window, cx| {
@@ -567,6 +576,36 @@ fn listed(
             (section.label.clone(), ids)
         })
         .collect()
+}
+
+#[test]
+fn nested_activity_moves_the_parent_in_time_but_does_not_change_its_creation() {
+    let (parent, mut child) = (unread_row(), unread_row());
+    child.depth = 1;
+    child.parent = Some(parent.id);
+    let today: jiff::Zoned = "2026-11-25T08:00:00+00:00[UTC]".parse().unwrap();
+    let today = Timestamp::from_millis(today.timestamp().as_millisecond());
+    child.times.last_prompted = Some(today);
+    child.times.last_response = Some(today);
+    let data = SidebarData {
+        threads: vec![parent.clone(), child],
+        ..SidebarData::default()
+    };
+    let settings = |sort_by| ThreadListSettings {
+        group_by: GroupBy::Time,
+        sort_by,
+        ..ThreadListSettings::default()
+    };
+    for sort in [SortBy::LastPrompted, SortBy::LastResponse] {
+        assert_eq!(
+            listed(&data, &settings(sort), None),
+            [("Today".to_owned(), vec![parent.id])]
+        );
+    }
+    assert_eq!(
+        listed(&data, &settings(SortBy::Creation), None),
+        [("January 1970".to_owned(), vec![parent.id])]
+    );
 }
 
 #[test]

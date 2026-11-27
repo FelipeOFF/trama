@@ -11,6 +11,8 @@
 //! ("Active" and "Archive"), by owner (only "You" until the server exists, L27) or by tag
 //! ("Untagged" until tags exist, #145).
 
+use std::collections::BTreeMap;
+
 use serde_json::Value;
 use trama_core::{ThreadId, Timestamp, WorkspaceId};
 use trama_runtime::Settings;
@@ -112,12 +114,11 @@ impl SortBy {
     /// The time the thread is ordered and grouped by. The manual order has none of its own, so
     /// the grouping by time uses the last prompt, as the reference ("Manual sorting rolls back to
     /// Last Prompted"). A thread not yet prompted or answered counts from its creation.
-    fn time(self, row: &ThreadRow) -> Timestamp {
-        let times = row.times;
+    const fn time(self, node: &Node) -> Timestamp {
         match self {
-            Self::Creation => times.created,
-            Self::LastPrompted | Self::Manual => times.last_prompted.unwrap_or(times.created),
-            Self::LastResponse => times.last_response.unwrap_or(times.created),
+            Self::Creation => node.row.times.created,
+            Self::LastPrompted | Self::Manual => node.last_prompted,
+            Self::LastResponse => node.last_response,
         }
     }
 }
@@ -309,6 +310,29 @@ impl TimeBucket {
 pub struct Node {
     pub row: ThreadRow,
     pub children: Vec<Self>,
+    last_prompted: Timestamp,
+    last_response: Timestamp,
+}
+
+impl Node {
+    fn new(row: &ThreadRow, children: Vec<Self>) -> Self {
+        let times = row.times;
+        // The reference uses activity in nested threads when ordering the top-level thread.
+        let last_prompted = children
+            .iter()
+            .map(|child| child.last_prompted)
+            .fold(times.last_prompted.unwrap_or(times.created), Ord::max);
+        let last_response = children
+            .iter()
+            .map(|child| child.last_response)
+            .fold(times.last_response.unwrap_or(times.created), Ord::max);
+        Self {
+            row: row.clone(),
+            children,
+            last_prompted,
+            last_response,
+        }
+    }
 }
 
 /// What a section is, for its header and its rows.
@@ -417,10 +441,7 @@ pub fn sections(
     let bookmarked: Vec<Node> = data
         .all_threads()
         .filter(|row| row.marks.bookmarked)
-        .map(|row| Node {
-            row: row.clone(),
-            children: Vec::new(),
-        })
+        .map(|row| Node::new(row, Vec::new()))
         .collect();
 
     let mut sections = vec![
@@ -455,15 +476,11 @@ pub fn sections(
             );
         }
         GroupBy::Time => {
-            let mut buckets: Vec<(TimeBucket, Vec<Node>)> = Vec::new();
+            let mut buckets: BTreeMap<_, Vec<_>> = BTreeMap::new();
             for node in sorted(everything(), sort) {
-                let bucket = TimeBucket::for_timestamp(sort.time(&node.row), now);
-                match buckets.iter_mut().find(|(known, _)| *known == bucket) {
-                    Some((_, nodes)) => nodes.push(node),
-                    None => buckets.push((bucket, vec![node])),
-                }
+                let bucket = TimeBucket::for_timestamp(sort.time(&node), now);
+                buckets.entry(bucket).or_default().push(node);
             }
-            buckets.sort_by_key(|(bucket, _)| *bucket);
             sections.extend(buckets.into_iter().map(|(bucket, nodes)| {
                 Section::new(bucket.group(), bucket.label(now), SectionKind::Group).with_list(nodes)
             }));
@@ -504,17 +521,14 @@ fn forest(rows: &[ThreadRow]) -> Vec<Node> {
 
 fn subtree(rows: &[ThreadRow], at: usize) -> (Node, usize) {
     let depth = rows[at].depth;
-    let mut node = Node {
-        row: rows[at].clone(),
-        children: Vec::new(),
-    };
+    let mut children = Vec::new();
     let mut next = at + 1;
     while next < rows.len() && rows[next].depth > depth {
         let (child, after) = subtree(rows, next);
-        node.children.push(child);
+        children.push(child);
         next = after;
     }
-    (node, next)
+    (Node::new(&rows[at], children), next)
 }
 
 /// Takes out of the trees the threads that match, each with the threads below it.
@@ -545,7 +559,7 @@ pub fn sorted(mut nodes: Vec<Node>, sort: SortBy) -> Vec<Node> {
 
 fn sort_list(nodes: &mut [Node], sort: SortBy, top: bool, pinned: bool) {
     if top && sort != SortBy::Manual {
-        nodes.sort_by_key(|node| std::cmp::Reverse(sort.time(&node.row)));
+        nodes.sort_by_key(|node| std::cmp::Reverse(sort.time(node)));
     }
     if pinned || sort == SortBy::Manual {
         nodes.sort_by_key(|node| {

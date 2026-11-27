@@ -157,6 +157,7 @@ pub struct Sidebar {
     details: Option<ThreadDetails>,
     saving_order: bool,
     order_revision: u64,
+    today: jiff::civil::Date,
     /// The threads just created, to open once the sidebar lists them.
     opening: Vec<ThreadId>,
     reload_state: ReloadState,
@@ -180,6 +181,7 @@ impl Sidebar {
     /// channel and rereads the database every [`REREAD_INTERVAL`].
     pub fn new(host: Arc<Host>, account: Arc<dyn AccountProvider>, cx: &mut Context<Self>) -> Self {
         let settings = SidebarSettings::load(host.runtime().instance().settings());
+        let today = host.runtime().local_now().date();
         let mut this = Self {
             host,
             account,
@@ -198,6 +200,7 @@ impl Sidebar {
             details: None,
             saving_order: false,
             order_revision: 0,
+            today,
             opening: Vec::new(),
             reload_state: ReloadState::Idle,
             tasks: Vec::new(),
@@ -341,7 +344,7 @@ impl Sidebar {
             &self.settings.list,
             self.kept_unread,
             self.selected,
-            &jiff::Zoned::now(),
+            &self.host.runtime().local_now(),
         )
     }
 
@@ -539,7 +542,11 @@ impl Sidebar {
     ) {
         match read {
             Ok(Ok(data)) => {
-                if data != self.data || !self.loaded {
+                let today = self.host.runtime().local_now().date();
+                let day_changed =
+                    self.today != today && self.settings.list.group_by == GroupBy::Time;
+                self.today = today;
+                if data != self.data || !self.loaded || day_changed {
                     // A thread opened from "Archive" stays open; one that leaves the list goes.
                     let removed = self.selected.filter(|thread| {
                         self.listed_thread(*thread).is_some()
@@ -653,6 +660,7 @@ impl Sidebar {
         let creates = match kind {
             SectionKind::Projects => Some(PROJECTS_GROUP),
             SectionKind::Threads => Some(THREADS_GROUP),
+            _ if global => Some(THREADS_GROUP),
             _ => None,
         };
         let hover = format!("section-header-{group}");
