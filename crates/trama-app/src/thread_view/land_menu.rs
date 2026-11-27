@@ -130,8 +130,10 @@ fn build_menu(
                 )
             }),
             MergeSkills::Failed(_) => failed_entries(menu, view.clone()),
-            MergeSkills::Found(skills) if skills.is_empty() => builtin_entries(menu, &view),
             MergeSkills::Found(skills) => {
+                if !skills.iter().any(trama_runtime::MergeSkill::is_project) {
+                    menu = builtin_entries(menu, &view);
+                }
                 for skill in skills {
                     menu = skill_entry(menu, view.clone(), skill);
                 }

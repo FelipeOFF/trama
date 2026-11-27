@@ -64,6 +64,19 @@ fn without_a_land_skill_merge_runs_the_built_in_one_and_the_parent_shows_the_res
     cx: &mut TestAppContext,
 ) {
     let env = Env::new();
+    let personal = env.project().join("personal-skills");
+    let ship = personal.join("ship");
+    std::fs::create_dir_all(&ship).unwrap();
+    std::fs::write(
+        ship.join("SKILL.md"),
+        "---\nname: ship\nmetadata:\n  trama-action: land\n---\nPersonal workflow.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        env.settings_file(),
+        serde_json::json!({ "skills": { "directories": [personal] } }).to_string(),
+    )
+    .unwrap();
     env.server.reply(answer("Changed."));
     let origin = env.answered("Change the file");
     env.server.reply(answer(
@@ -77,6 +90,7 @@ fn without_a_land_skill_merge_runs_the_built_in_one_and_the_parent_shows_the_res
     until(cx, |cx| {
         shows(cx, "land-menu-create-merge-skill".to_owned())
     });
+    assert!(shows(cx, "land-menu-skill-ship".to_owned()));
     click(cx, "land-menu-skill-trama-land");
 
     let fork = opened_fork(&window, origin, cx);
@@ -110,7 +124,7 @@ fn merge_lists_the_land_skills_of_the_project(cx: &mut TestAppContext) {
     env.server.reply(answer("Changed."));
     let origin = env.answered("Change the file");
     env.server.reply(answer(
-        "<land-result outcome=\"failed\" target=\"main\" ci-status=\"failed\" />",
+        "The checks failed.\n<land-result outcome=\"failed\" target=\"main\" ci-status=\"failed\" />",
     ));
     let (window, cx) = env.open(cx);
     open_thread(&window, origin, cx);
@@ -130,7 +144,7 @@ fn merge_lists_the_land_skills_of_the_project(cx: &mut TestAppContext) {
     until(cx, |cx| shows(cx, "land-result-failed".to_owned()));
     let shown = document(&view, cx);
     assert!(
-        shown.ends_with("Merge Failed · main · CI failed"),
+        shown.ends_with("Merge Failed · main · CI failed · The checks failed."),
         "{shown}"
     );
     assert!(

@@ -50,6 +50,8 @@ pub struct LandReport {
     pub commit: Option<String>,
     /// The state of CI, such as `passed`, `failed`, `pending` or `none`.
     pub ci_status: Option<String>,
+    /// The agent's explanation when the merge failed.
+    pub reason: Option<String>,
 }
 
 impl LandReport {
@@ -64,9 +66,9 @@ impl LandReport {
             return None;
         }
         let (head, tail) = rest.split_once('>')?;
-        let head = match head.strip_suffix('/') {
-            Some(head) if tail.is_empty() => head,
-            None if tail.ends_with("</land-result>") => head,
+        let (head, body) = match (head.strip_suffix('/'), tail.strip_suffix("</land-result>")) {
+            (Some(head), _) if tail.is_empty() => (head, ""),
+            (None, Some(body)) => (head, body),
             _ => return None,
         };
         let attributes = attributes(head);
@@ -77,12 +79,31 @@ impl LandReport {
                 .map(|(_, value)| value.clone())
                 .filter(|value| !value.is_empty())
         };
-        Some(Self {
-            outcome: LandOutcome::parse(&value("outcome")?)?,
+        let outcome = LandOutcome::parse(&value("outcome")?)?;
+        let reason = (outcome == LandOutcome::Failed)
+            .then(|| failure_reason(before, body))
+            .flatten();
+        let report = Self {
+            outcome,
             target: value("target"),
             commit: value("commit"),
             ci_status: value("ci-status"),
-        })
+            reason,
+        };
+        (outcome == LandOutcome::Failed || report.confirms_land()).then_some(report)
+    }
+
+    fn confirms_land(&self) -> bool {
+        let ci = self.ci_status.as_deref();
+        self.target.is_some()
+            && match &self.commit {
+                Some(sha) => {
+                    (4..=64).contains(&sha.len())
+                        && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
+                        && matches!(ci, Some("passed" | "none"))
+                }
+                None => ci == Some("none"),
+            }
     }
 
     /// The block, as the skill writes it.
@@ -97,9 +118,22 @@ impl LandReport {
                 let _ = write!(block, " {name}=\"{value}\"");
             }
         }
-        block.push_str(" />");
+        if let Some(reason) = &self.reason {
+            let _ = write!(block, ">{reason}</{LAND_RESULT_TAG}>");
+        } else {
+            block.push_str(" />");
+        }
         block
     }
+}
+
+fn failure_reason(before: &str, body: &str) -> Option<String> {
+    let reason = body.trim();
+    if !reason.is_empty() {
+        return Some(reason.to_owned());
+    }
+    let before = before.trim();
+    (!before.is_empty()).then(|| before.to_owned())
 }
 
 /// A land thread's result, kept on the thread it came from.

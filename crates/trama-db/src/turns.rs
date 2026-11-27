@@ -655,6 +655,9 @@ pub fn advance_in(
     current.state.check_transition(next)?;
     claim_version(tx, current.thread_id, expected, now)?;
     set_turn_state(tx, turn, next, usage, now)?;
+    if matches!(next, TurnState::Completed { .. }) {
+        crate::land_results::record(tx, &current, now)?;
+    }
     if sending_now {
         crate::send_now::finish(tx, &current, now)?;
     } else if next.is_final() {

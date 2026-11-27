@@ -938,6 +938,7 @@ pub fn land_details(report: &LandReport) -> Vec<String> {
             .as_ref()
             .map(|status| format!("CI {status}")),
     );
+    details.extend(report.reason.clone());
     details
 }
 

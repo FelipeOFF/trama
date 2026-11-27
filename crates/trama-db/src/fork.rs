@@ -6,7 +6,9 @@
 use std::path::Path;
 
 use rusqlite::{OptionalExtension, ToSql, Transaction, params};
-use trama_core::{CheckoutId, CompactionId, MessageId, Thread, ThreadId, Timestamp, TurnId};
+use trama_core::{
+    CheckoutId, CompactionId, MessageId, MutationVersion, Thread, ThreadId, Timestamp, TurnId,
+};
 
 use crate::threads::load_thread;
 use crate::turns::{ensure_accepts_prompt, open_turn_id};
@@ -144,6 +146,12 @@ impl Db {
                 (kind, pending),
                 now,
             )?;
+            if pending && kind == ForkKind::Land {
+                tx.execute(
+                    "UPDATE thread_forks SET land_origin_version = ?2 WHERE thread_id = ?1",
+                    params![fork.id.as_bytes(), source.mutation_version.get()],
+                )?;
+            }
             let isolation = if pending {
                 crate::isolation::isolation_of(tx, origin)?.filter(Isolation::is_live)
             } else {
@@ -162,13 +170,16 @@ impl Db {
         origin: ThreadId,
         through: Option<MessageId>,
         kind: ForkKind,
-        root: &Path,
+        (root, origin_version): (&Path, MutationVersion),
     ) -> Result<Thread, DbError> {
         let seen = crate::no_project::seen(root)?;
         self.write(|tx, clock| {
             let now = clock.now();
             let source = load_thread(tx, origin)?;
             check_origin(tx, &source, kind)?;
+            if kind == ForkKind::Land && source.mutation_version != origin_version {
+                return Err(DbError::LandSourceChanged);
+            }
             let (turn_limit, seq_limit) = boundary(tx, origin, through)?;
             let checkout: CheckoutId = crate::no_project::insert_place(tx, &seen, now)?;
             tx.execute(
@@ -250,8 +261,21 @@ pub fn check_published(conn: &rusqlite::Connection, id: ThreadId) -> Result<(), 
 }
 
 pub fn publish(tx: &Transaction<'_>, id: ThreadId) -> Result<(), DbError> {
+    let changed_origin: bool = tx.query_row(
+        "SELECT EXISTS (
+            SELECT 1 FROM thread_forks AS fork JOIN threads AS parent ON parent.id = fork.parent_thread_id
+            WHERE fork.thread_id = ?1 AND fork.pending
+              AND fork.land_origin_version <> parent.mutation_version
+        )",
+        [id.as_bytes()],
+        |row| row.get(0),
+    )?;
+    if changed_origin {
+        return Err(DbError::LandSourceChanged);
+    }
     let changed = tx.execute(
-        "UPDATE thread_forks SET pending = 0 WHERE thread_id = ?1 AND pending",
+        "UPDATE thread_forks SET pending = 0, land_origin_version = NULL
+         WHERE thread_id = ?1 AND pending",
         [id.as_bytes()],
     )?;
     if changed != 0 {

@@ -9,9 +9,11 @@
 
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::json;
+use tokio::sync::Notify;
 use trama_core::{LandOutcome, LandReport, LandResult, MergeIndicator, ThreadId};
 use trama_db::{DbError, ForkKind};
 use trama_runtime::{
@@ -19,7 +21,7 @@ use trama_runtime::{
 };
 
 use crate::common::anthropic::{message_end, message_start, text_block};
-use crate::common::{Ending, Reply, finish};
+use crate::common::{Ending, Piece, Reply, finish};
 use crate::isolation::{Scene, done, editing, git, repository, tool_call};
 
 fn answer(text: &str) -> Reply {
@@ -85,6 +87,30 @@ fn sent(scene: &Scene) -> String {
         .collect()
 }
 
+/// Stands in for the forge merging the proposed branch after CI.
+fn merge_review(remote: &Path) -> String {
+    let parent = remote.parent().unwrap();
+    git(
+        parent,
+        &[
+            "clone",
+            "-q",
+            "-b",
+            "main",
+            remote.to_str().unwrap(),
+            "forge",
+        ],
+    );
+    let checkout = parent.join("forge");
+    git(&checkout, &["fetch", "-q", "origin", "review"]);
+    git(
+        &checkout,
+        &["merge", "-q", "--no-ff", "-m", "Merge review", "FETCH_HEAD"],
+    );
+    git(&checkout, &["push", "-q", "origin", "main"]);
+    git(remote, &["rev-parse", "main"]).trim().to_owned()
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn merge_runs_the_built_in_skill_in_a_land_fork_that_pushes_and_reports_to_its_parent() {
     let scene = Scene::new(json!({})).await;
@@ -104,17 +130,45 @@ async fn merge_runs_the_built_in_skill_in_a_land_fork_that_pushes_and_reports_to
             .is_empty()
     );
 
-    let push = "git add a.txt && git commit -q -m 'Land a.txt' && git push -q origin HEAD:main";
+    let push = "git add a.txt && git commit -q -m 'Land a.txt' && git push -q origin HEAD:review";
     scene
         .server
         .reply(tool_call("terminal", &json!({ "command": push })));
-    scene.server.reply(answer(
-        "Pushed.\n\n<land-result outcome=\"landed\" target=\"main\" commit=\"abc1234\" \
-         ci-status=\"none\" />",
-    ));
+    let ci = Arc::new(Notify::new());
+    let mut verify = tool_call(
+        "terminal",
+        &json!({ "command": "git ls-remote origin main" }),
+    );
+    verify.body.insert(0, Piece::Wait(Arc::clone(&ci)));
+    scene.server.reply(verify);
     let landed = scene.env.runtime.land(origin, None).await.unwrap();
     let fork = landed.thread;
     assert!(landed.prompt.contains(BUILTIN_LAND_SKILL));
+
+    tokio::time::timeout(Duration::from_secs(120), async {
+        while !remote.join("refs/heads/review").is_file() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the proposed branch reached the remote");
+    assert_eq!(git(&remote, &["show", "main:a.txt"]), "um\n");
+    assert!(
+        scene
+            .env
+            .runtime
+            .land_results(origin)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let commit = merge_review(&remote);
+    scene.server.reply(answer(&format!(
+        "Merged.\n\n<land-result outcome=\"landed\" target=\"main\" commit=\"{commit}\" \
+         ci-status=\"passed\" />",
+    )));
+    ci.notify_one();
     finish(landed.sent.started().unwrap()).await;
 
     let results = results(&scene.env.runtime, origin, 1).await;
@@ -125,8 +179,9 @@ async fn merge_runs_the_built_in_skill_in_a_land_fork_that_pushes_and_reports_to
         LandReport {
             outcome: LandOutcome::Landed,
             target: Some("main".to_owned()),
-            commit: Some("abc1234".to_owned()),
-            ci_status: Some("none".to_owned()),
+            commit: Some(commit),
+            ci_status: Some("passed".to_owned()),
+            reason: None,
         }
     );
     assert_eq!(
@@ -139,7 +194,7 @@ async fn merge_runs_the_built_in_skill_in_a_land_fork_that_pushes_and_reports_to
     );
     assert_eq!(
         git(&remote, &["log", "-1", "--format=%s", "main"]).trim(),
-        "Land a.txt"
+        "Merge review"
     );
     assert_eq!(git(&remote, &["show", "main:a.txt"]), "dois\n");
     let requests = sent(&scene);
@@ -147,6 +202,9 @@ async fn merge_runs_the_built_in_skill_in_a_land_fork_that_pushes_and_reports_to
         requests.contains(BUILTIN_LAND_SKILL),
         "the fork got the skill"
     );
+    let checks = landed.prompt.find("gh pr checks --watch").unwrap();
+    let merge = landed.prompt.find("gh pr merge").unwrap();
+    assert!(checks < merge, "the skill waits for CI before merging");
     assert!(requests.contains("land-result"));
     assert!(
         scene
@@ -205,6 +263,7 @@ async fn a_project_skill_marked_land_is_found_and_runs_and_a_failure_shows_as_fa
     let results = results(&scene.env.runtime, origin, 1).await;
     assert_eq!(results[0].report.outcome, LandOutcome::Failed);
     assert_eq!(results[0].report.commit, None);
+    assert_eq!(results[0].report.reason.as_deref(), Some("CI is red."));
     assert_eq!(
         summary(&scene.env.runtime, origin).await.merge,
         Some(MergeIndicator::Failed)
@@ -213,9 +272,7 @@ async fn a_project_skill_marked_land_is_found_and_runs_and_a_failure_shows_as_fa
     assert!(requests.contains("Ship with the release train."));
     assert!(!requests.contains("Write notes."));
     assert!(
-        requests.contains(
-            "Report `landed` only when the change is on the target branch, merged into it"
-        ),
+        requests.contains("Report `landed` only when the change"),
         "every land skill gets the rule of L60"
     );
 }
@@ -246,6 +303,50 @@ async fn a_skill_without_the_land_role_cannot_run_as_merge() {
         .flat_map(|project| &project.threads)
         .count();
     assert_eq!(count, 1, "no fork is left behind");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_project_skill_read_does_not_offer_the_built_in_fallback() {
+    let scene = Scene::new(json!({})).await;
+    let project = scene.project();
+    repository(&project);
+    let broken = project.join(".trama/skills/broken");
+    fs::create_dir_all(&broken).unwrap();
+    fs::write(broken.join("SKILL.md"), [0xff]).unwrap();
+    scene.server.reply(done());
+    let (origin, _) = scene.run(Prompt::text("start")).await;
+    let runtime = &scene.env.runtime;
+    assert!(matches!(
+        runtime.merge_skills(origin).await,
+        Err(RuntimeError::MergeSkillDiscovery)
+    ));
+    assert!(matches!(
+        runtime.land(origin, None).await,
+        Err(RuntimeError::MergeSkillDiscovery)
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn land_without_git_accepts_a_timeline_merge_without_a_commit() {
+    let scene = Scene::new(json!({"permissions": {"allow": ["merge_checkout"]}})).await;
+    let file = scene.project().join("a.txt");
+    fs::write(&file, "um\n").unwrap();
+    scene.server.reply(done());
+    let (origin, _) = scene.run(Prompt::text("start")).await;
+    scene.server.reply(editing("a.txt", "um\n", "dois\n"));
+    scene.server.reply(tool_call("merge_checkout", &json!({})));
+    scene.server.reply(answer(
+        "<land-result outcome=landed target='original folder' ci-status=none />",
+    ));
+
+    let runtime = &scene.env.runtime;
+    let landed = runtime.land(origin, None).await.unwrap();
+    finish(landed.sent.started().unwrap()).await;
+
+    assert_eq!(fs::read_to_string(&file).unwrap(), "dois\n");
+    let reported = results(runtime, origin, 1).await;
+    assert_eq!(reported[0].report.outcome, LandOutcome::Landed);
+    assert_eq!(reported[0].report.commit, None);
 }
 
 #[tokio::test(flavor = "multi_thread")]

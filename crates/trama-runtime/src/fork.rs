@@ -190,10 +190,16 @@ impl Runtime {
         through: Option<MessageId>,
         kind: ForkKind,
     ) -> Result<Thread, RuntimeError> {
-        let origin = self
+        let (origin, origin_version) = self
             .inner
             .db
-            .run(move |db| Ok(db.checkout(db.thread(thread)?.checkout_id)?.root))
+            .run(move |db| {
+                let origin = db.thread(thread)?;
+                Ok((
+                    db.checkout(origin.checkout_id)?.root,
+                    origin.mutation_version,
+                ))
+            })
             .await?;
         let fork = ThreadId::new();
         let root = self.inner.instance.threads().join(fork.to_string());
@@ -219,7 +225,9 @@ impl Runtime {
         let made = root.clone();
         self.inner
             .db
-            .run(move |db| db.fork_thread_without_project(fork, thread, through, kind, &made))
+            .run(move |db| {
+                db.fork_thread_without_project(fork, thread, through, kind, (&made, origin_version))
+            })
             .await
             .inspect_err(clean)
     }

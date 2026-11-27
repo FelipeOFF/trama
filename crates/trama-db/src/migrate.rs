@@ -271,6 +271,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "land_threads",
         sql: include_str!("../migrations/0050_land_threads.sql"),
     },
+    Migration {
+        version: 51,
+        name: "land_consistency",
+        sql: include_str!("../migrations/0051_land_consistency.sql"),
+    },
 ];
 
 /// A versão de schema mais nova que este binário conhece.

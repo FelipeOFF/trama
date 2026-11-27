@@ -212,6 +212,42 @@ fn a_pending_fork_cannot_be_opened_or_unarchived() {
 }
 
 #[test]
+fn a_land_fork_is_not_published_when_the_origin_changes_during_the_copy() {
+    let mut env = env();
+    let (origin, turn) = env.streaming();
+    env.db
+        .advance_turn(
+            turn.id,
+            TurnState::Completed {
+                stop: StopReason::EndTurn,
+            },
+            None,
+            env.version(&origin),
+        )
+        .unwrap();
+    let (fork, _) = env.db.stage_fork(origin.id, None, ForkKind::Land).unwrap();
+    let checkout = env.db.checkout(origin.checkout_id).unwrap();
+    env.db
+        .rename_thread(
+            origin.id,
+            Some("Changed during the copy"),
+            env.version(&origin),
+        )
+        .unwrap();
+
+    let result = env
+        .db
+        .record_isolation(fork.id, checkout.id, &checkout.root, None, &[]);
+
+    assert!(matches!(result, Err(DbError::LandSourceChanged)));
+    assert!(matches!(
+        env.db.thread(fork.id),
+        Err(DbError::NotFound { .. })
+    ));
+    assert!(env.db.isolation(fork.id).unwrap().is_none());
+}
+
+#[test]
 fn checked_deletion_preserves_a_fork_created_after_inspection() {
     let mut env = env();
     let (origin, turn) = env.streaming();

@@ -17,8 +17,7 @@
 
 use std::fmt::Write as _;
 
-use trama_core::external::{ExternalBlock, ExternalContent, MessageKind};
-use trama_core::{ContentBlock, LandReport, LandResult, Thread, ThreadId, TurnId};
+use trama_core::{LandResult, Thread, ThreadId, TurnId};
 use trama_db::ForkKind;
 use trama_extensions::{Catalog, SkillAction, SkillSource, builtin_land_skill};
 
@@ -59,6 +58,12 @@ impl From<&Skill> for MergeSkill {
     }
 }
 
+impl MergeSkill {
+    pub fn is_project(&self) -> bool {
+        self.source == SkillSource::Project
+    }
+}
+
 /// A fork the Merge button made, with the turn its first prompt opened and that prompt's text.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -70,7 +75,7 @@ pub struct LandFork {
 
 impl Runtime {
     /// The land skills of the thread's checkout, in name order: the skills of the person, the
-    /// project and the plugins marked `trama-action: land`. Empty when only the built-in one runs.
+    /// project and the plugins marked `trama-action: land`.
     pub async fn merge_skills(&self, thread: ThreadId) -> Result<Vec<MergeSkill>, RuntimeError> {
         let catalog = self.merge_skill_catalog(thread).await?;
         Ok(catalog.land_skills().map(MergeSkill::from).collect())
@@ -83,12 +88,25 @@ impl Runtime {
             .run(move |db| system_prompt::place(db, thread))
             .await?;
         let settings = self.inner.settings(place.workspace_root.as_deref())?;
-        skills::load(&self.inner, &SkillSettings::read(&settings)?, place.roots()).await
+        let roots = place.roots();
+        let catalog =
+            skills::load(&self.inner, &SkillSettings::read(&settings)?, roots.clone()).await?;
+        if !catalog
+            .land_skills()
+            .any(|skill| skill.source == SkillSource::Project)
+            && catalog
+                .problems()
+                .iter()
+                .any(|problem| roots.iter().any(|root| problem.path.starts_with(root)))
+        {
+            return Err(RuntimeError::MergeSkillDiscovery);
+        }
+        Ok(catalog)
     }
 
     /// Merge (the reference's `LandChanges`): forks the thread through its last finished turn
-    /// into a land thread whose first turn runs the land skill `skill`, or the built-in one
-    /// without a name. A name that is not a land skill of the thread's checkout refuses with
+    /// into a land thread whose first turn runs the land skill `skill`, or the built-in one when
+    /// no name is selected and the project has no land skill. A name that is not a land skill refuses with
     /// [`RuntimeError::MergeSkillNotFound`], before any fork is made.
     pub async fn land(
         &self,
@@ -102,7 +120,12 @@ impl Runtime {
                 .filter(|skill| skill.action == Some(SkillAction::Land))
                 .cloned()
                 .ok_or(RuntimeError::MergeSkillNotFound { name })?,
-            None if catalog.land_skills().next().is_none() => builtin_land_skill(),
+            None if !catalog
+                .land_skills()
+                .any(|skill| skill.source == SkillSource::Project) =>
+            {
+                builtin_land_skill()
+            }
             None => return Err(RuntimeError::MergeSkillsChanged),
         };
         self.fork_with(thread, ForkKind::Land, land_prompt(&skill))
@@ -160,59 +183,24 @@ fn land_prompt(skill: &Skill) -> String {
     prompt.push_str(
         "When you finish, end your last message with a `<land-result outcome=\"landed|failed\" \
          target=… commit=… ci-status=…>` block on its own line. It goes back to the thread this \
-         one came from. Report `landed` only when the change is on the target branch, merged into it \
-         (for a pull request, once it is merged), and give the commit of the target that carries it. \
-         Report `failed` when it did not get there, such as when CI failed, a conflict stopped the \
-         merge or the pull request was refused, and say why before the block.",
+         one came from. With a remote, the target is `main`. Report `landed` only when the change \
+         is on the target (for a pull request, once it is merged). Give the target, its commit if \
+         it uses Git, and the CI status. Report `failed` when it did not get there, such as when \
+         CI failed, a conflict stopped the merge or the pull request was refused, and say why before \
+         the block.",
     );
     prompt
 }
 
-/// At the end of a turn: when the thread is a land thread and the turn's replies end with a
-/// `<land-result>` block, keeps it on the thread it came from and tells the readers that thread
-/// changed. A failure stays in the log.
+/// Notifies the parent after the completed turn and its land result have been committed.
 pub async fn turn_ended(inner: &Inner, thread: ThreadId, turn: TurnId) {
-    let recorded = inner
-        .db
-        .run(move |db| {
-            let mut replies = String::new();
-            for message in db.land_replies(thread, turn)? {
-                for block in &message.content {
-                    append_reply(&mut replies, block);
-                }
-            }
-            let Some(report) = LandReport::find(&replies) else {
-                return Ok(None);
-            };
-            db.record_land_result(thread, turn, &report)
-        })
-        .await;
-    match recorded {
-        Ok(Some((parent, _))) => inner
+    match inner.db.run(move |db| db.land_result_parent(turn)).await {
+        Ok(Some(parent)) => inner
             .events
             .send(InstanceEvent::ThreadChanged { thread: parent }),
         Ok(None) => {}
         Err(error) => {
-            tracing::warn!(%thread, %error, "the land result could not be kept");
+            tracing::warn!(%thread, %error, "the land result could not be read");
         }
-    }
-}
-
-/// Adds the text of one block of the agent's reply.
-fn append_reply(replies: &mut String, block: &ContentBlock) {
-    match block {
-        ContentBlock::Text { text } => {
-            let _ = writeln!(replies, "{text}");
-        }
-        ContentBlock::External(ExternalBlock::Message(message))
-            if message.kind == MessageKind::Agent =>
-        {
-            for content in &message.content {
-                if let ExternalContent::Text { text } = content {
-                    let _ = writeln!(replies, "{text}");
-                }
-            }
-        }
-        _ => {}
     }
 }

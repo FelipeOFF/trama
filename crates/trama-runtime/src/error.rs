@@ -44,6 +44,9 @@ pub enum RuntimeError {
         "`{name}` is not a merge skill of this thread: its frontmatter needs `metadata: {{ trama-action: land }}`"
     )]
     MergeSkillNotFound { name: String },
+    /// Project skill discovery was incomplete, so the built-in skill cannot be chosen yet.
+    #[error("Could not finish checking the project's merge skills. Try again.")]
+    MergeSkillDiscovery,
     /// A land skill appeared after the Merge menu offered the built-in one.
     #[error("The available merge skills changed. Choose Merge again to select a skill.")]
     MergeSkillsChanged,

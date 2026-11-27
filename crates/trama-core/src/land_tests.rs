@@ -6,6 +6,7 @@ fn report(outcome: LandOutcome, target: &str, commit: &str, ci: &str) -> LandRep
         target: Some(target.to_owned()),
         commit: Some(commit.to_owned()),
         ci_status: Some(ci.to_owned()),
+        reason: None,
     }
 }
 
@@ -28,21 +29,37 @@ fn the_last_block_wins_and_quotes_are_optional() {
 
     assert_eq!(
         LandReport::find(text),
-        Some(report(LandOutcome::Failed, "release/1.0", "ff00", "failed"))
+        Some(LandReport {
+            reason: Some("CI failed".to_owned()),
+            ..report(LandOutcome::Failed, "release/1.0", "ff00", "failed")
+        })
     );
 }
 
 #[test]
-fn missing_attributes_stay_empty_and_an_unknown_outcome_is_no_result() {
+fn missing_attributes_on_failure_stay_empty_and_explanations_are_kept() {
     assert_eq!(
-        LandReport::find("<land-result outcome=\"landed\" />"),
+        LandReport::find("The pull request was closed.\n\n<land-result outcome=\"failed\" />"),
         Some(LandReport {
-            outcome: LandOutcome::Landed,
+            outcome: LandOutcome::Failed,
             target: None,
             commit: None,
             ci_status: None,
+            reason: Some("The pull request was closed.".to_owned()),
         })
     );
+}
+
+#[test]
+fn a_success_needs_a_target_commit_and_finished_ci() {
+    for text in [
+        "<land-result outcome=\"landed\" />",
+        "<land-result outcome=\"landed\" target=main commit=abc1234 />",
+        "<land-result outcome=\"landed\" target=main commit=unknown ci-status=passed />",
+        "<land-result outcome=\"landed\" target=main commit=abc1234 ci-status=pending />",
+    ] {
+        assert_eq!(LandReport::find(text), None, "{text}");
+    }
     assert_eq!(LandReport::find("<land-result outcome=\"maybe\" />"), None);
     assert_eq!(LandReport::find("no block here"), None);
     assert_eq!(LandReport::find("<land-result outcome=\"landed\""), None);

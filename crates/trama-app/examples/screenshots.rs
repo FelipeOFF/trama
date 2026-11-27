@@ -1434,7 +1434,8 @@ fn land_screens(
     save(cx, window, &out.join("land-menu.png"))?;
     server.reply(answer(
         "Committed the change, pushed `trama/streaming-parser` and opened the pull request. \
-         CI passed.\n\n<land-result outcome=\"landed\" target=\"main\" commit=\"4f2a9c1\" \
+         After CI passed, the pull request was merged into main.\n\n\
+         <land-result outcome=\"landed\" target=\"main\" commit=\"4f2a9c1\" \
          ci-status=\"passed\" />",
     ));
     window.update(cx, |window, window_cx, cx| {

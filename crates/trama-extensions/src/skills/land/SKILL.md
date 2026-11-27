@@ -15,9 +15,10 @@ on the target branch, then report the result.
 
 ## Steps
 
-1. **Find the target.** The target is the branch the work goes to: the repository's default branch
-   (`git symbolic-ref refs/remotes/origin/HEAD`, or `main` or `master`), unless the conversation
-   names another. Find the remote with `git remote -v`.
+1. **Find the target.** For a checkout without Git, go to step 8. With a remote, land on `main`.
+   Find the remote with `git remote -v`.
+   If the remote has no `main` branch, report `failed` and say why. Without a remote, the target
+   is the branch of the original checkout or the original folder when it has no git branch.
 2. **Review what lands.** Run `git status` and `git diff`. Leave out files that do not belong to
    the change, such as build output, logs or secrets. If nothing changed and nothing is ahead of
    the target, there is nothing to land: report `failed` with that reason.
@@ -37,9 +38,9 @@ on the target branch, then report the result.
    merged. Fetch the target and take the commit of the target that carries the change. If the
    merge does not happen, because of a conflict, a failed or missing required check, or because
    the pull request was refused or closed, report `failed` with the reason.
-8. **Without a remote**, land the change on the original folder instead: commit, then call the
-   `merge_checkout` tool, which merges this copy into the checkout it came from. A conflict stays
-   as git leaves it: report `failed` and list the files.
+8. **Without a remote**, land the change on the original folder instead: commit for a Git
+   checkout, then call the `merge_checkout` tool. For a checkout without Git, the tool merges
+   the timeline directly. A conflict stays as Git leaves it: report `failed` and list the files.
 
 Ask before anything destructive. The work is done only when the change is on the target.
 
@@ -56,7 +57,8 @@ End your last message with one `land-result` block, on its own line, and nothing
   otherwise, such as when CI failed, when there is a conflict, or when the pull request was
   refused or could not be merged; say why in the message before the block.
 - `target`: the branch the change went to.
-- `commit`: the short SHA of the commit of the target that carries the change, when there is one.
+- `commit`: the SHA of the commit of the target that carries the change. Omit it for a checkout
+  without Git.
 - `ci-status`: `passed`, `failed`, `pending` or `none` when the repository has no CI.
 
 The thread you came from shows this block, so keep the values exact.
