@@ -55,6 +55,7 @@ mod instance_events;
 mod isolation;
 mod jev_compaction;
 mod key_file;
+mod land;
 mod lease;
 mod machine_load;
 mod mcp;

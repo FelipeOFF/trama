@@ -266,6 +266,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "manual_compactions",
         sql: include_str!("../migrations/0049_manual_compactions.sql"),
     },
+    Migration {
+        version: 50,
+        name: "land_threads",
+        sql: include_str!("../migrations/0050_land_threads.sql"),
+    },
 ];
 
 /// A versão de schema mais nova que este binário conhece.

@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use trama_core::external::{ExternalBlock, ExternalContent, MessageKind, ToolKind};
-use trama_core::{ContentBlock, Message, MessageId, Reasoning, Role};
+use trama_core::{ContentBlock, LandOutcome, LandReport, Message, MessageId, Reasoning, Role};
 
 /// One piece of a turn, in the order it happened.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,6 +38,8 @@ pub enum Piece {
         content: String,
         failed: bool,
     },
+    /// The `<land-result>` of a land thread the Merge button opened (#153).
+    Land(LandReport),
 }
 
 /// The pieces of the recorded messages of one turn. The notices the runtime adds for the agent,
@@ -295,6 +297,8 @@ pub enum Entry {
         actions: Vec<Action>,
         thinking: Vec<String>,
     },
+    /// The result of a land thread (#153).
+    Land(LandReport),
 }
 
 impl Entry {
@@ -302,7 +306,7 @@ impl Entry {
     pub fn key(&self) -> Option<&str> {
         match self {
             Self::Thinking { key, .. } | Self::Actions { key, .. } => Some(key),
-            Self::User(_) | Self::Prompt { .. } | Self::Prose(_) => None,
+            Self::User(_) | Self::Prompt { .. } | Self::Prose(_) | Self::Land(_) => None,
         }
     }
 }
@@ -387,6 +391,7 @@ impl Run {
             Piece::Text(text) if !text.trim().is_empty() => {
                 return Some(Entry::Prose(text.trim().to_owned()));
             }
+            Piece::Land(report) => return Some(Entry::Land(report.clone())),
             Piece::Thinking(text) => self.thinking.push(text.clone()),
             Piece::Tool { id, name, title } => self.actions.push(Action {
                 id: id.clone(),
@@ -510,6 +515,8 @@ pub enum Block {
     Queue(Vec<String>),
     /// A request that waits for the person, with the buttons that answer it (#138).
     Request(crate::attention::RequestCard),
+    /// The result a land thread sent back (#153).
+    Land(LandReport),
 }
 
 impl Block {
@@ -524,7 +531,7 @@ impl Block {
                     .map_or(0, |output| output.lines().count().min(OUTPUT_LINES));
                 u32::try_from(output).unwrap_or(0) + 2
             }
-            Self::Fold { .. } | Self::Action(_) => 1,
+            Self::Fold { .. } | Self::Action(_) | Self::Land(_) => 1,
             Self::Queue(messages) => u32::try_from(messages.len()).unwrap_or(0) + 1,
             Self::Request(card) => {
                 let form_rows = card.form.as_ref().map_or(0, |fields| {
@@ -804,6 +811,9 @@ impl Document {
             Entry::Prose(text) => {
                 self.markdown_line(text);
             }
+            Entry::Land(report) => {
+                self.placed_line(&land_line(report), Block::Land(report.clone()));
+            }
             Entry::Thinking { key, text } => {
                 let hidden_bytes = usize::from(!open && !text.is_empty()) * (1 + text.trim().len());
                 self.fold(key, THINKING, open, hidden_bytes);
@@ -902,6 +912,43 @@ impl Document {
         self.text.push_str(text.trim());
         self.muted.push(start..self.text.len());
     }
+}
+
+/// The reference's event of a land thread's result: "Merged changes into main" or "Merge Failed".
+pub fn land_title(report: &LandReport) -> String {
+    match (report.outcome, &report.target) {
+        (LandOutcome::Landed, Some(target)) => format!("Merged changes into {target}"),
+        (LandOutcome::Landed, None) => "Merged".to_owned(),
+        (LandOutcome::Failed, _) => "Merge Failed".to_owned(),
+    }
+}
+
+/// What the result says besides its title: the target of a failure, the commit and CI.
+pub fn land_details(report: &LandReport) -> Vec<String> {
+    let mut details = Vec::new();
+    if report.outcome == LandOutcome::Failed
+        && let Some(target) = &report.target
+    {
+        details.push(target.clone());
+    }
+    details.extend(report.commit.clone());
+    details.extend(
+        report
+            .ci_status
+            .as_ref()
+            .map(|status| format!("CI {status}")),
+    );
+    details
+}
+
+/// The line of a land result in the document.
+fn land_line(report: &LandReport) -> String {
+    let mut line = land_title(report);
+    for detail in land_details(report) {
+        line.push_str(" · ");
+        line.push_str(&detail);
+    }
+    one_line(&line)
 }
 
 /// The text on one line, with every line break turned into a space.

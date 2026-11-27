@@ -293,3 +293,28 @@ fn the_subthreads_menu_limits_and_filters_the_children_and_keeps_the_choice(
     assert!(kept.shows(Some(ChildKind::Review)));
     assert!(kept.shows(None), "a top-level thread always shows");
 }
+
+#[test]
+fn the_merges_filter_hides_the_threads_of_the_merge_button() {
+    let (parent, land, plain) = (ThreadId::new(), ThreadId::new(), ThreadId::new());
+    let data = SidebarData {
+        threads: vec![
+            row(parent, None, None),
+            row(land, Some(parent), Some(ChildKind::Land)),
+            row(plain, Some(parent), Some(ChildKind::Plain)),
+        ],
+        ..SidebarData::default()
+    };
+    let mut settings = ThreadListSettings::default();
+    assert_eq!(
+        listed(&data, &settings),
+        [(parent, 0, true), (land, 1, false), (plain, 1, false)]
+    );
+
+    settings.subthreads = settings.subthreads.with(SubthreadFilter::Land, false);
+
+    assert_eq!(
+        listed(&data, &settings),
+        [(parent, 0, true), (plain, 1, false)]
+    );
+}

@@ -14,6 +14,7 @@ fn skill(name: &str, description: &str) -> Skill {
         user_invocable: true,
         model_invocable: true,
         hooks: None,
+        action: None,
         body: String::new(),
         file: PathBuf::from(format!("/skills/{name}/SKILL.md")),
         source: SkillSource::Personal,

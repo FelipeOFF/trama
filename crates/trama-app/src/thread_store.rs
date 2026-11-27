@@ -34,6 +34,10 @@ use crate::mention_picker::SkillChoice;
 use crate::terminal::ThreadTerminals;
 use crate::transcript::{Piece, content_pieces, pieces, recorded_pieces};
 
+#[path = "thread_store_land.rs"]
+mod land;
+pub use land::MergeSkills;
+
 /// Where the thread works: the project and the branch of its checkout.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Place {
@@ -256,6 +260,11 @@ pub struct ThreadStore {
     context: Option<ContextUsage>,
     loading_context: Option<ContextRead>,
     compacting: Option<Task<()>>,
+    /// The skills the Merge button can run (#153), and their search under way.
+    merge_skills: MergeSkills,
+    finding_merge_skills: Option<Task<()>>,
+    /// The results of the thread's land threads, the oldest first.
+    lands: Vec<trama_core::LandResult>,
     _events: Task<()>,
 }
 
@@ -342,11 +351,15 @@ impl ThreadStore {
             context: None,
             loading_context: None,
             compacting: None,
+            merge_skills: MergeSkills::Unknown,
+            finding_merge_skills: None,
+            lands: Vec::new(),
             _events: events,
         };
         this.reload_requests();
         this.reload(cx);
         this.load_place(cx);
+        this.find_merge_skills(cx);
         this.attach(cx);
         this
     }
@@ -765,17 +778,20 @@ impl ThreadStore {
             .recorded
             .iter()
             .map(|record| match live.remove(&record.turn.id) {
-                Some(live) => live.display(Some(record)),
-                None => recorded_pieces(&record.messages),
+                Some(live) => (Some(record.turn.started_at), live.display(Some(record))),
+                None => (
+                    Some(record.turn.started_at),
+                    recorded_pieces(&record.messages),
+                ),
             })
             .collect::<Vec<_>>();
         turns.extend(
             self.live
                 .iter()
                 .filter(|item| live.contains_key(&item.turn))
-                .map(|item| item.display(None)),
+                .map(|item| (None, item.display(None))),
         );
-        turns
+        land::with_lands(turns, &self.lands)
     }
 
     /// Whether the window needs this store even when another thread is selected.
@@ -980,7 +996,7 @@ impl ThreadStore {
                 failure: None,
             })
         });
-        self.await_fork(made, None, cx);
+        self.await_fork(made, None, String::new(), cx);
     }
 
     /// Send to Fork (L39): sends the text to a new fork of the thread, which takes its finished
@@ -1002,7 +1018,7 @@ impl ThreadStore {
                 failure: None,
             })
         });
-        self.await_fork(made, Some(self.draft(text)), cx);
+        self.await_fork(made, Some(self.draft(text)), String::new(), cx);
     }
 
     /// Start Review (L32): opens a fork whose first turn walks through the thread's changes.
@@ -1019,13 +1035,14 @@ impl ThreadStore {
                 failure: None,
             })
         });
-        self.await_fork(made, None, cx);
+        self.await_fork(made, None, trama_runtime::REVIEW_PROMPT.to_owned(), cx);
     }
 
     fn await_fork(
         &mut self,
         made: tokio::task::JoinHandle<Result<Forked, RuntimeError>>,
         draft: Option<composer::Draft>,
+        fallback: String,
         cx: &Context<Self>,
     ) {
         self.forking += 1;
@@ -1039,7 +1056,7 @@ impl ThreadStore {
                         turn: None,
                         failure: Some((
                             draft.unwrap_or_else(|| composer::Draft {
-                                text: trama_runtime::REVIEW_PROMPT.to_owned(),
+                                text: fallback,
                                 attachments: HashMap::new(),
                                 model: None,
                             }),
@@ -1085,7 +1102,9 @@ impl ThreadStore {
     ) {
         self.restore_attachments(draft.attachments);
         self.chosen_model = draft.model;
-        self.rejected.push(draft.text);
+        if !draft.text.is_empty() {
+            self.rejected.push(draft.text);
+        }
         self.fail(error, cx);
     }
 
@@ -1219,11 +1238,17 @@ impl ThreadStore {
             loop {
                 let runtime = host.runtime().clone();
                 let read = host
-                    .spawn(async move { runtime.transcript_with_queue(thread).await })
+                    .spawn(async move {
+                        let read = runtime.transcript_with_queue(thread).await?;
+                        Ok::<_, RuntimeError>((read, runtime.land_results(thread).await?))
+                    })
                     .await;
                 let again = this.update(cx, |this, cx| {
                     match flatten(read) {
-                        Ok((transcript, queue)) => this.install(transcript.turns, queue),
+                        Ok(((transcript, queue), lands)) => {
+                            this.install(transcript.turns, queue);
+                            this.lands = lands;
+                        }
                         Err(error) => {
                             tracing::warn!(%thread, %error, "the thread could not be read");
                         }

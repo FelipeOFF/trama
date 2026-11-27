@@ -1,0 +1,133 @@
+//! The result of a land thread (#153, L23).
+//!
+//! The thread the Merge button opens runs the land skill, which ends its last message with a
+//! `<land-result>` block. The block goes back to the thread the land thread came from, which
+//! shows it.
+//!
+//! The block is `<land-result outcome="landed|failed" target=… commit=… ci-status=…>`: the values
+//! may be quoted with `"` or `'`, or bare, and the tag may close itself or hold text up to
+//! `</land-result>`. The last block of the text counts.
+
+use std::fmt::Write as _;
+
+use crate::{ThreadId, Timestamp, TurnId};
+
+/// The tag of the block.
+pub const LAND_RESULT_TAG: &str = "land-result";
+
+/// Whether the change landed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LandOutcome {
+    Landed,
+    Failed,
+}
+
+impl LandOutcome {
+    /// The value of `outcome` in the block, and the name the database keeps.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Landed => "landed",
+            Self::Failed => "failed",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "landed" => Some(Self::Landed),
+            "failed" => Some(Self::Failed),
+            _ => None,
+        }
+    }
+}
+
+/// What a `<land-result>` block says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LandReport {
+    pub outcome: LandOutcome,
+    /// The branch the change went to.
+    pub target: Option<String>,
+    /// The commit that carries the change.
+    pub commit: Option<String>,
+    /// The state of CI, such as `passed`, `failed`, `pending` or `none`.
+    pub ci_status: Option<String>,
+}
+
+impl LandReport {
+    /// The last `<land-result>` block of the text, if it has one with a known outcome.
+    pub fn find(text: &str) -> Option<Self> {
+        let opening = format!("<{LAND_RESULT_TAG}");
+        let start = text.rfind(&opening)?;
+        let rest = &text[start + opening.len()..];
+        if !rest.starts_with(|c: char| c.is_whitespace() || c == '>' || c == '/') {
+            return None;
+        }
+        let end = rest.find('>')?;
+        let attributes = attributes(rest[..end].trim_end_matches('/'));
+        let value = |name: &str| {
+            attributes
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| value.clone())
+                .filter(|value| !value.is_empty())
+        };
+        Some(Self {
+            outcome: LandOutcome::parse(&value("outcome")?)?,
+            target: value("target"),
+            commit: value("commit"),
+            ci_status: value("ci-status"),
+        })
+    }
+
+    /// The block, as the skill writes it.
+    pub fn block(&self) -> String {
+        let mut block = format!("<{LAND_RESULT_TAG} outcome=\"{}\"", self.outcome.as_str());
+        for (name, value) in [
+            ("target", &self.target),
+            ("commit", &self.commit),
+            ("ci-status", &self.ci_status),
+        ] {
+            if let Some(value) = value {
+                let _ = write!(block, " {name}=\"{value}\"");
+            }
+        }
+        block.push_str(" />");
+        block
+    }
+}
+
+/// A land thread's result, kept on the thread it came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LandResult {
+    /// The land thread, which may have been deleted since.
+    pub land_thread: ThreadId,
+    /// The turn of the land thread that ended with the block.
+    pub turn: TurnId,
+    pub report: LandReport,
+    pub at: Timestamp,
+}
+
+/// The `name=value` pairs of the inside of a tag.
+fn attributes(inside: &str) -> Vec<(&str, String)> {
+    let mut found = Vec::new();
+    let mut rest = inside.trim_start();
+    while let Some(equals) = rest.find('=') {
+        let name = rest[..equals].trim();
+        let after = rest[equals + 1..].trim_start();
+        let (value, next) = if let Some(quote @ ('"' | '\'')) = after.chars().next() {
+            let body = &after[1..];
+            let close = body.find(quote).unwrap_or(body.len());
+            (&body[..close], body.get(close + 1..).unwrap_or(""))
+        } else {
+            let close = after.find(char::is_whitespace).unwrap_or(after.len());
+            (&after[..close], &after[close..])
+        };
+        let name = name.rsplit(char::is_whitespace).next().unwrap_or(name);
+        found.push((name, value.to_owned()));
+        rest = next.trim_start();
+    }
+    found
+}
+
+#[cfg(test)]
+#[path = "land_tests.rs"]
+mod tests;

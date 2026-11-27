@@ -166,6 +166,7 @@ mod instruction_hooks;
 mod instructions;
 pub mod ipc;
 mod isolation;
+mod land;
 mod lease;
 mod machine;
 mod machine_sampler;
@@ -253,6 +254,7 @@ pub use isolation::{
     PERMISSIONS_ALLOW_SETTING, PieceLabel, PieceLeft, PieceMerge, PieceOutcome, Pruned,
     STARTING_BRANCH_SETTING, Unmerged,
 };
+pub use land::{BUILTIN_LAND_SKILL, CREATE_MERGE_SKILL_PROMPT, LandFork, MergeSkill};
 pub use machine_sampler::{
     FileSampler, MACHINE_SAMPLE_FILE_VAR, MachineSample, MachineSampler, SystemSampler,
 };

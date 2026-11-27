@@ -56,12 +56,18 @@ use crate::{
 
 mod attached_projects;
 mod composer_bar;
+mod land_menu;
 mod prefixes;
 pub use attached_projects::{ADD_PROJECT_TO_THREAD, OPEN_GIT_PROJECT, REMOVE_PROJECT};
 pub use composer_bar::{
     CHANGE_WHERE_TURNS_RUN, CLOUD_RUNNERS, COMPACT_NOW, COMPACTING, CONTEXT_UNAVAILABLE,
     CURRENT_MACHINE, HIDE_CONTEXT_BREAKDOWN, VIEW_CONTEXT_BREAKDOWN, breakdown_rows, tokens,
     usage_description, used_share,
+};
+pub use land_menu::{
+    CREATE_MERGE_SKILL, CREATE_MERGE_SKILL_DESCRIPTION, FINDING_MERGE_SKILLS, MERGE, MERGE_CHANGES,
+    MERGE_DESCRIPTION, RETRY_FINDING_MERGE_SKILLS, RUNS_MERGE_SKILL, SKILL_DISCOVERY_FAILED,
+    SUBMIT_DRAFT_FIRST, WAIT_FOR_RESPONSE, merge_button,
 };
 use trama_core::{Highlight, HighlightId, MessageId};
 use trama_runtime::{NewHighlight, TerminalId};
@@ -192,6 +198,8 @@ pub struct ThreadView {
     terminal_menu: PopoverMenuHandle<ContextMenu>,
     /// The menu of "Add Project to Thread" (#150).
     add_project_menu: PopoverMenuHandle<ContextMenu>,
+    /// The menu of the Merge button in the title strip (#153).
+    merge_menu: PopoverMenuHandle<ContextMenu>,
     /// The composer bar's ring, model and runner menus (#151).
     bar: composer_bar::BarMenus,
     /// The `@` or `/` picker of the word at the caret (#147), and the start of a word whose
@@ -337,6 +345,7 @@ impl ThreadView {
             terminal_events: HashMap::new(),
             terminal_menu: PopoverMenuHandle::default(),
             add_project_menu: PopoverMenuHandle::default(),
+            merge_menu: PopoverMenuHandle::default(),
             bar: composer_bar::BarMenus::default(),
             picker: None,
             picker_dismissed: None,
@@ -3102,7 +3111,35 @@ fn render_transcript_block(
         Block::Action(action) => render_action(action, cx),
         Block::Queue(messages) => render_queue(messages, cx),
         Block::Request(card) => render_request(card, view, form, cx),
+        Block::Land(report) => render_land_result(report, cx),
     }
+}
+
+/// The result a land thread sent back (#153), as the reference's "Merged changes into" or "Merge
+/// Failed" event, with the commit and the state of CI.
+fn render_land_result(report: &trama_core::LandReport, cx: &mut BlockContext) -> AnyElement {
+    let landed = report.outcome == trama_core::LandOutcome::Landed;
+    let (name, icon, tint) = if landed {
+        ("merged", IconName::Check, Color::Success)
+    } else {
+        ("failed", IconName::XCircle, Color::Error)
+    };
+    let details = crate::transcript::land_details(report).join(" · ");
+    h_flex()
+        .debug_selector(move || format!("land-result-{name}"))
+        .pl(cx.margins.gutter.full_width())
+        .h(cx.line_height)
+        .gap_1p5()
+        .child(Icon::new(icon).size(IconSize::XSmall).color(tint))
+        .child(Label::new(crate::transcript::land_title(report)))
+        .when(!details.is_empty(), |this| {
+            this.child(
+                Label::new(details)
+                    .color(Color::Muted)
+                    .size(LabelSize::Small),
+            )
+        })
+        .into_any_element()
 }
 
 /// The card of a request in the transcript (#138): what it asks and one button per answer, as the

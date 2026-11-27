@@ -489,8 +489,12 @@ impl TramaWindow {
             .when_some(self.open_thread_title(), |this, title| {
                 this.child(Label::new(title.to_owned()).color(Color::Muted).truncate())
             })
+            .child(div().flex_1())
+            .when_some(self.thread.as_ref(), |this, open| {
+                this.child(crate::thread_view::merge_button(&open.view, cx))
+            })
             .when(!self.drawer.open, |this| {
-                this.child(div().flex_1()).child(drawer_toggle(false, cx))
+                this.child(drawer_toggle(false, cx))
             })
     }
 

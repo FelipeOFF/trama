@@ -202,7 +202,7 @@ pub struct ThreadListSettings {
 pub enum SubthreadFilter {
     Plain,
     Reviews,
-    /// The threads of the Merge button (#153), which do not exist yet.
+    /// The threads of the Merge button (#153).
     Land,
     Subagents,
 }
@@ -238,6 +238,7 @@ impl SubthreadFilter {
         match kind {
             ChildKind::Plain => Some(Self::Plain),
             ChildKind::Review => Some(Self::Reviews),
+            ChildKind::Land => Some(Self::Land),
             ChildKind::Subagent => Some(Self::Subagents),
             _ => None,
         }

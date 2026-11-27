@@ -20,6 +20,8 @@ pub enum ForkKind {
     Plain,
     /// To walk through the changes of the thread ("Start Review").
     Review,
+    /// To land the thread's changes with its land skill (the Merge button, #153).
+    Land,
 }
 
 impl ForkKind {
@@ -27,6 +29,7 @@ impl ForkKind {
         match self {
             Self::Plain => "plain",
             Self::Review => "review",
+            Self::Land => "land",
         }
     }
 
@@ -34,6 +37,7 @@ impl ForkKind {
         match text {
             "plain" => Ok(Self::Plain),
             "review" => Ok(Self::Review),
+            "land" => Ok(Self::Land),
             other => Err(crate::stored::unknown("fork_kind", other)),
         }
     }
@@ -42,7 +46,7 @@ impl ForkKind {
 /// What kind of child thread a thread is (#144, L53).
 ///
 /// These are the kinds the reference's sidebar can hide (`SubthreadVisibility`): a plain fork, a
-/// review, or the thread of a subagent. The threads of the Merge button (#153) are not made yet.
+/// review, a thread of the Merge button (#153), or the thread of a subagent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ChildKind {
@@ -50,6 +54,8 @@ pub enum ChildKind {
     Plain,
     /// A fork that walks through the changes ("Start Review").
     Review,
+    /// A fork that runs the land skill (the Merge button, #153).
+    Land,
     /// The thread of a subagent of its parent (H11).
     Subagent,
 }
@@ -59,6 +65,7 @@ impl ChildKind {
         match text {
             "plain" => Ok(Self::Plain),
             "review" => Ok(Self::Review),
+            "land" => Ok(Self::Land),
             "subagent" => Ok(Self::Subagent),
             other => Err(crate::stored::unknown("thread_forks.kind", other)),
         }

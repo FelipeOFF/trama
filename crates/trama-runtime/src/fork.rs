@@ -63,7 +63,7 @@ impl Runtime {
         self.prompt_fork(fork, Prompt::text(REVIEW_PROMPT)).await
     }
 
-    async fn prompt_fork(
+    pub(crate) async fn prompt_fork(
         &self,
         fork: Thread,
         prompt: Prompt,
@@ -83,7 +83,7 @@ impl Runtime {
         self.inner.db.run(move |db| db.fork_parent(thread)).await
     }
 
-    async fn fork(
+    pub(crate) async fn fork(
         &self,
         thread: ThreadId,
         through: Option<MessageId>,

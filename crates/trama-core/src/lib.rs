@@ -12,6 +12,7 @@ pub mod highlight;
 pub mod hook_notice;
 pub mod hooks;
 pub mod ids;
+pub mod land;
 pub mod machine;
 pub mod message;
 pub mod model;
@@ -45,6 +46,7 @@ pub use ids::{
     CheckoutId, CompactionId, DatabaseId, FileId, HighlightId, IdError, LeaseOwnerId, MessageId,
     QueuedId, RepositoryId, RunnerId, TagId, ThreadId, TimelineId, TreeId, TurnId, WorkspaceId,
 };
+pub use land::{LandOutcome, LandReport, LandResult};
 pub use machine::{LoadLevel, MachineLoad, MachineResource, ResourceLoad};
 pub use message::{
     ATTACHMENT_SCHEME, Attachment, ContentBlock, ImageBlock, Message, MessageContent, Reasoning,

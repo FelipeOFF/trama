@@ -54,6 +54,16 @@ pub const DEFAULT_DIRECTORIES: [&str; 5] = [
     ".claude/skills",
 ];
 
+/// The name of the land skill Trama ships (L16), which the Merge button runs when no skill of the
+/// person or the project has the role.
+pub const BUILTIN_LAND_SKILL: &str = "trama-land";
+
+/// The text of the built-in land skill.
+const BUILTIN_LAND_TEXT: &str = include_str!("skills/land/SKILL.md");
+
+/// Where the built-in land skill says it lives: it has no folder on disk.
+const BUILTIN_LAND_FILE: &str = "<trama>/skills/trama-land/SKILL.md";
+
 /// O tamanho mais longo de um nome de skill na regra do Claude Code.
 const MAX_NAME_CHARS: usize = 64;
 
@@ -101,6 +111,8 @@ pub enum SkillSource {
     Project,
     /// De um plugin habilitado do Claude Code: uma skill ou um command dele.
     Plugin,
+    /// Shipped inside Trama, such as the built-in land skill (L16).
+    Builtin,
 }
 
 impl SkillSource {
@@ -110,7 +122,23 @@ impl SkillSource {
             Self::Personal => "personal",
             Self::Project => "project",
             Self::Plugin => "plugin",
+            Self::Builtin => "builtin",
         }
+    }
+}
+
+/// The role a skill has in the app, from `metadata.trama-action` in its frontmatter (L23).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum SkillAction {
+    /// The skill the Merge button runs: it lands the thread's changes (`trama-action: land`).
+    Land,
+}
+
+impl SkillAction {
+    /// The role of a `trama-action` value, if it is known.
+    pub fn parse(value: &str) -> Option<Self> {
+        (value == "land").then_some(Self::Land)
     }
 }
 
@@ -132,6 +160,8 @@ pub struct Skill {
     pub model_invocable: bool,
     /// O `hooks` do frontmatter, como veio, que passa a valer quando a skill é invocada.
     pub hooks: Option<Value>,
+    /// The role `metadata.trama-action` gives the skill in the app, if any.
+    pub action: Option<SkillAction>,
     /// O texto depois do frontmatter, sem as linhas em branco das pontas.
     pub body: String,
     /// O `SKILL.md`, pelo caminho em que foi achado.
@@ -257,6 +287,13 @@ impl Catalog {
     /// A skill com este nome.
     pub fn get(&self, name: &str) -> Option<&Skill> {
         self.skills.iter().find(|skill| skill.name == name)
+    }
+
+    /// The skills the Merge button can run: those marked `trama-action: land`, in name order.
+    pub fn land_skills(&self) -> impl Iterator<Item = &Skill> {
+        self.skills
+            .iter()
+            .filter(|skill| skill.action == Some(SkillAction::Land))
     }
 
     /// O que estava errado nas pastas e nos arquivos, na ordem em que foi achado.
@@ -394,11 +431,24 @@ impl Catalog {
             user_invocable: fields.user_invocable.unwrap_or(true),
             model_invocable: !fields.disable_model_invocation.unwrap_or(false),
             hooks: fields.hooks,
+            action: fields.action,
             body: parsed.body,
             file,
             source,
         }
     }
+}
+
+/// The land skill Trama ships (L16): commit, push, pull request and the wait for CI, ending with
+/// the `<land-result>` block. The Merge button runs it when no skill of the catalog has the role.
+pub fn builtin_land_skill() -> Skill {
+    let mut catalog = Catalog::default();
+    catalog.parse(
+        SkillSource::Builtin,
+        PathBuf::from(BUILTIN_LAND_FILE),
+        BUILTIN_LAND_TEXT,
+        Naming::Fixed(BUILTIN_LAND_SKILL.to_owned()),
+    )
 }
 
 /// De onde vem o nome de uma skill.

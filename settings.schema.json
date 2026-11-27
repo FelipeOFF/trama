@@ -751,7 +751,7 @@
             "land": {
               "type": ["boolean", "null"],
               "default": true,
-              "description": "Mostra as threads de merge (Merges), as que o botão Merge abre para levar as mudanças à branch de destino (#153). Até elas existirem, não muda nada."
+              "description": "Mostra as threads de merge (Merges), as que o botão Merge abre para levar as mudanças à branch de destino (#153)."
             },
             "subagents": {
               "type": ["boolean", "null"],

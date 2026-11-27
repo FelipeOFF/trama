@@ -39,6 +39,11 @@ pub enum RuntimeError {
         "thread {thread} was not forked: the fork's isolated checkout was not created ({reason})"
     )]
     ForkNotIsolated { thread: ThreadId, reason: String },
+    /// The Merge button asked for a skill that is not a land skill of the thread's checkout.
+    #[error(
+        "`{name}` is not a merge skill of this thread: its frontmatter needs `metadata: {{ trama-action: land }}`"
+    )]
+    MergeSkillNotFound { name: String },
     /// The fork is ready, but its first prompt was refused.
     #[error("o fork {fork} foi criado, mas o primeiro envio falhou: {source}")]
     ForkPrompt { fork: ThreadId, source: Box<Self> },

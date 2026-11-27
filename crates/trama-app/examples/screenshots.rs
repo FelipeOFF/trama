@@ -71,7 +71,7 @@ use trama_db::Db;
 use trama_runtime::{Instance, Options, Prompt};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 55] = [
+const SCREENS: [&str; 58] = [
     "empty-state",
     "thread",
     "composer",
@@ -127,6 +127,9 @@ const SCREENS: [&str; 55] = [
     "context-menu",
     "model-selector",
     "runner-selector",
+    "land-menu",
+    "land-thread",
+    "land-result",
 ];
 
 /// How long the script waits for the window before giving up.
@@ -229,6 +232,7 @@ fn run() -> Result<()> {
     highlight_screens(&mut cx, window, &seeded, &out)?;
     attached_project_screens(&mut cx, window, &host, &tokio, &seeded, dir.path(), &out)?;
     composer_bar_screens(&mut cx, window, &host, &seeded, &out)?;
+    land_screens(&mut cx, window, &server, &seeded, &out)?;
     drop(handle);
     for name in SCREENS {
         println!("{}", out.join(format!("{name}.png")).display());
@@ -1382,6 +1386,81 @@ And you can paste images and they show up
 It accepts markdown";
 
 /// Runs the window until `done` holds, then lets it draw.
+/// The screenshots of the Merge button (#153): its menu without a land skill in the project, with
+/// the built-in skill and "Create Merge Skill", the land thread that ran it, and the thread it came
+/// from showing the `<land-result>` in its transcript and its sidebar row.
+fn land_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    server: &TestServer,
+    seeded: &Seeded,
+    out: &Path,
+) -> Result<()> {
+    let origin = seeded.open;
+    window.update(cx, |window, _, cx| {
+        window
+            .sidebar()
+            .update(cx, |sidebar, cx| sidebar.select(origin, cx));
+    })?;
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            let store = view.read(cx).store().read(cx);
+            store.thread() == origin
+                && store.loaded()
+                && matches!(
+                    store.merge_skills(),
+                    trama_app::thread_store::MergeSkills::Found(_)
+                )
+        })
+    })?;
+    window.update(cx, |window, window_cx, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| {
+                view.set_draft("", window_cx, cx);
+                view.toggle_merge_menu(window_cx, cx);
+            });
+        }
+    })?;
+    wait(cx, window, |window, cx| {
+        window
+            .thread_view()
+            .is_some_and(|view| view.read(cx).merge_menu_open())
+    })?;
+    save(cx, window, &out.join("land-menu.png"))?;
+    server.reply(answer(
+        "Committed the change, pushed `trama/streaming-parser` and opened the pull request. \
+         CI passed.\n\n<land-result outcome=\"landed\" target=\"main\" commit=\"4f2a9c1\" \
+         ci-status=\"passed\" />",
+    ));
+    window.update(cx, |window, window_cx, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| {
+                view.toggle_merge_menu(window_cx, cx);
+                view.run_merge(None, cx);
+            });
+        }
+    })?;
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            let store = view.read(cx).store().read(cx);
+            store.thread() != origin && store.loaded() && !store.is_running()
+        })
+    })?;
+    save(cx, window, &out.join("land-thread.png"))?;
+    window.update(cx, |window, _, cx| {
+        window
+            .sidebar()
+            .update(cx, |sidebar, cx| sidebar.select(origin, cx));
+    })?;
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            let store = view.read(cx).store().read(cx);
+            store.thread() == origin && !store.land_results().is_empty()
+        })
+    })?;
+    save(cx, window, &out.join("land-result.png"))
+}
+
 fn wait(
     cx: &mut VisualTestAppContext,
     window: WindowHandle<TramaWindow>,

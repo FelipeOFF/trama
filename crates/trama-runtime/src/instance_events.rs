@@ -153,6 +153,7 @@ pub fn turn_started(inner: &Inner, thread: ThreadId, turn: TurnId) {
 /// Tells the readers that the turn ended, after the Inbox keeps what it tells (L58), and the
 /// status the thread has now, read from the database. A status that cannot be read is left out, with a warning in the log.
 pub async fn turn_ended(inner: &Inner, thread: ThreadId, turn: TurnId) {
+    crate::land::turn_ended(inner, thread, turn).await;
     crate::inbox::notify(inner, InstanceEvent::TurnEnded { thread, turn }).await;
     match inner.db.run(move |db| db.thread_status(thread)).await {
         Ok(status) => inner
