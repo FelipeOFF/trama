@@ -17,7 +17,7 @@ use trama_llm::Request;
 
 use crate::auxiliary::{self, Origin};
 use crate::compaction;
-use crate::instance_events::InstanceEvent;
+use crate::instance_events::{InstanceEvent, InstanceEvents};
 use crate::runtime::Inner;
 use crate::thread_title::{self, SentModel};
 use crate::{Runtime, RuntimeError};
@@ -48,33 +48,43 @@ impl Runtime {
             .await
     }
 
-    /// Renames the tag, with the refusals of [`Runtime::create_tag`].
-    pub async fn rename_tag(
+    /// Updates the name and color, with the refusals of [`Runtime::create_tag`].
+    pub async fn update_tag(
         &self,
         tag: TagId,
         name: impl Into<String>,
+        color: TagColor,
     ) -> Result<Tag, RuntimeError> {
         let name = name.into();
-        self.tag_changed(move |db| db.rename_tag(tag, &name)).await
-    }
-
-    /// Gives the tag another color.
-    pub async fn set_tag_color(&self, tag: TagId, color: TagColor) -> Result<Tag, RuntimeError> {
-        self.tag_changed(move |db| db.set_tag_color(tag, color))
+        self.tag_changed(move |db| db.update_tag(tag, &name, color))
             .await
     }
 
     /// Deletes the tag and takes it off every thread; the threads stay.
     pub async fn delete_tag(&self, tag: TagId) -> Result<(), RuntimeError> {
-        let threads = self.tag_changed(move |db| db.delete_tag(tag)).await?;
-        self.threads_changed(threads);
-        Ok(())
+        self.change_tags(move |db, events| {
+            let threads = db.delete_tag(tag)?;
+            events.send(InstanceEvent::TagsChanged);
+            threads_changed(events, threads);
+            Ok(())
+        })
+        .await
     }
 
-    /// The tag of a color shortcut of the thread's menu: the first tag with the color, or a new
-    /// one named after it, as the reference.
-    pub async fn color_tag(&self, color: TagColor) -> Result<Tag, RuntimeError> {
-        self.tag_changed(move |db| db.ensure_color_tag(color)).await
+    /// Toggles the first tag of this color on the thread, creating it when needed.
+    pub async fn toggle_color_tag(
+        &self,
+        thread: ThreadId,
+        color: TagColor,
+    ) -> Result<(), RuntimeError> {
+        self.change_tags(move |db, events| {
+            if db.toggle_color_tag(thread, color)? {
+                events.send(InstanceEvent::TagsChanged);
+            }
+            threads_changed(events, [thread]);
+            Ok(())
+        })
+        .await
     }
 
     /// Applies the tag to the thread, or takes it off.
@@ -84,15 +94,13 @@ impl Runtime {
         tag: TagId,
         applied: bool,
     ) -> Result<(), RuntimeError> {
-        let changed = self
-            .inner
-            .db
-            .run(move |db| db.set_thread_tag(thread, tag, applied))
-            .await?;
-        if changed {
-            self.threads_changed([thread]);
-        }
-        Ok(())
+        self.change_tags(move |db, events| {
+            if db.set_thread_tag(thread, tag, applied)? {
+                threads_changed(events, [thread]);
+            }
+            Ok(())
+        })
+        .await
     }
 
     /// Applies every tag of the thread to all the threads below it, at any depth ("Apply Tag to
@@ -101,49 +109,59 @@ impl Runtime {
         &self,
         thread: ThreadId,
     ) -> Result<Vec<ThreadId>, RuntimeError> {
-        let changed = self
-            .inner
-            .db
-            .run(move |db| db.apply_tags_to_subthreads(thread))
-            .await?;
-        self.threads_changed(changed.clone());
-        Ok(changed)
+        self.change_tags(move |db, events| {
+            let changed = db.apply_tags_to_subthreads(thread)?;
+            threads_changed(events, changed.iter().copied());
+            Ok(changed)
+        })
+        .await
     }
 
     /// Asks the model which of the instance's tags fit the thread ("Auto-tag Thread"), with the
     /// model of its last turn or, when its provider takes no side request, the default one, and
-    /// applies them; returns the tags the model chose. A thread with no conversation, an instance
-    /// without tags or a reply without the expected JSON is refused with
+    /// applies them, creating new tags when suggested. A thread with no conversation or a reply
+    /// without the expected JSON is refused with
     /// [`RuntimeError::TagsNotApplied`].
     pub async fn auto_tag_thread(&self, thread: ThreadId) -> Result<Vec<Tag>, RuntimeError> {
-        let chosen = auto_tag(&self.inner, thread).await?;
-        let ids: Vec<TagId> = chosen.iter().map(|tag| tag.id).collect();
-        let added = self
-            .inner
-            .db
-            .run(move |db| db.add_thread_tags(thread, &ids))
-            .await?;
-        if !added.is_empty() {
-            self.threads_changed([thread]);
-        }
-        Ok(chosen)
+        let (names, offered) = auto_tag(&self.inner, thread).await?;
+        self.change_tags(move |db, events| {
+            let (applied, added, created) = db.apply_suggested_tags(thread, &names, &offered)?;
+            if created {
+                events.send(InstanceEvent::TagsChanged);
+            }
+            if added {
+                threads_changed(events, [thread]);
+            }
+            Ok(applied)
+        })
+        .await
     }
 
     async fn tag_changed<T: Send + 'static>(
         &self,
         change: impl FnOnce(&mut Db) -> Result<T, DbError> + Send + 'static,
     ) -> Result<T, RuntimeError> {
-        let value = self.inner.db.run(change).await?;
-        self.inner.events.send(InstanceEvent::TagsChanged);
-        Ok(value)
+        self.change_tags(move |db, events| {
+            let value = change(db)?;
+            events.send(InstanceEvent::TagsChanged);
+            Ok(value)
+        })
+        .await
     }
 
-    fn threads_changed(&self, threads: impl IntoIterator<Item = ThreadId>) {
-        for thread in threads {
-            self.inner
-                .events
-                .send(InstanceEvent::ThreadChanged { thread });
-        }
+    // Emit from the database job, after commit, even when the caller dropped the future.
+    async fn change_tags<T: Send + 'static>(
+        &self,
+        change: impl FnOnce(&mut Db, &InstanceEvents) -> Result<T, DbError> + Send + 'static,
+    ) -> Result<T, RuntimeError> {
+        let events = self.inner.events.clone();
+        self.inner.db.run(move |db| change(db, &events)).await
+    }
+}
+
+fn threads_changed(events: &InstanceEvents, threads: impl IntoIterator<Item = ThreadId>) {
+    for thread in threads {
+        events.send(InstanceEvent::ThreadChanged { thread });
     }
 }
 
@@ -157,13 +175,13 @@ struct Material {
 }
 
 fn gather(db: &Db, thread: ThreadId) -> Result<Material, DbError> {
-    let tags = db.thread_tags()?.tags;
-    let transcript = db.load_transcript(thread)?;
+    let tags = db.tags()?;
+    let (transcript, queue) = db.load_transcript_with_queue(thread)?;
     let last_model = transcript
         .turns
         .last()
         .map(|record| record.turn.model.clone());
-    let conversation = thread_title::conversation(&transcript, &db.queue(thread)?);
+    let conversation = thread_title::conversation(&transcript, &queue);
     Ok(Material {
         tags,
         last_model,
@@ -173,15 +191,15 @@ fn gather(db: &Db, thread: ThreadId) -> Result<Material, DbError> {
     })
 }
 
-async fn auto_tag(inner: &Inner, thread: ThreadId) -> Result<Vec<Tag>, RuntimeError> {
+async fn auto_tag(
+    inner: &Inner,
+    thread: ThreadId,
+) -> Result<(Vec<String>, Vec<Tag>), RuntimeError> {
     let refused = |reason: &str| RuntimeError::TagsNotApplied {
         thread,
         reason: reason.to_owned(),
     };
     let material = inner.db.run(move |db| gather(db, thread)).await?;
-    if material.tags.is_empty() {
-        return Err(refused("there are no tags yet"));
-    }
     let Some(sent) = &material.last_model else {
         return Err(refused("the thread has no conversation yet"));
     };
@@ -216,7 +234,7 @@ async fn auto_tag(inner: &Inner, thread: ThreadId) -> Result<Vec<Tag>, RuntimeEr
         .await
         .map_err(|error| refused(&error))?;
     let names = parse(&content).ok_or_else(|| refused("the reply has no tags"))?;
-    Ok(chosen(material.tags, &names))
+    Ok((names, material.tags))
 }
 
 /// The request: the tags, the title and the conversation, each between marks of untrusted data.
@@ -248,57 +266,6 @@ fn parse(content: &[ContentBlock]) -> Option<Vec<String>> {
     Some(chosen.tags)
 }
 
-/// The instance's tags the names give, in any case, in the instance's order; a name of no tag
-/// is left out.
-fn chosen(tags: Vec<Tag>, names: &[String]) -> Vec<Tag> {
-    tags.into_iter()
-        .filter(|tag| {
-            names
-                .iter()
-                .any(|name| name.trim().eq_ignore_ascii_case(&tag.name))
-        })
-        .collect()
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn tag(name: &str) -> Tag {
-        Tag {
-            id: TagId::new(),
-            name: name.to_owned(),
-            color: TagColor::Gray,
-        }
-    }
-
-    #[test]
-    fn the_chosen_tags_are_the_named_ones_in_the_instance_order() {
-        let (docs, parser) = (tag("Docs"), tag("Parser"));
-        let names = [
-            " parser ".to_owned(),
-            "Unknown".to_owned(),
-            "DOCS".to_owned(),
-        ];
-
-        assert_eq!(
-            chosen(vec![docs.clone(), parser.clone()], &names),
-            [docs, parser]
-        );
-    }
-
-    #[test]
-    fn a_reply_gives_the_names_of_its_json_object() {
-        let content = [ContentBlock::Text {
-            text: "Sure: {\"tags\": [\"Parser\"]}".to_owned(),
-        }];
-
-        assert_eq!(parse(&content), Some(vec!["Parser".to_owned()]));
-        assert_eq!(
-            parse(&[ContentBlock::Text {
-                text: "none".to_owned()
-            }]),
-            None
-        );
-    }
-}
+#[path = "thread_tags_tests.rs"]
+mod tests;

@@ -378,7 +378,7 @@ impl Sidebar {
     /// The rows the sidebar shows, in order, with the folded groups, the children and the threads
     /// beyond the limit per project left out.
     pub fn rows(&self) -> Vec<Row> {
-        let list = self.settings.list;
+        let list = &self.settings.list;
         let mut rows = Vec::new();
         let sections = self.sections();
         let global = sections
@@ -1295,6 +1295,20 @@ impl Render for Sidebar {
                                 .child(self.render_new_thread_button(EMPTY_SIDEBAR, None, cx)),
                         )
                     })
+                    .when(
+                        self.loaded
+                            && rows.is_empty()
+                            && !self.settings.list.active_tags(&self.data).is_empty(),
+                        |this| {
+                            this.child(
+                                div().px_2().child(
+                                    Label::new("No threads with these tags")
+                                        .size(LabelSize::Small)
+                                        .color(Color::Muted),
+                                ),
+                            )
+                        },
+                    )
                     .children(
                         rows.into_iter()
                             .enumerate()

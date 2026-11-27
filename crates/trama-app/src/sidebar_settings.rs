@@ -9,11 +9,12 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
+use trama_core::TagId;
 use trama_runtime::{Settings, SettingsScope, edit_settings_file};
 
 use crate::thread_list::{
     GROUP_BY_KEY, GroupBy, OWNERS_KEY, Owners, SHOW_TAG_NAMES_KEY, SORT_BY_KEY, SUBTHREADS_KEY,
-    SUBTHREADS_PER_THREAD_KEY, SortBy, SubthreadFilter, THREADS_PER_PROJECT_KEY,
+    SUBTHREADS_PER_THREAD_KEY, SortBy, SubthreadFilter, TAGS_KEY, THREADS_PER_PROJECT_KEY,
     ThreadListSettings, limit_value,
 };
 
@@ -162,6 +163,25 @@ impl SidebarSettings {
     pub fn set_show_tag_names(&mut self, shown: bool) {
         self.list.show_tag_names = shown;
         self.save_list(SHOW_TAG_NAMES_KEY, Value::from(shown));
+    }
+
+    /// Adds or removes a tag in the sidebar's filter.
+    pub fn toggle_tag_filter(&mut self, tag: TagId) {
+        if self.list.tags.contains(&tag) {
+            self.list.tags.retain(|id| *id != tag);
+        } else {
+            self.list.tags.push(tag);
+        }
+        self.save_list(
+            TAGS_KEY,
+            Value::Array(
+                self.list
+                    .tags
+                    .iter()
+                    .map(|id| Value::from(id.to_string()))
+                    .collect(),
+            ),
+        );
     }
 
     fn save_list(&self, key: &str, value: Value) {

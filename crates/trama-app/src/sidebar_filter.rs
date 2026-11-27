@@ -143,7 +143,7 @@ impl Sidebar {
 
     /// "Group By" and "Sort By", which the reference has in its settings window (L51).
     fn render_organization(&self, cx: &Context<Self>) -> impl IntoElement {
-        let list = self.settings.list;
+        let list = &self.settings.list;
         v_flex()
             .child(heading("Group By"))
             .children(GroupBy::ALL.map(|group_by| {
@@ -174,7 +174,7 @@ impl Sidebar {
     /// What the threads shown are: the tags, the owners, the kinds of child thread and the
     /// limits, as the reference's menu.
     fn render_visibility(&self, cx: &Context<Self>) -> impl IntoElement {
-        let list = self.settings.list;
+        let list = &self.settings.list;
         v_flex()
             .child(heading("Filter by"))
             .when(self.data.tags.is_empty(), |this| {
@@ -188,6 +188,28 @@ impl Sidebar {
                                 .size(LabelSize::Small)
                                 .color(Color::Disabled),
                         ),
+                )
+            })
+            .when(!self.data.tags.is_empty(), |this| {
+                this.child(
+                    v_flex()
+                        .id("filter-tag-options")
+                        .max_h(px(96.))
+                        .overflow_y_scroll()
+                        .children(self.data.tags.iter().map(|tag| {
+                            let id = tag.id;
+                            option(
+                                format!("filter-tag-{id}"),
+                                tag.name.clone(),
+                                list.tags.contains(&id),
+                            )
+                            .on_click(cx.listener(
+                                move |this, _: &ClickEvent, _, cx| {
+                                    this.settings.toggle_tag_filter(id);
+                                    cx.notify();
+                                },
+                            ))
+                        })),
                 )
             })
             .child(manage_tags_entry("filter-manage-tags", cx))

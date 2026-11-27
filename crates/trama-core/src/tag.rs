@@ -72,16 +72,11 @@ pub struct Tag {
     pub color: TagColor,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_color_reads_back_from_its_stored_name_or_its_label() {
-        for color in TagColor::ALL {
-            assert_eq!(TagColor::parse(color.as_str()), Some(color));
-            assert_eq!(TagColor::parse(color.label()), Some(color));
-        }
-        assert_eq!(TagColor::parse("teal"), None);
-    }
+/// Normalizes a tag name for catalog uniqueness and matching model replies.
+pub fn tag_name_key(name: &str) -> String {
+    name.trim().chars().flat_map(char::to_lowercase).collect()
 }
+
+#[cfg(test)]
+#[path = "tag_tests.rs"]
+mod tests;

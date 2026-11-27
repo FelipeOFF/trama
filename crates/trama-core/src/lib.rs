@@ -51,7 +51,7 @@ pub use queue::QueuedMessage;
 pub use redaction::Redactions;
 pub use runner::{Runner, RunnerKind};
 pub use settings_change::{ChangedSetting, SettingsChange, SettingsChangeScope};
-pub use tag::{Tag, TagColor};
+pub use tag::{Tag, TagColor, tag_name_key};
 pub use thread::{
     ChildLink, MergeIndicator, MutationVersion, Thread, ThreadMetadata, ThreadStatus,
 };

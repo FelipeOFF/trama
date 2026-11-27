@@ -40,6 +40,7 @@ struct TagEdit {
     tag: Option<TagId>,
     name: Entity<Editor>,
     color: TagColor,
+    saving: bool,
     /// Why the last save was refused.
     error: Option<String>,
 }
@@ -73,13 +74,9 @@ impl Sidebar {
     /// The color shortcut: applies the first tag of the color to the thread, or takes it off,
     /// creating a tag named after the color when there is none.
     pub fn toggle_color_tag(&mut self, thread: ThreadId, tag: TagColor, cx: &mut Context<Self>) {
-        let applied = self.color_shortcut(thread, tag).is_some_and(|(_, on)| on);
         let runtime = self.host.runtime().clone();
         self.run(
-            async move {
-                let tag = runtime.color_tag(tag).await?;
-                runtime.set_thread_tag(thread, tag.id, !applied).await
-            },
+            async move { runtime.toggle_color_tag(thread, tag).await },
             "Could not tag thread",
             cx,
         );
@@ -181,6 +178,7 @@ impl Sidebar {
                 tag,
                 name,
                 color: known.map_or(TagColor::Orange, |tag| tag.color),
+                saving: false,
                 error: None,
             }),
         });
@@ -214,37 +212,43 @@ impl Sidebar {
     pub fn save_tag(&mut self, cx: &mut Context<Self>) {
         let Some(TagManager {
             view: ManagerView::Edit(edit),
-        }) = &self.tag_manager
+        }) = &mut self.tag_manager
         else {
             return;
         };
+        if edit.saving {
+            return;
+        }
+        edit.saving = true;
+        let editor_id = edit.name.entity_id();
         let (tag, color, name) = (edit.tag, edit.color, edit.name.read(cx).text(cx));
         let runtime = self.host.runtime().clone();
         let done = self.host.spawn(async move {
             match tag {
-                Some(tag) => {
-                    runtime.rename_tag(tag, name).await?;
-                    runtime.set_tag_color(tag, color).await
-                }
+                Some(tag) => runtime.update_tag(tag, name, color).await,
                 None => runtime.create_tag(name, color).await,
             }
         });
         cx.spawn(async move |this, cx| {
-            let result = done.await;
+            let result = settled(done.await);
             this.update(cx, |this, cx| {
-                match settled(result) {
+                let Some(TagManager {
+                    view: ManagerView::Edit(edit),
+                }) = &mut this.tag_manager
+                else {
+                    return;
+                };
+                if edit.name.entity_id() != editor_id {
+                    return;
+                }
+                match result {
                     Ok(_) => this.back_to_tags(cx),
                     Err(error) => {
-                        if let Some(TagManager {
-                            view: ManagerView::Edit(edit),
-                        }) = &mut this.tag_manager
-                        {
-                            edit.error = Some(error);
-                        }
+                        edit.saving = false;
+                        edit.error = Some(error);
+                        cx.notify();
                     }
                 }
-                this.reload(cx);
-                cx.notify();
             })
             .ok();
         })

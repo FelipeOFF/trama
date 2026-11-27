@@ -1,12 +1,12 @@
 //! The tags of the instance (#145, L27): each with a name and one of eight colors, and the threads
 //! each one is applied to.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::{OptionalExtension, Transaction, params};
-use trama_core::{Tag, TagColor, TagId, ThreadId};
+use trama_core::{Tag, TagColor, TagId, ThreadId, tag_name_key};
 
-use crate::threads::{family, load_thread};
+use crate::threads::{FAMILY_CTE, load_thread};
 use crate::{Db, DbError};
 
 /// Why a tag cannot have a name, with the reference's texts.
@@ -79,22 +79,19 @@ fn free_name(tx: &Transaction<'_>, name: &str, except: Option<TagId>) -> Result<
         return Err(TagNameRefusal::Empty.into());
     }
     let except = except.map(|id| id.as_bytes().to_vec());
-    let taken = tx
-        .query_row(
-            "SELECT 1 FROM tags WHERE name = ?1 COLLATE NOCASE AND id IS NOT ?2",
-            params![name, except],
-            |_| Ok(()),
-        )
-        .optional()?
-        .is_some();
-    if taken {
-        return Err(TagNameRefusal::Taken.into());
+    let key = tag_name_key(name);
+    let mut statement = tx.prepare("SELECT name FROM tags WHERE id IS NOT ?1")?;
+    let names = statement.query_map([except], |row| row.get::<_, String>(0))?;
+    for other in names {
+        if tag_name_key(&other?) == key {
+            return Err(TagNameRefusal::Taken.into());
+        }
     }
     Ok(name.to_owned())
 }
 
 fn insert_tag(tx: &Transaction<'_>, name: &str, color: TagColor, at: i64) -> Result<Tag, DbError> {
-    let name = free_name(tx, name, None)?;
+    let name = name.trim().to_owned();
     let id = TagId::new();
     tx.execute(
         "INSERT INTO tags (id, name, color, created_at) VALUES (?1, ?2, ?3, ?4)",
@@ -103,34 +100,37 @@ fn insert_tag(tx: &Transaction<'_>, name: &str, color: TagColor, at: i64) -> Res
     Ok(Tag { id, name, color })
 }
 
-/// Applies the tags to the thread and returns the ones it did not have yet.
-fn apply(
-    tx: &Transaction<'_>,
-    thread: ThreadId,
-    tags: &[TagId],
-    at: i64,
-) -> Result<Vec<TagId>, DbError> {
-    let mut added = Vec::new();
-    for tag in tags {
-        let inserted = tx.execute(
-            "INSERT INTO thread_tags (thread_id, tag_id, applied_at) VALUES (?1, ?2, ?3)
-             ON CONFLICT (thread_id, tag_id) DO NOTHING",
-            params![thread.as_bytes(), tag.as_bytes(), at],
-        )?;
-        if inserted == 1 {
-            added.push(*tag);
-        }
-    }
-    Ok(added)
+fn apply(tx: &Transaction<'_>, thread: ThreadId, tag: TagId, at: i64) -> Result<bool, DbError> {
+    let inserted = tx.execute(
+        "INSERT INTO thread_tags (thread_id, tag_id, applied_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT (thread_id, tag_id) DO NOTHING",
+        params![thread.as_bytes(), tag.as_bytes(), at],
+    )?;
+    Ok(inserted == 1)
 }
 
-fn tags_of(tx: &Transaction<'_>, thread: ThreadId) -> Result<Vec<TagId>, DbError> {
-    let mut statement = tx.prepare(
-        "SELECT tags.id FROM thread_tags JOIN tags ON tags.id = thread_tags.tag_id
-         WHERE thread_tags.thread_id = ?1 ORDER BY tags.created_at, tags.rowid",
+fn remove(tx: &Transaction<'_>, thread: ThreadId, tag: TagId) -> Result<bool, DbError> {
+    let removed = tx.execute(
+        "DELETE FROM thread_tags WHERE thread_id = ?1 AND tag_id = ?2",
+        params![thread.as_bytes(), tag.as_bytes()],
     )?;
-    let rows = statement.query_map([thread.as_bytes()], |row| row.get::<_, Vec<u8>>(0))?;
-    rows.map(|row| Ok(TagId::from_bytes(&row?)?)).collect()
+    Ok(removed == 1)
+}
+
+/// The first tag of the color, or a new one with a free name based on the color.
+fn color_tag(tx: &Transaction<'_>, color: TagColor, at: i64) -> Result<(Tag, bool), DbError> {
+    let known = tags(tx)?;
+    if let Some(tag) = known.iter().find(|tag| tag.color == color) {
+        return Ok((tag.clone(), false));
+    }
+    let used: HashSet<String> = known.iter().map(|tag| tag_name_key(&tag.name)).collect();
+    let mut count = 1;
+    let mut name = color.label().to_owned();
+    while used.contains(&tag_name_key(&name)) {
+        count += 1;
+        name = format!("{} {count}", color.label());
+    }
+    Ok((insert_tag(tx, &name, color, at)?, true))
 }
 
 impl Db {
@@ -161,31 +161,26 @@ impl Db {
     /// Creates a tag with the name, trimmed, and the color. A blank name, or one another tag has
     /// in any case, is refused.
     pub fn create_tag(&mut self, name: &str, color: TagColor) -> Result<Tag, DbError> {
-        self.write(|tx, clock| insert_tag(tx, name, color, clock.now().as_millis()))
+        self.write(|tx, clock| {
+            let name = free_name(tx, name, None)?;
+            insert_tag(tx, &name, color, clock.now().as_millis())
+        })
     }
 
-    /// Renames the tag, with the refusals of [`Db::create_tag`].
-    pub fn rename_tag(&mut self, tag: TagId, name: &str) -> Result<Tag, DbError> {
+    /// Updates the name and color in one write, with the refusals of [`Db::create_tag`].
+    pub fn update_tag(&mut self, tag: TagId, name: &str, color: TagColor) -> Result<Tag, DbError> {
         self.write(|tx, _| {
             load_tag(tx, tag)?;
             let name = free_name(tx, name, Some(tag))?;
             tx.execute(
-                "UPDATE tags SET name = ?2 WHERE id = ?1",
-                params![tag.as_bytes(), name],
+                "UPDATE tags SET name = ?2, color = ?3 WHERE id = ?1",
+                params![tag.as_bytes(), name, color.as_str()],
             )?;
-            load_tag(tx, tag)
-        })
-    }
-
-    /// Gives the tag another color.
-    pub fn set_tag_color(&mut self, tag: TagId, color: TagColor) -> Result<Tag, DbError> {
-        self.write(|tx, _| {
-            load_tag(tx, tag)?;
-            tx.execute(
-                "UPDATE tags SET color = ?2 WHERE id = ?1",
-                params![tag.as_bytes(), color.as_str()],
-            )?;
-            load_tag(tx, tag)
+            Ok(Tag {
+                id: tag,
+                name,
+                color,
+            })
         })
     }
 
@@ -220,32 +215,86 @@ impl Db {
             load_thread(tx, thread)?;
             load_tag(tx, tag)?;
             if applied {
-                return Ok(!apply(tx, thread, &[tag], clock.now().as_millis())?.is_empty());
+                apply(tx, thread, tag, clock.now().as_millis())
+            } else {
+                remove(tx, thread, tag)
             }
-            let removed = tx.execute(
-                "DELETE FROM thread_tags WHERE thread_id = ?1 AND tag_id = ?2",
-                params![thread.as_bytes(), tag.as_bytes()],
-            )?;
-            Ok(removed == 1)
         })
     }
 
-    /// Applies the tags to the thread and returns the ones it did not have yet. A tag that no
-    /// longer exists is left out.
-    pub fn add_thread_tags(
-        &mut self,
-        thread: ThreadId,
-        tags: &[TagId],
-    ) -> Result<Vec<TagId>, DbError> {
+    /// Toggles the first tag of the color on the thread. Returns whether it created a tag.
+    pub fn toggle_color_tag(&mut self, thread: ThreadId, color: TagColor) -> Result<bool, DbError> {
         self.write(|tx, clock| {
             load_thread(tx, thread)?;
-            let mut existing = Vec::with_capacity(tags.len());
-            for tag in tags {
-                if load_tag(tx, *tag).is_ok() {
-                    existing.push(*tag);
+            let at = clock.now().as_millis();
+            let (tag, created) = color_tag(tx, color, at)?;
+            if !remove(tx, thread, tag.id)? {
+                apply(tx, thread, tag.id, at)?;
+            }
+            Ok(created)
+        })
+    }
+
+    /// Reads the catalog without fetching the tags applied to every thread.
+    pub fn tags(&self) -> Result<Vec<Tag>, DbError> {
+        self.read(tags)
+    }
+
+    /// Applies model suggestions, creating new names. A known tag keeps its identity even if
+    /// renamed while the model was working. A known tag deleted in that time is left out.
+    pub fn apply_suggested_tags(
+        &mut self,
+        thread: ThreadId,
+        names: &[String],
+        offered: &[Tag],
+    ) -> Result<(Vec<Tag>, bool, bool), DbError> {
+        self.write(|tx, clock| {
+            load_thread(tx, thread)?;
+            let at = clock.now().as_millis();
+            let catalog = tags(tx)?;
+            let by_id: HashMap<_, _> = catalog.iter().map(|tag| (tag.id, tag)).collect();
+            let by_name: HashMap<_, _> = catalog
+                .iter()
+                .map(|tag| (tag_name_key(&tag.name), tag))
+                .collect();
+            let offered: HashMap<_, _> = offered
+                .iter()
+                .map(|tag| (tag_name_key(&tag.name), tag.id))
+                .collect();
+            let mut colors = [0; TagColor::ALL.len()];
+            for tag in &catalog {
+                colors[tag.color as usize] += 1;
+            }
+            let mut seen_names = HashSet::new();
+            let mut seen_ids = HashSet::new();
+            let mut chosen = Vec::new();
+            let mut added = false;
+            let mut created = false;
+            for name in names {
+                let key = tag_name_key(name);
+                if key.is_empty() || !seen_names.insert(key.clone()) {
+                    continue;
+                }
+                let tag = if let Some(id) = offered.get(&key) {
+                    let Some(tag) = by_id.get(id) else { continue };
+                    (*tag).clone()
+                } else if let Some(tag) = by_name.get(&key) {
+                    (*tag).clone()
+                } else {
+                    let color = TagColor::ALL
+                        .into_iter()
+                        .min_by_key(|color| colors[*color as usize])
+                        .unwrap_or(TagColor::Orange);
+                    colors[color as usize] += 1;
+                    created = true;
+                    insert_tag(tx, name, color, at)?
+                };
+                if seen_ids.insert(tag.id) {
+                    added |= apply(tx, thread, tag.id, at)?;
+                    chosen.push(tag);
                 }
             }
-            apply(tx, thread, &existing, clock.now().as_millis())
+            Ok((chosen, added, created))
         })
     }
 
@@ -254,39 +303,29 @@ impl Db {
     pub fn apply_tags_to_subthreads(&mut self, thread: ThreadId) -> Result<Vec<ThreadId>, DbError> {
         self.write(|tx, clock| {
             load_thread(tx, thread)?;
-            let tags = tags_of(tx, thread)?;
-            let at = clock.now().as_millis();
+            let sql = format!(
+                "{FAMILY_CTE}
+                 INSERT INTO thread_tags (thread_id, tag_id, applied_at)
+                 SELECT family.id, parent_tags.tag_id, ?3
+                 FROM family CROSS JOIN thread_tags AS parent_tags
+                 WHERE family.id != ?1 AND parent_tags.thread_id = ?1
+                 ON CONFLICT (thread_id, tag_id) DO NOTHING
+                 RETURNING thread_id"
+            );
+            let mut statement = tx.prepare(&sql)?;
+            let rows = statement.query_map(
+                params![thread.as_bytes(), true, clock.now().as_millis()],
+                |row| row.get::<_, Vec<u8>>(0),
+            )?;
+            let mut seen = HashSet::new();
             let mut changed = Vec::new();
-            for below in family(tx, thread)?.into_iter().filter(|id| *id != thread) {
-                if !apply(tx, below, &tags, at)?.is_empty() {
-                    changed.push(below);
+            for row in rows {
+                let id = ThreadId::from_bytes(&row?)?;
+                if seen.insert(id) {
+                    changed.push(id);
                 }
             }
             Ok(changed)
-        })
-    }
-
-    /// The first tag with the color, or a new one named after it, as the reference's color
-    /// shortcuts: "Orange", or "Orange 2" when another tag already has the name.
-    pub fn ensure_color_tag(&mut self, color: TagColor) -> Result<Tag, DbError> {
-        self.write(|tx, clock| {
-            let found = tags(tx)?.into_iter().find(|tag| tag.color == color);
-            if let Some(tag) = found {
-                return Ok(tag);
-            }
-            let at = clock.now().as_millis();
-            let mut count = 1;
-            loop {
-                let name = if count == 1 {
-                    color.label().to_owned()
-                } else {
-                    format!("{} {count}", color.label())
-                };
-                match insert_tag(tx, &name, color, at) {
-                    Err(DbError::TagName(TagNameRefusal::Taken)) => count += 1,
-                    other => return other,
-                }
-            }
         })
     }
 }

@@ -309,6 +309,17 @@ const ERASED: [&str; 32] = [
     "DELETE FROM threads WHERE id IN ({list})",
 ];
 
+pub const FAMILY_CTE: &str = "WITH RECURSIVE family (id) AS (
+             SELECT ?1
+             UNION ALL
+             SELECT thread_children.thread_id FROM thread_children
+             JOIN family ON thread_children.parent_thread_id = family.id
+             UNION ALL
+             SELECT thread_forks.thread_id FROM thread_forks
+             JOIN family ON thread_forks.parent_thread_id = family.id
+             WHERE ?2
+         )";
+
 /// A thread e as filhas dela, cada uma com as suas (H11), a pedida primeiro. The forks of a
 /// thread (#142) count as its children.
 pub fn family(tx: &Transaction<'_>, id: ThreadId) -> Result<Vec<ThreadId>, DbError> {
@@ -325,19 +336,7 @@ fn family_with(
     id: ThreadId,
     include_forks: bool,
 ) -> Result<Vec<ThreadId>, DbError> {
-    let mut statement = tx.prepare(
-        "WITH RECURSIVE family (id) AS (
-             SELECT ?1
-             UNION ALL
-             SELECT thread_children.thread_id FROM thread_children
-             JOIN family ON thread_children.parent_thread_id = family.id
-             UNION ALL
-             SELECT thread_forks.thread_id FROM thread_forks
-             JOIN family ON thread_forks.parent_thread_id = family.id
-             WHERE ?2
-         )
-         SELECT id FROM family",
-    )?;
+    let mut statement = tx.prepare(&format!("{FAMILY_CTE} SELECT id FROM family"))?;
     let rows = statement.query_map(params![id.as_bytes(), include_forks], |row| {
         row.get::<_, Vec<u8>>(0)
     })?;

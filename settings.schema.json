@@ -695,7 +695,7 @@
         "group_by": {
           "enum": ["project", "time", "state", "owner", "tag", null],
           "default": "project",
-          "description": "Como a sidebar agrupa as threads, abaixo das seções Pinned, Unread e Bookmarks. `project`: Projects, com cada workspace e as threads dele, e Threads, com as threads sem projeto; `time`: Today, Yesterday, This Week, o mês (só o nome neste ano, com o ano nos outros) e Unknown date, pela hora da ordem de `sort_by` (a ordem manual usa o último prompt); `state`: Active, com as threads visíveis, e Archive, com as arquivadas; `owner`: You, a pessoa local, até existir o servidor; `tag`: uma seção para cada tag com threads, na ordem em que as tags foram criadas, e Untagged com as threads sem tag; uma thread com tag entra na seção de cada tag dela, com as threads abaixo dela, e uma filha com tag sai de baixo da mãe para a seção da tag. Vale na hora no app aberto e na próxima abertura."
+          "description": "Como a sidebar agrupa as threads, abaixo das seções Pinned, Unread e Bookmarks. `project`: Projects, com cada workspace e as threads dele, e Threads, com as threads sem projeto; `time`: Today, Yesterday, This Week, o mês (só o nome neste ano, com o ano nos outros) e Unknown date, pela hora da ordem de `sort_by` (a ordem manual usa o último prompt); `state`: Active, com as threads visíveis, e Archive, com as arquivadas; `owner`: You, a pessoa local, até existir o servidor; `tag`: uma seção para cada tag com threads, na ordem em que as tags foram criadas, e Untagged com as threads sem tag; uma thread com tags entra na seção da sua primeira tag. Uma filha sem tag aparece abaixo da mãe, e uma filha com outra tag aparece na seção própria. Vale na hora no app aberto e na próxima abertura."
         },
         "sort_by": {
           "enum": ["creation", "last_prompted", "last_response", "manual", null],
@@ -711,6 +711,12 @@
           "enum": ["anyone", "me", null],
           "default": "anyone",
           "description": "De quem são as threads que a sidebar mostra: `anyone` (Anyone), de qualquer pessoa, ou `me` (Me), só da pessoa local. Até existir o servidor, toda thread é da pessoa local, e os dois valores mostram todas. Vale na hora no app aberto e na próxima abertura."
+        },
+        "tags": {
+          "type": ["array", "null"],
+          "items": { "type": "string" },
+          "default": [],
+          "description": "Mostrar threads com pelo menos uma das tags selecionadas, e as mães das threads filhas que combinam. A lista usa IDs de tags. Lista vazia ou com apenas IDs de tags apagadas mostra todas. O app grava a chave quando a pessoa escolhe em Filter by no menu Filter Threads. Vale na hora no app aberto e na próxima abertura."
         },
         "show_tag_names": {
           "type": ["boolean", "null"],

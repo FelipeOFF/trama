@@ -265,6 +265,32 @@ fn show_tag_names_puts_the_names_under_the_title_and_stays(cx: &mut gpui::TestAp
 }
 
 #[gpui::test]
+fn the_tag_filter_shows_matching_threads_and_persists(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("Done."));
+    let tagged = env.answered("Fix the parser");
+    env.server.reply(answer("Done."));
+    let untagged = env.answered("Write the docs");
+    let parser = create(&env, "Parser", TagColor::Orange);
+    tag_thread(&env, tagged, parser.id);
+    let (_window, cx) = env.open(cx);
+    until(cx, |cx| shows(cx, format!("thread-{untagged}")));
+
+    let header = bounds(cx, "section-projects".to_owned()).center();
+    cx.simulate_mouse_move(header, None, Modifiers::none());
+    click(cx, "thread-list-filter");
+    click(cx, &format!("filter-tag-{}", parser.id));
+
+    until(cx, |cx| !shows(cx, format!("thread-{untagged}")));
+    assert!(shows(cx, format!("thread-{tagged}")));
+    let settings = trama_app::sidebar_settings::SidebarSettings::load(env.settings_file());
+    assert_eq!(settings.list.tags, [parser.id]);
+
+    click(cx, &format!("filter-tag-{}-checked", parser.id));
+    until(cx, |cx| shows(cx, format!("thread-{untagged}")));
+}
+
+#[gpui::test]
 fn auto_tag_applies_the_tags_the_model_chose(cx: &mut gpui::TestAppContext) {
     let env = Env::new();
     env.server.reply(answer("Done."));
@@ -296,10 +322,12 @@ fn auto_tag_applies_the_tags_the_model_chose(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
-fn auto_tag_without_tags_says_why_in_a_notice(cx: &mut gpui::TestAppContext) {
+fn auto_tag_with_an_invalid_reply_says_why_in_a_notice(cx: &mut gpui::TestAppContext) {
     let env = Env::new();
     env.server.reply(answer("Done."));
     let thread = env.answered("Fix the parser");
+    wait_titles(&env);
+    env.server.side_reply(answer("Malformed tag reply."));
     let (window, cx) = env.open(cx);
 
     open_menu(cx, thread);
@@ -310,7 +338,7 @@ fn auto_tag_without_tags_says_why_in_a_notice(cx: &mut gpui::TestAppContext) {
             matches!(
                 window.sidebar().read(cx).dialog(),
                 Some(Dialog::Notice { title, message })
-                    if title == "Auto-tag Thread" && message.contains("no tags yet")
+                    if title == "Auto-tag Thread" && message.contains("the reply has no tags")
             )
         })
     });
@@ -395,7 +423,7 @@ fn row(tags: Vec<TagId>, parent: Option<ThreadId>) -> ThreadRow {
 }
 
 #[test]
-fn a_thread_shows_under_each_of_its_tags_with_the_threads_below_it() {
+fn a_thread_shows_in_its_first_tag_section() {
     let (a, b) = (
         Tag {
             id: TagId::new(),
@@ -440,7 +468,7 @@ fn a_thread_shows_under_each_of_its_tags_with_the_threads_below_it() {
         listed,
         [
             ("A".to_owned(), vec![only_a.id, both.id]),
-            ("B".to_owned(), vec![both.id, child.id]),
+            ("B".to_owned(), vec![child.id]),
             ("Untagged".to_owned(), vec![parent.id]),
         ]
     );

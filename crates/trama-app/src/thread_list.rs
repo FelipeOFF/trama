@@ -10,17 +10,16 @@
 //! without one), by time ("Today", "Yesterday", "This Week", the month, "Unknown date"), by state
 //! ("Active" and "Archive"), by owner (only "You" until the server exists, L27) or by tag (#145):
 //! a section for each tag with threads, in the order of the tags, and "Untagged" for the rest. A
-//! tagged thread moves to the section of each of its tags with the threads below it, as a pinned
-//! one does.
+//! tagged thread moves to the section of its first tag, with untagged children below it.
 //!
 //! The child threads follow their own choices (L53): which kinds show (`thread_list.subthreads`),
 //! and how many direct children each parent shows before its own "Show more"
 //! (`thread_list.subthreads_per_thread`).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::Value;
-use trama_core::{TagColor, ThreadId, Timestamp, WorkspaceId};
+use trama_core::{TagColor, TagId, ThreadId, Timestamp, WorkspaceId};
 use trama_runtime::{ChildKind, Settings};
 
 use crate::sidebar_data::{SidebarData, ThreadRow};
@@ -176,7 +175,7 @@ pub fn limit_value(limit: Option<usize>) -> Value {
 }
 
 /// The sidebar's choices kept in `thread_list.*`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ThreadListSettings {
     pub group_by: GroupBy,
     pub sort_by: SortBy,
@@ -193,6 +192,8 @@ pub struct ThreadListSettings {
     /// Whether each row shows the names of its tags under the title (`show_tag_names`, #145), as
     /// the reference's "Show Tag Names"; off, the row shows their dots.
     pub show_tag_names: bool,
+    /// The selected tag IDs. An empty selection shows all threads.
+    pub tags: Vec<TagId>,
 }
 
 /// A kind of child thread the sidebar can hide, as a field of the reference's
@@ -300,6 +301,7 @@ pub const OWNERS_KEY: &str = "owners";
 pub const SUBTHREADS_PER_THREAD_KEY: &str = "subthreads_per_thread";
 pub const SUBTHREADS_KEY: &str = "subthreads";
 pub const SHOW_TAG_NAMES_KEY: &str = "show_tag_names";
+pub const TAGS_KEY: &str = "tags";
 
 impl ThreadListSettings {
     /// The choices in the settings; a key that is missing or holds an unknown value gives its
@@ -342,7 +344,23 @@ impl ThreadListSettings {
                 .as_ref()
                 .and_then(Value::as_bool)
                 .unwrap_or_default(),
+            tags: settings
+                .get::<Vec<String>>("thread_list.tags")
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|id| id.parse().ok())
+                .collect(),
         }
+    }
+
+    pub(crate) fn active_tags(&self, data: &SidebarData) -> HashSet<TagId> {
+        self.tags
+            .iter()
+            .copied()
+            .filter(|id| data.tag(*id).is_some())
+            .collect()
     }
 }
 
@@ -547,6 +565,8 @@ pub fn sections(
         (GroupBy::Time, SortBy::Manual) => SortBy::LastPrompted,
         (_, sort) => sort,
     };
+    let tags = settings.active_tags(data);
+    let listed_forest = |rows: &[ThreadRow]| filtered_forest(rows, settings.subthreads, &tags);
     let mut projects: Vec<(WorkspaceId, String, Vec<Node>)> = data
         .projects
         .iter()
@@ -554,11 +574,12 @@ pub fn sections(
             (
                 project.id,
                 project.name.clone(),
-                forest(&project.threads, settings.subthreads),
+                listed_forest(&project.threads),
             )
         })
         .collect();
-    let mut loose = forest(&data.threads, settings.subthreads);
+    projects.retain(|(_, _, threads)| tags.is_empty() || !threads.is_empty());
+    let mut loose = listed_forest(&data.threads);
     let mut pinned = Vec::new();
     let mut unread = Vec::new();
     let mut bookmarked = Vec::new();
@@ -623,36 +644,70 @@ pub fn sections(
             );
             sections.push(
                 Section::new("archive", "Archive", SectionKind::Group)
-                    .with_list(sorted(forest(&data.archived, settings.subthreads), sort)),
+                    .with_list(sorted(listed_forest(&data.archived), sort)),
             );
         }
         GroupBy::Owner => sections.push(
             Section::new("you", "You", SectionKind::Group).with_list(sorted(everything(), sort)),
         ),
-        GroupBy::Tag => sections.extend(tag_sections(data, &everything(), sort)),
+        GroupBy::Tag => sections.extend(tag_sections(data, everything(), sort)),
     }
     sections.retain(|section| !section.is_empty());
     sections
 }
 
-/// The sections of the grouping by tag: one for each tag, with the threads that have it and the
-/// threads below them, and "Untagged" with the rest.
-fn tag_sections(data: &SidebarData, everything: &[Node], sort: SortBy) -> Vec<Section> {
-    let mut sections = Vec::with_capacity(data.tags.len() + 1);
-    for tag in &data.tags {
-        let mut listed = everything.to_vec();
-        let tagged = take(&mut listed, &|row| row.tags.contains(&tag.id));
-        let mut section = Section::new(tag_group(tag.id), tag.name.clone(), SectionKind::Group)
-            .with_list(sorted(tagged, sort));
-        section.color = Some(tag.color);
-        sections.push(section);
+fn filtered_forest(
+    rows: &[ThreadRow],
+    subthreads: SubthreadVisibility,
+    tags: &HashSet<TagId>,
+) -> Vec<Node> {
+    let mut nodes = forest(rows, subthreads);
+    if !tags.is_empty() {
+        nodes.retain_mut(|node| matches_tags(node, tags));
     }
-    let mut untagged = everything.to_vec();
-    take(&mut untagged, &|row| !row.tags.is_empty());
+    nodes
+}
+
+fn matches_tags(node: &mut Node, tags: &HashSet<TagId>) -> bool {
+    node.children.retain_mut(|child| matches_tags(child, tags));
+    !node.children.is_empty() || node.row.tags.iter().any(|tag| tags.contains(tag))
+}
+
+/// The sections of the grouping by tag, in catalog order, followed by "Untagged".
+fn tag_sections(data: &SidebarData, everything: Vec<Node>, sort: SortBy) -> Vec<Section> {
+    let mut tagged = HashMap::new();
+    let untagged = partition_by_tag(everything, None, &mut tagged);
+    let mut sections = Vec::with_capacity(tagged.len() + 1);
+    for tag in &data.tags {
+        if let Some(nodes) = tagged.remove(&tag.id) {
+            let mut section = Section::new(tag_group(tag.id), tag.name.clone(), SectionKind::Group)
+                .with_list(sorted(nodes, sort));
+            section.color = Some(tag.color);
+            sections.push(section);
+        }
+    }
     sections.push(
         Section::new("untagged", "Untagged", SectionKind::Group).with_list(sorted(untagged, sort)),
     );
     sections
+}
+
+fn partition_by_tag(
+    nodes: Vec<Node>,
+    parent_tag: Option<TagId>,
+    tagged: &mut HashMap<TagId, Vec<Node>>,
+) -> Vec<Node> {
+    let mut kept = Vec::new();
+    for mut node in nodes {
+        let group = node.row.tags.first().copied().or(parent_tag);
+        node.children = partition_by_tag(node.children, group, tagged);
+        if let Some(tag) = group.filter(|_| group != parent_tag) {
+            tagged.entry(tag).or_default().push(node);
+        } else {
+            kept.push(node);
+        }
+    }
+    kept
 }
 
 /// The group of a tag's section, as kept in `sidebar.collapsed`.
