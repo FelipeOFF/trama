@@ -682,7 +682,35 @@
           "type": ["array", "null"],
           "items": { "type": "string" },
           "default": [],
-          "description": "Os grupos recolhidos: `projects`, a seção Projects; `threads`, a seção Threads; `pinned`, a seção Pinned; `bookmarks`, a seção Bookmarks; e o id de cada workspace com as threads recolhidas. Vale na próxima abertura do app."
+          "description": "Os grupos recolhidos: o de cada seção, como `pinned` (Pinned), `unread` (Unread), `bookmarks` (Bookmarks), `projects` (Projects), `threads` (Threads), `today`, `yesterday`, `this_week`, `month-AAAA-MM` (um mês), `undated` (Unknown date), `active`, `archive`, `you` e `untagged`; e o id de cada workspace com as threads recolhidas. Vale na próxima abertura do app."
+        }
+      }
+    },
+    "thread_list": {
+      "type": ["object", "null"],
+      "x-scope": "instance",
+      "additionalProperties": false,
+      "description": "Como a sidebar do app desktop organiza as threads, como a referência: o agrupamento, a ordem, o limite por projeto e de quem são as threads mostradas. O próprio app grava estas chaves quando a pessoa escolhe no menu \"Filter Threads\" do cabeçalho da primeira seção, e o `sort_by` quando ela arrasta uma thread.",
+      "properties": {
+        "group_by": {
+          "enum": ["project", "time", "state", "owner", "tag", null],
+          "default": "project",
+          "description": "Como a sidebar agrupa as threads, abaixo das seções Pinned, Unread e Bookmarks. `project`: Projects, com cada workspace e as threads dele, e Threads, com as threads sem projeto; `time`: Today, Yesterday, This Week, o mês (só o nome neste ano, com o ano nos outros) e Unknown date, pela hora da ordem de `sort_by` (a ordem manual usa o último prompt); `state`: Active, com as threads visíveis, e Archive, com as arquivadas; `owner`: You, a pessoa local, até existir o servidor; `tag`: Untagged, até existirem as tags. Vale na hora no app aberto e na próxima abertura."
+        },
+        "sort_by": {
+          "enum": ["creation", "last_prompted", "last_response", "manual", null],
+          "default": "creation",
+          "description": "A ordem das threads de cada lista: `creation` (Creation Time), a mais nova primeiro; `last_prompted` (Last Prompted), a do prompt mais recente primeiro; `last_response` (Last Response), a da resposta mais recente primeiro; `manual` (Manual), a ordem em que a pessoa arrastou as threads, guardada no runtime, com as threads nunca arrastadas no topo. Uma thread sem prompt ou sem resposta conta pela criação. As threads filhas ficam na ordem em que foram criadas, salvo na ordem manual. Arrastar uma thread grava `manual`. Vale na hora no app aberto e na próxima abertura."
+        },
+        "threads_per_project": {
+          "enum": [5, 10, 25, 50, "all", null],
+          "default": "all",
+          "description": "Quantas threads de primeiro nível cada projeto e a seção Threads mostram no agrupamento por projeto; `all` mostra todas. As últimas na ordem ficam escondidas, e \"Show more\" mostra o resto sem mudar a setting. Vale na hora no app aberto e na próxima abertura."
+        },
+        "owners": {
+          "enum": ["anyone", "me", null],
+          "default": "anyone",
+          "description": "De quem são as threads que a sidebar mostra: `anyone` (Anyone), de qualquer pessoa, ou `me` (Me), só da pessoa local. Até existir o servidor, toda thread é da pessoa local, e os dois valores mostram todas. Vale na hora no app aberto e na próxima abertura."
         }
       }
     },
@@ -718,6 +746,12 @@
       "x-scope": "instance",
       "default": true,
       "description": "As teclas que enviam a mensagem do compositor do app desktop. Com `true`, ⌘↩ envia, ⌘⇧↩ envia a um fork e ↩ e ⇧↩ quebram a linha; com `false`, ↩ envia, ⌘↩ envia a um fork e ⇧↩ quebra a linha. Fora do macOS, Ctrl toma o lugar de ⌘. O próprio app grava a chave quando a pessoa escolhe em \"Send Messages With\", no menu do botão direito do enviar. Vale na próxima thread aberta."
+    },
+    "unread_section": {
+      "type": ["boolean", "null"],
+      "x-scope": "instance",
+      "default": false,
+      "description": "Junta as threads não lidas na seção Unread, logo abaixo de Pinned, como a setting experimental `native.unread_section` da referência. Uma thread aberta a partir de Unread fica lá até a pessoa abrir outra, e então volta ao lugar de sempre. Com `false`, a thread não lida fica no lugar dela, só com o indicador de não lida. Vale na próxima abertura do app."
     }
   },
   "$defs": {

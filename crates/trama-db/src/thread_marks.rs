@@ -7,12 +7,15 @@ use trama_core::{MergeIndicator, ThreadId};
 use crate::threads::load_thread;
 use crate::{Db, DbError};
 
-/// The marks of the thread `{thread}`, as three columns: pinned, bookmarked and the merge result.
+/// The marks of the thread `{thread}`, as four columns: pinned, bookmarked, the merge result and
+/// the place in the manual order.
 pub const MARKS: &str = "(SELECT pinned_at IS NOT NULL FROM thread_marks
                            WHERE thread_marks.thread_id = {thread}),
                           (SELECT bookmarked_at IS NOT NULL FROM thread_marks
                            WHERE thread_marks.thread_id = {thread}),
                           (SELECT merge_result FROM thread_marks
+                           WHERE thread_marks.thread_id = {thread}),
+                          (SELECT manual_position FROM thread_marks
                            WHERE thread_marks.thread_id = {thread})";
 
 /// The marks of a thread, read from the columns of [`MARKS`] that start at `first`.
@@ -21,6 +24,8 @@ pub struct Marks {
     pub pinned: bool,
     pub bookmarked: bool,
     pub merge: Option<MergeIndicator>,
+    /// The place of the thread in the order the person dragged (#144), the smallest first.
+    pub manual_position: Option<i64>,
 }
 
 impl Marks {
@@ -32,6 +37,7 @@ impl Marks {
                 .get::<_, Option<String>>(first + 2)?
                 .as_deref()
                 .and_then(MergeIndicator::parse),
+            manual_position: row.get(first + 3)?,
         })
     }
 }
@@ -78,6 +84,32 @@ impl Db {
                 "INSERT INTO thread_marks (thread_id, merge_result) VALUES (?1, ?2)
                  ON CONFLICT (thread_id) DO UPDATE SET merge_result = excluded.merge_result",
                 params![thread.as_bytes(), merge.map(MergeIndicator::as_str)],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Puts the threads in the order given, the first on top, among the threads listed with
+    /// them (#144). The threads left out keep their places.
+    pub fn set_thread_order(&mut self, threads: &[ThreadId]) -> Result<(), DbError> {
+        if threads.is_empty() {
+            return Ok(());
+        }
+        let values = vec!["(?, ?)"; threads.len()].join(", ");
+        let positions: Vec<i64> = (0..).take(threads.len()).collect();
+        let bound: Vec<&dyn rusqlite::ToSql> = threads
+            .iter()
+            .zip(&positions)
+            .flat_map(|(thread, position)| [thread.as_bytes() as &dyn rusqlite::ToSql, position])
+            .collect();
+        self.write(|tx, _| {
+            // Every thread exists, or the foreign key refuses the whole order.
+            tx.execute(
+                &format!(
+                    "INSERT INTO thread_marks (thread_id, manual_position) VALUES {values}
+                     ON CONFLICT (thread_id) DO UPDATE SET manual_position = excluded.manual_position"
+                ),
+                bound.as_slice(),
             )?;
             Ok(())
         })

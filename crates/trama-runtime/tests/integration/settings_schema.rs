@@ -780,8 +780,11 @@ fn type_name(schema: &Value, node: &Value) -> String {
     if let Some(values) = node["enum"].as_array() {
         let names: Vec<String> = values
             .iter()
-            .filter_map(Value::as_str)
-            .map(|value| format!("`{value}`"))
+            .filter(|value| !value.is_null())
+            .map(|value| match value.as_str() {
+                Some(text) => format!("`{text}`"),
+                None => format!("`{value}`"),
+            })
             .collect();
         return names.join(" | ");
     }

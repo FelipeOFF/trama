@@ -203,6 +203,7 @@ fn folding_a_project_hides_its_threads_and_is_kept_in_the_settings(cx: &mut Test
     std::fs::write(env.settings_file(), r#"{ "auto_resume": false }"#).unwrap();
     env.server.reply(answer("Done."));
     let thread = env.answered("Check the build");
+    env.seen(thread);
     let workspace = env.workspace();
     let (window, cx) = env.open(cx);
 
@@ -233,6 +234,7 @@ fn a_sidebar_opened_again_keeps_the_folded_groups(cx: &mut TestAppContext) {
     let env = Env::new();
     env.server.reply(answer("Done."));
     let thread = env.answered("Check the build");
+    env.seen(thread);
     let workspace = env.workspace();
     std::fs::write(
         env.settings_file(),
@@ -315,6 +317,7 @@ fn threads_without_a_project_show_under_threads_with_their_status(cx: &mut TestA
     clock.advance(1_000);
     let failed = env.without_project();
     env.prompt(failed, "Break it");
+    env.seen(failed);
     let child = {
         let mut db = Db::open(
             &env.runtime().instance().database(),

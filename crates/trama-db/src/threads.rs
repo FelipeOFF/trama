@@ -29,6 +29,8 @@ pub struct ThreadState {
     pub unread: bool,
     /// What the person keeps on the thread from its menu: pin, bookmark and the merge indicator.
     pub marks: crate::thread_marks::Marks,
+    /// When the last turn that ended came back, if one did (#144, "Last Response").
+    pub last_response_at: Option<Timestamp>,
 }
 
 /// A visible thread of the instance, with its parent and its state.
@@ -52,6 +54,9 @@ const UNREAD: &str = "(EXISTS (SELECT 1 FROM turns
            (SELECT marked_unread FROM thread_reads WHERE thread_reads.thread_id = {thread}), 0)
         = 1)";
 
+/// When the last turn of the thread `{thread}` that ended came back.
+const LAST_RESPONSE: &str = "(SELECT max(finished_at) FROM turns WHERE turns.thread_id = {thread})";
+
 type LastTurn = (ThreadStatus, Option<Timestamp>);
 
 enum ReadThrough {
@@ -59,21 +64,26 @@ enum ReadThrough {
     Snapshot { seen: Option<TurnId>, opening: bool },
 }
 
-fn latest_statuses(tx: &Transaction<'_>) -> Result<HashMap<ThreadId, LastTurn>, DbError> {
+fn latest_statuses(
+    tx: &Transaction<'_>,
+    archived: bool,
+) -> Result<HashMap<ThreadId, LastTurn>, DbError> {
     let mut statement = tx.prepare(&format!(
         "SELECT {TURN_COLUMNS} FROM turns WHERE id IN (
             SELECT (SELECT id FROM turns WHERE thread_id = threads.id
                     ORDER BY turn_index DESC LIMIT 1)
-            FROM threads WHERE archived = 0
+            FROM threads WHERE archived = ?1
          )"
     ))?;
-    let rows = statement.query_map([], read_turn)?;
+    let rows = statement.query_map([archived], read_turn)?;
     rows.map(|row| row?.thread_status()).collect()
 }
 
-fn listed_threads(tx: &Transaction<'_>) -> Result<Vec<ListedThread>, DbError> {
-    let mut statuses = latest_statuses(tx)?;
+/// The threads of the instance that are archived, or else the visible ones, newest first.
+fn listed_threads(tx: &Transaction<'_>, archived: bool) -> Result<Vec<ListedThread>, DbError> {
+    let mut statuses = latest_statuses(tx, archived)?;
     let unread = UNREAD.replace("{thread}", "threads.id");
+    let last_response = LAST_RESPONSE.replace("{thread}", "threads.id");
     let marks = crate::thread_marks::MARKS.replace("{thread}", "threads.id");
     let without_project =
         crate::no_project::WITHOUT_PROJECT.replace("{workspace}", "threads.workspace_id");
@@ -82,20 +92,21 @@ fn listed_threads(tx: &Transaction<'_>) -> Result<Vec<ListedThread>, DbError> {
                 coalesce(
                     (SELECT parent_thread_id FROM thread_children WHERE thread_id = threads.id),
                     (SELECT parent_thread_id FROM thread_forks WHERE thread_id = threads.id)),
-                {unread}, {without_project}, {marks}
-         FROM threads WHERE archived = 0 ORDER BY created_at DESC, id DESC"
+                {unread}, {without_project}, {last_response}, {marks}
+         FROM threads WHERE archived = ?1 ORDER BY created_at DESC, id DESC"
     ))?;
-    let rows = statement.query_map([], |row| {
+    let rows = statement.query_map([archived], |row| {
         Ok((
             read_thread(row)?,
             row.get::<_, Option<Vec<u8>>>(9)?,
             row.get::<_, bool>(10)?,
             row.get::<_, bool>(11)?,
-            crate::thread_marks::Marks::read(row, 12)?,
+            row.get::<_, Option<i64>>(12)?,
+            crate::thread_marks::Marks::read(row, 13)?,
         ))
     })?;
     rows.map(|row| {
-        let (raw, parent, unread, without_project, marks) = row?;
+        let (raw, parent, unread, without_project, last_response, marks) = row?;
         let thread = raw.into_thread()?;
         let (status, resume_at) = statuses
             .remove(&thread.id)
@@ -109,6 +120,7 @@ fn listed_threads(tx: &Transaction<'_>) -> Result<Vec<ListedThread>, DbError> {
                 resume_at,
                 unread,
                 marks,
+                last_response_at: last_response.map(Timestamp::from_millis),
             },
             without_project,
         })
@@ -337,7 +349,25 @@ pub fn check_family_idle(tx: &Transaction<'_>, values: &[&dyn ToSql]) -> Result<
 impl Db {
     /// Reads the workspaces, visible threads, parents and statuses in one read snapshot.
     pub fn instance_threads(&self) -> Result<(Vec<Workspace>, Vec<ListedThread>), DbError> {
-        self.read(|tx| Ok((crate::workspaces::list_workspaces(tx)?, listed_threads(tx)?)))
+        self.read(|tx| {
+            Ok((
+                crate::workspaces::list_workspaces(tx)?,
+                listed_threads(tx, false)?,
+            ))
+        })
+    }
+
+    /// Reads the workspaces and the archived threads, with their parents and statuses, in one
+    /// read snapshot (#144, the grouping by state).
+    pub fn archived_instance_threads(
+        &self,
+    ) -> Result<(Vec<Workspace>, Vec<ListedThread>), DbError> {
+        self.read(|tx| {
+            Ok((
+                crate::workspaces::list_workspaces(tx)?,
+                listed_threads(tx, true)?,
+            ))
+        })
     }
 
     /// The state of the thread: its status, the usage limit its open turn waits for and whether
@@ -359,20 +389,28 @@ impl Db {
                 Some(turn) => turn.thread_status()?.1,
                 None => (ThreadStatus::Idle, None),
             };
-            let (unread, marks) = tx.query_row(
+            let (unread, last_response, marks) = tx.query_row(
                 &format!(
-                    "SELECT {}, {}",
+                    "SELECT {}, {}, {}",
                     UNREAD.replace("{thread}", "?1"),
+                    LAST_RESPONSE.replace("{thread}", "?1"),
                     crate::thread_marks::MARKS.replace("{thread}", "?1")
                 ),
                 [thread.as_bytes()],
-                |row| Ok((row.get(0)?, crate::thread_marks::Marks::read(row, 1)?)),
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get::<_, Option<i64>>(1)?,
+                        crate::thread_marks::Marks::read(row, 2)?,
+                    ))
+                },
             )?;
             Ok(ThreadState {
                 status,
                 resume_at,
                 unread,
                 marks,
+                last_response_at: last_response.map(Timestamp::from_millis),
             })
         })
     }

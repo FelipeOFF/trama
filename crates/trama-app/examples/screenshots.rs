@@ -60,6 +60,35 @@ use trama_core::{
 use trama_db::Db;
 use trama_runtime::{Instance, Options, Prompt};
 
+/// The screenshots the script saves, in order.
+const SCREENS: [&str; 25] = [
+    "empty-state",
+    "thread",
+    "composer",
+    "composer-image-folded",
+    "composer-attachment",
+    "edit-message",
+    "send-to-fork-menu",
+    "thread-menu",
+    "fork",
+    "request",
+    "usage-limit",
+    "new-thread-menu",
+    "no-project-thread",
+    "sidebar-thread-menu",
+    "sidebar-copy-options",
+    "sidebar-rename",
+    "sidebar-pinned",
+    "thread-details",
+    "delete-confirmation",
+    "sidebar-filter-menu",
+    "sidebar-unread",
+    "sidebar-group-time",
+    "sidebar-show-more",
+    "sidebar-group-state",
+    "sidebar-manual-order",
+];
+
 /// How long the script waits for the window before giving up.
 const PATIENCE: Duration = Duration::from_secs(60);
 
@@ -149,28 +178,9 @@ fn run() -> Result<()> {
     let handle = attention_screens(&mut cx, window, &host, &tokio, &seeded, &out)?;
     no_project_screens(&mut cx, window, &seeded, &out)?;
     menu_screens(&mut cx, window, &seeded, &out)?;
+    grouping_screens(&mut cx, window, &host, &tokio, &seeded, &out)?;
     drop(handle);
-    for name in [
-        "empty-state",
-        "thread",
-        "composer",
-        "composer-image-folded",
-        "composer-attachment",
-        "edit-message",
-        "send-to-fork-menu",
-        "thread-menu",
-        "fork",
-        "request",
-        "usage-limit",
-        "new-thread-menu",
-        "no-project-thread",
-        "sidebar-thread-menu",
-        "sidebar-copy-options",
-        "sidebar-rename",
-        "sidebar-pinned",
-        "thread-details",
-        "delete-confirmation",
-    ] {
+    for name in SCREENS {
         println!("{}", out.join(format!("{name}.png")).display());
     }
     Ok(())
@@ -250,6 +260,157 @@ fn menu_screens(
     sidebar(cx, &|sidebar, _, cx| {
         sidebar.dismiss_dialog(cx);
     })
+}
+
+/// The screenshots of the sidebar's groupings (#144): the filter menu, the "Unread" section, the
+/// grouping by time with older threads, the limit per project with "Show more", the grouping by
+/// state with an archived thread, and a thread dragged to the top of its project.
+fn grouping_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    host: &Arc<Host>,
+    tokio: &tokio::runtime::Runtime,
+    seeded: &Seeded,
+    out: &Path,
+) -> Result<()> {
+    use trama_app::thread_list::{GroupBy, SortBy};
+    let sidebar =
+        |cx: &mut VisualTestAppContext,
+         change: &dyn Fn(&mut trama_app::Sidebar, &mut gpui::Context<trama_app::Sidebar>)|
+         -> Result<()> {
+            window.update(cx, |window, _, cx| {
+                window
+                    .sidebar()
+                    .update(cx, |sidebar, cx| change(sidebar, cx));
+            })?;
+            Ok(())
+        };
+    let older = older_threads(host, seeded)?;
+    let runtime = host.runtime().clone();
+    let waiting = seeded.waiting;
+    tokio.block_on(async move { runtime.mark_thread_unread(waiting).await })?;
+    sidebar(cx, &|sidebar, cx| sidebar.reload(cx))?;
+    wait(cx, window, |window, cx| {
+        window
+            .sidebar()
+            .read(cx)
+            .data()
+            .thread(waiting)
+            .is_some_and(|row| row.unread)
+    })?;
+    save(cx, window, &out.join("sidebar-unread.png"))?;
+    sidebar(cx, &|sidebar, cx| sidebar.toggle_filter_menu(cx))?;
+    wait(cx, window, |window, cx| {
+        window.sidebar().read(cx).filter_menu_open()
+    })?;
+    save(cx, window, &out.join("sidebar-filter-menu.png"))?;
+    sidebar(cx, &|sidebar, cx| {
+        sidebar.toggle_filter_menu(cx);
+        sidebar.set_group_by(GroupBy::Time, cx);
+    })?;
+    wait(cx, window, |_, _| true)?;
+    save(cx, window, &out.join("sidebar-group-time.png"))?;
+    sidebar(cx, &|sidebar, cx| {
+        sidebar.set_group_by(GroupBy::Project, cx);
+        sidebar.set_threads_per_project(Some(5), cx);
+    })?;
+    wait(cx, window, |_, _| true)?;
+    save(cx, window, &out.join("sidebar-show-more.png"))?;
+    let runtime = host.runtime().clone();
+    let archived = older[3];
+    tokio.block_on(async move { runtime.archive_thread(archived).await })?;
+    sidebar(cx, &|sidebar, cx| {
+        sidebar.set_threads_per_project(None, cx);
+        sidebar.set_group_by(GroupBy::State, cx);
+        sidebar.reload(cx);
+    })?;
+    wait(cx, window, |window, cx| {
+        window
+            .sidebar()
+            .read(cx)
+            .data()
+            .archived
+            .iter()
+            .any(|row| row.id == archived)
+    })?;
+    save(cx, window, &out.join("sidebar-group-state.png"))?;
+    manual_order_screen(cx, window, &older, out)?;
+    sidebar(cx, &|sidebar, cx| sidebar.set_sort_by(SortBy::Creation, cx))
+}
+
+/// Threads in cortex created days and months ago, for the grouping by time and the limit per
+/// project.
+fn older_threads(host: &Arc<Host>, seeded: &Seeded) -> Result<Vec<ThreadId>> {
+    let now = SystemClock.now().as_millis();
+    let day = 24 * 60 * 60 * 1000;
+    let mut older = Vec::new();
+    for (days, title) in [
+        (1, "Check the deploy of the gateway"),
+        (3, "Plan the cache eviction"),
+        (40, "Measure the cold start"),
+        (400, "Draft the onboarding guide"),
+        (12, "Trace the slow login"),
+    ] {
+        let clock = trama_core::FixedClock::at(Timestamp::from_millis(now - days * day));
+        let mut db = Db::open(&host.runtime().instance().database(), clock)?;
+        older.push(db.create_thread(seeded.cortex, Some(title))?.id);
+    }
+    Ok(older)
+}
+
+/// The screenshot of an older thread dragged to the top of its project.
+fn manual_order_screen(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    older: &[ThreadId],
+    out: &Path,
+) -> Result<()> {
+    use trama_app::thread_list::{GroupBy, SortBy};
+    let (first, dragged) = (older[0], older[2]);
+    window.update(cx, |window, _, cx| {
+        window
+            .sidebar()
+            .update(cx, |sidebar, cx| sidebar.set_group_by(GroupBy::Project, cx));
+    })?;
+    let block = window.update(cx, |window, _, cx| {
+        window
+            .sidebar()
+            .read(cx)
+            .sections()
+            .iter()
+            .flat_map(|section| section.blocks.clone())
+            .find(|block| {
+                trama_app::thread_list::siblings(&block.threads, first).is_some()
+                    && block.project.is_some()
+            })
+            .map(|block| block.group)
+    })?;
+    let block = block.ok_or("the project of the older threads is listed")?;
+    let top = window.update(cx, |window, _, cx| {
+        window
+            .sidebar()
+            .read(cx)
+            .sections()
+            .iter()
+            .find_map(|section| {
+                section
+                    .blocks
+                    .iter()
+                    .find(|found| found.group == block)
+                    .and_then(|found| found.threads.first().map(|node| node.row.id))
+            })
+    })?;
+    let top = top.ok_or("the project has threads")?;
+    window.update(cx, |window, _, cx| {
+        window.sidebar().update(cx, |sidebar, cx| {
+            sidebar.move_thread(dragged, top, &block, cx);
+        });
+    })?;
+    wait(cx, window, |window, cx| {
+        window.sidebar().read(cx).settings().list.sort_by == SortBy::Manual
+    })?;
+    save(cx, window, &out.join("sidebar-manual-order.png"))?;
+    Ok(())
 }
 
 /// The screenshots of the images and the pasted text (L40): the pasted image folded under its
@@ -531,18 +692,23 @@ struct Seeded {
     without_project: ThreadId,
     waiting: ThreadId,
     request_project: PathBuf,
+    cortex: trama_core::CheckoutId,
 }
 
 /// The sample instance: two projects as in images 2 and 3, a thread with a child thread, a thread
 /// running, one that failed, one waiting for the usage limit, and a thread without a project,
-/// idle and unread, under "Threads" as in image 2. The others
-/// are read, as in the reference's screenshots. New threads start in an isolated checkout, so the
-/// merge tool asks before it runs.
+/// idle, under "Threads" as in image 2. They are read, as in the reference's screenshots, so
+/// "Unread", turned on in the settings, stays away until the grouping screens. New threads start
+/// in an isolated checkout, so the merge tool asks before it runs.
 fn seed(dir: &Path, instance: &Instance) -> Result<Seeded> {
     std::fs::create_dir_all(instance.dir())?;
     std::fs::write(
         instance.settings(),
-        json!({ "workspace": { "new_thread_checkout": "isolated" } }).to_string(),
+        json!({
+            "workspace": { "new_thread_checkout": "isolated" },
+            "unread_section": true,
+        })
+        .to_string(),
     )?;
     let request_project = dir.join("settings-schema");
     std::fs::create_dir_all(&request_project)?;
@@ -583,6 +749,8 @@ fn seed(dir: &Path, instance: &Instance) -> Result<Seeded> {
         hooks.mutation_version,
     )?;
     turn(&mut db, hooks.id, Ending::Idle)?;
+    // Read, so it stays under "Threads" as in image 2, out of "Unread" (#144).
+    db.mark_thread_opened(hooks.id)?;
     let failed = db.create_thread(trama, Some("Port the settings schema check"))?;
     turn(&mut db, failed.id, Ending::Failed)?;
     db.mark_thread_opened(failed.id)?;
@@ -604,6 +772,7 @@ fn seed(dir: &Path, instance: &Instance) -> Result<Seeded> {
         without_project: hooks.id,
         waiting: waiting.id,
         request_project,
+        cortex,
     })
 }
 

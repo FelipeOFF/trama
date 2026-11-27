@@ -16,6 +16,7 @@ pub mod sidebar_settings;
 pub mod style;
 pub mod thread_details;
 pub mod thread_export;
+pub mod thread_list;
 pub mod thread_store;
 pub mod thread_view;
 pub mod transcript;

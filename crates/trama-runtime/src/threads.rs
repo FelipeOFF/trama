@@ -36,6 +36,11 @@ pub struct ThreadSummary {
     pub bookmarked: bool,
     /// How the last merge of the thread's checkout ended, until the person clears it.
     pub merge: Option<MergeIndicator>,
+    /// The place of the thread in the order the person dragged in the sidebar (#144), the
+    /// smallest first; `None` until it is dragged.
+    pub manual_position: Option<i64>,
+    /// When the last turn that ended came back (#144, "Last Response").
+    pub last_response_at: Option<Timestamp>,
 }
 
 /// What an open turn waits for before it goes on (L18).
@@ -67,6 +72,8 @@ impl ThreadSummary {
             pinned: state.marks.pinned,
             bookmarked: state.marks.bookmarked,
             merge: state.marks.merge,
+            manual_position: state.marks.manual_position,
+            last_response_at: state.last_response_at,
             thread,
         }
     }
@@ -194,7 +201,42 @@ impl Runtime {
     /// Lists the workspaces and their visible threads, and the visible threads without a project,
     /// from one database snapshot, in the order of [`Runtime::workspace_threads`].
     pub async fn instance_threads(&self) -> Result<InstanceThreads, RuntimeError> {
-        let (workspaces, threads) = self.inner.db.run(|db| db.instance_threads()).await?;
+        let listed = self.inner.db.run(|db| db.instance_threads()).await?;
+        Ok(self.by_project(listed))
+    }
+
+    /// Lists the archived threads as [`Runtime::instance_threads`] lists the visible ones, each
+    /// under its workspace or apart without a project (#144, the grouping by state).
+    pub async fn archived_threads(&self) -> Result<InstanceThreads, RuntimeError> {
+        let listed = self
+            .inner
+            .db
+            .run(|db| db.archived_instance_threads())
+            .await?;
+        Ok(self.by_project(listed))
+    }
+
+    /// Puts the threads in the order given, the first on top, as the person dragged them in the
+    /// sidebar (#144). The threads left out keep their places. Every reader of the instance
+    /// hears it.
+    pub async fn set_thread_order(&self, threads: Vec<ThreadId>) -> Result<(), RuntimeError> {
+        let moved = threads.clone();
+        self.inner
+            .db
+            .run(move |db| db.set_thread_order(&moved))
+            .await?;
+        for thread in threads {
+            self.inner
+                .events
+                .send(InstanceEvent::ThreadChanged { thread });
+        }
+        Ok(())
+    }
+
+    fn by_project(
+        &self,
+        (workspaces, threads): (Vec<Workspace>, Vec<trama_db::ListedThread>),
+    ) -> InstanceThreads {
         let waiting = self.inner.requests.waiting_threads();
         let mut by_workspace: HashMap<WorkspaceId, Vec<ThreadSummary>> = HashMap::new();
         let mut without_project = Vec::new();
@@ -219,10 +261,10 @@ impl Runtime {
                 WorkspaceThreads { workspace, threads }
             })
             .collect();
-        Ok(InstanceThreads {
+        InstanceThreads {
             projects,
             threads: sidebar_order(without_project),
-        })
+        }
     }
 
     /// Creates a thread without a project (#155, L42), with no title and no turn yet: it works in

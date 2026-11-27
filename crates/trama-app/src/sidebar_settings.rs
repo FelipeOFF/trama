@@ -1,11 +1,19 @@
-//! The sidebar's settings, in the instance's settings file (`sidebar.*`), so the agent can read
-//! and change them too: the width and the folded groups come back as the person left them.
+//! The sidebar's settings, in the instance's settings file.
+//!
+//! The agent can read and change them too: the width and the folded groups (`sidebar.*`) come
+//! back as the person left them, and the grouping, the order, the limit per project and the
+//! owners shown (`thread_list.*`, #144) too.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 use trama_runtime::{Settings, SettingsScope, edit_settings_file};
+
+use crate::thread_list::{
+    GROUP_BY_KEY, GroupBy, OWNERS_KEY, Owners, SORT_BY_KEY, SortBy, THREADS_PER_PROJECT_KEY,
+    ThreadListSettings, limit_value,
+};
 
 /// The width the sidebar has by default, in pixels, as measured on the reference.
 pub const DEFAULT_WIDTH: f32 = 276.0;
@@ -21,17 +29,17 @@ const COLLAPSED_KEY: &str = "sidebar.collapsed";
 pub const PROJECTS_GROUP: &str = "projects";
 /// The group of the "Threads" section, as kept in `sidebar.collapsed`.
 pub const THREADS_GROUP: &str = "threads";
-/// The groups of the "Pinned" and "Bookmarks" sections (#143), as kept in `sidebar.collapsed`.
-pub const PINNED_GROUP: &str = "pinned";
-pub const BOOKMARKS_GROUP: &str = "bookmarks";
 
 /// The sidebar's settings and the file that keeps them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SidebarSettings {
     file: PathBuf,
     pub width: f32,
-    /// The folded groups: `projects`, `threads` or the id of a workspace.
+    /// The folded groups: the group of a section, as `projects` or `today`, or the id of a
+    /// workspace.
     pub collapsed: BTreeSet<String>,
+    /// How the threads are grouped, ordered and limited (`thread_list.*`).
+    pub list: ThreadListSettings,
 }
 
 impl SidebarSettings {
@@ -42,11 +50,13 @@ impl SidebarSettings {
             file,
             width: DEFAULT_WIDTH,
             collapsed: BTreeSet::new(),
+            list: ThreadListSettings::default(),
         };
         match read(&settings.file) {
-            Ok((width, collapsed)) => {
+            Ok((width, collapsed, list)) => {
                 settings.width = width.map_or(DEFAULT_WIDTH, clamp_width);
                 settings.collapsed = collapsed.unwrap_or_default().into_iter().collect();
+                settings.list = list;
             }
             Err(error) => {
                 tracing::warn!(%error, "the sidebar settings could not be read; using the defaults");
@@ -87,6 +97,39 @@ impl SidebarSettings {
         }
     }
 
+    /// Groups the threads another way and keeps the choice.
+    pub fn set_group_by(&mut self, group_by: GroupBy) {
+        self.list.group_by = group_by;
+        self.save_list(GROUP_BY_KEY, Value::from(group_by.as_str()));
+    }
+
+    /// Orders the threads another way and keeps the choice.
+    pub fn set_sort_by(&mut self, sort_by: SortBy) {
+        self.list.sort_by = sort_by;
+        self.save_list(SORT_BY_KEY, Value::from(sort_by.as_str()));
+    }
+
+    /// Limits the top-level threads of each project, or shows them all with `None`, and keeps the
+    /// choice.
+    pub fn set_threads_per_project(&mut self, limit: Option<usize>) {
+        self.list.threads_per_project = limit;
+        self.save_list(THREADS_PER_PROJECT_KEY, limit_value(limit));
+    }
+
+    /// Shows the threads of anyone or only the person's, and keeps the choice.
+    pub fn set_owners(&mut self, owners: Owners) {
+        self.list.owners = owners;
+        self.save_list(OWNERS_KEY, Value::from(owners.as_str()));
+    }
+
+    fn save_list(&self, key: &str, value: Value) {
+        if let Err(error) = edit_settings_file(&self.file, |root| {
+            object(root, "thread_list").insert(key.to_owned(), value.clone());
+        }) {
+            tracing::warn!(%error, key, "the thread list setting could not be saved");
+        }
+    }
+
     /// Sets the width, within the limits, without saving it.
     pub const fn resize(&mut self, width: f32) {
         self.width = clamp_width(width);
@@ -112,24 +155,31 @@ pub const fn clamp_width(width: f32) -> f32 {
     width.clamp(MIN_WIDTH, MAX_WIDTH)
 }
 
-type Read = (Option<f32>, Option<Vec<String>>);
+type Read = (Option<f32>, Option<Vec<String>>, ThreadListSettings);
 
 fn read(file: &Path) -> Result<Read, trama_runtime::SettingsError> {
     let settings = Settings::load([(SettingsScope::Instance, file)])?;
-    Ok((settings.get(WIDTH_KEY)?, settings.get(COLLAPSED_KEY)?))
+    Ok((
+        settings.get(WIDTH_KEY)?,
+        settings.get(COLLAPSED_KEY)?,
+        ThreadListSettings::read(&settings),
+    ))
 }
 
 fn sidebar_object(root: &mut Map<String, Value>) -> &mut Map<String, Value> {
-    let sidebar = root
-        .entry("sidebar")
-        .or_insert_with(|| Value::Object(Map::new()));
-    if !sidebar.is_object() {
-        *sidebar = Value::Object(Map::new());
+    object(root, "sidebar")
+}
+
+/// The object under the key, made anew if the key holds something else.
+fn object<'a>(root: &'a mut Map<String, Value>, key: &str) -> &'a mut Map<String, Value> {
+    let entry = root.entry(key).or_insert_with(|| Value::Object(Map::new()));
+    if !entry.is_object() {
+        *entry = Value::Object(Map::new());
     }
-    let Value::Object(sidebar) = sidebar else {
+    let Value::Object(entry) = entry else {
         unreachable!()
     };
-    sidebar
+    entry
 }
 
 fn collapsed_groups(sidebar: &Map<String, Value>) -> BTreeSet<String> {

@@ -10,8 +10,12 @@
 //! thread without a project with "No Project" (#155) and opens it.
 //!
 //! A right click on a thread opens its context menu (#143, `sidebar_menu.rs`). The pinned threads
-//! move to the "Pinned" section on top, with the threads below them, and the bookmarked ones are
-//! also listed under "Bookmarks", as the reference's sections.
+//! move to the "Pinned" section on top, with the threads below them, the unread ones to "Unread",
+//! and the bookmarked ones are also listed under "Bookmarks", as the reference's sections.
+//!
+//! The threads are grouped, ordered and limited as `thread_list.*` says (#144, `thread_list.rs`),
+//! from the filter menu of the first section's header. Dragging a thread onto a sibling moves it
+//! there, and the order is kept in the runtime.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -26,12 +30,14 @@ use ui::prelude::*;
 use crate::account::{AccountProvider, initials};
 use crate::attention::{self, WAITING_FOR_INPUT};
 use crate::host::Host;
-use crate::sidebar_data::{Project, SidebarData, ThreadRow};
-use crate::sidebar_settings::{
-    BOOKMARKS_GROUP, PINNED_GROUP, PROJECTS_GROUP, SidebarSettings, THREADS_GROUP,
-};
+use crate::sidebar_data::{SidebarData, ThreadRow};
+use crate::sidebar_settings::{PROJECTS_GROUP, SidebarSettings, THREADS_GROUP};
 use crate::style::{self, color};
 use crate::thread_details::ThreadDetails;
+use crate::thread_list::{self, GroupBy, Section, SectionKind, SortBy};
+
+#[path = "sidebar_filter.rs"]
+mod filter;
 
 #[path = "sidebar_menu.rs"]
 mod context_menu;
@@ -63,15 +69,61 @@ pub enum SidebarEvent {
 /// One row the sidebar shows, in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Row {
-    /// The header of a section: "Projects" or "Threads".
-    Section(&'static str),
+    /// The header of a section, as "Projects", "Today" or "Pinned".
+    Section {
+        /// The group, as kept in `sidebar.collapsed`.
+        group: String,
+        label: String,
+        kind: SectionKind,
+        /// Whether its header has the filter menu: the first section of the grouping.
+        global: bool,
+    },
     Project {
         id: WorkspaceId,
         name: String,
     },
-    Thread(ThreadRow),
+    Thread {
+        row: ThreadRow,
+        /// The list it is dragged within: a workspace's id or a section's group.
+        block: String,
+    },
     /// A bookmarked thread, listed again under "Bookmarks".
     Bookmark(ThreadRow),
+    /// "Show more" below a list that the limit per project cut, or "Show less" once shown.
+    More {
+        group: String,
+        hidden: usize,
+        expanded: bool,
+    },
+}
+
+/// The menu open from a section's header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HeaderMenu {
+    /// The "New Thread" menu of the section (`projects` or `threads`).
+    NewThread(&'static str),
+    /// "Filter Threads" (#144).
+    Filter,
+}
+
+/// A thread the person drags to another place in its list.
+#[derive(Debug, Clone)]
+pub struct DraggedThread {
+    pub thread: ThreadId,
+    pub title: String,
+}
+
+impl Render for DraggedThread {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_0p5()
+            .rounded_sm()
+            .bg(color(style::ELEMENT_BACKGROUND))
+            .border_1()
+            .border_color(color(style::BORDER_VARIANT))
+            .child(Label::new(self.title.clone()).size(LabelSize::Small))
+    }
 }
 
 /// The sidebar and what it lists.
@@ -85,7 +137,11 @@ pub struct Sidebar {
     expanded: HashSet<ThreadId>,
     selected: Option<ThreadId>,
     /// The section whose "New Thread" menu is open.
-    new_thread_menu: Option<&'static str>,
+    header_menu: Option<HeaderMenu>,
+    /// The lists whose threads beyond the limit per project are shown ("Show more").
+    shown_all: HashSet<String>,
+    /// The thread opened from "Unread", which stays there until another is opened.
+    kept_unread: Option<ThreadId>,
     thread_menu: Option<context_menu::ThreadMenu>,
     rename: Option<context_menu::Rename>,
     /// The threads whose new title the model is writing ("Regenerate Title").
@@ -124,7 +180,9 @@ impl Sidebar {
             settings,
             expanded: HashSet::new(),
             selected: None,
-            new_thread_menu: None,
+            header_menu: None,
+            shown_all: HashSet::new(),
+            kept_unread: None,
             thread_menu: None,
             rename: None,
             regenerating: HashSet::new(),
@@ -165,8 +223,18 @@ impl Sidebar {
         self.selected
     }
 
-    /// Opens the thread.
+    /// Opens the thread. An unread thread stays in "Unread" until another one is opened.
     pub fn select(&mut self, thread: ThreadId, cx: &mut Context<Self>) {
+        let unread = self.kept_unread == Some(thread)
+            || self
+                .data
+                .thread(thread)
+                .is_some_and(|row| row.unread && !row.marks.pinned);
+        self.kept_unread = unread.then_some(thread);
+        // Opening reads it; the next read of the runtime says so too.
+        if let Some(row) = self.data.thread_mut(thread) {
+            row.unread = false;
+        }
         self.selected = Some(thread);
         cx.emit(SidebarEvent::Selected(thread));
         cx.notify();
@@ -181,18 +249,19 @@ impl Sidebar {
 
     /// Opens or closes the "New Thread" menu of the section (`projects` or `threads`).
     pub fn toggle_new_thread_menu(&mut self, group: &'static str, cx: &mut Context<Self>) {
-        self.new_thread_menu = (self.new_thread_menu != Some(group)).then_some(group);
+        let menu = HeaderMenu::NewThread(group);
+        self.header_menu = (self.header_menu != Some(menu)).then_some(menu);
         cx.notify();
     }
 
     /// Whether a "New Thread" menu is open.
     pub const fn new_thread_menu_open(&self) -> bool {
-        self.new_thread_menu.is_some()
+        matches!(self.header_menu, Some(HeaderMenu::NewThread(_)))
     }
 
     /// Creates a thread without a project (#155, "No Project") and opens it once listed.
     pub fn new_thread_without_project(&mut self, cx: &mut Context<Self>) {
-        self.new_thread_menu = None;
+        self.header_menu = None;
         cx.notify();
         let runtime = self.host.runtime().clone();
         let created = self
@@ -239,72 +308,141 @@ impl Sidebar {
         self.settings.save_width();
     }
 
-    /// The rows the sidebar shows, in order, with the folded groups and children left out.
+    /// The sections of the sidebar as `thread_list.*` groups and orders them, now.
+    pub fn sections(&self) -> Vec<Section> {
+        thread_list::sections(
+            &self.data,
+            &self.settings.list,
+            self.kept_unread,
+            self.selected,
+            &jiff::Zoned::now(),
+        )
+    }
+
+    /// The rows the sidebar shows, in order, with the folded groups, the children and the threads
+    /// beyond the limit per project left out.
     pub fn rows(&self) -> Vec<Row> {
-        let mut pinned = Vec::new();
-        let projects: Vec<(&Project, Vec<ThreadRow>)> = self
-            .data
-            .projects
-            .iter()
-            .map(|project| {
-                let (taken, rest) = split_pinned(&project.threads);
-                pinned.extend(taken);
-                (project, rest)
-            })
-            .collect();
-        let (taken, loose) = split_pinned(&self.data.threads);
-        pinned.extend(taken);
-        let bookmarked: Vec<ThreadRow> = self
-            .data
-            .all_threads()
-            .filter(|row| row.marks.bookmarked)
-            .cloned()
-            .collect();
+        let list = self.settings.list;
         let mut rows = Vec::new();
-        if !pinned.is_empty() {
-            rows.push(Row::Section("Pinned"));
-            if !self.settings.is_collapsed(PINNED_GROUP) {
-                self.thread_rows(&pinned, &mut rows);
+        let mut global = true;
+        for section in self.sections() {
+            let grouping = !matches!(
+                section.kind,
+                SectionKind::Pinned | SectionKind::Unread | SectionKind::Bookmarks
+            );
+            rows.push(Row::Section {
+                group: section.group.clone(),
+                label: section.label.clone(),
+                kind: section.kind,
+                global: grouping && global,
+            });
+            global &= !grouping;
+            if self.settings.is_collapsed(&section.group) {
+                continue;
             }
-        }
-        if !bookmarked.is_empty() {
-            rows.push(Row::Section("Bookmarks"));
-            if !self.settings.is_collapsed(BOOKMARKS_GROUP) {
-                rows.extend(bookmarked.into_iter().map(|mut row| {
-                    row.depth = 0;
-                    row.has_children = false;
-                    Row::Bookmark(row)
-                }));
-            }
-        }
-        if !projects.is_empty() {
-            rows.push(Row::Section("Projects"));
-            if !self.settings.is_collapsed(PROJECTS_GROUP) {
-                for (project, threads) in &projects {
-                    self.project_rows(project, threads, &mut rows);
+            let limited = list.group_by == GroupBy::Project
+                && matches!(section.kind, SectionKind::Projects | SectionKind::Threads);
+            for block in section.blocks {
+                if let Some((id, name)) = block.project {
+                    rows.push(Row::Project { id, name });
+                    if self.settings.is_collapsed(&block.group) {
+                        continue;
+                    }
                 }
-            }
-        }
-        if !self.data.threads.is_empty() {
-            rows.push(Row::Section("Threads"));
-            if !self.settings.is_collapsed(THREADS_GROUP) {
-                self.thread_rows(&loose, &mut rows);
+                if section.kind == SectionKind::Bookmarks {
+                    rows.extend(block.threads.into_iter().map(|node| {
+                        let mut row = node.row;
+                        row.depth = 0;
+                        row.has_children = false;
+                        Row::Bookmark(row)
+                    }));
+                    continue;
+                }
+                let total = block.threads.len();
+                let limit = list
+                    .threads_per_project
+                    .filter(|limit| limited && total > *limit);
+                let expanded = self.shown_all.contains(&block.group);
+                let shown = match limit {
+                    Some(limit) if !expanded => &block.threads[..limit],
+                    _ => &block.threads[..],
+                };
+                let mut flat = Vec::new();
+                thread_list::flatten(shown, 0, &mut flat);
+                self.thread_rows(&flat, &block.group, &mut rows);
+                if let Some(limit) = limit {
+                    rows.push(Row::More {
+                        group: block.group,
+                        hidden: total - limit,
+                        expanded,
+                    });
+                }
             }
         }
         rows
     }
 
-    fn project_rows(&self, project: &Project, threads: &[ThreadRow], rows: &mut Vec<Row>) {
-        rows.push(Row::Project {
-            id: project.id,
-            name: project.name.clone(),
-        });
-        if !self.settings.is_collapsed(&project.id.to_string()) {
-            self.thread_rows(threads, rows);
+    /// Shows the threads of the list beyond the limit per project, or hides them again, without
+    /// changing the setting.
+    pub fn toggle_show_more(&mut self, group: &str, cx: &mut Context<Self>) {
+        if !self.shown_all.remove(group) {
+            self.shown_all.insert(group.to_owned());
         }
+        cx.notify();
     }
 
-    fn thread_rows(&self, threads: &[ThreadRow], rows: &mut Vec<Row>) {
+    /// Moves the dragged thread to the place of `target` in their list of siblings, and keeps the
+    /// list's order in the runtime; the order becomes manual. A thread dragged onto another list
+    /// stays where it was, as the reference.
+    pub fn move_thread(
+        &mut self,
+        thread: ThreadId,
+        target: ThreadId,
+        block: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if thread == target || self.settings.list.group_by == GroupBy::Time {
+            return;
+        }
+        let Some(mut order) = self
+            .sections()
+            .iter()
+            .flat_map(|section| &section.blocks)
+            .find(|found| found.group == block)
+            .and_then(|found| thread_list::siblings(&found.threads, target))
+        else {
+            return;
+        };
+        let (Some(from), Some(to)) = (
+            order.iter().position(|id| *id == thread),
+            order.iter().position(|id| *id == target),
+        ) else {
+            return;
+        };
+        order.remove(from);
+        order.insert(to, thread);
+        for (position, id) in (0..).zip(&order) {
+            if let Some(row) = self.data.thread_mut(*id) {
+                row.marks.manual_position = Some(position);
+            }
+        }
+        if self.settings.list.sort_by != SortBy::Manual {
+            self.settings.set_sort_by(SortBy::Manual);
+        }
+        cx.notify();
+        let runtime = self.host.runtime().clone();
+        let saved = self
+            .host
+            .spawn(async move { runtime.set_thread_order(order).await });
+        cx.spawn(async move |_, _| match saved.await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => tracing::warn!(%error, "the order of the threads could not be kept"),
+            Err(error) => tracing::warn!(%error, "keeping the order of the threads stopped"),
+        })
+        .detach();
+    }
+
+    fn thread_rows(&self, threads: &[ThreadRow], block: &str, rows: &mut Vec<Row>) {
         let mut hidden: HashSet<ThreadId> = HashSet::new();
         for thread in threads {
             if let Some(parent) = thread.parent.filter(|_| thread.depth > 0)
@@ -313,7 +451,10 @@ impl Sidebar {
                 hidden.insert(thread.id);
                 continue;
             }
-            rows.push(Row::Thread(thread.clone()));
+            rows.push(Row::Thread {
+                row: thread.clone(),
+                block: block.to_owned(),
+            });
         }
     }
 
@@ -353,9 +494,10 @@ impl Sidebar {
         match read {
             Ok(Ok(data)) => {
                 if data != self.data || !self.loaded {
-                    let removed = self
-                        .selected
-                        .filter(|thread| data.thread(*thread).is_none());
+                    // A thread opened from "Archive" stays open; one that leaves the list goes.
+                    let removed = self.selected.filter(|thread| {
+                        self.data.thread(*thread).is_some() && data.thread(*thread).is_none()
+                    });
                     let neighbor =
                         removed.and_then(|thread| self.unarchived_neighbor(thread, &data));
                     if removed.is_some() {
@@ -393,7 +535,7 @@ impl Sidebar {
             .rows()
             .into_iter()
             .filter_map(|row| match row {
-                Row::Thread(row) | Row::Bookmark(row) if seen.insert(row.id) => Some(row.id),
+                Row::Thread { row, .. } | Row::Bookmark(row) if seen.insert(row.id) => Some(row.id),
                 _ => None,
             })
             .collect();
@@ -437,25 +579,43 @@ impl Sidebar {
 
     fn render_row(&self, row: Row, first: bool, cx: &Context<Self>) -> AnyElement {
         match row {
-            Row::Section(label) => self.render_section(label, first, cx),
+            Row::Section {
+                group,
+                label,
+                kind,
+                global,
+            } => self.render_section(&group, label, kind, global, first, cx),
             Row::Project { id, name } => self.render_project(id, name, cx),
-            Row::Thread(thread) => self.render_thread(thread, "thread", cx),
-            Row::Bookmark(thread) => self.render_thread(thread, "bookmark-thread", cx),
+            Row::Thread { row, block } => self.render_thread(row, "thread", Some(block), cx),
+            Row::Bookmark(thread) => self.render_thread(thread, "bookmark-thread", None, cx),
+            Row::More {
+                group, expanded, ..
+            } => Self::render_more(group, expanded, cx),
         }
     }
 
-    fn render_section(&self, label: &'static str, first: bool, cx: &Context<Self>) -> AnyElement {
-        let group = match label {
-            "Projects" => PROJECTS_GROUP,
-            "Pinned" => PINNED_GROUP,
-            "Bookmarks" => BOOKMARKS_GROUP,
-            _ => THREADS_GROUP,
+    fn render_section(
+        &self,
+        group: &str,
+        label: String,
+        kind: SectionKind,
+        global: bool,
+        first: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let creates = match kind {
+            SectionKind::Projects => Some(PROJECTS_GROUP),
+            SectionKind::Threads => Some(THREADS_GROUP),
+            _ => None,
         };
-        let creates = matches!(label, "Projects" | "Threads");
         let hover = format!("section-header-{group}");
+        let folded = group.to_owned();
         h_flex()
             .id(SharedString::from(format!("section-{group}")))
-            .debug_selector(|| format!("section-{group}"))
+            .debug_selector({
+                let group = group.to_owned();
+                move || format!("section-{group}")
+            })
             .group(hover.clone())
             .h(px(ROW_HEIGHT))
             .when(!first, |this| this.mt(px(6.)))
@@ -464,11 +624,39 @@ impl Sidebar {
             .justify_between()
             .cursor_pointer()
             .child(Label::new(label).color(Color::Muted))
-            .when(creates, |this| {
-                this.child(self.render_new_thread_button(group, Some(hover), cx))
-            })
+            .child(
+                h_flex()
+                    .gap_0p5()
+                    .when(global, |this| {
+                        this.child(self.render_filter_button(hover.clone(), cx))
+                    })
+                    .when_some(creates, |this, group| {
+                        this.child(self.render_new_thread_button(group, Some(hover), cx))
+                    }),
+            )
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.toggle_group(group, cx);
+                this.toggle_group(&folded, cx);
+            }))
+            .into_any_element()
+    }
+
+    /// "Show more" below a list cut by the limit per project, or "Show less" once shown.
+    fn render_more(group: String, expanded: bool, cx: &Context<Self>) -> AnyElement {
+        let selector = format!("more-threads-{group}");
+        h_flex()
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector)
+            .h(px(ROW_HEIGHT))
+            .pl(px(THREAD_INDENT))
+            .cursor_pointer()
+            .hover(|this| this.bg(color(style::ROW_HOVER)))
+            .child(
+                Label::new(if expanded { "Show less" } else { "Show more" })
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.toggle_show_more(&group, cx);
             }))
             .into_any_element()
     }
@@ -479,7 +667,7 @@ impl Sidebar {
         hover: Option<String>,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let menu_open = self.new_thread_menu == Some(group);
+        let menu_open = self.header_menu == Some(HeaderMenu::NewThread(group));
         div()
             .relative()
             .child(
@@ -500,7 +688,8 @@ impl Sidebar {
                             move |this, _: &ClickEvent, _, cx| {
                                 cx.stop_propagation();
                                 // Outside dismissal can run earlier during the same mouse-up.
-                                this.new_thread_menu = (!menu_open).then_some(group);
+                                this.header_menu =
+                                    (!menu_open).then_some(HeaderMenu::NewThread(group));
                                 cx.notify();
                             },
                         )),
@@ -530,7 +719,7 @@ impl Sidebar {
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    this.new_thread_menu = None;
+                    this.header_menu = None;
                     cx.notify();
                 }),
             )
@@ -592,8 +781,16 @@ impl Sidebar {
             .into_any_element()
     }
 
-    fn render_thread(&self, thread: ThreadRow, prefix: &str, cx: &Context<Self>) -> AnyElement {
+    fn render_thread(
+        &self,
+        thread: ThreadRow,
+        prefix: &str,
+        block: Option<String>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let id = thread.id;
+        let drag = block.filter(|_| self.settings.list.group_by != GroupBy::Time);
+        let title = thread.title.clone();
         let listed = prefix == "thread";
         let selected = self.selected == Some(id) && listed;
         let expanded = self.expanded.contains(&id);
@@ -664,6 +861,17 @@ impl Sidebar {
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.select(id, cx);
             }))
+            .when_some(drag, |this, block| {
+                this.on_drag(DraggedThread { thread: id, title }, |dragged, _, _, cx| {
+                    cx.new(|_| dragged.clone())
+                })
+                .drag_over::<DraggedThread>(|style, _, _, _| style.bg(color(style::ROW_HOVER)))
+                .on_drop(cx.listener(
+                    move |this, dragged: &DraggedThread, _, cx| {
+                        this.move_thread(dragged.thread, id, &block, cx);
+                    },
+                ))
+            })
             .into_any_element()
     }
 
@@ -799,42 +1007,6 @@ fn marks(thread: &ThreadRow) -> AnyElement {
         .into_any_element()
 }
 
-/// Splits a list of rows in sidebar order: the pinned threads, each with the threads below it,
-/// and the rest.
-fn split_pinned(threads: &[ThreadRow]) -> (Vec<ThreadRow>, Vec<ThreadRow>) {
-    let (mut pinned, mut rest) = (Vec::new(), Vec::new());
-    let mut under: Option<usize> = None;
-    for row in threads {
-        if let Some(depth) = under {
-            if row.depth > depth {
-                let mut moved = row.clone();
-                moved.depth -= depth;
-                pinned.push(moved);
-                continue;
-            }
-            under = None;
-        }
-        if row.marks.pinned {
-            under = Some(row.depth);
-            let mut moved = row.clone();
-            moved.depth = 0;
-            pinned.push(moved);
-        } else {
-            rest.push(row.clone());
-        }
-    }
-    mark_children(&mut pinned);
-    mark_children(&mut rest);
-    (pinned, rest)
-}
-
-fn mark_children(rows: &mut [ThreadRow]) {
-    for index in 0..rows.len() {
-        let depth = rows[index].depth;
-        rows[index].has_children = rows.get(index + 1).is_some_and(|next| next.depth > depth);
-    }
-}
-
 /// What the row says at its end: that the turn waits for the person or for the usage limit, with
 /// the time it resumes, or else the status.
 fn attention_indicator(thread: &ThreadRow) -> Option<AnyElement> {
@@ -942,6 +1114,7 @@ impl Render for Sidebar {
                     ),
             )
             .child(self.render_footer())
+            .children(self.render_filter_menu(cx))
             .when_some(self.thread_menu, |sidebar, menu| {
                 sidebar.child(deferred(
                     anchored()

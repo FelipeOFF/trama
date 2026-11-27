@@ -231,6 +231,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "thread_title_override",
         sql: include_str!("../migrations/0042_thread_title_override.sql"),
     },
+    Migration {
+        version: 43,
+        name: "thread_order",
+        sql: include_str!("../migrations/0043_thread_order.sql"),
+    },
 ];
 
 /// A versão de schema mais nova que este binário conhece.

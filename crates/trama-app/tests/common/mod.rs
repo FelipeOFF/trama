@@ -287,6 +287,37 @@ impl Env {
             .expect("the runtime lists the thread")
     }
 
+    /// Records that the person opened the thread, so it is no longer unread and stays in its
+    /// place in the sidebar, out of "Unread" (#144).
+    pub fn seen(&self, thread: ThreadId) {
+        let runtime = self.runtime().clone();
+        self.tokio
+            .block_on(
+                self.host
+                    .spawn(async move { runtime.mark_thread_opened(thread).await.unwrap() }),
+            )
+            .unwrap();
+    }
+
+    /// The thread as the runtime lists it now, with a project or without.
+    pub fn summary_anywhere(&self, thread: ThreadId) -> trama_runtime::ThreadSummary {
+        let runtime = self.runtime().clone();
+        let listed = self
+            .tokio
+            .block_on(
+                self.host
+                    .spawn(async move { runtime.instance_threads().await.unwrap() }),
+            )
+            .unwrap();
+        listed
+            .projects
+            .into_iter()
+            .flat_map(|project| project.threads)
+            .chain(listed.threads)
+            .find(|summary| summary.thread.id == thread)
+            .expect("the runtime lists the thread")
+    }
+
     /// What the thread's open turn waits for, as the runtime tells it.
     pub fn waiting_on(&self, thread: ThreadId) -> Option<trama_runtime::WaitingOn> {
         self.summary(thread).waiting_on

@@ -1,0 +1,207 @@
+//! The filter menu of the sidebar (#144, L20): the reference's `thread-list-filter`, "Filter
+//! Threads", on the header of the first section. It keeps each choice in `thread_list.*`.
+//!
+//! The reference has "Filter by" (the tags), "Owners" and "Threads Per Project" in this menu, and
+//! "Group By" and "Sort By" in the Sidebar page of its settings window. Trama has no settings
+//! window yet, so the two come first here.
+
+use gpui::{ClickEvent, Stateful, anchored, deferred};
+use ui::prelude::*;
+
+use super::{HeaderMenu, Sidebar};
+use crate::style::{self, color};
+use crate::thread_list::{GroupBy, Owners, SortBy, THREAD_LIMITS, limit_label};
+
+/// What the "Filter by" part says while the instance has no tags (#145), as the reference.
+pub const NO_TAGS: &str = "No tags yet";
+
+impl Sidebar {
+    /// Opens or closes the filter menu.
+    pub fn toggle_filter_menu(&mut self, cx: &mut Context<Self>) {
+        self.header_menu = (!self.filter_menu_open()).then_some(HeaderMenu::Filter);
+        cx.notify();
+    }
+
+    /// Whether the filter menu is open.
+    pub fn filter_menu_open(&self) -> bool {
+        self.header_menu == Some(HeaderMenu::Filter)
+    }
+
+    /// Groups the threads another way and keeps the choice.
+    pub fn set_group_by(&mut self, group_by: GroupBy, cx: &mut Context<Self>) {
+        self.settings.set_group_by(group_by);
+        cx.notify();
+    }
+
+    /// Orders the threads another way and keeps the choice.
+    pub fn set_sort_by(&mut self, sort_by: SortBy, cx: &mut Context<Self>) {
+        self.settings.set_sort_by(sort_by);
+        cx.notify();
+    }
+
+    /// Limits the top-level threads of each project, or shows them all, and keeps the choice.
+    pub fn set_threads_per_project(&mut self, limit: Option<usize>, cx: &mut Context<Self>) {
+        self.settings.set_threads_per_project(limit);
+        cx.notify();
+    }
+
+    /// Shows the threads of anyone or only the person's, and keeps the choice.
+    pub fn set_owners(&mut self, owners: Owners, cx: &mut Context<Self>) {
+        self.settings.set_owners(owners);
+        cx.notify();
+    }
+
+    pub(super) fn render_filter_button(&self, hover: String, cx: &Context<Self>) -> AnyElement {
+        let open = self.filter_menu_open();
+        div()
+            .debug_selector(|| "thread-list-filter".to_owned())
+            .child(
+                IconButton::new("thread-list-filter", IconName::Filter)
+                    .icon_size(IconSize::Small)
+                    .icon_color(Color::Muted)
+                    .toggle_state(open)
+                    .when(!open, |this| this.visible_on_hover(hover))
+                    .tooltip(ui::Tooltip::text("Filter Threads"))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        // Outside dismissal can run earlier during the same mouse-up.
+                        this.header_menu = (!open).then_some(HeaderMenu::Filter);
+                        cx.notify();
+                    })),
+            )
+            .into_any_element()
+    }
+
+    /// The open filter menu, below the top of the sidebar.
+    pub(super) fn render_filter_menu(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        if !self.filter_menu_open() {
+            return None;
+        }
+        let list = self.settings.list;
+        let menu = v_flex()
+            .id("thread-list-filter-menu")
+            .debug_selector(|| "thread-list-filter-menu".to_owned())
+            .occlude()
+            .p_1()
+            .min_w(px(200.))
+            .rounded_md()
+            .bg(color(style::ELEMENT_BACKGROUND))
+            .border_1()
+            .border_color(color(style::BORDER_VARIANT))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                if this.filter_menu_open() {
+                    this.header_menu = None;
+                }
+                cx.notify();
+            }))
+            .child(heading("Group By"))
+            .children(GroupBy::ALL.map(|group_by| {
+                option(
+                    format!("filter-group-by-{}", group_by.as_str()),
+                    group_by.label(),
+                    list.group_by == group_by,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.set_group_by(group_by, cx);
+                }))
+            }))
+            .child(separator())
+            .child(heading("Sort By"))
+            .children(SortBy::ALL.map(|sort_by| {
+                option(
+                    format!("filter-sort-by-{}", sort_by.as_str()),
+                    sort_by.label(),
+                    list.sort_by == sort_by,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.set_sort_by(sort_by, cx);
+                }))
+            }))
+            .child(separator())
+            .child(heading("Filter by"))
+            .child(
+                div()
+                    .debug_selector(|| "filter-no-tags".to_owned())
+                    .px_2()
+                    .py_0p5()
+                    .child(
+                        Label::new(NO_TAGS)
+                            .size(LabelSize::Small)
+                            .color(Color::Disabled),
+                    ),
+            )
+            .child(separator())
+            .child(heading("Owners"))
+            .children(Owners::ALL.map(|owners| {
+                option(
+                    format!("filter-owners-{}", owners.as_str()),
+                    owners.label(),
+                    list.owners == owners,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.set_owners(owners, cx);
+                }))
+            }))
+            .child(separator())
+            .child(heading("Threads Per Project"))
+            .children(THREAD_LIMITS.map(|limit| {
+                let label = limit_label(limit);
+                option(
+                    format!("filter-threads-per-project-{}", label.to_lowercase()),
+                    label,
+                    list.threads_per_project == limit,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.set_threads_per_project(limit, cx);
+                }))
+            }));
+        Some(
+            deferred(
+                anchored()
+                    .position(gpui::point(px(self.settings.width - 8.), px(28.)))
+                    .anchor(gpui::Anchor::TopRight)
+                    .child(menu),
+            )
+            .with_priority(1)
+            .into_any_element(),
+        )
+    }
+}
+
+fn heading(text: &'static str) -> impl IntoElement {
+    div()
+        .px_2()
+        .pt_1()
+        .child(Label::new(text).size(LabelSize::XSmall).color(Color::Muted))
+}
+
+fn separator() -> impl IntoElement {
+    div().my_1().h(px(1.)).bg(color(style::BORDER_VARIANT))
+}
+
+/// A choice of the menu, with a check on the one in effect.
+fn option(id: String, label: impl Into<SharedString>, checked: bool) -> Stateful<Div> {
+    let selector = if checked {
+        format!("{id}-checked")
+    } else {
+        id.clone()
+    };
+    h_flex()
+        .id(SharedString::from(id))
+        .debug_selector(move || selector)
+        .px_2()
+        .py_0p5()
+        .gap_2()
+        .justify_between()
+        .rounded_sm()
+        .cursor_pointer()
+        .hover(|row| row.bg(color(style::ROW_HOVER)))
+        .child(Label::new(label).size(LabelSize::Small))
+        .when(checked, |row| {
+            row.child(
+                Icon::new(IconName::Check)
+                    .size(IconSize::XSmall)
+                    .color(Color::Accent),
+            )
+        })
+}

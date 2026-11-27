@@ -170,7 +170,7 @@ impl Sidebar {
         bookmark: bool,
         cx: &mut Context<Self>,
     ) {
-        self.new_thread_menu = None;
+        self.header_menu = None;
         self.thread_menu = Some(ThreadMenu {
             thread,
             position,

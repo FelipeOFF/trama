@@ -13,6 +13,7 @@ mod highlight;
 mod images;
 mod markdown;
 mod sidebar;
+mod sidebar_groupings;
 mod sidebar_settings;
 mod socket;
 mod thread_menu;

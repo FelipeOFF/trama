@@ -1,0 +1,583 @@
+//! How the sidebar organizes its threads (#144, L20), as the reference's `ThreadList`.
+//!
+//! The grouping (`thread_list.group_by`), the order (`thread_list.sort_by`), the limit of threads
+//! per project and the owners shown are kept in the instance's settings, and give the sections.
+//!
+//! The "Pinned", "Unread" and "Bookmarks" sections come first, when they hold a thread. A pinned
+//! or unread thread moves there with the threads below it; a bookmarked one is listed again.
+//! "Unread" is experimental in the reference, and shows only with `unread_section` on.
+//! Then the grouping: by project ("Projects", with each workspace, and "Threads" for the threads
+//! without one), by time ("Today", "Yesterday", "This Week", the month, "Unknown date"), by state
+//! ("Active" and "Archive"), by owner (only "You" until the server exists, L27) or by tag
+//! ("Untagged" until tags exist, #145).
+
+use serde_json::Value;
+use trama_core::{ThreadId, Timestamp, WorkspaceId};
+use trama_runtime::Settings;
+
+use crate::sidebar_data::{SidebarData, ThreadRow};
+
+/// How the sidebar groups its threads, as the reference's `SidebarGrouping`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum GroupBy {
+    #[default]
+    Project,
+    Time,
+    State,
+    Owner,
+    Tag,
+}
+
+impl GroupBy {
+    pub const ALL: [Self; 5] = [
+        Self::Project,
+        Self::Time,
+        Self::State,
+        Self::Owner,
+        Self::Tag,
+    ];
+
+    /// The value in the settings file.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Project => "project",
+            Self::Time => "time",
+            Self::State => "state",
+            Self::Owner => "owner",
+            Self::Tag => "tag",
+        }
+    }
+
+    /// The text of the option, as the reference.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Project => "Project",
+            Self::Time => "Time",
+            Self::State => "State",
+            Self::Owner => "Owner",
+            Self::Tag => "Tag",
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|group| group.as_str() == text)
+    }
+}
+
+/// How the sidebar orders the threads and their child threads, as the reference's `SidebarSort`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SortBy {
+    /// The newest first, the order the sidebar had before the setting.
+    #[default]
+    Creation,
+    LastPrompted,
+    LastResponse,
+    /// The order the person dragged.
+    Manual,
+}
+
+impl SortBy {
+    pub const ALL: [Self; 4] = [
+        Self::Creation,
+        Self::LastPrompted,
+        Self::LastResponse,
+        Self::Manual,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Creation => "creation",
+            Self::LastPrompted => "last_prompted",
+            Self::LastResponse => "last_response",
+            Self::Manual => "manual",
+        }
+    }
+
+    /// The text of the option, as the reference's sidebar.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Creation => "Creation Time",
+            Self::LastPrompted => "Last Prompted",
+            Self::LastResponse => "Last Response",
+            Self::Manual => "Manual",
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|sort| sort.as_str() == text)
+    }
+
+    /// The time the thread is ordered and grouped by. The manual order has none of its own, so
+    /// the grouping by time uses the last prompt, as the reference ("Manual sorting rolls back to
+    /// Last Prompted"). A thread not yet prompted or answered counts from its creation.
+    fn time(self, row: &ThreadRow) -> Timestamp {
+        let times = row.times;
+        match self {
+            Self::Creation => times.created,
+            Self::LastPrompted | Self::Manual => times.last_prompted.unwrap_or(times.created),
+            Self::LastResponse => times.last_response.unwrap_or(times.created),
+        }
+    }
+}
+
+/// Whose threads the sidebar shows, as the reference's `SidebarOwners`. Every thread is the local
+/// person's until the server exists (L27), so both show them all.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Owners {
+    #[default]
+    Anyone,
+    Me,
+}
+
+impl Owners {
+    pub const ALL: [Self; 2] = [Self::Anyone, Self::Me];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Anyone => "anyone",
+            Self::Me => "me",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Anyone => "Anyone",
+            Self::Me => "Me",
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|owners| owners.as_str() == text)
+    }
+}
+
+/// The choices of "Threads Per Project", as the reference: a number, or `None` for "All".
+pub const THREAD_LIMITS: [Option<usize>; 5] = [Some(5), Some(10), Some(25), Some(50), None];
+
+/// The text of a limit.
+pub fn limit_label(limit: Option<usize>) -> String {
+    limit.map_or_else(|| "All".to_owned(), |limit| limit.to_string())
+}
+
+/// The value of a limit in the settings file.
+pub fn limit_value(limit: Option<usize>) -> Value {
+    limit.map_or_else(|| Value::from("all"), Value::from)
+}
+
+/// The sidebar's choices kept in `thread_list.*`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ThreadListSettings {
+    pub group_by: GroupBy,
+    pub sort_by: SortBy,
+    /// How many top-level threads each project shows before "Show more"; `None` shows all.
+    pub threads_per_project: Option<usize>,
+    pub owners: Owners,
+    /// Whether the unread threads gather in "Unread" (`unread_section`), as the reference's
+    /// experimental `native.unread_section`, off by default.
+    pub unread_section: bool,
+}
+
+/// The key of the "Unread" section, at the top of the settings file.
+pub const UNREAD_SECTION_KEY: &str = "unread_section";
+
+/// The keys of `thread_list`, as the settings file names them.
+pub const GROUP_BY_KEY: &str = "group_by";
+pub const SORT_BY_KEY: &str = "sort_by";
+pub const THREADS_PER_PROJECT_KEY: &str = "threads_per_project";
+pub const OWNERS_KEY: &str = "owners";
+
+impl ThreadListSettings {
+    /// The choices in the settings; a key that is missing or holds an unknown value gives its
+    /// default.
+    pub fn read(settings: &Settings) -> Self {
+        let text = |key: &str| {
+            settings
+                .get::<String>(&format!("thread_list.{key}"))
+                .ok()
+                .flatten()
+        };
+        let limit = settings
+            .get::<Value>(&format!("thread_list.{THREADS_PER_PROJECT_KEY}"))
+            .ok()
+            .flatten();
+        Self {
+            group_by: text(GROUP_BY_KEY)
+                .as_deref()
+                .and_then(GroupBy::parse)
+                .unwrap_or_default(),
+            sort_by: text(SORT_BY_KEY)
+                .as_deref()
+                .and_then(SortBy::parse)
+                .unwrap_or_default(),
+            threads_per_project: limit
+                .as_ref()
+                .and_then(Value::as_u64)
+                .and_then(|limit| usize::try_from(limit).ok())
+                .filter(|limit| THREAD_LIMITS.contains(&Some(*limit))),
+            owners: text(OWNERS_KEY)
+                .as_deref()
+                .and_then(Owners::parse)
+                .unwrap_or_default(),
+            unread_section: settings
+                .get::<bool>(UNREAD_SECTION_KEY)
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
+        }
+    }
+}
+
+/// Where the grouping by time puts a thread, as the reference's `TimeBucket`: the person's day,
+/// the day before, the rest of the ISO week, the month, or "Unknown date" for a time out of range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TimeBucket {
+    Today,
+    Yesterday,
+    ThisWeek,
+    /// A month before this week, the latest first.
+    Month {
+        newer: std::cmp::Reverse<(i16, i8)>,
+    },
+    Unknown,
+}
+
+impl TimeBucket {
+    /// The bucket of the time, in the zone of `now`.
+    pub fn for_timestamp(at: Timestamp, now: &jiff::Zoned) -> Self {
+        let Ok(at) = jiff::Timestamp::from_millisecond(at.as_millis()) else {
+            return Self::Unknown;
+        };
+        let date = at.to_zoned(now.time_zone().clone()).date();
+        let today = now.date();
+        if date == today {
+            return Self::Today;
+        }
+        if today.yesterday().is_ok_and(|yesterday| date == yesterday) {
+            return Self::Yesterday;
+        }
+        let (week, this_week) = (date.iso_week_date(), today.iso_week_date());
+        if (week.year(), week.week()) == (this_week.year(), this_week.week()) {
+            return Self::ThisWeek;
+        }
+        Self::Month {
+            newer: std::cmp::Reverse((date.year(), date.month())),
+        }
+    }
+
+    /// The section's title, as the reference: the month alone in this year, with the year
+    /// otherwise.
+    pub fn label(self, now: &jiff::Zoned) -> String {
+        match self {
+            Self::Today => "Today".to_owned(),
+            Self::Yesterday => "Yesterday".to_owned(),
+            Self::ThisWeek => "This Week".to_owned(),
+            Self::Month {
+                newer: std::cmp::Reverse((year, month)),
+            } => jiff::civil::Date::new(year, month, 1).map_or_else(
+                |_| "Unknown date".to_owned(),
+                |date| {
+                    let format = if year == now.date().year() {
+                        "%B"
+                    } else {
+                        "%B %Y"
+                    };
+                    date.strftime(format).to_string()
+                },
+            ),
+            Self::Unknown => "Unknown date".to_owned(),
+        }
+    }
+
+    /// The section's group, as kept in `sidebar.collapsed`.
+    pub fn group(self) -> String {
+        match self {
+            Self::Today => "today".to_owned(),
+            Self::Yesterday => "yesterday".to_owned(),
+            Self::ThisWeek => "this_week".to_owned(),
+            Self::Month {
+                newer: std::cmp::Reverse((year, month)),
+            } => format!("month-{year:04}-{month:02}"),
+            Self::Unknown => "undated".to_owned(),
+        }
+    }
+}
+
+/// A thread and the threads below it, in sidebar order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Node {
+    pub row: ThreadRow,
+    pub children: Vec<Self>,
+}
+
+/// What a section is, for its header and its rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SectionKind {
+    Pinned,
+    Unread,
+    /// Lists bookmarked threads again, flat.
+    Bookmarks,
+    /// The projects, each with a list of its own.
+    Projects,
+    /// The threads without a project, in the grouping by project.
+    Threads,
+    /// A section of another grouping.
+    Group,
+}
+
+/// A list of sibling threads with the same limit, the same fold and the same manual order: a
+/// project, or a whole section.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Block {
+    /// The workspace whose row heads the list, in "Projects".
+    pub project: Option<(WorkspaceId, String)>,
+    /// The group that folds the list and names its "Show more": the workspace id, or the
+    /// section's group.
+    pub group: String,
+    pub threads: Vec<Node>,
+}
+
+/// A section of the sidebar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Section {
+    /// The group, as kept in `sidebar.collapsed`.
+    pub group: String,
+    pub label: String,
+    pub kind: SectionKind,
+    pub blocks: Vec<Block>,
+}
+
+impl Section {
+    fn new(group: impl Into<String>, label: impl Into<String>, kind: SectionKind) -> Self {
+        Self {
+            group: group.into(),
+            label: label.into(),
+            kind,
+            blocks: Vec::new(),
+        }
+    }
+
+    fn with_list(mut self, threads: Vec<Node>) -> Self {
+        self.blocks.push(Block {
+            project: None,
+            group: self.group.clone(),
+            threads,
+        });
+        self
+    }
+
+    /// Whether the section has nothing to show: "Projects" shows its workspaces even without
+    /// threads.
+    fn is_empty(&self) -> bool {
+        match self.kind {
+            SectionKind::Projects => self.blocks.is_empty(),
+            _ => self.blocks.iter().all(|block| block.threads.is_empty()),
+        }
+    }
+}
+
+/// The sections of the sidebar, in order, for the threads and the choices.
+///
+/// `kept_unread` is the thread opened from "Unread": it stays there until the person opens
+/// another one, as the reference ("A thread returns to its usual place once you have opened it
+/// and moved on"). The open thread, `selected`, never moves into "Unread": the person is
+/// reading it.
+pub fn sections(
+    data: &SidebarData,
+    settings: &ThreadListSettings,
+    kept_unread: Option<ThreadId>,
+    selected: Option<ThreadId>,
+    now: &jiff::Zoned,
+) -> Vec<Section> {
+    let sort = settings.sort_by;
+    let mut projects: Vec<(WorkspaceId, String, Vec<Node>)> = data
+        .projects
+        .iter()
+        .map(|project| (project.id, project.name.clone(), forest(&project.threads)))
+        .collect();
+    let mut loose = forest(&data.threads);
+    let mut pinned = Vec::new();
+    let mut unread = Vec::new();
+    for list in projects
+        .iter_mut()
+        .map(|(_, _, threads)| threads)
+        .chain(std::iter::once(&mut loose))
+    {
+        pinned.extend(take(list, &|row| row.marks.pinned));
+        if settings.unread_section {
+            unread.extend(take(list, &|row| {
+                (row.unread && Some(row.id) != selected) || Some(row.id) == kept_unread
+            }));
+        }
+    }
+    let bookmarked: Vec<Node> = data
+        .all_threads()
+        .filter(|row| row.marks.bookmarked)
+        .map(|row| Node {
+            row: row.clone(),
+            children: Vec::new(),
+        })
+        .collect();
+
+    let mut sections = vec![
+        Section::new("pinned", "Pinned", SectionKind::Pinned).with_list(sorted(pinned, sort)),
+        Section::new("unread", "Unread", SectionKind::Unread).with_list(sorted(unread, sort)),
+        Section::new("bookmarks", "Bookmarks", SectionKind::Bookmarks).with_list(bookmarked),
+    ];
+    let everything = || {
+        projects
+            .iter()
+            .flat_map(|(_, _, threads)| threads.iter().cloned())
+            .chain(loose.iter().cloned())
+            .collect::<Vec<_>>()
+    };
+    match settings.group_by {
+        GroupBy::Project => {
+            let mut section = Section::new("projects", "Projects", SectionKind::Projects);
+            for (id, name, threads) in &projects {
+                section.blocks.push(Block {
+                    project: Some((*id, name.clone())),
+                    group: id.to_string(),
+                    threads: sorted(threads.clone(), sort),
+                });
+            }
+            sections.push(section);
+            sections.push(
+                Section::new("threads", "Threads", SectionKind::Threads)
+                    .with_list(sorted(loose.clone(), sort)),
+            );
+        }
+        GroupBy::Time => {
+            let mut buckets: Vec<(TimeBucket, Vec<Node>)> = Vec::new();
+            let time_sort = match sort {
+                SortBy::Manual => SortBy::LastPrompted,
+                other => other,
+            };
+            for node in sorted(everything(), time_sort) {
+                let bucket = TimeBucket::for_timestamp(time_sort.time(&node.row), now);
+                match buckets.iter_mut().find(|(known, _)| *known == bucket) {
+                    Some((_, nodes)) => nodes.push(node),
+                    None => buckets.push((bucket, vec![node])),
+                }
+            }
+            buckets.sort_by_key(|(bucket, _)| *bucket);
+            sections.extend(buckets.into_iter().map(|(bucket, nodes)| {
+                Section::new(bucket.group(), bucket.label(now), SectionKind::Group).with_list(nodes)
+            }));
+        }
+        GroupBy::State => {
+            sections.push(
+                Section::new("active", "Active", SectionKind::Group)
+                    .with_list(sorted(everything(), sort)),
+            );
+            sections.push(
+                Section::new("archive", "Archive", SectionKind::Group)
+                    .with_list(sorted(forest(&data.archived), sort)),
+            );
+        }
+        GroupBy::Owner => sections.push(
+            Section::new("you", "You", SectionKind::Group).with_list(sorted(everything(), sort)),
+        ),
+        GroupBy::Tag => sections.push(
+            Section::new("untagged", "Untagged", SectionKind::Group)
+                .with_list(sorted(everything(), sort)),
+        ),
+    }
+    sections.retain(|section| !section.is_empty());
+    sections
+}
+
+/// The trees of a list where each child thread comes right below its parent, one level deeper.
+fn forest(rows: &[ThreadRow]) -> Vec<Node> {
+    let mut nodes = Vec::new();
+    let mut next = 0;
+    while next < rows.len() {
+        let (node, after) = subtree(rows, next);
+        nodes.push(node);
+        next = after;
+    }
+    nodes
+}
+
+fn subtree(rows: &[ThreadRow], at: usize) -> (Node, usize) {
+    let depth = rows[at].depth;
+    let mut node = Node {
+        row: rows[at].clone(),
+        children: Vec::new(),
+    };
+    let mut next = at + 1;
+    while next < rows.len() && rows[next].depth > depth {
+        let (child, after) = subtree(rows, next);
+        node.children.push(child);
+        next = after;
+    }
+    (node, next)
+}
+
+/// Takes out of the trees the threads that match, each with the threads below it.
+fn take(nodes: &mut Vec<Node>, matches: &dyn Fn(&ThreadRow) -> bool) -> Vec<Node> {
+    let mut taken = Vec::new();
+    let mut kept = Vec::with_capacity(nodes.len());
+    for mut node in nodes.drain(..) {
+        if matches(&node.row) {
+            taken.push(node);
+        } else {
+            taken.extend(take(&mut node.children, matches));
+            kept.push(node);
+        }
+    }
+    *nodes = kept;
+    taken
+}
+
+/// The trees in the order of `sort`.
+///
+/// Top-level threads go newest first by its time; child threads keep the order of their creation
+/// (H11). In the manual order, the threads the person dragged follow their places, and the others
+/// keep theirs: a new top-level thread on top, a new child below its siblings.
+pub fn sorted(mut nodes: Vec<Node>, sort: SortBy) -> Vec<Node> {
+    sort_list(&mut nodes, sort, true);
+    nodes
+}
+
+fn sort_list(nodes: &mut [Node], sort: SortBy, top: bool) {
+    match sort {
+        SortBy::Manual => nodes.sort_by_key(|node| match node.row.marks.manual_position {
+            Some(position) if top => (1, position),
+            Some(position) => (0, position),
+            None if top => (0, 0),
+            None => (1, 0),
+        }),
+        _ if top => nodes.sort_by_key(|node| std::cmp::Reverse(sort.time(&node.row))),
+        _ => {}
+    }
+    for node in nodes {
+        sort_list(&mut node.children, sort, false);
+    }
+}
+
+/// The rows of the trees, each child right below its parent and one level deeper.
+pub fn flatten(nodes: &[Node], depth: usize, rows: &mut Vec<ThreadRow>) {
+    for node in nodes {
+        let mut row = node.row.clone();
+        row.depth = depth;
+        row.has_children = !node.children.is_empty();
+        rows.push(row);
+        flatten(&node.children, depth + 1, rows);
+    }
+}
+
+/// The ids of the trees, top-level threads only.
+pub fn ids(nodes: &[Node]) -> Vec<ThreadId> {
+    nodes.iter().map(|node| node.row.id).collect()
+}
+
+/// The list of siblings that holds the thread, in the block: the top-level threads or the child
+/// threads of one parent.
+pub fn siblings(nodes: &[Node], thread: ThreadId) -> Option<Vec<ThreadId>> {
+    if nodes.iter().any(|node| node.row.id == thread) {
+        return Some(ids(nodes));
+    }
+    nodes
+        .iter()
+        .find_map(|node| siblings(&node.children, thread))
+}

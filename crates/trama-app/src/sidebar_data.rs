@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use trama_core::{MergeIndicator, ThreadId, ThreadStatus, WorkspaceId};
+use trama_core::{MergeIndicator, ThreadId, ThreadStatus, Timestamp, WorkspaceId};
 use trama_runtime::{Runtime, RuntimeError, ThreadSummary, WaitingOn};
 
 /// The title of a thread that has none yet, as in the reference.
@@ -17,6 +17,9 @@ pub struct SidebarData {
     /// The threads without a project (#155), the most recent first, each child thread right below
     /// its parent.
     pub threads: Vec<ThreadRow>,
+    /// The archived threads, which only the grouping by state lists, under "Archive" (#144): the
+    /// most recent first, each child thread right below its parent.
+    pub archived: Vec<ThreadRow>,
 }
 
 /// A workspace and its threads.
@@ -35,6 +38,8 @@ pub struct Marks {
     pub pinned: bool,
     pub bookmarked: bool,
     pub merge: Option<MergeIndicator>,
+    /// The place of the thread in the order the person dragged (#144), the smallest first.
+    pub manual_position: Option<i64>,
 }
 
 /// One thread of the list.
@@ -57,6 +62,17 @@ pub struct ThreadRow {
     pub marks: Marks,
     /// Whether it has no project (#155), and so a folder of its own that deleting it removes.
     pub without_project: bool,
+    /// The times the sidebar sorts and groups it by (#144).
+    pub times: Times,
+}
+
+/// When a thread was created, last prompted and last answered: what "Sort By" orders it by and
+/// the grouping by time places it with (#144).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Times {
+    pub created: Timestamp,
+    pub last_prompted: Option<Timestamp>,
+    pub last_response: Option<Timestamp>,
 }
 
 impl SidebarData {
@@ -64,6 +80,17 @@ impl SidebarData {
     /// leaving the archived ones out.
     pub async fn load(runtime: &Runtime) -> Result<Self, RuntimeError> {
         let listed = runtime.instance_threads().await?;
+        let archived = runtime.archived_threads().await?;
+        let mut archived_rows: Vec<ThreadRow> = archived
+            .projects
+            .into_iter()
+            .flat_map(|project| rows(project.threads))
+            .collect();
+        let mut loose = rows(archived.threads);
+        for row in &mut loose {
+            row.without_project = true;
+        }
+        archived_rows.extend(loose);
         let projects = listed
             .projects
             .into_iter()
@@ -80,7 +107,11 @@ impl SidebarData {
         for row in &mut threads {
             row.without_project = true;
         }
-        Ok(Self { projects, threads })
+        Ok(Self {
+            projects,
+            threads,
+            archived: archived_rows,
+        })
     }
 
     /// Every thread of the sidebar.
@@ -91,9 +122,26 @@ impl SidebarData {
             .chain(&self.threads)
     }
 
-    /// The thread with the id, if the sidebar lists it.
+    /// The thread with the id, if the sidebar lists it, archived threads left out.
     pub fn thread(&self, id: ThreadId) -> Option<&ThreadRow> {
         self.all_threads().find(|row| row.id == id)
+    }
+
+    /// The thread with the id, archived or not, to change it in place.
+    pub fn thread_mut(&mut self, id: ThreadId) -> Option<&mut ThreadRow> {
+        self.projects
+            .iter_mut()
+            .flat_map(|project| &mut project.threads)
+            .chain(&mut self.threads)
+            .chain(&mut self.archived)
+            .find(|row| row.id == id)
+    }
+
+    /// The thread with the id, archived or not.
+    pub fn any_thread(&self, id: ThreadId) -> Option<&ThreadRow> {
+        self.all_threads()
+            .chain(&self.archived)
+            .find(|row| row.id == id)
     }
 }
 
@@ -124,8 +172,14 @@ pub fn rows(threads: impl IntoIterator<Item = ThreadSummary>) -> Vec<ThreadRow> 
                 pinned: summary.pinned,
                 bookmarked: summary.bookmarked,
                 merge: summary.merge,
+                manual_position: summary.manual_position,
             },
             without_project: false,
+            times: Times {
+                created: summary.thread.created_at,
+                last_prompted: summary.thread.last_prompted_at,
+                last_response: summary.last_response_at,
+            },
         });
     }
     rows

@@ -127,6 +127,7 @@ fn pin_and_bookmark_put_the_thread_in_their_sections_and_stay(cx: &mut gpui::Tes
     let env = Env::new();
     env.server.reply(answer("Done."));
     let other = env.answered("Other");
+    env.seen(other);
     env.server.reply(answer("Done."));
     let thread = env.answered("Check the build");
     let (window, cx) = env.open(cx);
@@ -189,6 +190,7 @@ fn rename_edits_the_title_in_the_row(cx: &mut gpui::TestAppContext) {
     let env = Env::new();
     env.server.reply(answer("Done."));
     let thread = env.answered("Check the build");
+    env.seen(thread);
     let (window, cx) = env.open(cx);
 
     choose(cx, thread, MenuItem::Rename);
