@@ -183,8 +183,19 @@ impl Sidebar {
     /// The items of the open context menu, with their texts.
     pub fn thread_menu_items(&self) -> Vec<(MenuItem, &'static str)> {
         self.thread_menu
-            .and_then(|menu| self.data.thread(menu.thread))
-            .map(MenuItem::for_thread)
+            .and_then(|menu| self.listed_thread(menu.thread))
+            .map(|row| {
+                let mut items = MenuItem::for_thread(row);
+                if self.data.thread(row.id).is_none() {
+                    items.retain(|(item, _)| {
+                        matches!(
+                            item,
+                            MenuItem::CopyOptions | MenuItem::ViewDetails | MenuItem::Delete
+                        )
+                    });
+                }
+                items
+            })
             .unwrap_or_default()
     }
 
@@ -211,7 +222,7 @@ impl Sidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(row) = self.data.thread(thread).cloned() else {
+        let Some(row) = self.listed_thread(thread).cloned() else {
             return;
         };
         if item == MenuItem::CopyOptions {
@@ -441,7 +452,7 @@ impl Sidebar {
         self.thread_menu = None;
         cx.notify();
         if option == CopyOption::Title {
-            if let Some(row) = self.data.thread(thread) {
+            if let Some(row) = self.listed_thread(thread) {
                 cx.write_to_clipboard(ClipboardItem::new_string(row.title.clone()));
             }
             return;

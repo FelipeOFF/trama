@@ -172,6 +172,7 @@ fn each_grouping_shows_the_sections_of_the_reference(cx: &mut TestAppContext) {
         SidebarSettings::load(env.settings_file()).list.group_by,
         GroupBy::Time
     );
+    assert!(!shows(cx, "thread-list-filter-menu".to_owned()));
 
     let set = |cx: &mut VisualTestContext, group_by| {
         window.update(cx, |window, cx| {
@@ -185,6 +186,18 @@ fn each_grouping_shows_the_sections_of_the_reference(cx: &mut TestAppContext) {
     assert_eq!(section_labels(&window, cx), ["Active", "Archive"]);
     assert_eq!(threads_under(&window, cx, "Active"), [today, yesterday]);
     assert_eq!(threads_under(&window, cx, "Archive"), [archived]);
+    choose(cx, &row(archived));
+    until(cx, |cx| {
+        window.read_with(cx, |window, cx| {
+            window
+                .thread_view()
+                .is_some_and(|view| view.read(cx).store().read(cx).thread() == archived)
+        })
+    });
+    let archived_row = bounds(cx, row(archived)).center();
+    cx.simulate_mouse_down(archived_row, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(archived_row, MouseButton::Right, Modifiers::none());
+    until(cx, |cx| shows(cx, "thread-menu-view-details".to_owned()));
     set(cx, GroupBy::Owner);
     assert_eq!(section_labels(&window, cx), ["You"]);
     assert_eq!(threads_under(&window, cx, "You"), [today, yesterday]);
@@ -205,6 +218,43 @@ fn each_grouping_shows_the_sections_of_the_reference(cx: &mut TestAppContext) {
         SidebarSettings::load(env.settings_file()).list.owners,
         Owners::Me
     );
+}
+
+#[gpui::test]
+fn the_grouping_can_change_with_only_pinned_threads_or_an_empty_list(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let thread = env.without_project();
+    let runtime = env.runtime().clone();
+    env.tokio
+        .block_on(env.host.spawn(async move {
+            runtime.set_thread_pinned(thread, true).await.unwrap();
+        }))
+        .unwrap();
+    std::fs::write(
+        env.settings_file(),
+        r#"{ "thread_list": { "group_by": "owner" } }"#,
+    )
+    .unwrap();
+    let (window, cx) = env.open(cx);
+    assert_eq!(section_labels(&window, cx), ["Pinned"]);
+    open_filter_menu(cx, "pinned");
+    choose(cx, "filter-group-by-tag");
+    assert_eq!(
+        SidebarSettings::load(env.settings_file()).list.group_by,
+        GroupBy::Tag
+    );
+
+    let runtime = env.runtime().clone();
+    env.tokio
+        .block_on(env.host.spawn(async move {
+            runtime.archive_thread(thread).await.unwrap();
+        }))
+        .unwrap();
+    until(cx, |cx| section_labels(&window, cx).is_empty());
+    choose(cx, "thread-list-filter");
+    until(cx, |cx| shows(cx, "thread-list-filter-menu".to_owned()));
+    choose(cx, "filter-group-by-state");
+    assert_eq!(section_labels(&window, cx), ["Archive"]);
 }
 
 #[gpui::test]

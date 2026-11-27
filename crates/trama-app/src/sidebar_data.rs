@@ -76,11 +76,9 @@ pub struct Times {
 }
 
 impl SidebarData {
-    /// Reads every workspace of the instance and its threads, and the threads without a project,
-    /// leaving the archived ones out.
+    /// Reads every workspace and the visible and archived threads in one snapshot.
     pub async fn load(runtime: &Runtime) -> Result<Self, RuntimeError> {
-        let listed = runtime.instance_threads().await?;
-        let archived = runtime.archived_threads().await?;
+        let (listed, archived) = runtime.instance_threads_with_archive().await?;
         let mut archived_rows: Vec<ThreadRow> = archived
             .projects
             .into_iter()

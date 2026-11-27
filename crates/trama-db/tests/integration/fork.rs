@@ -197,6 +197,13 @@ fn a_pending_fork_cannot_be_opened_or_unarchived() {
     ));
     let listed = env.db.list_threads(origin.workspace_id, true).unwrap();
     assert!(listed.iter().all(|thread| thread.id != fork.id));
+    let (_, visible, archived) = env.db.instance_threads_with_archive().unwrap();
+    assert!(
+        visible
+            .into_iter()
+            .chain(archived)
+            .all(|row| row.thread.id != fork.id)
+    );
     assert!(matches!(
         env.db.set_archived(fork.id, false, fork.mutation_version),
         Err(DbError::NotFound { .. })

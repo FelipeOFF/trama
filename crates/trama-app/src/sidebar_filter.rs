@@ -51,7 +51,11 @@ impl Sidebar {
         cx.notify();
     }
 
-    pub(super) fn render_filter_button(&self, hover: String, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn render_filter_button(
+        &self,
+        hover: Option<String>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let open = self.filter_menu_open();
         div()
             .debug_selector(|| "thread-list-filter".to_owned())
@@ -60,7 +64,9 @@ impl Sidebar {
                     .icon_size(IconSize::Small)
                     .icon_color(Color::Muted)
                     .toggle_state(open)
-                    .when(!open, |this| this.visible_on_hover(hover))
+                    .when_some(hover.filter(|_| !open), |this, hover| {
+                        this.visible_on_hover(hover)
+                    })
                     .tooltip(ui::Tooltip::text("Filter Threads"))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         cx.stop_propagation();
@@ -102,6 +108,7 @@ impl Sidebar {
                     list.group_by == group_by,
                 )
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.header_menu = None;
                     this.set_group_by(group_by, cx);
                 }))
             }))

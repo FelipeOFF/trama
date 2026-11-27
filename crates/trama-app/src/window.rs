@@ -167,7 +167,7 @@ impl TramaWindow {
                 return;
             }
         };
-        let Some(row) = sidebar.read(cx).data().thread(thread).cloned() else {
+        let Some(row) = sidebar.read(cx).listed_thread(thread).cloned() else {
             return;
         };
         if self
@@ -261,7 +261,7 @@ impl TramaWindow {
 
     fn refresh_thread(&mut self, sidebar: Entity<Sidebar>, cx: &mut Context<Self>) {
         let Some(open) = &mut self.thread else { return };
-        let Some(row) = sidebar.read(cx).data().thread(open.row.id).cloned() else {
+        let Some(row) = sidebar.read(cx).listed_thread(open.row.id).cloned() else {
             self.thread = None;
             cx.notify();
             return;

@@ -58,6 +58,7 @@ const UNREAD: &str = "(EXISTS (SELECT 1 FROM turns
 const LAST_RESPONSE: &str = "(SELECT max(finished_at) FROM turns WHERE turns.thread_id = {thread})";
 
 type LastTurn = (ThreadStatus, Option<Timestamp>);
+type InstanceThreadLists = (Vec<Workspace>, Vec<ListedThread>, Vec<ListedThread>);
 
 enum ReadThrough {
     Latest,
@@ -93,7 +94,9 @@ fn listed_threads(tx: &Transaction<'_>, archived: bool) -> Result<Vec<ListedThre
                     (SELECT parent_thread_id FROM thread_children WHERE thread_id = threads.id),
                     (SELECT parent_thread_id FROM thread_forks WHERE thread_id = threads.id)),
                 {unread}, {without_project}, {last_response}, {marks}
-         FROM threads WHERE archived = ?1 ORDER BY created_at DESC, id DESC"
+         FROM threads WHERE archived = ?1
+           AND NOT EXISTS (SELECT 1 FROM thread_forks WHERE thread_id = threads.id AND pending)
+         ORDER BY created_at DESC, id DESC"
     ))?;
     let rows = statement.query_map([archived], |row| {
         Ok((
@@ -357,14 +360,13 @@ impl Db {
         })
     }
 
-    /// Reads the workspaces and the archived threads, with their parents and statuses, in one
-    /// read snapshot (#144, the grouping by state).
-    pub fn archived_instance_threads(
-        &self,
-    ) -> Result<(Vec<Workspace>, Vec<ListedThread>), DbError> {
+    /// Reads visible and archived threads in the same snapshot. A thread moving between the two
+    /// lists must appear exactly once.
+    pub fn instance_threads_with_archive(&self) -> Result<InstanceThreadLists, DbError> {
         self.read(|tx| {
             Ok((
                 crate::workspaces::list_workspaces(tx)?,
+                listed_threads(tx, false)?,
                 listed_threads(tx, true)?,
             ))
         })

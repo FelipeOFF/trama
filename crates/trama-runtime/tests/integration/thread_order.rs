@@ -103,7 +103,7 @@ async fn archived_threads_are_listed_apart_from_the_visible_ones() {
 
     env.runtime.archive_thread(archived).await.unwrap();
 
-    let listed = env.runtime.archived_threads().await.unwrap();
+    let (visible, listed) = env.runtime.instance_threads_with_archive().await.unwrap();
     let ids: Vec<_> = listed
         .projects
         .iter()
@@ -112,7 +112,6 @@ async fn archived_threads_are_listed_apart_from_the_visible_ones() {
         .collect();
     assert_eq!(ids, [(archived, true)]);
     assert!(listed.threads.is_empty());
-    let visible = env.runtime.instance_threads().await.unwrap();
     let ids: Vec<_> = visible
         .projects
         .iter()

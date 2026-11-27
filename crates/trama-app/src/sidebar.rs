@@ -203,6 +203,23 @@ impl Sidebar {
         &self.data
     }
 
+    /// A thread available to open in the current grouping.
+    pub fn listed_thread(&self, thread: ThreadId) -> Option<&ThreadRow> {
+        self.listed_thread_in(&self.data, thread)
+    }
+
+    fn listed_thread_in<'a>(
+        &self,
+        data: &'a SidebarData,
+        thread: ThreadId,
+    ) -> Option<&'a ThreadRow> {
+        if self.settings.list.group_by == GroupBy::State {
+            data.any_thread(thread)
+        } else {
+            data.thread(thread)
+        }
+    }
+
     /// Whether the first read of the threads came back.
     pub const fn loaded(&self) -> bool {
         self.loaded
@@ -324,19 +341,23 @@ impl Sidebar {
     pub fn rows(&self) -> Vec<Row> {
         let list = self.settings.list;
         let mut rows = Vec::new();
-        let mut global = true;
-        for section in self.sections() {
-            let grouping = !matches!(
-                section.kind,
-                SectionKind::Pinned | SectionKind::Unread | SectionKind::Bookmarks
-            );
+        let sections = self.sections();
+        let global = sections
+            .iter()
+            .position(|section| {
+                !matches!(
+                    section.kind,
+                    SectionKind::Pinned | SectionKind::Unread | SectionKind::Bookmarks
+                )
+            })
+            .unwrap_or(0);
+        for (index, section) in sections.into_iter().enumerate() {
             rows.push(Row::Section {
                 group: section.group.clone(),
                 label: section.label.clone(),
                 kind: section.kind,
-                global: grouping && global,
+                global: index == global,
             });
-            global &= !grouping;
             if self.settings.is_collapsed(&section.group) {
                 continue;
             }
@@ -496,7 +517,8 @@ impl Sidebar {
                 if data != self.data || !self.loaded {
                     // A thread opened from "Archive" stays open; one that leaves the list goes.
                     let removed = self.selected.filter(|thread| {
-                        self.data.thread(*thread).is_some() && data.thread(*thread).is_none()
+                        self.listed_thread(*thread).is_some()
+                            && self.listed_thread_in(&data, *thread).is_none()
                     });
                     let neighbor =
                         removed.and_then(|thread| self.unarchived_neighbor(thread, &data));
@@ -628,7 +650,7 @@ impl Sidebar {
                 h_flex()
                     .gap_0p5()
                     .when(global, |this| {
-                        this.child(self.render_filter_button(hover.clone(), cx))
+                        this.child(self.render_filter_button(Some(hover.clone()), cx))
                     })
                     .when_some(creates, |this, group| {
                         this.child(self.render_new_thread_button(group, Some(hover), cx))
@@ -1104,6 +1126,7 @@ impl Render for Sidebar {
                                 .h(px(ROW_HEIGHT))
                                 .pr_1()
                                 .justify_end()
+                                .child(self.render_filter_button(None, cx))
                                 .child(self.render_new_thread_button(EMPTY_SIDEBAR, None, cx)),
                         )
                     })

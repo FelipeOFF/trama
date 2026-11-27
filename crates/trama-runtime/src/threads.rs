@@ -205,15 +205,19 @@ impl Runtime {
         Ok(self.by_project(listed))
     }
 
-    /// Lists the archived threads as [`Runtime::instance_threads`] lists the visible ones, each
-    /// under its workspace or apart without a project (#144, the grouping by state).
-    pub async fn archived_threads(&self) -> Result<InstanceThreads, RuntimeError> {
-        let listed = self
+    /// Lists the visible and archived threads, respectively, from one database snapshot.
+    pub async fn instance_threads_with_archive(
+        &self,
+    ) -> Result<(InstanceThreads, InstanceThreads), RuntimeError> {
+        let (workspaces, visible, archived) = self
             .inner
             .db
-            .run(|db| db.archived_instance_threads())
+            .run(|db| db.instance_threads_with_archive())
             .await?;
-        Ok(self.by_project(listed))
+        Ok((
+            self.by_project((workspaces.clone(), visible)),
+            self.by_project((workspaces, archived)),
+        ))
     }
 
     /// Puts the threads in the order given, the first on top, as the person dragged them in the
