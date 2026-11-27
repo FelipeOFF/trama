@@ -9,9 +9,6 @@ use crate::{CLAUDE_AGENT, ModelSpec, Runtime, RuntimeError, agents};
 /// The reference's name of an agent's own model, when the agent offers no choice.
 pub const AGENT_CONFIGURED_MODEL: &str = "Agent-configured model";
 
-/// The model an external agent runs without a choice: the Claude Agent's `default`.
-const AGENT_DEFAULT: &str = "default";
-
 /// The models of the providers and of the external agents the thread can switch to.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -71,7 +68,8 @@ impl Runtime {
         let settings = self.inner.live_settings(workspace_root.as_deref())?;
         let mut sources = Vec::new();
         for id in self.inner.providers.listed(&settings).await {
-            let source = match self.inner.providers.chat_models(&id, &settings).await? {
+            let models = self.inner.providers.chat_models(&id, &settings).await;
+            let source = match models {
                 Ok(models) => CatalogSource {
                     models: models
                         .into_iter()
@@ -89,7 +87,7 @@ impl Runtime {
                     id,
                     agent: false,
                     models: Vec::new(),
-                    failure: Some(failure.message),
+                    failure: Some(failure),
                 },
             };
             sources.push(source);
@@ -102,7 +100,7 @@ impl Runtime {
             let offered = self
                 .inner
                 .agents
-                .offered_models(&id, &root, &settings)
+                .offered_models(thread, &id, &root, &settings)
                 .await;
             let (models, failure) = match offered {
                 Ok(Some(choices)) => (
@@ -118,7 +116,7 @@ impl Runtime {
                 ),
                 Ok(None) => (
                     vec![CatalogModel {
-                        spec: ModelSpec::new(&id, AGENT_DEFAULT),
+                        spec: ModelSpec::new(&id, agents::CONFIGURED_MODEL),
                         name: AGENT_CONFIGURED_MODEL.to_owned(),
                         context_window: None,
                     }],

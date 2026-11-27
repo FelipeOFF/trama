@@ -563,18 +563,20 @@ impl Providers {
     }
 
     /// The models of the provider's catalog that converse, for the model selector (#151).
-    pub async fn chat_models(
-        &self,
-        id: &str,
-        settings: &Settings,
-    ) -> Result<Result<Vec<Model>, trama_llm::Failure>, RuntimeError> {
-        let provider = self.build(id, settings)?;
-        Ok(provider.models().await.map(|models| {
-            models
-                .into_iter()
-                .filter(|model| chats(&model.id))
-                .collect()
-        }))
+    pub async fn chat_models(&self, id: &str, settings: &Settings) -> Result<Vec<Model>, String> {
+        let provider = self
+            .build(id, settings)
+            .map_err(|error| error.to_string())?;
+        provider
+            .models()
+            .await
+            .map_err(|failure| failure.message)
+            .map(|models| {
+                models
+                    .into_iter()
+                    .filter(|model| chats(&model.id))
+                    .collect()
+            })
     }
 
     /// O provider com este id, pronto para o turno.

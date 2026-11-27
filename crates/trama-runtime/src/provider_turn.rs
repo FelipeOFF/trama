@@ -353,12 +353,14 @@ async fn begin_round(
     reload.round(context, model).await?;
     // A compaction between turns (#151) took the blocks out of the model's context as one in a
     // round does: the opening round sends them again.
+    let (thread, index) = (context.turn.thread_id, context.turn.index);
     let compacted_between_turns = opening
         && context
             .inner
-            .sessions
-            .take_compacted_between_turns(context.turn.thread_id);
-    session::start(context).await?;
+            .db
+            .run(move |db| db.follows_manual_compaction(thread, index))
+            .await?;
+    session::start(context, compacted_between_turns).await?;
     if opening {
         opened(context, compacted_between_turns).await?;
     } else if after_compaction {

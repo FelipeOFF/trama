@@ -38,6 +38,9 @@ use crate::{Instance, ModelSpec, Options, RuntimeError, Settings, SettingsError,
 /// A seção das settings com os agentes declarados.
 pub const SECTION: &str = "agents";
 
+/// The configured model when the picker cannot discover model choices before a session opens.
+pub const CONFIGURED_MODEL: &str = "default";
+
 /// Um agente ACP declarado nas settings: o comando que o sobe, os argumentos e o ambiente extra.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -267,6 +270,7 @@ impl Agents {
             Err(error) => return Ok(Some(Err(failure(&spec.provider, &error)))),
         };
         if let Some(option) = options.as_deref().and_then(model_option)
+            && spec.model != CONFIGURED_MODEL
             && !offers(option, &spec.model)
         {
             return Err(RuntimeError::UnknownModel {
@@ -283,6 +287,7 @@ impl Agents {
     /// model option or the Claude Agent is not installed.
     pub async fn offered_models(
         &self,
+        thread: ThreadId,
         provider: &str,
         checkout: &Path,
         settings: &Settings,
@@ -310,6 +315,12 @@ impl Agents {
             .session_options(checkout)
             .await
             .map_err(|error| failure(provider, &error))?;
+        let options = options.or_else(|| {
+            self.sessions()
+                .get(&thread)
+                .filter(|(owner, _)| owner == provider)
+                .map(|(_, session)| session.config_options())
+        });
         let Some(option) = options.as_deref().and_then(model_option) else {
             return Ok(None);
         };

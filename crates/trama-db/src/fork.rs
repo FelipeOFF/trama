@@ -440,5 +440,11 @@ fn copy_compactions(tx: &Transaction<'_>, origin: ThreadId, fork: ThreadId) -> R
         ),
         [fork.as_bytes()],
     )?;
+    tx.execute(
+        "INSERT INTO manual_compactions (id)
+         SELECT mapping.copy FROM manual_compactions manual
+         JOIN fork_ids mapping ON mapping.original = manual.id AND mapping.kind = 'compaction'",
+        [],
+    )?;
     Ok(())
 }

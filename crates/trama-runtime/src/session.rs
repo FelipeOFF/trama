@@ -42,9 +42,6 @@ const END_REASON: &str = "other";
 pub struct Sessions {
     started: Mutex<HashMap<ThreadId, Place>>,
     compacted: Mutex<HashSet<ThreadId>>,
-    /// The threads compacted between turns ("Compact Now", #151): their next turn resends what
-    /// the marker may have taken out of the model's context, as after a compaction in a round.
-    compacted_between_turns: Mutex<HashSet<ThreadId>>,
     /// The threads "Compact Now" is compacting.
     compacting: Mutex<HashSet<ThreadId>>,
     instructions: Mutex<HashMap<ThreadId, instruction_hooks::Seen>>,
@@ -135,34 +132,17 @@ impl Sessions {
             .insert(thread);
     }
 
-    /// Marks the thread as compacted between turns (#151): its next turn fires the
-    /// `SessionStart` with `compact` and resends the state blocks.
-    pub fn mark_compacted_between_turns(&self, thread: ThreadId) {
-        self.mark_compacted(thread);
-        self.compacted_between_turns
+    /// Claims the thread for "Compact Now"; `None` while it is being compacted already.
+    pub fn claim_compaction(&self, thread: ThreadId) -> Option<CompactionClaim<'_>> {
+        let inserted = self
+            .compacting
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(thread);
-    }
-
-    /// Takes the mark of a compaction between turns and tells whether it was there.
-    pub fn take_compacted_between_turns(&self, thread: ThreadId) -> bool {
-        self.compacted_between_turns
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&thread)
-    }
-
-    /// Claims the thread for "Compact Now"; `None` while it is being compacted already.
-    pub fn claim_compaction(&self, thread: ThreadId) -> Option<CompactionClaim<'_>> {
-        self.compacting
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(thread)
-            .then_some(CompactionClaim {
-                sessions: self,
-                thread,
-            })
+        inserted.then(|| CompactionClaim {
+            sessions: self,
+            thread,
+        })
     }
 
     /// Tira a marca da compactação nativa da thread e diz se ela estava lá.
@@ -178,7 +158,7 @@ impl Sessions {
 /// processo, com `startup` no primeiro turno dela e `resume` nos outros, e depois de uma
 /// compactação nativa, com `compact`. O hook do começo da thread vê o transcript com o prompt do
 /// turno, e o contexto dele entra antes do prompt.
-pub async fn start(context: &TurnContext) -> Result<(), RuntimeError> {
+pub async fn start(context: &TurnContext, manually_compacted: bool) -> Result<(), RuntimeError> {
     let thread = context.turn.thread_id;
     let place = Place {
         root: context.root.clone(),
@@ -195,7 +175,7 @@ pub async fn start(context: &TurnContext) -> Result<(), RuntimeError> {
         }
         fire(context, source, Spot::Start).await?;
     }
-    if context.inner.sessions.take_compacted(thread) {
+    if context.inner.sessions.take_compacted(thread) || manually_compacted {
         fire(context, "compact", Spot::End).await?;
     }
     Ok(())

@@ -4,9 +4,9 @@ use std::collections::HashMap;
 
 use rusqlite::{OptionalExtension, Transaction, params};
 use trama_core::{
-    Availability, CacheWriteSplit, Compaction, ContentBlock, Decoded, LeaseOwnerId, Message,
-    MessageId, ModelRef, MutationVersion, QueuedMessage, Role, Runner, RunnerId, RunnerKind,
-    Thread, ThreadId, ThreadStatus, Timestamp, TokenUsage, Turn, TurnId, TurnState,
+    Availability, CacheWriteSplit, Compaction, CompactionId, ContentBlock, Decoded, LeaseOwnerId,
+    Message, MessageId, ModelRef, MutationVersion, QueuedMessage, Role, Runner, RunnerId,
+    RunnerKind, Thread, ThreadId, ThreadStatus, Timestamp, TokenUsage, Turn, TurnId, TurnState,
 };
 
 use crate::compactions::{self, load_compactions};
@@ -16,7 +16,7 @@ use crate::queue::{decode_queue, enqueue, read_queue, take_queue};
 use crate::stored::{non_negative, parse, saturated, unknown};
 use crate::threads::{claim_version, load_thread};
 use crate::workspaces::availability_of;
-use crate::{Db, DbError};
+use crate::{Db, DbError, RequestUsage, usage};
 
 pub const TURN_COLUMNS: &str = "id, thread_id, turn_index, runner_id, provider_id, model_id, state, \
                             stop_reason, failure_category, failure_message, resume_at, \
@@ -944,6 +944,20 @@ impl Db {
     pub fn load_transcript(&self, thread: ThreadId) -> Result<Transcript, DbError> {
         self.transcript_snapshot(thread, |_| Ok(()))
             .map(|(transcript, ())| transcript)
+    }
+
+    /// The transcript, last measured conversation request and last manual marker in one snapshot.
+    pub fn load_context_snapshot(
+        &self,
+        thread: ThreadId,
+    ) -> Result<(Transcript, Option<RequestUsage>, Option<CompactionId>), DbError> {
+        let (transcript, (request, manual)) = self.transcript_snapshot(thread, |tx| {
+            Ok((
+                usage::latest_conversation(tx, thread)?,
+                compactions::latest_manual(tx, thread)?,
+            ))
+        })?;
+        Ok((transcript, request, manual))
     }
 
     /// Reads the transcript and queue in the same database snapshot.

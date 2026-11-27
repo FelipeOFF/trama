@@ -7,11 +7,13 @@
 //! marker goes on the thread's last turn, and the next turn opens from it: it fires the
 //! `SessionStart` with `compact` and resends the state blocks, as the round after a compaction.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 use tokio::sync::mpsc;
-use trama_core::{Compaction, CompactionMethod, HookEvent, Message, MessageId, ThreadId, Turn};
+use trama_core::{
+    Compaction, CompactionMethod, HookEvent, Message, MessageId, MutationVersion, ThreadId, Turn,
+};
 use trama_db::DbError;
 use trama_hooks::{Firing, Outcome};
 use trama_llm::CancellationToken;
@@ -40,6 +42,9 @@ pub enum CompactNowRefusal {
     /// A turn of the thread is open: its rounds compact it when they need to.
     #[error("Wait for the turn to end before compacting.")]
     TurnRunning,
+    /// The thread changed after the compaction read its messages.
+    #[error("The thread changed during compaction. Try again.")]
+    ThreadChanged,
     /// Nothing is left to replace: no messages, or the last marker covers them all.
     #[error("There are no messages available to compact.")]
     NothingToCompact,
@@ -66,14 +71,15 @@ impl Runtime {
         let Some(_claim) = inner.sessions.claim_compaction(thread) else {
             return Err(CompactNowRefusal::Compacting.into());
         };
-        let ready = ready(inner, thread).await?;
+        let (root, workspace_root) = idle_place(inner, thread).await?;
         let ThreadHooks { hooks, .. } = thread_hooks(
             inner,
             thread,
-            (ready.root.clone(), ready.workspace_root.as_deref()),
+            (root, workspace_root.as_deref()),
             discarded(),
         )
         .await?;
+        let ready = ready(inner, thread, workspace_root.as_deref()).await?;
         let jev =
             super::CompactionSettings::read(&ready.settings)?.jev(inner.providers.credentials());
         let cancel = CancellationToken::new();
@@ -93,24 +99,8 @@ impl Runtime {
             conversation: None,
             long_context: None,
         };
-        let mut done = None;
-        if let Some(jev) = &jev {
-            let compacted = billed(inner, jev, &ready.turn, job()).await?;
-            if let Compacted::Failed { message, .. } = &compacted {
-                tracing::info!(%message, "jev did not compact; the summary does");
-            } else {
-                done = Some((jev.method(), compacted));
-            }
-        }
-        let (method, compacted) = match done {
-            Some(done) => done,
-            None => (
-                Summary.method(),
-                billed(inner, &Summary, &ready.turn, job()).await?,
-            ),
-        };
-        let marker = record(inner, thread, ready.through, compacted).await?;
-        inner.sessions.mark_compacted_between_turns(thread);
+        let (method, compacted) = compact_with_fallback(inner, jev.as_ref(), job).await?;
+        let marker = record(inner, thread, ready.through, ready.version, compacted).await?;
         if let Some(hooks) = &hooks {
             let mut fields = Map::new();
             let summary = marker.content.readable_summary().map(str::to_owned);
@@ -125,42 +115,74 @@ impl Runtime {
     }
 }
 
+async fn compact_with_fallback<'a>(
+    inner: &Inner,
+    jev: Option<&super::Jev>,
+    job: impl Fn() -> Job<'a>,
+) -> Result<(CompactionMethod, Compacted), RuntimeError> {
+    if let Some(jev) = jev {
+        let compacted = billed(inner, jev, job()).await?;
+        if let Compacted::Failed { message, .. } = &compacted {
+            tracing::info!(%message, "jev did not compact; the summary does");
+        } else {
+            return Ok((jev.method(), compacted));
+        }
+    }
+    Ok((Summary.method(), billed(inner, &Summary, job()).await?))
+}
+
+/// Finds the checkout and settings root before running the hooks of an idle thread.
+async fn idle_place(
+    inner: &Inner,
+    thread: ThreadId,
+) -> Result<(PathBuf, Option<PathBuf>), RuntimeError> {
+    inner
+        .db
+        .run(move |db| {
+            let record = db.thread(thread)?;
+            if db.open_turn(thread)?.is_some() {
+                return Err(DbError::ThreadRunning {
+                    thread: thread.to_string(),
+                });
+            }
+            Ok((
+                db.checkout(record.checkout_id)?.root,
+                db.workspace_root(record.workspace_id)?,
+            ))
+        })
+        .await
+        .map_err(compaction_conflict)
+}
+
 /// What "Compact Now" compacts: the idle thread's messages through the cut, as the last markers
 /// leave them, on the thread's model.
 struct Ready {
-    root: PathBuf,
-    workspace_root: Option<PathBuf>,
     settings: Settings,
     model: TurnModel,
     /// The thread's last turn on the model, which the summary request is billed to.
     turn: Turn,
     messages: Vec<Message>,
     through: MessageId,
+    version: MutationVersion,
 }
 
 /// Reads what "Compact Now" compacts, or why there is nothing it can compact.
-async fn ready(inner: &Inner, thread: ThreadId) -> Result<Ready, RuntimeError> {
-    let (root, workspace_root, transcript) = inner
-        .db
-        .run(move |db| {
-            let record = db.thread(thread)?;
-            let root = db.checkout(record.checkout_id)?.root;
-            let workspace_root = db.workspace_root(record.workspace_id)?;
-            let idle = db.open_turn(thread)?.is_none();
-            Ok((
-                root,
-                workspace_root,
-                idle.then(|| db.load_transcript(thread)).transpose()?,
-            ))
-        })
-        .await?;
-    let transcript = transcript.ok_or(CompactNowRefusal::TurnRunning)?;
+async fn ready(
+    inner: &Inner,
+    thread: ThreadId,
+    workspace_root: Option<&Path>,
+) -> Result<Ready, RuntimeError> {
+    let transcript = inner.db.run(move |db| db.load_transcript(thread)).await?;
+    let version = transcript.thread.mutation_version;
     let last = transcript
         .turns
         .last()
         .map(|record| record.turn.clone())
         .ok_or(CompactNowRefusal::NothingToCompact)?;
-    let settings = inner.live_settings(workspace_root.as_deref())?;
+    if !last.state.is_final() {
+        return Err(CompactNowRefusal::TurnRunning.into());
+    }
+    let settings = inner.live_settings(workspace_root)?;
     let chosen = model::choose(&inner.providers, &settings, Some(last.model.clone()), None).await?;
     if agents::external(&settings, &chosen.spec.provider)? {
         return Err(CompactNowRefusal::Agent.into());
@@ -177,8 +199,6 @@ async fn ready(inner: &Inner, thread: ThreadId) -> Result<Ready, RuntimeError> {
         return Err(CompactNowRefusal::NothingToCompact.into());
     }
     Ok(Ready {
-        root,
-        workspace_root,
         settings,
         model,
         turn: Turn {
@@ -187,6 +207,7 @@ async fn ready(inner: &Inner, thread: ThreadId) -> Result<Ready, RuntimeError> {
         },
         messages: compacted.messages,
         through,
+        version,
     })
 }
 
@@ -228,6 +249,7 @@ async fn record(
     inner: &Inner,
     thread: ThreadId,
     through: MessageId,
+    version: MutationVersion,
     compacted: Compacted,
 ) -> Result<Compaction, RuntimeError> {
     let (content, measured) = match compacted {
@@ -247,16 +269,17 @@ async fn record(
     let without_usage = measured == Measured::No;
     inner
         .db
-        .write(thread, move |db, version| {
-            db.record_idle_compaction(thread, through, content.clone(), without_usage, version)
-        })
+        .run(move |db| db.record_idle_compaction(thread, through, content, without_usage, version))
         .await
-        .map_err(|error| match error {
-            RuntimeError::Db(DbError::ThreadRunning { .. }) => {
-                CompactNowRefusal::TurnRunning.into()
-            }
-            error => error,
-        })
+        .map_err(compaction_conflict)
+}
+
+fn compaction_conflict(error: RuntimeError) -> RuntimeError {
+    match error {
+        RuntimeError::Db(DbError::ThreadRunning { .. }) => CompactNowRefusal::TurnRunning.into(),
+        RuntimeError::Db(DbError::Conflict { .. }) => CompactNowRefusal::ThreadChanged.into(),
+        error => error,
+    }
 }
 
 /// The fields of the `PreCompact` besides the trigger.
@@ -282,10 +305,10 @@ fn log_notices(outcome: &Outcome) {
 async fn billed(
     inner: &Inner,
     method: &dyn Method,
-    turn: &Turn,
     job: Job<'_>,
 ) -> Result<Compacted, RuntimeError> {
     let requested_at = inner.clock.now();
+    let turn = job.turn;
     let compacted = method.compact(job).await;
     let attempts = match &compacted {
         Compacted::Done { attempts, .. }

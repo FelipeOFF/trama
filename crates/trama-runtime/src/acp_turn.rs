@@ -28,7 +28,7 @@ use trama_llm::CancellationToken;
 
 use crate::agents::{self, Kind};
 use crate::children::Children;
-use crate::claude_agent::model_option;
+use crate::claude_agent::{model_option, offers};
 use crate::external_redaction::ExternalRedaction;
 use crate::lease;
 use crate::machine::MachineNotices;
@@ -724,6 +724,9 @@ async fn apply_model(session: &Session, model: &ModelRef) -> Result<(), Failure>
     let Some(option) = model_option(&session.config_options()).cloned() else {
         return Ok(());
     };
+    if model == agents::CONFIGURED_MODEL && !offers(&option, model) {
+        return Ok(());
+    }
     if let ConfigValue::Select { current_value, .. } = &option.value
         && current_value == model
     {

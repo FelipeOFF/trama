@@ -229,7 +229,6 @@ async fn compact_now_summarizes_the_idle_thread_and_the_use_falls() {
         .unwrap()
         .used
         .unwrap();
-    env.clock.advance(1_000);
     server.reply(summary("<summary>The project was explained.</summary>"));
 
     let method = env.runtime.compact_now(thread).await.unwrap();
@@ -254,8 +253,9 @@ async fn compact_now_summarizes_the_idle_thread_and_the_use_falls() {
     assert_eq!(after.breakdown.assistant_prose, 0, "{after:?}");
 
     server.reply(answer("Done.", 12, 3));
+    let reopened = env.other_runtime(&server, |options| options).await;
     finish(
-        env.runtime
+        reopened
             .prompt_thread(thread, Prompt::text("Go on"))
             .await
             .unwrap()
@@ -317,6 +317,57 @@ async fn compact_now_refuses_what_it_cannot_compact() {
     assert!(
         matches!(refusal(failed), CompactNowRefusal::Failed { .. }),
         "a failed summary is a refusal"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_compaction_is_refused_and_an_intervening_turn_invalidates_the_summary() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let thread = answered(&env, &server, 30_000, 2_000).await;
+    let release = Arc::new(Notify::new());
+    let mut held = summary("<summary>Stale.</summary>");
+    held.body
+        .insert(0, common::Piece::Wait(Arc::clone(&release)));
+    server.reply(held);
+    let runtime = env.runtime.clone();
+    let compacting = tokio::spawn(async move { runtime.compact_now(thread).await });
+    tokio::time::timeout(common::PATIENCE, async {
+        while server.requests().len() < 2 {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let duplicate = env.runtime.compact_now(thread).await.unwrap_err();
+    assert_eq!(refusal(duplicate), CompactNowRefusal::Compacting);
+
+    server.reply(answer("New answer.", 120, 8));
+    finish(
+        env.runtime
+            .prompt_thread(thread, Prompt::text("Go on"))
+            .await
+            .unwrap()
+            .started()
+            .unwrap(),
+    )
+    .await;
+    release.notify_one();
+    let stale = compacting.await.unwrap().unwrap_err();
+    assert_eq!(refusal(stale), CompactNowRefusal::ThreadChanged);
+    assert_eq!(
+        env.runtime.context_usage(thread).await.unwrap().used,
+        Some(128)
+    );
+    assert!(
+        env.runtime
+            .transcript(thread)
+            .await
+            .unwrap()
+            .turns
+            .iter()
+            .all(|record| record.compactions.is_empty())
     );
 }
 
@@ -420,4 +471,43 @@ async fn compact_now_leaves_a_thread_of_an_external_agent_to_the_agent() {
     assert_eq!(refusal(refused), CompactNowRefusal::Agent);
     let usage = env.runtime.context_usage(thread).await.unwrap();
     assert_eq!(usage.window, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_configured_agent_model_uses_the_session_choice_and_reports_its_context() {
+    let server = TestServer::start().await;
+    let mut option = model_option("opus");
+    option["options"] = json!([{ "value": "opus", "name": "Opus" }]);
+    let fake = FakeAgent::new([Script::handshake()
+        .new_session("sess-1", &[option])
+        .accept_prompt()
+        .chunk("sess-1", "msg-1", "Done.")
+        .update(
+            "sess-1",
+            json!({"sessionUpdate": "usage_update", "used": 2_500, "size": 100_000}),
+        )
+        .idle("sess-1", "end_turn")]);
+    let env = Env::with_agent(&server, &fake).await;
+    let thread = answered(&env, &server, 12, 3).await;
+    let catalog = env.runtime.model_catalog(thread).await.unwrap();
+    let configured = catalog.sources[1].models[0].spec.clone();
+
+    let (_, outcome) = finish(
+        env.runtime
+            .prompt_thread(thread, Prompt::text("Go on").with_model(configured))
+            .await
+            .unwrap()
+            .started()
+            .unwrap(),
+    )
+    .await;
+
+    assert!(matches!(
+        outcome.turn.state,
+        trama_core::TurnState::Completed { .. }
+    ));
+    let usage = env.runtime.context_usage(thread).await.unwrap();
+    assert_eq!((usage.used, usage.window), (Some(2_500), Some(100_000)));
+    let updated = env.runtime.model_catalog(thread).await.unwrap();
+    assert_eq!(updated.sources[1].models[0].spec.model, "opus");
 }
