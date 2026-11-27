@@ -439,8 +439,11 @@ impl Catalog {
     }
 }
 
-/// The land skill Trama ships (L16): commit, push, pull request and the wait for CI, ending with
-/// the `<land-result>` block. The Merge button runs it when no skill of the catalog has the role.
+/// The land skill Trama ships (L16, L60).
+///
+/// It commits, pushes, opens a pull request, waits for CI and merges the pull request into the
+/// target, ending with the `<land-result>` block. The Merge button runs it when no skill of the
+/// catalog has the role.
 pub fn builtin_land_skill() -> Skill {
     let mut catalog = Catalog::default();
     catalog.parse(

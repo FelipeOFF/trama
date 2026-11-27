@@ -1,6 +1,6 @@
 ---
 name: trama-land
-description: Lands the changes of a thread on its target branch, with a commit, a push, a pull request and the wait for CI.
+description: Lands the changes of a thread on its target branch, with a commit, a push, a pull request, the wait for CI and the merge of the pull request.
 user-invocable: false
 disable-model-invocation: true
 metadata:
@@ -26,17 +26,22 @@ on the target branch, then report the result.
    linter and tests, when it documents them, and fix what they find.
 4. **Push.** Push the branch to the remote. Never force-push and never rewrite published history.
 5. **Open a pull request** against the target, with `gh pr create` or the forge's own CLI, with a
-   title from the commit and a body that says what changed and why. If the repository has no
-   forge CLI or no remote that takes pull requests, skip this step and say so.
+   title from the commit and a body that says what changed and why. If the repository has a
+   remote but no forge CLI or no remote that takes pull requests, the change cannot land: report
+   `failed` with that reason.
 6. **Wait for CI.** Follow the checks of the pull request (`gh pr checks --watch`) until they pass
    or fail. If a check fails because of the change, fix it, commit, push and wait again. Stop
-   after three attempts.
-7. **Without a remote**, land the change on the original folder instead: commit, then call the
+   after three attempts: CI failed, so report `failed`.
+7. **Merge the pull request** into the target once CI is green, with `gh pr merge` (or the
+   forge's own command) in the repository's merge style, and wait until the forge says it is
+   merged. Fetch the target and take the commit of the target that carries the change. If the
+   merge does not happen, because of a conflict, a failed or missing required check, or because
+   the pull request was refused or closed, report `failed` with the reason.
+8. **Without a remote**, land the change on the original folder instead: commit, then call the
    `merge_checkout` tool, which merges this copy into the checkout it came from. A conflict stays
    as git leaves it: report `failed` and list the files.
 
-Ask before anything destructive. Do not merge the pull request yourself unless the conversation
-asks for it.
+Ask before anything destructive. The work is done only when the change is on the target.
 
 ## Report
 
@@ -46,10 +51,12 @@ End your last message with one `land-result` block, on its own line, and nothing
 <land-result outcome="landed" target="main" commit="<short sha>" ci-status="passed" />
 ```
 
-- `outcome`: `landed` when the change reached the target or its pull request is open with CI
-  green; `failed` otherwise.
+- `outcome`: `landed` only when the change is on the target: the pull request is merged into it,
+  or, without a remote, `merge_checkout` merged it into the original checkout. `failed`
+  otherwise, such as when CI failed, when there is a conflict, or when the pull request was
+  refused or could not be merged; say why in the message before the block.
 - `target`: the branch the change went to.
-- `commit`: the short SHA of the commit that carries the change, when there is one.
+- `commit`: the short SHA of the commit of the target that carries the change, when there is one.
 - `ci-status`: `passed`, `failed`, `pending` or `none` when the repository has no CI.
 
 The thread you came from shows this block, so keep the values exact.

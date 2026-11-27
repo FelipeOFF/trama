@@ -126,6 +126,17 @@ fn merge_lists_the_land_skills_of_the_project(cx: &mut TestAppContext) {
     until(cx, |cx| {
         shows(cx, format!("thread-land-result-{origin}-failed"))
     });
+    let view = open_thread(&window, origin, cx);
+    until(cx, |cx| shows(cx, "land-result-failed".to_owned()));
+    let shown = document(&view, cx);
+    assert!(
+        shown.ends_with("Merge Failed · main · CI failed"),
+        "{shown}"
+    );
+    assert!(
+        !shown.contains("Merged changes into"),
+        "a land that did not reach main never says it merged (L60)"
+    );
 }
 
 #[gpui::test]

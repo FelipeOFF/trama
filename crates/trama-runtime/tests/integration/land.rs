@@ -212,6 +212,12 @@ async fn a_project_skill_marked_land_is_found_and_runs_and_a_failure_shows_as_fa
     let requests = sent(&scene);
     assert!(requests.contains("Ship with the release train."));
     assert!(!requests.contains("Write notes."));
+    assert!(
+        requests.contains(
+            "Report `landed` only when the change is on the target branch, merged into it"
+        ),
+        "every land skill gets the rule of L60"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -603,3 +603,23 @@ fn trama_ships_its_own_land_skill() {
         );
     }
 }
+
+#[test]
+fn the_built_in_skill_lands_only_once_the_pull_request_is_merged_into_the_target() {
+    let body = builtin_land_skill().body;
+
+    for step in [
+        "gh pr merge",
+        "`landed` only when the change is on the target",
+        "the commit of the target",
+        "CI failed",
+        "conflict",
+        "the pull request was refused",
+    ] {
+        assert!(body.contains(step), "the built-in skill misses {step:?}");
+    }
+    assert!(
+        !body.contains("Do not merge the pull request yourself"),
+        "the skill merges the pull request itself (L60)"
+    );
+}

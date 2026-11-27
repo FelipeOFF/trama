@@ -7,6 +7,9 @@
 //! fork's agent in the first prompt, as the reference's "The application has attached the following
 //! agent skill", with the protocol of the `<land-result>` block.
 //!
+//! The land is done only when the change is on the target branch (L60): the skill reports
+//! `landed` once the pull request is merged, with the target's commit, and `failed` otherwise.
+//!
 //! When a turn of a land thread ends, the last `<land-result>` block of its replies is kept on the
 //! thread the fork came from, which shows it, and sets that thread's merge indicator (#143):
 //! "Merged Changes" when it landed and "Failed to Merge Changes" when it failed. A turn without
@@ -30,7 +33,8 @@ pub const CREATE_MERGE_SKILL_PROMPT: &str = "Help me create a merge skill for th
 Propose how it should work and ask for my approval before creating it. Don't merge any changes \
 yet.\n\nThe Merge button discovers skills whose frontmatter contains `metadata: { trama-action: \
 land }`. Put the skill in `.trama/skills/<name>/SKILL.md` of the project. It usually commits, \
-pushes, opens a pull request and waits for CI, and it ends with a `<land-result \
+pushes, opens a pull request, waits for CI and merges the pull request, and it reports \
+`landed` only once the change is on the target branch. It ends with a `<land-result \
 outcome=\"landed|failed\" target=… commit=… ci-status=…>` block. Once the person approves the \
 skill, install only the skill files in the project. This checkout inherits the parent thread's \
 work, so prepare a patch containing only the skill files and ask the person to apply it if you \
@@ -156,7 +160,10 @@ fn land_prompt(skill: &Skill) -> String {
     prompt.push_str(
         "When you finish, end your last message with a `<land-result outcome=\"landed|failed\" \
          target=… commit=… ci-status=…>` block on its own line. It goes back to the thread this \
-         one came from.",
+         one came from. Report `landed` only when the change is on the target branch, merged into it \
+         (for a pull request, once it is merged), and give the commit of the target that carries it. \
+         Report `failed` when it did not get there, such as when CI failed, a conflict stopped the \
+         merge or the pull request was refused, and say why before the block.",
     );
     prompt
 }
