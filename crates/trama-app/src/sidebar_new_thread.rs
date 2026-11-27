@@ -74,13 +74,18 @@ impl Sidebar {
 
     /// The menu of the "New Thread" button: "New Thread in", with the projects, in the sidebar's
     /// order, and "No Project".
-    pub(super) fn render_new_thread_menu(&self, cx: &Context<Self>) -> impl IntoElement {
+    pub(super) fn render_new_thread_menu(
+        &self,
+        max_height: Pixels,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let projects = self.data.projects.iter().map(|project| {
             let id = project.id;
             let selector = format!("new-thread-project-{id}");
             h_flex()
                 .id(SharedString::from(selector.clone()))
                 .debug_selector(move || selector)
+                .flex_none()
                 .px_2()
                 .py_0p5()
                 .gap_2()
@@ -109,6 +114,8 @@ impl Sidebar {
             .p_1()
             .min_w(px(160.))
             .max_w(px(280.))
+            .max_h(max_height)
+            .overflow_y_scroll()
             .rounded_md()
             .bg(color(style::ELEMENT_BACKGROUND))
             .border_1()
@@ -123,6 +130,7 @@ impl Sidebar {
             .child(
                 div()
                     .debug_selector(|| "new-thread-in".to_owned())
+                    .flex_none()
                     .px_2()
                     .py_0p5()
                     .child(
@@ -136,6 +144,7 @@ impl Sidebar {
                 h_flex()
                     .id("new-thread-no-project")
                     .debug_selector(|| "new-thread-no-project".to_owned())
+                    .flex_none()
                     .px_2()
                     .py_0p5()
                     .gap_2()

@@ -718,7 +718,13 @@ impl Sidebar {
         })
     }
 
-    fn render_row(&self, row: Row, first: bool, cx: &Context<Self>) -> AnyElement {
+    fn render_row(
+        &self,
+        row: Row,
+        first: bool,
+        menu_height: Pixels,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         match row {
             Row::Section {
                 group,
@@ -726,7 +732,14 @@ impl Sidebar {
                 kind,
                 global,
                 color,
-            } => self.render_section(&group, (label, color), kind, global, first, cx),
+            } => self.render_section(
+                &group,
+                (label, color),
+                kind,
+                global,
+                (first, menu_height),
+                cx,
+            ),
             Row::Project { id, name } => self.render_project(id, name, cx),
             Row::Thread { row, block } => self.render_thread(row, "thread", Some(block), cx),
             Row::Bookmark(thread) => self.render_thread(thread, "bookmark-thread", None, cx),
@@ -748,7 +761,7 @@ impl Sidebar {
         (label, tag): (String, Option<trama_core::TagColor>),
         kind: SectionKind,
         global: bool,
-        first: bool,
+        (first, menu_height): (bool, Pixels),
         cx: &Context<Self>,
     ) -> AnyElement {
         let creates = match kind {
@@ -792,7 +805,12 @@ impl Sidebar {
                         this.child(self.render_filter_button(Some(hover.clone()), cx))
                     })
                     .when_some(creates, |this, group| {
-                        this.child(self.render_new_thread_button(group, Some(hover), cx))
+                        this.child(self.render_new_thread_button(
+                            group,
+                            Some(hover),
+                            menu_height,
+                            cx,
+                        ))
                     }),
             )
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -858,6 +876,7 @@ impl Sidebar {
         &self,
         group: &'static str,
         hover: Option<String>,
+        menu_height: Pixels,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let menu_open = self.header_menu == Some(HeaderMenu::NewThread(group));
@@ -892,7 +911,7 @@ impl Sidebar {
                 this.child(deferred(
                     anchored()
                         .anchor(gpui::Anchor::TopRight)
-                        .child(self.render_new_thread_menu(cx)),
+                        .child(self.render_new_thread_menu(menu_height, cx)),
                 ))
             })
     }
@@ -1250,6 +1269,7 @@ impl Render for Sidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = self.rows();
         let overlay = self.render_overlay(window, cx);
+        let menu_height = window.viewport_size().height * 0.75;
         v_flex()
             .size_full()
             .bg(color(style::SIDEBAR_BACKGROUND))
@@ -1267,7 +1287,12 @@ impl Render for Sidebar {
                                 .pr_1()
                                 .justify_end()
                                 .child(self.render_filter_button(None, cx))
-                                .child(self.render_new_thread_button(EMPTY_SIDEBAR, None, cx)),
+                                .child(self.render_new_thread_button(
+                                    EMPTY_SIDEBAR,
+                                    None,
+                                    menu_height,
+                                    cx,
+                                )),
                         )
                     })
                     .when(
@@ -1287,7 +1312,7 @@ impl Render for Sidebar {
                     .children(
                         rows.into_iter()
                             .enumerate()
-                            .map(|(index, row)| self.render_row(row, index == 0, cx)),
+                            .map(|(index, row)| self.render_row(row, index == 0, menu_height, cx)),
                     ),
             )
             .child(self.render_footer())

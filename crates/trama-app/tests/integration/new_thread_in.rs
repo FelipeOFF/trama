@@ -7,7 +7,10 @@
 
 use std::path::PathBuf;
 
-use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext};
+use gpui::{
+    Entity, Modifiers, MouseButton, ScrollDelta, ScrollEvent, ScrollSource, TestAppContext,
+    TouchPhase, VisualTestContext, point, px,
+};
 use trama_app::{ThreadView, TramaWindow};
 use trama_core::{ThreadId, WorkspaceId};
 
@@ -120,6 +123,34 @@ fn with_one_project_the_menu_has_it_and_no_project(cx: &mut TestAppContext) {
 
     assert!(shows(cx, choice(project)));
     assert!(shows(cx, "new-thread-no-project".to_owned()));
+}
+
+#[gpui::test]
+fn a_long_project_menu_scrolls_to_no_project(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let projects: Vec<_> = (0..60)
+        .map(|i| add_project(&env, env.dir.path().join(format!("project-{i}"))))
+        .collect();
+    let (window, cx) = env.open(cx);
+    until(cx, |cx| listed(&window, cx).len() == projects.len());
+
+    open_new_thread_menu(cx);
+    let menu = bounds(cx, "new-thread-menu".to_owned());
+    let last = "new-thread-no-project".to_owned();
+    assert!(bounds(cx, last.clone()).origin.y > menu.bottom());
+
+    cx.simulate_event(ScrollEvent {
+        position: menu.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-4000.))),
+        modifiers: Modifiers::none(),
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::Pointer,
+    });
+    until(cx, |cx| bounds(cx, last.clone()).bottom() <= menu.bottom());
+    let item = bounds(cx, last).center();
+    cx.simulate_click(item, Modifiers::none());
+    until(cx, |cx| open_thread(&window, cx).is_some());
+    assert!(!shows(cx, "new-thread-menu".to_owned()));
 }
 
 #[gpui::test]
