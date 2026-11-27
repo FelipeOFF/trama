@@ -1022,6 +1022,7 @@ impl Sidebar {
             )
             .children(tag_dots)
             .children(marks)
+            .children(background_terminals(&thread))
             .children(indicator)
             .when(thread.unread && !selected, |this| {
                 this.child(
@@ -1186,6 +1187,38 @@ fn marks(thread: &ThreadRow) -> AnyElement {
             )
         })
         .into_any_element()
+}
+
+/// The thread's terminals in the background (#146), as the reference's
+/// `thread-background-terminals-status`: the terminal icon, with "1 background terminal running"
+/// on hover.
+fn background_terminals(thread: &ThreadRow) -> Option<AnyElement> {
+    let count = thread.background_terminals;
+    if count == 0 {
+        return None;
+    }
+    let id = thread.id;
+    Some(
+        h_flex()
+            .id(SharedString::from(format!("background-terminals-{id}")))
+            .debug_selector(move || format!("thread-background-terminals-status-{id}-{count}"))
+            .flex_none()
+            .gap_0p5()
+            .child(
+                Icon::new(IconName::Terminal)
+                    .size(IconSize::XSmall)
+                    .color(Color::Muted),
+            )
+            .when(count > 1, |this| {
+                this.child(
+                    Label::new(count.to_string())
+                        .size(LabelSize::XSmall)
+                        .color(Color::Muted),
+                )
+            })
+            .tooltip(ui::Tooltip::text(crate::terminal::background_label(count)))
+            .into_any_element(),
+    )
 }
 
 /// What the row says at its end: that the turn waits for the person or for the usage limit, with

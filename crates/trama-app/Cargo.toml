@@ -9,6 +9,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The emulator of the inline terminals (#146).
+alacritty_terminal.workspace = true
 # The fonts (IBM Plex Sans and Lilex) and icons the Zed crates look up by path.
 assets.workspace = true
 component.workspace = true

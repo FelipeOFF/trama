@@ -15,6 +15,7 @@ pub mod sidebar;
 pub mod sidebar_data;
 pub mod sidebar_settings;
 pub mod style;
+pub mod terminal;
 pub mod thread_details;
 pub mod thread_export;
 pub mod thread_list;
@@ -75,6 +76,8 @@ mod app_actions {
             CancelGeneration,
             /// Opens the web link at the cursor in the transcript.
             OpenLinkAtCursor,
+            /// Create Inline Terminal: opens a shell in the transcript, in the thread's checkout.
+            OpenInteractiveShell,
             SubmitRequestForm,
             FocusNextRequestField,
             FocusPreviousRequestField,
@@ -83,9 +86,9 @@ mod app_actions {
 }
 use app_actions::OpenLinkAtCursor;
 pub use app_actions::{
-    CancelGeneration, MarkAllInboxNotificationsRead, NewEmptyThread, Quit, SendMessage,
-    SendMessageToFork, ShowAllInboxNotifications, ShowUnreadInboxNotifications, ToggleInbox,
-    ToggleSidebar,
+    CancelGeneration, MarkAllInboxNotificationsRead, NewEmptyThread, OpenInteractiveShell, Quit,
+    SendMessage, SendMessageToFork, ShowAllInboxNotifications, ShowUnreadInboxNotifications,
+    ToggleInbox, ToggleSidebar,
 };
 use app_actions::{FocusNextRequestField, FocusPreviousRequestField, SubmitRequestForm};
 

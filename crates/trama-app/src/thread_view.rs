@@ -40,11 +40,20 @@ use crate::highlight;
 use crate::markdown::{Preview, caret_line, preview_sections, web_link_at};
 use crate::request_form::RequestForm;
 use crate::style::{self, color};
+use crate::terminal::{
+    InlineTerminal, InlineTerminalEvent, RUNNING_TERMINALS, TERMINAL_ROWS, ThreadTerminals,
+    ThreadTerminalsEvent,
+};
 use crate::thread_store::{STALE_EDIT, ThreadStore};
 use crate::transcript::{Action, ActionKind, Block, Document, OUTPUT_LINES, located_entries};
-use crate::{CancelGeneration, OpenLinkAtCursor, SendMessage, SendMessageToFork};
+use crate::{
+    CancelGeneration, OpenInteractiveShell, OpenLinkAtCursor, SendMessage, SendMessageToFork,
+};
 use trama_core::MessageId;
+use trama_runtime::TerminalId;
 
+/// Rows of the transcript an inline terminal takes: its screen, its header and the padding.
+const TERMINAL_BLOCK_ROWS: u32 = TERMINAL_ROWS as u32 + 1;
 /// Rows taken by a rendered heading, so its larger text fits.
 const HEADING_ROWS: u32 = 2;
 /// Width of a request's card, as the column of the transcript.
@@ -151,6 +160,12 @@ pub struct ThreadView {
     send_menu_open: bool,
     /// The menu of the transcript a right click opened, with the message clicked (#142).
     thread_menu: Option<ThreadMenu>,
+    /// The thread's inline terminals (#146), the ones the transcript shows and the composer bar's
+    /// menu of them.
+    terminals: Entity<ThreadTerminals>,
+    inline_terminals: Vec<TerminalId>,
+    terminal_events: HashMap<TerminalId, Subscription>,
+    terminal_menu_open: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -207,7 +222,21 @@ impl ThreadView {
         let draft = cx.new(|cx| Buffer::local("", cx));
         let multibuffer = cx.new(|_| MultiBuffer::without_headers(Capability::ReadWrite));
         let editor = cx.new(|cx| transcript_editor(multibuffer.clone(), window, cx));
+        let terminals = store.read(cx).terminals().clone();
         let subscriptions = vec![
+            cx.observe_in(&terminals, window, |this, _, window, cx| {
+                this.sync_terminals(window, cx);
+            }),
+            cx.subscribe_in(
+                &terminals,
+                window,
+                |this, _, event, window, cx| match event {
+                    ThreadTerminalsEvent::Opened(terminal) => {
+                        this.sync_terminals(window, cx);
+                        window.focus(&terminal.focus_handle(cx), cx);
+                    }
+                },
+            ),
             cx.subscribe_in(&editor, window, Self::on_editor_event),
             cx.observe_in(&store, window, |this, _, window, cx| {
                 this.sync_history(window, cx);
@@ -242,8 +271,13 @@ impl ThreadView {
             send_with_modifier,
             send_menu_open: false,
             thread_menu: None,
+            terminals,
+            inline_terminals: Vec::new(),
+            terminal_events: HashMap::new(),
+            terminal_menu_open: false,
             _subscriptions: subscriptions,
         };
+        this.sync_terminals(window, cx);
         this.set_thread_menu(cx);
         this.set_excerpts(cx);
         this.sync_history(window, cx);
@@ -448,6 +482,11 @@ impl ThreadView {
                 if view.editing.is_some() || !view.editor.focus_handle(cx).is_focused(window) {
                     return;
                 }
+                if opens_shell(event) && view.caret_at_draft_line_start(cx) {
+                    cx.stop_propagation();
+                    view.open_terminal(cx);
+                    return;
+                }
                 let selections = view.selection_offsets(cx);
                 let history = view.document.text.len();
                 let prompt = selections.first().and_then(|first| {
@@ -494,6 +533,139 @@ impl ThreadView {
                 .with_prompt_text(&editing.range, &self.edited.read(cx).text()),
             None => self.document.clone(),
         }
+    }
+
+    /// The thread's inline terminals (#146).
+    pub const fn terminals(&self) -> &Entity<ThreadTerminals> {
+        &self.terminals
+    }
+
+    /// Moves the focus to the composer, as a click on it does.
+    pub fn focus_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.editor.focus_handle(cx), cx);
+    }
+
+    /// Opens a shell in the transcript ("Create Inline Terminal", or `!` at the start of a
+    /// composer line), which takes the focus once it runs.
+    pub fn open_terminal(&mut self, cx: &mut Context<Self>) {
+        self.thread_menu = None;
+        self.terminals.update(cx, ThreadTerminals::open);
+        cx.notify();
+    }
+
+    /// Whether the caret is at the start of a line of the draft, with nothing selected: where
+    /// a `!` opens a shell, as the reference's `OpenInteractiveShellAtLineStart`.
+    fn caret_at_draft_line_start(&self, cx: &App) -> bool {
+        let selections = self.selection_offsets(cx);
+        let [selection] = selections.as_slice() else {
+            return false;
+        };
+        if selection.start != selection.end {
+            return false;
+        }
+        let Some(offset) = self.caret_in_draft(cx) else {
+            return false;
+        };
+        let draft = self.draft_text(cx);
+        draft
+            .get(..offset)
+            .is_some_and(|before| before.is_empty() || before.ends_with('\n'))
+    }
+
+    /// Follows the thread's terminals: the transcript shows the inline ones, and the focus goes
+    /// back to the composer when one releases it.
+    fn sync_terminals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let terminals = self.terminals.read(cx);
+        let all: Vec<Entity<InlineTerminal>> = terminals.all().to_vec();
+        let inline: Vec<TerminalId> = terminals
+            .inline(cx)
+            .iter()
+            .map(|terminal| terminal.read(cx).id())
+            .collect();
+        self.terminal_events
+            .retain(|id, _| all.iter().any(|terminal| terminal.read(cx).id() == *id));
+        for terminal in all {
+            let id = terminal.read(cx).id();
+            if self.terminal_events.contains_key(&id) {
+                continue;
+            }
+            let subscription =
+                cx.subscribe_in(
+                    &terminal,
+                    window,
+                    |this, _, event, window, cx| match event {
+                        InlineTerminalEvent::Released => {
+                            window.focus(&this.editor.focus_handle(cx), cx);
+                            cx.notify();
+                        }
+                    },
+                );
+            self.terminal_events.insert(id, subscription);
+        }
+        if inline != self.inline_terminals {
+            self.inline_terminals = inline;
+            self.rendered = None;
+            self.render_markdown(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Whether the composer bar's menu of the thread's terminals is open.
+    pub const fn terminal_menu_open(&self) -> bool {
+        self.terminal_menu_open
+    }
+
+    /// Opens or closes the composer bar's menu of the thread's terminals.
+    pub fn toggle_terminal_menu(&mut self, cx: &mut Context<Self>) {
+        self.terminal_menu_open = !self.terminal_menu_open;
+        cx.notify();
+    }
+
+    /// "Bring Inline": the terminal comes back to the transcript and takes the focus.
+    pub fn bring_terminal_inline(
+        &mut self,
+        id: TerminalId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.terminal_menu_open = false;
+        self.terminals.read(cx).set_background(id, false);
+        self.focus_terminal(id, window, cx);
+    }
+
+    /// "Scroll to Terminal": the transcript shows the terminal, which takes the focus.
+    pub fn focus_terminal(&mut self, id: TerminalId, window: &mut Window, cx: &mut Context<Self>) {
+        self.terminal_menu_open = false;
+        if let Some(terminal) = self.terminals.read(cx).terminal(id, cx) {
+            window.focus(&terminal.focus_handle(cx), cx);
+        }
+        // The inline terminals sit right above the composer.
+        let draft = self.draft.read(cx).len();
+        self.editor.update(cx, |editor, cx| {
+            let end = editor.buffer().read(cx).snapshot(cx).len().0;
+            let at = MultiBufferOffset(end - draft);
+            editor.change_selections(
+                SelectionEffects::scroll(Autoscroll::center()),
+                window,
+                cx,
+                |selections| selections.select_ranges([at..at]),
+            );
+        });
+        cx.notify();
+    }
+
+    /// "Stop Process".
+    pub fn stop_terminal(&mut self, id: TerminalId, cx: &mut Context<Self>) {
+        self.terminal_menu_open = false;
+        self.terminals.read(cx).stop(id);
+        cx.notify();
+    }
+
+    /// "Stop All Terminals".
+    pub fn stop_all_terminals(&mut self, cx: &mut Context<Self>) {
+        self.terminal_menu_open = false;
+        self.terminals.read(cx).stop_all();
+        cx.notify();
     }
 
     /// Whether ⌘↩ sends and ↩ breaks the line, or ↩ sends.
@@ -1110,6 +1282,11 @@ impl ThreadView {
     ) -> Vec<(Range<usize>, BlockKind)> {
         let view = cx.entity().downgrade();
         let mut blocks = vec![(draft_start..draft_start, BlockKind::Avatar)];
+        // The inline terminals sit below the transcript, right above the composer.
+        let last_line = draft_start.saturating_sub(1);
+        for terminal in self.terminals.read(cx).inline(cx) {
+            blocks.push((last_line..last_line, BlockKind::Terminal(terminal)));
+        }
         for placed in &document.blocks {
             let form = match &placed.block {
                 Block::Request(card) => self.request_forms.get(&card.key).cloned(),
@@ -1283,6 +1460,7 @@ impl ThreadView {
             .child(
                 h_flex()
                     .gap_2p5()
+                    .child(self.render_terminals_button(cx))
                     .child(muted(IconName::LoadCircle))
                     .child(muted(IconName::Chat))
                     .child(
@@ -1303,6 +1481,121 @@ impl ThreadView {
                         )
                     })
                     .child(self.render_send_button(running, can_send, cx)),
+            )
+    }
+
+    /// The composer bar's button of the thread's running terminals, with their menu: "Running
+    /// Terminals", each with "Bring Inline" or "Scroll to Terminal" and "Stop Process", and
+    /// "Stop All Terminals". Without a running terminal, the bar has no button.
+    fn render_terminals_button(&self, cx: &Context<Self>) -> AnyElement {
+        let running = self.terminals.read(cx).running(cx);
+        if running.is_empty() {
+            return gpui::Empty.into_any_element();
+        }
+        let count = running.len();
+        div()
+            .id("background-terminals-area")
+            .debug_selector(|| "background-terminals-button".to_owned())
+            .relative()
+            .child(
+                Button::new("background-terminals-button", count.to_string())
+                    .start_icon(Icon::new(IconName::Terminal).size(IconSize::Small))
+                    .size(ButtonSize::Compact)
+                    .tooltip(ui::Tooltip::text("Background Terminals"))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_terminal_menu(cx))),
+            )
+            .when(self.terminal_menu_open, |this| {
+                this.child(deferred(
+                    anchored()
+                        .anchor(gpui::Anchor::BottomRight)
+                        .child(Self::render_terminal_menu(running, cx)),
+                ))
+            })
+            .into_any_element()
+    }
+
+    fn render_terminal_menu(
+        running: Vec<trama_runtime::TerminalInfo>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let item = |selector: String, label: &'static str| {
+            h_flex()
+                .id(SharedString::from(selector.clone()))
+                .debug_selector(move || selector)
+                .px_2()
+                .py_0p5()
+                .rounded_sm()
+                .cursor_pointer()
+                .hover(|this| this.bg(color(style::ROW_HOVER)))
+                .child(Label::new(label).size(LabelSize::Small))
+        };
+        v_flex()
+            .id("background-terminals-menu")
+            .debug_selector(|| "background-terminals-menu".to_owned())
+            .mb_1()
+            .p_1()
+            .min_w(px(220.))
+            .rounded_md()
+            .bg(color(style::ELEMENT_BACKGROUND))
+            .border_1()
+            .border_color(color(style::BORDER_VARIANT))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.terminal_menu_open = false;
+                cx.notify();
+            }))
+            .child(
+                div().px_2().py_0p5().child(
+                    Label::new(RUNNING_TERMINALS)
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
+                ),
+            )
+            .children(running.into_iter().map(|info| {
+                let id = info.id;
+                let dir = info
+                    .dir
+                    .file_name()
+                    .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+                let place = if info.background {
+                    item(format!("bring-inline-{id}"), "Bring Inline").on_click(cx.listener(
+                        move |this, _, window, cx| this.bring_terminal_inline(id, window, cx),
+                    ))
+                } else {
+                    item(format!("scroll-to-terminal-{id}"), "Scroll to Terminal").on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            this.focus_terminal(id, window, cx);
+                        }),
+                    )
+                };
+                v_flex()
+                    .debug_selector(move || format!("background-terminal-{id}"))
+                    .child(
+                        h_flex()
+                            .px_2()
+                            .pt_1()
+                            .gap_1p5()
+                            .child(
+                                Icon::new(IconName::Terminal)
+                                    .size(IconSize::XSmall)
+                                    .color(Color::Muted),
+                            )
+                            .child(
+                                Label::new(format!("{} — {dir}", info.title))
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted),
+                            ),
+                    )
+                    .child(place)
+                    .child(
+                        item(format!("stop-process-{id}"), "Stop Process").on_click(
+                            cx.listener(move |this, _, _, cx| this.stop_terminal(id, cx)),
+                        ),
+                    )
+            }))
+            .child(div().my_0p5().h_px().bg(color(style::BORDER_VARIANT)))
+            .child(
+                item("stop-all-terminals".to_owned(), "Stop All Terminals")
+                    .on_click(cx.listener(|this, _, _, cx| this.stop_all_terminals(cx))),
             )
     }
 
@@ -1481,6 +1774,14 @@ impl ThreadView {
                 )
                 .on_click(cx.listener(|this, _, window, cx| this.start_review(window, cx))),
             )
+            .child(
+                item(
+                    "thread-menu-create-inline-terminal",
+                    "Create Inline Terminal",
+                    None,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.open_terminal(cx))),
+            )
     }
 }
 
@@ -1546,6 +1847,11 @@ fn edits_text(event: &KeystrokeEvent) -> bool {
     keystroke.key_char.is_some() || matches!(keystroke.key.as_str(), "backspace" | "delete")
 }
 
+/// Whether the keystroke types the `!` that opens a shell at the start of a composer line.
+fn opens_shell(event: &KeystrokeEvent) -> bool {
+    event.keystroke.key_char.as_deref() == Some("!")
+}
+
 fn image_source(line: &str) -> &str {
     line.rsplit_once("](")
         .map_or("", |(_, source)| source.trim_end_matches(')'))
@@ -1571,6 +1877,8 @@ enum BlockKind {
     },
     Table(Vec<Vec<String>>),
     Transcript(Block, WeakEntity<ThreadView>, Option<Entity<RequestForm>>),
+    /// An inline terminal of the thread (#146).
+    Terminal(Entity<InlineTerminal>),
 }
 
 fn transcript_editor(
@@ -1716,6 +2024,11 @@ fn block_properties(
             u32::try_from(rows.len()).unwrap_or(0) + 1,
             Arc::new(move |cx: &mut BlockContext| render_table(&rows, cx)),
         ),
+        BlockKind::Terminal(terminal) => (
+            BlockPlacement::Below(range.start),
+            TERMINAL_BLOCK_ROWS,
+            Arc::new(move |cx: &mut BlockContext| render_terminal(&terminal, cx)),
+        ),
         BlockKind::Transcript(block, view, form) => (
             if block.replaces() {
                 replace
@@ -1735,6 +2048,19 @@ fn block_properties(
         render,
         priority: 0,
     }
+}
+
+fn render_terminal(terminal: &Entity<InlineTerminal>, cx: &mut BlockContext) -> AnyElement {
+    let line_height = cx.line_height;
+    // A fixed block takes its content's width; the terminal takes the transcript's.
+    div()
+        .w(cx.max_width)
+        .h_full()
+        .pl(cx.margins.gutter.full_width())
+        .pr_4()
+        .py(line_height / 4.)
+        .child(div().size_full().child(terminal.clone()))
+        .into_any_element()
 }
 
 fn render_avatar(cx: &mut BlockContext) -> AnyElement {
@@ -2360,6 +2686,7 @@ impl Render for ThreadView {
                 this.escape(window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenLinkAtCursor, _, cx| this.open_link(cx)))
+            .on_action(cx.listener(|this, _: &OpenInteractiveShell, _, cx| this.open_terminal(cx)))
             .capture_action(cx.listener(Self::paste))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.drop_paths(paths.paths(), window, cx);
@@ -2406,6 +2733,18 @@ impl Render for ThreadView {
             .when_some(
                 self.store.read(cx).notice().map(str::to_owned),
                 |this, notice| this.child(render_notice(notice)),
+            )
+            .when_some(
+                self.terminals.read(cx).error().map(str::to_owned),
+                |this, error| {
+                    this.child(
+                        div()
+                            .debug_selector(|| "terminal-error".to_owned())
+                            .px_3()
+                            .py_1()
+                            .child(Label::new(error).size(LabelSize::Small).color(Color::Error)),
+                    )
+                },
             )
             .when_some(
                 self.store.read(cx).error().map(str::to_owned),

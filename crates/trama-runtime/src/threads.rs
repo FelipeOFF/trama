@@ -628,6 +628,9 @@ impl Runtime {
             .run(move |db| db.delete_checked_family(thread, &checked))
             .await?;
         self.inner.sessions.forget(&deleted);
+        for &thread in &deleted {
+            self.inner.terminals.forget_thread(thread);
+        }
         self.inner.transcripts.forget(&deleted).await;
         for thread in deleted {
             let transcript = self.inner.instance.transcript(thread);

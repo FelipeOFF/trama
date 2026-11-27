@@ -119,6 +119,8 @@ pub struct Inner {
     pub requests: crate::open_requests::OpenRequests,
     /// How many notifications a page of the Inbox brings.
     pub inbox_page: usize,
+    /// The interactive terminals of the threads (#146).
+    pub terminals: Arc<crate::terminals::Terminals>,
 }
 
 /// O workspace aberto num diretório.
@@ -215,6 +217,8 @@ impl Runtime {
             options.keys,
             options.home.as_deref(),
         );
+        let events = crate::instance_events::InstanceEvents::default();
+        let terminals = crate::terminals::Terminals::new(options.pty_host, events.clone());
         Ok(Self {
             titles: Arc::default(),
             inner: Arc::new(Inner {
@@ -247,10 +251,11 @@ impl Runtime {
                 files: FileIndexes::new(options.file_index),
                 remotes,
                 machine: crate::machine::Machine::new(options.machine_sampler),
-                events: crate::instance_events::InstanceEvents::default(),
+                events,
                 open_requests: options.open_requests,
                 requests: crate::open_requests::OpenRequests::default(),
                 inbox_page: options.inbox_page,
+                terminals,
             }),
         })
     }

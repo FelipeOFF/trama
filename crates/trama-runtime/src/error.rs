@@ -85,6 +85,10 @@ pub enum RuntimeError {
     #[error(transparent)]
     AgentExecutable(#[from] RelativeExecutable),
     /// O runtime parou antes de terminar a operação, como a thread do banco que caiu.
+    /// The shell of an interactive terminal did not start (#146).
+    #[error("the terminal of thread {thread} could not start: {reason}")]
+    TerminalNotStarted { thread: ThreadId, reason: String },
+
     #[error("o runtime parou antes de terminar a operação")]
     Stopped,
     /// The Trama app refused or failed what it was asked over its socket (#139), or went away

@@ -105,6 +105,8 @@ pub struct Options {
     pub(crate) open_requests: bool,
     /// How many notifications a page of the Inbox brings (#152, L58).
     pub(crate) inbox_page: usize,
+    /// The pty of the interactive terminals (#146, L13).
+    pub(crate) pty_host: Arc<dyn crate::PtyHost>,
 }
 
 impl Default for Options {
@@ -129,6 +131,7 @@ impl Default for Options {
             machine_sampler: process_sampler(),
             open_requests: false,
             inbox_page: crate::inbox::INBOX_PAGE,
+            pty_host: Arc::new(crate::LocalPty),
         }
     }
 }
@@ -167,6 +170,13 @@ impl Options {
     #[must_use]
     pub fn with_machine_sampler(mut self, sampler: impl MachineSampler) -> Self {
         self.machine_sampler = Arc::new(sampler);
+        self
+    }
+
+    /// Replaces the pty of the interactive terminals (L13), as with a runner's.
+    #[must_use]
+    pub fn with_pty_host(mut self, host: impl crate::PtyHost) -> Self {
+        self.pty_host = Arc::new(host);
         self
     }
 

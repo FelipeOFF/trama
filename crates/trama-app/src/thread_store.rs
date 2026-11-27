@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
 
-use gpui::{Context, Task};
+use gpui::{AppContext as _, Context, Entity, Task};
 use serde_json::{Map, Value};
 use tokio::sync::{broadcast::error::RecvError, mpsc};
 use trama_core::{
@@ -29,6 +29,7 @@ use trama_runtime::{
 use crate::attention::web_page;
 use crate::composer;
 use crate::host::Host;
+use crate::terminal::ThreadTerminals;
 use crate::transcript::{Piece, content_pieces, pieces, recorded_pieces};
 
 /// Where the thread works: the project and the branch of its checkout.
@@ -201,6 +202,8 @@ pub struct ThreadStore {
     /// A notice of the turn for the person, such as images its model did not read.
     notice: Option<String>,
     loading_place: Option<Task<()>>,
+    /// The thread's inline terminals (#146), which outlive its view.
+    terminals: Entity<ThreadTerminals>,
     _events: Task<()>,
 }
 
@@ -249,6 +252,10 @@ impl ThreadStore {
     /// whenever this runtime tells that the thread changed.
     pub fn new(host: Arc<Host>, thread: ThreadId, cx: &mut Context<Self>) -> Self {
         let events = Self::follow_instance(&host, thread, cx);
+        let terminals = {
+            let host = Arc::clone(&host);
+            cx.new(|cx| ThreadTerminals::new(host, thread, cx))
+        };
         let mut this = Self {
             host,
             thread,
@@ -273,6 +280,7 @@ impl ThreadStore {
             attachments: HashMap::new(),
             notice: None,
             loading_place: None,
+            terminals,
             _events: events,
         };
         this.reload_requests();
@@ -284,6 +292,11 @@ impl ThreadStore {
 
     pub const fn thread(&self) -> ThreadId {
         self.thread
+    }
+
+    /// The thread's inline terminals (#146).
+    pub const fn terminals(&self) -> &Entity<ThreadTerminals> {
+        &self.terminals
     }
 
     /// Whether the first read of the transcript came back.

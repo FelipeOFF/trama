@@ -41,13 +41,18 @@
       "type": ["object", "null"],
       "x-scope": "instance_and_workspace",
       "additionalProperties": false,
-      "description": "A tool `terminal`.",
+      "description": "A tool `terminal` e os terminais interativos que a pessoa abre na thread.",
       "properties": {
         "max_timeout_ms": {
           "type": ["integer", "null"],
           "minimum": 0,
           "default": 0,
           "description": "O maior tempo de cada comando da tool `terminal`, em milissegundos; o `timeout_ms` da chamada só encurta esse limite. 0 é sem limite."
+        },
+        "shell": {
+          "type": ["string", "null"],
+          "default": "",
+          "description": "O shell dos terminais interativos que a pessoa abre na thread (\"Create Inline Terminal\" ou `!` no começo de uma linha do compositor), como a setting `native.default_shell` da referência (\"Shell executable for local interactive terminals. Leave blank to use your system shell.\"). Vazio usa o shell da pessoa (`SHELL`) e, sem ele, o `/bin/sh`. O shell abre no checkout da thread, com o ambiente do processo sem as credenciais dos providers e com `TERM=xterm-256color`. Vale no próximo terminal aberto; não muda a tool `terminal`, que roda os comandos do agente no `bash`."
         }
       }
     },

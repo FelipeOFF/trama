@@ -20,6 +20,7 @@ mod sidebar_settings;
 mod sidebar_subthreads;
 mod socket;
 mod tags;
+mod terminal;
 mod thread_menu;
 mod thread_view;
 mod transcript;

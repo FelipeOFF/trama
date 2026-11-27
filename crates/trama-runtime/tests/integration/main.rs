@@ -93,6 +93,7 @@ mod stream_redaction;
 mod system_prompt;
 mod tags;
 mod terminal;
+mod terminals;
 mod thread_attention;
 mod thread_menu;
 mod thread_order;

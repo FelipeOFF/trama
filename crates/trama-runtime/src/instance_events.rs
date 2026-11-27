@@ -71,6 +71,9 @@ pub enum InstanceEvent {
     },
     /// The usage limit reset, and the turn that waited for it runs again.
     TurnResumed { thread: ThreadId, turn: TurnId },
+    /// A terminal of the thread opened, ended, went to the background or came back inline
+    /// (#146), in [`crate::Runtime::terminals`].
+    TerminalsChanged { thread: ThreadId },
 }
 
 /// The sending side of the channel, shared by everything the runtime runs.

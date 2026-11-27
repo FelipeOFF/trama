@@ -15,7 +15,8 @@
 //! grouping by tag; and the local Inbox (#152): the open request, a turn that finished and one
 //! that failed, under "All" and under "Unread"; and "New Thread in" (#156): the menu with the
 //! projects and "No Project", the project's menu with "New Thread in…" and the empty thread it
-//! opens in the project.
+//! opens in the project; and the inline terminal (#146): a shell in the transcript, and then in
+//! the background, with the composer bar's "Running Terminals" menu.
 //!
 //! It opens a temporary instance, never the person's `~/.trama`, fills it with sample projects
 //! and threads straight in the database, and renders the main window off screen with GPUI's
@@ -66,7 +67,7 @@ use trama_db::Db;
 use trama_runtime::{Instance, Options, Prompt};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 38] = [
+const SCREENS: [&str; 40] = [
     "empty-state",
     "thread",
     "composer",
@@ -105,6 +106,8 @@ const SCREENS: [&str; 38] = [
     "new-thread-in-menu",
     "project-menu",
     "new-thread-in-project",
+    "inline-terminal",
+    "background-terminals-menu",
 ];
 
 /// How long the script waits for the window before giving up.
@@ -200,6 +203,7 @@ fn run() -> Result<()> {
     tag_screens(&mut cx, window, &host, &tokio, &seeded, &out)?;
     inbox_screens(&mut cx, window, &host, &tokio, &server, &seeded, &out)?;
     new_thread_in_screens(&mut cx, window, &out)?;
+    terminal_screens(&mut cx, window, &out)?;
     drop(handle);
     for name in SCREENS {
         println!("{}", out.join(format!("{name}.png")).display());
@@ -874,6 +878,67 @@ fn new_thread_in_screens(
     Ok(())
 }
 
+/// The inline terminal (#146): a shell open in the empty thread's transcript, which ran what the
+/// person typed, and then the same shell in the background, with the composer bar's "Running
+/// Terminals" menu and the count in the sidebar.
+fn terminal_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    out: &Path,
+) -> Result<()> {
+    let inline = |window: &TramaWindow, cx: &gpui::App| {
+        window.thread_view().and_then(|view| {
+            view.read(cx)
+                .terminals()
+                .read(cx)
+                .inline(cx)
+                .first()
+                .cloned()
+        })
+    };
+    window.update(cx, |window, _, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, trama_app::ThreadView::open_terminal);
+        }
+    })?;
+    wait(cx, window, |window, cx| inline(window, cx).is_some())?;
+    let Some(terminal) = window.read_with(cx, |window, cx| inline(window, cx))? else {
+        return Err("the inline terminal did not open".into());
+    };
+    window.update(cx, |_, _, cx| {
+        terminal
+            .read(cx)
+            .write(b"mkdir -p src && touch Cargo.toml README.md src/main.rs\rls\recho \"Hello from $(basename \"$PWD\")\"\r");
+    })?;
+    wait(cx, window, |_, cx| {
+        terminal
+            .read(cx)
+            .screen_text()
+            .contains("Hello from cortex")
+    })?;
+    save(cx, window, &out.join("inline-terminal.png"))?;
+    window.update(cx, |window, _, cx| {
+        let id = terminal.read(cx).id();
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| {
+                view.terminals().read(cx).set_background(id, true);
+                view.toggle_terminal_menu(cx);
+            });
+        }
+    })?;
+    wait(cx, window, |window, cx| {
+        inline(window, cx).is_none()
+            && window
+                .sidebar()
+                .read(cx)
+                .data()
+                .all_threads()
+                .any(|row| row.background_terminals == 1)
+    })?;
+    save(cx, window, &out.join("background-terminals-menu.png"))?;
+    Ok(())
+}
+
 /// The pasted image of the draft, as in image 8.
 const PASTED_IMAGE: &[u8] = include_bytes!("../assets/pasted-screenshot.png");
 
@@ -1298,6 +1363,9 @@ fn options(dir: &Path, server: &TestServer) -> Options {
             "ANTHROPIC_BASE_URL" => Some(base_url.clone()),
             _ => None,
         })
+        // The inline terminal's shell, with a plain prompt and nothing of the person's machine.
+        .with_env_vars([("PATH", "/usr/bin:/bin"), ("PS1", "$ ")])
+        .with_setting("terminal.shell", "/bin/sh")
 }
 
 /// The model the fake server lists.

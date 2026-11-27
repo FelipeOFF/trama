@@ -10664,6 +10664,7 @@ dependencies = [
 name = "trama-app"
 version = "0.1.0"
 dependencies = [
+ "alacritty_terminal",
  "assets",
  "base64 0.23.1",
  "component",
@@ -10895,6 +10896,7 @@ dependencies = [
  "base64 0.23.1",
  "futures-util",
  "jiff",
+ "pty-process",
  "regex",
  "reqwest",
  "rustix",

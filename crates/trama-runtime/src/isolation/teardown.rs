@@ -637,6 +637,9 @@ impl Runtime {
                 db.set_archived(thread, true, version)
             })
             .await?;
+        // The checkout may be gone: its terminals go with it, as the reference cancels the shells
+        // that use a removed mount.
+        self.inner.terminals.forget_thread(thread);
         self.inner
             .events
             .send(crate::InstanceEvent::ThreadArchived { thread });

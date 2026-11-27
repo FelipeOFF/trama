@@ -419,6 +419,7 @@ fn row(tags: Vec<TagId>, parent: Option<ThreadId>) -> ThreadRow {
             last_response: None,
         },
         tags,
+        background_terminals: 0,
     }
 }
 

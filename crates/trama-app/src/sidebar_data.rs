@@ -74,6 +74,8 @@ pub struct ThreadRow {
     pub times: Times,
     /// Its tags (#145), in the order of the instance's tags.
     pub tags: Vec<TagId>,
+    /// How many of its terminals run in the background (#146), in this process.
+    pub background_terminals: usize,
 }
 
 /// When a thread was created, last prompted and last answered: what "Sort By" orders it by and
@@ -124,6 +126,7 @@ impl SidebarData {
         };
         for row in data.rows_mut() {
             row.tags = tags.of(row.id).to_vec();
+            row.background_terminals = runtime.background_terminals(row.id);
         }
         data.tags = tags.tags;
         Ok(data)
@@ -250,6 +253,7 @@ pub fn rows(threads: impl IntoIterator<Item = ThreadSummary>) -> Vec<ThreadRow> 
                 last_response: summary.last_response_at,
             },
             tags: Vec::new(),
+            background_terminals: 0,
         });
     }
     rows

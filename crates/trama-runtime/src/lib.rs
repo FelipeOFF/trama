@@ -200,6 +200,7 @@ mod state_block;
 mod stop_hook;
 mod stream_redaction;
 mod system_prompt;
+mod terminals;
 mod thread_settings;
 mod thread_tags;
 mod thread_title;
@@ -269,6 +270,10 @@ pub use skills::{
     LISTING_BUDGET_SETTING as SKILL_LISTING_BUDGET_SETTING,
 };
 pub use stop_hook::MAX_STOP_CONTINUATIONS_SETTING;
+pub use terminals::{
+    LocalPty, PtyChannels, PtyCommand, PtyHost, PtyInput, SHELL_SETTING as TERMINAL_SHELL_SETTING,
+    TerminalId, TerminalInfo, TerminalOutput, TerminalSize,
+};
 pub use threads::{InstanceThreads, ThreadSummary, ThreadTree, WaitingOn, WorkspaceThreads};
 pub use tools::settings_file::edit as edit_settings_file;
 pub use tools::{MAX_TERMINAL_TIMEOUT_SETTING, SANDBOX_SETTING};

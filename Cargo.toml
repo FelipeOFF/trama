@@ -29,6 +29,9 @@ repository = "https://github.com/FelipeOFF/trama"
 publish = false
 
 [workspace.dependencies]
+# The emulator of the app's inline terminals (#146), the revision of Zed's fork that Zed v1.29.3
+# pins, already in the graph through Zed's `terminal`.
+alacritty_terminal = { git = "https://github.com/zed-industries/alacritty", rev = "4c129667ce56611becdc82de6e28218c80e2e88f" }
 # Zed v1.29.3 (L01, L33): GPUI and the Zed UI crates come from the Zed repository, pinned to the
 # full commit of the tag. They are not published on crates.io at this version.
 assets = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
