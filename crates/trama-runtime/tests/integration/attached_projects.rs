@@ -11,13 +11,14 @@ use crate::common;
 
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use common::anthropic::{message_end, message_start, text_block};
-use common::{Env, Reply, TestServer, finish, tool_use_block};
+use common::{Env, Piece, Reply, TestServer, finish, tool_use_block};
 use serde_json::{Value, json};
 use trama_core::{ContentBlock, ThreadId};
 use trama_db::DbError;
-use trama_runtime::{InstanceEvent, Prompt, RuntimeError, Sent, TurnHandle};
+use trama_runtime::{InstanceEvent, Prompt, RuntimeError, Sent, TurnEvent, TurnHandle};
 
 fn answer(text: &str) -> Reply {
     Reply::sse(message_start("msg_1", 10) + &text_block(0, &[text]) + &message_end("end_turn", 3))
@@ -216,6 +217,96 @@ async fn the_checkout_path_notice_lists_the_attachments_only_when_they_change() 
     let notices = notices_of_last_turn(&env, thread).await;
     assert_eq!(notices.len(), 1, "{notices:?}");
     assert!(!notices[0].contains("`api`"), "{}", notices[0]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_next_round_updates_the_tools_and_the_notice_together() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let thread = thread(&env, &server).await;
+    let api = other_project(&env, "api");
+    env.runtime
+        .attach_project(thread, &api, None)
+        .await
+        .unwrap();
+    let release = Arc::new(tokio::sync::Notify::new());
+    server.reply(
+        Reply::sse(
+            message_start("msg_1", 10)
+                + &text_block(0, &["Checking"])
+                + &tool_use_block(1, "first", "read_file", &json!({ "path": "api/README.md" })),
+        )
+        .then(Piece::Wait(Arc::clone(&release)))
+        .then(Piece::Bytes(message_end("tool_use", 5).into_bytes())),
+    );
+    server.reply(Reply::sse(
+        message_start("msg_2", 10)
+            + &tool_use_block(
+                0,
+                "second",
+                "read_file",
+                &json!({ "path": "api/README.md" }),
+            )
+            + &message_end("tool_use", 5),
+    ));
+    server.reply(answer("Done."));
+    let mut handle = started(
+        env.runtime
+            .prompt_thread(thread, Prompt::text("Check"))
+            .await
+            .unwrap(),
+    );
+    loop {
+        let event = common::next(&mut handle).await.unwrap();
+        if matches!(event, TurnEvent::ToolStarted { .. }) {
+            break;
+        }
+    }
+    assert!(env.runtime.detach_project(thread, "api").await.unwrap());
+    release.notify_one();
+    finish(handle).await;
+    assert!(!result(&env, thread, "first").await.1);
+    assert!(result(&env, thread, "second").await.1);
+    let notices = notices_of_last_turn(&env, thread).await;
+    assert_eq!(notices.len(), 2);
+    assert!(notices[0].contains("`api` ->"));
+    assert!(!notices[1].contains("`api` ->"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_virtual_attachment_reaches_its_real_members() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let thread = thread(&env, &server).await;
+    let api = other_project(&env, "api");
+    let workspace = env
+        .runtime
+        .create_virtual_workspace("Services", &[("api".to_owned(), api.clone())])
+        .await
+        .unwrap();
+    env.runtime
+        .attach_project(thread, &workspace.opened.checkout.root, Some("services"))
+        .await
+        .unwrap();
+
+    turn(
+        &env,
+        &server,
+        thread,
+        &[(
+            "read",
+            "read_file",
+            json!({ "path": "services/api/README.md" }),
+        )],
+    )
+    .await;
+
+    let (read, failed) = result(&env, thread, "read").await;
+    assert!(!failed && read.contains("api readme"), "{read}");
+    assert!(
+        notices_of_last_turn(&env, thread).await[0]
+            .contains(&format!("`services/api` -> {}", api.display()))
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

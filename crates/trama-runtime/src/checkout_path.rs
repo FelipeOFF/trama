@@ -30,53 +30,52 @@ pub fn is_block(content: &[trama_core::ContentBlock]) -> bool {
 
 /// No começo de cada rodada do turno de provider: manda o bloco quando ele muda e, depois de uma
 /// compactação, de novo.
-pub async fn round(context: &TurnContext, after_compaction: bool) -> Result<(), RuntimeError> {
-    check(&context.inner, &context.turn, after_compaction, true).await?;
+pub async fn round(context: &mut TurnContext, after_compaction: bool) -> Result<(), RuntimeError> {
+    let (thread, id) = (context.turn.thread_id, context.turn.id);
+    context.attached = context
+        .inner
+        .db
+        .write(thread, move |db, version| {
+            let scope = crate::virtual_workspace::thread_scope(db, thread)?;
+            if let Some(block) = due(db, thread, &block(&scope), after_compaction)? {
+                state_block::append_text(db, id, block, version)?;
+            }
+            Ok(crate::tools::attached_of(&scope))
+        })
+        .await?;
     Ok(())
 }
 
 /// Na abertura do turno ACP: o texto que vai no prompt, quando o caminho mudou.
-pub async fn opened(inner: &Inner, turn: &Turn) -> Result<Option<String>, RuntimeError> {
-    check(inner, turn, false, false).await
-}
-
-/// Confere o bloco e, quando ele vai, grava a mensagem no turno (no provider) ou devolve o texto
-/// (no ACP), num só envio à thread do banco.
-async fn check(
+pub async fn opened(
     inner: &Inner,
     turn: &Turn,
-    after_compaction: bool,
-    append: bool,
+    block: String,
 ) -> Result<Option<String>, RuntimeError> {
-    let (thread, id) = (turn.thread_id, turn.id);
+    let thread = turn.thread_id;
     inner
         .db
-        .write(thread, move |db, version| {
-            let Some(block) = due(db, thread, after_compaction)? else {
-                return Ok(None);
-            };
-            if append {
-                state_block::append_text(db, id, block.clone(), version)?;
-            }
-            Ok(Some(block))
-        })
+        .write(thread, move |db, _| due(db, thread, &block, false))
         .await
 }
 
 /// O bloco que vai agora, gravado como o vigente quando muda; `None` quando nada vai.
-fn due(db: &mut Db, thread: ThreadId, after_compaction: bool) -> Result<Option<String>, DbError> {
-    let scope = crate::virtual_workspace::thread_scope(db, thread)?;
-    let block = block(&scope);
+fn due(
+    db: &mut Db,
+    thread: ThreadId,
+    block: &str,
+    after_compaction: bool,
+) -> Result<Option<String>, DbError> {
     let previous = db.state_block(thread, BLOCK.0)?;
-    let sending = Sending::decide(previous.as_deref(), &block, true, (after_compaction, true));
+    let sending = Sending::decide(previous.as_deref(), block, true, (after_compaction, true));
     if sending.changed {
-        db.set_state_block(thread, BLOCK.0, &block)?;
+        db.set_state_block(thread, BLOCK.0, block)?;
     }
-    Ok(sending.send().then_some(block))
+    Ok(sending.send().then(|| block.to_owned()))
 }
 
 /// O bloco do caminho: a raiz do checkout ou, num workspace virtual, cada membro.
-fn block(scope: &ThreadScope) -> String {
+pub fn block(scope: &ThreadScope) -> String {
     let mut body = String::new();
     if scope.members.is_empty() {
         let _ = writeln!(
@@ -116,7 +115,7 @@ fn attachments(body: &mut String, scope: &ThreadScope) {
         return;
     };
     let _ = writeln!(body, "Projects attached to this thread, by alias:");
-    for member in &scope.attachments {
+    for member in scope.attachments.iter().chain(&scope.attached_members) {
         let _ = writeln!(body, "- `{}` -> {}", member.alias, member.root.display());
     }
     let _ = writeln!(

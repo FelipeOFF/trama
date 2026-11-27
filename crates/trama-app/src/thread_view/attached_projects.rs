@@ -24,22 +24,9 @@ impl ThreadView {
         self.add_project_menu.is_deployed()
     }
 
-    /// Opens or closes the menu of "Add Project to Thread" (⌘⇧A). It opens once the projects of
-    /// the instance are read again, so a project added since the thread opened is offered too.
+    /// Opens or closes the menu of "Add Project to Thread" (⌘⇧A).
     pub fn toggle_add_project_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.add_project_menu.is_deployed() {
-            self.add_project_menu.hide(cx);
-            return;
-        }
-        let reloaded = self.store.update(cx, ThreadStore::reload_attachable);
-        cx.spawn_in(window, async move |this, cx| {
-            reloaded.await;
-            this.update_in(cx, |this, window, cx| {
-                this.add_project_menu.show(window, cx);
-            })
-            .ok();
-        })
-        .detach();
+        self.add_project_menu.toggle(window, cx);
     }
 
     /// The button of "Add Project to Thread", with its menu.
@@ -67,13 +54,16 @@ impl ThreadView {
         window: &mut Window,
         cx: &mut App,
     ) -> Entity<ContextMenu> {
-        let offered = store
-            .upgrade()
-            .and_then(|store| store.read(cx).place().map(|place| place.attachable.clone()))
-            .unwrap_or_default();
+        let reloaded = store.update(cx, ThreadStore::reload_attachable).ok();
         let store = store.clone();
-        ContextMenu::build(window, cx, move |mut menu, _, _| {
-            menu = menu.header(ADD_PROJECT_TO_THREAD);
+        let menu = ContextMenu::build_persistent(window, cx, move |menu, _, cx| {
+            let offered = store
+                .upgrade()
+                .and_then(|store| store.read(cx).place().map(|place| place.attachable.clone()))
+                .unwrap_or_default();
+            let mut menu = menu
+                .keep_open_on_confirm(false)
+                .header(ADD_PROJECT_TO_THREAD);
             for project in offered {
                 let selector = format!("add-project-{}", project.name);
                 let label = project.name.clone();
@@ -88,6 +78,7 @@ impl ThreadView {
                     },
                 );
             }
+            let store = store.clone();
             menu.separator().custom_entry(
                 |_, _| {
                     menu_label(
@@ -98,7 +89,17 @@ impl ThreadView {
                 },
                 move |_, cx| pick_folder(store.clone(), cx),
             )
-        })
+        });
+        if let Some(reloaded) = reloaded {
+            menu.update(cx, |_, cx| {
+                cx.spawn_in(window, async move |menu, cx| {
+                    reloaded.await;
+                    menu.update_in(cx, ContextMenu::rebuild).ok();
+                })
+                .detach();
+            });
+        }
+        menu
     }
 
     /// The chips of the projects attached to the thread, each with its button to take it out.

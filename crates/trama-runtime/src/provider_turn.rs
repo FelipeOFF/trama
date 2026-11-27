@@ -370,7 +370,7 @@ async fn begin_round(
 /// do checkout (#127), o checkout isolado (#129) e as edições externas (#128). Com `resent`, a
 /// rodada vem depois de uma compactação e reenvia o que vale.
 async fn state_blocks(
-    context: &TurnContext,
+    context: &mut TurnContext,
     reload: &Reload,
     resent: bool,
 ) -> Result<(), RuntimeError> {
@@ -406,7 +406,6 @@ async fn start(
     // A cópia isolada sem git entra na linha do tempo antes do turno.
     notify_synced(&events, crate::isolation::sync_copies(&inner, thread).await);
     let (members, start) = crate::tools::members_of(&scope);
-    let attached = crate::tools::attached_of(&scope);
     let external_edits = external_edits::for_turn(&inner, thread, &scope);
     let folders = scope.roots();
     let root = scope.root;
@@ -447,7 +446,7 @@ async fn start(
         root,
         members,
         start,
-        attached,
+        attached: Vec::new(),
         workspace_root,
         settings_root,
         instructions,

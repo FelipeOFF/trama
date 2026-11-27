@@ -162,8 +162,9 @@ pub fn members_of(
 /// The projects attached to the thread (#150), as the tools reach them.
 pub fn attached_of(scope: &trama_db::ThreadScope) -> Vec<trama_tools::path::Member> {
     scope
-        .attachments
+        .attached_members
         .iter()
+        .chain(&scope.attachments)
         .map(|member| trama_tools::path::Member {
             alias: member.alias.clone(),
             root: member.root.clone(),

@@ -38,6 +38,7 @@ pub struct Session {
     pub(crate) config_rejections: Arc<Vec<Error>>,
     pub(crate) mcp_left_out: Arc<Vec<crate::McpLeftOut>>,
     pub(crate) mcp_servers: Arc<Vec<String>>,
+    pub(crate) additional_directories: Arc<[PathBuf]>,
 }
 
 /// O que muda na sessão enquanto ela vive, compartilhado entre os clones dela.
@@ -66,6 +67,7 @@ impl Session {
             config_rejections: Arc::new(Vec::new()),
             mcp_left_out: Arc::new(Vec::new()),
             mcp_servers: Arc::new(Vec::new()),
+            additional_directories: Arc::default(),
         }
     }
 
@@ -116,6 +118,16 @@ impl Session {
     /// `session/resume` que a abriu, na ordem.
     pub fn mcp_servers(&self) -> &[String] {
         &self.mcp_servers
+    }
+
+    /// Whether the directories still match those sent when opening or resuming this session.
+    pub fn works_in(&self, directories: &[PathBuf]) -> bool {
+        self.additional_directories.len() == directories.len()
+            && self
+                .additional_directories
+                .iter()
+                .zip(directories)
+                .all(|(previous, next)| *previous == crate::meta::canonical(next))
     }
 
     /// Muda uma config option da sessão com `session/set_config_option` (G10).

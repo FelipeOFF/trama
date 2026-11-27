@@ -131,9 +131,10 @@ fn open_git_project_attaches_the_picked_folder_and_refuses_the_thread_own(
     fs::create_dir_all(&docs).unwrap();
     let (window, cx) = env.open(cx);
     let view = open_thread(&window, thread, cx);
+    other_project(&env, "new-project");
 
-    cx.simulate_keystrokes("cmd-shift-a");
-    until(cx, |cx| shows(cx, "add-project-open-folder".to_owned()));
+    click(cx, "bar-add-project");
+    until(cx, |cx| shows(cx, "add-project-new-project".to_owned()));
     click(cx, "add-project-open-folder");
     until(cx, |cx| cx.did_prompt_for_paths());
     let picked = docs.clone();

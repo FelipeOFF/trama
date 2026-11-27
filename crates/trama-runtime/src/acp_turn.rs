@@ -80,6 +80,7 @@ struct Place {
     /// Os outros membros do workspace virtual, e the projects attached to the thread, que vão
     /// como `additional_directories`.
     additional: Vec<PathBuf>,
+    path_notice: String,
     setup: SessionSetup,
     binding: Option<SessionBinding>,
 }
@@ -211,7 +212,8 @@ impl AcpTurn {
             .any(|name| name == crate::environments::SERVER_NAME);
         let reached =
             crate::environments::acp_prompt(&self.inner, &self.turn, environments, carried).await?;
-        let path = crate::checkout_path::opened(&self.inner, &self.turn).await?;
+        let path = crate::checkout_path::opened(&self.inner, &self.turn, place.path_notice.clone())
+            .await?;
         let checkout =
             crate::checkout_threads::acp_opened(&self.inner, &self.turn, &self.events).await?;
         let isolated = crate::isolation::opened(&self.inner, &self.turn).await?;
@@ -452,7 +454,8 @@ impl AcpTurn {
                 .mcp_servers()
                 .iter()
                 .any(|name| name == crate::environments::SERVER_NAME);
-            if !(wants_server && lacks_server && agent.resumes_sessions()) {
+            let update_server = wants_server && lacks_server && agent.resumes_sessions();
+            if !update_server && session.works_in(&place.additional) {
                 return Ok(session);
             }
             // Um `session/resume` que falha, como numa falha passageira do agente, recusa o turno,
@@ -690,7 +693,13 @@ fn place(db: &Db, thread: ThreadId, home: Option<&Path>) -> Result<Place, DbErro
         .roots()
         .into_iter()
         .filter(|root| *root != start && scope.folders().is_virtual())
-        .chain(scope.attachments.iter().map(|member| member.root.clone()))
+        .chain(
+            scope
+                .attachments
+                .iter()
+                .chain(&scope.attached_members)
+                .map(|member| member.root.clone()),
+        )
         .collect();
     let mut setup = SessionSetup::new(thread, &start)
         .workspace(workspace)
@@ -702,6 +711,7 @@ fn place(db: &Db, thread: ThreadId, home: Option<&Path>) -> Result<Place, DbErro
         checkout_id: checkout.id,
         checkout_root: start,
         additional,
+        path_notice: crate::checkout_path::block(&scope),
         setup,
         binding: db.session_binding(thread)?,
     })

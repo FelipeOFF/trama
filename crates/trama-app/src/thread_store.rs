@@ -1189,23 +1189,23 @@ impl ThreadStore {
             loop {
                 let change = match events.recv().await {
                     Ok(event) => concerns(&event, thread),
-                    Err(RecvError::Lagged(_)) => Some(Change::Both),
+                    Err(RecvError::Lagged(_)) => Some(Change::All),
                     Err(RecvError::Closed) => break,
                 };
                 let Some(change) = change else { continue };
                 let updated = this.update(cx, |this, cx| {
-                    if matches!(change, Change::Requests | Change::Both) {
+                    if matches!(change, Change::Requests | Change::Both | Change::All) {
                         this.reload_requests();
                         cx.notify();
                     }
-                    if matches!(change, Change::Transcript | Change::Both) {
+                    if matches!(change, Change::Transcript | Change::Both | Change::All) {
                         this.reload(cx);
                         this.attach(cx);
                     }
                     if matches!(change, Change::Highlights) {
                         this.reload_highlights(cx);
                     }
-                    if matches!(change, Change::Place) {
+                    if matches!(change, Change::Place | Change::All) {
                         this.load_place(cx);
                     }
                 });
@@ -1223,6 +1223,7 @@ enum Change {
     Transcript,
     Requests,
     Both,
+    All,
     Highlights,
     /// The projects attached to the thread (#150).
     Place,

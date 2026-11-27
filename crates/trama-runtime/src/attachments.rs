@@ -9,6 +9,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
+use trama_core::redaction::Redactions;
 use trama_core::{ATTACHMENT_SCHEME, Attachment, ContentBlock, ThreadId};
 
 use crate::Instance;
@@ -37,7 +38,12 @@ fn plain(name: &str) -> bool {
 /// Keeps each attachment of the message that is not kept yet among the thread's files, and gives
 /// it the id its URI carries. The id comes from the text, so the same text is kept once. An
 /// attachment that could not be written keeps no id, and the model reads its text in full.
-pub fn keep(instance: &Instance, thread: ThreadId, content: &mut [ContentBlock]) {
+pub fn keep(
+    instance: &Instance,
+    thread: ThreadId,
+    content: &mut [ContentBlock],
+    redactions: &Redactions,
+) {
     for block in content {
         let ContentBlock::Attachment(attachment) = block else {
             continue;
@@ -45,6 +51,8 @@ pub fn keep(instance: &Instance, thread: ThreadId, content: &mut [ContentBlock])
         if !attachment.id.is_empty() {
             continue;
         }
+        attachment.text = redactions.text(&attachment.text).into_owned();
+        attachment.name = redactions.text(&attachment.name).into_owned();
         if !plain(&attachment.name) {
             FALLBACK_NAME.clone_into(&mut attachment.name);
         }

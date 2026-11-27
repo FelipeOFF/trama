@@ -38,6 +38,8 @@ pub struct ThreadScope {
     /// The projects attached to the thread (#150, L31), by alias, beside its own checkout or the
     /// members of its virtual workspace; none from [`Db::checkout_scope`].
     pub attachments: Vec<Member>,
+    /// The real members of attached virtual workspaces, with aliases under the attachment alias.
+    pub attached_members: Vec<Member>,
 }
 
 impl ThreadScope {
@@ -415,6 +417,7 @@ impl Db {
             scope.primary = members::primary_of(tx, thread)?;
             isolated_members(tx, thread, &mut scope)?;
             scope.attachments = crate::attachments::attachments_of(tx, thread)?;
+            scope.attached_members = crate::attachments::attached_members(tx, thread)?;
             Ok(scope)
         })
     }
@@ -487,5 +490,6 @@ fn scope(tx: &Transaction<'_>, checkout: CheckoutId) -> Result<ThreadScope, DbEr
         members,
         primary: None,
         attachments: Vec::new(),
+        attached_members: Vec::new(),
     })
 }

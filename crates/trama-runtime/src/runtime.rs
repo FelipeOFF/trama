@@ -668,10 +668,11 @@ impl Runtime {
         // The texts attached to the prompt are kept among the thread's files, and the model reads
         // them on demand by their URI (L46).
         let instance = self.inner.instance.clone();
+        let redactions = self.inner.secrets.redactions().clone();
         let content = std::mem::take(&mut expanded.content);
         expanded.content = tokio::task::spawn_blocking(move || {
             let mut content = content;
-            crate::attachments::keep(&instance, target.thread, &mut content);
+            crate::attachments::keep(&instance, target.thread, &mut content, &redactions);
             content
         })
         .await

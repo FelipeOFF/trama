@@ -304,7 +304,7 @@ fn to_jev(message: &Message) -> trama_jev::Message {
     let attached: Vec<String> = blocks
         .iter()
         .filter_map(|block| match block {
-            ContentBlock::Attachment(attachment) => Some(attachment.as_model_text()),
+            ContentBlock::Attachment(attachment) => Some(attachment.as_inline_text()),
             _ => None,
         })
         .collect();

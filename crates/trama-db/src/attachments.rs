@@ -38,13 +38,35 @@ pub fn alias_refusal(alias: &str) -> Option<&'static str> {
 
 /// The attachments of the thread, by when they were added.
 pub fn attachments_of(conn: &Connection, thread: ThreadId) -> Result<Vec<Member>, DbError> {
-    let mut statement = conn.prepare(
+    read_members(
+        conn,
+        thread,
         "SELECT thread_attachments.alias, checkouts.id, checkouts.root_path, checkouts.vcs,
                 checkouts.repository_id
          FROM thread_attachments JOIN checkouts ON checkouts.id = thread_attachments.checkout_id
          WHERE thread_attachments.thread_id = ?1
          ORDER BY thread_attachments.created_at, thread_attachments.rowid",
-    )?;
+    )
+}
+
+/// The real members of every virtual workspace attached through its root, by scoped alias.
+pub fn attached_members(conn: &Connection, thread: ThreadId) -> Result<Vec<Member>, DbError> {
+    read_members(
+        conn,
+        thread,
+        "SELECT attachment.alias || '/' || member.member_alias, member.id, member.root_path,
+                member.vcs, member.repository_id
+         FROM thread_attachments attachment
+         JOIN checkouts root ON root.id = attachment.checkout_id AND root.workspace_root = 1
+         JOIN checkouts member ON member.workspace_id = root.workspace_id
+                              AND member.member_alias IS NOT NULL
+         WHERE attachment.thread_id = ?1
+         ORDER BY attachment.created_at, attachment.rowid, member.member_alias",
+    )
+}
+
+fn read_members(conn: &Connection, thread: ThreadId, sql: &str) -> Result<Vec<Member>, DbError> {
+    let mut statement = conn.prepare(sql)?;
     let rows = statement.query_map([thread.as_bytes()], |row| {
         Ok((
             row.get::<_, String>(0)?,

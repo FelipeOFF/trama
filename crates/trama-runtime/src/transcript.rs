@@ -170,7 +170,7 @@ fn blocks(content: &[ContentBlock], cwd: &Path) -> Vec<Value> {
             ContentBlock::Text { text } => Some(json!({ "type": "text", "text": text })),
             // The hooks read the text; the image stays in the thread's assets.
             ContentBlock::Attachment(attachment) => {
-                Some(json!({ "type": "text", "text": attachment.as_model_text() }))
+                Some(json!({ "type": "text", "text": attachment.as_inline_text() }))
             }
             ContentBlock::Image(image) => {
                 Some(json!({ "type": "text", "text": format!("[image {}]", image.asset) }))

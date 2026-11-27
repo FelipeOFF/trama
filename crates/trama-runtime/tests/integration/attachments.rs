@@ -156,6 +156,48 @@ async fn the_model_gets_the_attachment_uri_in_place_of_the_text() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_paste_is_redacted_before_it_is_kept_on_disk() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let pattern = "acme_[0-9]+";
+    let secret = "acme_123456";
+    std::fs::write(
+        env.runtime.instance().settings(),
+        json!({ "redaction": { "patterns": [{ "type": "acme", "regex": pattern }] } }).to_string(),
+    )
+    .unwrap();
+    server.reply(answer("Hi."));
+    let handle = env.start("Hello").await;
+    let thread = handle.thread();
+    finish(handle).await;
+    server.reply(answer("Got it."));
+    let paste = Prompt::new(vec![ContentBlock::Attachment(Attachment::new(
+        format!("{secret}.txt"),
+        format!("Token: {secret}"),
+    ))]);
+    finish(started(
+        env.runtime.prompt_thread(thread, paste).await.unwrap(),
+    ))
+    .await;
+
+    let attachment = recorded(&env, thread).await;
+    let kept = env
+        .runtime
+        .instance()
+        .thread_files(thread)
+        .join("attachments")
+        .join(&attachment.id)
+        .join(&attachment.name);
+    assert!(!attachment.name.contains(secret));
+    assert!(!attachment.text.contains(secret));
+    assert_eq!(std::fs::read_to_string(kept).unwrap(), attachment.text);
+    let (read, failed) = read(&env, &server, thread, &attachment.uri().unwrap()).await;
+    assert!(!failed);
+    assert!(read.contains("[redacted:acme]"));
+    assert!(!read.contains(secret));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn read_file_reads_the_attachment_by_its_uri_with_line_ranges() {
     let server = TestServer::start().await;
     let env = Env::new(&server).await;

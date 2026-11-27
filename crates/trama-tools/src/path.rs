@@ -358,14 +358,16 @@ fn in_virtual_root<'c>(context: &'c Context, path: &str) -> Result<Located<'c>, 
     let Some((first, rest)) = parts.split_first() else {
         return Ok(Located::Virtual);
     };
-    let member = context
+    if let Some(member) = context
         .members
         .iter()
-        .chain(&context.attached)
         .find(|member| OsStr::new(&member.alias) == *first)
-        .ok_or_else(|| outside_members(context, path))?;
-    let rest: PathBuf = rest.iter().collect();
-    Ok(Located::Member(member, relative_text(&rest)))
+    {
+        let rest: PathBuf = rest.iter().collect();
+        return Ok(Located::Member(member, relative_text(&rest)));
+    }
+    let normalized: PathBuf = parts.iter().collect();
+    attached_at(context, &normalized).ok_or_else(|| outside_members(context, path))
 }
 
 /// The member or attachment whose root holds the absolute path, if one does.
@@ -388,20 +390,17 @@ fn in_member_root<'c>(context: &'c Context, asked: &Path) -> Option<Located<'c>>
 /// Where a relative path falls in a plain checkout with attached projects: in the attachment its
 /// first part names, or in the checkout.
 fn in_attached<'c>(context: &'c Context, asked: &Path) -> Located<'c> {
-    let mut parts = asked
-        .components()
-        .skip_while(|component| matches!(component, Component::CurDir));
-    let attached = match parts.next() {
-        Some(Component::Normal(name)) => context
-            .attached
-            .iter()
-            .find(|member| OsStr::new(&member.alias) == name),
-        _ => None,
-    };
-    match attached {
-        Some(member) => Located::Member(member, relative_text(&parts.collect::<PathBuf>())),
-        None => Located::Plain,
-    }
+    attached_at(context, asked.strip_prefix(".").unwrap_or(asked)).unwrap_or(Located::Plain)
+}
+
+/// The matching attachment. Members of attached virtual workspaces precede their parent alias.
+fn attached_at<'c>(context: &'c Context, asked: &Path) -> Option<Located<'c>> {
+    context.attached.iter().find_map(|member| {
+        asked
+            .strip_prefix(&member.alias)
+            .ok()
+            .map(|rest| Located::Member(member, relative_text(rest)))
+    })
 }
 
 fn relative_text(rest: &Path) -> String {
@@ -473,6 +472,7 @@ pub fn members_at(context: &Context, path: &str) -> Result<Option<Vec<Resolved>>
         .members
         .iter()
         .chain(&context.attached)
+        .filter(|member| !member.alias.contains('/'))
         .map(|member| resolve(&member.root, ".").map(|resolved| resolved.aliased(&member.alias)))
         .collect::<Result<Vec<_>, _>>()
         .map(Some)

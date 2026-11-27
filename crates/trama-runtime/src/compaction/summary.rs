@@ -224,7 +224,7 @@ fn transcript_text(messages: &[Message]) -> String {
                     let _ = write!(text, "[{speaker}]\n{said}\n\n");
                 }
                 ContentBlock::Attachment(attachment) => {
-                    let said = attachment.as_model_text();
+                    let said = attachment.as_inline_text();
                     let _ = write!(text, "[{speaker}]\n{said}\n\n");
                 }
                 ContentBlock::Image(_) => {
