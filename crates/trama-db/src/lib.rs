@@ -18,6 +18,7 @@ mod error;
 mod external_edits;
 mod fork;
 mod git;
+mod inbox;
 mod isolation;
 mod leases;
 mod limits;
@@ -65,6 +66,9 @@ pub use external_edits::{
     BaseChange, BaseFile, BaseWrite, EditWriter, ExternalEditBase, GitHead, SeenFiles,
 };
 pub use fork::{ChildKind, ForkKind};
+pub use inbox::{
+    InboxPage, NewNotification, NotificationId, NotificationSubject, StoredNotification,
+};
 pub use isolation::{
     FamilyIsolations, IsolatedPiece, Isolation, IsolationKind, NewPiece, TimelineMerge,
 };

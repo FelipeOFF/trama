@@ -117,6 +117,8 @@ pub struct Inner {
     pub open_requests: bool,
     /// The requests open in this runtime, when it keeps them.
     pub requests: crate::open_requests::OpenRequests,
+    /// How many notifications a page of the Inbox brings.
+    pub inbox_page: usize,
 }
 
 /// O workspace aberto num diretório.
@@ -248,6 +250,7 @@ impl Runtime {
                 events: crate::instance_events::InstanceEvents::default(),
                 open_requests: options.open_requests,
                 requests: crate::open_requests::OpenRequests::default(),
+                inbox_page: options.inbox_page,
             }),
         })
     }

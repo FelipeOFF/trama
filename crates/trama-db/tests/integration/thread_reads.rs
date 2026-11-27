@@ -60,7 +60,7 @@ fn the_upgrade_counts_the_threads_that_exist_as_read() {
         "DROP TABLE thread_forks;
          ALTER TABLE thread_metadata DROP COLUMN title_invalidated_through;
          DROP TABLE no_project_workspaces;
-         DROP TABLE thread_tags; DROP TABLE tags; DROP TABLE thread_marks;
+         DROP TABLE inbox_notifications; DROP TABLE thread_tags; DROP TABLE tags; DROP TABLE thread_marks;
          DROP TABLE thread_reads;
          DELETE FROM schema_migrations WHERE version > 35;
          PRAGMA user_version = 35;",

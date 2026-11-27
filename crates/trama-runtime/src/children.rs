@@ -201,10 +201,14 @@ impl Children {
             })
             .await?;
         if created {
-            self.inner.events.send(crate::InstanceEvent::ThreadCreated {
-                thread: thread.id,
-                workspace: thread.workspace_id,
-            });
+            crate::inbox::notify(
+                &self.inner,
+                crate::InstanceEvent::ThreadCreated {
+                    thread: thread.id,
+                    workspace: thread.workspace_id,
+                },
+            )
+            .await;
         }
         self.known.insert(
             session.clone(),

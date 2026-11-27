@@ -1,6 +1,7 @@
-//! The local Inbox in the GPUI test context (#152, L30): the popover of the sidebar's
-//! `inbox-trigger` lists each local event of the instance channel, filters All/Unread, marks
-//! everything read with ⌘⇧R and opens the notification's thread on a click.
+//! The local Inbox in the GPUI test context (#152, L30, L58, L59): the popover of the sidebar's
+//! `inbox-trigger` lists each local event of the instance channel, forks included, filters
+//! All/Unread, marks everything read with ⌘⇧R and opens the notification's thread on a click. The
+//! notifications and what was read survive a restart, and the older ones load a page at a time.
 
 // Assertions and fixture setup fail the test right away.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -12,13 +13,16 @@ use std::time::Duration;
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use serde_json::json;
 use trama_app::TramaWindow;
-use trama_app::inbox::{InboxFilter, SUBAGENT_CREATED, TURN_FAILED, TURN_FINISHED};
+use trama_app::inbox::{
+    FORK_CREATED, InboxFilter, NO_UNREAD_LOADED, SUBAGENT_CREATED, TURN_FAILED, TURN_FINISHED,
+};
 use trama_core::{FixedClock, ThreadId, Timestamp};
 use trama_runtime::{InstanceEvent, ModelSpec, Prompt, WaitingOn};
 
 use crate::common::agent::{FakeAgent, answered_then_idle, request, turn_steps};
 use crate::common::{
-    Env, PATIENCE, Reply, answer, anthropic, bounds, shows, tool_use_block, until,
+    Env, PATIENCE, PERSON, Reply, answer, anthropic, bounds, open_window, shows, tool_use_block,
+    until,
 };
 
 const START: Timestamp = Timestamp::from_millis(1_763_312_400_000);
@@ -366,6 +370,7 @@ fn unread_shows_only_the_unread_and_cmd_shift_r_marks_everything_read(cx: &mut T
 
     inbox_shortcut(cx, "shift-r");
     until(cx, |cx| !shows(cx, item("finished", second)));
+    until(cx, |_| kept_read(&env, first) && kept_read(&env, second));
     assert!(shows(cx, "inbox-empty".to_owned()));
     assert_eq!(
         window.read_with(cx, |window, cx| window.inbox().read(cx).unread()),
@@ -459,4 +464,119 @@ fn deleting_a_thread_takes_its_notifications_out_of_the_inbox(cx: &mut TestAppCo
 
     until(cx, |cx| !shows(cx, item("finished", deleted)));
     assert!(shows(cx, item("finished", kept)));
+}
+
+/// Whether every notification of the thread is read, as the database keeps it.
+fn kept_read(env: &Env, thread: ThreadId) -> bool {
+    let runtime = env.runtime().clone();
+    env.tokio
+        .block_on(
+            env.host
+                .spawn(async move { runtime.inbox_page(None).await.unwrap() }),
+        )
+        .unwrap()
+        .notifications
+        .iter()
+        .filter(|notification| notification.thread == thread)
+        .all(|notification| notification.read)
+}
+
+#[gpui::test]
+fn the_notifications_and_what_was_read_survive_a_restart(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let (window, vcx) = env.open(cx);
+    env.server.reply(answer("One."));
+    env.server.reply(answer("Two."));
+    let read = env.answered("Read this");
+    let unread = env.answered("Leave this");
+    open_inbox(&window, vcx);
+    until(vcx, |cx| {
+        shows(cx, item("finished", read)) && shows(cx, item("finished", unread))
+    });
+    click(vcx, &item("finished", read));
+    until(vcx, |cx| open_title(&window, cx) == Some(read));
+    until(vcx, |_| kept_read(&env, read));
+
+    // The app opens again on the same instance, with another runtime.
+    let account = Arc::new(trama_app::LocalAccount::named(PERSON));
+    let (window, cx) = open_window(&mut vcx.cx, env.restarted_host(), account);
+    open_inbox(&window, cx);
+    until(cx, |cx| {
+        shows(cx, item("finished", read)) && shows(cx, item("finished", unread))
+    });
+    assert!(!shows(cx, format!("{}-unread", item("finished", read))));
+    assert!(shows(cx, format!("{}-unread", item("finished", unread))));
+    assert_eq!(
+        window.read_with(cx, |window, cx| window.inbox().read(cx).unread()),
+        1
+    );
+}
+
+#[gpui::test]
+fn the_older_notifications_load_a_page_at_a_time(cx: &mut TestAppContext) {
+    let env = Env::with(|options| options.with_inbox_page(2));
+    let mut threads = Vec::new();
+    for prompt in ["First", "Second", "Third"] {
+        env.server.reply(answer("Done."));
+        threads.push(env.answered(prompt));
+    }
+    let (window, cx) = env.open(cx);
+    open_inbox(&window, cx);
+    until(cx, |cx| {
+        shows(cx, item("finished", threads[2])) && shows(cx, "inbox-load-older".to_owned())
+    });
+    assert!(shows(cx, item("finished", threads[1])));
+    assert!(!shows(cx, item("finished", threads[0])));
+
+    // Read the loaded ones: under "Unread", the older page may still hide unread ones.
+    for thread in [threads[2], threads[1]] {
+        click(cx, &item("finished", thread));
+        until(cx, |cx| open_title(&window, cx) == Some(thread));
+        open_inbox(&window, cx);
+    }
+    click(cx, "inbox-filter-unread");
+    until(cx, |cx| shows(cx, "inbox-empty".to_owned()));
+    assert_eq!(
+        window.read_with(cx, |window, cx| window.inbox().read(cx).empty_text()),
+        NO_UNREAD_LOADED
+    );
+
+    click(cx, "inbox-load-older");
+    until(cx, |cx| {
+        shows(cx, item("finished", threads[0])) && !shows(cx, "inbox-load-older".to_owned())
+    });
+    assert!(shows(
+        cx,
+        format!("{}-unread", item("finished", threads[0]))
+    ));
+}
+
+#[gpui::test]
+fn the_forks_of_fork_thread_and_start_review_show_in_the_inbox_and_open(cx: &mut TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("Done."));
+    let origin = env.answered("Change the parser");
+    let (window, cx) = env.open(cx);
+    env.server.reply(answer("Here is the walkthrough."));
+
+    let runtime = env.runtime().clone();
+    let (fork, review) = env
+        .tokio
+        .block_on(env.host.spawn(async move {
+            let fork = runtime.fork_thread(origin, None).await.unwrap();
+            let (review, _) = runtime.start_review(origin).await.unwrap();
+            (fork.id, review.id)
+        }))
+        .unwrap();
+    open_inbox(&window, cx);
+    until(cx, |cx| {
+        shows(cx, item("fork", fork))
+            && shows(cx, item("fork", review))
+            && shows(cx, item("finished", review))
+    });
+    assert_eq!(labels(&window, fork, cx), [FORK_CREATED]);
+    assert_eq!(labels(&window, review, cx), [TURN_FINISHED, FORK_CREATED]);
+
+    click(cx, &item("fork", fork));
+    until(cx, |cx| open_title(&window, cx) == Some(fork));
 }

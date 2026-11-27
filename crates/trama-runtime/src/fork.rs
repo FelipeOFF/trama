@@ -104,10 +104,14 @@ impl Runtime {
                 .await?;
             self.isolate_fork(thread, fork, source).await?
         };
-        self.inner.events.send(InstanceEvent::ThreadCreated {
-            thread: fork.id,
-            workspace: fork.workspace_id,
-        });
+        crate::inbox::notify(
+            &self.inner,
+            InstanceEvent::ThreadCreated {
+                thread: fork.id,
+                workspace: fork.workspace_id,
+            },
+        )
+        .await;
         Ok(fork)
     }
 

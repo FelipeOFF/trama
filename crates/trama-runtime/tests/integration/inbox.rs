@@ -1,6 +1,9 @@
-//! The local Inbox (#152, L30): which events of the instance channel make a notification, and
-//! what it says: an open request, a subagent's child thread, a turn that finished or failed, and
-//! the usage limit. A cancelled turn, a fork and a new top-level thread make none.
+//! The local Inbox (#152, L30, L58, L59): which events of the instance channel make a
+//! notification, and what it says: an open request, a subagent's child thread, a fork, a turn that
+//! finished or failed, and the usage limit. A cancelled turn and a new top-level thread make none.
+//! Every notification but an open request's is kept in the database, unread, before the event is
+//! told: another runtime of the instance, as after a restart, reads it, pages through the older
+//! ones and sees what was read.
 
 // Assertions and fixture setup fail the test right away.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
@@ -16,16 +19,16 @@ use serde_json::json;
 use tokio::sync::broadcast;
 use trama_core::ThreadId;
 use trama_runtime::{
-    InboxNotification, InboxSubject, InstanceEvent, ModelSpec, PermissionAnswer, PersonRequest,
-    Prompt, Runtime,
+    ForkKind, InboxId, InboxNotification, InboxSubject, InstanceEvent, ModelSpec, PermissionAnswer,
+    PersonRequest, Prompt, Runtime,
 };
 
 fn answer(text: &str) -> Reply {
     Reply::sse(message_start("msg_1", 12) + &text_block(0, &[text]) + &message_end("end_turn", 3))
 }
 
-/// Reads the channel until an event makes a notification, and returns it.
-async fn next_notification(
+/// Reads the channel until an open request makes a notification, and returns it.
+async fn next_request(
     runtime: &Runtime,
     events: &mut broadcast::Receiver<InstanceEvent>,
 ) -> InboxNotification {
@@ -38,35 +41,41 @@ async fn next_notification(
         }
     })
     .await
-    .expect("no event made a notification in time")
+    .expect("no request made a notification in time")
 }
 
-/// Every notification the events read so far make, up to the end of the thread's turn.
-async fn notifications_until_idle(
-    runtime: &Runtime,
+/// Reads the channel until the event comes.
+async fn heard(
     events: &mut broadcast::Receiver<InstanceEvent>,
-    thread: ThreadId,
-) -> Vec<InboxNotification> {
+    mut wanted: impl FnMut(&InstanceEvent) -> bool,
+) {
     tokio::time::timeout(PATIENCE, async {
-        let mut made = Vec::new();
         loop {
-            let event = events.recv().await.expect("the channel stays open");
-            if let Some(notification) = runtime.inbox_notification(&event).await.unwrap() {
-                made.push(notification);
-            }
-            if matches!(event, InstanceEvent::StatusChanged { thread: t, status }
-                if t == thread && status != trama_core::ThreadStatus::Running)
-            {
-                return made;
+            if wanted(&events.recv().await.expect("the channel stays open")) {
+                return;
             }
         }
     })
     .await
-    .expect("the turn did not end in time")
+    .expect("the event did not come in time");
+}
+
+/// Waits for the thread to stop running, after the end of its turn kept its notification.
+async fn idle(events: &mut broadcast::Receiver<InstanceEvent>, thread: ThreadId) {
+    heard(events, |event| {
+        matches!(*event, InstanceEvent::StatusChanged { thread: t, status }
+            if t == thread && status != trama_core::ThreadStatus::Running)
+    })
+    .await;
+}
+
+/// The kept notifications of the newest page.
+async fn kept(runtime: &Runtime) -> Vec<InboxNotification> {
+    runtime.inbox_page(None).await.unwrap().notifications
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_finished_turn_makes_a_notification_with_the_thread_and_the_time() {
+async fn a_finished_turn_is_kept_unread_with_the_thread_and_the_time() {
     let server = TestServer::start().await;
     server.reply(answer("Done."));
     let env = Env::new(&server).await;
@@ -75,17 +84,28 @@ async fn a_finished_turn_makes_a_notification_with_the_thread_and_the_time() {
     let handle = env.start("Check the build").await;
     let (thread, turn) = (handle.thread(), handle.turn());
     finish(handle).await;
+    idle(&mut events, thread).await;
     env.clock.advance(1_000);
 
-    let made = notifications_until_idle(&env.runtime, &mut events, thread).await;
-    assert_eq!(made.len(), 1, "{made:?}");
-    assert_eq!(made[0].thread, thread);
-    assert_eq!(made[0].at, START);
-    assert_eq!(made[0].subject, InboxSubject::TurnFinished { turn });
+    let made = kept(&env.runtime).await;
+    let [notification] = made.as_slice() else {
+        panic!("one notification: {made:?}");
+    };
+    assert_eq!(notification.thread, thread);
+    assert_eq!(notification.at, START);
+    assert_eq!(notification.subject, InboxSubject::TurnFinished { turn });
+    assert!(!notification.read);
+    assert!(matches!(notification.id, InboxId::Stored(_)));
+
+    // Another runtime of the instance, as the app after a restart, finds it as it was.
+    let restarted = env.other_runtime(&server, |options| options).await;
+    let page = restarted.inbox_page(None).await.unwrap();
+    assert_eq!(page.notifications, made);
+    assert_eq!((page.older, page.unread), (false, 1));
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_failed_turn_makes_a_notification_with_its_message() {
+async fn a_failed_turn_is_kept_with_its_message() {
     let server = TestServer::start().await;
     server.reply(api_error(400, "invalid_request_error", "bad request"));
     let env = Env::new(&server).await;
@@ -94,8 +114,9 @@ async fn a_failed_turn_makes_a_notification_with_its_message() {
     let handle = env.start("Break it").await;
     let (thread, turn) = (handle.thread(), handle.turn());
     finish(handle).await;
+    idle(&mut events, thread).await;
 
-    let made = notifications_until_idle(&env.runtime, &mut events, thread).await;
+    let made = kept(&env.runtime).await;
     let [notification] = made.as_slice() else {
         panic!("one notification: {made:?}");
     };
@@ -121,13 +142,14 @@ async fn a_cancelled_turn_makes_no_notification() {
     let thread = handle.thread();
     handle.cancel();
     finish(handle).await;
+    idle(&mut events, thread).await;
 
-    let made = notifications_until_idle(&env.runtime, &mut events, thread).await;
+    let made = kept(&env.runtime).await;
     assert!(made.is_empty(), "{made:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_usage_limit_makes_a_notification_with_the_time_the_turn_resumes() {
+async fn the_usage_limit_is_kept_with_the_time_the_turn_resumes() {
     let server = TestServer::start().await;
     server.reply(api_error(429, "rate_limit_error", "usage limit").header("retry-after", "3600"));
     server.reply(answer("Back."));
@@ -139,7 +161,11 @@ async fn the_usage_limit_makes_a_notification_with_the_time_the_turn_resumes() {
 
     let handle = env.start("Hello").await;
     let (thread, turn) = (handle.thread(), handle.turn());
-    let notification = next_notification(&env.runtime, &mut events).await;
+    heard(&mut events, |event| {
+        matches!(event, InstanceEvent::TurnWaiting { .. })
+    })
+    .await;
+    let notification = kept(&env.runtime).await.remove(0);
 
     let InboxSubject::UsageLimit {
         turn: waiting,
@@ -156,7 +182,7 @@ async fn the_usage_limit_makes_a_notification_with_the_time_the_turn_resumes() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_request_makes_a_notification_until_it_closes() {
+async fn a_request_makes_a_notification_in_memory_until_it_closes() {
     let server = TestServer::start().await;
     let script = Script::handshake()
         .new_session("sess-1", &[model_option("default")])
@@ -186,12 +212,15 @@ async fn a_request_makes_a_notification_until_it_closes() {
         .await
         .unwrap();
     let thread = handle.thread();
-    let notification = next_notification(&env.runtime, &mut events).await;
+    let notification = next_request(&env.runtime, &mut events).await;
 
     let InboxSubject::Request(open) = &notification.subject else {
         panic!("a request: {notification:?}");
     };
     assert_eq!(notification.thread, thread);
+    assert_eq!(notification.id, InboxId::Request(open.key));
+    // An open request lives with the process: the database does not keep it.
+    assert!(kept(&env.runtime).await.is_empty());
     let PersonRequest::Permission(prompt) = &open.request else {
         panic!("a permission request: {open:?}");
     };
@@ -218,7 +247,7 @@ async fn a_request_makes_a_notification_until_it_closes() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_subagent_s_child_thread_makes_a_notification_and_a_new_thread_does_not() {
+async fn a_subagent_s_child_thread_is_kept_and_a_new_thread_is_not() {
     let server = TestServer::start().await;
     let script = Script::handshake()
         .new_session("sess-1", &[model_option("default")])
@@ -248,12 +277,135 @@ async fn a_subagent_s_child_thread_makes_a_notification_and_a_new_thread_does_no
         .await
         .unwrap();
     let parent = handle.thread();
-    let notification = next_notification(&env.runtime, &mut events).await;
     finish(handle).await;
+    idle(&mut events, parent).await;
 
-    let InboxSubject::SubagentCreated { parent: mother } = notification.subject else {
-        panic!("a subagent's thread: {notification:?}");
+    let made = kept(&env.runtime).await;
+    let created: Vec<_> = made
+        .iter()
+        .filter(|notification| notification.thread != parent)
+        .filter_map(|notification| match notification.subject {
+            InboxSubject::SubagentCreated { parent } => Some((notification.thread, parent)),
+            _ => None,
+        })
+        .collect();
+    let [(child, mother)] = created.as_slice() else {
+        panic!("one subagent's thread: {made:?}");
     };
-    assert_eq!(mother, parent);
-    assert_ne!(notification.thread, parent);
+    assert_eq!(*mother, parent);
+    assert_ne!(*child, parent);
+    // The parent's own thread is new and top-level: only its finished turn tells of it.
+    assert!(
+        made.iter()
+            .filter(|notification| notification.thread == parent)
+            .all(|notification| matches!(notification.subject, InboxSubject::TurnFinished { .. }))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fork_thread_and_start_review_keep_a_fork_notification_with_the_origin() {
+    let server = TestServer::start().await;
+    for text in ["Done", "Here is the walkthrough"] {
+        server.reply(answer(text));
+    }
+    let env = Env::new(&server).await;
+    let mut events = env.runtime.subscribe();
+    let handle = env.start("Change the parser").await;
+    let origin = handle.thread();
+    finish(handle).await;
+    idle(&mut events, origin).await;
+
+    let fork = env.runtime.fork_thread(origin, None).await.unwrap();
+    let (review, sent) = env.runtime.start_review(origin).await.unwrap();
+    finish(sent.started().unwrap()).await;
+    idle(&mut events, review.id).await;
+
+    let forks: Vec<_> = kept(&env.runtime)
+        .await
+        .into_iter()
+        .filter_map(|notification| match notification.subject {
+            InboxSubject::ForkCreated { parent, kind } => Some((notification.thread, parent, kind)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        forks,
+        [
+            (review.id, origin, ForkKind::Review),
+            (fork.id, origin, ForkKind::Plain),
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_inbox_pages_from_the_newest_and_keeps_what_was_read() {
+    let server = TestServer::start().await;
+    for text in ["One.", "Two.", "Three."] {
+        server.reply(answer(text));
+    }
+    let env = Env::with(&server, |options| options.with_inbox_page(2)).await;
+    let mut events = env.runtime.subscribe();
+    let mut threads = Vec::new();
+    for prompt in ["First", "Second", "Third"] {
+        let handle = env.start(prompt).await;
+        let thread = handle.thread();
+        finish(handle).await;
+        idle(&mut events, thread).await;
+        threads.push(thread);
+    }
+    let thread_of = |page: &trama_runtime::InboxPage| -> Vec<ThreadId> {
+        page.notifications.iter().map(|n| n.thread).collect()
+    };
+
+    let newest = env.runtime.inbox_page(None).await.unwrap();
+    assert_eq!(thread_of(&newest), [threads[2], threads[1]]);
+    assert_eq!((newest.older, newest.unread), (true, 3));
+    let InboxId::Stored(oldest_loaded) = newest.notifications[1].id else {
+        panic!("a kept notification");
+    };
+    let older = env.runtime.inbox_page(Some(oldest_loaded)).await.unwrap();
+    assert_eq!(thread_of(&older), [threads[0]]);
+    assert!(!older.older);
+    let InboxId::Stored(first) = older.notifications[0].id else {
+        panic!("a kept notification");
+    };
+    assert_eq!(
+        thread_of(&env.runtime.inbox_since(Some(first)).await.unwrap()),
+        [threads[2], threads[1]]
+    );
+
+    env.runtime.mark_inbox_read(first).await.unwrap();
+    let restarted = env
+        .other_runtime(&server, |options| options.with_inbox_page(2))
+        .await;
+    let older = restarted.inbox_page(Some(oldest_loaded)).await.unwrap();
+    assert!(older.notifications[0].read);
+    assert_eq!(older.unread, 2);
+
+    restarted.mark_all_inbox_read().await.unwrap();
+    let newest = env.runtime.inbox_page(None).await.unwrap();
+    assert!(newest.notifications.iter().all(|n| n.read));
+    assert_eq!(newest.unread, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_thread_deletes_its_kept_notifications() {
+    let server = TestServer::start().await;
+    server.reply(answer("Kept."));
+    server.reply(answer("Gone."));
+    let env = Env::new(&server).await;
+    let mut events = env.runtime.subscribe();
+    let mut threads = Vec::new();
+    for prompt in ["Keep it", "Delete it"] {
+        let handle = env.start(prompt).await;
+        let thread = handle.thread();
+        finish(handle).await;
+        idle(&mut events, thread).await;
+        threads.push(thread);
+    }
+
+    env.runtime.delete_thread(threads[1]).await.unwrap();
+
+    let left: Vec<_> = kept(&env.runtime).await.iter().map(|n| n.thread).collect();
+    assert_eq!(left, [threads[0]]);
 }

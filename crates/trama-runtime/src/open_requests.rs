@@ -233,7 +233,7 @@ pub fn between(
     tokio::spawn(async move {
         let mut turn = turn;
         while let Some(event) = from_turn.recv().await {
-            turn = observe(&inner, thread, turn, &event);
+            turn = observe(&inner, thread, turn, &event).await;
             // A reader that stopped reading leaves the rest to the other views.
             let _ = to_reader.send(event);
         }
@@ -243,13 +243,19 @@ pub fn between(
 }
 
 /// What the event tells the instance, and the turn that runs after it.
-fn observe(inner: &Arc<Inner>, thread: ThreadId, turn: TurnId, event: &TurnEvent) -> TurnId {
+async fn observe(inner: &Arc<Inner>, thread: ThreadId, turn: TurnId, event: &TurnEvent) -> TurnId {
     match event {
-        TurnEvent::Waiting { resume_at } => inner.events.send(InstanceEvent::TurnWaiting {
-            thread,
-            turn,
-            resume_at: *resume_at,
-        }),
+        TurnEvent::Waiting { resume_at } => {
+            crate::inbox::notify(
+                inner,
+                InstanceEvent::TurnWaiting {
+                    thread,
+                    turn,
+                    resume_at: *resume_at,
+                },
+            )
+            .await;
+        }
         TurnEvent::Resumed => inner
             .events
             .send(InstanceEvent::TurnResumed { thread, turn }),

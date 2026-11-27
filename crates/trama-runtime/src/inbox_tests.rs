@@ -19,7 +19,7 @@ fn a_turn_that_failed_on_the_quota_tells_the_usage_limit() {
     ] {
         assert_eq!(
             ended(turn, failed(category, None)),
-            Some(InboxSubject::UsageLimit {
+            Some(NotificationSubject::UsageLimit {
                 turn,
                 resume_at: None,
                 will_resume: false,
@@ -28,7 +28,7 @@ fn a_turn_that_failed_on_the_quota_tells_the_usage_limit() {
     }
     assert_eq!(
         ended(turn, failed(FailureCategory::RateLimited, Some(at))),
-        Some(InboxSubject::UsageLimit {
+        Some(NotificationSubject::UsageLimit {
             turn,
             resume_at: Some(at),
             will_resume: false,
@@ -36,7 +36,7 @@ fn a_turn_that_failed_on_the_quota_tells_the_usage_limit() {
     );
     assert_eq!(
         ended(turn, failed(FailureCategory::Overloaded, None)),
-        Some(InboxSubject::TurnFailed {
+        Some(NotificationSubject::TurnFailed {
             turn,
             message: "out of credit".to_owned()
         })

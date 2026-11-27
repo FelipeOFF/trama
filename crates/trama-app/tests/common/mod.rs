@@ -375,6 +375,17 @@ impl Env {
             .id
     }
 
+    /// Another host on the same instance, as the app's after a restart.
+    pub fn restarted_host(&self) -> Arc<Host> {
+        Arc::new(
+            Host::open(
+                Instance::at(self.runtime().instance().dir()),
+                self.options(),
+            )
+            .unwrap(),
+        )
+    }
+
     /// Opens the main window with the person of [`PERSON`].
     pub fn open<'a>(
         &self,
@@ -394,12 +405,19 @@ impl Env {
         cx.update(|cx| {
             trama_app::init(cx).unwrap_or_else(|error| panic!("the app sets up: {error}"));
         });
-        let host = Arc::clone(&self.host);
-        let (window, cx) =
-            cx.add_window_view(|window, cx| TramaWindow::new(host, account, window, cx));
-        until(cx, |cx| loaded(&window, cx));
-        (window, cx)
+        open_window(cx, Arc::clone(&self.host), account)
     }
+}
+
+/// Opens another main window of the app, already set up, on the host.
+pub fn open_window(
+    cx: &mut TestAppContext,
+    host: Arc<Host>,
+    account: Arc<dyn AccountProvider>,
+) -> (Entity<TramaWindow>, &mut VisualTestContext) {
+    let (window, cx) = cx.add_window_view(|window, cx| TramaWindow::new(host, account, window, cx));
+    until(cx, |cx| loaded(&window, cx));
+    (window, cx)
 }
 
 /// Whether the sidebar's first read came back.

@@ -103,6 +103,8 @@ pub struct Options {
     pub(crate) machine_sampler: Arc<dyn MachineSampler>,
     /// Whether the requests that wait for the person stay open for every view (#138).
     pub(crate) open_requests: bool,
+    /// How many notifications a page of the Inbox brings (#152, L58).
+    pub(crate) inbox_page: usize,
 }
 
 impl Default for Options {
@@ -126,6 +128,7 @@ impl Default for Options {
             environment_server: None,
             machine_sampler: process_sampler(),
             open_requests: false,
+            inbox_page: crate::inbox::INBOX_PAGE,
         }
     }
 }
@@ -153,6 +156,7 @@ impl fmt::Debug for Options {
             .field("settings", &self.settings)
             .field("time_zone", &self.time_zone)
             .field("open_requests", &self.open_requests)
+            .field("inbox_page", &self.inbox_page)
             .finish_non_exhaustive()
     }
 }
@@ -251,6 +255,14 @@ impl Options {
     #[must_use]
     pub const fn with_open_requests(mut self, keep: bool) -> Self {
         self.open_requests = keep;
+        self
+    }
+
+    /// Changes how many notifications a page of the Inbox brings, at least one, as the tests do
+    /// to page through a few.
+    #[must_use]
+    pub const fn with_inbox_page(mut self, size: usize) -> Self {
+        self.inbox_page = if size == 0 { 1 } else { size };
         self
     }
 

@@ -17,7 +17,8 @@
 # of an archived thread with "Unarchive", and the tags (#145): the dots in the rows, the thread's
 # menu with the color shortcuts and "More Tags…", the tag manager and its editor, "Show Tag Names"
 # and the grouping by tag, and the local Inbox (#152): the open request, a turn that finished and
-# one that failed, under "All" and under "Unread", from sample data in a temporary instance (never
+# one that failed and the fork (L59), under "All" and under "Unread", from sample data in a
+# temporary instance (never
 # ~/.trama). The request comes from a turn on a local
 # fake provider, with no network.
 #

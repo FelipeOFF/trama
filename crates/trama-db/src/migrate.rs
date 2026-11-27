@@ -246,6 +246,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "tags",
         sql: include_str!("../migrations/0045_tags.sql"),
     },
+    Migration {
+        version: 46,
+        name: "inbox_notifications",
+        sql: include_str!("../migrations/0046_inbox_notifications.sql"),
+    },
 ];
 
 /// A versão de schema mais nova que este binário conhece.

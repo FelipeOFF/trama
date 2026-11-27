@@ -23,10 +23,18 @@ pub enum ForkKind {
 }
 
 impl ForkKind {
-    const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Plain => "plain",
             Self::Review => "review",
+        }
+    }
+
+    pub(crate) fn parse(text: &str) -> Result<Self, DbError> {
+        match text {
+            "plain" => Ok(Self::Plain),
+            "review" => Ok(Self::Review),
+            other => Err(crate::stored::unknown("fork_kind", other)),
         }
     }
 }
@@ -180,6 +188,22 @@ impl Db {
     }
 
     /// The thread the fork came from, if the thread is a fork.
+    /// The thread the fork came from and what for, if the thread is a fork.
+    pub fn fork_origin(&self, thread: ThreadId) -> Result<Option<(ThreadId, ForkKind)>, DbError> {
+        self.read(|tx| {
+            let found: Option<(Vec<u8>, String)> = tx
+                .query_row(
+                    "SELECT parent_thread_id, kind FROM thread_forks WHERE thread_id = ?1",
+                    [thread.as_bytes()],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            found
+                .map(|(parent, kind)| Ok((ThreadId::from_bytes(&parent)?, ForkKind::parse(&kind)?)))
+                .transpose()
+        })
+    }
+
     pub fn fork_parent(&self, thread: ThreadId) -> Result<Option<ThreadId>, DbError> {
         self.read(|tx| {
             tx.query_row(

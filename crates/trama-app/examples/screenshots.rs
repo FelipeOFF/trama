@@ -856,7 +856,8 @@ fn save(
 }
 
 /// The screenshots of the local Inbox (#152): with the request that still waits, a turn that
-/// finished and one that failed, all of them and then only the unread ones.
+/// finished and one that failed and the fork made earlier (L59), all of them and then only the
+/// unread ones.
 fn inbox_screens(
     cx: &mut VisualTestAppContext,
     window: WindowHandle<TramaWindow>,
@@ -903,7 +904,7 @@ fn inbox_screens(
     save(cx, window, &out.join("inbox.png"))?;
     window.update(cx, |window, _, cx| {
         window.inbox().update(cx, |inbox, cx| {
-            if let Some(id) = inbox.items().last().map(|item| item.id) {
+            if let Some(id) = inbox.items().last().map(trama_app::inbox::InboxItem::id) {
                 inbox.activate(id, cx);
             }
         });
