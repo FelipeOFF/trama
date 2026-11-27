@@ -277,8 +277,8 @@ pub use trama_acp::{
 pub use trama_core::{CompactionMethod, ThreadMetadata};
 pub use trama_db::ThreadOrder;
 pub use trama_db::{
-    CheckoutThread, DbError, ForkKind, Member, MemberRefusal, MemberWarning, OpenWarning, Opened,
-    SyncWarning, Transcript, TurnRecord,
+    CheckoutThread, ChildKind, DbError, ForkKind, Member, MemberRefusal, MemberWarning,
+    OpenWarning, Opened, SyncWarning, Transcript, TurnRecord,
 };
 pub use trama_extensions::{Catalog as SkillCatalog, Skill, SkillProblem, SkillSource};
 pub use trama_extensions::{

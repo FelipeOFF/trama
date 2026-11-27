@@ -7,8 +7,9 @@
 
 use crate::common::{Env, env, model, text};
 
+use trama_core::external::SessionId;
 use trama_core::{CompactionContent, ContentBlock, Role, StopReason, Thread, Turn, TurnState};
-use trama_db::{DbError, ForkKind};
+use trama_db::{ChildKind, DbError, ForkKind};
 
 #[test]
 fn a_fork_keeps_the_compactions_of_the_messages_it_copies() {
@@ -226,4 +227,42 @@ fn checked_deletion_preserves_a_fork_created_after_inspection() {
         Err(DbError::ThreadFamilyChanged { .. })
     ));
     assert_eq!(env.db.fork_parent(fork.id).unwrap(), Some(origin.id));
+}
+
+#[test]
+fn each_child_thread_says_what_kind_it_is() {
+    let mut env = env();
+    let (origin, turn) = env.streaming();
+    complete(&mut env, &origin, &turn);
+    let plain = env
+        .db
+        .fork_thread(origin.id, None, ForkKind::Plain)
+        .unwrap();
+    let review = env
+        .db
+        .fork_thread(origin.id, None, ForkKind::Review)
+        .unwrap();
+    let version = env.version(&origin);
+    let subagent = env
+        .db
+        .child_thread(origin.id, &SessionId::new("sub-1"), version)
+        .unwrap();
+
+    let (_, visible, _) = env.db.instance_threads_with_archive().unwrap();
+    let kind = |id| {
+        visible
+            .iter()
+            .find(|row| row.thread.id == id)
+            .unwrap()
+            .state
+            .child_kind
+    };
+    assert_eq!(kind(origin.id), None);
+    assert_eq!(kind(plain.id), Some(ChildKind::Plain));
+    assert_eq!(kind(review.id), Some(ChildKind::Review));
+    assert_eq!(kind(subagent.id), Some(ChildKind::Subagent));
+    assert_eq!(
+        env.db.thread_state(review.id).unwrap().child_kind,
+        Some(ChildKind::Review)
+    );
 }

@@ -31,6 +31,38 @@ impl ForkKind {
     }
 }
 
+/// What kind of child thread a thread is (#144, L53).
+///
+/// These are the kinds the reference's sidebar can hide (`SubthreadVisibility`): a plain fork, a
+/// review, or the thread of a subagent. The threads of the Merge button (#153) are not made yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ChildKind {
+    /// A fork the person started to go on from a point of the conversation.
+    Plain,
+    /// A fork that walks through the changes ("Start Review").
+    Review,
+    /// The thread of a subagent of its parent (H11).
+    Subagent,
+}
+
+impl ChildKind {
+    pub fn parse(text: &str) -> Result<Self, DbError> {
+        match text {
+            "plain" => Ok(Self::Plain),
+            "review" => Ok(Self::Review),
+            "subagent" => Ok(Self::Subagent),
+            other => Err(crate::stored::unknown("thread_forks.kind", other)),
+        }
+    }
+}
+
+/// The kind of the thread `{thread}` as a child, or `NULL` for a top-level thread.
+pub const CHILD_KIND: &str = "(CASE
+    WHEN EXISTS (SELECT 1 FROM thread_children WHERE thread_children.thread_id = {thread})
+        THEN 'subagent'
+    ELSE (SELECT kind FROM thread_forks WHERE thread_forks.thread_id = {thread}) END)";
+
 /// The columns a copied turn keeps; the lease stays with the turn of the origin.
 const TURN_COPY: &str = "turn_index, runner_id, provider_id, model_id, state, stop_reason, \
                          failure_category, failure_message, resume_at, input_tokens, \

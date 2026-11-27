@@ -95,6 +95,14 @@ pub enum Row {
         hidden: usize,
         expanded: bool,
     },
+    /// "Show more" below the children of a parent that the limit of children cut (L53), or "Show
+    /// less" once shown.
+    MoreChildren {
+        parent: ThreadId,
+        depth: usize,
+        hidden: usize,
+        expanded: bool,
+    },
 }
 
 /// The menu open from a section's header.
@@ -147,6 +155,8 @@ pub struct Sidebar {
     header_menu: Option<HeaderMenu>,
     /// The lists whose threads beyond the limit per project are shown ("Show more").
     shown_all: HashSet<String>,
+    /// The parents whose children beyond the limit of children are shown.
+    shown_children: HashSet<ThreadId>,
     /// The thread opened from "Unread", which stays there until another is opened.
     kept_unread: Option<ThreadId>,
     thread_menu: Option<context_menu::ThreadMenu>,
@@ -192,6 +202,7 @@ impl Sidebar {
             selected: None,
             header_menu: None,
             shown_all: HashSet::new(),
+            shown_children: HashSet::new(),
             kept_unread: None,
             thread_menu: None,
             rename: None,
@@ -401,8 +412,13 @@ impl Sidebar {
                     _ => &block.threads[..],
                 };
                 let mut flat = Vec::new();
-                thread_list::flatten(shown, 0, &mut flat);
-                self.thread_rows(&flat, &block.group, &mut rows);
+                thread_list::flatten_limited(
+                    shown,
+                    list.subthreads_per_thread,
+                    &self.shown_children,
+                    &mut flat,
+                );
+                self.thread_rows(flat, &block.group, &mut rows);
                 if let Some(limit) = limit {
                     rows.push(Row::More {
                         group: block.group,
@@ -420,6 +436,15 @@ impl Sidebar {
     pub fn toggle_show_more(&mut self, group: &str, cx: &mut Context<Self>) {
         if !self.shown_all.remove(group) {
             self.shown_all.insert(group.to_owned());
+        }
+        cx.notify();
+    }
+
+    /// Shows the children of the parent beyond the limit of children, or hides them again,
+    /// without changing the setting.
+    pub fn toggle_more_children(&mut self, parent: ThreadId, cx: &mut Context<Self>) {
+        if !self.shown_children.remove(&parent) {
+            self.shown_children.insert(parent);
         }
         cx.notify();
     }
@@ -483,19 +508,39 @@ impl Sidebar {
             && (block == PINNED_GROUP || self.settings.list.group_by != GroupBy::Time)
     }
 
-    fn thread_rows(&self, threads: &[ThreadRow], block: &str, rows: &mut Vec<Row>) {
+    /// The rows of a flattened list, without the children of a folded parent.
+    fn thread_rows(&self, threads: Vec<thread_list::Flat>, block: &str, rows: &mut Vec<Row>) {
         let mut hidden: HashSet<ThreadId> = HashSet::new();
-        for thread in threads {
-            if let Some(parent) = thread.parent.filter(|_| thread.depth > 0)
-                && (hidden.contains(&parent) || !self.expanded.contains(&parent))
-            {
-                hidden.insert(thread.id);
-                continue;
+        let folded = |hidden: &HashSet<ThreadId>, parent: ThreadId| {
+            hidden.contains(&parent) || !self.expanded.contains(&parent)
+        };
+        for entry in threads {
+            match entry {
+                thread_list::Flat::Thread(thread) => {
+                    if let Some(parent) = thread.parent.filter(|_| thread.depth > 0)
+                        && folded(&hidden, parent)
+                    {
+                        hidden.insert(thread.id);
+                        continue;
+                    }
+                    rows.push(Row::Thread {
+                        row: thread,
+                        block: block.to_owned(),
+                    });
+                }
+                thread_list::Flat::MoreChildren {
+                    parent,
+                    depth,
+                    hidden: count,
+                    expanded,
+                } if !folded(&hidden, parent) => rows.push(Row::MoreChildren {
+                    parent,
+                    depth,
+                    hidden: count,
+                    expanded,
+                }),
+                thread_list::Flat::MoreChildren { .. } => {}
             }
-            rows.push(Row::Thread {
-                row: thread.clone(),
-                block: block.to_owned(),
-            });
         }
     }
 
@@ -645,6 +690,12 @@ impl Sidebar {
             Row::More {
                 group, expanded, ..
             } => Self::render_more(group, expanded, cx),
+            Row::MoreChildren {
+                parent,
+                depth,
+                expanded,
+                ..
+            } => Self::render_more_children(parent, depth, expanded, cx),
         }
     }
 
@@ -712,6 +763,38 @@ impl Sidebar {
             )
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.toggle_show_more(&group, cx);
+            }))
+            .into_any_element()
+    }
+
+    /// "Show more" below the children the limit of children cut, at their depth
+    /// (`more-child-threads`), or "Show less" once shown.
+    fn render_more_children(
+        parent: ThreadId,
+        depth: usize,
+        expanded: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let selector = format!("more-child-threads-{parent}");
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "the depth of a thread is a handful of levels"
+        )]
+        let indent = (depth as f32).mul_add(CHILD_INDENT, THREAD_INDENT);
+        h_flex()
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector)
+            .h(px(ROW_HEIGHT))
+            .pl(px(indent))
+            .cursor_pointer()
+            .hover(|this| this.bg(color(style::ROW_HOVER)))
+            .child(
+                Label::new(if expanded { "Show less" } else { "Show more" })
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.toggle_more_children(parent, cx);
             }))
             .into_any_element()
     }

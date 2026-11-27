@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use trama_core::{MergeIndicator, ThreadId, ThreadStatus, Timestamp, WorkspaceId};
-use trama_runtime::{Runtime, RuntimeError, ThreadOrder, ThreadSummary, WaitingOn};
+use trama_runtime::{ChildKind, Runtime, RuntimeError, ThreadOrder, ThreadSummary, WaitingOn};
 
 /// The title of a thread that has none yet, as in the reference.
 pub const UNTITLED: &str = "Untitled Thread";
@@ -63,6 +63,8 @@ pub struct ThreadRow {
     pub marks: Marks,
     /// Whether it has no project (#155), and so a folder of its own that deleting it removes.
     pub without_project: bool,
+    /// What kind of child thread it is, or `None` for a top-level thread (L53).
+    pub kind: Option<ChildKind>,
     /// The times the sidebar sorts and groups it by (#144).
     pub times: Times,
 }
@@ -193,6 +195,7 @@ pub fn rows(threads: impl IntoIterator<Item = ThreadSummary>) -> Vec<ThreadRow> 
                 pinned_position: summary.pinned_position,
             },
             without_project: false,
+            kind: summary.child_kind,
             times: Times {
                 created: summary.thread.created_at,
                 last_prompted: summary.thread.last_prompted_at,

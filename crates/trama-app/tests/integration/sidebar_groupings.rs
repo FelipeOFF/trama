@@ -550,6 +550,7 @@ fn unread_row() -> ThreadRow {
         has_children: false,
         marks: Marks::default(),
         without_project: true,
+        kind: None,
         times: Times {
             created: Timestamp::from_millis(1_000),
             last_prompted: None,

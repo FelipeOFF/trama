@@ -31,6 +31,8 @@ pub struct ThreadState {
     pub marks: crate::thread_marks::Marks,
     /// When the last turn the agent answered ended, if one did (#144, "Last Response", L50).
     pub last_response_at: Option<Timestamp>,
+    /// What kind of child thread it is, or `None` for a top-level thread (#144, L53).
+    pub child_kind: Option<crate::ChildKind>,
 }
 
 /// A visible thread of the instance, with its parent and its state.
@@ -89,6 +91,7 @@ fn listed_threads(tx: &Transaction<'_>, archived: bool) -> Result<Vec<ListedThre
     let unread = UNREAD.replace("{thread}", "threads.id");
     let last_response = LAST_RESPONSE.replace("{thread}", "threads.id");
     let marks = crate::thread_marks::MARKS.replace("{thread}", "threads.id");
+    let child_kind = crate::fork::CHILD_KIND.replace("{thread}", "threads.id");
     let without_project =
         crate::no_project::WITHOUT_PROJECT.replace("{workspace}", "threads.workspace_id");
     let mut statement = tx.prepare(&format!(
@@ -96,7 +99,7 @@ fn listed_threads(tx: &Transaction<'_>, archived: bool) -> Result<Vec<ListedThre
                 coalesce(
                     (SELECT parent_thread_id FROM thread_children WHERE thread_id = threads.id),
                     (SELECT parent_thread_id FROM thread_forks WHERE thread_id = threads.id)),
-                {unread}, {without_project}, {last_response}, {marks}
+                {unread}, {without_project}, {last_response}, {child_kind}, {marks}
          FROM threads WHERE archived = ?1
            AND NOT EXISTS (SELECT 1 FROM thread_forks WHERE thread_id = threads.id AND pending)
          ORDER BY created_at DESC, id DESC"
@@ -108,11 +111,12 @@ fn listed_threads(tx: &Transaction<'_>, archived: bool) -> Result<Vec<ListedThre
             row.get::<_, bool>(10)?,
             row.get::<_, bool>(11)?,
             row.get::<_, Option<i64>>(12)?,
-            crate::thread_marks::Marks::read(row, 13)?,
+            row.get::<_, Option<String>>(13)?,
+            crate::thread_marks::Marks::read(row, 14)?,
         ))
     })?;
     rows.map(|row| {
-        let (raw, parent, unread, without_project, last_response, marks) = row?;
+        let (raw, parent, unread, without_project, last_response, child_kind, marks) = row?;
         let thread = raw.into_thread()?;
         let (status, resume_at) = statuses
             .remove(&thread.id)
@@ -127,6 +131,10 @@ fn listed_threads(tx: &Transaction<'_>, archived: bool) -> Result<Vec<ListedThre
                 unread,
                 marks,
                 last_response_at: last_response.map(Timestamp::from_millis),
+                child_kind: child_kind
+                    .as_deref()
+                    .map(crate::ChildKind::parse)
+                    .transpose()?,
             },
             without_project,
         })
@@ -394,11 +402,12 @@ impl Db {
                 Some(turn) => turn.thread_status()?.1,
                 None => (ThreadStatus::Idle, None),
             };
-            let (unread, last_response, marks) = tx.query_row(
+            let (unread, last_response, child_kind, marks) = tx.query_row(
                 &format!(
-                    "SELECT {}, {}, {}",
+                    "SELECT {}, {}, {}, {}",
                     UNREAD.replace("{thread}", "?1"),
                     LAST_RESPONSE.replace("{thread}", "?1"),
+                    crate::fork::CHILD_KIND.replace("{thread}", "?1"),
                     crate::thread_marks::MARKS.replace("{thread}", "?1")
                 ),
                 [thread.as_bytes()],
@@ -406,7 +415,8 @@ impl Db {
                     Ok((
                         row.get(0)?,
                         row.get::<_, Option<i64>>(1)?,
-                        crate::thread_marks::Marks::read(row, 2)?,
+                        row.get::<_, Option<String>>(2)?,
+                        crate::thread_marks::Marks::read(row, 3)?,
                     ))
                 },
             )?;
@@ -416,6 +426,10 @@ impl Db {
                 unread,
                 marks,
                 last_response_at: last_response.map(Timestamp::from_millis),
+                child_kind: child_kind
+                    .as_deref()
+                    .map(crate::ChildKind::parse)
+                    .transpose()?,
             })
         })
     }

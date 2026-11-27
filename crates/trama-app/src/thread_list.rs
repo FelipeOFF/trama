@@ -10,12 +10,16 @@
 //! without one), by time ("Today", "Yesterday", "This Week", the month, "Unknown date"), by state
 //! ("Active" and "Archive"), by owner (only "You" until the server exists, L27) or by tag
 //! ("Untagged" until tags exist, #145).
+//!
+//! The child threads follow their own choices (L53): which kinds show (`thread_list.subthreads`),
+//! and how many direct children each parent shows before its own "Show more"
+//! (`thread_list.subthreads_per_thread`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use serde_json::Value;
 use trama_core::{ThreadId, Timestamp, WorkspaceId};
-use trama_runtime::Settings;
+use trama_runtime::{ChildKind, Settings};
 
 use crate::sidebar_data::{SidebarData, ThreadRow};
 
@@ -178,6 +182,104 @@ pub struct ThreadListSettings {
     /// Whether the unread threads gather in "Unread" (`unread_section`), as the reference's
     /// experimental `native.unread_section`, off by default.
     pub unread_section: bool,
+    /// How many direct children each parent shows before "Show more"; `None` shows all.
+    pub subthreads_per_thread: Option<usize>,
+    /// Which kinds of child thread show.
+    pub subthreads: SubthreadVisibility,
+}
+
+/// A kind of child thread the sidebar can hide, as a field of the reference's
+/// `SubthreadVisibility`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubthreadFilter {
+    Plain,
+    Reviews,
+    /// The threads of the Merge button (#153), which do not exist yet.
+    Land,
+    Subagents,
+}
+
+impl SubthreadFilter {
+    pub const ALL: [Self; 4] = [Self::Plain, Self::Reviews, Self::Land, Self::Subagents];
+
+    /// The key under `thread_list.subthreads`.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Plain => "plain",
+            Self::Reviews => "reviews",
+            Self::Land => "land",
+            Self::Subagents => "subagents",
+        }
+    }
+
+    /// The text of the option, as the reference.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Plain => "Plain",
+            Self::Reviews => "Reviews",
+            Self::Land => "Merges",
+            Self::Subagents => "Subagents",
+        }
+    }
+
+    const fn index(self) -> usize {
+        self as usize
+    }
+
+    const fn of(kind: ChildKind) -> Option<Self> {
+        match kind {
+            ChildKind::Plain => Some(Self::Plain),
+            ChildKind::Review => Some(Self::Reviews),
+            ChildKind::Subagent => Some(Self::Subagents),
+            _ => None,
+        }
+    }
+}
+
+/// Which kinds of child thread the sidebar shows (`thread_list.subthreads`); all of them by
+/// default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SubthreadVisibility {
+    shown: [bool; 4],
+}
+
+impl Default for SubthreadVisibility {
+    fn default() -> Self {
+        Self { shown: [true; 4] }
+    }
+}
+
+impl SubthreadVisibility {
+    /// Whether the kind is shown.
+    pub const fn get(self, filter: SubthreadFilter) -> bool {
+        self.shown[filter.index()]
+    }
+
+    /// The same choices, with the kind shown or hidden.
+    #[must_use]
+    pub const fn with(mut self, filter: SubthreadFilter, shown: bool) -> Self {
+        self.shown[filter.index()] = shown;
+        self
+    }
+
+    /// Whether a thread of the kind shows: a top-level thread always does.
+    pub fn shows(self, kind: Option<ChildKind>) -> bool {
+        kind.and_then(SubthreadFilter::of)
+            .is_none_or(|filter| self.get(filter))
+    }
+
+    /// The choices of the settings object; a field that is missing or not a bool stays shown.
+    fn read(value: Option<&Value>) -> Self {
+        SubthreadFilter::ALL
+            .into_iter()
+            .fold(Self::default(), |visibility, filter| {
+                let shown = value
+                    .and_then(|value| value.get(filter.key()))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                visibility.with(filter, shown)
+            })
+    }
 }
 
 /// The key of the "Unread" section, at the top of the settings file.
@@ -188,6 +290,8 @@ pub const GROUP_BY_KEY: &str = "group_by";
 pub const SORT_BY_KEY: &str = "sort_by";
 pub const THREADS_PER_PROJECT_KEY: &str = "threads_per_project";
 pub const OWNERS_KEY: &str = "owners";
+pub const SUBTHREADS_PER_THREAD_KEY: &str = "subthreads_per_thread";
+pub const SUBTHREADS_KEY: &str = "subthreads";
 
 impl ThreadListSettings {
     /// The choices in the settings; a key that is missing or holds an unknown value gives its
@@ -199,10 +303,12 @@ impl ThreadListSettings {
                 .ok()
                 .flatten()
         };
-        let limit = settings
-            .get::<Value>(&format!("thread_list.{THREADS_PER_PROJECT_KEY}"))
-            .ok()
-            .flatten();
+        let value = |key: &str| {
+            settings
+                .get::<Value>(&format!("thread_list.{key}"))
+                .ok()
+                .flatten()
+        };
         Self {
             group_by: text(GROUP_BY_KEY)
                 .as_deref()
@@ -212,11 +318,7 @@ impl ThreadListSettings {
                 .as_deref()
                 .and_then(SortBy::parse)
                 .unwrap_or_default(),
-            threads_per_project: limit
-                .as_ref()
-                .and_then(Value::as_u64)
-                .and_then(|limit| usize::try_from(limit).ok())
-                .filter(|limit| THREAD_LIMITS.contains(&Some(*limit))),
+            threads_per_project: read_limit(value(THREADS_PER_PROJECT_KEY).as_ref()),
             owners: text(OWNERS_KEY)
                 .as_deref()
                 .and_then(Owners::parse)
@@ -226,8 +328,18 @@ impl ThreadListSettings {
                 .ok()
                 .flatten()
                 .unwrap_or_default(),
+            subthreads_per_thread: read_limit(value(SUBTHREADS_PER_THREAD_KEY).as_ref()),
+            subthreads: SubthreadVisibility::read(value(SUBTHREADS_KEY).as_ref()),
         }
     }
+}
+
+/// A limit of the settings file; "all", or anything else, shows all.
+fn read_limit(value: Option<&Value>) -> Option<usize> {
+    value
+        .and_then(Value::as_u64)
+        .and_then(|limit| usize::try_from(limit).ok())
+        .filter(|limit| THREAD_LIMITS.contains(&Some(*limit)))
 }
 
 /// Where the grouping by time puts a thread, as the reference's `TimeBucket`: the person's day,
@@ -421,9 +533,15 @@ pub fn sections(
     let mut projects: Vec<(WorkspaceId, String, Vec<Node>)> = data
         .projects
         .iter()
-        .map(|project| (project.id, project.name.clone(), forest(&project.threads)))
+        .map(|project| {
+            (
+                project.id,
+                project.name.clone(),
+                forest(&project.threads, settings.subthreads),
+            )
+        })
         .collect();
-    let mut loose = forest(&data.threads);
+    let mut loose = forest(&data.threads, settings.subthreads);
     let mut pinned = Vec::new();
     let mut unread = Vec::new();
     for list in projects
@@ -440,7 +558,7 @@ pub fn sections(
     }
     let bookmarked: Vec<Node> = data
         .all_threads()
-        .filter(|row| row.marks.bookmarked)
+        .filter(|row| row.marks.bookmarked && settings.subthreads.shows(row.kind))
         .map(|row| Node::new(row, Vec::new()))
         .collect();
 
@@ -492,7 +610,7 @@ pub fn sections(
             );
             sections.push(
                 Section::new("archive", "Archive", SectionKind::Group)
-                    .with_list(sorted(forest(&data.archived), sort)),
+                    .with_list(sorted(forest(&data.archived, settings.subthreads), sort)),
             );
         }
         GroupBy::Owner => sections.push(
@@ -507,28 +625,32 @@ pub fn sections(
     sections
 }
 
-/// The trees of a list where each child thread comes right below its parent, one level deeper.
-fn forest(rows: &[ThreadRow]) -> Vec<Node> {
+/// The trees of a list where each child thread comes right below its parent, one level deeper,
+/// without the child threads of a hidden kind and the threads below them.
+fn forest(rows: &[ThreadRow], shown: SubthreadVisibility) -> Vec<Node> {
     let mut nodes = Vec::new();
     let mut next = 0;
     while next < rows.len() {
-        let (node, after) = subtree(rows, next);
-        nodes.push(node);
+        let (node, after) = subtree(rows, next, shown);
+        nodes.extend(node);
         next = after;
     }
     nodes
 }
 
-fn subtree(rows: &[ThreadRow], at: usize) -> (Node, usize) {
+fn subtree(rows: &[ThreadRow], at: usize, shown: SubthreadVisibility) -> (Option<Node>, usize) {
     let depth = rows[at].depth;
     let mut children = Vec::new();
     let mut next = at + 1;
     while next < rows.len() && rows[next].depth > depth {
-        let (child, after) = subtree(rows, next);
-        children.push(child);
+        let (child, after) = subtree(rows, next, shown);
+        children.extend(child);
         next = after;
     }
-    (Node::new(&rows[at], children), next)
+    let node = shown
+        .shows(rows[at].kind)
+        .then(|| Node::new(&rows[at], children));
+    (node, next)
 }
 
 /// Takes out of the trees the threads that match, each with the threads below it.
@@ -588,6 +710,63 @@ pub fn flatten(nodes: &[Node], depth: usize, rows: &mut Vec<ThreadRow>) {
         row.has_children = !node.children.is_empty();
         rows.push(row);
         flatten(&node.children, depth + 1, rows);
+    }
+}
+
+/// A row of a flattened list: a thread, or the "Show more" below the children of a parent that
+/// the limit of children cut, or its "Show less" once shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Flat {
+    Thread(ThreadRow),
+    MoreChildren {
+        parent: ThreadId,
+        /// The depth of the children.
+        depth: usize,
+        hidden: usize,
+        expanded: bool,
+    },
+}
+
+/// The rows of the trees as [`flatten`] gives them, with at most `limit` direct children under
+/// each parent, the first in the order, unless the person showed all of the parent's
+/// (`shown_all`).
+pub fn flatten_limited(
+    nodes: &[Node],
+    limit: Option<usize>,
+    shown_all: &HashSet<ThreadId>,
+    rows: &mut Vec<Flat>,
+) {
+    flatten_level(nodes, 0, limit, shown_all, rows);
+}
+
+fn flatten_level(
+    nodes: &[Node],
+    depth: usize,
+    limit: Option<usize>,
+    shown_all: &HashSet<ThreadId>,
+    rows: &mut Vec<Flat>,
+) {
+    for node in nodes {
+        let mut row = node.row.clone();
+        row.depth = depth;
+        row.has_children = !node.children.is_empty();
+        let parent = row.id;
+        rows.push(Flat::Thread(row));
+        let cut = limit.filter(|limit| node.children.len() > *limit);
+        let expanded = shown_all.contains(&parent);
+        let children = match cut {
+            Some(limit) if !expanded => &node.children[..limit],
+            _ => &node.children[..],
+        };
+        flatten_level(children, depth + 1, limit, shown_all, rows);
+        if let Some(limit) = cut {
+            rows.push(Flat::MoreChildren {
+                parent,
+                depth: depth + 1,
+                hidden: node.children.len() - limit,
+                expanded,
+            });
+        }
     }
 }
 

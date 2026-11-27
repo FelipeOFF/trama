@@ -1,8 +1,8 @@
 //! The sidebar's settings, in the instance's settings file.
 //!
 //! The agent can read and change them too: the width and the folded groups (`sidebar.*`) come
-//! back as the person left them, and the grouping, the order, the limit per project and the
-//! owners shown (`thread_list.*`, #144) too.
+//! back as the person left them, and the grouping, the order, the limit per project, the owners
+//! shown and the child threads shown (`thread_list.*`, #144) too.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -11,7 +11,8 @@ use serde_json::{Map, Value};
 use trama_runtime::{Settings, SettingsScope, edit_settings_file};
 
 use crate::thread_list::{
-    GROUP_BY_KEY, GroupBy, OWNERS_KEY, Owners, SORT_BY_KEY, SortBy, THREADS_PER_PROJECT_KEY,
+    GROUP_BY_KEY, GroupBy, OWNERS_KEY, Owners, SORT_BY_KEY, SUBTHREADS_KEY,
+    SUBTHREADS_PER_THREAD_KEY, SortBy, SubthreadFilter, THREADS_PER_PROJECT_KEY,
     ThreadListSettings, limit_value,
 };
 
@@ -136,6 +137,24 @@ impl SidebarSettings {
     pub fn set_owners(&mut self, owners: Owners) {
         self.list.owners = owners;
         self.save_list(OWNERS_KEY, Value::from(owners.as_str()));
+    }
+
+    /// Limits the direct children of each parent, or shows them all with `None`, and keeps the
+    /// choice.
+    pub fn set_subthreads_per_thread(&mut self, limit: Option<usize>) {
+        self.list.subthreads_per_thread = limit;
+        self.save_list(SUBTHREADS_PER_THREAD_KEY, limit_value(limit));
+    }
+
+    /// Shows or hides a kind of child thread, and keeps the choice beside the other kinds.
+    pub fn set_subthread_shown(&mut self, filter: SubthreadFilter, shown: bool) {
+        self.list.subthreads = self.list.subthreads.with(filter, shown);
+        if let Err(error) = edit_settings_file(&self.file, |root| {
+            object(object(root, "thread_list"), SUBTHREADS_KEY)
+                .insert(filter.key().to_owned(), Value::from(shown));
+        }) {
+            tracing::warn!(%error, "the shown child threads could not be saved");
+        }
     }
 
     fn save_list(&self, key: &str, value: Value) {

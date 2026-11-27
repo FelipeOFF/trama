@@ -1,16 +1,17 @@
 //! The filter menu of the sidebar (#144, L20): the reference's `thread-list-filter`, "Filter
 //! Threads", on the header of the first section. It keeps each choice in `thread_list.*`.
 //!
-//! The reference has "Filter by" (the tags), "Owners" and "Threads Per Project" in this menu, and
-//! "Group By" and "Sort By" in the Sidebar page of its settings window. Trama has no settings
-//! window yet, so the two come first here.
+//! The reference has "Filter by" (the tags), "Owners", "Subthreads" (the kinds of child thread
+//! shown) and "Threads Per Project" and "Subthreads Per Thread" in this menu, and "Group By" and
+//! "Sort By" in the Sidebar page of its settings window. Trama has no settings window yet, so the
+//! two come first here (L51).
 
 use gpui::{ClickEvent, Stateful, anchored, deferred};
 use ui::prelude::*;
 
 use super::{HeaderMenu, Sidebar};
 use crate::style::{self, color};
-use crate::thread_list::{GroupBy, Owners, SortBy, THREAD_LIMITS, limit_label};
+use crate::thread_list::{GroupBy, Owners, SortBy, SubthreadFilter, THREAD_LIMITS, limit_label};
 
 /// What the "Filter by" part says while the instance has no tags (#145), as the reference.
 pub const NO_TAGS: &str = "No tags yet";
@@ -58,6 +59,19 @@ impl Sidebar {
         cx.notify();
     }
 
+    /// Limits the direct children of each parent, or shows them all, and keeps the choice.
+    pub fn set_subthreads_per_thread(&mut self, limit: Option<usize>, cx: &mut Context<Self>) {
+        self.settings.set_subthreads_per_thread(limit);
+        cx.notify();
+    }
+
+    /// Shows or hides a kind of child thread, and keeps the choice.
+    pub fn toggle_subthreads(&mut self, filter: SubthreadFilter, cx: &mut Context<Self>) {
+        let shown = !self.settings.list.subthreads.get(filter);
+        self.settings.set_subthread_shown(filter, shown);
+        cx.notify();
+    }
+
     pub(super) fn render_filter_button(
         &self,
         hover: Option<String>,
@@ -90,7 +104,6 @@ impl Sidebar {
         if !self.filter_menu_open() {
             return None;
         }
-        let list = self.settings.list;
         let menu = v_flex()
             .id("thread-list-filter-menu")
             .debug_selector(|| "thread-list-filter-menu".to_owned())
@@ -107,6 +120,25 @@ impl Sidebar {
                 }
                 cx.notify();
             }))
+            .child(self.render_organization(cx))
+            .child(separator())
+            .child(self.render_visibility(cx));
+        Some(
+            deferred(
+                anchored()
+                    .position(gpui::point(px(self.settings.width - 8.), px(28.)))
+                    .anchor(gpui::Anchor::TopRight)
+                    .child(menu),
+            )
+            .with_priority(1)
+            .into_any_element(),
+        )
+    }
+
+    /// "Group By" and "Sort By", which the reference has in its settings window (L51).
+    fn render_organization(&self, cx: &Context<Self>) -> impl IntoElement {
+        let list = self.settings.list;
+        v_flex()
             .child(heading("Group By"))
             .children(GroupBy::ALL.map(|group_by| {
                 option(
@@ -131,7 +163,13 @@ impl Sidebar {
                     this.set_sort_by(sort_by, cx);
                 }))
             }))
-            .child(separator())
+    }
+
+    /// What the threads shown are: the tags, the owners, the kinds of child thread and the
+    /// limits, as the reference's menu.
+    fn render_visibility(&self, cx: &Context<Self>) -> impl IntoElement {
+        let list = self.settings.list;
+        v_flex()
             .child(heading("Filter by"))
             .child(
                 div()
@@ -157,29 +195,54 @@ impl Sidebar {
                 }))
             }))
             .child(separator())
-            .child(heading("Threads Per Project"))
-            .children(THREAD_LIMITS.map(|limit| {
-                let label = limit_label(limit);
+            .child(heading("Subthreads"))
+            .children(SubthreadFilter::ALL.map(|filter| {
                 option(
-                    format!("filter-threads-per-project-{}", label.to_lowercase()),
-                    label,
-                    list.threads_per_project == limit,
+                    format!("filter-subthreads-{}", filter.key()),
+                    filter.label(),
+                    list.subthreads.get(filter),
                 )
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.set_threads_per_project(limit, cx);
+                    this.toggle_subthreads(filter, cx);
                 }))
-            }));
-        Some(
-            deferred(
-                anchored()
-                    .position(gpui::point(px(self.settings.width - 8.), px(28.)))
-                    .anchor(gpui::Anchor::TopRight)
-                    .child(menu),
-            )
-            .with_priority(1)
-            .into_any_element(),
-        )
+            }))
+            .child(separator())
+            .child(heading("Threads Per Project"))
+            .children(limit_options(
+                "threads-per-project",
+                list.threads_per_project,
+                Self::set_threads_per_project,
+                cx,
+            ))
+            .child(separator())
+            .child(heading("Subthreads Per Thread"))
+            .children(limit_options(
+                "subthreads-per-thread",
+                list.subthreads_per_thread,
+                Self::set_subthreads_per_thread,
+                cx,
+            ))
     }
+}
+
+/// The choices of a limit, "5" to "All", each with the id `filter-<name>-<choice>`.
+fn limit_options(
+    name: &'static str,
+    current: Option<usize>,
+    choose: fn(&mut Sidebar, Option<usize>, &mut Context<Sidebar>),
+    cx: &Context<Sidebar>,
+) -> [Stateful<Div>; 5] {
+    THREAD_LIMITS.map(|limit| {
+        let label = limit_label(limit);
+        option(
+            format!("filter-{name}-{}", label.to_lowercase()),
+            label,
+            current == limit,
+        )
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            choose(this, limit, cx);
+        }))
+    })
 }
 
 fn heading(text: &'static str) -> impl IntoElement {

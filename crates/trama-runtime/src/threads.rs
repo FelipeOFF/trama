@@ -43,6 +43,8 @@ pub struct ThreadSummary {
     pub pinned_position: Option<i64>,
     /// When the last turn that ended came back (#144, "Last Response").
     pub last_response_at: Option<Timestamp>,
+    /// What kind of child thread it is, or `None` for a top-level thread (#144, L53).
+    pub child_kind: Option<trama_db::ChildKind>,
 }
 
 /// What an open turn waits for before it goes on (L18).
@@ -77,6 +79,7 @@ impl ThreadSummary {
             manual_position: state.marks.manual_position,
             pinned_position: state.marks.pinned_position,
             last_response_at: state.last_response_at,
+            child_kind: state.child_kind,
             thread,
         }
     }

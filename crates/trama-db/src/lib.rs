@@ -63,7 +63,7 @@ pub use error::DbError;
 pub use external_edits::{
     BaseChange, BaseFile, BaseWrite, EditWriter, ExternalEditBase, GitHead, SeenFiles,
 };
-pub use fork::ForkKind;
+pub use fork::{ChildKind, ForkKind};
 pub use isolation::{
     FamilyIsolations, IsolatedPiece, Isolation, IsolationKind, NewPiece, TimelineMerge,
 };

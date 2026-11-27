@@ -690,7 +690,7 @@
       "type": ["object", "null"],
       "x-scope": "instance",
       "additionalProperties": false,
-      "description": "Como a sidebar do app desktop organiza as threads, como a referência: o agrupamento, a ordem, o limite por projeto e de quem são as threads mostradas. O próprio app grava estas chaves quando a pessoa escolhe no menu \"Filter Threads\" do cabeçalho da primeira seção, e o `sort_by` quando ela arrasta uma thread fora de Pinned.",
+      "description": "Como a sidebar do app desktop organiza as threads, como a referência: o agrupamento, a ordem, o limite por projeto, de quem são as threads mostradas e as threads filhas: quantas e de que tipo. O próprio app grava estas chaves quando a pessoa escolhe no menu \"Filter Threads\" do cabeçalho da primeira seção, e o `sort_by` quando ela arrasta uma thread fora de Pinned.",
       "properties": {
         "group_by": {
           "enum": ["project", "time", "state", "owner", "tag", null],
@@ -711,6 +711,38 @@
           "enum": ["anyone", "me", null],
           "default": "anyone",
           "description": "De quem são as threads que a sidebar mostra: `anyone` (Anyone), de qualquer pessoa, ou `me` (Me), só da pessoa local. Até existir o servidor, toda thread é da pessoa local, e os dois valores mostram todas. Vale na hora no app aberto e na próxima abertura."
+        },
+        "subthreads_per_thread": {
+          "enum": [5, 10, 25, 50, "all", null],
+          "default": "all",
+          "description": "Quantas threads filhas diretas cada thread mostra na sidebar, subagentes incluídos; `all` mostra todas. Vale embaixo de cada mãe, em qualquer agrupamento. As últimas na ordem ficam escondidas, e o \"Show more\" embaixo delas mostra o resto sem mudar a setting. Vale na hora no app aberto e na próxima abertura."
+        },
+        "subthreads": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "description": "Que tipos de thread filha aparecem na sidebar, como o `SubthreadVisibility` da referência. Uma filha escondida leva junto as filhas dela. O app grava cada tipo quando a pessoa o marca ou desmarca na parte Subthreads do menu \"Filter Threads\". Vale na hora no app aberto e na próxima abertura.",
+          "properties": {
+            "plain": {
+              "type": ["boolean", "null"],
+              "default": true,
+              "description": "Mostra os forks da thread (Plain): os de \"Fork Thread\" e de \"Send to Fork\"."
+            },
+            "reviews": {
+              "type": ["boolean", "null"],
+              "default": true,
+              "description": "Mostra os forks de revisão (Reviews), os de \"Start Review\"."
+            },
+            "land": {
+              "type": ["boolean", "null"],
+              "default": true,
+              "description": "Mostra as threads de merge (Merges), as que o botão Merge abre para levar as mudanças à branch de destino (#153). Até elas existirem, não muda nada."
+            },
+            "subagents": {
+              "type": ["boolean", "null"],
+              "default": true,
+              "description": "Mostra as threads filhas dos subagentes (Subagents)."
+            }
+          }
         }
       }
     },

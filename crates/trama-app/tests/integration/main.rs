@@ -15,6 +15,7 @@ mod markdown;
 mod sidebar;
 mod sidebar_groupings;
 mod sidebar_settings;
+mod sidebar_subthreads;
 mod socket;
 mod thread_menu;
 mod thread_view;
