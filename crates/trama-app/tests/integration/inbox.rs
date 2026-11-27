@@ -1,0 +1,261 @@
+//! The local Inbox in the GPUI test context (#152, L30): the popover of the sidebar's
+//! `inbox-trigger` lists each local event of the instance channel, filters All/Unread, marks
+//! everything read with ⌘⇧R and opens the notification's thread on a click.
+
+// Assertions and fixture setup fail the test right away.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::fs;
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
+use serde_json::json;
+use trama_app::TramaWindow;
+use trama_app::inbox::{InboxFilter, SUBAGENT_CREATED, TURN_FAILED, TURN_FINISHED};
+use trama_core::{FixedClock, ThreadId, Timestamp};
+use trama_runtime::{ModelSpec, Prompt, WaitingOn};
+
+use crate::common::agent::{FakeAgent, turn_steps};
+use crate::common::{Env, Reply, answer, anthropic, bounds, shows, tool_use_block, until};
+
+const START: Timestamp = Timestamp::from_millis(1_763_312_400_000);
+
+fn click(cx: &mut VisualTestContext, selector: &str) {
+    let at = bounds(cx, selector.to_owned()).center();
+    cx.simulate_click(at, Modifiers::none());
+}
+
+fn item(kind: &str, thread: ThreadId) -> String {
+    format!("inbox-item-{kind}-{thread}")
+}
+
+fn open_inbox(window: &Entity<TramaWindow>, cx: &mut VisualTestContext) {
+    click(cx, "inbox-trigger");
+    until(cx, |cx| {
+        shows(cx, "inbox-popover".to_owned())
+            && window.read_with(cx, |window, _| window.inbox_open())
+    });
+}
+
+/// What the Inbox says of its notifications about the thread, the newest first.
+fn labels(window: &Entity<TramaWindow>, thread: ThreadId, cx: &VisualTestContext) -> Vec<String> {
+    window.read_with(cx, |window, cx| {
+        window
+            .inbox()
+            .read(cx)
+            .items()
+            .iter()
+            .filter(|item| item.notification.thread == thread)
+            .map(|item| item.label().0)
+            .collect()
+    })
+}
+
+fn open_title(window: &Entity<TramaWindow>, cx: &VisualTestContext) -> Option<ThreadId> {
+    window.read_with(cx, |window, cx| {
+        window
+            .thread_view()
+            .map(|view| view.read(cx).store().read(cx).thread())
+    })
+}
+
+#[gpui::test]
+fn the_turns_that_finished_or_failed_show_in_the_inbox(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let (window, cx) = env.open(cx);
+    open_inbox(&window, cx);
+    assert!(shows(cx, "inbox-empty".to_owned()));
+
+    env.server.reply(answer("Done."));
+    let finished = env.answered("Build it");
+    env.server.reply(anthropic::api_error(
+        400,
+        "invalid_request_error",
+        "bad request",
+    ));
+    let failed = env.answered("Break it");
+
+    until(cx, |cx| {
+        shows(cx, item("finished", finished)) && shows(cx, item("failed", failed))
+    });
+    assert!(shows(cx, format!("{}-unread", item("failed", failed))));
+    assert!(!shows(cx, "inbox-empty".to_owned()));
+    assert_eq!(labels(&window, finished, cx), [TURN_FINISHED]);
+    assert_eq!(labels(&window, failed, cx), [TURN_FAILED]);
+    // The newest first.
+    let first = window.read_with(cx, |window, cx| {
+        window.inbox().read(cx).items()[0].notification.thread
+    });
+    assert_eq!(first, failed);
+}
+
+/// The agent's call of the merge tool, which asks the person before it runs.
+fn merge_call() -> Reply {
+    Reply::sse(
+        anthropic::message_start("msg_1", 12)
+            + &tool_use_block(0, "toolu_1", "merge_checkout", &json!({}))
+            + &anthropic::message_end("tool_use", 3),
+    )
+}
+
+#[gpui::test]
+fn an_open_request_shows_until_it_is_answered_from_the_thread_it_opens(cx: &mut TestAppContext) {
+    let env = Env::new();
+    fs::write(
+        env.settings_file(),
+        json!({ "workspace": { "new_thread_checkout": "isolated" } }).to_string(),
+    )
+    .unwrap();
+    env.server.reply(answer("Elsewhere."));
+    let other = env.answered("Another thread");
+    let (window, cx) = env.open(cx);
+    env.server.reply(merge_call());
+    env.server.reply(answer("Merged."));
+
+    let handle = env.start("Merge it");
+    let thread = handle.thread();
+    open_inbox(&window, cx);
+    until(cx, |cx| shows(cx, item("request", thread)));
+    assert_eq!(labels(&window, thread, cx), ["Needs approval"]);
+    assert_ne!(open_title(&window, cx), Some(thread));
+
+    click(cx, &item("request", thread));
+    until(cx, |cx| {
+        open_title(&window, cx) == Some(thread) && shows(cx, "request-choice-allow".to_owned())
+    });
+    assert!(!window.read_with(cx, |window, _| window.inbox_open()));
+    assert_ne!(Some(other), open_title(&window, cx));
+    click(cx, "request-choice-allow");
+    env.finish(handle);
+
+    open_inbox(&window, cx);
+    until(cx, |cx| {
+        !shows(cx, item("request", thread)) && shows(cx, item("finished", thread))
+    });
+}
+
+#[gpui::test]
+fn the_usage_limit_shows_with_the_time_the_turn_resumes(cx: &mut TestAppContext) {
+    let clock = Arc::new(FixedClock::at(START));
+    let env = Env::with(|options| {
+        options
+            .with_clock(Arc::clone(&clock))
+            .with_resume_check(Duration::from_millis(10))
+    });
+    let (window, cx) = env.open(cx);
+    env.server.reply(
+        anthropic::api_error(429, "rate_limit_error", "usage limit").header("retry-after", "3600"),
+    );
+    env.server.reply(answer("Back."));
+
+    let handle = env.start("Hello");
+    let thread = handle.thread();
+    open_inbox(&window, cx);
+    until(cx, |cx| shows(cx, item("usage-limit", thread)));
+    let Some(WaitingOn::UsageLimit { resume_at }) = env.waiting_on(thread) else {
+        panic!("the turn waits for the usage limit");
+    };
+    let detail = window.read_with(cx, |window, cx| {
+        window.inbox().read(cx).items()[0].label().1.unwrap()
+    });
+    assert!(
+        detail.contains(&trama_app::attention::time_of_day(resume_at)),
+        "{detail}"
+    );
+
+    clock.advance(resume_at.as_millis() - START.as_millis());
+    env.finish(handle);
+    until(cx, |cx| shows(cx, item("finished", thread)));
+}
+
+#[gpui::test]
+fn a_subagent_s_child_thread_shows_in_the_inbox_and_opens(cx: &mut TestAppContext) {
+    let mut steps = turn_steps();
+    let subagent = |state: serde_json::Value| {
+        json!({"notify": {"method": "session/update", "params": {"sessionId": "sess-1",
+            "update": {"sessionUpdate": "subagent_update", "sessionId": "child-1",
+                "title": "Reviewer", "state": state}}}})
+    };
+    steps.push(subagent(json!({"state": "running"})));
+    steps.push(subagent(json!({"state": "idle", "stopReason": "end_turn"})));
+    steps.push(
+        json!({"notify": {"method": "session/update", "params": {"sessionId": "sess-1",
+        "update": {"sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn"}}}}),
+    );
+    let agent = FakeAgent::new(steps);
+    let env = Env::with_agent(&agent);
+    let (window, cx) = env.open(cx);
+
+    let handle = env.start_prompt(
+        env.project(),
+        Prompt::text("Review it").with_model(ModelSpec::new("claude-agent", "default")),
+    );
+    let parent = handle.thread();
+    env.finish(handle);
+    open_inbox(&window, cx);
+    let mut child = None;
+    until(cx, |cx| {
+        child = window.read_with(cx, |window, cx| {
+            window
+                .inbox()
+                .read(cx)
+                .items()
+                .iter()
+                .find(|item| item.label().0 == SUBAGENT_CREATED)
+                .map(|item| item.notification.thread)
+        });
+        child.is_some_and(|child| shows(cx, item("subagent", child)))
+    });
+    let child = child.unwrap();
+    assert_ne!(child, parent);
+
+    click(cx, &item("subagent", child));
+    until(cx, |cx| open_title(&window, cx) == Some(child));
+}
+
+#[gpui::test]
+fn unread_shows_only_the_unread_and_cmd_shift_r_marks_everything_read(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let (window, cx) = env.open(cx);
+    env.server.reply(answer("One."));
+    env.server.reply(answer("Two."));
+    let first = env.answered("First");
+    let second = env.answered("Second");
+    open_inbox(&window, cx);
+    until(cx, |cx| {
+        shows(cx, item("finished", first)) && shows(cx, item("finished", second))
+    });
+
+    // Opening a notification reads it.
+    click(cx, &item("finished", first));
+    until(cx, |cx| open_title(&window, cx) == Some(first));
+    open_inbox(&window, cx);
+    assert!(!shows(cx, format!("{}-unread", item("finished", first))));
+    assert!(shows(cx, format!("{}-unread", item("finished", second))));
+
+    click(cx, "inbox-filter-unread");
+    until(cx, |cx| shows(cx, "inbox-filter-unread-checked".to_owned()));
+    assert!(!shows(cx, item("finished", first)));
+    assert!(shows(cx, item("finished", second)));
+
+    cx.simulate_keystrokes("cmd-shift-r");
+    until(cx, |cx| !shows(cx, item("finished", second)));
+    assert!(shows(cx, "inbox-empty".to_owned()));
+    assert_eq!(
+        window.read_with(cx, |window, cx| window.inbox().read(cx).unread()),
+        0
+    );
+    assert_eq!(
+        window.read_with(cx, |window, cx| window.inbox().read(cx).filter()),
+        InboxFilter::Unread
+    );
+
+    cx.simulate_keystrokes("cmd-2");
+    until(cx, |cx| shows(cx, "inbox-filter-all-checked".to_owned()));
+    assert!(shows(cx, item("finished", first)) && shows(cx, item("finished", second)));
+    cx.simulate_keystrokes("cmd-1");
+    until(cx, |cx| shows(cx, "inbox-filter-unread-checked".to_owned()));
+    cx.simulate_keystrokes("escape");
+    until(cx, |cx| !shows(cx, "inbox-popover".to_owned()));
+}

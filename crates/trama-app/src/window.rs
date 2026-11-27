@@ -4,19 +4,20 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use gpui::{DragMoveEvent, Entity, FocusHandle, FontWeight, Subscription};
+use gpui::{DragMoveEvent, Entity, FocusHandle, Focusable as _, FontWeight, Subscription};
 use trama_core::{ThreadId, TurnId};
 use ui::prelude::*;
 
 use crate::account::AccountProvider;
 use crate::composer::Draft;
 use crate::host::Host;
+use crate::inbox::{Inbox, InboxEvent};
 use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::sidebar_data::ThreadRow;
 use crate::style::{self, color};
 use crate::thread_store::{ThreadStore, ThreadStoreEvent};
 use crate::thread_view::ThreadView;
-use crate::{NewEmptyThread, ToggleSidebar};
+use crate::{NewEmptyThread, ToggleInbox, ToggleSidebar};
 
 /// The height of the title bars, as the reference: `max(1.75 rem, 34 px)`.
 pub const TITLE_BAR_HEIGHT: f32 = 34.0;
@@ -52,6 +53,9 @@ pub struct TramaWindow {
     host: Arc<Host>,
     sidebar: Entity<Sidebar>,
     sidebar_open: bool,
+    /// The local Inbox (#152), and whether its popover is open.
+    inbox: Entity<Inbox>,
+    inbox_open: bool,
     thread: Option<OpenThread>,
     stores: HashMap<ThreadId, Entity<ThreadStore>>,
     /// The window's subscription to the events of each store, such as a fork made (#142).
@@ -60,6 +64,7 @@ pub struct TramaWindow {
     focus: FocusHandle,
     _subscription: Subscription,
     _sidebar_observer: Subscription,
+    _inbox_events: Subscription,
 }
 
 impl std::fmt::Debug for TramaWindow {
@@ -81,12 +86,16 @@ impl TramaWindow {
         let sidebar = cx.new(|cx| Sidebar::new(Arc::clone(&host), account, cx));
         let subscription = cx.subscribe_in(&sidebar, window, Self::on_sidebar_event);
         let sidebar_observer = cx.observe(&sidebar, Self::refresh_thread);
+        let inbox = cx.new(|cx| Inbox::new(Arc::clone(&host), sidebar.clone(), cx));
+        let inbox_events = cx.subscribe_in(&inbox, window, Self::on_inbox_event);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         Self {
             host,
             sidebar,
             sidebar_open: true,
+            inbox,
+            inbox_open: false,
             thread: None,
             stores: HashMap::new(),
             store_events: HashMap::new(),
@@ -94,6 +103,49 @@ impl TramaWindow {
             focus,
             _subscription: subscription,
             _sidebar_observer: sidebar_observer,
+            _inbox_events: inbox_events,
+        }
+    }
+
+    /// The local Inbox (#152).
+    pub const fn inbox(&self) -> &Entity<Inbox> {
+        &self.inbox
+    }
+
+    /// Whether the Inbox's popover is open.
+    pub const fn inbox_open(&self) -> bool {
+        self.inbox_open
+    }
+
+    /// Opens the Inbox's popover, with the keys on it, or closes it.
+    pub fn toggle_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.inbox_open = !self.inbox_open;
+        if self.inbox_open {
+            window.focus(&self.inbox.focus_handle(cx), cx);
+        } else {
+            window.focus(&self.focus, cx);
+        }
+        cx.notify();
+    }
+
+    fn on_inbox_event(
+        &mut self,
+        _: &Entity<Inbox>,
+        event: &InboxEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.inbox_open {
+            self.toggle_inbox(window, cx);
+        }
+        if let InboxEvent::Open(thread) = *event {
+            self.sidebar.update(cx, |sidebar, cx| {
+                if sidebar.listed_thread(thread).is_some() {
+                    sidebar.select(thread, cx);
+                } else {
+                    sidebar.open_when_listed(thread, cx);
+                }
+            });
         }
     }
 
@@ -287,7 +339,7 @@ impl TramaWindow {
         }
     }
 
-    fn render_sidebar_title_bar(cx: &Context<Self>) -> impl IntoElement {
+    fn render_sidebar_title_bar(&self, cx: &Context<Self>) -> impl IntoElement {
         let icon = |id: &'static str, name: IconName| {
             IconButton::new(id, name)
                 .icon_size(IconSize::Small)
@@ -314,9 +366,19 @@ impl TramaWindow {
             .child(
                 h_flex()
                     .gap_1()
-                    // The thread history and the inbox come with later tickets of M6a.
+                    // The thread history comes with a later ticket of M6a.
                     .child(icon("thread-list-history", IconName::Clock).disabled(true))
-                    .child(icon("inbox-trigger", IconName::Envelope).disabled(true)),
+                    .child(
+                        div().debug_selector(|| "inbox-trigger".to_owned()).child(
+                            icon("inbox-trigger", IconName::Envelope)
+                                .toggle_state(self.inbox_open)
+                                .tooltip(ui::Tooltip::text("Inbox"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.toggle_inbox(window, cx);
+                                })),
+                        ),
+                    ),
             )
     }
 
@@ -381,6 +443,9 @@ impl Render for TramaWindow {
             .key_context("TramaWindow")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
+            .on_action(cx.listener(|this, _: &ToggleInbox, window, cx| {
+                this.toggle_inbox(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &NewEmptyThread, _, cx| {
                 this.sidebar.update(cx, Sidebar::new_thread_without_project);
             }))
@@ -409,8 +474,21 @@ impl Render for TramaWindow {
                         .bg(color(style::SIDEBAR_BACKGROUND))
                         .border_r_1()
                         .border_color(color(style::BORDER_VARIANT))
-                        .child(Self::render_sidebar_title_bar(cx))
+                        .child(self.render_sidebar_title_bar(cx))
                         .child(div().flex_1().min_h_0().child(self.sidebar.clone()))
+                        .when(self.inbox_open, |this| {
+                            this.child(
+                                gpui::deferred(
+                                    gpui::anchored()
+                                        .position(gpui::point(
+                                            px(width - 36.),
+                                            px(TITLE_BAR_HEIGHT + 2.),
+                                        ))
+                                        .child(self.inbox.clone()),
+                                )
+                                .with_priority(1),
+                            )
+                        })
                         .child(
                             div()
                                 .id("sidebar-resize-handle")

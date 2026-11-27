@@ -8,6 +8,7 @@ pub mod composer;
 pub mod composer_settings;
 pub mod highlight;
 pub mod host;
+pub mod inbox;
 pub mod markdown;
 mod request_form;
 pub mod sidebar;
@@ -53,6 +54,17 @@ mod app_actions {
         ]
     );
     gpui::actions!(
+        inbox,
+        [
+            /// Shows or hides the notification inbox.
+            ToggleInbox,
+            ShowUnreadInboxNotifications,
+            ShowAllInboxNotifications,
+            /// Marks all active inbox notifications read.
+            MarkAllInboxNotificationsRead,
+        ]
+    );
+    gpui::actions!(
         thread_view,
         [
             /// Sends the draft: it opens a turn or enters the queue of the one running.
@@ -71,7 +83,9 @@ mod app_actions {
 }
 use app_actions::OpenLinkAtCursor;
 pub use app_actions::{
-    CancelGeneration, NewEmptyThread, Quit, SendMessage, SendMessageToFork, ToggleSidebar,
+    CancelGeneration, MarkAllInboxNotificationsRead, NewEmptyThread, Quit, SendMessage,
+    SendMessageToFork, ShowAllInboxNotifications, ShowUnreadInboxNotifications, ToggleInbox,
+    ToggleSidebar,
 };
 use app_actions::{FocusNextRequestField, FocusPreviousRequestField, SubmitRequestForm};
 
@@ -133,6 +147,23 @@ fn key_bindings() -> Vec<KeyBinding> {
             NewEmptyThread,
             Some("TramaWindow"),
         ),
+        // The inbox's keys, as the reference's in its `Inbox` context (#152).
+        KeyBinding::new(
+            secondary("cmd-shift-r", "ctrl-shift-r"),
+            MarkAllInboxNotificationsRead,
+            Some("Inbox"),
+        ),
+        KeyBinding::new(
+            secondary("cmd-1", "ctrl-1"),
+            ShowUnreadInboxNotifications,
+            Some("Inbox"),
+        ),
+        KeyBinding::new(
+            secondary("cmd-2", "ctrl-2"),
+            ShowAllInboxNotifications,
+            Some("Inbox"),
+        ),
+        KeyBinding::new("escape", menu::Cancel, Some("Inbox")),
         KeyBinding::new("enter", Newline, editor),
         KeyBinding::new("backspace", Backspace, editor),
         KeyBinding::new("delete", Delete, editor),
@@ -183,6 +214,15 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("enter", menu::Confirm, Some("TagName > Editor")),
         KeyBinding::new("escape", menu::Cancel, Some("TagName > Editor")),
     ]
+}
+
+/// The keys with ⌘ on macOS, or with Ctrl elsewhere.
+const fn secondary(mac: &'static str, other: &'static str) -> &'static str {
+    if cfg!(target_os = "macos") {
+        mac
+    } else {
+        other
+    }
 }
 
 /// The options of the main window: the traffic lights inside the sidebar's title bar, with no

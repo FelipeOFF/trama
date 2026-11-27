@@ -12,7 +12,8 @@
 //! "Pinned" and "Bookmarks" sections with a merge indicator, "Thread Details" and the
 //! confirmation of "Delete"; and the tags (#145): the dots in the rows, the thread's menu with
 //! the color shortcuts and "More Tags…", the tag manager and its editor, "Show Tag Names" and the
-//! grouping by tag.
+//! grouping by tag; and the local Inbox (#152): the open request, a turn that finished and one
+//! that failed, under "All" and under "Unread".
 //!
 //! It opens a temporary instance, never the person's `~/.trama`, fills it with sample projects
 //! and threads straight in the database, and renders the main window off screen with GPUI's
@@ -63,7 +64,7 @@ use trama_db::Db;
 use trama_runtime::{Instance, Options, Prompt};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 33] = [
+const SCREENS: [&str; 35] = [
     "empty-state",
     "thread",
     "composer",
@@ -97,6 +98,8 @@ const SCREENS: [&str; 33] = [
     "sidebar-tag-editor",
     "sidebar-tag-names",
     "sidebar-group-tag",
+    "inbox",
+    "inbox-unread",
 ];
 
 /// How long the script waits for the window before giving up.
@@ -190,6 +193,7 @@ fn run() -> Result<()> {
     menu_screens(&mut cx, window, &seeded, &out)?;
     grouping_screens(&mut cx, window, &host, &tokio, &seeded, &out)?;
     tag_screens(&mut cx, window, &host, &tokio, &seeded, &out)?;
+    inbox_screens(&mut cx, window, &host, &tokio, &server, &seeded, &out)?;
     drop(handle);
     for name in SCREENS {
         println!("{}", out.join(format!("{name}.png")).display());
@@ -849,6 +853,105 @@ fn save(
     let image = cx.capture_screenshot(window.into())?;
     image.save(path)?;
     Ok(())
+}
+
+/// The screenshots of the local Inbox (#152): with the request that still waits, a turn that
+/// finished and one that failed, all of them and then only the unread ones.
+fn inbox_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    host: &Arc<Host>,
+    tokio: &tokio::runtime::Runtime,
+    server: &TestServer,
+    seeded: &Seeded,
+    out: &Path,
+) -> Result<()> {
+    use trama_app::inbox::InboxFilter;
+    server.reply(answer("The settings load again."));
+    server.reply(Reply::json(
+        400,
+        json!({ "type": "error",
+                "error": { "type": "invalid_request_error", "message": "The prompt is too long." } }),
+    ));
+    for (thread, prompt) in [
+        (seeded.without_project, "Check the settings"),
+        (seeded.open, "Summarize the diff"),
+    ] {
+        let runtime = host.runtime().clone();
+        let sent = tokio.block_on(host.spawn(async move {
+            runtime
+                .prompt_thread(
+                    thread,
+                    Prompt::text(prompt).with_model(trama_runtime::ModelSpec::new(
+                        "anthropic",
+                        "claude-opus-5-5",
+                    )),
+                )
+                .await
+        }))??;
+        if let trama_runtime::Sent::Started(mut handle) = sent {
+            tokio.block_on(async { while handle.next_event().await.is_some() {} });
+        }
+    }
+    wait(cx, window, |window, cx| {
+        window.inbox().read(cx).items().len() >= 3
+    })?;
+    window.update(cx, |window, window_cx, cx| {
+        window.toggle_inbox(window_cx, cx);
+    })?;
+    wait(cx, window, |window, _| window.inbox_open())?;
+    save(cx, window, &out.join("inbox.png"))?;
+    window.update(cx, |window, _, cx| {
+        window.inbox().update(cx, |inbox, cx| {
+            if let Some(id) = inbox.items().last().map(|item| item.id) {
+                inbox.activate(id, cx);
+            }
+        });
+    })?;
+    wait(cx, window, |window, _| !window.inbox_open())?;
+    window.update(cx, |window, window_cx, cx| {
+        window.toggle_inbox(window_cx, cx);
+        window
+            .inbox()
+            .update(cx, |inbox, cx| inbox.set_filter(InboxFilter::Unread, cx));
+    })?;
+    wait(cx, window, |window, _| window.inbox_open())?;
+    save(cx, window, &out.join("inbox-unread.png"))?;
+    window.update(cx, |window, window_cx, cx| {
+        window.toggle_inbox(window_cx, cx);
+    })?;
+    Ok(())
+}
+
+/// A reply of the agent with the text.
+fn answer(text: &str) -> Reply {
+    let message = json!({
+        "id": "msg_2", "type": "message", "role": "assistant", "content": [],
+        "model": "claude-opus-5-5", "stop_reason": null, "stop_sequence": null,
+        "usage": { "input_tokens": 12, "output_tokens": 1 },
+    });
+    Reply::sse(
+        event(
+            "message_start",
+            &json!({ "type": "message_start", "message": message }),
+        ) + &event(
+            "content_block_start",
+            &json!({ "type": "content_block_start", "index": 0,
+                     "content_block": { "type": "text", "text": "" } }),
+        ) + &event(
+            "content_block_delta",
+            &json!({ "type": "content_block_delta", "index": 0,
+                     "delta": { "type": "text_delta", "text": text } }),
+        ) + &event(
+            "content_block_stop",
+            &json!({ "type": "content_block_stop", "index": 0 }),
+        ) + &event(
+            "message_delta",
+            &json!({ "type": "message_delta",
+                     "delta": { "stop_reason": "end_turn", "stop_sequence": null },
+                     "usage": { "output_tokens": 3 } }),
+        ) + &event("message_stop", &json!({ "type": "message_stop" })),
+    )
 }
 
 /// The threads of the sample instance the screenshots open, and the folder of the turn that asks.

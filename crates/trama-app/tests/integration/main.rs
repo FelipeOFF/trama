@@ -11,6 +11,7 @@ mod edit_message;
 mod fork;
 mod highlight;
 mod images;
+mod inbox;
 mod markdown;
 mod sidebar;
 mod sidebar_groupings;
