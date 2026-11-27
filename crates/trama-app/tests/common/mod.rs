@@ -30,11 +30,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use serde_json::Value;
 use tempfile::TempDir;
 use tokio::sync::Notify;
-use trama_app::{AccountProvider, Host, LocalAccount, TramaWindow};
+use trama_app::{AccountProvider, Host, LocalAccount, ThreadView, TramaWindow};
 use trama_core::{ContentBlock, Message, MessageId, Role, ThreadId, Timestamp, TurnId};
 use trama_runtime::{Instance, Options, Prompt, Runtime, TurnHandle};
 
@@ -453,6 +453,48 @@ pub fn bounds(cx: &mut VisualTestContext, selector: String) -> gpui::Bounds<gpui
     let leaked: &'static str = Box::leak(selector.into_boxed_str());
     cx.debug_bounds(leaked)
         .unwrap_or_else(|| panic!("the window shows {leaked}"))
+}
+
+/// Opens the thread from the sidebar and waits for its transcript.
+pub fn open_thread(
+    window: &Entity<TramaWindow>,
+    thread: ThreadId,
+    cx: &mut VisualTestContext,
+) -> Entity<ThreadView> {
+    let at = bounds(cx, format!("thread-{thread}")).center();
+    cx.simulate_click(at, Modifiers::none());
+    until(cx, |cx| {
+        window.read_with(cx, |window, cx| {
+            window.thread_view().is_some_and(|view| {
+                let store = view.read(cx).store().read(cx);
+                store.thread() == thread && store.loaded()
+            })
+        })
+    });
+    window.read_with(cx, |window, _| window.thread_view().cloned().unwrap())
+}
+
+pub fn document(view: &Entity<ThreadView>, cx: &VisualTestContext) -> String {
+    view.read_with(cx, |view, _| view.document().text.clone())
+}
+
+pub fn running(view: &Entity<ThreadView>, cx: &VisualTestContext) -> bool {
+    view.read_with(cx, |view, cx| view.store().read(cx).is_running())
+}
+
+pub fn draft(view: &Entity<ThreadView>, cx: &VisualTestContext) -> String {
+    view.read_with(cx, ThreadView::draft_text)
+}
+
+/// Whether the fake provider got a turn request whose last message has the text.
+pub fn asked(env: &Env, text: &str) -> bool {
+    env.server.requests().iter().any(|request| {
+        request.path.starts_with("/v1/messages")
+            && request.json()["messages"]
+                .as_array()
+                .and_then(|messages| messages.last())
+                .is_some_and(|message| message.to_string().contains(text))
+    })
 }
 
 /// The options of the test runtimes: the temporary home and the test's key, and Anthropic on the

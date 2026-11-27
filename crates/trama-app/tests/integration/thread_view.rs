@@ -7,58 +7,15 @@
 
 use std::sync::Arc;
 
-use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext};
+use gpui::{Modifiers, MouseButton, TestAppContext};
 use serde_json::json;
 use tokio::sync::Notify;
-use trama_app::{ThreadView, TramaWindow};
 use trama_core::{ThreadId, TurnState};
 
 use crate::common::{
-    Env, Piece, Reply, answer, anthropic, bounds, hanging, shows, thinking_block, tool_use_block,
-    until,
+    Env, Piece, Reply, answer, anthropic, asked, bounds, document, draft, hanging, open_thread,
+    running, shows, thinking_block, tool_use_block, until,
 };
-
-/// Opens the thread from the sidebar and waits for its transcript.
-fn open_thread(
-    window: &Entity<TramaWindow>,
-    thread: ThreadId,
-    cx: &mut VisualTestContext,
-) -> Entity<ThreadView> {
-    let at = bounds(cx, format!("thread-{thread}")).center();
-    cx.simulate_click(at, Modifiers::none());
-    until(cx, |cx| {
-        window.read_with(cx, |window, cx| {
-            window.thread_view().is_some_and(|view| {
-                let store = view.read(cx).store().read(cx);
-                store.thread() == thread && store.loaded()
-            })
-        })
-    });
-    window.read_with(cx, |window, _| window.thread_view().cloned().unwrap())
-}
-
-fn document(view: &Entity<ThreadView>, cx: &VisualTestContext) -> String {
-    view.read_with(cx, |view, _| view.document().text.clone())
-}
-
-fn running(view: &Entity<ThreadView>, cx: &VisualTestContext) -> bool {
-    view.read_with(cx, |view, cx| view.store().read(cx).is_running())
-}
-
-fn draft(view: &Entity<ThreadView>, cx: &VisualTestContext) -> String {
-    view.read_with(cx, ThreadView::draft_text)
-}
-
-/// Whether the fake provider got a turn request whose last message has the text.
-fn asked(env: &Env, text: &str) -> bool {
-    env.server.requests().iter().any(|request| {
-        request.path.starts_with("/v1/messages")
-            && request.json()["messages"]
-                .as_array()
-                .and_then(|messages| messages.last())
-                .is_some_and(|message| message.to_string().contains(text))
-    })
-}
 
 /// A reply that streams `first`, waits for the test to release it, and then ends with `rest`.
 fn streamed(first: &str, rest: &str) -> (Reply, Arc<Notify>) {

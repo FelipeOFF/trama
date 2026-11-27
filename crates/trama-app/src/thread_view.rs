@@ -577,6 +577,20 @@ impl ThreadView {
                     view.open_terminal(cx);
                     return;
                 }
+                // In Vim, a printable key can be a command instead of text input.
+                if crate::vim_mode::enabled(cx)
+                    && view.editor.update(cx, |editor, cx| {
+                        !matches!(
+                            editor
+                                .key_context(window, cx)
+                                .get("vim_mode")
+                                .map(AsRef::as_ref),
+                            None | Some("insert" | "replace")
+                        )
+                    })
+                {
+                    return;
+                }
                 let selections = view.selection_offsets(cx);
                 let history = view.document.text.len();
                 let prompt = selections.first().and_then(|first| {

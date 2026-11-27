@@ -5,11 +5,11 @@
 // Assertions and fixture setup fail the test right away.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
-use trama_app::{ThreadView, TramaWindow};
+use gpui::{Entity, TestAppContext, VisualTestContext};
+use trama_app::ThreadView;
 use trama_core::{ThreadId, TurnState};
 
-use crate::common::{Env, answer, bounds, hanging, until};
+use crate::common::{Env, answer, asked, document, draft, hanging, open_thread, running, until};
 
 /// An instance whose settings file holds `settings`.
 fn env_with(settings: &str) -> Env {
@@ -19,48 +19,8 @@ fn env_with(settings: &str) -> Env {
     env
 }
 
-fn open_thread(
-    window: &Entity<TramaWindow>,
-    thread: ThreadId,
-    cx: &mut VisualTestContext,
-) -> Entity<ThreadView> {
-    let at = bounds(cx, format!("thread-{thread}")).center();
-    cx.simulate_click(at, Modifiers::none());
-    until(cx, |cx| {
-        window.read_with(cx, |window, cx| {
-            window.thread_view().is_some_and(|view| {
-                let store = view.read(cx).store().read(cx);
-                store.thread() == thread && store.loaded()
-            })
-        })
-    });
-    window.read_with(cx, |window, _| window.thread_view().cloned().unwrap())
-}
-
-fn draft(view: &Entity<ThreadView>, cx: &VisualTestContext) -> String {
-    view.read_with(cx, ThreadView::draft_text)
-}
-
 fn mode(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Option<String> {
     view.update_in(cx, |view, window, cx| view.vim_mode(window, cx))
-}
-
-fn running(view: &Entity<ThreadView>, cx: &VisualTestContext) -> bool {
-    view.read_with(cx, |view, cx| view.store().read(cx).is_running())
-}
-
-fn document(view: &Entity<ThreadView>, cx: &VisualTestContext) -> String {
-    view.read_with(cx, |view, _| view.document().text.clone())
-}
-
-fn asked(env: &Env, text: &str) -> bool {
-    env.server.requests().iter().any(|request| {
-        request.path.starts_with("/v1/messages")
-            && request.json()["messages"]
-                .as_array()
-                .and_then(|messages| messages.last())
-                .is_some_and(|message| message.to_string().contains(text))
-    })
 }
 
 fn last_state(env: &Env, thread: ThreadId) -> TurnState {
@@ -108,6 +68,42 @@ fn with_vim_mode_on_the_composer_opens_in_normal_mode_and_takes_motions_operator
     cx.simulate_input("earth");
     cx.simulate_keystrokes("escape");
     assert_eq!(draft(&view, cx), "earth!\nnext");
+}
+
+#[gpui::test]
+fn moving_in_an_earlier_prompt_only_starts_editing_when_text_is_typed_in_insert_mode(
+    cx: &mut TestAppContext,
+) {
+    let env = env_with(r#"{ "vim_mode": true }"#);
+    env.server.reply(answer("First answer."));
+    let thread = env.answered("Hello world");
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, thread, cx);
+    let start = view.read_with(cx, |view, _| view.document().prompts[0].range.start);
+    view.update_in(cx, |view, window, cx| view.move_caret_to(start, window, cx));
+
+    cx.simulate_keystrokes("w");
+    assert!(!view.read_with(cx, ThreadView::shows_edit_warning));
+    cx.simulate_keystrokes("i");
+    assert!(!view.read_with(cx, ThreadView::shows_edit_warning));
+
+    cx.simulate_input("wide ");
+    assert!(view.read_with(cx, ThreadView::shows_edit_warning));
+    assert_eq!(
+        view.read_with(cx, ThreadView::edited_text).as_deref(),
+        Some("Hello wide world")
+    );
+}
+
+#[gpui::test]
+fn vim_pane_shortcuts_do_not_wait_for_more_keys_outside_the_composer(cx: &mut TestAppContext) {
+    let env = env_with(r#"{ "vim_mode": true }"#);
+    let (window, cx) = env.open(cx);
+
+    cx.simulate_keystrokes("g");
+    window.update_in(cx, |_, window, _| {
+        assert!(!window.has_pending_keystrokes());
+    });
 }
 
 #[gpui::test]

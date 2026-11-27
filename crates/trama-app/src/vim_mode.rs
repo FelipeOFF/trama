@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use gpui::{App, BorrowAppContext as _, Global, KeyBinding};
+use gpui::{App, BorrowAppContext as _, Global, KeyBinding, KeyContext};
 use settings::{KeymapFile, SettingsStore, VIM_KEYMAP_PATH};
 use trama_runtime::{Settings, SettingsScope};
 
@@ -33,6 +33,10 @@ pub fn vim_mode(file: &Path) -> bool {
 struct VimMode(bool);
 
 impl Global for VimMode {}
+
+pub(crate) fn enabled(cx: &App) -> bool {
+    cx.try_global::<VimMode>().is_some_and(|mode| mode.0)
+}
 
 /// Sets up Zed's Vim, off.
 pub(crate) fn init(cx: &mut App) {
@@ -71,9 +75,16 @@ fn user_settings(enabled: bool) -> Result<String, Error> {
 /// it unbinds. The bindings of Zed's panes, panels and palette are left out, since the app has
 /// none of them.
 pub(crate) fn key_bindings(cx: &App) -> Vec<KeyBinding> {
+    let outside_editor = [KeyContext::new_with_defaults(cx.platform_info().os)];
     match KeymapFile::load_asset_allow_partial_failure(VIM_KEYMAP_PATH, cx) {
         Ok(bindings) => bindings
             .into_iter()
+            // Pane shortcuts also match outside an editor, including some vim:: actions.
+            .filter(|binding| {
+                binding
+                    .predicate()
+                    .is_some_and(|context| !context.eval(&outside_editor))
+            })
             .filter(|binding| for_editors(binding.action()))
             .collect(),
         Err(error) => {
