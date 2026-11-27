@@ -300,6 +300,25 @@ impl Runtime {
             .await
     }
 
+    /// Creates an empty thread in the project (#156, "New Thread in"), with no title and no turn,
+    /// in the project's checkout at the root, or its oldest one when none sits there. It makes no
+    /// copy and no branch: its isolated checkout, if `workspace.new_thread_checkout` asks for one,
+    /// is born with its first turn, as a new thread's.
+    pub async fn create_thread(&self, workspace: WorkspaceId) -> Result<Thread, RuntimeError> {
+        let events = self.inner.events.clone();
+        self.inner
+            .db
+            .run(move |db| {
+                let thread = db.create_project_thread(workspace)?;
+                events.send(InstanceEvent::ThreadCreated {
+                    thread: thread.id,
+                    workspace: thread.workspace_id,
+                });
+                Ok(thread)
+            })
+            .await
+    }
+
     /// The project the thread belongs to, or none for a thread without a project.
     pub async fn thread_project(
         &self,

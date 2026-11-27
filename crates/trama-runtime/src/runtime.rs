@@ -8,8 +8,8 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 use trama_core::redaction::Source;
 use trama_core::{
-    Availability, CheckoutId, Clock, ContentBlock, LeaseOwnerId, MessageId, ModelRef, ThreadId,
-    Turn, TurnId, WorkspaceId, WorkspaceKind,
+    Availability, Checkout, CheckoutId, Clock, ContentBlock, LeaseOwnerId, MessageId, ModelRef,
+    ThreadId, Turn, TurnId, WorkspaceId, WorkspaceKind,
 };
 use trama_db::{Db, DbError, Opened, SendNowRequest, Submitted, WorkspaceAvailability};
 
@@ -515,6 +515,34 @@ impl Runtime {
         Ok(())
     }
 
+    /// The name of the copy of an empty thread of a project (#156), from the start of its first
+    /// prompt, redacted as a new thread's (K16); `None` for a thread that already has its place.
+    fn first_name(&self, found: &Found, content: &[ContentBlock]) -> Option<String> {
+        found.first.then(|| {
+            self.inner
+                .secrets
+                .redactions()
+                .text(&crate::turn_end::text(content))
+                .into_owned()
+        })
+    }
+
+    /// Gives the empty thread of a project its isolated checkout with its first turn (#156), as
+    /// a new thread's: as the prompt asks, or as `workspace.new_thread_checkout` says.
+    async fn first_isolation(
+        &self,
+        (thread, checkout, workspace_root): (ThreadId, CheckoutId, Option<&Path>),
+        named: Option<&str>,
+        mode: Option<crate::CheckoutMode>,
+        events: &mpsc::UnboundedSender<crate::TurnEvent>,
+    ) -> Result<(), RuntimeError> {
+        let Some(named) = named else {
+            return Ok(());
+        };
+        Box::pin(self.start_isolation(thread, (checkout, workspace_root), named, mode, events))
+            .await
+    }
+
     /// O modo de checkout de uma thread nova no checkout: o pedido no prompt ou o da setting
     /// `workspace.new_thread_checkout` do workspace.
     fn checkout_mode(
@@ -765,9 +793,11 @@ impl Runtime {
         prompt: Prompt,
     ) -> Result<Sent, RuntimeError> {
         let requested = prompt.model().cloned();
+        let mode = prompt.checkout();
         let content = prompt.into_content();
         let found = self.find(thread, true).await?;
         refresh_redaction(&self.inner, found.checkout).await;
+        let named = self.first_name(&found, &content);
         let events = mpsc::unbounded_channel();
         self.recovered(&found, &events.0).await;
         let (attached, _) = Box::pin(references::attached(
@@ -807,9 +837,14 @@ impl Runtime {
             .submit(thread, content, model.clone(), (cited, checked.divergences))
             .await?;
         expanded.invocation.record(&self.inner, thread).await?;
+        let mut named = named;
         let turn = match (submitted, found.adopted) {
             (Submitted::Started { turn, .. }, _) => *turn,
-            (Submitted::Queued(_), Some(adopted)) => adopted,
+            (Submitted::Queued(_), Some(adopted)) => {
+                // Only the turn this prompt opens is the thread's first.
+                named = None;
+                adopted
+            }
             (Submitted::Queued(queued), None) => {
                 // A mensagem na fila também é um envio. O modelo só está pronto quando o turno
                 // aberto apareceu enquanto este runtime preparava o seu.
@@ -817,14 +852,31 @@ impl Runtime {
                 return Ok(Sent::Queued(queued));
             }
         };
-        // Sem o modelo pronto, o turno é o que este runtime assumiu, ou o que o prompt abriu porque
-        // o turno aberto terminou entre a leitura e o envio.
-        let prepared = match prepared {
-            Some(prepared) => prepared,
-            None => self.prepare_adopted(&turn, found.place).await?,
-        };
+        self.first_isolation(
+            (thread, found.checkout, found.place.1.as_deref()),
+            named.as_deref(),
+            mode,
+            &events.0,
+        )
+        .await?;
+        let prepared = self.ready(&turn, prepared, found.place).await?;
         self.sent(thread, turn.model.clone(), Some(&prepared));
         Ok(Sent::Started(self.spawn_with(turn, prepared, events)))
+    }
+
+    /// The model of the turn a prompt opened, prepared already, or of the turn it adopted.
+    async fn ready(
+        &self,
+        turn: &Turn,
+        prepared: Option<Prepared>,
+        place: (PathBuf, Option<PathBuf>),
+    ) -> Result<Prepared, RuntimeError> {
+        // Sem o modelo pronto, o turno é o que este runtime assumiu, ou o que o prompt abriu porque
+        // o turno aberto terminou entre a leitura e o envio.
+        match prepared {
+            Some(prepared) => Ok(prepared),
+            None => self.prepare_adopted(turn, place).await,
+        }
     }
 
     /// Envia agora (D16): cancela o turno aberto da thread, mantendo o parcial, e abre
@@ -843,9 +895,11 @@ impl Runtime {
         prompt: Prompt,
     ) -> Result<TurnHandle, RuntimeError> {
         let requested = prompt.model().cloned();
+        let mode = prompt.checkout();
         let content = prompt.into_content();
         let found = self.find(thread, false).await?;
         refresh_redaction(&self.inner, found.checkout).await;
+        let named = self.first_name(&found, &content);
         let (attached, _) = Box::pin(references::attached(
             &self.inner,
             Some(thread),
@@ -911,6 +965,13 @@ impl Runtime {
         };
         self.record_cited(turn.id, cited, checked).await?;
         expanded.invocation.record(&self.inner, thread).await?;
+        self.first_isolation(
+            (thread, found.checkout, found.place.1.as_deref()),
+            named.as_deref(),
+            mode,
+            &events.0,
+        )
+        .await?;
         self.sent(thread, turn.model.clone(), Some(&prepared));
         Ok(self.spawn_with(turn, prepared, events))
     }
@@ -1025,9 +1086,7 @@ impl Runtime {
                     Some(turn) => !db.turn_cancel_requested(turn.id)?,
                     None => false,
                 };
-                let record = db.thread(thread)?;
-                let checkout = db.checkout(record.checkout_id)?;
-                let root = db.workspace_root(record.workspace_id)?;
+                let (checkout, root, first) = place_of(db, thread)?;
                 let open = db.open_turn(thread)?;
                 let adopted = match &open {
                     Some(turn) if took_over => db
@@ -1038,6 +1097,7 @@ impl Runtime {
                 };
                 let found = Found {
                     checkout: checkout.id,
+                    first,
                     place: (checkout.root, root),
                     open,
                     adopted,
@@ -1146,10 +1206,21 @@ type Channel = (
 struct Found {
     /// O checkout da thread.
     checkout: CheckoutId,
+    /// Whether it is an empty thread of a project whose first turn picks its checkout (#156).
+    first: bool,
     place: (PathBuf, Option<PathBuf>),
     open: Option<Turn>,
     adopted: Option<Turn>,
     recovered: Option<Turn>,
+}
+
+/// Where the thread works: its checkout, the root of its workspace and whether its first turn
+/// picks the checkout, as an empty thread of a project's (#156).
+fn place_of(db: &Db, thread: ThreadId) -> Result<(Checkout, Option<PathBuf>, bool), DbError> {
+    let record = db.thread(thread)?;
+    let checkout = db.checkout(record.checkout_id)?;
+    let root = db.workspace_root(record.workspace_id)?;
+    Ok((checkout, root, db.awaits_first_turn(thread)?))
 }
 
 /// Por que a thread recusa o prompt agora, se recusa: arquivada ou com o checkout indisponível,

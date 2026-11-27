@@ -63,6 +63,7 @@ mod mcp_sources;
 mod model;
 mod model_input_redaction;
 mod nested_instructions;
+mod new_thread_in;
 mod no_project;
 mod open_requests;
 mod plugins;

@@ -30,6 +30,7 @@ mod mounts;
 mod no_project;
 mod open_turns;
 mod packs;
+mod project_thread;
 mod queue;
 mod repositories;
 mod revision;

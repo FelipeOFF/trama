@@ -87,7 +87,7 @@ fn main() -> ExitCode {
 /// Roda o comando e devolve o código de saída.
 async fn dispatch(command: Command) -> u8 {
     match command {
-        Command::Run(args) => run::run(args).await,
+        Command::Run(args) => Box::pin(run::run(args)).await,
         Command::Thread(args) => thread::run(args).await,
         Command::Auth(args) => auth::run(args).await,
         Command::Settings(args) => settings::run(args).await,
