@@ -1,7 +1,8 @@
 //! "Add Project to Thread" in the composer bar (#150, L31), in the GPUI test context with the
 //! runtime inside the app: ⌘⇧A opens the menu of the other projects, choosing one attaches it and
-//! the bar shows it, a project attached by the runtime shows too, and the chip's button takes the
-//! project out of the thread.
+//! the bar shows it, "Open Git Project…" attaches the folder the system dialog picks, a project the
+//! thread already has is refused with the reference's message, a project attached by the runtime
+//! shows too, and the chip's button takes the project out of the thread.
 
 // Assertions and fixture setup fail the test right away.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -117,4 +118,45 @@ fn a_project_the_runtime_attaches_shows_and_its_button_takes_it_out(cx: &mut gpu
     click(cx, "remove-attached-web");
     until(cx, |cx| !shows(cx, "bar-attached-web".to_owned()));
     assert_eq!(attached(&env, thread), Vec::<PathBuf>::new());
+}
+
+#[gpui::test]
+fn open_git_project_attaches_the_picked_folder_and_refuses_the_thread_own(
+    cx: &mut gpui::TestAppContext,
+) {
+    let env = Env::new();
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Look at both");
+    let docs = fs::canonicalize(env.dir.path()).unwrap().join("my docs");
+    fs::create_dir_all(&docs).unwrap();
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, thread, cx);
+
+    cx.simulate_keystrokes("cmd-shift-a");
+    until(cx, |cx| shows(cx, "add-project-open-folder".to_owned()));
+    click(cx, "add-project-open-folder");
+    until(cx, |cx| cx.did_prompt_for_paths());
+    let picked = docs.clone();
+    cx.simulate_path_prompt_response(move |options| {
+        assert!(options.directories && !options.files);
+        Some(vec![picked])
+    });
+    until(cx, |cx| shows(cx, "bar-attached-my-docs".to_owned()));
+    assert_eq!(attached(&env, thread), [docs]);
+
+    cx.simulate_keystrokes("cmd-shift-a");
+    until(cx, |cx| shows(cx, "add-project-open-folder".to_owned()));
+    click(cx, "add-project-open-folder");
+    until(cx, |cx| cx.did_prompt_for_paths());
+    let own = fs::canonicalize(env.project()).unwrap();
+    cx.simulate_path_prompt_response(move |_| Some(vec![own]));
+    until(cx, |cx| {
+        view.read_with(cx, |view, cx| {
+            view.store()
+                .read(cx)
+                .error()
+                .is_some_and(|error| error.starts_with(trama_app::thread_store::ADD_PROJECT_FAILED))
+        })
+    });
+    assert_eq!(attached(&env, thread).len(), 1);
 }

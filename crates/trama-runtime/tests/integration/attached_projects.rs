@@ -349,9 +349,13 @@ async fn the_picker_offers_the_other_projects_but_the_attached_ones() {
 
     let offered = env.runtime.attachable_projects(thread).await.unwrap();
 
-    let roots: Vec<&PathBuf> = offered.iter().map(|project| &project.root).collect();
-    assert_eq!(roots, [&web, &api]);
-    assert_eq!(offered[0].name, "web");
+    // Two projects opened in the same millisecond come in either order.
+    let mut listed: Vec<(&str, &PathBuf)> = offered
+        .iter()
+        .map(|project| (project.name.as_str(), &project.root))
+        .collect();
+    listed.sort();
+    assert_eq!(listed, [("api", &api), ("web", &web)]);
     env.runtime
         .attach_project(thread, &api, None)
         .await
