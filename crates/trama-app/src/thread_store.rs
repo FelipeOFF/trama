@@ -393,8 +393,7 @@ impl ThreadStore {
     ) -> tokio::task::JoinHandle<Result<Vec<String>, RuntimeError>> {
         let (runtime, thread) = (self.host.runtime().clone(), self.thread);
         self.host.spawn(async move {
-            let checkout = runtime.thread_checkout(thread).await?;
-            let found = runtime.search_files(checkout.id, &query, limit).await?;
+            let found = runtime.search_thread_files(thread, &query, limit).await?;
             Ok(found.into_iter().map(|found| found.path).collect())
         })
     }

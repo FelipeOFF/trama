@@ -175,9 +175,11 @@ pub struct ThreadView {
     /// picker the person closed.
     picker: Option<Picker>,
     picker_dismissed: Option<usize>,
-    /// The skills the person can invoke in the thread, once read.
+    picker_scroll: gpui::ScrollHandle,
+    picker_file_search: Option<gpui::Task<()>>,
+    /// The skills the person can invoke, read for the current picker.
     skills: Option<Vec<SkillChoice>>,
-    loading_skills: bool,
+    picker_skills_load: Option<gpui::Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -291,8 +293,10 @@ impl ThreadView {
             terminal_menu: PopoverMenuHandle::default(),
             picker: None,
             picker_dismissed: None,
+            picker_scroll: gpui::ScrollHandle::new(),
+            picker_file_search: None,
             skills: None,
-            loading_skills: false,
+            picker_skills_load: None,
             _subscriptions: subscriptions,
         };
         this.sync_terminals(window, cx);

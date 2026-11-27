@@ -259,7 +259,7 @@ pub use options::Options;
 pub use plugins::ENABLED_PLUGINS_SETTING;
 pub use pricing::{ModelPrice, PriceOrigin};
 pub use provider_turn::AUTO_RESUME_SETTING;
-pub use references::References;
+pub use references::{References, exact_file_mention};
 pub use runtime::{Runtime, WorkspaceOpened};
 pub use settings::{
     SCHEMA as SETTINGS_SCHEMA, Scope as SettingsScope, Settings, SettingsError, SettingsSchema,

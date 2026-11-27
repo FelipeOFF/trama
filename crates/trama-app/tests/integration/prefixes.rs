@@ -86,23 +86,39 @@ fn an_at_sign_lists_the_checkout_files_and_the_chosen_one_reaches_the_agent_as_a
 ) {
     let env = Env::new();
     fs::create_dir(env.project().join("docs")).unwrap();
-    fs::write(env.project().join("docs/guide.md"), "# Guide\n").unwrap();
+    fs::write(env.project().join("docs/guide final!.md"), "# Guide\n").unwrap();
     fs::write(env.project().join("notes.txt"), "notes\n").unwrap();
     let (_window, view, _thread, cx) = opened(&env, cx);
 
     cx.simulate_input("Read @gui");
 
-    until(cx, |cx| lists(&view, cx, "docs/guide.md"));
+    until(cx, |cx| lists(&view, cx, "docs/guide final!.md"));
     assert!(shows(cx, "mention-picker".to_owned()));
     assert!(!lists(&view, cx, "notes.txt"), "{:?}", items(&view, cx));
     cx.simulate_keystrokes("enter");
 
-    assert_eq!(draft(&view, cx), "Read @docs/guide.md ");
+    assert_eq!(draft(&view, cx), "Read @file:<docs/guide%20final!.md> ");
     assert_eq!(items(&view, cx), None);
     env.server.reply(answer("Read it."));
     cx.simulate_keystrokes(send_keys());
     until(cx, |_| asked(&env, "worktree://"));
-    assert!(asked(&env, "[docs/guide.md]("), "the mention became a link");
+    assert!(
+        asked(&env, "[docs/guide final!.md]("),
+        "the mention became a link"
+    );
+}
+
+#[gpui::test]
+fn typing_unicode_and_moving_to_the_start_of_a_word_keeps_editing(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    let (_window, view, _thread, cx) = opened(&env, cx);
+
+    cx.simulate_input("é");
+    cx.simulate_keystrokes("left");
+    cx.simulate_input("um ");
+
+    assert_eq!(draft(&view, cx), "um é");
+    assert_eq!(items(&view, cx), None);
 }
 
 /// A skill the person can invoke, in her own skills folder.
@@ -193,6 +209,22 @@ fn a_slash_without_a_match_says_so_and_the_keys_stay_with_the_composer(
 }
 
 #[gpui::test]
+fn reopening_the_picker_lists_a_skill_added_while_the_thread_was_open(
+    cx: &mut gpui::TestAppContext,
+) {
+    let env = Env::new();
+    let (_window, view, _thread, cx) = opened(&env, cx);
+
+    cx.simulate_input("/new-skill");
+    until(cx, |cx| shows(cx, "mention-empty".to_owned()));
+    cx.simulate_keystrokes("enter");
+    skill(&env, "new-skill", "Added while composing", "Body.");
+
+    cx.simulate_input("/new-skill");
+    until(cx, |cx| lists(&view, cx, "/new-skill"));
+}
+
+#[gpui::test]
 fn the_archive_command_runs_when_chosen(cx: &mut gpui::TestAppContext) {
     let env = Env::new();
     let (_window, view, thread, cx) = opened(&env, cx);
@@ -211,6 +243,25 @@ fn the_archive_command_runs_when_chosen(cx: &mut gpui::TestAppContext) {
     )
     .unwrap();
     assert!(db.thread(thread).unwrap().archived);
+}
+
+#[gpui::test]
+fn the_send_shortcut_does_not_execute_a_selected_command(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    let (_window, view, thread, cx) = opened(&env, cx);
+    cx.simulate_input("Explain /arch");
+    until(cx, |cx| lists(&view, cx, "/archive"));
+
+    env.server.reply(answer("The archive command."));
+    cx.simulate_keystrokes(send_keys());
+
+    until(cx, |_| asked(&env, "Explain /arch"));
+    let db = trama_db::Db::open(
+        &env.runtime().instance().database(),
+        trama_core::SystemClock,
+    )
+    .unwrap();
+    assert!(!db.thread(thread).unwrap().archived);
 }
 
 #[gpui::test]
@@ -238,6 +289,48 @@ fn the_arrows_move_the_choice_and_escape_closes_the_picker(cx: &mut gpui::TestAp
     // From /archive: down to /beta, then up to /alpha.
     cx.simulate_keystrokes("down down down down up enter");
     assert_eq!(draft(&view, cx), "/alpha /x\n");
+}
+
+#[gpui::test]
+fn moving_the_caret_sideways_dismisses_the_picker(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    let (_window, view, _thread, cx) = opened(&env, cx);
+
+    cx.simulate_input("/rev");
+    until(cx, |cx| lists(&view, cx, "/review"));
+    cx.simulate_keystrokes("left");
+    cx.simulate_input("X");
+
+    assert_eq!(draft(&view, cx), "/reXv");
+    assert_eq!(items(&view, cx), None);
+}
+
+#[gpui::test]
+fn keyboard_navigation_scrolls_the_selected_row_into_view(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    for index in 0..8 {
+        fs::write(env.project().join(format!("file-{index}.md")), "file").unwrap();
+        skill(
+            &env,
+            &format!("skill-{index}"),
+            "Skill description",
+            "Body.",
+        );
+    }
+    let (_window, view, _thread, cx) = opened(&env, cx);
+    cx.simulate_input("@");
+    until(cx, |cx| {
+        items(&view, cx).is_some_and(|items| items.len() == 17)
+    });
+
+    let last = "mention-item-/skill-7".to_owned();
+    cx.simulate_keystrokes("ctrl-p");
+    let picker = bounds(cx, "mention-picker".to_owned());
+    let last = bounds(cx, last);
+    assert!(last.top() >= picker.top());
+    assert!(last.bottom() <= picker.bottom());
+    cx.simulate_keystrokes("tab");
+    assert_eq!(draft(&view, cx), "/skill-7 ");
 }
 
 #[gpui::test]
@@ -295,11 +388,19 @@ fn a_terminal_in_the_mentions_reaches_the_agent_with_its_screen(cx: &mut gpui::T
     until(cx, |cx| {
         terminal.read_with(cx, |terminal, _| terminal.screen_text().contains("sum=42"))
     });
+    view.update(cx, ThreadView::open_terminal);
+    until(cx, |cx| terminals(&view, cx).len() == 2);
     view.update_in(cx, ThreadView::focus_composer);
 
     cx.simulate_input("What failed? @sh");
     until(cx, |cx| {
-        items(&view, cx).is_some_and(|items| items.iter().any(|item| item.starts_with("sh — ")))
+        items(&view, cx).is_some_and(|items| {
+            items
+                .iter()
+                .filter(|item| item.starts_with("sh — "))
+                .count()
+                == 2
+        })
     });
     cx.simulate_keystrokes("enter");
 

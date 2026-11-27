@@ -154,7 +154,9 @@ fn a_prompt_refused_after_forking_stays_as_a_draft_in_the_fork(cx: &mut TestAppC
 }
 
 #[gpui::test]
-fn with_enter_sending_the_modifier_sends_to_the_fork(cx: &mut TestAppContext) {
+fn with_enter_sending_the_modifier_sends_to_the_fork_even_with_the_picker_open(
+    cx: &mut TestAppContext,
+) {
     let env = Env::new();
     env.server.reply(answer("One"));
     let origin = env.answered("First");
@@ -169,12 +171,13 @@ fn with_enter_sending_the_modifier_sends_to_the_fork(cx: &mut TestAppContext) {
     let view = open_thread(&window, origin, cx);
     until(cx, |cx| document(&view, cx).ends_with("One"));
 
-    cx.simulate_input("Elsewhere");
+    cx.simulate_input("Elsewhere /arch");
+    until(cx, |cx| shows(cx, "mention-item-/archive".to_owned()));
     cx.simulate_keystrokes(trama_app::composer_settings::send_keys());
 
     let fork = opened_fork(&window, origin, cx);
     until(cx, |cx| {
-        document(&fork, cx).ends_with("Elsewhere\n\nForked answer")
+        document(&fork, cx).ends_with("Elsewhere /arch\n\nForked answer")
     });
     assert_eq!(transcript(&env, origin), ["First", "One"]);
 }

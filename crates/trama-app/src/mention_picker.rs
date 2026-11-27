@@ -1,8 +1,8 @@
 //! The pickers of the composer's prefixes (L40), as the reference's mention picker.
 //!
 //! `@` at the start of a line or after a space, up to the caret, opens the mentions: the files of
-//! the thread's checkout, its terminals and the skills. A file goes into the draft as `@path`,
-//! which the runtime turns into a link to the checkout's file when the message is sent, so the
+//! the thread's checkout, its terminals and the skills. A file goes into the draft as an exact
+//! file mention, which the runtime turns into a link to the checkout's file when sent, so the
 //! agent gets it as a reference. A terminal's screen goes as an attachment, and "New Terminal"
 //! opens one. `/` opens the commands and the skills, as the reference's slash picker: the last
 //! word before the caret starts with `/` and has no other `/`. A command runs at once; a skill goes
@@ -58,17 +58,16 @@ pub fn token_at(draft: &str, caret: usize) -> Option<Token> {
     let end = draft[caret..]
         .find(char::is_whitespace)
         .map_or(draft.len(), |at| caret + at);
-    let word = &draft[start..end];
-    let query = draft[start + 1.min(word.len())..caret].to_owned();
-    let trigger = match word.chars().next()? {
-        '@' => Trigger::Mention,
-        '/' if !word[1..].contains('/') => Trigger::Slash,
+    let typed = &draft[start..caret];
+    let trigger = match typed.as_bytes().first()? {
+        b'@' => Trigger::Mention,
+        b'/' if !draft[start + 1..end].contains('/') => Trigger::Slash,
         _ => return None,
     };
     Some(Token {
         trigger,
         range: start..end,
-        query,
+        query: typed[1..].to_owned(),
     })
 }
 
@@ -202,10 +201,16 @@ fn ranked<'a, T>(query: &str, choices: &'a [T], name: impl Fn(&T) -> &str) -> Ve
         return choices.iter().take(SECTION_LIMIT).collect();
     }
     let index = PathIndex::from_paths("", choices.iter().map(&name));
+    let name = &name;
     index
         .search(query, SECTION_LIMIT)
         .into_iter()
-        .filter_map(|found| choices.iter().find(|choice| name(choice) == found.path))
+        .flat_map(|found| {
+            choices
+                .iter()
+                .filter(move |choice| name(choice) == found.path)
+        })
+        .take(SECTION_LIMIT)
         .collect()
 }
 
@@ -216,9 +221,7 @@ pub struct Picker {
     /// The files found and the query they were searched for.
     pub files: Vec<String>,
     pub files_query: Option<String>,
-    /// The query whose files the runtime is searching.
-    pub searching: Option<String>,
-    pub selected: usize,
+    pub selected: Option<Item>,
 }
 
 impl Picker {
@@ -227,31 +230,18 @@ impl Picker {
             token,
             files: Vec::new(),
             files_query: None,
-            searching: None,
-            selected: 0,
+            selected: None,
+        }
+    }
+
+    pub fn selected_index(&self, items: &[Item]) -> Option<usize> {
+        match &self.selected {
+            Some(selected) => items.iter().position(|item| item == selected),
+            None => (!items.is_empty()).then_some(0),
         }
     }
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_word_that_starts_with_an_at_sign_opens_the_mentions() {
-        let token = token_at("Read @gui now", 9).unwrap();
-        assert_eq!(token.trigger, Trigger::Mention);
-        assert_eq!(token.range, 5..9);
-        assert_eq!(token.query, "gui");
-        assert_eq!(token_at("a@b", 3), None);
-        assert_eq!(token_at("@", 1).unwrap().query, "");
-    }
-
-    #[test]
-    fn a_slash_word_without_another_slash_opens_the_commands() {
-        assert_eq!(token_at("/rev", 4).unwrap().trigger, Trigger::Slash);
-        assert_eq!(token_at("see /usr/bin", 12), None);
-        assert_eq!(token_at("text ", 5), None);
-    }
-}
+#[path = "mention_picker_tests.rs"]
+mod tests;

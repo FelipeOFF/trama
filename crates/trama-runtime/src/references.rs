@@ -15,8 +15,8 @@
 //!   recebe também como `resource_link`. Um final de vários arquivos recusa o prompt com os cinco
 //!   melhores pela ordem do fuzzy, e um `@x` só parecido fica como texto.
 //!
-//! `@env:` e `@file:` forçam o tipo, e um forçado sem correspondência recusa o prompt. Qualquer
-//! outro `@` segue literal. Fora o link no texto, a resolução não grava nada.
+//! `@env:` e `@file:` forçam o tipo. `@file:<caminho codificado>` exige o caminho exato no
+//! checkout, como numa escolha do seletor. Um forçado sem correspondência recusa o prompt.
 
 use std::fmt::Write as _;
 use std::path::{Component, Path, PathBuf};
@@ -176,6 +176,12 @@ impl Resolver<'_> {
                 });
         }
         if let Some(path) = token.strip_prefix(FILE_PREFIX) {
+            if let Some(encoded) = path
+                .strip_prefix('<')
+                .and_then(|path| path.strip_suffix('>'))
+            {
+                return self.exact_file(encoded).await.map(Some);
+            }
             return match self.file(path).await {
                 Lookup::Found(path) => Ok(Some(Cited::File(path))),
                 Lookup::Ambiguous(candidates) => Err(ambiguous(token, candidates)),
@@ -208,12 +214,22 @@ impl Resolver<'_> {
 
     /// O arquivo do checkout, esperando o índice só na primeira vez que um `@` precisa dele.
     async fn file(&mut self, reference: &str) -> Lookup {
-        if self.index.is_none() {
-            self.index = Some(self.inner.files.get(self.root).await);
+        self.file_index().await.lookup(reference)
+    }
+
+    async fn file_index(&mut self) -> &PathIndex {
+        match &mut self.index {
+            Some(index) => index,
+            index => index.insert(self.inner.files.get(self.root).await),
         }
-        self.index
-            .as_ref()
-            .map_or(Lookup::Missing, |index| index.lookup(reference))
+    }
+
+    async fn exact_file(&mut self, encoded: &str) -> Result<Cited, RuntimeError> {
+        let path = decoded(encoded).unwrap_or_else(|| encoded.to_owned());
+        if self.file_index().await.paths().binary_search(&path).is_ok() {
+            return Ok(Cited::File(path));
+        }
+        Err(RuntimeError::UnmatchedFileReference { path })
     }
 }
 
@@ -302,6 +318,11 @@ fn file_link(checkout: CheckoutId, path: &str) -> String {
         label.push(character);
     }
     format!("[{label}]({FILE_SCHEME}{checkout}/{})", encoded(path))
+}
+
+/// A menção ao caminho relativo exato, resolvida no checkout do turno quando o prompt for enviado.
+pub fn exact_file_mention(path: &str) -> String {
+    format!("@{FILE_PREFIX}<{}>", encoded(path))
 }
 
 /// O caminho no destino do link, com os caracteres que fechariam o link ou o partiriam em
@@ -491,6 +512,22 @@ impl Runtime {
     ) -> Result<Vec<FileMatch>, RuntimeError> {
         let (root, _) = self.checkout_place(checkout).await?;
         Ok(self.inner.files.get(&root).await.search(query, limit))
+    }
+
+    /// Os arquivos do checkout atual da thread para o seletor de menções do compositor.
+    pub async fn search_thread_files(
+        &self,
+        thread: ThreadId,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<FileMatch>, RuntimeError> {
+        let checkout = self.thread_checkout(thread).await?;
+        Ok(self
+            .inner
+            .files
+            .get(&checkout.root)
+            .await
+            .search(query, limit))
     }
 
     /// A raiz do checkout e a do workspace dele.

@@ -91,6 +91,8 @@ mod app_actions {
             MentionPickerConfirmAndSend,
             /// Closes the mention picker.
             MentionPickerCancel,
+            /// Closes the mention picker before the editor moves the caret.
+            MentionPickerDismissOnNav,
             SubmitRequestForm,
             FocusNextRequestField,
             FocusPreviousRequestField,
@@ -104,7 +106,9 @@ pub use app_actions::{
     NewEmptyThread, OpenInteractiveShell, Quit, SendMessage, SendMessageToFork,
     ShowAllInboxNotifications, ShowUnreadInboxNotifications, ToggleInbox, ToggleSidebar,
 };
-use app_actions::{FocusNextRequestField, FocusPreviousRequestField, SubmitRequestForm};
+use app_actions::{
+    FocusNextRequestField, FocusPreviousRequestField, MentionPickerDismissOnNav, SubmitRequestForm,
+};
 
 /// Any error of the app's start-up.
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -256,11 +260,13 @@ fn picker_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(
             composer_settings::send_keys(),
             MentionPickerConfirmAndSend,
-            picker,
+            Some("MentionPickerOpen && SendMessageWithModifier > Editor"),
         ),
         KeyBinding::new("enter", MentionPickerConfirm, picker),
         KeyBinding::new("tab", MentionPickerConfirm, picker),
         KeyBinding::new("escape", MentionPickerCancel, picker),
+        KeyBinding::new("left", MentionPickerDismissOnNav, picker),
+        KeyBinding::new("right", MentionPickerDismissOnNav, picker),
     ]
 }
 
