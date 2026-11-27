@@ -73,13 +73,14 @@ fn the_selector_lists_models_and_agents_and_the_next_turn_runs_on_the_chosen_one
     two_models(&env);
     env.server.reply(answer("Done."));
     let thread = env.answered("Check the build");
+    let other = env.without_project();
     let (window, cx) = env.open(cx);
     let view = open_thread(&window, thread, cx);
     until(cx, |cx| {
         shows(cx, "model-selector-claude-opus-5-5".to_owned())
     });
 
-    click(cx, "model-selector");
+    cx.simulate_keystrokes("cmd-alt-/");
     click(cx, "model-anthropic/claude-haiku-4-5");
 
     until(cx, |cx| {
@@ -93,6 +94,9 @@ fn the_selector_lists_models_and_agents_and_the_next_turn_runs_on_the_chosen_one
     });
     assert!(shows(cx, "model-anthropic/claude-opus-5-5".to_owned()));
     click(cx, "model-selector");
+    open_thread(&window, other, cx);
+    let view = open_thread(&window, thread, cx);
+    assert!(shows(cx, "model-selector-claude-haiku-4-5".to_owned()));
     env.server.reply(answer("Done again."));
     view.update_in(cx, |view, window, cx| {
         view.set_draft("Go on", window, cx);
@@ -135,7 +139,10 @@ fn the_ring_shows_the_last_request_and_compact_now_lowers_it(cx: &mut gpui::Test
         .reply(answer("<summary>The project was explained.</summary>"));
     click(cx, "bottom-bar-compact-now");
 
-    until(cx, |cx| used(&view, cx).is_some_and(|used| used < 300_003));
+    until(cx, |cx| {
+        used(&view, cx).is_some_and(|used| used < 300_003)
+            && !view.read_with(cx, |view, cx| view.store().read(cx).compacting())
+    });
     let compaction = view.read_with(cx, |view, cx| {
         view.store()
             .read(cx)
@@ -167,7 +174,7 @@ fn the_runner_selector_has_the_current_machine_on_and_the_cloud_runners_disabled
     let (window, cx) = env.open(cx);
     let view = open_thread(&window, thread, cx);
 
-    click(cx, "thread-runner-selector");
+    cx.simulate_keystrokes("cmd-alt-.");
 
     until(cx, |cx| shows(cx, "runner-current-machine".to_owned()));
     for index in 0..3 {

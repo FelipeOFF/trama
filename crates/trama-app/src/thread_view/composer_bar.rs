@@ -16,6 +16,7 @@ use ui::{ButtonLike, ContextMenu, PopoverMenu, PopoverMenuHandle, Tooltip};
 use super::ThreadView;
 use crate::style::{self, color};
 use crate::thread_store::ThreadStore;
+use crate::{ToggleModelSelector, ToggleRunnerSelector};
 
 /// The reference's texts of the ring's menu.
 pub const CONTEXT_WINDOW: &str = "Context Window";
@@ -155,6 +156,16 @@ pub struct BarMenus {
 }
 
 impl ThreadView {
+    pub(super) fn with_selector_actions(element: Div, cx: &Context<Self>) -> Div {
+        element
+            .on_action(cx.listener(|this, _: &ToggleModelSelector, window, cx| {
+                this.toggle_model_menu(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleRunnerSelector, window, cx| {
+                this.toggle_runner_menu(window, cx);
+            }))
+    }
+
     /// Whether the ring's menu is open.
     pub const fn context_menu_open(&self) -> bool {
         self.bar.context.is_some()
@@ -238,7 +249,8 @@ impl ThreadView {
         let store = self.store.read(cx);
         let usage = store.context_usage().cloned();
         let compacting = store.compacting();
-        let can_compact = !compacting && !store.is_running() && usage.is_some();
+        let can_compact =
+            !compacting && !store.is_running() && self.editing.is_none() && usage.is_some();
         let item = |id: &'static str, label: &'static str| {
             h_flex()
                 .id(id)
@@ -385,13 +397,16 @@ impl ThreadView {
     pub(super) fn render_model_selector(&self, cx: &Context<Self>) -> AnyElement {
         let store = self.store.read(cx);
         let label = store.model_label();
-        let icon = if store
-            .next_model()
-            .is_some_and(|spec| spec.provider == CLAUDE_AGENT)
-        {
-            IconName::AiClaude
-        } else {
-            IconName::AiAnthropic
+        let icon = match store.next_model().map(|spec| spec.provider.as_str()) {
+            Some(CLAUDE_AGENT) => IconName::AiClaude,
+            Some("anthropic") => IconName::AiAnthropic,
+            Some("openai") => IconName::AiOpenAi,
+            Some("chatgpt") => IconName::AiOpenAiGptSub,
+            Some("google") => IconName::AiGemini,
+            Some("grok") => IconName::AiXAi,
+            Some("opencode" | "opencode-go") => IconName::AiOpenCode,
+            Some("openrouter") => IconName::AiOpenRouter,
+            _ => IconName::AcpRegistry,
         };
         let selector = label.clone();
         let trigger = ButtonLike::new("model-selector-button").child(

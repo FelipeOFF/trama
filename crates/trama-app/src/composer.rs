@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 
 use trama_core::{Attachment, ContentBlock, ImageBlock, MessageId};
+use trama_runtime::ModelSpec;
 
 /// The source of an image line that names an asset of the thread.
 pub const ASSET_SCHEME: &str = "asset://";
@@ -21,6 +22,7 @@ pub const PASTED_TEXT_NAME: &str = "pasted-text.txt";
 pub(crate) struct Draft {
     pub text: String,
     pub attachments: HashMap<String, Attachment>,
+    pub model: Option<ModelSpec>,
 }
 
 pub(crate) fn recorded_attachment_id(message: MessageId, index: usize) -> String {

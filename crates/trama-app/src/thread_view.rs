@@ -3428,7 +3428,7 @@ impl Render for ThreadView {
         if self.picker_takes_keys(cx) {
             context.add(prefixes::PICKER_CONTEXT);
         }
-        let view = Self::with_picker_actions(v_flex(), cx)
+        let view = Self::with_selector_actions(Self::with_picker_actions(v_flex(), cx), cx)
             .key_context(context)
             .on_action(cx.listener(|this, _: &SendMessage, window, cx| this.send(window, cx)))
             .on_action(cx.listener(|this, _: &SendMessageToFork, window, cx| {

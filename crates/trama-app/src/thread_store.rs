@@ -169,6 +169,13 @@ struct Submission {
     model: Option<ModelSpec>,
 }
 
+fn with_model(prompt: Prompt, model: Option<ModelSpec>) -> Prompt {
+    match model {
+        Some(model) => prompt.with_model(model),
+        None => prompt,
+    }
+}
+
 /// What the thread shows when the turn's model does not read images (L40).
 pub const IMAGES_NOT_SENT: &str = "This model doesn't accept images, so the images in this \
 message were sent as a note.";
@@ -196,6 +203,11 @@ struct Catalog {
     shown: bool,
 }
 
+struct ContextRead {
+    _task: Task<()>,
+    dirty: bool,
+}
+
 /// The open thread.
 pub struct ThreadStore {
     host: Arc<Host>,
@@ -205,8 +217,7 @@ pub struct ThreadStore {
     place: Option<Place>,
     /// The thread this one is a fork of (#142), once read.
     fork_parent: Option<ThreadId>,
-    model: Option<String>,
-    /// The model of the last turn, as the context usage read it.
+    /// The model of the last recorded turn.
     thread_model: Option<ModelSpec>,
     loaded: bool,
     /// Keep ended live turns visible until a snapshot includes their final records.
@@ -243,7 +254,7 @@ pub struct ThreadStore {
     catalog: Catalog,
     /// The use of the context window the ring shows, and "Compact Now" under way.
     context: Option<ContextUsage>,
-    loading_context: Option<Task<()>>,
+    loading_context: Option<ContextRead>,
     compacting: Option<Task<()>>,
     _events: Task<()>,
 }
@@ -306,7 +317,6 @@ impl ThreadStore {
             queue: Vec::new(),
             place: None,
             fork_parent: None,
-            model: None,
             thread_model: None,
             loaded: false,
             live: Vec::new(),
@@ -380,7 +390,7 @@ impl ThreadStore {
 
     /// The model of the thread's last turn.
     pub fn model(&self) -> Option<&str> {
-        self.model.as_deref()
+        self.thread_model.as_ref().map(|spec| spec.model.as_str())
     }
 
     /// The model the next turn runs on, when the person chose one in the selector (#151) or the
@@ -399,7 +409,6 @@ impl ThreadStore {
     /// Chooses the model of the next turn (#151); the turn under way keeps its own.
     pub fn choose_model(&mut self, spec: ModelSpec, cx: &mut Context<Self>) {
         self.chosen_model = Some(spec);
-        self.load_context(cx);
         cx.notify();
     }
 
@@ -457,28 +466,42 @@ impl ThreadStore {
 
     /// Reads the use of the context window again.
     pub fn load_context(&mut self, cx: &mut Context<Self>) {
+        if let Some(loading) = &mut self.loading_context {
+            loading.dirty = true;
+            return;
+        }
         let runtime = self.host.runtime().clone();
         let thread = self.thread;
         let read = self
             .host
             .spawn(async move { runtime.context_usage(thread).await });
-        self.loading_context = Some(cx.spawn(async move |this, cx| {
+        let task = cx.spawn(async move |this, cx| {
             let read = flatten(read.await);
-            this.update(cx, |this, cx| match read {
-                Ok(usage) => {
-                    this.thread_model = usage
-                        .model
-                        .as_ref()
-                        .map(|model| ModelSpec::new(&model.provider_id, &model.model_id));
-                    this.context = Some(usage);
-                    cx.notify();
+            this.update(cx, |this, cx| {
+                if this
+                    .loading_context
+                    .take()
+                    .is_some_and(|loading| loading.dirty)
+                {
+                    this.load_context(cx);
+                    return;
                 }
-                Err(error) => {
-                    tracing::warn!(%thread, %error, "the context usage could not be read");
+                match read {
+                    Ok(usage) => {
+                        this.context = Some(usage);
+                        cx.notify();
+                    }
+                    Err(error) => {
+                        tracing::warn!(%thread, %error, "the context usage could not be read");
+                    }
                 }
             })
             .ok();
-        }));
+        });
+        self.loading_context = Some(ContextRead {
+            _task: task,
+            dirty: false,
+        });
     }
 
     /// Whether "Compact Now" is compacting the thread.
@@ -543,7 +566,11 @@ impl ThreadStore {
                     .map(|attachment| (id.to_owned(), attachment.clone()))
             })
             .collect();
-        composer::Draft { text, attachments }
+        composer::Draft {
+            text,
+            attachments,
+            model: self.chosen_model.clone(),
+        }
     }
 
     pub(crate) fn restore_attachments(&mut self, attachments: HashMap<String, Attachment>) {
@@ -755,6 +782,7 @@ impl ThreadStore {
     pub(crate) fn is_busy(&self) -> bool {
         self.submissions.is_some()
             || self.is_running()
+            || self.compacting.is_some()
             || !self.rejected.is_empty()
             || self.edit.is_some()
             || self.forking > 0
@@ -815,7 +843,10 @@ impl ThreadStore {
         };
         let runtime = self.host.runtime().clone();
         let thread = self.thread;
-        let prompt = Prompt::new(self.content(&edit.text));
+        let prompt = with_model(
+            Prompt::new(self.content(&edit.text)),
+            self.chosen_model.clone(),
+        );
         let sent = self
             .host
             .spawn(async move { runtime.edit_message(thread, edit.message, prompt).await });
@@ -899,10 +930,10 @@ impl ThreadStore {
         cx.spawn(async move |this, cx| {
             loop {
                 let runtime = host.runtime().clone();
-                let mut prompt = Prompt::new(std::mem::take(&mut submission.content));
-                if let Some(model) = submission.model.clone() {
-                    prompt = prompt.with_model(model);
-                }
+                let prompt = with_model(
+                    Prompt::new(std::mem::take(&mut submission.content)),
+                    submission.model.take(),
+                );
                 let sent = host
                     .spawn(async move {
                         if submission.now {
@@ -961,7 +992,7 @@ impl ThreadStore {
         };
         let runtime = self.host.runtime().clone();
         let thread = self.thread;
-        let prompt = Prompt::new(self.content(&text));
+        let prompt = with_model(Prompt::new(self.content(&text)), self.chosen_model.clone());
         let shown = text.clone();
         let made = self.host.spawn(async move {
             let (fork, sent) = runtime.send_to_fork(thread, prompt).await?;
@@ -1010,6 +1041,7 @@ impl ThreadStore {
                             draft.unwrap_or_else(|| composer::Draft {
                                 text: trama_runtime::REVIEW_PROMPT.to_owned(),
                                 attachments: HashMap::new(),
+                                model: None,
                             }),
                             source.to_string(),
                         )),
@@ -1052,6 +1084,7 @@ impl ThreadStore {
         cx: &mut Context<Self>,
     ) {
         self.restore_attachments(draft.attachments);
+        self.chosen_model = draft.model;
         self.rejected.push(draft.text);
         self.fail(error, cx);
     }
@@ -1175,7 +1208,6 @@ impl ThreadStore {
     /// ends. With no turn followed, the live pieces give way to what was recorded.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         self.reload_highlights(cx);
-        self.load_context(cx);
         if self.reloading {
             self.reload_again = true;
             return;
@@ -1199,6 +1231,9 @@ impl ThreadStore {
                     cx.notify();
                     let again = std::mem::take(&mut this.reload_again);
                     this.reloading = again;
+                    if !again {
+                        this.load_context(cx);
+                    }
                     again
                 });
                 if !matches!(again, Ok(true)) {
@@ -1221,9 +1256,17 @@ impl ThreadStore {
             .collect();
         self.live
             .retain(|live| Some(live.turn) == active || !finished.contains(&live.turn));
-        self.model = recorded
-            .last()
-            .map(|record| record.turn.model.model_id.clone());
+        if let Some(record) = recorded.last() {
+            let model = &record.turn.model;
+            let mut spec = ModelSpec::new(&model.provider_id, &model.model_id);
+            spec.effort = model.effort;
+            if self.chosen_model.as_ref() == Some(&spec) {
+                self.chosen_model = None;
+            }
+            self.thread_model = Some(spec);
+        } else {
+            self.thread_model = None;
+        }
         self.recorded = recorded;
         self.queue = queue;
         self.loaded = true;

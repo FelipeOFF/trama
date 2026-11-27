@@ -91,6 +91,8 @@ mod app_actions {
             OpenInteractiveShell,
             /// Opens the picker for adding a project to the current thread.
             AddProject,
+            ToggleModelSelector,
+            ToggleRunnerSelector,
             /// Keeps the selected text of the conversation as a highlight of the thread.
             HighlightSelection,
             /// Keeps the selected text of the conversation as a highlight, with a note.
@@ -126,6 +128,7 @@ pub use app_actions::{
 };
 use app_actions::{
     FocusNextRequestField, FocusPreviousRequestField, MentionPickerDismissOnNav, SubmitRequestForm,
+    ToggleModelSelector, ToggleRunnerSelector,
 };
 
 /// Any error of the app's start-up.
@@ -148,6 +151,7 @@ pub fn init(cx: &mut App) -> Result<(), Error> {
     load_fonts(cx)?;
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.bind_keys(key_bindings());
+    cx.bind_keys(composer_selector_bindings());
     Ok(())
 }
 
@@ -275,6 +279,21 @@ fn key_bindings() -> Vec<KeyBinding> {
     // Last, so they win in the composer while the picker has items.
     bindings.extend(picker_bindings());
     bindings
+}
+
+fn composer_selector_bindings() -> [KeyBinding; 2] {
+    [
+        KeyBinding::new(
+            secondary("cmd-alt-/", "ctrl-alt-/"),
+            ToggleModelSelector,
+            Some("ThreadView"),
+        ),
+        KeyBinding::new(
+            secondary("cmd-alt-.", "ctrl-alt-."),
+            ToggleRunnerSelector,
+            Some("ThreadView"),
+        ),
+    ]
 }
 
 /// The mention picker's keys, as the reference's (#147).
