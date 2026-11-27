@@ -259,3 +259,28 @@ fn unread_shows_only_the_unread_and_cmd_shift_r_marks_everything_read(cx: &mut T
     cx.simulate_keystrokes("escape");
     until(cx, |cx| !shows(cx, "inbox-popover".to_owned()));
 }
+
+#[gpui::test]
+fn deleting_a_thread_takes_its_notifications_out_of_the_inbox(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let (window, cx) = env.open(cx);
+    env.server.reply(answer("Kept."));
+    env.server.reply(answer("Gone."));
+    let kept = env.answered("Keep it");
+    let deleted = env.answered("Delete it");
+    open_inbox(&window, cx);
+    until(cx, |cx| {
+        shows(cx, item("finished", kept)) && shows(cx, item("finished", deleted))
+    });
+
+    let runtime = env.runtime().clone();
+    env.tokio
+        .block_on(
+            env.host
+                .spawn(async move { runtime.delete_thread(deleted).await.unwrap() }),
+        )
+        .unwrap();
+
+    until(cx, |cx| !shows(cx, item("finished", deleted)));
+    assert!(shows(cx, item("finished", kept)));
+}
