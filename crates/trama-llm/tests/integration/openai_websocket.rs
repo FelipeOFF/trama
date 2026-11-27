@@ -626,7 +626,7 @@ async fn a_websocket_that_does_not_connect_in_time_falls_back_to_sse() {
     let provider = provider(&server)
         .with_connect_timeout(Duration::from_millis(300))
         .without_websocket()
-        .with_websocket_url(format!("ws://{}/responses", unopened.addr))
+        .with_websocket_url(format!("wss://{}/responses", unopened.addr))
         .with_env(|_| None);
 
     let events = collect_within(ask_in(&provider, ThreadId::new(), "Oi"), common::PATIENCE).await;

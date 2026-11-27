@@ -83,41 +83,24 @@ pub async fn next(stream: &mut EventStream) -> Option<StreamEvent> {
         .expect("o stream não mandou evento a tempo")
 }
 
-/// Um endereço local que aceita o pedido de conexão mas nunca a abre: a fila do listener está
-/// cheia, então o sistema ignora os pedidos novos. Fica assim enquanto o valor vive.
+/// A loopback listener that keeps TCP open without answering the TLS handshake.
 #[derive(Debug)]
 pub struct Unopened {
     pub addr: std::net::SocketAddr,
     _listener: tokio::net::TcpListener,
-    _queued: Vec<tokio::net::TcpStream>,
 }
 
 impl Unopened {
     pub async fn start() -> Self {
-        let socket = tokio::net::TcpSocket::new_v4().unwrap();
-        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-        let listener = socket.listen(1).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let mut queued = Vec::new();
-        // Enche a fila; o tamanho dela depende do sistema.
-        for _ in 0..64 {
-            let connect = tokio::net::TcpStream::connect(addr);
-            // Uma conexão que não abre em 1 s ficou na fila cheia; abaixo disso, pode ser só a carga.
-            match tokio::time::timeout(Duration::from_secs(1), connect).await {
-                Ok(stream) => queued.push(stream.unwrap()),
-                Err(_) => {
-                    return Self {
-                        addr,
-                        _listener: listener,
-                        _queued: queued,
-                    };
-                }
-            }
+        Self {
+            addr,
+            _listener: listener,
         }
-        panic!("a fila do listener não encheu");
     }
 
     pub fn base_url(&self) -> String {
-        format!("http://{}", self.addr)
+        format!("https://{}", self.addr)
     }
 }
