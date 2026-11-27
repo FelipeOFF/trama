@@ -341,6 +341,7 @@ async fn remove_copy(
     {
         return Err(working(thread));
     }
+    inner.terminals.forget_thread(thread);
     let (pieces, env, root, origins) = (
         isolation.pieces.clone(),
         env.to_vec(),

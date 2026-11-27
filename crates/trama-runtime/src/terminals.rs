@@ -13,12 +13,12 @@
 //! [`InstanceEvent::TerminalsChanged`], so the sidebar counts the background terminals. The
 //! agent's `terminal` tool is apart and does not use this registry.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::OsString;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use tokio::sync::{broadcast, mpsc, oneshot};
 use trama_core::ThreadId;
@@ -85,11 +85,13 @@ pub struct TerminalInfo {
 #[derive(Debug)]
 pub struct TerminalOutput {
     pub written: Vec<u8>,
+    /// Total bytes written, including bytes older than the replay buffer.
+    pub position: usize,
     pub receiver: broadcast::Receiver<Vec<u8>>,
 }
 
 /// The command a [`PtyHost`] runs on a new pty.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct PtyCommand {
     pub program: PathBuf,
     pub args: Vec<OsString>,
@@ -97,6 +99,16 @@ pub struct PtyCommand {
     /// The whole environment of the program.
     pub env: Vec<(OsString, OsString)>,
     pub size: TerminalSize,
+}
+
+impl fmt::Debug for PtyCommand {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PtyCommand")
+            .field("program", &self.program)
+            .field("dir", &self.dir)
+            .field("size", &self.size)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What the runtime asks of a running pty.
@@ -136,7 +148,9 @@ impl PtyHost for LocalPty {
 }
 
 mod local {
+    use std::collections::VecDeque;
     use std::io;
+    use std::os::fd::{AsFd as _, OwnedFd};
 
     use pty_process::{Command, OwnedReadPty, OwnedWritePty, Size};
     use rustix::process::{Pid, Signal};
@@ -151,6 +165,7 @@ mod local {
     pub fn spawn(command: PtyCommand) -> io::Result<PtyChannels> {
         let (pty, pts) = pty_process::open().map_err(io::Error::other)?;
         pty.resize(size(command.size)).map_err(io::Error::other)?;
+        let control = pty.as_fd().try_clone_to_owned()?;
         let child = Command::new(&command.program)
             .args(&command.args)
             .current_dir(&command.dir)
@@ -168,7 +183,7 @@ mod local {
         let (outputs, output) = mpsc::unbounded_channel();
         let (exited, exit) = oneshot::channel();
         tokio::spawn(read(reader, outputs));
-        tokio::spawn(drive(child, writer, Group(group), inputs, exited));
+        tokio::spawn(drive(child, writer, Group(group), control, inputs, exited));
         Ok(PtyChannels {
             input,
             output,
@@ -184,11 +199,24 @@ mod local {
     struct Group(Option<Pid>);
 
     impl Group {
-        fn kill(&self) {
-            if let Some(group) = self.0 {
+        fn kill(&mut self) {
+            if let Some(group) = self.0.take() {
                 // The group may have left already; there is nothing to kill then.
                 let _ = rustix::process::kill_process_group(group, Signal::KILL);
             }
+        }
+
+        fn stop(&mut self, control: &OwnedFd) {
+            // Interactive shells place their foreground job in a separate process group.
+            let foreground = rustix::termios::tcgetpgrp(control).ok();
+            if let Some(group) = foreground.filter(|group| Some(*group) != self.0) {
+                let _ = rustix::process::kill_process_group(group, Signal::HUP);
+                let _ = rustix::process::kill_process_group(group, Signal::KILL);
+            }
+            if let Some(group) = self.0 {
+                let _ = rustix::process::kill_process_group(group, Signal::HUP);
+            }
+            self.kill();
         }
     }
 
@@ -211,26 +239,32 @@ mod local {
     async fn drive(
         mut child: Child,
         mut writer: OwnedWritePty,
-        group: Group,
+        mut group: Group,
+        control: OwnedFd,
         mut inputs: mpsc::UnboundedReceiver<PtyInput>,
         exited: oneshot::Sender<Option<i32>>,
     ) {
         let mut open = true;
+        let mut pending = VecDeque::new();
         let status = loop {
             tokio::select! {
                 input = inputs.recv(), if open => match input {
-                    Some(PtyInput::Write(bytes)) => {
-                        let _ = writer.write_all(&bytes).await;
-                    }
+                    Some(PtyInput::Write(bytes)) => pending.extend(bytes),
                     Some(PtyInput::Resize(new)) => {
                         let _ = writer.resize(size(new));
                     }
-                    Some(PtyInput::Kill) => group.kill(),
-                    None => {
+                    Some(PtyInput::Kill) | None => {
                         open = false;
-                        group.kill();
+                        group.stop(&control);
                     }
                 },
+                result = writer.write(pending.as_slices().0), if open && !pending.is_empty() => {
+                    // A blocked write must never keep Stop or child exit from being handled.
+                    match result {
+                        Ok(written @ 1..) => { pending.drain(..written); }
+                        _ => pending.clear(),
+                    }
+                }
                 status = child.wait() => break status,
             }
         };
@@ -246,6 +280,7 @@ struct Entry {
     input: mpsc::UnboundedSender<PtyInput>,
     output: broadcast::Sender<Vec<u8>>,
     written: VecDeque<u8>,
+    position: usize,
 }
 
 /// The terminals of this process, by id.
@@ -314,18 +349,24 @@ impl Terminals {
                     input: channels.input,
                     output: broadcast::channel(OUTPUT_CAPACITY).0,
                     written: VecDeque::new(),
+                    position: 0,
                 },
             );
             info
         };
-        tokio::spawn(Arc::clone(self).pump(info.id, channels.output, channels.exit));
+        tokio::spawn(Self::pump(
+            Arc::downgrade(self),
+            info.id,
+            channels.output,
+            channels.exit,
+        ));
         self.changed(thread);
         Ok(info)
     }
 
     /// Passes what the terminal writes to its readers, and marks it ended when the shell exits.
     async fn pump(
-        self: Arc<Self>,
+        terminals: Weak<Self>,
         id: TerminalId,
         mut output: mpsc::UnboundedReceiver<Vec<u8>>,
         exit: oneshot::Receiver<Option<i32>>,
@@ -335,22 +376,30 @@ impl Terminals {
         loop {
             tokio::select! {
                 chunk = output.recv() => match chunk {
-                    Some(chunk) => self.written(id, chunk),
+                    Some(chunk) => {
+                        let Some(terminals) = terminals.upgrade() else { return };
+                        terminals.written(id, chunk);
+                    }
                     None => break,
                 },
                 code = &mut exit, if !ended => {
                     ended = true;
-                    self.ended(id, code.ok().flatten());
+                    let Some(terminals) = terminals.upgrade() else { return };
+                    terminals.ended(id, code.ok().flatten());
                 }
             }
         }
         if !ended {
-            self.ended(id, exit.await.ok().flatten());
+            let code = exit.await.ok().flatten();
+            if let Some(terminals) = terminals.upgrade() {
+                terminals.ended(id, code);
+            }
         }
     }
 
     fn written(&self, id: TerminalId, chunk: Vec<u8>) {
         if let Some(entry) = self.state().entries.get_mut(&id) {
+            entry.position += chunk.len();
             entry.written.extend(&chunk);
             let excess = entry.written.len().saturating_sub(KEPT_OUTPUT);
             entry.written.drain(..excess);
@@ -404,13 +453,19 @@ impl Runtime {
         thread: ThreadId,
         size: TerminalSize,
     ) -> Result<TerminalInfo, RuntimeError> {
+        let _checkout = crate::isolation::lock_checkout(&self.inner, thread)?;
         let (dir, workspace_root) = self
             .inner
             .db
             .run(move |db| {
-                let workspace = db.thread(thread)?.workspace_id;
+                let found = db.thread(thread)?;
+                if found.archived {
+                    return Err(trama_db::DbError::ThreadArchived {
+                        thread: thread.to_string(),
+                    });
+                }
                 let scope = crate::virtual_workspace::thread_scope(db, thread)?;
-                Ok((scope.start(), db.workspace_root(workspace)?))
+                Ok((scope.start(), db.workspace_root(found.workspace_id)?))
             })
             .await?;
         let settings = self
@@ -447,10 +502,26 @@ impl Runtime {
 
     /// How many terminals of the thread run in the background ("1 background terminal running").
     pub fn background_terminals(&self, thread: ThreadId) -> usize {
-        self.terminals(thread)
-            .iter()
-            .filter(|terminal| terminal.background && terminal.running)
+        self.inner
+            .terminals
+            .state()
+            .entries
+            .values()
+            .filter(|entry| {
+                entry.info.thread == thread && entry.info.background && entry.info.running
+            })
             .count()
+    }
+
+    /// One snapshot of background terminal counts for the sidebar's thread rows.
+    pub fn background_terminal_counts(&self) -> HashMap<ThreadId, usize> {
+        let mut counts = HashMap::new();
+        for entry in self.inner.terminals.state().entries.values() {
+            if entry.info.background && entry.info.running {
+                *counts.entry(entry.info.thread).or_default() += 1;
+            }
+        }
+        counts
     }
 
     /// What the terminal wrote until now, and its output from now on; `None` for a terminal the
@@ -463,6 +534,7 @@ impl Runtime {
             .get(&terminal)
             .map(|entry| TerminalOutput {
                 written: entry.written.iter().copied().collect(),
+                position: entry.position,
                 receiver: entry.output.subscribe(),
             })
     }
@@ -493,7 +565,7 @@ impl Runtime {
         let thread = {
             let mut state = self.inner.terminals.state();
             match state.entries.get_mut(&terminal) {
-                Some(entry) if entry.info.background != background => {
+                Some(entry) if entry.info.running && entry.info.background != background => {
                     entry.info.background = background;
                     entry.info.thread
                 }

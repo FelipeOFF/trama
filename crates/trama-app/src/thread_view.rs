@@ -32,6 +32,7 @@ use gpui::{
 };
 use language::{Buffer, Capability, Point, language_settings::SoftWrap};
 use ui::prelude::*;
+use ui::{ContextMenu, PopoverMenu, PopoverMenuHandle};
 
 use crate::attention::{RequestCard, usage_limit_notice};
 use crate::composer;
@@ -164,8 +165,9 @@ pub struct ThreadView {
     /// menu of them.
     terminals: Entity<ThreadTerminals>,
     inline_terminals: Vec<TerminalId>,
+    terminal_blocks: HashMap<TerminalId, CustomBlockId>,
     terminal_events: HashMap<TerminalId, Subscription>,
-    terminal_menu_open: bool,
+    terminal_menu: PopoverMenuHandle<ContextMenu>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -233,7 +235,8 @@ impl ThreadView {
                 |this, _, event, window, cx| match event {
                     ThreadTerminalsEvent::Opened(terminal) => {
                         this.sync_terminals(window, cx);
-                        window.focus(&terminal.focus_handle(cx), cx);
+                        let id = terminal.read(cx).id();
+                        this.focus_terminal(id, window, cx);
                     }
                 },
             ),
@@ -273,8 +276,9 @@ impl ThreadView {
             thread_menu: None,
             terminals,
             inline_terminals: Vec::new(),
+            terminal_blocks: HashMap::new(),
             terminal_events: HashMap::new(),
-            terminal_menu_open: false,
+            terminal_menu: PopoverMenuHandle::default(),
             _subscriptions: subscriptions,
         };
         this.sync_terminals(window, cx);
@@ -575,6 +579,9 @@ impl ThreadView {
     /// Follows the thread's terminals: the transcript shows the inline ones, and the focus goes
     /// back to the composer when one releases it.
     fn sync_terminals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.terminal_menu.is_deployed() && self.terminals.read(cx).running(cx).is_empty() {
+            self.terminal_menu.hide(cx);
+        }
         let terminals = self.terminals.read(cx);
         let all: Vec<Entity<InlineTerminal>> = terminals.all().to_vec();
         let inline: Vec<TerminalId> = terminals
@@ -586,6 +593,12 @@ impl ThreadView {
             .retain(|id, _| all.iter().any(|terminal| terminal.read(cx).id() == *id));
         for terminal in all {
             let id = terminal.read(cx).id();
+            if self.inline_terminals.contains(&id)
+                && !inline.contains(&id)
+                && terminal.focus_handle(cx).is_focused(window)
+            {
+                self.focus_composer(window, cx);
+            }
             if self.terminal_events.contains_key(&id) {
                 continue;
             }
@@ -611,14 +624,13 @@ impl ThreadView {
     }
 
     /// Whether the composer bar's menu of the thread's terminals is open.
-    pub const fn terminal_menu_open(&self) -> bool {
-        self.terminal_menu_open
+    pub fn terminal_menu_open(&self) -> bool {
+        self.terminal_menu.is_deployed()
     }
 
     /// Opens or closes the composer bar's menu of the thread's terminals.
-    pub fn toggle_terminal_menu(&mut self, cx: &mut Context<Self>) {
-        self.terminal_menu_open = !self.terminal_menu_open;
-        cx.notify();
+    pub fn toggle_terminal_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.terminal_menu.toggle(window, cx);
     }
 
     /// "Bring Inline": the terminal comes back to the transcript and takes the focus.
@@ -628,44 +640,38 @@ impl ThreadView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.terminal_menu_open = false;
-        self.terminals.read(cx).set_background(id, false);
+        self.terminals.update(cx, |terminals, cx| {
+            terminals.set_background(id, false, cx);
+        });
+        self.sync_terminals(window, cx);
         self.focus_terminal(id, window, cx);
     }
 
     /// "Scroll to Terminal": the transcript shows the terminal, which takes the focus.
     pub fn focus_terminal(&mut self, id: TerminalId, window: &mut Window, cx: &mut Context<Self>) {
-        self.terminal_menu_open = false;
-        if let Some(terminal) = self.terminals.read(cx).terminal(id, cx) {
+        if let Some(&block) = self.terminal_blocks.get(&id)
+            && let Some(terminal) = self.terminals.read(cx).terminal(id, cx)
+        {
+            self.editor.update(cx, |editor, cx| {
+                if let Some(row) = editor.row_for_block(block, cx) {
+                    let mut position = editor.scroll_position(cx);
+                    position.y = f64::from(row.0);
+                    editor.set_scroll_position(position, window, cx);
+                }
+            });
             window.focus(&terminal.focus_handle(cx), cx);
         }
-        // The inline terminals sit right above the composer.
-        let draft = self.draft.read(cx).len();
-        self.editor.update(cx, |editor, cx| {
-            let end = editor.buffer().read(cx).snapshot(cx).len().0;
-            let at = MultiBufferOffset(end - draft);
-            editor.change_selections(
-                SelectionEffects::scroll(Autoscroll::center()),
-                window,
-                cx,
-                |selections| selections.select_ranges([at..at]),
-            );
-        });
         cx.notify();
     }
 
     /// "Stop Process".
     pub fn stop_terminal(&mut self, id: TerminalId, cx: &mut Context<Self>) {
-        self.terminal_menu_open = false;
         self.terminals.read(cx).stop(id);
-        cx.notify();
     }
 
     /// "Stop All Terminals".
     pub fn stop_all_terminals(&mut self, cx: &mut Context<Self>) {
-        self.terminal_menu_open = false;
         self.terminals.read(cx).stop_all();
-        cx.notify();
     }
 
     /// Whether ⌘↩ sends and ↩ breaks the line, or ↩ sends.
@@ -1239,11 +1245,21 @@ impl ThreadView {
             .collect();
         self.load_images(missing, window, cx);
         let blocks = self.blocks(&document, &text, &plan, draft_start, cx);
+        let mut terminals = Vec::new();
+        for (index, (_, kind)) in blocks.iter().enumerate() {
+            if let BlockKind::Terminal(terminal) = kind {
+                terminals.push((index, terminal.read(cx).id()));
+            }
+        }
         let old_blocks = std::mem::take(&mut self.blocks);
         let muted = document.muted;
         self.blocks = self.editor.update(cx, |editor, cx| {
             apply_preview(editor, &plan, &muted, old_blocks, blocks, window, cx)
         });
+        self.terminal_blocks = terminals
+            .into_iter()
+            .filter_map(|(index, id)| self.blocks.get(index).map(|&block| (id, block)))
+            .collect();
         self.rendered = Some((text, line));
     }
 
@@ -1492,111 +1508,106 @@ impl ThreadView {
         if running.is_empty() {
             return gpui::Empty.into_any_element();
         }
-        let count = running.len();
+        let button = Button::new("background-terminals-button", running.len().to_string())
+            .start_icon(Icon::new(IconName::Terminal).size(IconSize::Small))
+            .size(ButtonSize::Compact);
+        let view = cx.entity().downgrade();
+        let terminals = self.terminals.downgrade();
         div()
-            .id("background-terminals-area")
             .debug_selector(|| "background-terminals-button".to_owned())
-            .relative()
             .child(
-                Button::new("background-terminals-button", count.to_string())
-                    .start_icon(Icon::new(IconName::Terminal).size(IconSize::Small))
-                    .size(ButtonSize::Compact)
-                    .tooltip(ui::Tooltip::text("Background Terminals"))
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_terminal_menu(cx))),
+                PopoverMenu::new("background-terminals-popover")
+                    .anchor(gpui::Anchor::BottomRight)
+                    .attach(gpui::Anchor::TopRight)
+                    .with_handle(self.terminal_menu.clone())
+                    .menu(move |window, cx| {
+                        let running = terminals.upgrade()?.read(cx).running(cx);
+                        (!running.is_empty())
+                            .then(|| Self::build_terminal_menu(&running, &view, window, cx))
+                    })
+                    .trigger_with_tooltip(button, ui::Tooltip::text("Background Terminals")),
             )
-            .when(self.terminal_menu_open, |this| {
-                this.child(deferred(
-                    anchored()
-                        .anchor(gpui::Anchor::BottomRight)
-                        .child(Self::render_terminal_menu(running, cx)),
-                ))
-            })
             .into_any_element()
     }
 
-    fn render_terminal_menu(
-        running: Vec<trama_runtime::TerminalInfo>,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let item = |selector: String, label: &'static str| {
-            h_flex()
-                .id(SharedString::from(selector.clone()))
-                .debug_selector(move || selector)
-                .px_2()
-                .py_0p5()
-                .rounded_sm()
-                .cursor_pointer()
-                .hover(|this| this.bg(color(style::ROW_HOVER)))
-                .child(Label::new(label).size(LabelSize::Small))
-        };
-        v_flex()
-            .id("background-terminals-menu")
-            .debug_selector(|| "background-terminals-menu".to_owned())
-            .mb_1()
-            .p_1()
-            .min_w(px(220.))
-            .rounded_md()
-            .bg(color(style::ELEMENT_BACKGROUND))
-            .border_1()
-            .border_color(color(style::BORDER_VARIANT))
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.terminal_menu_open = false;
-                cx.notify();
-            }))
-            .child(
-                div().px_2().py_0p5().child(
-                    Label::new(RUNNING_TERMINALS)
-                        .size(LabelSize::Small)
-                        .color(Color::Muted),
-                ),
-            )
-            .children(running.into_iter().map(|info| {
+    fn build_terminal_menu(
+        running: &[trama_runtime::TerminalInfo],
+        view: &WeakEntity<Self>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<ContextMenu> {
+        ContextMenu::build(window, cx, |mut menu, _, _| {
+            menu = menu.header(RUNNING_TERMINALS);
+            for info in running {
                 let id = info.id;
-                let dir = info
-                    .dir
-                    .file_name()
-                    .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-                let place = if info.background {
-                    item(format!("bring-inline-{id}"), "Bring Inline").on_click(cx.listener(
-                        move |this, _, window, cx| this.bring_terminal_inline(id, window, cx),
-                    ))
+                let dir = info.dir.file_name().unwrap_or_default().to_string_lossy();
+                let title = format!("{} — {dir}", info.title);
+                menu = menu.custom_row(move |_, _| {
+                    h_flex()
+                        .debug_selector(move || format!("background-terminal-{id}"))
+                        .gap_1p5()
+                        .child(
+                            Icon::new(IconName::Terminal)
+                                .size(IconSize::XSmall)
+                                .color(Color::Muted),
+                        )
+                        .child(
+                            Label::new(title.clone())
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
+                        )
+                        .into_any_element()
+                });
+                let (action, label) = if info.background {
+                    ("bring-inline", "Bring Inline")
                 } else {
-                    item(format!("scroll-to-terminal-{id}"), "Scroll to Terminal").on_click(
-                        cx.listener(move |this, _, window, cx| {
-                            this.focus_terminal(id, window, cx);
-                        }),
-                    )
+                    ("scroll-to-terminal", "Scroll to Terminal")
                 };
-                v_flex()
-                    .debug_selector(move || format!("background-terminal-{id}"))
-                    .child(
-                        h_flex()
-                            .px_2()
-                            .pt_1()
-                            .gap_1p5()
-                            .child(
-                                Icon::new(IconName::Terminal)
-                                    .size(IconSize::XSmall)
-                                    .color(Color::Muted),
-                            )
-                            .child(
-                                Label::new(format!("{} — {dir}", info.title))
-                                    .size(LabelSize::Small)
-                                    .color(Color::Muted),
-                            ),
-                    )
-                    .child(place)
-                    .child(
-                        item(format!("stop-process-{id}"), "Stop Process").on_click(
-                            cx.listener(move |this, _, _, cx| this.stop_terminal(id, cx)),
-                        ),
-                    )
-            }))
-            .child(div().my_0p5().h_px().bg(color(style::BORDER_VARIANT)))
-            .child(
-                item("stop-all-terminals".to_owned(), "Stop All Terminals")
-                    .on_click(cx.listener(|this, _, _, cx| this.stop_all_terminals(cx))),
+                let background = info.background;
+                let thread_view = view.clone();
+                menu = menu.custom_entry(
+                    move |_, _| Self::terminal_menu_label(format!("{action}-{id}"), label),
+                    move |window, cx| {
+                        thread_view
+                            .update(cx, |this, cx| {
+                                if background {
+                                    this.bring_terminal_inline(id, window, cx);
+                                } else {
+                                    this.focus_terminal(id, window, cx);
+                                }
+                            })
+                            .ok();
+                    },
+                );
+                let thread_view = view.clone();
+                menu = menu.custom_entry(
+                    move |_, _| {
+                        Self::terminal_menu_label(format!("stop-process-{id}"), "Stop Process")
+                    },
+                    move |_, cx| {
+                        thread_view
+                            .update(cx, |this, cx| this.stop_terminal(id, cx))
+                            .ok();
+                    },
+                );
+            }
+            let view = view.clone();
+            menu.separator().custom_entry(
+                |_, _| {
+                    Self::terminal_menu_label("stop-all-terminals".to_owned(), "Stop All Terminals")
+                },
+                move |_, cx| {
+                    view.update(cx, Self::stop_all_terminals).ok();
+                },
             )
+        })
+    }
+
+    fn terminal_menu_label(selector: String, label: &'static str) -> AnyElement {
+        div()
+            .debug_selector(move || selector)
+            .child(Label::new(label).size(LabelSize::Small))
+            .into_any_element()
     }
 
     fn render_send_button(&self, running: bool, can_send: bool, cx: &Context<Self>) -> AnyElement {

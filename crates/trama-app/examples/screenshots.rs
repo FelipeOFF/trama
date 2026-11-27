@@ -917,12 +917,14 @@ fn terminal_screens(
             .contains("Hello from cortex")
     })?;
     save(cx, window, &out.join("inline-terminal.png"))?;
-    window.update(cx, |window, _, cx| {
+    window.update(cx, |window, native, cx| {
         let id = terminal.read(cx).id();
         if let Some(view) = window.thread_view() {
             view.update(cx, |view, cx| {
-                view.terminals().read(cx).set_background(id, true);
-                view.toggle_terminal_menu(cx);
+                view.terminals().update(cx, |terminals, cx| {
+                    terminals.set_background(id, true, cx);
+                });
+                view.toggle_terminal_menu(native, cx);
             });
         }
     })?;

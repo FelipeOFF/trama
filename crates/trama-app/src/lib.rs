@@ -216,6 +216,10 @@ fn key_bindings() -> Vec<KeyBinding> {
         // The name typed in the tag manager (#145).
         KeyBinding::new("enter", menu::Confirm, Some("TagName > Editor")),
         KeyBinding::new("escape", menu::Cancel, Some("TagName > Editor")),
+        KeyBinding::new("down", menu::SelectNext, Some("menu")),
+        KeyBinding::new("up", menu::SelectPrevious, Some("menu")),
+        KeyBinding::new("enter", menu::Confirm, Some("menu")),
+        KeyBinding::new("escape", menu::Cancel, Some("menu")),
     ]
 }
 

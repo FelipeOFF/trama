@@ -124,9 +124,10 @@ impl SidebarData {
             archived: archived_rows,
             tags: Vec::new(),
         };
+        let counts = runtime.background_terminal_counts();
         for row in data.rows_mut() {
             row.tags = tags.of(row.id).to_vec();
-            row.background_terminals = runtime.background_terminals(row.id);
+            row.background_terminals = counts.get(&row.id).copied().unwrap_or_default();
         }
         data.tags = tags.tags;
         Ok(data)

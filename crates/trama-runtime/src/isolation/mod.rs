@@ -318,7 +318,7 @@ fn try_checkout_lock(inner: &Inner, thread: ThreadId) -> Result<Option<File>, Ru
     })
 }
 
-fn lock_checkout(inner: &Inner, thread: ThreadId) -> Result<File, RuntimeError> {
+pub fn lock_checkout(inner: &Inner, thread: ThreadId) -> Result<File, RuntimeError> {
     try_checkout_lock(inner, thread)?.ok_or_else(|| RuntimeError::IsolationRefused {
         thread,
         reason: "o checkout está em outra operação".to_owned(),

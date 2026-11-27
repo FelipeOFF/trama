@@ -250,8 +250,10 @@ impl TramaWindow {
         }
         let host = Arc::clone(&self.host);
         let settings = host.runtime().instance().settings();
-        self.stores
-            .retain(|id, store| *id == thread || store.read(cx).is_busy());
+        self.stores.retain(|id, store| {
+            let store = store.read(cx);
+            *id == thread || store.is_busy() || store.terminals().read(cx).is_active(cx)
+        });
         self.store_events
             .retain(|id, _| self.stores.contains_key(id));
         let store = self.thread_store(thread, cx);

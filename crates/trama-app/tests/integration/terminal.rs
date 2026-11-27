@@ -166,7 +166,12 @@ fn a_terminal_in_the_background_leaves_the_transcript_until_it_is_brought_inline
     let id = terminal.read_with(cx, |terminal, _| terminal.id());
     assert!(shows(cx, "background-terminals-button".to_owned()));
 
-    click(cx, format!("terminal-to-background-{id}"));
+    view.update_in(cx, |view, window, cx| {
+        view.terminals().update(cx, |terminals, cx| {
+            terminals.set_background(id, true, cx);
+        });
+        view.toggle_terminal_menu(window, cx);
+    });
 
     until(cx, |cx| !shows(cx, format!("inline-terminal-{id}")));
     until(cx, |cx| {
@@ -176,7 +181,6 @@ fn a_terminal_in_the_background_leaves_the_transcript_until_it_is_brought_inline
     assert_eq!(background_label(2), "2 background terminals running");
     assert_eq!(env.runtime().background_terminals(thread), 1);
 
-    click(cx, "background-terminals-button".to_owned());
     assert!(shows(cx, format!("background-terminal-{id}")));
     click(cx, format!("bring-inline-{id}"));
 
@@ -296,14 +300,24 @@ fn the_menu_scrolls_to_an_inline_terminal_and_stops_one_process(cx: &mut gpui::T
     let terminal = first_terminal(&view, cx);
     let id = terminal.read_with(cx, |terminal, _| terminal.id());
     view.update_in(cx, ThreadView::focus_composer);
+    cx.simulate_input("draft");
 
     click(cx, "background-terminals-button".to_owned());
     assert!(view.read_with(cx, |view, _| view.terminal_menu_open()));
+    click(cx, "background-terminals-button".to_owned());
+    assert!(!view.read_with(cx, |view, _| view.terminal_menu_open()));
+    click(cx, "background-terminals-button".to_owned());
     click(cx, format!("scroll-to-terminal-{id}"));
 
     let focused = cx.update(|window, cx| terminal.focus_handle(cx).is_focused(window));
     assert!(focused, "Scroll to Terminal hands it the focus");
     assert!(!view.read_with(cx, |view, _| view.terminal_menu_open()));
+    cx.simulate_keystrokes("escape");
+    cx.simulate_input(" preserved");
+    assert_eq!(
+        view.read_with(cx, ThreadView::draft_text),
+        "draft preserved"
+    );
 
     click(cx, "background-terminals-button".to_owned());
     click(cx, format!("stop-process-{id}"));

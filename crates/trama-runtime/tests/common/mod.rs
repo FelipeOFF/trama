@@ -258,15 +258,26 @@ impl Env {
 
     /// Como [`Env::new`], com as opções ajustadas por `adjust`.
     pub async fn with(server: &TestServer, adjust: impl FnOnce(Options) -> Options) -> Self {
+        server.always("GET", "/v1/models", default_catalog());
+        Self::fixture(|dir, clock, keys| adjust(options(server, dir, clock, keys))).await
+    }
+
+    pub async fn without_provider(adjust: impl FnOnce(Options) -> Options) -> Self {
+        Self::fixture(|dir, clock, keys| {
+            adjust(isolated_options(dir, clock, keys).with_env(|_| None))
+        })
+        .await
+    }
+
+    async fn fixture(options: impl FnOnce(&Path, &Arc<FixedClock>, &MemoryKey) -> Options) -> Self {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir(dir.path().join("projeto")).unwrap();
-        server.always("GET", "/v1/models", default_catalog());
         fs::create_dir(dir.path().join("home")).unwrap();
         let clock = Arc::new(FixedClock::at(START));
         let keys = MemoryKey::empty();
-        let options = options(server, dir.path(), &clock, &keys);
+        let options = options(dir.path(), &clock, &keys);
         let instance = Instance::at(dir.path().join("instancia"));
-        let runtime = Runtime::open_with(instance, adjust(options)).await.unwrap();
+        let runtime = Runtime::open_with(instance, options).await.unwrap();
         Self {
             dir,
             clock,
@@ -326,6 +337,14 @@ impl Env {
 /// servidor local.
 fn options(server: &TestServer, dir: &Path, clock: &Arc<FixedClock>, keys: &MemoryKey) -> Options {
     let base_url = server.base_url();
+    isolated_options(dir, clock, keys).with_env(without_agent(move |name| match name {
+        "ANTHROPIC_API_KEY" => Some(KEY.to_owned()),
+        "ANTHROPIC_BASE_URL" => Some(base_url.clone()),
+        _ => None,
+    }))
+}
+
+fn isolated_options(dir: &Path, clock: &Arc<FixedClock>, keys: &MemoryKey) -> Options {
     Options::default()
         .with_clock(Arc::clone(clock))
         .with_home(dir.join("home"))
@@ -337,11 +356,6 @@ fn options(server: &TestServer, dir: &Path, clock: &Arc<FixedClock>, keys: &Memo
             ("PATH", std::ffi::OsString::from("/usr/bin:/bin")),
             ("HOME", dir.join("home").into_os_string()),
         ])
-        .with_env(without_agent(move |name| match name {
-            "ANTHROPIC_API_KEY" => Some(KEY.to_owned()),
-            "ANTHROPIC_BASE_URL" => Some(base_url.clone()),
-            _ => None,
-        }))
 }
 
 /// O próximo evento do turno, sem esperar além da paciência.

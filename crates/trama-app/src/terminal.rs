@@ -383,10 +383,11 @@ impl InlineTerminal {
     fn new(host: Arc<Host>, info: TerminalInfo, cx: &mut Context<Self>) -> Self {
         let mut emulator = Emulator::new(info.size);
         let output = host.runtime().terminal_output(info.id);
-        let output = output.map(|output| {
-            emulator.advance(&output.written);
-            output.receiver
-        });
+        if let Some(output) = &output {
+            for reply in emulator.advance(&output.written) {
+                host.runtime().write_terminal(info.id, reply.as_bytes());
+            }
+        }
         let focus = cx.focus_handle();
         let keys = {
             let focus = focus.clone();
@@ -399,24 +400,42 @@ impl InlineTerminal {
             })
         };
         let task = cx.spawn(async move |this, cx| {
-            let Some(mut receiver) = output else {
+            let Some(output) = output else {
                 return;
             };
+            let mut position = output.position;
+            let mut receiver = output.receiver;
             loop {
-                let chunk = match receiver.recv().await {
-                    Ok(chunk) => chunk,
-                    Err(RecvError::Lagged(_)) => continue,
-                    Err(RecvError::Closed) => break,
-                };
-                let updated = this.update(cx, |terminal, cx| {
-                    let replies = terminal.emulator.advance(&chunk);
-                    for reply in replies {
-                        terminal.write(reply.as_bytes());
+                match receiver.recv().await {
+                    Ok(chunk) => {
+                        position += chunk.len();
+                        if this
+                            .update(cx, |terminal, cx| terminal.advance(&chunk, cx))
+                            .is_err()
+                        {
+                            break;
+                        }
                     }
-                    cx.notify();
-                });
-                if updated.is_err() {
-                    break;
+                    Err(RecvError::Lagged(_)) => {
+                        let Ok(Some(output)) = this.update(cx, |terminal, cx| {
+                            let output =
+                                terminal.host.runtime().terminal_output(terminal.info.id)?;
+                            let replay_start = output.position - output.written.len();
+                            if position < replay_start {
+                                terminal.emulator = Emulator::new(terminal.info.size);
+                            }
+                            terminal.advance(
+                                &output.written[position.saturating_sub(replay_start)..],
+                                cx,
+                            );
+                            Some(output)
+                        }) else {
+                            break;
+                        };
+                        position = output.position;
+                        receiver = output.receiver;
+                    }
+                    Err(RecvError::Closed) => break,
                 }
             }
         });
@@ -463,6 +482,13 @@ impl InlineTerminal {
     /// Writes the bytes to the program, as typed.
     pub fn write(&self, bytes: &[u8]) {
         self.host.runtime().write_terminal(self.info.id, bytes);
+    }
+
+    fn advance(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+        for reply in self.emulator.advance(bytes) {
+            self.write(reply.as_bytes());
+        }
+        cx.notify();
     }
 
     /// Gives the terminal the size its view has room for.
@@ -714,6 +740,7 @@ pub struct ThreadTerminals {
     host: Arc<Host>,
     thread: ThreadId,
     terminals: Vec<Entity<InlineTerminal>>,
+    opening: usize,
     /// The failure to open the last terminal, for the view to show.
     error: Option<String>,
     _events: Task<()>,
@@ -757,6 +784,7 @@ impl ThreadTerminals {
             host,
             thread,
             terminals: Vec::new(),
+            opening: 0,
             error: None,
             _events: task,
         };
@@ -784,6 +812,7 @@ impl ThreadTerminals {
     /// Opens a shell in the thread's checkout ("Create Inline Terminal"), which takes the focus
     /// once it runs.
     pub fn open(&mut self, cx: &mut Context<Self>) {
+        self.opening += 1;
         let runtime = self.host.runtime().clone();
         let thread = self.thread;
         let size = TerminalSize {
@@ -796,6 +825,7 @@ impl ThreadTerminals {
         cx.spawn(async move |this, cx| {
             let opened = opened.await;
             this.update(cx, |this, cx| {
+                this.opening -= 1;
                 match opened {
                     Ok(Ok(info)) => {
                         this.error = None;
@@ -826,6 +856,14 @@ impl ThreadTerminals {
         &self.terminals
     }
 
+    pub fn is_active(&self, cx: &App) -> bool {
+        self.opening > 0
+            || self
+                .terminals
+                .iter()
+                .any(|terminal| terminal.read(cx).info().running)
+    }
+
     /// The terminals the transcript shows: the ones not in the background.
     pub fn inline(&self, cx: &App) -> Vec<Entity<InlineTerminal>> {
         self.terminals
@@ -849,8 +887,9 @@ impl ThreadTerminals {
     }
 
     /// Sends the terminal to the background, or brings it inline ("Bring Inline").
-    pub fn set_background(&self, id: TerminalId, background: bool) {
+    pub fn set_background(&mut self, id: TerminalId, background: bool, cx: &mut Context<Self>) {
         self.host.runtime().set_terminal_background(id, background);
+        self.sync(cx);
     }
 
     /// "Stop Process".
