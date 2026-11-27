@@ -213,6 +213,29 @@ fn the_inbox_shows_a_question_already_open_when_the_window_starts(cx: &mut TestA
     open_inbox(&window, cx);
     until(cx, |cx| shows(cx, item("request", thread)));
     assert_eq!(labels(&window, thread, cx), ["Needs input"]);
+
+    env.server.reply(answer("Done."));
+    let finished = env.answered("A turn after the question");
+    until(cx, |cx| {
+        shows(cx, format!("{}-unread", item("finished", finished)))
+    });
+    click(cx, "inbox-trigger");
+    until(cx, |cx| !shows(cx, "inbox-popover".to_owned()));
+    let other = env.restarted_host();
+    let runtime = other.runtime().clone();
+    env.tokio
+        .block_on(other.spawn(async move { runtime.mark_all_inbox_read().await.unwrap() }))
+        .unwrap();
+    open_inbox(&window, cx);
+    until(cx, |cx| {
+        shows(cx, item("finished", finished))
+            && !shows(cx, format!("{}-unread", item("finished", finished)))
+    });
+    assert!(
+        bounds(cx, item("finished", finished)).center().y
+            < bounds(cx, item("request", thread)).center().y
+    );
+
     click(cx, &item("request", thread));
     until(cx, |cx| open_title(&window, cx) == Some(thread));
     answer_request(&window, thread, "cancel", cx);

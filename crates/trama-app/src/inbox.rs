@@ -288,14 +288,7 @@ impl Inbox {
                     .await;
                 inbox.update(cx, |this, cx| {
                     if let Some(page) = Self::result(page) {
-                        this.items.retain(|item| item.stored().is_none());
-                        this.older = page.older;
-                        this.kept_unread = page.unread;
-                        this.items.extend(
-                            page.notifications
-                                .into_iter()
-                                .map(|notification| InboxItem { notification }),
-                        );
+                        this.refresh_items(page);
                         cx.notify();
                     }
                 })?;
@@ -345,6 +338,35 @@ impl Inbox {
             }
         }
         Ok(())
+    }
+
+    fn refresh_items(&mut self, page: InboxPage) {
+        self.older = page.older;
+        self.kept_unread = page.unread;
+        let newest = self.newest();
+        let fresh_count = page.notifications.iter().take_while(|notification| {
+            matches!(notification.id, InboxId::Stored(id) if newest.is_none_or(|latest| id > latest))
+        }).count();
+        let mut notifications = page.notifications.into_iter();
+        let fresh: Vec<_> = notifications
+            .by_ref()
+            .take(fresh_count)
+            .map(|notification| InboxItem { notification })
+            .collect();
+        let mut persisted: HashMap<_, _> = notifications
+            .map(|notification| (notification.id, notification))
+            .collect();
+        self.items.retain_mut(|item| {
+            if item.stored().is_none() {
+                return true;
+            }
+            let Some(notification) = persisted.remove(&item.id()) else {
+                return false;
+            };
+            item.notification = notification;
+            true
+        });
+        self.items.splice(0..0, fresh);
     }
 
     fn install_page(
