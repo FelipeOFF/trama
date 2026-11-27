@@ -1,6 +1,7 @@
 //! The context menu of a thread in the sidebar (L32, #143), with the items of the reference
 //! (`build_thread_item_context_menu`): "Rename", "Regenerate Title", "Copy Options" ›, "Pin",
-//! "Bookmark", "Mark as Unread", "Fork Thread", "Start Review", "View Details", "Clear Merge
+//! "Bookmark", "Mark as Unread", the tags (#145: the color shortcuts, "Auto-tag Thread", "More
+//! Tags…", "Manage Tags…" and "Apply Tag to Subthreads"), "Fork Thread", "Start Review", "View Details", "Clear Merge
 //! Indicators", "Archive" and "Delete", and the dialogs they open. An archived thread has "Copy
 //! Options", "View Details", "Unarchive" (L53) and "Delete". Share and Copy Share Link wait for
 //! the server's milestone.
@@ -36,6 +37,10 @@ pub enum MenuItem {
     Pin,
     Bookmark,
     Unread,
+    AutoTag,
+    MoreTags,
+    ManageTags,
+    ApplyTagsToSubthreads,
     Fork,
     Review,
     ViewDetails,
@@ -44,6 +49,27 @@ pub enum MenuItem {
     Unarchive,
     Delete,
 }
+
+/// The debug selector of each item, in the order of [`MenuItem`].
+const SELECTORS: [&str; 17] = [
+    "thread-menu-rename",
+    "thread-menu-regenerate-title",
+    "thread-menu-copy-options",
+    "thread-menu-pin",
+    "thread-menu-bookmark",
+    "thread-menu-unread",
+    "thread-menu-auto-tag",
+    "thread-menu-more-tags",
+    "thread-menu-manage-tags",
+    "thread-menu-apply-tags-to-subthreads",
+    "sidebar-fork-thread",
+    "sidebar-start-review",
+    "thread-menu-view-details",
+    "thread-menu-clear-merge-indicators",
+    "thread-menu-archive",
+    "thread-menu-unarchive",
+    "thread-menu-delete",
+];
 
 /// What "Copy Options" copies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,6 +125,9 @@ impl MenuItem {
                     "Mark as Unread"
                 },
             ),
+            (Self::AutoTag, "Auto-tag Thread"),
+            (Self::MoreTags, "More Tags…"),
+            (Self::ManageTags, "Manage Tags…"),
             (Self::Fork, "Fork Thread"),
             (Self::Review, "Start Review"),
             (Self::ViewDetails, "View Details"),
@@ -113,21 +142,7 @@ impl MenuItem {
 
     /// The debug selector of the item, the same as its element id.
     pub const fn selector(self) -> &'static str {
-        match self {
-            Self::Rename => "thread-menu-rename",
-            Self::RegenerateTitle => "thread-menu-regenerate-title",
-            Self::CopyOptions => "thread-menu-copy-options",
-            Self::Pin => "thread-menu-pin",
-            Self::Bookmark => "thread-menu-bookmark",
-            Self::Unread => "thread-menu-unread",
-            Self::Fork => "sidebar-fork-thread",
-            Self::Review => "sidebar-start-review",
-            Self::ViewDetails => "thread-menu-view-details",
-            Self::ClearMergeIndicators => "thread-menu-clear-merge-indicators",
-            Self::Archive => "thread-menu-archive",
-            Self::Unarchive => "thread-menu-unarchive",
-            Self::Delete => "thread-menu-delete",
-        }
+        SELECTORS[self as usize]
     }
 
     const fn description(self) -> Option<&'static str> {
@@ -144,6 +159,8 @@ pub(super) struct ThreadMenu {
     pub thread: ThreadId,
     pub position: Point<Pixels>,
     pub copy_open: bool,
+    /// Whether "More Tags…" is open (#145).
+    pub tags_open: bool,
     pub bookmark: bool,
 }
 
@@ -178,17 +195,31 @@ impl Sidebar {
             thread,
             position,
             copy_open: false,
+            tags_open: false,
             bookmark,
         });
         cx.notify();
     }
 
-    /// The items of the open context menu, with their texts.
+    /// The items of the open context menu, with their texts. "Apply Tag to Subthreads" shows
+    /// only when a thread below this one misses one of its tags, as the reference.
     pub fn thread_menu_items(&self) -> Vec<(MenuItem, &'static str)> {
         self.thread_menu
             .and_then(|menu| self.listed_thread(menu.thread))
             .map(|row| {
                 let mut items = MenuItem::for_thread(row);
+                if self.data.subthreads_miss_tags(row.id) {
+                    let label = if row.tags.len() == 1 {
+                        "Apply Tag to Subthreads"
+                    } else {
+                        "Apply Tags to Subthreads"
+                    };
+                    let at = items
+                        .iter()
+                        .position(|(item, _)| *item == MenuItem::ManageTags)
+                        .map_or(items.len(), |at| at + 1);
+                    items.insert(at, (MenuItem::ApplyTagsToSubthreads, label));
+                }
                 if self.data.thread(row.id).is_none() {
                     items.retain(|(item, _)| {
                         matches!(
@@ -229,9 +260,11 @@ impl Sidebar {
         let Some(row) = self.listed_thread(thread).cloned() else {
             return;
         };
-        if item == MenuItem::CopyOptions {
+        if matches!(item, MenuItem::CopyOptions | MenuItem::MoreTags) {
             if let Some(menu) = &mut self.thread_menu {
-                menu.copy_open = !menu.copy_open;
+                let copy = item == MenuItem::CopyOptions;
+                menu.copy_open = copy && !menu.copy_open;
+                menu.tags_open = !copy && !menu.tags_open;
             }
             cx.notify();
             return;
@@ -245,6 +278,9 @@ impl Sidebar {
             MenuItem::Review => cx.emit(SidebarEvent::Review(thread)),
             MenuItem::ViewDetails => self.view_details(thread, cx),
             MenuItem::Delete => self.ask_delete(&row, cx),
+            MenuItem::AutoTag => self.auto_tag(thread, cx),
+            MenuItem::ManageTags => self.open_tag_manager(cx),
+            MenuItem::ApplyTagsToSubthreads => self.apply_tags_to_subthreads(thread, cx),
             _ => self.change(&row, item, cx),
         }
     }
@@ -310,7 +346,7 @@ impl Sidebar {
     }
 
     /// Runs a change of the thread on the runtime; a refusal shows in a notice with the title.
-    fn run(
+    pub(super) fn run(
         &self,
         change: impl Future<Output = Result<(), trama_runtime::RuntimeError>> + Send + 'static,
         failure: &'static str,
@@ -319,7 +355,7 @@ impl Sidebar {
         self.run_reporting(change, failure, |_, (), _| {}, cx);
     }
 
-    fn run_reporting<T: Send + 'static>(
+    pub(super) fn run_reporting<T: Send + 'static>(
         &self,
         change: impl Future<Output = Result<T, trama_runtime::RuntimeError>> + Send + 'static,
         failure: &'static str,
@@ -341,7 +377,7 @@ impl Sidebar {
         .detach();
     }
 
-    fn notice(&mut self, title: &str, message: String, cx: &mut Context<Self>) {
+    pub(super) fn notice(&mut self, title: &str, message: String, cx: &mut Context<Self>) {
         self.dialog = Some(Dialog::Notice {
             title: title.to_owned(),
             message,
@@ -518,21 +554,27 @@ impl Sidebar {
         let main = panel("sidebar-thread-menu").children(items.into_iter().map(|(item, label)| {
             let separated = matches!(
                 item,
-                MenuItem::Fork | MenuItem::Archive | MenuItem::Unarchive
+                MenuItem::AutoTag | MenuItem::Fork | MenuItem::Archive | MenuItem::Unarchive
             );
             v_flex()
                 .when(separated, |this| {
                     this.child(div().my_1().h(px(1.)).bg(color(style::BORDER_VARIANT)))
                 })
+                .when(item == MenuItem::AutoTag, |this| {
+                    this.child(self.render_quick_tags(thread, cx))
+                })
                 .child(
                     menu_row(item.selector(), label, item.description())
-                        .when(item == MenuItem::CopyOptions, |row| {
-                            row.child(
-                                Icon::new(IconName::ChevronRight)
-                                    .size(IconSize::XSmall)
-                                    .color(Color::Muted),
-                            )
-                        })
+                        .when(
+                            matches!(item, MenuItem::CopyOptions | MenuItem::MoreTags),
+                            |row| {
+                                row.child(
+                                    Icon::new(IconName::ChevronRight)
+                                        .size(IconSize::XSmall)
+                                        .color(Color::Muted),
+                                )
+                            },
+                        )
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             cx.stop_propagation();
                             this.choose(thread, item, window, cx);
@@ -548,6 +590,9 @@ impl Sidebar {
                 cx.notify();
             }))
             .child(main)
+            .when(menu.tags_open, |this| {
+                this.child(self.render_tags_submenu(thread, cx))
+            })
             .when(menu.copy_open, |this| {
                 this.child(
                     panel("thread-menu-copy-submenu").children(CopyOption::ALL.map(|option| {
@@ -565,7 +610,9 @@ impl Sidebar {
 
     /// The dialog or the details modal over the window, centered on it.
     pub(super) fn render_overlay(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
-        let body = if let Some(details) = &self.details {
+        let body = if let Some(manager) = &self.tag_manager {
+            self.render_tag_manager(manager, cx)
+        } else if let Some(details) = &self.details {
             render_details(details, cx)
         } else {
             render_dialog(self.dialog.as_ref()?, cx)
@@ -585,7 +632,7 @@ impl Sidebar {
 }
 
 /// The outcome of work run on the runtime's tokio threads, with its error as text.
-fn settled<T>(
+pub(super) fn settled<T>(
     result: Result<Result<T, trama_runtime::RuntimeError>, tokio::task::JoinError>,
 ) -> Result<T, String> {
     result
@@ -593,7 +640,7 @@ fn settled<T>(
         .map_err(|error| error.to_string())
 }
 
-fn panel(id: &'static str) -> Stateful<Div> {
+pub(super) fn panel(id: &'static str) -> Stateful<Div> {
     v_flex()
         .id(id)
         .debug_selector(move || id.to_owned())
@@ -605,7 +652,7 @@ fn panel(id: &'static str) -> Stateful<Div> {
         .border_color(color(style::BORDER_VARIANT))
 }
 
-fn menu_row(
+pub(super) fn menu_row(
     id: &'static str,
     label: &'static str,
     description: Option<&'static str>,
@@ -633,7 +680,7 @@ fn menu_row(
         )
 }
 
-fn modal(id: &'static str, width: f32) -> Stateful<Div> {
+pub(super) fn modal(id: &'static str, width: f32) -> Stateful<Div> {
     v_flex()
         .id(id)
         .debug_selector(move || id.to_owned())

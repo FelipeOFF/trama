@@ -89,6 +89,7 @@ mod skill_hooks;
 mod skills;
 mod stream_redaction;
 mod system_prompt;
+mod tags;
 mod terminal;
 mod thread_attention;
 mod thread_menu;

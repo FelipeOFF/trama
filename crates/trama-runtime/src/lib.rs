@@ -200,6 +200,7 @@ mod stop_hook;
 mod stream_redaction;
 mod system_prompt;
 mod thread_settings;
+mod thread_tags;
 mod thread_title;
 mod threads;
 mod tool_batch;
@@ -280,6 +281,7 @@ pub use trama_db::{
     CheckoutThread, ChildKind, DbError, ForkKind, Member, MemberRefusal, MemberWarning,
     OpenWarning, Opened, SyncWarning, Transcript, TurnRecord,
 };
+pub use trama_db::{TagNameRefusal, ThreadTags};
 pub use trama_extensions::{Catalog as SkillCatalog, Skill, SkillProblem, SkillSource};
 pub use trama_extensions::{
     Headers as McpHeaders, HookCatalog, HookOrigin, McpEndpoint, McpOrigin, McpServer, Plugin,

@@ -2,7 +2,8 @@
 //!
 //! The agent can read and change them too: the width and the folded groups (`sidebar.*`) come
 //! back as the person left them, and the grouping, the order, the limit per project, the owners
-//! shown and the child threads shown (`thread_list.*`, #144) too.
+//! shown, the child threads shown (`thread_list.*`, #144) and whether the rows show their tags'
+//! names (#145) too.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -11,7 +12,7 @@ use serde_json::{Map, Value};
 use trama_runtime::{Settings, SettingsScope, edit_settings_file};
 
 use crate::thread_list::{
-    GROUP_BY_KEY, GroupBy, OWNERS_KEY, Owners, SORT_BY_KEY, SUBTHREADS_KEY,
+    GROUP_BY_KEY, GroupBy, OWNERS_KEY, Owners, SHOW_TAG_NAMES_KEY, SORT_BY_KEY, SUBTHREADS_KEY,
     SUBTHREADS_PER_THREAD_KEY, SortBy, SubthreadFilter, THREADS_PER_PROJECT_KEY,
     ThreadListSettings, limit_value,
 };
@@ -155,6 +156,12 @@ impl SidebarSettings {
         }) {
             tracing::warn!(%error, "the shown child threads could not be saved");
         }
+    }
+
+    /// Shows the names of each row's tags under its title, or their dots, and keeps the choice.
+    pub fn set_show_tag_names(&mut self, shown: bool) {
+        self.list.show_tag_names = shown;
+        self.save_list(SHOW_TAG_NAMES_KEY, Value::from(shown));
     }
 
     fn save_list(&self, key: &str, value: Value) {

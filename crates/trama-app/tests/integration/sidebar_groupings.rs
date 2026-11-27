@@ -557,6 +557,7 @@ fn unread_row() -> ThreadRow {
             last_prompted: None,
             last_response: None,
         },
+        tags: Vec::new(),
     }
 }
 

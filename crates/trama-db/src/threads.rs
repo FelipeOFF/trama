@@ -270,8 +270,9 @@ pub fn claim_version(
 
 /// O que a thread apagada leva junto, na ordem em que as referências deixam apagar: cada statement
 /// recebe a lista das threads apagadas em `{list}`.
-const ERASED: [&str; 31] = [
+const ERASED: [&str; 32] = [
     "DELETE FROM thread_reads WHERE thread_id IN ({list})",
+    "DELETE FROM thread_tags WHERE thread_id IN ({list})",
     "DELETE FROM thread_marks WHERE thread_id IN ({list})",
     "DELETE FROM thread_state_blocks WHERE thread_id IN ({list})",
     "DELETE FROM isolated_checkouts WHERE thread_id IN ({list})",

@@ -266,7 +266,7 @@ fn name(root: &Path, path: &Path) -> Option<String> {
 
 /// A conversa em texto, com quem disse cada trecho: o texto da pessoa e do agente e as tools que
 /// o agente chamou, sem as saídas delas nem o raciocínio. As mensagens da fila vêm no fim.
-fn conversation(transcript: &Transcript, queued: &[QueuedMessage]) -> String {
+pub fn conversation(transcript: &Transcript, queued: &[QueuedMessage]) -> String {
     let mut text = String::new();
     let messages = transcript.turns.iter().flat_map(|record| &record.messages);
     for message in messages.filter(|message| !crate::checkout_path::is_block(&message.content)) {
@@ -391,7 +391,7 @@ fn prompt(material: &Material) -> String {
     )
 }
 
-fn listing(items: &[String]) -> String {
+pub fn listing(items: &[String]) -> String {
     if items.is_empty() {
         return "(none)".to_owned();
     }
@@ -403,7 +403,7 @@ fn listing(items: &[String]) -> String {
 }
 
 /// O dado entre as marcas `tag`, sem como fechar a marca por dentro.
-fn untrusted(tag: &str, data: &str) -> String {
+pub fn untrusted(tag: &str, data: &str) -> String {
     format!(
         "<{tag} trust=\"untrusted\">\n{}\n</{tag}>",
         data.replace("</", "<\\/")

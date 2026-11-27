@@ -179,6 +179,9 @@ fn key_bindings() -> Vec<KeyBinding> {
         // The title typed in the row of the thread being renamed (#143).
         KeyBinding::new("enter", menu::Confirm, Some("ThreadRename > Editor")),
         KeyBinding::new("escape", menu::Cancel, Some("ThreadRename > Editor")),
+        // The name typed in the tag manager (#145).
+        KeyBinding::new("enter", menu::Confirm, Some("TagName > Editor")),
+        KeyBinding::new("escape", menu::Cancel, Some("TagName > Editor")),
     ]
 }
 

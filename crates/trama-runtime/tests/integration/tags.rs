@@ -1,0 +1,292 @@
+//! The tags of the instance (#145, L27) through the runtime: create, rename, recolor and delete,
+//! applied to threads and taken off, applied to the threads below one ("Apply Tag to
+//! Subthreads"), and chosen by the model ("Auto-tag Thread").
+
+// Assertions and fixture setup fail the test right away.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
+use crate::common;
+
+use common::anthropic::{message_end, message_start, text_block};
+use common::{Env, Reply, TestServer, finish, heard as until};
+use trama_core::{TagColor, ThreadId};
+use trama_runtime::{InstanceEvent, Runtime, RuntimeError};
+
+fn answer(text: &str) -> Reply {
+    Reply::sse(message_start("msg_1", 12) + &text_block(0, &[text]) + &message_end("end_turn", 1))
+}
+
+/// The reply of a side request with the JSON.
+fn side(json: &serde_json::Value) -> Reply {
+    Reply::sse(
+        message_start("msg_s", 40)
+            + &text_block(0, &[&json.to_string()])
+            + &message_end("end_turn", 30),
+    )
+}
+
+fn titled(title: &str) -> Reply {
+    side(&serde_json::json!({ "title": title }))
+}
+
+async fn answered(env: &Env, server: &TestServer, prompt: &str) -> ThreadId {
+    server.reply(answer("Done."));
+    server.side_reply(titled(prompt));
+    let (_, outcome) = finish(env.start(prompt).await).await;
+    env.runtime.wait_titles().await;
+    outcome.turn.thread_id
+}
+
+async fn names_of(runtime: &Runtime, thread: ThreadId) -> Vec<String> {
+    let tags = runtime.thread_tags().await.unwrap();
+    tags.of(thread)
+        .iter()
+        .map(|id| tags.tag(*id).unwrap().name.clone())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tag_is_created_applied_removed_and_deleted_and_every_process_sees_it() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let thread = answered(&env, &server, "Fix the parser").await;
+    let mut events = env.runtime.subscribe();
+
+    let parser = env
+        .runtime
+        .create_tag("  Parser ", TagColor::Orange)
+        .await
+        .unwrap();
+    assert_eq!(parser.name, "Parser");
+    until(&mut events, |event| {
+        matches!(event, InstanceEvent::TagsChanged)
+    })
+    .await;
+    env.runtime
+        .set_thread_tag(thread, parser.id, true)
+        .await
+        .unwrap();
+    assert_eq!(
+        until(&mut events, |event| matches!(
+            event,
+            InstanceEvent::ThreadChanged { .. }
+        ))
+        .await,
+        InstanceEvent::ThreadChanged { thread }
+    );
+
+    let other = env.other_runtime(&server, |options| options).await;
+    assert_eq!(names_of(&other, thread).await, ["Parser"]);
+    let renamed = env
+        .runtime
+        .rename_tag(parser.id, "Parsing".to_owned())
+        .await
+        .unwrap();
+    let recolored = env
+        .runtime
+        .set_tag_color(parser.id, TagColor::Blue)
+        .await
+        .unwrap();
+    assert_eq!(renamed.name, "Parsing");
+    assert_eq!(recolored.color, TagColor::Blue);
+    let listed = other.thread_tags().await.unwrap();
+    assert_eq!(listed.tags.len(), 1);
+    assert_eq!(listed.tags[0].name, "Parsing");
+    assert_eq!(listed.tags[0].color, TagColor::Blue);
+
+    env.runtime
+        .set_thread_tag(thread, parser.id, false)
+        .await
+        .unwrap();
+    assert!(names_of(&env.runtime, thread).await.is_empty());
+    env.runtime
+        .set_thread_tag(thread, parser.id, true)
+        .await
+        .unwrap();
+    env.runtime.delete_tag(parser.id).await.unwrap();
+    let left = other.thread_tags().await.unwrap();
+    assert!(left.tags.is_empty() && left.of(thread).is_empty());
+    assert!(
+        other.instance_threads().await.unwrap().projects[0]
+            .threads
+            .iter()
+            .any(|summary| summary.thread.id == thread)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_must_be_given_and_belong_to_no_other_tag_in_any_case() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let docs = env
+        .runtime
+        .create_tag("Docs", TagColor::Lime)
+        .await
+        .unwrap();
+    let other = env
+        .runtime
+        .create_tag("Other", TagColor::Red)
+        .await
+        .unwrap();
+
+    let taken = env.runtime.create_tag("docs", TagColor::Red).await;
+    let blank = env.runtime.create_tag("   ", TagColor::Red).await;
+    let renamed = env.runtime.rename_tag(other.id, " DOCS ".to_owned()).await;
+
+    for refused in [taken.map(|_| ()), blank.map(|_| ()), renamed.map(|_| ())] {
+        let message = refused.unwrap_err().to_string();
+        assert!(
+            message == "Another tag already has this name."
+                || message == "Enter a name for the tag.",
+            "{message}"
+        );
+    }
+    let kept = env
+        .runtime
+        .rename_tag(docs.id, "docs".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(kept.name, "docs");
+    assert_eq!(env.runtime.thread_tags().await.unwrap().tags.len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_color_shortcut_gives_the_first_tag_of_the_color_or_a_new_one_named_after_it() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    env.runtime.create_tag("Pink", TagColor::Red).await.unwrap();
+
+    let orange = env.runtime.color_tag(TagColor::Orange).await.unwrap();
+    let again = env.runtime.color_tag(TagColor::Orange).await.unwrap();
+    let pink = env.runtime.color_tag(TagColor::Pink).await.unwrap();
+
+    assert_eq!(orange.name, "Orange");
+    assert_eq!(again, orange);
+    assert_eq!(pink.name, "Pink 2");
+    assert_eq!(pink.color, TagColor::Pink);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn apply_tags_to_subthreads_gives_every_thread_below_the_tags_of_the_thread() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let parent = answered(&env, &server, "Fix the parser").await;
+    let child = env.runtime.fork_thread(parent, None).await.unwrap().id;
+    let grandchild = env.runtime.fork_thread(child, None).await.unwrap().id;
+    let parser = env
+        .runtime
+        .create_tag("Parser", TagColor::Orange)
+        .await
+        .unwrap();
+    let urgent = env
+        .runtime
+        .create_tag("Urgent", TagColor::Red)
+        .await
+        .unwrap();
+    for tag in [parser.id, urgent.id] {
+        env.runtime.set_thread_tag(parent, tag, true).await.unwrap();
+    }
+    env.runtime
+        .set_thread_tag(child, urgent.id, true)
+        .await
+        .unwrap();
+
+    let changed = env.runtime.apply_tags_to_subthreads(parent).await.unwrap();
+
+    assert_eq!(changed.len(), 2, "{changed:?}");
+    for thread in [parent, child, grandchild] {
+        assert_eq!(names_of(&env.runtime, thread).await, ["Parser", "Urgent"]);
+    }
+    assert!(
+        env.runtime
+            .apply_tags_to_subthreads(parent)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn auto_tag_applies_the_tags_the_model_chose_among_the_instance_tags() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let thread = answered(&env, &server, "Fix the parser").await;
+    let parser = env
+        .runtime
+        .create_tag("Parser", TagColor::Orange)
+        .await
+        .unwrap();
+    env.runtime
+        .create_tag("Docs", TagColor::Lime)
+        .await
+        .unwrap();
+    let asked_before = server.side_requests().len();
+    server.side_reply(side(
+        &serde_json::json!({ "tags": ["parser", "Release notes"] }),
+    ));
+
+    let applied = env.runtime.auto_tag_thread(thread).await.unwrap();
+
+    assert_eq!(applied, std::slice::from_ref(&parser));
+    assert_eq!(names_of(&env.runtime, thread).await, ["Parser"]);
+    let request = server.side_requests()[asked_before].json();
+    let asked = request["messages"][0]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(
+        asked.contains("- Parser") && asked.contains("- Docs"),
+        "{asked}"
+    );
+    assert!(asked.contains("USER: Fix the parser"), "{asked}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn auto_tag_is_refused_without_tags_or_without_a_conversation() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let thread = answered(&env, &server, "Fix the parser").await;
+    let empty = env
+        .runtime
+        .create_thread_without_project()
+        .await
+        .unwrap()
+        .id;
+    let asked_before = server.side_requests().len();
+
+    let without_tags = env.runtime.auto_tag_thread(thread).await;
+    env.runtime
+        .create_tag("Parser", TagColor::Orange)
+        .await
+        .unwrap();
+    let without_turns = env.runtime.auto_tag_thread(empty).await;
+
+    for refused in [without_tags, without_turns] {
+        assert!(
+            matches!(refused, Err(RuntimeError::TagsNotApplied { .. })),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(server.side_requests().len(), asked_before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_tagged_thread_leaves_the_tag() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let thread = env.runtime.create_thread_without_project().await.unwrap();
+    let parser = env
+        .runtime
+        .create_tag("Parser", TagColor::Orange)
+        .await
+        .unwrap();
+    env.runtime
+        .set_thread_tag(thread.id, parser.id, true)
+        .await
+        .unwrap();
+
+    env.runtime.delete_thread(thread.id).await.unwrap();
+
+    let left = env.runtime.thread_tags().await.unwrap();
+    assert_eq!(left.tags, [parser]);
+    assert!(left.applied.is_empty());
+}

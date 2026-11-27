@@ -29,6 +29,8 @@ pub enum InstanceEvent {
     },
     /// The thread changed, such as its title.
     ThreadChanged { thread: ThreadId },
+    /// A tag of the instance was created, renamed, recolored or deleted (#145).
+    TagsChanged,
     /// The manual sidebar order has been saved.
     ThreadOrderChanged,
     /// The thread moved to the archive.

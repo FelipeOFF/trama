@@ -181,7 +181,7 @@ fn upgrading_from_version_sixteen_keeps_the_titles_and_starts_without_metadata()
          ALTER TABLE queued_messages DROP COLUMN environments;
          DROP TABLE thread_forks;
          DROP TABLE no_project_workspaces;
-         DROP TABLE thread_marks;
+         DROP TABLE thread_tags; DROP TABLE tags; DROP TABLE thread_marks;
          DROP TABLE thread_reads;
          DROP TABLE thread_state_blocks;
          DROP TABLE external_edit_writes;

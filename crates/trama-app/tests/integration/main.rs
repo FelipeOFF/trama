@@ -17,6 +17,7 @@ mod sidebar_groupings;
 mod sidebar_settings;
 mod sidebar_subthreads;
 mod socket;
+mod tags;
 mod thread_menu;
 mod thread_view;
 mod transcript;

@@ -1,20 +1,19 @@
 //! The filter menu of the sidebar (#144, L20): the reference's `thread-list-filter`, "Filter
 //! Threads", on the header of the first section. It keeps each choice in `thread_list.*`.
 //!
-//! The reference has "Filter by" (the tags), "Owners", "Subthreads" (the kinds of child thread
-//! shown) and "Threads Per Project" and "Subthreads Per Thread" in this menu, and "Group By" and
+//! The reference has "Filter by" (the tags, with "Manage Tags…"), "Owners", "Subthreads" (the kinds of child thread
+//! shown), "Threads Per Project", "Subthreads Per Thread" and "Display" ("Show Tag Names") in this
+//! menu, and "Group By" and
 //! "Sort By" in the Sidebar page of its settings window. Trama has no settings window yet, so the
 //! two come first here (L51).
 
 use gpui::{ClickEvent, Stateful, anchored, deferred};
 use ui::prelude::*;
 
+use super::tags::{NO_TAGS, manage_tags_entry};
 use super::{HeaderMenu, Sidebar};
 use crate::style::{self, color};
 use crate::thread_list::{GroupBy, Owners, SortBy, SubthreadFilter, THREAD_LIMITS, limit_label};
-
-/// What the "Filter by" part says while the instance has no tags (#145), as the reference.
-pub const NO_TAGS: &str = "No tags yet";
 
 impl Sidebar {
     /// Opens or closes the filter menu.
@@ -62,6 +61,13 @@ impl Sidebar {
     /// Limits the direct children of each parent, or shows them all, and keeps the choice.
     pub fn set_subthreads_per_thread(&mut self, limit: Option<usize>, cx: &mut Context<Self>) {
         self.settings.set_subthreads_per_thread(limit);
+        cx.notify();
+    }
+
+    /// Shows the names of each row's tags under its title, or their dots, and keeps the choice.
+    pub fn toggle_show_tag_names(&mut self, cx: &mut Context<Self>) {
+        let shown = !self.settings.list.show_tag_names;
+        self.settings.set_show_tag_names(shown);
         cx.notify();
     }
 
@@ -171,17 +177,20 @@ impl Sidebar {
         let list = self.settings.list;
         v_flex()
             .child(heading("Filter by"))
-            .child(
-                div()
-                    .debug_selector(|| "filter-no-tags".to_owned())
-                    .px_2()
-                    .py_0p5()
-                    .child(
-                        Label::new(NO_TAGS)
-                            .size(LabelSize::Small)
-                            .color(Color::Disabled),
-                    ),
-            )
+            .when(self.data.tags.is_empty(), |this| {
+                this.child(
+                    div()
+                        .debug_selector(|| "filter-no-tags".to_owned())
+                        .px_2()
+                        .py_0p5()
+                        .child(
+                            Label::new(NO_TAGS)
+                                .size(LabelSize::Small)
+                                .color(Color::Disabled),
+                        ),
+                )
+            })
+            .child(manage_tags_entry("filter-manage-tags", cx))
             .child(separator())
             .child(heading("Owners"))
             .children(Owners::ALL.map(|owners| {
@@ -222,6 +231,21 @@ impl Sidebar {
                 Self::set_subthreads_per_thread,
                 cx,
             ))
+            .child(separator())
+            .child(heading("Display"))
+            .child(
+                option(
+                    "filter-show-tag-names".to_owned(),
+                    "Show Tag Names",
+                    list.show_tag_names,
+                )
+                .tooltip(ui::Tooltip::text(
+                    "Show tag names for all threads in the sidebar.",
+                ))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.toggle_show_tag_names(cx);
+                })),
+            )
     }
 }
 

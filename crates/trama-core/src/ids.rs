@@ -165,6 +165,11 @@ define_id!(
     FileId
 );
 
+define_id!(
+    /// The identity of a tag of the instance (#145).
+    TagId
+);
+
 #[cfg(test)]
 #[path = "ids_tests.rs"]
 mod tests;

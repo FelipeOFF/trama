@@ -682,7 +682,7 @@
           "type": ["array", "null"],
           "items": { "type": "string" },
           "default": [],
-          "description": "Os grupos recolhidos: o de cada seção, como `pinned` (Pinned), `unread` (Unread), `bookmarks` (Bookmarks), `projects` (Projects), `threads` (Threads), `today`, `yesterday`, `this_week`, `month-AAAA-MM` (um mês), `undated` (Unknown date), `active`, `archive`, `you` e `untagged`; e o id de cada workspace com as threads recolhidas. Vale na próxima abertura do app."
+          "description": "Os grupos recolhidos: o de cada seção, como `pinned` (Pinned), `unread` (Unread), `bookmarks` (Bookmarks), `projects` (Projects), `threads` (Threads), `today`, `yesterday`, `this_week`, `month-AAAA-MM` (um mês), `undated` (Unknown date), `active`, `archive`, `you`, `untagged` e `tag-<id>` (a seção de uma tag); e o id de cada workspace com as threads recolhidas. Vale na próxima abertura do app."
         }
       }
     },
@@ -690,12 +690,12 @@
       "type": ["object", "null"],
       "x-scope": "instance",
       "additionalProperties": false,
-      "description": "Como a sidebar do app desktop organiza as threads, como a referência: o agrupamento, a ordem, o limite por projeto, de quem são as threads mostradas e as threads filhas: quantas e de que tipo. O próprio app grava estas chaves quando a pessoa escolhe no menu \"Filter Threads\" do cabeçalho da primeira seção, e o `sort_by` quando ela arrasta uma thread fora de Pinned.",
+      "description": "Como a sidebar do app desktop organiza as threads, como a referência: o agrupamento, a ordem, o limite por projeto, de quem são as threads mostradas e as threads filhas: quantas e de que tipo, e se as linhas mostram os nomes das tags. O próprio app grava estas chaves quando a pessoa escolhe no menu \"Filter Threads\" do cabeçalho da primeira seção, e o `sort_by` quando ela arrasta uma thread fora de Pinned.",
       "properties": {
         "group_by": {
           "enum": ["project", "time", "state", "owner", "tag", null],
           "default": "project",
-          "description": "Como a sidebar agrupa as threads, abaixo das seções Pinned, Unread e Bookmarks. `project`: Projects, com cada workspace e as threads dele, e Threads, com as threads sem projeto; `time`: Today, Yesterday, This Week, o mês (só o nome neste ano, com o ano nos outros) e Unknown date, pela hora da ordem de `sort_by` (a ordem manual usa o último prompt); `state`: Active, com as threads visíveis, e Archive, com as arquivadas; `owner`: You, a pessoa local, até existir o servidor; `tag`: Untagged, até existirem as tags. Vale na hora no app aberto e na próxima abertura."
+          "description": "Como a sidebar agrupa as threads, abaixo das seções Pinned, Unread e Bookmarks. `project`: Projects, com cada workspace e as threads dele, e Threads, com as threads sem projeto; `time`: Today, Yesterday, This Week, o mês (só o nome neste ano, com o ano nos outros) e Unknown date, pela hora da ordem de `sort_by` (a ordem manual usa o último prompt); `state`: Active, com as threads visíveis, e Archive, com as arquivadas; `owner`: You, a pessoa local, até existir o servidor; `tag`: uma seção para cada tag com threads, na ordem em que as tags foram criadas, e Untagged com as threads sem tag; uma thread com tag entra na seção de cada tag dela, com as threads abaixo dela, e uma filha com tag sai de baixo da mãe para a seção da tag. Vale na hora no app aberto e na próxima abertura."
         },
         "sort_by": {
           "enum": ["creation", "last_prompted", "last_response", "manual", null],
@@ -711,6 +711,11 @@
           "enum": ["anyone", "me", null],
           "default": "anyone",
           "description": "De quem são as threads que a sidebar mostra: `anyone` (Anyone), de qualquer pessoa, ou `me` (Me), só da pessoa local. Até existir o servidor, toda thread é da pessoa local, e os dois valores mostram todas. Vale na hora no app aberto e na próxima abertura."
+        },
+        "show_tag_names": {
+          "type": ["boolean", "null"],
+          "default": false,
+          "description": "Mostra os nomes das tags de cada thread embaixo do título, na cor de cada uma, como o \"Show Tag Names\" da referência. Com `false`, a linha mostra um ponto na cor de cada tag, com os nomes ao passar o mouse. O próprio app grava a chave quando a pessoa marca ou desmarca \"Show Tag Names\", na parte Display do menu \"Filter Threads\". Vale na hora no app aberto e na próxima abertura."
         },
         "subthreads_per_thread": {
           "enum": [5, 10, 25, 50, "all", null],

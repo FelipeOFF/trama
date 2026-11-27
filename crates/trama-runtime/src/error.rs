@@ -52,6 +52,9 @@ pub enum RuntimeError {
     /// The thread's title was not generated again ("Regenerate Title", #143).
     #[error("the title of thread {thread} was not generated: {reason}")]
     TitleNotGenerated { thread: ThreadId, reason: String },
+    /// The model did not tag the thread ("Auto-tag Thread", #145).
+    #[error("Could not auto-tag this thread: {reason}.")]
+    TagsNotApplied { thread: ThreadId, reason: String },
     /// A thread não trabalha num checkout isolado.
     #[error("a thread {thread} não tem checkout isolado")]
     NotIsolated { thread: ThreadId },

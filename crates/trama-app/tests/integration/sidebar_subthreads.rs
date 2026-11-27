@@ -40,6 +40,7 @@ fn row(id: ThreadId, parent: Option<ThreadId>, kind: Option<ChildKind>) -> Threa
             last_prompted: None,
             last_response: None,
         },
+        tags: Vec::new(),
     }
 }
 

@@ -90,6 +90,9 @@ pub enum DbError {
     /// be edited; nothing was written.
     #[error("message {message} did not open a turn of the person, so it cannot be edited")]
     MessageNotEditable { message: String },
+    /// The tag cannot have the name; nothing was written.
+    #[error(transparent)]
+    TagName(#[from] crate::TagNameRefusal),
     /// O caminho registrado do checkout não existe mais. As threads dele voltam a aceitar prompt,
     /// e ele volta a sincronizar, quando a pessoa abre o checkout no caminho novo.
     #[error("o checkout {checkout} está indisponível")]

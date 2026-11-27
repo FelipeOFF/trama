@@ -3,7 +3,9 @@
 
 use std::collections::HashMap;
 
-use trama_core::{CheckoutId, MergeIndicator, ThreadId, ThreadStatus, Timestamp, WorkspaceId};
+use trama_core::{
+    CheckoutId, MergeIndicator, Tag, TagId, ThreadId, ThreadStatus, Timestamp, WorkspaceId,
+};
 use trama_runtime::{ChildKind, Runtime, RuntimeError, ThreadOrder, ThreadSummary, WaitingOn};
 
 /// The title of a thread that has none yet, as in the reference.
@@ -20,6 +22,8 @@ pub struct SidebarData {
     /// The archived threads, which only the grouping by state lists, under "Archive" (#144): the
     /// most recent first, each child thread right below its parent.
     pub archived: Vec<ThreadRow>,
+    /// The tags of the instance (#145), the oldest first.
+    pub tags: Vec<Tag>,
 }
 
 /// A workspace and its threads.
@@ -68,6 +72,8 @@ pub struct ThreadRow {
     pub kind: Option<ChildKind>,
     /// The times the sidebar sorts and groups it by (#144).
     pub times: Times,
+    /// Its tags (#145), in the order of the instance's tags.
+    pub tags: Vec<TagId>,
 }
 
 /// When a thread was created, last prompted and last answered: what "Sort By" orders it by and
@@ -109,11 +115,56 @@ impl SidebarData {
         for row in &mut threads {
             row.without_project = true;
         }
-        Ok(Self {
+        let tags = runtime.thread_tags().await?;
+        let mut data = Self {
             projects,
             threads,
             archived: archived_rows,
-        })
+            tags: Vec::new(),
+        };
+        for row in data.rows_mut() {
+            row.tags = tags.of(row.id).to_vec();
+        }
+        data.tags = tags.tags;
+        Ok(data)
+    }
+
+    fn rows_mut(&mut self) -> impl Iterator<Item = &mut ThreadRow> {
+        self.projects
+            .iter_mut()
+            .flat_map(|project| &mut project.threads)
+            .chain(&mut self.threads)
+            .chain(&mut self.archived)
+    }
+
+    /// The tag with the id.
+    pub fn tag(&self, id: TagId) -> Option<&Tag> {
+        self.tags.iter().find(|tag| tag.id == id)
+    }
+
+    /// The threads below the thread, at any depth, archived or not.
+    pub fn descendants(&self, thread: ThreadId) -> Vec<&ThreadRow> {
+        let every: Vec<&ThreadRow> = self.all_threads().chain(&self.archived).collect();
+        let mut found = Vec::new();
+        let mut parents = vec![thread];
+        while let Some(parent) = parents.pop() {
+            for row in every.iter().filter(|row| row.parent == Some(parent)) {
+                parents.push(row.id);
+                found.push(*row);
+            }
+        }
+        found
+    }
+
+    /// Whether the thread has tags and threads below it that miss one of them: what "Apply Tag
+    /// to Subthreads" would change, as the reference's `thread_tags_cover_subthreads`.
+    pub fn subthreads_miss_tags(&self, thread: ThreadId) -> bool {
+        let Some(row) = self.any_thread(thread).filter(|row| !row.tags.is_empty()) else {
+            return false;
+        };
+        self.descendants(thread)
+            .iter()
+            .any(|below| row.tags.iter().any(|tag| !below.tags.contains(tag)))
     }
 
     /// Every thread of the sidebar.
@@ -131,12 +182,7 @@ impl SidebarData {
 
     /// The thread with the id, archived or not, to change it in place.
     pub fn thread_mut(&mut self, id: ThreadId) -> Option<&mut ThreadRow> {
-        self.projects
-            .iter_mut()
-            .flat_map(|project| &mut project.threads)
-            .chain(&mut self.threads)
-            .chain(&mut self.archived)
-            .find(|row| row.id == id)
+        self.rows_mut().find(|row| row.id == id)
     }
 
     /// The thread with the id, archived or not.
@@ -203,6 +249,7 @@ pub fn rows(threads: impl IntoIterator<Item = ThreadSummary>) -> Vec<ThreadRow> 
                 last_prompted: summary.thread.last_prompted_at,
                 last_response: summary.last_response_at,
             },
+            tags: Vec::new(),
         });
     }
     rows

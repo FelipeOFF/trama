@@ -10,7 +10,9 @@
 //! introduction "This fork is isolated from its parent thread" (L43); and the thread's context
 //! menu in the sidebar (#143): its items, "Copy Options", a thread renamed in its row, the
 //! "Pinned" and "Bookmarks" sections with a merge indicator, "Thread Details" and the
-//! confirmation of "Delete".
+//! confirmation of "Delete"; and the tags (#145): the dots in the rows, the thread's menu with
+//! the color shortcuts and "More Tags…", the tag manager and its editor, "Show Tag Names" and the
+//! grouping by tag.
 //!
 //! It opens a temporary instance, never the person's `~/.trama`, fills it with sample projects
 //! and threads straight in the database, and renders the main window off screen with GPUI's
@@ -61,7 +63,7 @@ use trama_db::Db;
 use trama_runtime::{Instance, Options, Prompt};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 27] = [
+const SCREENS: [&str; 33] = [
     "empty-state",
     "thread",
     "composer",
@@ -89,6 +91,12 @@ const SCREENS: [&str; 27] = [
     "sidebar-manual-order",
     "sidebar-show-more-children",
     "sidebar-unarchive-menu",
+    "sidebar-tags",
+    "sidebar-tags-menu",
+    "sidebar-tag-manager",
+    "sidebar-tag-editor",
+    "sidebar-tag-names",
+    "sidebar-group-tag",
 ];
 
 /// How long the script waits for the window before giving up.
@@ -181,6 +189,7 @@ fn run() -> Result<()> {
     no_project_screens(&mut cx, window, &seeded, &out)?;
     menu_screens(&mut cx, window, &seeded, &out)?;
     grouping_screens(&mut cx, window, &host, &tokio, &seeded, &out)?;
+    tag_screens(&mut cx, window, &host, &tokio, &seeded, &out)?;
     drop(handle);
     for name in SCREENS {
         println!("{}", out.join(format!("{name}.png")).display());
@@ -339,6 +348,94 @@ fn grouping_screens(
     manual_order_screen(cx, window, &older, out)?;
     sidebar(cx, &|sidebar, cx| sidebar.set_sort_by(SortBy::Creation, cx))?;
     subthread_screens(cx, window, host, seeded, archived, out)
+}
+
+/// The screenshots of the tags (#145): three tags on two threads, as dots in their rows; the
+/// thread's menu with the color shortcuts and "More Tags…" open; the tag manager and the editor
+/// of a tag; "Show Tag Names"; and the grouping by tag.
+fn tag_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    host: &Arc<Host>,
+    tokio: &tokio::runtime::Runtime,
+    seeded: &Seeded,
+    out: &Path,
+) -> Result<()> {
+    use trama_app::sidebar::MenuItem;
+    use trama_app::thread_list::GroupBy;
+    use trama_core::TagColor;
+    let sidebar = |cx: &mut VisualTestAppContext,
+                   change: &dyn Fn(
+        &mut trama_app::Sidebar,
+        &mut gpui::Window,
+        &mut gpui::Context<trama_app::Sidebar>,
+    )|
+     -> Result<()> {
+        window.update(cx, |window, window_cx, cx| {
+            window
+                .sidebar()
+                .update(cx, |sidebar, cx| change(sidebar, window_cx, cx));
+        })?;
+        Ok(())
+    };
+    let runtime = host.runtime().clone();
+    let (open, waiting, loose) = (seeded.open, seeded.waiting, seeded.without_project);
+    let parser = tokio.block_on(async move {
+        let parser = runtime.create_tag("Parser", TagColor::Orange).await?;
+        let docs = runtime.create_tag("Docs", TagColor::Lime).await?;
+        let review = runtime.create_tag("Review", TagColor::Purple).await?;
+        runtime.set_thread_tag(open, parser.id, true).await?;
+        runtime.set_thread_tag(open, review.id, true).await?;
+        runtime.set_thread_tag(waiting, docs.id, true).await?;
+        runtime.set_thread_tag(loose, parser.id, true).await?;
+        Ok::<_, trama_runtime::RuntimeError>(parser.id)
+    })?;
+    sidebar(cx, &|sidebar, _, cx| {
+        sidebar.dismiss_dialog(cx);
+        sidebar.set_group_by(GroupBy::Project, cx);
+        sidebar.reload(cx);
+    })?;
+    wait(cx, window, |window, cx| {
+        window
+            .sidebar()
+            .read(cx)
+            .data()
+            .thread(open)
+            .is_some_and(|row| row.tags.len() == 2)
+    })?;
+    save(cx, window, &out.join("sidebar-tags.png"))?;
+    sidebar(cx, &|sidebar, window, cx| {
+        sidebar.open_thread_menu(open, gpui::point(px(150.), px(120.)), false, cx);
+        sidebar.choose(open, MenuItem::MoreTags, window, cx);
+    })?;
+    wait(cx, window, |window, cx| {
+        !window.sidebar().read(cx).thread_menu_items().is_empty()
+    })?;
+    save(cx, window, &out.join("sidebar-tags-menu.png"))?;
+    sidebar(cx, &|sidebar, _, cx| sidebar.open_tag_manager(cx))?;
+    wait(cx, window, |window, cx| {
+        window.sidebar().read(cx).tag_manager_open()
+    })?;
+    save(cx, window, &out.join("sidebar-tag-manager.png"))?;
+    sidebar(cx, &|sidebar, window, cx| {
+        sidebar.edit_tag(Some(parser), window, cx);
+    })?;
+    wait(cx, window, |_, _| true)?;
+    save(cx, window, &out.join("sidebar-tag-editor.png"))?;
+    sidebar(cx, &|sidebar, _, cx| {
+        sidebar.close_tag_manager(cx);
+        sidebar.toggle_show_tag_names(cx);
+    })?;
+    wait(cx, window, |window, cx| {
+        window.sidebar().read(cx).settings().list.show_tag_names
+    })?;
+    save(cx, window, &out.join("sidebar-tag-names.png"))?;
+    sidebar(cx, &|sidebar, _, cx| {
+        sidebar.toggle_show_tag_names(cx);
+        sidebar.set_group_by(GroupBy::Tag, cx);
+    })?;
+    wait(cx, window, |_, _| true)?;
+    save(cx, window, &out.join("sidebar-group-tag.png"))
 }
 
 /// The screenshots of the child threads and the archive (L53): the limit of children under a

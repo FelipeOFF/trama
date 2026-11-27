@@ -19,6 +19,7 @@ pub mod queue;
 pub mod redaction;
 pub mod runner;
 pub mod settings_change;
+pub mod tag;
 pub mod thread;
 pub mod time;
 pub mod tree;
@@ -40,7 +41,7 @@ pub use hook_notice::{HookNotice, HookNoticeKind};
 pub use hooks::{HookEvent, StopFailureError, TurnEndHook, UnknownHookEvent};
 pub use ids::{
     CheckoutId, CompactionId, DatabaseId, FileId, IdError, LeaseOwnerId, MessageId, QueuedId,
-    RepositoryId, RunnerId, ThreadId, TimelineId, TreeId, TurnId, WorkspaceId,
+    RepositoryId, RunnerId, TagId, ThreadId, TimelineId, TreeId, TurnId, WorkspaceId,
 };
 pub use machine::{LoadLevel, MachineLoad, MachineResource, ResourceLoad};
 pub use message::{Attachment, ContentBlock, ImageBlock, Message, MessageContent, Reasoning, Role};
@@ -50,6 +51,7 @@ pub use queue::QueuedMessage;
 pub use redaction::Redactions;
 pub use runner::{Runner, RunnerKind};
 pub use settings_change::{ChangedSetting, SettingsChange, SettingsChangeScope};
+pub use tag::{Tag, TagColor};
 pub use thread::{
     ChildLink, MergeIndicator, MutationVersion, Thread, ThreadMetadata, ThreadStatus,
 };

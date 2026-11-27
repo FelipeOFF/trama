@@ -8,8 +8,10 @@
 //! "Unread" is experimental in the reference, and shows only with `unread_section` on.
 //! Then the grouping: by project ("Projects", with each workspace, and "Threads" for the threads
 //! without one), by time ("Today", "Yesterday", "This Week", the month, "Unknown date"), by state
-//! ("Active" and "Archive"), by owner (only "You" until the server exists, L27) or by tag
-//! ("Untagged" until tags exist, #145).
+//! ("Active" and "Archive"), by owner (only "You" until the server exists, L27) or by tag (#145):
+//! a section for each tag with threads, in the order of the tags, and "Untagged" for the rest. A
+//! tagged thread moves to the section of each of its tags with the threads below it, as a pinned
+//! one does.
 //!
 //! The child threads follow their own choices (L53): which kinds show (`thread_list.subthreads`),
 //! and how many direct children each parent shows before its own "Show more"
@@ -18,7 +20,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use serde_json::Value;
-use trama_core::{ThreadId, Timestamp, WorkspaceId};
+use trama_core::{TagColor, ThreadId, Timestamp, WorkspaceId};
 use trama_runtime::{ChildKind, Settings};
 
 use crate::sidebar_data::{SidebarData, ThreadRow};
@@ -188,6 +190,9 @@ pub struct ThreadListSettings {
     pub subthreads_per_thread: Option<usize>,
     /// Which kinds of child thread show.
     pub subthreads: SubthreadVisibility,
+    /// Whether each row shows the names of its tags under the title (`show_tag_names`, #145), as
+    /// the reference's "Show Tag Names"; off, the row shows their dots.
+    pub show_tag_names: bool,
 }
 
 /// A kind of child thread the sidebar can hide, as a field of the reference's
@@ -294,6 +299,7 @@ pub const THREADS_PER_PROJECT_KEY: &str = "threads_per_project";
 pub const OWNERS_KEY: &str = "owners";
 pub const SUBTHREADS_PER_THREAD_KEY: &str = "subthreads_per_thread";
 pub const SUBTHREADS_KEY: &str = "subthreads";
+pub const SHOW_TAG_NAMES_KEY: &str = "show_tag_names";
 
 impl ThreadListSettings {
     /// The choices in the settings; a key that is missing or holds an unknown value gives its
@@ -332,6 +338,10 @@ impl ThreadListSettings {
                 .unwrap_or_default(),
             subthreads_per_thread: read_limit(value(SUBTHREADS_PER_THREAD_KEY).as_ref()),
             subthreads: SubthreadVisibility::read(value(SUBTHREADS_KEY).as_ref()),
+            show_tag_names: value(SHOW_TAG_NAMES_KEY)
+                .as_ref()
+                .and_then(Value::as_bool)
+                .unwrap_or_default(),
         }
     }
 }
@@ -485,6 +495,8 @@ pub struct Section {
     pub group: String,
     pub label: String,
     pub kind: SectionKind,
+    /// The color of the tag the section lists, in the grouping by tag.
+    pub color: Option<TagColor>,
     pub blocks: Vec<Block>,
 }
 
@@ -494,6 +506,7 @@ impl Section {
             group: group.into(),
             label: label.into(),
             kind,
+            color: None,
             blocks: Vec::new(),
         }
     }
@@ -616,13 +629,35 @@ pub fn sections(
         GroupBy::Owner => sections.push(
             Section::new("you", "You", SectionKind::Group).with_list(sorted(everything(), sort)),
         ),
-        GroupBy::Tag => sections.push(
-            Section::new("untagged", "Untagged", SectionKind::Group)
-                .with_list(sorted(everything(), sort)),
-        ),
+        GroupBy::Tag => sections.extend(tag_sections(data, &everything(), sort)),
     }
     sections.retain(|section| !section.is_empty());
     sections
+}
+
+/// The sections of the grouping by tag: one for each tag, with the threads that have it and the
+/// threads below them, and "Untagged" with the rest.
+fn tag_sections(data: &SidebarData, everything: &[Node], sort: SortBy) -> Vec<Section> {
+    let mut sections = Vec::with_capacity(data.tags.len() + 1);
+    for tag in &data.tags {
+        let mut listed = everything.to_vec();
+        let tagged = take(&mut listed, &|row| row.tags.contains(&tag.id));
+        let mut section = Section::new(tag_group(tag.id), tag.name.clone(), SectionKind::Group)
+            .with_list(sorted(tagged, sort));
+        section.color = Some(tag.color);
+        sections.push(section);
+    }
+    let mut untagged = everything.to_vec();
+    take(&mut untagged, &|row| !row.tags.is_empty());
+    sections.push(
+        Section::new("untagged", "Untagged", SectionKind::Group).with_list(sorted(untagged, sort)),
+    );
+    sections
+}
+
+/// The group of a tag's section, as kept in `sidebar.collapsed`.
+pub fn tag_group(tag: trama_core::TagId) -> String {
+    format!("tag-{tag}")
 }
 
 fn collect_bookmarks(nodes: &[Node], bookmarks: &mut Vec<Node>) {

@@ -241,6 +241,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "sidebar_order",
         sql: include_str!("../migrations/0044_sidebar_order.sql"),
     },
+    Migration {
+        version: 45,
+        name: "tags",
+        sql: include_str!("../migrations/0045_tags.sql"),
+    },
 ];
 
 /// A versão de schema mais nova que este binário conhece.

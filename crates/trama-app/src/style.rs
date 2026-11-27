@@ -37,6 +37,21 @@ pub const SEND_DISABLED: u32 = 0x009b_a2ab;
 /// The τ of the empty center, faint on the content background.
 pub const LOGO: u32 = 0x002a_2d33;
 
+/// The color of a tag's dot and name (#145).
+pub const fn tag_color(color: trama_core::TagColor) -> u32 {
+    use trama_core::TagColor;
+    match color {
+        TagColor::Orange => 0x00d1_9a66,
+        TagColor::Pink => 0x00e2_7aa8,
+        TagColor::Lime => 0x00a3_c95f,
+        TagColor::Purple => 0x00b0_83e8,
+        TagColor::Amber => 0x00e5_c07b,
+        TagColor::Red => 0x00e0_6c75,
+        TagColor::Blue => 0x0061_afef,
+        TagColor::Gray => 0x008b_929b,
+    }
+}
+
 pub fn color(hex: u32) -> Hsla {
     rgb(hex).into()
 }

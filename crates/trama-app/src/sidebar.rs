@@ -16,6 +16,9 @@
 //! The threads are grouped, ordered and limited as `thread_list.*` says (#144, `thread_list.rs`),
 //! from the filter menu of the first section's header. Dragging a thread onto a sibling moves it
 //! there, and the order is kept in the runtime.
+//!
+//! The tags (#145, `sidebar_tags.rs`) show in each row and in the thread's menu, and the manager
+//! opens from the menu and from the filter menu.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -41,10 +44,14 @@ mod filter;
 
 #[path = "sidebar_menu.rs"]
 mod context_menu;
+
+#[path = "sidebar_tags.rs"]
+mod tags;
 pub use context_menu::{
     CopyOption, DELETE_MESSAGE, DELETE_WITH_FOLDER_MESSAGE, Dialog, GENERATING_TITLE, MenuItem,
     SUBTHREAD_DELETE_MESSAGE,
 };
+pub use tags::{DELETE_TAG_MESSAGE, NO_TAGS};
 
 /// How often the sidebar reads the database again, to see the turns of other processes. The
 /// turns of this process come through the instance event channel right away.
@@ -79,6 +86,8 @@ pub enum Row {
         kind: SectionKind,
         /// Whether its header has the filter menu: the first section of the grouping.
         global: bool,
+        /// The color of the tag the section lists, in the grouping by tag (#145).
+        color: Option<trama_core::TagColor>,
     },
     Project {
         id: WorkspaceId,
@@ -167,6 +176,9 @@ pub struct Sidebar {
     regenerating: HashSet<ThreadId>,
     dialog: Option<Dialog>,
     details: Option<ThreadDetails>,
+    tag_manager: Option<tags::TagManager>,
+    /// The threads the model is tagging ("Auto-tag Thread").
+    auto_tagging: HashSet<ThreadId>,
     saving_order: bool,
     order_revision: u64,
     today: jiff::civil::Date,
@@ -211,6 +223,8 @@ impl Sidebar {
             regenerating: HashSet::new(),
             dialog: None,
             details: None,
+            tag_manager: None,
+            auto_tagging: HashSet::new(),
             saving_order: false,
             order_revision: 0,
             today,
@@ -382,6 +396,7 @@ impl Sidebar {
                 label: section.label.clone(),
                 kind: section.kind,
                 global: index == global,
+                color: section.color,
             });
             if self.settings.is_collapsed(&section.group) {
                 continue;
@@ -693,7 +708,8 @@ impl Sidebar {
                 label,
                 kind,
                 global,
-            } => self.render_section(&group, label, kind, global, first, cx),
+                color,
+            } => self.render_section(&group, (label, color), kind, global, first, cx),
             Row::Project { id, name } => self.render_project(id, name, cx),
             Row::Thread { row, block } => self.render_thread(row, "thread", Some(block), cx),
             Row::Bookmark(thread) => self.render_thread(thread, "bookmark-thread", None, cx),
@@ -712,7 +728,7 @@ impl Sidebar {
     fn render_section(
         &self,
         group: &str,
-        label: String,
+        (label, tag): (String, Option<trama_core::TagColor>),
         kind: SectionKind,
         global: bool,
         first: bool,
@@ -739,7 +755,19 @@ impl Sidebar {
             .pr_1()
             .justify_between()
             .cursor_pointer()
-            .child(Label::new(label).color(Color::Muted))
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .when_some(tag, |this, tag| {
+                        this.child(
+                            div()
+                                .size(px(8.))
+                                .rounded_full()
+                                .bg(color(style::tag_color(tag))),
+                        )
+                    })
+                    .child(Label::new(label).color(Color::Muted)),
+            )
             .child(
                 h_flex()
                     .gap_0p5()
@@ -950,11 +978,15 @@ impl Sidebar {
         let selector = format!("{prefix}-{id}");
         let indicator = attention_indicator(&thread);
         let marks = listed.then(|| marks(&thread));
+        let tag_dots = self.render_row_tags(&thread);
+        let tag_names = self.render_tag_names(&thread);
+        let named = tag_names.is_some();
         h_flex()
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector)
             .relative()
-            .h(px(ROW_HEIGHT))
+            .when(named, |this| this.min_h(px(ROW_HEIGHT)).py_0p5())
+            .when(!named, |this| this.h(px(ROW_HEIGHT)))
             .w_full()
             .pl(px(indent))
             .pr_2()
@@ -987,7 +1019,14 @@ impl Sidebar {
                         })),
                 )
             })
-            .child(self.render_title(&thread, !listed))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(self.render_title(&thread, !listed))
+                    .children(tag_names),
+            )
+            .children(tag_dots)
             .children(marks)
             .children(indicator)
             .when(thread.unread && !selected, |this| {
@@ -1272,7 +1311,19 @@ impl Render for Sidebar {
                 ))
             })
             .children(overlay)
-            .on_action(cx.listener(|this, _: &::menu::Confirm, _, cx| this.confirm_rename(cx)))
-            .on_action(cx.listener(|this, _: &::menu::Cancel, _, cx| this.cancel_rename(cx)))
+            .on_action(cx.listener(|this, _: &::menu::Confirm, _, cx| {
+                if this.editing_tag() {
+                    this.save_tag(cx);
+                } else {
+                    this.confirm_rename(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &::menu::Cancel, _, cx| {
+                if this.editing_tag() {
+                    this.back_to_tags(cx);
+                } else {
+                    this.cancel_rename(cx);
+                }
+            }))
     }
 }
