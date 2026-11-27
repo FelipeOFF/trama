@@ -99,6 +99,14 @@ A descrição detalhada das sete telas que o Felipe mandou está no fim deste do
 | L44 `sandbox-own-runtime` | **Decisão do Felipe (25/11), no #139:** exceção à L02. O `trama run --sandbox` roda num runtime próprio mesmo com o app aberto, em vez de falar com o app pelo socket. |
 | L45 `delete-no-project-folder` | **Decisão do Felipe (25/11):** complemento à L42. Apagar uma thread sem projeto apaga também a pasta `threads/<thread>` e o workspace oculto dela. Fica para o #143. |
 
+## Rodada 10: a seção Unread, a ordem Last Response e onde ficam Group By e Sort By
+
+| Id | Decisão |
+|---|---|
+| L49 `unread-section-setting` | **Decisão do Felipe (26/11), no #144:** a seção Unread fica atrás da setting `unread_section`, desligada por padrão, como a setting experimental `native.unread_section` da referência ("Gathers unread threads into a sidebar section below Pinned. A thread returns to its usual place once you have opened it and moved on.", `m6-reference-shell.md` e `m6-reference-settings-ui.md`). Com a setting desligada, a thread não lida fica no lugar dela, só com o indicador. |
+| L50 `last-response-answered-turns` | **Decisão do Felipe (26/11), no #144:** a ordem Last Response conta só os turnos que o agente respondeu. Um turno que falhou ou foi cancelado antes de qualquer resposta do agente não muda o horário da última resposta; um turno que falhou ou foi cancelado depois de parte da resposta conta, pelo fim dele. A referência só nomeia a ordem (`SidebarSort::LastResponse`, "Last Response", `m6-reference-shell.md`), e não achei no decompilado qual evento ela usa. |
+| L51 `sidebar-filter-menu` | **Decisão do Felipe (26/11), no #144:** Group By e Sort By ficam no menu Filter Threads da sidebar até a janela de Settings existir. Na referência, eles ficam na janela de Settings, na seção Organization (`portable.thread_list.group_by` e `portable.thread_list.sort_by`, `m6-reference-settings-ui.md`), e o menu Filter Threads tem Filter by, Owners, Subthreads e Display (`m6-reference-shell.md`); no Trama, o menu grava as chaves `thread_list.group_by` e `thread_list.sort_by`. |
+
 ## Apêndice: as sete telas, descritas em detalhe
 
 Cópia de `docs/research/m6-screenshots.md`, incluída aqui a pedido do Felipe.

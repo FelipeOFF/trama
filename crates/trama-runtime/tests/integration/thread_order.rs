@@ -7,10 +7,13 @@
 
 use crate::common;
 
-use common::anthropic::{message_end, message_start, text_block};
-use common::{Env, Reply, TestServer, finish, heard as until};
-use trama_core::ThreadId;
-use trama_runtime::{InstanceEvent, Runtime, ThreadSummary};
+use common::anthropic::{
+    api_error, block_start, delta, error_event, message_end, message_start, text_block,
+};
+use common::{Ending, Env, Reply, TestServer, finish, heard as until};
+use serde_json::json;
+use trama_core::{ThreadId, TurnState};
+use trama_runtime::{InstanceEvent, Runtime, Sent, ThreadSummary, TurnHandle, TurnOutcome};
 
 fn answer(text: &str) -> Reply {
     Reply::sse(message_start("msg_1", 12) + &text_block(0, &[text]) + &message_end("end_turn", 1))
@@ -108,6 +111,71 @@ async fn a_thread_tells_when_its_last_response_came() {
         summary(&env.runtime, silent.id).await.last_response_at,
         None
     );
+}
+
+async fn prompted(env: &Env, thread: ThreadId) -> TurnHandle {
+    let prompt = trama_runtime::Prompt::text("Again");
+    let Sent::Started(handle) = env.runtime.prompt_thread(thread, prompt).await.unwrap() else {
+        panic!("the prompt did not open a turn");
+    };
+    handle
+}
+
+async fn ended(handle: TurnHandle) -> TurnOutcome {
+    finish(handle).await.1
+}
+
+/// Waits for the provider to receive `count` requests.
+async fn received(server: &TestServer, count: usize) {
+    tokio::time::timeout(common::PATIENCE, async {
+        while server.requests().len() < count {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the provider did not receive the requests in time");
+}
+
+/// L50: only a turn the agent answered moves the time of the last response; a turn that failed or
+/// was cancelled before any reply does not.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_turn_with_a_reply_moves_the_last_response() {
+    let server = TestServer::start().await;
+    server.reply(answer("Done."));
+    server.reply(api_error(400, "invalid_request_error", "refused"));
+    server.reply(Reply::sse(message_start("msg_2", 12)).ending(Ending::Hang));
+    server.reply(Reply::sse(
+        message_start("msg_3", 12)
+            + &block_start(0, json!({ "type": "text", "text": "" }))
+            + &delta(0, json!({ "type": "text_delta", "text": "Half" }))
+            + &error_event("invalid_request_error", "cut"),
+    ));
+    let env = Env::new(&server).await;
+    let (_, first) = finish(env.start("Hi").await).await;
+    let thread = first.turn.thread_id;
+    let answered_at = summary(&env.runtime, thread).await.last_response_at;
+    assert!(answered_at.is_some());
+
+    env.clock.advance(60_000);
+    let failed = ended(prompted(&env, thread).await).await;
+    assert!(matches!(failed.turn.state, TurnState::Failed { .. }));
+    env.clock.advance(60_000);
+    let cancelling = prompted(&env, thread).await;
+    received(&server, 3).await;
+    cancelling.cancel();
+    let cancelled = ended(cancelling).await;
+    assert_eq!(cancelled.turn.state, TurnState::Cancelled);
+    assert_eq!(
+        summary(&env.runtime, thread).await.last_response_at,
+        answered_at
+    );
+
+    // A turn that failed after part of the reply came back was answered.
+    env.clock.advance(60_000);
+    let partial = ended(prompted(&env, thread).await).await;
+    assert!(matches!(partial.turn.state, TurnState::Failed { .. }));
+    let moved = summary(&env.runtime, thread).await.last_response_at;
+    assert!(moved.zip(answered_at).is_some_and(|(moved, at)| moved > at));
 }
 
 #[tokio::test(flavor = "multi_thread")]

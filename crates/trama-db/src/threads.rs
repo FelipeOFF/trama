@@ -29,7 +29,7 @@ pub struct ThreadState {
     pub unread: bool,
     /// What the person keeps on the thread from its menu: pin, bookmark and the merge indicator.
     pub marks: crate::thread_marks::Marks,
-    /// When the last turn that ended came back, if one did (#144, "Last Response").
+    /// When the last turn the agent answered ended, if one did (#144, "Last Response", L50).
     pub last_response_at: Option<Timestamp>,
 }
 
@@ -54,9 +54,12 @@ const UNREAD: &str = "(EXISTS (SELECT 1 FROM turns
            (SELECT marked_unread FROM thread_reads WHERE thread_reads.thread_id = {thread}), 0)
         = 1)";
 
-/// When the last turn of the thread `{thread}` that ended came back.
+/// When the last turn of the thread `{thread}` that the agent answered ended (L50): a turn that
+/// failed or was cancelled before any reply of the agent does not count.
 const LAST_RESPONSE: &str = "(SELECT max(finished_at) FROM turns
-    WHERE turns.thread_id = {thread} AND finished_at IS NOT NULL)";
+    WHERE turns.thread_id = {thread} AND finished_at IS NOT NULL
+      AND (state = 'completed' OR EXISTS (SELECT 1 FROM messages
+           WHERE messages.turn_id = turns.id AND messages.role = 'assistant')))";
 
 type LastTurn = (ThreadStatus, Option<Timestamp>);
 type InstanceThreadLists = (Vec<Workspace>, Vec<ListedThread>, Vec<ListedThread>);
