@@ -107,7 +107,11 @@ impl Calls {
                 let missing = ToolOutput::error(format!("There is no tool named `{name}`."));
                 (String::new(), Box::pin(async move { missing }), None, false)
             };
-        let task = self.running.spawn(async move { (index, run.await) });
+        let task = self.running.spawn(
+            crate::redaction::CURRENT.scope(self.context.redactions.clone(), async move {
+                (index, run.await)
+            }),
+        );
         let call = Call {
             id: id.to_owned(),
             output: None,

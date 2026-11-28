@@ -68,6 +68,7 @@ pub enum Source {
 #[derive(Clone, Default)]
 pub struct Redactions {
     state: Arc<RwLock<State>>,
+    vault: Option<Arc<RwLock<State>>>,
 }
 
 #[derive(Default)]
@@ -138,6 +139,19 @@ impl Redactions {
     /// Um conjunto sem valores, com as regras padrão: os padrões embutidos redigem.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// An independent set of sources and rules that continues to share the live vault.
+    #[must_use]
+    pub fn scoped(&self) -> Self {
+        Self {
+            state: Arc::default(),
+            vault: Some(
+                self.vault
+                    .clone()
+                    .unwrap_or_else(|| Arc::clone(&self.state)),
+            ),
+        }
     }
 
     /// Troca os valores do cofre pelos segredos dados, cada um como `(nome, valor)`.
@@ -299,6 +313,20 @@ impl Redactions {
     /// conjunto não conhece.
     pub fn origin(&self, label: &str) -> Option<Origin> {
         let state = self.read();
+        if let Some(vault) = &self.vault
+            && !state.rules.frees(Source::Vault, label)
+            && vault
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .sources
+                .get(&Source::Vault)
+                .is_some_and(|values| values.values().any(|named| named.name == label))
+        {
+            return Some(Origin::Named {
+                source: Source::Vault,
+                file: None,
+            });
+        }
         let named = state
             .sources
             .iter()
@@ -370,13 +398,21 @@ impl Redactions {
     fn snapshot(&self) -> Snapshot {
         let state = self.read();
         let rules = Arc::clone(&state.rules);
-        let values: Vec<(String, String)> = state
-            .sources
-            .iter()
+        let vault = self
+            .vault
+            .as_ref()
+            .map(|vault| vault.read().unwrap_or_else(PoisonError::into_inner));
+        let sources = vault
+            .as_ref()
+            .and_then(|vault| vault.sources.get_key_value(&Source::Vault))
+            .into_iter()
+            .chain(&state.sources);
+        let values: Vec<(String, String)> = sources
             .flat_map(|(source, values)| values.iter().map(move |entry| (*source, entry)))
             .filter(|(source, (_, named))| !rules.frees(*source, &named.name))
             .map(|(_, (value, named))| (value.clone(), named.name.clone()))
             .collect();
+        drop(vault);
         drop(state);
         Snapshot { values, rules }
     }

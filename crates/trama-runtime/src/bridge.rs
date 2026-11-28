@@ -39,7 +39,7 @@ impl Bridge {
             .spawn(move || {
                 let mut db = match Db::open(&path, clock) {
                     Ok(mut db) => {
-                        db.redact_with(redactions);
+                        db.redact_with(redactions.clone());
                         let _ = opened.send(Ok(()));
                         db
                     }
@@ -50,6 +50,7 @@ impl Bridge {
                 };
                 for job in queue {
                     job(&mut db);
+                    db.redact_with(redactions.clone());
                 }
             })
             .map_err(RuntimeError::DbThread)?;
@@ -63,8 +64,12 @@ impl Bridge {
         operation: impl FnOnce(&mut Db) -> Result<T, DbError> + Send + 'static,
     ) -> Result<T, RuntimeError> {
         let (reply, answer) = oneshot::channel();
+        let redactions = crate::redaction::current();
         self.jobs
             .send(Box::new(move |db| {
+                if let Some(redactions) = redactions {
+                    db.redact_with(redactions);
+                }
                 let _ = reply.send(operation(db));
             }))
             .map_err(|_| RuntimeError::Stopped)?;

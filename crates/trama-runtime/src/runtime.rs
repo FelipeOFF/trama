@@ -29,7 +29,7 @@ use crate::owner::{self, Prepared};
 use crate::prompt_submit;
 use crate::provider_turn::TurnSettings;
 use crate::providers::Providers;
-use crate::redaction::{DiskSources, WorkspacePatterns};
+use crate::redaction::DiskSources;
 use crate::references;
 use crate::secrets::Secrets;
 use crate::session::Sessions;
@@ -95,8 +95,6 @@ pub struct Inner {
     pub hooks: Arc<trama_hooks::Engine>,
     /// O cofre de segredos e o conjunto de redação que o banco aplica.
     pub secrets: Secrets,
-    /// Os padrões de redação do workspace de cada raiz cujos turnos o processo rodou.
-    pub redaction: WorkspacePatterns,
     /// Os valores com nome que a redação lê do disco, como os `.env*` do checkout.
     pub disk_sources: Arc<DiskSources>,
     /// As variáveis do ambiente do processo, pelo seam de ambiente, para a redação (J16 d).
@@ -139,6 +137,10 @@ pub struct WorkspaceOpened {
 }
 
 impl Inner {
+    pub(crate) fn redactions(&self) -> trama_core::Redactions {
+        crate::redaction::current().unwrap_or_else(|| self.secrets.redactions().clone())
+    }
+
     /// O modelo do último turno da thread.
     pub async fn thread_model(&self, thread: ThreadId) -> Result<Option<ModelRef>, RuntimeError> {
         self.db
@@ -243,7 +245,6 @@ impl Runtime {
                 mcp: McpThreads::default(),
                 hooks,
                 secrets,
-                redaction: WorkspacePatterns::default(),
                 disk_sources: Arc::default(),
                 env_vars: options.env_vars,
                 transcripts: Transcripts::default(),
@@ -412,9 +413,6 @@ impl Runtime {
         primary: Option<CheckoutId>,
         prompt: Prompt,
     ) -> Result<TurnHandle, RuntimeError> {
-        let requested = prompt.model().cloned();
-        let mode = prompt.checkout();
-        let content = prompt.into_content();
         let place = self
             .inner
             .db
@@ -429,13 +427,30 @@ impl Runtime {
                 Ok((checkout.root, root))
             })
             .await?;
-        refresh_redaction(&self.inner, checkout).await;
+        let redactions = refresh_redaction(&self.inner, checkout).await?;
+        crate::redaction::CURRENT
+            .scope(
+                redactions,
+                Box::pin(self.start_in_checkout(checkout, primary, prompt, place)),
+            )
+            .await
+    }
+
+    async fn start_in_checkout(
+        &self,
+        checkout: CheckoutId,
+        primary: Option<CheckoutId>,
+        prompt: Prompt,
+        place: (PathBuf, Option<PathBuf>),
+    ) -> Result<TurnHandle, RuntimeError> {
+        let requested = prompt.model().cloned();
+        let mode = prompt.checkout();
+        let content = prompt.into_content();
         // A thread nova ainda não tem título: o nome da cópia sai do começo do prompt (K16),
         // redigido com os segredos do checkout já lidos, para um valor do `.env` não virar nome de
         // branch nem de pasta.
         let named = self
             .inner
-            .secrets
             .redactions()
             .text(&crate::turn_end::text(&content))
             .into_owned();
@@ -525,7 +540,6 @@ impl Runtime {
     fn first_name(&self, found: &Found, content: &[ContentBlock]) -> Option<String> {
         found.first.then(|| {
             self.inner
-                .secrets
                 .redactions()
                 .text(&crate::turn_end::text(content))
                 .into_owned()
@@ -667,7 +681,7 @@ impl Runtime {
         // The texts attached to the prompt are kept among the thread's files, and the model reads
         // them on demand by their URI (L46).
         let instance = self.inner.instance.clone();
-        let redactions = self.inner.secrets.redactions().clone();
+        let redactions = self.inner.redactions();
         let content = std::mem::take(&mut expanded.content);
         expanded.content = tokio::task::spawn_blocking(move || {
             let mut content = content;
@@ -840,11 +854,25 @@ impl Runtime {
         thread: ThreadId,
         prompt: Prompt,
     ) -> Result<Sent, RuntimeError> {
+        let found = self.find(thread, true).await?;
+        let redactions = refresh_redaction(&self.inner, found.checkout).await?;
+        crate::redaction::CURRENT
+            .scope(
+                redactions,
+                Box::pin(self.submit_in_checkout(thread, prompt, found)),
+            )
+            .await
+    }
+
+    async fn submit_in_checkout(
+        &self,
+        thread: ThreadId,
+        prompt: Prompt,
+        found: Found,
+    ) -> Result<Sent, RuntimeError> {
         let requested = prompt.model().cloned();
         let mode = prompt.checkout();
         let content = prompt.into_content();
-        let found = self.find(thread, true).await?;
-        refresh_redaction(&self.inner, found.checkout).await;
         let named = self.first_name(&found, &content);
         let events = mpsc::unbounded_channel();
         self.recovered(&found, &events.0).await;
@@ -949,11 +977,25 @@ impl Runtime {
         thread: ThreadId,
         prompt: Prompt,
     ) -> Result<TurnHandle, RuntimeError> {
+        let found = self.find(thread, false).await?;
+        let redactions = refresh_redaction(&self.inner, found.checkout).await?;
+        crate::redaction::CURRENT
+            .scope(
+                redactions,
+                Box::pin(self.send_now_in_checkout(thread, prompt, found)),
+            )
+            .await
+    }
+
+    async fn send_now_in_checkout(
+        &self,
+        thread: ThreadId,
+        prompt: Prompt,
+        found: Found,
+    ) -> Result<TurnHandle, RuntimeError> {
         let requested = prompt.model().cloned();
         let mode = prompt.checkout();
         let content = prompt.into_content();
-        let found = self.find(thread, false).await?;
-        refresh_redaction(&self.inner, found.checkout).await;
         let named = self.first_name(&found, &content);
         let (attached, _) = Box::pin(references::attached(
             &self.inner,
@@ -1049,8 +1091,6 @@ impl Runtime {
         message: MessageId,
         prompt: Prompt,
     ) -> Result<TurnHandle, RuntimeError> {
-        let requested = prompt.model().cloned();
-        let content = prompt.into_content();
         let found = self.find(thread, false).await?;
         if found.open.is_some() {
             return Err(DbError::EditWhileRunning {
@@ -1058,7 +1098,24 @@ impl Runtime {
             }
             .into());
         }
-        refresh_redaction(&self.inner, found.checkout).await;
+        let redactions = refresh_redaction(&self.inner, found.checkout).await?;
+        crate::redaction::CURRENT
+            .scope(
+                redactions,
+                Box::pin(self.edit_in_checkout(thread, message, prompt, found)),
+            )
+            .await
+    }
+
+    async fn edit_in_checkout(
+        &self,
+        thread: ThreadId,
+        message: MessageId,
+        prompt: Prompt,
+        found: Found,
+    ) -> Result<TurnHandle, RuntimeError> {
+        let requested = prompt.model().cloned();
+        let content = prompt.into_content();
         let events = mpsc::unbounded_channel();
         let (attached, _) = Box::pin(references::attached(
             &self.inner,
@@ -1300,35 +1357,17 @@ fn refusal(db: &Db, id: ThreadId) -> Result<Option<RuntimeError>, DbError> {
     Ok(None)
 }
 
-/// Refaz o conjunto de redação antes de um envio ou de um turno gravar conteúdo na thread: os
-/// valores do cofre, os dos `.env*` e do `mise.toml` do checkout e dos repositórios dele, as
-/// variáveis do processo com nome de segredo, os campos de segredo dos arquivos de credencial da
-/// pasta home, e as
-/// regras das settings da instância e do workspace do checkout (J16, J18, J39). Um cofre ou
-/// settings que não se leem deixam o que não se leu como estava: o envio segue, e os segredos que
-/// não se leem também não se expandem.
-pub async fn refresh_redaction(inner: &Inner, checkout: CheckoutId) {
+/// Builds the redaction sources and rules for one checkout, with access to the live vault.
+pub async fn refresh_redaction(
+    inner: &Inner,
+    checkout: CheckoutId,
+) -> Result<trama_core::Redactions, RuntimeError> {
     if let Err(error) = inner.secrets.refresh().await {
         tracing::warn!(%error, "the secret vault could not be read for redaction");
     }
-    let (dirs, workspace_root) = match inner.db.run(move |db| checkout_place(db, checkout)).await {
-        Ok(place) => place,
-        Err(error) => {
-            tracing::warn!(%error, "the checkout could not be read for redaction");
-            (Vec::new(), None)
-        }
-    };
-    let workspace_root = workspace_root.as_deref();
-    let rules = inner
-        .live_settings(workspace_root)
-        .and_then(|settings| Ok(inner.redaction.rules(&settings, workspace_root)?));
-    let rules = match rules {
-        Ok(rules) => rules,
-        Err(error) => {
-            tracing::warn!(%error, "the redaction settings could not be read");
-            return;
-        }
-    };
+    let redactions = inner.secrets.redactions().scoped();
+    let (dirs, workspace_root) = inner.db.run(move |db| checkout_place(db, checkout)).await?;
+    let rules = crate::redaction::rules(&inner.live_settings(workspace_root.as_deref())?)?;
     let sources = Arc::clone(&inner.disk_sources);
     let read_checkout = rules.covers(Source::Checkout);
     let home = inner
@@ -1346,18 +1385,22 @@ pub async fn refresh_redaction(inner: &Inner, checkout: CheckoutId) {
         (checkout, credentials, read_providers())
     })
     .await
-    .unwrap_or_default();
+    .map_err(|_| RuntimeError::Stopped)?;
     let process = if rules.covers(Source::Process) {
         crate::redaction::secret_vars(inner.env_vars.list())
     } else {
         Vec::new()
     };
-    let redactions = inner.secrets.redactions();
+    inner
+        .secrets
+        .redactions()
+        .replace_source(Source::Provider, provider.clone());
     redactions.replace_source(Source::Provider, provider);
     redactions.replace_source_files(Source::Checkout, checkout_values);
     redactions.replace_source(Source::Process, process);
     redactions.replace_source_files(Source::CredentialFiles, credentials);
     redactions.set_rules(rules);
+    Ok(redactions)
 }
 
 /// As pastas do checkout cujos arquivos a redação lê, a raiz e a de cada repositório que uma

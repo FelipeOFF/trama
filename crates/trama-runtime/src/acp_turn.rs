@@ -52,7 +52,7 @@ pub async fn run(
     let inner = Arc::clone(&runtime.inner);
     let reply = Reply::new(inner.db.clone(), &turn);
     let children = Children::new(runtime.clone(), &turn, events.clone());
-    let redaction = ExternalRedaction::new(inner.secrets.redactions().clone());
+    let redaction = ExternalRedaction::new(inner.redactions());
     Box::pin(
         AcpTurn {
             runtime,
@@ -588,9 +588,7 @@ impl AcpTurn {
                 let redaction = self
                     .child_redactions
                     .entry(session_id.clone())
-                    .or_insert_with(|| {
-                        ExternalRedaction::new(self.inner.secrets.redactions().clone())
-                    });
+                    .or_insert_with(|| ExternalRedaction::new(self.inner.redactions()));
                 let mut events = redaction.apply(event);
                 // O subagente que ficou ocioso fecha o turno da filha: o que o redator dela
                 // segurava sai antes do patch que a fecha, e o redator sai de cena.

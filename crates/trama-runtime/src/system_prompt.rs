@@ -120,7 +120,7 @@ pub async fn for_turn(
     let model = turn.model.clone();
     let instance = inner.instance.dir().to_path_buf();
     let home = inner.home.clone();
-    let redactions = inner.secrets.redactions().clone();
+    let redactions = inner.redactions();
     tokio::task::spawn_blocking(move || {
         // Um repositório cuja pasta sumiu não entra no prompt.
         place.repositories.retain(|dir| dir.is_dir());

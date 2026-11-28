@@ -42,7 +42,7 @@ use crate::hook_secrets;
 use crate::options::EnvLookup;
 use crate::round::TurnContext;
 use crate::runtime::Inner;
-use crate::secrets::{self, Reach, SecretName, Secrets};
+use crate::secrets::{self, Reach, SecretName};
 use crate::{
     Runtime, RuntimeError, Settings, SettingsError, SettingsSchema, SettingsScope, TurnEvent,
     plugins, skills,
@@ -478,8 +478,7 @@ pub struct Hooks {
     session: Session,
     events: mpsc::UnboundedSender<TurnEvent>,
     warned: Warned,
-    /// O cofre, cujos valores com a redação ligada saem dos avisos.
-    secrets: Secrets,
+    redactions: trama_core::Redactions,
     /// O banco, onde um hook `once` grava que saiu.
     db: Bridge,
     thread: ThreadId,
@@ -505,10 +504,11 @@ impl Hooks {
         (!catalog.is_empty()).then(|| {
             plugin_data(&catalog);
             let status = events.clone();
-            let vault = inner.secrets.clone();
+            let redactions = inner.redactions();
+            let status_redactions = redactions.clone();
             let session = Session {
                 status: Some(Arc::new(move |notice| {
-                    let notice = vault.redactions().hook_notice(notice);
+                    let notice = status_redactions.hook_notice(notice);
                     let _ = status.send(TurnEvent::Hook(notice));
                 })),
                 http: catalog.http_policy().clone(),
@@ -521,7 +521,7 @@ impl Hooks {
                 session,
                 events,
                 warned,
-                secrets: inner.secrets.clone(),
+                redactions,
                 db: inner.db.clone(),
                 thread,
                 spent: Arc::default(),
@@ -591,7 +591,7 @@ impl Hooks {
                     .unwrap_or_else(PoisonError::into_inner)
                     .insert(notice.text.clone())
         });
-        let redactions = self.secrets.redactions();
+        let redactions = &self.redactions;
         outcome.notices = std::mem::take(&mut outcome.notices)
             .into_iter()
             .map(|notice| redactions.hook_notice(notice))
@@ -728,7 +728,7 @@ pub async fn deliver_later(context: &TurnContext) -> Result<bool, RuntimeError> 
         .hooks
         .take_later(&context.turn.thread_id.to_string());
     drop_repeated_starts(context, &mut later).await?;
-    let redactions = context.inner.secrets.redactions();
+    let redactions = context.inner.redactions();
     later.notices = std::mem::take(&mut later.notices)
         .into_iter()
         .map(|notice| redactions.hook_notice(notice))

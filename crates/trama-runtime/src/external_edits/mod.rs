@@ -469,7 +469,7 @@ async fn report(
         return Ok(None);
     }
     let text = format!("{LEAD}\n\n{}", blocks.join("\n"));
-    Ok(Some(inner.secrets.redactions().text(&text).into_owned()))
+    Ok(Some(inner.redactions().text(&text).into_owned()))
 }
 
 /// Separa as pastas varridas: a base nova das que não têm o que avisar, e as que têm.

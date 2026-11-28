@@ -28,6 +28,75 @@ fn answer(text: &str) -> Reply {
     Reply::sse(message_start("msg_1", 10) + &text_block(0, &[text]) + &message_end("end_turn", 1))
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn simultaneous_turns_keep_their_checkout_values_and_patterns_separate() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let first = env.project();
+    let second = env.dir.path().join("another-project");
+    write(&first.join(".env"), "API_TOKEN=fixture-value-from-first");
+    write(&second.join(".env"), "API_TOKEN=fixture-value-from-second");
+    for (directory, name) in [(&first, "first-pattern"), (&second, "second-pattern")] {
+        let settings = json!({ "redaction": { "patterns": [{ "type": name, "regex": name }] } });
+        write(
+            &directory.join(".trama/settings.json"),
+            &settings.to_string(),
+        );
+    }
+    let first_checkout = env.runtime.open_workspace(first).await.unwrap();
+    let second_checkout = env.runtime.open_workspace(second).await.unwrap();
+    let release = std::sync::Arc::new(tokio::sync::Notify::new());
+    let mut reply = answer("fixture-value-from-first first-pattern second-pattern");
+    reply.body.insert(0, common::Piece::Wait(release.clone()));
+    server.reply(reply);
+    let first = env
+        .runtime
+        .start_thread(
+            first_checkout.opened.checkout.id,
+            Prompt::text("First turn"),
+        )
+        .await
+        .unwrap();
+    common::wait_until("the first request", async || {
+        server
+            .requests()
+            .iter()
+            .any(|request| request.path == "/v1/messages")
+            .then_some(())
+    })
+    .await;
+    server.reply(answer(
+        "fixture-value-from-second first-pattern second-pattern",
+    ));
+    let second = env
+        .runtime
+        .start_thread(
+            second_checkout.opened.checkout.id,
+            Prompt::text("Second turn"),
+        )
+        .await
+        .unwrap();
+    let (second_events, second) = finish(second).await;
+    release.notify_one();
+    let (first_events, first) = finish(first).await;
+
+    for (events, thread, expected) in [
+        (
+            first_events,
+            first.turn.thread_id,
+            "[redacted:API_TOKEN] [redacted:first-pattern] second-pattern",
+        ),
+        (
+            second_events,
+            second.turn.thread_id,
+            "[redacted:API_TOKEN] first-pattern [redacted:second-pattern]",
+        ),
+    ] {
+        assert_eq!(common::streamed_text(&events), expected);
+        assert!(transcript(&env, thread).contains(expected));
+    }
+}
+
 fn tool_call(name: &str, input: &Value) -> Reply {
     Reply::sse(
         message_start("msg_1", 10)

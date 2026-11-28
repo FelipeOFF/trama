@@ -74,7 +74,7 @@ async fn check(
     after_compaction: bool,
 ) -> Result<Checked, RuntimeError> {
     let (thread, id) = (turn.thread_id, turn.id);
-    let redactions = inner.secrets.redactions().clone();
+    let redactions = inner.redactions();
     inner
         .db
         .write(thread, move |db, version| {

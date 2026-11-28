@@ -115,7 +115,7 @@ impl TurnContext {
             )),
             skills: Some(self.skills.clone()),
             hooks: self.turn_hooks(),
-            redactions: self.inner.secrets.redactions().clone(),
+            redactions: self.inner.redactions(),
             environments: Arc::clone(&self.environments),
             machine: Some(self.machine.notices()),
             isolation: Some(crate::isolation::tool::IsolationAccess {
@@ -220,7 +220,7 @@ impl<'a> Round<'a> {
             attempts: Vec::new(),
             current_measured: false,
             compacted: None,
-            redaction: StreamRedaction::new(context.inner.secrets.redactions().clone()),
+            redaction: StreamRedaction::new(context.inner.redactions()),
         }
     }
 
@@ -285,7 +285,7 @@ impl<'a> Round<'a> {
             end.content
         } else {
             // O parcial não guarda o começo de um segredo que o stream não chegou a mostrar.
-            stream_redaction::partial(self.context.inner.secrets.redactions(), end.content)
+            stream_redaction::partial(&self.context.inner.redactions(), end.content)
         };
         Ok(RoundEnd::Close {
             state,

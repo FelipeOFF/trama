@@ -95,36 +95,48 @@ async fn turns(
             .db
             .run(move |db| Ok(db.thread(thread)?.checkout_id))
             .await?;
-        crate::runtime::refresh_redaction(&inner, checkout).await;
+        let redactions = crate::runtime::refresh_redaction(&inner, checkout).await?;
         for rejected in inner.live.take_rejected() {
             let _ = events.send(rejected.into());
         }
-        let outcome = match &prepared {
-            Prepared::Provider(model, settings) => {
-                let model = model.as_ref().clone();
-                let environments = runtime.turn_environments(&turn).await?;
-                Box::pin(provider_turn::run(
-                    Arc::clone(&inner),
-                    turn,
-                    model,
-                    provider_turn::TurnStart {
-                        settings: settings.clone(),
-                        environments,
-                    },
-                    stop,
-                    events.clone(),
-                ))
-                .await?
-            }
-            Prepared::Agent(agent) => {
-                let thread = turn.thread_id;
-                let outcome =
-                    acp_turn::run(runtime.clone(), turn, agent.clone(), stop, events.clone())
-                        .await?;
-                transcript::sync(&inner, thread).await;
-                outcome
-            }
-        };
+        let outcome = crate::redaction::CURRENT
+            .scope(
+                redactions,
+                Box::pin(async {
+                    Ok::<_, RuntimeError>(match &prepared {
+                        Prepared::Provider(model, settings) => {
+                            let model = model.as_ref().clone();
+                            let environments = runtime.turn_environments(&turn).await?;
+                            Box::pin(provider_turn::run(
+                                Arc::clone(&inner),
+                                turn,
+                                model,
+                                provider_turn::TurnStart {
+                                    settings: settings.clone(),
+                                    environments,
+                                },
+                                stop,
+                                events.clone(),
+                            ))
+                            .await?
+                        }
+                        Prepared::Agent(agent) => {
+                            let thread = turn.thread_id;
+                            let outcome = acp_turn::run(
+                                runtime.clone(),
+                                turn,
+                                agent.clone(),
+                                stop,
+                                events.clone(),
+                            )
+                            .await?;
+                            transcript::sync(&inner, thread).await;
+                            outcome
+                        }
+                    })
+                }),
+            )
+            .await?;
         let Some(next) = queued_turn(&inner, &outcome.turn).await? else {
             return Ok(outcome);
         };

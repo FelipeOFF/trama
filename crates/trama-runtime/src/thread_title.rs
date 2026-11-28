@@ -77,12 +77,15 @@ impl Titles {
             tasks.pending.remove(&id);
         }
         let (done, finished) = watch::channel(());
-        let task = tasks.running.spawn(async move {
-            if let Err(error) = generate(&inner, thread, model, sent).await {
-                tracing::warn!(%thread, %error, "failed to generate the thread title");
-            }
-            drop(done);
-        });
+        let redactions = inner.redactions();
+        let task = tasks
+            .running
+            .spawn(crate::redaction::CURRENT.scope(redactions, async move {
+                if let Err(error) = generate(&inner, thread, model, sent).await {
+                    tracing::warn!(%thread, %error, "failed to generate the thread title");
+                }
+                drop(done);
+            }));
         tasks.pending.insert(task.id(), (thread, finished));
     }
 

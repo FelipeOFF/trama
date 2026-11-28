@@ -391,7 +391,7 @@ A pessoa acrescenta padrões em `redaction.patterns`, cada um com o `type` do ma
 }
 ```
 
-O `redaction.patterns` é uma exceção à mesclagem das settings: a leitura soma os dois arquivos, e os padrões do workspace se acrescentam aos da instância. Um `[]` ou um `null` no workspace não apaga os da instância. Um processo que roda turnos em mais de um workspace redige com os padrões de todos eles.
+O `redaction.patterns` é uma exceção à mesclagem das settings: cada turno soma os padrões da instância e os do seu workspace. Um `[]` ou um `null` no workspace não apaga os da instância.
 
 O `redaction.allow`, como `["pattern:acme-token", "env:DEBUG_TOKEN"]`, libera, dali em diante, um tipo (`pattern:<tipo>`, embutido ou da pessoa) ou um nome (`env:NOME`, para os valores do checkout, do ambiente do processo e dos arquivos de credencial; um segredo do cofre continua com o `secrets.<NOME>.redact`). Não há como desfazer a redação: o valor nunca é gravado, e o transcript já gravado não muda. O `redaction.allow` e o `redaction.sources.*` só valem na instância, para um repositório não desligar a redação da pessoa: o arquivo do workspace que os traz é recusado.
 

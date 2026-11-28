@@ -34,19 +34,20 @@ impl Runtime {
             .db
             .run(move |db| Ok(db.thread(thread)?.checkout_id))
             .await?;
-        refresh_redaction(&self.inner, checkout).await;
-        let added = self
-            .inner
-            .db
-            .run(move |db| {
-                db.add_highlight(
-                    thread,
-                    highlight.message,
-                    &highlight.excerpt,
-                    highlight.offset,
-                    highlight.note.as_deref(),
-                )
-            })
+        let redactions = refresh_redaction(&self.inner, checkout).await?;
+        let added = crate::redaction::CURRENT
+            .scope(
+                redactions,
+                self.inner.db.run(move |db| {
+                    db.add_highlight(
+                        thread,
+                        highlight.message,
+                        &highlight.excerpt,
+                        highlight.offset,
+                        highlight.note.as_deref(),
+                    )
+                }),
+            )
             .await?;
         self.inner
             .events
