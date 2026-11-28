@@ -273,3 +273,7 @@ fn pick_folder(store: WeakEntity<ThreadStore>, cx: &App) {
     })
     .detach();
 }
+
+#[cfg(test)]
+#[path = "attached_projects_tests.rs"]
+mod tests;
