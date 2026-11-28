@@ -23,7 +23,7 @@ pub struct ThreadSummary {
     pub thread: Thread,
     /// O status derivado do último turno.
     pub status: ThreadStatus,
-    /// A thread mãe, se esta é a thread filha de um subagente (H11).
+    /// The parent of a subagent thread or fork.
     pub parent: Option<ThreadId>,
     /// What the open turn waits for, if it waits (L18).
     pub waiting_on: Option<WaitingOn>,
@@ -153,28 +153,6 @@ fn summary(
     let parent = parents.get(&thread.id).copied();
     let waits = inner.requests.waits(thread.id);
     Ok(ThreadSummary::new(thread, parent, state, waits))
-}
-
-/// A thread e, abaixo dela, as filhas da lista, das mais antigas para as mais novas, cada uma com
-/// as suas. A lista vem da mais nova para a mais antiga.
-fn descend(
-    inner: &Inner,
-    db: &Db,
-    thread: Thread,
-    children: &[Thread],
-    parents: &HashMap<ThreadId, ThreadId>,
-    ordered: &mut Vec<ThreadSummary>,
-) -> Result<(), DbError> {
-    let id = thread.id;
-    ordered.push(summary(inner, db, thread, parents)?);
-    for child in children
-        .iter()
-        .rev()
-        .filter(|child| parents.get(&child.id) == Some(&id))
-    {
-        descend(inner, db, child.clone(), children, parents, ordered)?;
-    }
-    Ok(())
 }
 
 /// A árvore a partir de `thread`, com as filhas na ordem das ligações.
@@ -388,26 +366,21 @@ impl Runtime {
         &self,
         workspace: WorkspaceId,
     ) -> Result<Vec<ThreadSummary>, RuntimeError> {
-        let inner = std::sync::Arc::clone(&self.inner);
-        self.inner
+        let listed = self
+            .inner
             .db
-            .run(move |db| {
-                let parents = parents(db, workspace)?;
-                let listed = db.list_threads(workspace, false)?;
-                let shown: HashSet<ThreadId> = listed.iter().map(|thread| thread.id).collect();
-                let (tops, children): (Vec<Thread>, Vec<Thread>) =
-                    listed.into_iter().partition(|thread| {
-                        parents
-                            .get(&thread.id)
-                            .is_none_or(|parent| !shown.contains(parent))
-                    });
-                let mut ordered = Vec::with_capacity(tops.len() + children.len());
-                for top in tops {
-                    descend(&inner, db, top, &children, &parents, &mut ordered)?;
-                }
-                Ok(ordered)
-            })
-            .await
+            .run(move |db| db.workspace_thread_list(workspace))
+            .await?;
+        let waiting = self.inner.requests.waiting_threads();
+        Ok(sidebar_order(
+            listed
+                .into_iter()
+                .map(|listed| {
+                    let waits = waiting.contains(&listed.thread.id);
+                    ThreadSummary::new(listed.thread, listed.parent, listed.state, waits)
+                })
+                .collect(),
+        ))
     }
 
     /// A árvore de threads mãe e filhas em que a thread está (H11), a partir da thread que não é
@@ -418,12 +391,9 @@ impl Runtime {
             .db
             .run(move |db| {
                 let workspace = db.thread(thread)?.workspace_id;
-                let links = db.child_links(workspace)?;
-                let order: Vec<ThreadId> = links.iter().map(|link| link.thread_id).collect();
-                let parents: HashMap<ThreadId, ThreadId> = links
-                    .into_iter()
-                    .map(|link| (link.thread_id, link.parent_id))
-                    .collect();
+                let links = db.workspace_thread_links(workspace)?;
+                let order: Vec<ThreadId> = links.iter().map(|&(child, _)| child).collect();
+                let parents: HashMap<_, _> = links.into_iter().collect();
                 let mut root = thread;
                 while let Some(parent) = parents.get(&root) {
                     root = *parent;

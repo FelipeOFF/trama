@@ -121,6 +121,64 @@ async fn with_the_app_closed_trama_run_runs_alone() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn thread_commands_use_the_app_and_show_the_fork_under_its_origin() {
+    let cli = Cli::new();
+    let server = TestServer::start().await;
+    let app = App::open(&cli, &server).await;
+    server.reply(answer("Done."));
+    let mut events = app.runtime.subscribe();
+    let ran = output(cli.trama(&server).args(["run", "Start"])).await;
+    assert!(ran.status.success(), "{}", stderr(&ran));
+    let origin = started(&mut events).await;
+    let id = origin.to_string();
+    let renamed = output(cli.trama(&server).args(["thread", "rename", &id, "Origin"])).await;
+    assert!(renamed.status.success(), "{}", stderr(&renamed));
+    let renamed_in_app = tokio::time::timeout(PATIENCE, async {
+        loop {
+            if matches!(events.recv().await.unwrap(), InstanceEvent::ThreadChanged { thread } if thread == origin) {
+                break;
+            }
+        }
+    }).await;
+    assert!(renamed_in_app.is_ok());
+    let tag = app
+        .runtime
+        .create_tag("Review", trama_core::TagColor::Gray)
+        .await
+        .unwrap();
+    app.runtime
+        .set_thread_tag(origin, tag.id, true)
+        .await
+        .unwrap();
+    let tagged = output(cli.trama(&server).args(["thread", "tags", &id])).await;
+    assert!(tagged.status.success(), "{}", stderr(&tagged));
+    assert!(stdout(&tagged).contains("Review"));
+
+    let made = output(cli.trama(&server).args(["thread", "fork", &id])).await;
+    assert!(made.status.success(), "{}", stderr(&made));
+    let forked = stdout(&made);
+    let fork = forked.trim();
+    for args in [vec!["thread", "list"], vec!["thread", "show", &id]] {
+        let shown = output(cli.trama(&server).args(args)).await;
+        assert!(shown.status.success(), "{}", stderr(&shown));
+        assert!(
+            stdout(&shown)
+                .lines()
+                .any(|line| line.starts_with(&format!("  {fork}")))
+        );
+    }
+
+    for command in ["archive", "unarchive", "delete"] {
+        let lifecycle = output(cli.trama(&server).args(["thread", command, fork])).await;
+        assert!(lifecycle.status.success(), "{}", stderr(&lifecycle));
+    }
+    assert!(app.runtime.transcript(fork.parse().unwrap()).await.is_err());
+    drop(app);
+    let renamed = output(cli.trama(&server).args(["thread", "rename", &id, "Local"])).await;
+    assert!(renamed.status.success(), "{}", stderr(&renamed));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_socket_left_by_a_dead_app_does_not_hold_the_cli() {
     let cli = Cli::new();
     let server = TestServer::start().await;

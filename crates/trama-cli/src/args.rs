@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
-use trama_core::ThreadId;
+use trama_core::{MessageId, ThreadId};
 use trama_runtime::ModelSpec;
 use trama_runtime::auth::{AuthTarget, CLAUDE_AGENT, ENVIRONMENT_PREFIX, PROVIDERS, provider_name};
 use trama_runtime::environments::EnvironmentName;
@@ -281,6 +281,24 @@ pub enum ThreadCommand {
         /// Apaga mesmo com trabalho não mesclado, descartando a branch e a cópia.
         #[arg(long)]
         discard: bool,
+    },
+    /// Renomeia uma thread.
+    Rename {
+        #[arg(value_name = "ID")]
+        thread: ThreadId,
+        title: String,
+    },
+    /// Lista as tags aplicadas à thread.
+    Tags {
+        #[arg(value_name = "ID")]
+        thread: ThreadId,
+    },
+    /// Cria um fork com o transcript até a mensagem indicada ou o último turno concluído.
+    Fork {
+        #[arg(value_name = "ID")]
+        thread: ThreadId,
+        #[arg(long, value_name = "MESSAGE_ID")]
+        through: Option<MessageId>,
     },
 }
 

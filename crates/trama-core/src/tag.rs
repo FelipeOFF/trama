@@ -1,10 +1,13 @@
 //! The tags of the instance (#145, L27): a label with a name and one of eight colors that the
 //! person, or the model when asked, applies to threads. A thread can have several.
 
+use serde::{Deserialize, Serialize};
+
 use crate::TagId;
 
 /// The color of a tag, one of the eight of the reference, in its order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TagColor {
     Orange,
     Pink,
@@ -65,7 +68,7 @@ impl TagColor {
 }
 
 /// A tag of the instance.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Tag {
     pub id: TagId,
     pub name: String,

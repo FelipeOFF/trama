@@ -329,8 +329,15 @@ impl Connection {
         match method {
             method::THREAD_START => thread_start(&runtime, parse(params)?).await,
             method::THREAD_LAST => thread_last(&runtime, parse(params)?).await,
+            method::THREAD_OPERATION => thread_operation(&runtime, parse(params)?).await,
             method::THREAD_PROMPT => thread_prompt(&runtime, parse(params)?).await,
             method::THREAD_WAIT_TITLE => wait_title(&runtime, params).await,
+            other => self.control(other, params),
+        }
+    }
+
+    fn control(&self, method: &str, params: Value) -> Called {
+        match method {
             method::TURN_CANCEL => {
                 self.cancel(&parse(params)?);
                 plain(&Value::Null)
@@ -565,6 +572,14 @@ async fn wait_title(runtime: &Runtime, params: Value) -> Called {
     let [thread] = parse(params)?;
     runtime.wait_title(thread).await;
     plain(&Value::Null)
+}
+
+async fn thread_operation(runtime: &Runtime, operation: wire::ThreadOperation) -> Called {
+    let result = runtime
+        .thread_operation(operation)
+        .await
+        .map_err(|error| failure(runtime, &error))?;
+    plain(&result)
 }
 
 async fn thread_prompt(runtime: &Runtime, sent: Send) -> Called {

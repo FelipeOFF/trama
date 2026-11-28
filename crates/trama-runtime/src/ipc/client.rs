@@ -212,6 +212,14 @@ impl Client {
         }
     }
 
+    /// Runs a thread command in the app without opening a local runtime.
+    pub async fn thread_operation(
+        &self,
+        operation: wire::ThreadOperation,
+    ) -> Result<wire::ThreadOperationResult, RuntimeError> {
+        self.call(method::THREAD_OPERATION, &operation).await
+    }
+
     /// Sends the prompt to the thread, as [`crate::Runtime::prompt_thread`] does.
     pub async fn prompt_thread(
         &self,

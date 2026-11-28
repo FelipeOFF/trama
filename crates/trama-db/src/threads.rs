@@ -73,21 +73,29 @@ enum ReadThrough {
 fn latest_statuses(
     tx: &Transaction<'_>,
     archived: bool,
+    workspace: Option<WorkspaceId>,
 ) -> Result<HashMap<ThreadId, LastTurn>, DbError> {
     let mut statement = tx.prepare(&format!(
         "SELECT {TURN_COLUMNS} FROM turns WHERE id IN (
             SELECT (SELECT id FROM turns WHERE thread_id = threads.id
                     ORDER BY turn_index DESC LIMIT 1)
-            FROM threads WHERE archived = ?1
+            FROM threads WHERE archived = ?1 AND (?2 IS NULL OR workspace_id = ?2)
          )"
     ))?;
-    let rows = statement.query_map([archived], read_turn)?;
+    let rows = statement.query_map(
+        params![archived, workspace.as_ref().map(WorkspaceId::as_bytes)],
+        read_turn,
+    )?;
     rows.map(|row| row?.thread_status()).collect()
 }
 
 /// The threads of the instance that are archived, or else the visible ones, newest first.
-fn listed_threads(tx: &Transaction<'_>, archived: bool) -> Result<Vec<ListedThread>, DbError> {
-    let mut statuses = latest_statuses(tx, archived)?;
+fn listed_threads(
+    tx: &Transaction<'_>,
+    archived: bool,
+    workspace: Option<WorkspaceId>,
+) -> Result<Vec<ListedThread>, DbError> {
+    let mut statuses = latest_statuses(tx, archived, workspace)?;
     let unread = UNREAD.replace("{thread}", "threads.id");
     let last_response = LAST_RESPONSE.replace("{thread}", "threads.id");
     let marks = crate::thread_marks::MARKS.replace("{thread}", "threads.id");
@@ -100,21 +108,24 @@ fn listed_threads(tx: &Transaction<'_>, archived: bool) -> Result<Vec<ListedThre
                     (SELECT parent_thread_id FROM thread_children WHERE thread_id = threads.id),
                     (SELECT parent_thread_id FROM thread_forks WHERE thread_id = threads.id)),
                 {unread}, {without_project}, {last_response}, {child_kind}, {marks}
-         FROM threads WHERE archived = ?1
+         FROM threads WHERE archived = ?1 AND (?2 IS NULL OR workspace_id = ?2)
            AND NOT EXISTS (SELECT 1 FROM thread_forks WHERE thread_id = threads.id AND pending)
          ORDER BY created_at DESC, id DESC"
     ))?;
-    let rows = statement.query_map([archived], |row| {
-        Ok((
-            read_thread(row)?,
-            row.get::<_, Option<Vec<u8>>>(9)?,
-            row.get::<_, bool>(10)?,
-            row.get::<_, bool>(11)?,
-            row.get::<_, Option<i64>>(12)?,
-            row.get::<_, Option<String>>(13)?,
-            crate::thread_marks::Marks::read(row, 14)?,
-        ))
-    })?;
+    let rows = statement.query_map(
+        params![archived, workspace.as_ref().map(WorkspaceId::as_bytes)],
+        |row| {
+            Ok((
+                read_thread(row)?,
+                row.get::<_, Option<Vec<u8>>>(9)?,
+                row.get::<_, bool>(10)?,
+                row.get::<_, bool>(11)?,
+                row.get::<_, Option<i64>>(12)?,
+                row.get::<_, Option<String>>(13)?,
+                crate::thread_marks::Marks::read(row, 14)?,
+            ))
+        },
+    )?;
     rows.map(|row| {
         let (raw, parent, unread, without_project, last_response, child_kind, marks) = row?;
         let thread = raw.into_thread()?;
@@ -370,7 +381,7 @@ impl Db {
         self.read(|tx| {
             Ok((
                 crate::workspaces::list_workspaces(tx)?,
-                listed_threads(tx, false)?,
+                listed_threads(tx, false, None)?,
             ))
         })
     }
@@ -381,8 +392,8 @@ impl Db {
         self.read(|tx| {
             Ok((
                 crate::workspaces::list_workspaces(tx)?,
-                listed_threads(tx, false)?,
-                listed_threads(tx, true)?,
+                listed_threads(tx, false, None)?,
+                listed_threads(tx, true, None)?,
             ))
         })
     }
@@ -594,6 +605,46 @@ impl Db {
         let rows =
             statement.query_map(params![workspace.as_bytes(), include_archived], read_thread)?;
         rows.map(|row| row?.into_thread()).collect()
+    }
+
+    /// Lists the workspace's unarchived threads with status and parent in one snapshot.
+    pub fn workspace_thread_list(
+        &self,
+        workspace: WorkspaceId,
+    ) -> Result<Vec<ListedThread>, DbError> {
+        self.read(|tx| listed_threads(tx, false, Some(workspace)))
+    }
+
+    /// Links of a workspace's threads, including forks. A no-project fork has its own workspace.
+    pub fn workspace_thread_links(
+        &self,
+        workspace: WorkspaceId,
+    ) -> Result<Vec<(ThreadId, ThreadId)>, DbError> {
+        self.read(|tx| {
+            let mut statement = tx.prepare(
+                "SELECT links.thread_id, links.parent_thread_id FROM (
+                     SELECT thread_id, parent_thread_id FROM thread_children
+                     UNION ALL
+                     SELECT thread_id, parent_thread_id FROM thread_forks WHERE NOT pending
+                 ) AS links JOIN threads ON threads.id = links.thread_id
+                 WHERE workspace_id = ?1 OR workspace_id IN (
+                    SELECT workspace_id FROM no_project_workspaces WHERE EXISTS (
+                        SELECT 1 FROM no_project_workspaces WHERE workspace_id = ?1
+                    )
+                 ) ORDER BY threads.created_at, threads.id",
+            )?;
+            let rows = statement.query_map([workspace.as_bytes()], |row| {
+                Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?))
+            })?;
+            rows.map(|row| {
+                let (child, parent) = row?;
+                Ok((
+                    ThreadId::from_bytes(&child)?,
+                    ThreadId::from_bytes(&parent)?,
+                ))
+            })
+            .collect()
+        })
     }
 
     /// Troca o título da thread; `None` ou texto vazio tira o título.

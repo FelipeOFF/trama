@@ -258,6 +258,20 @@ impl Db {
         self.read(tags)
     }
 
+    /// Lists the tags of one thread without reading the rest of the catalog.
+    pub fn tags_for_thread(&self, thread: ThreadId) -> Result<Vec<Tag>, DbError> {
+        self.read(|tx| {
+            load_thread(tx, thread)?;
+            let mut statement = tx.prepare(
+                "SELECT tags.id, tags.name, tags.color FROM thread_tags
+                 JOIN tags ON tags.id = thread_tags.tag_id
+                 WHERE thread_tags.thread_id = ?1 ORDER BY tags.created_at, tags.rowid",
+            )?;
+            let rows = statement.query_map([thread.as_bytes()], read_tag)?;
+            rows.map(|row| into_tag(row?)).collect()
+        })
+    }
+
     /// Applies model suggestions, creating new names. A known tag keeps its identity even if
     /// renamed while the model was working. A known tag deleted in that time is left out.
     pub fn apply_suggested_tags(

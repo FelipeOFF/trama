@@ -14,8 +14,8 @@ use trama_acp::{
 };
 use trama_core::external::ExternalEvent;
 use trama_core::{
-    CacheEvent, CompactionMethod, FailureCategory, HookNotice, MachineLoad, Message, QueuedMessage,
-    SettingsChange, ThreadId, Timestamp, Turn, TurnId,
+    CacheEvent, CompactionMethod, FailureCategory, HookNotice, MachineLoad, Message, MessageId,
+    QueuedMessage, SettingsChange, Tag, ThreadId, Timestamp, Turn, TurnId,
 };
 use trama_db::{CheckoutThread, OpenWarning, SyncWarning, TurnRecord};
 
@@ -37,6 +37,8 @@ pub mod method {
     pub const THREAD_START: &str = "thread/start";
     /// The thread the CLI's `--continue` continues: [`super::Last`] and an optional thread.
     pub const THREAD_LAST: &str = "thread/last";
+    /// Runs a CLI thread command on the runtime that owns the instance.
+    pub const THREAD_OPERATION: &str = "thread/operation";
     /// Sends the prompt to a thread that exists: [`super::Send`] and [`super::SentWire`].
     pub const THREAD_PROMPT: &str = "thread/prompt";
     /// Waits for the thread's pending title requests, by thread id.
@@ -203,6 +205,80 @@ pub struct WireError {
     pub kind: ErrorKind,
 }
 
+/// A thread command the CLI can run locally or through the app's socket.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case")]
+pub enum ThreadOperation {
+    Archive {
+        thread: ThreadId,
+    },
+    Unarchive {
+        thread: ThreadId,
+    },
+    Delete {
+        thread: ThreadId,
+        discard: bool,
+    },
+    Rename {
+        thread: ThreadId,
+        title: String,
+    },
+    Tags {
+        thread: ThreadId,
+    },
+    Fork {
+        thread: ThreadId,
+        through: Option<MessageId>,
+    },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadOperationResult {
+    Archived(Vec<String>),
+    Unarchived(Vec<String>),
+    Deleted,
+    Renamed,
+    Tags(Vec<Tag>),
+    Forked(ThreadId),
+}
+
+impl crate::Runtime {
+    /// Applies a CLI thread command with the same behavior on both sides of the socket.
+    pub async fn thread_operation(
+        &self,
+        operation: ThreadOperation,
+    ) -> Result<ThreadOperationResult, RuntimeError> {
+        Ok(match operation {
+            ThreadOperation::Archive { thread } => {
+                ThreadOperationResult::Archived(self.archive_thread(thread).await?)
+            }
+            ThreadOperation::Unarchive { thread } => {
+                ThreadOperationResult::Unarchived(self.unarchive_thread(thread).await?)
+            }
+            ThreadOperation::Delete { thread, discard } => {
+                self.delete_thread_with(thread, discard).await?;
+                ThreadOperationResult::Deleted
+            }
+            ThreadOperation::Rename { thread, title } => {
+                self.rename_thread(thread, title).await?;
+                ThreadOperationResult::Renamed
+            }
+            ThreadOperation::Tags { thread } => {
+                let tags = self
+                    .inner
+                    .db
+                    .run(move |db| db.tags_for_thread(thread))
+                    .await?;
+                ThreadOperationResult::Tags(tags)
+            }
+            ThreadOperation::Fork { thread, through } => {
+                ThreadOperationResult::Forked(self.fork_thread(thread, through).await?.id)
+            }
+        })
+    }
+}
+
 impl From<&RuntimeError> for WireError {
     fn from(error: &RuntimeError) -> Self {
         let kind = match error {
@@ -210,6 +286,9 @@ impl From<&RuntimeError> for WireError {
                 ErrorKind::Blocked
             }
             RuntimeError::App { kind, .. } => *kind,
+            RuntimeError::UnmergedWork { .. } | RuntimeError::IsolationRefused { .. } => {
+                ErrorKind::Usage
+            }
             error if error.is_usage() => ErrorKind::Usage,
             _ => ErrorKind::Failed,
         };
