@@ -5,7 +5,7 @@
 // Assertions and fixture setup fail the test right away.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use gpui::{Entity, Modifiers, VisualTestContext, point, px};
+use gpui::{Entity, Modifiers, MouseButton, VisualTestContext, point, px};
 use serde_json::json;
 use trama_app::ThreadView;
 use trama_app::transcript::duration_label;
@@ -119,8 +119,8 @@ fn a_command_card_shows_how_long_its_command_ran(cx: &mut gpui::TestAppContext) 
     );
 }
 
-/// A thread of three questions, each with an answer long enough to scroll the view.
-fn long_thread(env: &Env) -> ThreadId {
+/// A thread of questions, each with an answer long enough to scroll the view.
+fn long_thread(env: &Env, prompts: impl IntoIterator<Item = impl AsRef<str>>) -> ThreadId {
     let mut db = database(env);
     let thread = db
         .create_thread(env.workspace_checkout(), Some("Questions"))
@@ -130,11 +130,11 @@ fn long_thread(env: &Env) -> ThreadId {
         .map(|line| format!("Line {line} of the answer."))
         .collect::<Vec<_>>()
         .join("\n\n");
-    for prompt in ["First question", "Second question", "Third question"] {
+    for prompt in prompts {
         record_turn(
             &mut db,
             thread,
-            prompt,
+            prompt.as_ref(),
             vec![(Role::Assistant, text(&long))],
         );
     }
@@ -153,7 +153,10 @@ fn the_rail_marks_each_message_of_the_person_and_jumps_to_the_one_clicked(
     cx: &mut gpui::TestAppContext,
 ) {
     let env = Env::new();
-    let thread = long_thread(&env);
+    let thread = long_thread(
+        &env,
+        ["First question", "Second question", "Third question"],
+    );
     let (window, cx) = env.open(cx);
 
     let view = open_thread(&window, thread, cx);
@@ -176,6 +179,23 @@ fn the_rail_marks_each_message_of_the_person_and_jumps_to_the_one_clicked(
     let second = bounds(cx, "rail-marker-1".to_owned()).center();
     cx.simulate_click(second, Modifiers::none());
     until(cx, |cx| shows(cx, "rail-marker-1-current".to_owned()));
+}
+
+#[gpui::test]
+fn the_rail_can_reach_earlier_and_later_messages(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    let thread = long_thread(&env, (1..=26).map(|index| format!("Question {index}")));
+    let (window, cx) = env.open(cx);
+    open_thread(&window, thread, cx);
+
+    until(cx, |cx| shows(cx, "rail-marker-25-current".to_owned()));
+    let earlier = bounds(cx, "rail-Earlier".to_owned()).center();
+    cx.simulate_click(earlier, Modifiers::none());
+
+    until(cx, |cx| shows(cx, "rail-marker-1-current".to_owned()));
+    let later = bounds(cx, "rail-Later".to_owned()).center();
+    cx.simulate_click(later, Modifiers::none());
+    until(cx, |cx| shows(cx, "rail-marker-24-current".to_owned()));
 }
 
 #[gpui::test]
@@ -242,7 +262,19 @@ fn command_clicking_a_relative_link_opens_the_file_of_the_checkout(cx: &mut gpui
     );
     assert_eq!(cx.opened_url(), None, "a plain click only moves the caret");
 
+    let other = screen_point(&view, "for the details.", cx);
     let secondary = cx.update(|_, cx| Modifiers::secondary_key(cx));
+    cx.simulate_mouse_down(other, MouseButton::Left, secondary);
+    cx.simulate_mouse_move(link, MouseButton::Left, secondary);
+    cx.simulate_mouse_up(link, MouseButton::Left, secondary);
+    cx.run_until_parked();
+    assert_eq!(
+        cx.opened_url(),
+        None,
+        "a drag ending on a link selects text"
+    );
+
+    cx.simulate_click(other, Modifiers::none());
     cx.simulate_click(link, secondary);
 
     until(cx, |cx| cx.opened_url().is_some());

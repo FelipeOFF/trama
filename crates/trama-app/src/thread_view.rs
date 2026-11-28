@@ -166,6 +166,7 @@ pub struct ThreadView {
     blocks: Vec<CustomBlockId>,
     /// The text and caret line of the last markdown pass, so a pass runs only on a change.
     rendered: Option<(String, usize)>,
+    link_press: Option<gpui::Point<gpui::Pixels>>,
     settings_file: PathBuf,
     send_with_modifier: bool,
     send_menu_open: bool,
@@ -272,6 +273,7 @@ impl ThreadView {
             paste_attachment_chars: composer.paste_attachment_chars,
             blocks: Vec::new(),
             rendered: None,
+            link_press: None,
             settings_file,
             send_with_modifier: composer.send_with_modifier,
             send_menu_open: false,
@@ -765,9 +767,7 @@ impl ThreadView {
         }
     }
 
-    /// Opens the link at the caret, as ⌘-click (Ctrl-click off macOS) and "Open Link" do, and
-    /// gives whether there was one.
-    pub fn open_link_at_caret(&self, cx: &Context<Self>) -> bool {
+    fn open_link_at_caret(&self, cx: &Context<Self>) -> bool {
         let editor = self.editor.read(cx);
         let snapshot = editor.buffer().read(cx).snapshot(cx);
         let caret = editor

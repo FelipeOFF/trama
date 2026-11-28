@@ -503,19 +503,19 @@ impl ThreadView {
                     .debug_selector(|| "transcript-editor".to_owned())
                     .size_full()
                     .max_w(px(760.))
-                    // ⌘-click opens the link under the pointer: the editor puts the caret there
-                    // on the press, and the link at the caret opens once the click ends.
-                    .capture_any_mouse_up(cx.listener(
-                        |_, event: &gpui::MouseUpEvent, window, cx| {
-                            if event.button == gpui::MouseButton::Left
-                                && event.modifiers.secondary(cx)
-                            {
-                                cx.defer_in(window, |this, _, cx| {
-                                    this.open_link_at_caret(cx);
-                                });
-                            }
+                    .capture_any_mouse_down(cx.listener(
+                        |this, event: &gpui::MouseDownEvent, _, cx| {
+                            this.link_press = (event.button == gpui::MouseButton::Left
+                                && event.click_count == 1
+                                && event.modifiers.secondary(cx))
+                            .then_some(event.position);
                         },
                     ))
+                    .on_mouse_up_out(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _, _, _| this.link_press = None),
+                    )
+                    .capture_any_mouse_up(cx.listener(Self::finish_link_click))
                     .child(self.editor.clone()),
             )
             .when_some(self.render_picker(cx), |this, picker| {
@@ -528,6 +528,32 @@ impl ThreadView {
                         .child(picker),
                 )
             })
+    }
+
+    fn finish_link_click(
+        &mut self,
+        event: &gpui::MouseUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.button != gpui::MouseButton::Left {
+            return;
+        }
+        let Some(pressed_at) = self.link_press.take() else {
+            return;
+        };
+        let movement = event.position - pressed_at;
+        let editor = self.editor.read(cx);
+        if event.modifiers.secondary(cx)
+            && movement.x.abs() <= px(4.)
+            && movement.y.abs() <= px(4.)
+            && editor.has_pending_selection()
+            && !editor.has_pending_nonempty_selection()
+        {
+            cx.defer_in(window, |this, _, cx| {
+                this.open_link_at_caret(cx);
+            });
+        }
     }
 
     /// The open picker's card, above the composer bar.
