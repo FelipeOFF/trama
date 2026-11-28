@@ -372,14 +372,17 @@ impl ThreadListSettings {
 }
 
 /// The favorite tags of the settings file: a list keeps its IDs in order, without the entries that
-/// are not IDs; anything else, `null` included, keeps the color shortcuts.
+/// are not IDs and with a repeated ID only at its first place; anything else, `null` included,
+/// keeps the color shortcuts.
 fn read_favorite_tags(value: Option<&Value>) -> Option<Vec<TagId>> {
     let items = value?.as_array()?;
+    let mut seen = HashSet::new();
     Some(
         items
             .iter()
             .filter_map(Value::as_str)
             .filter_map(|id| id.parse().ok())
+            .filter(|id| seen.insert(*id))
             .collect(),
     )
 }

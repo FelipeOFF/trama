@@ -17,7 +17,7 @@ use gpui::{ClickEvent, Entity, EventEmitter, FocusHandle, Focusable, MouseButton
 use tokio::sync::mpsc;
 use trama_core::ThreadId;
 use trama_runtime::{
-    InboxId, InboxNotification, InboxPage, InboxSubject, InstanceEvent, NotificationId,
+    ForkKind, InboxId, InboxNotification, InboxPage, InboxSubject, InstanceEvent, NotificationId,
     RuntimeError,
 };
 use ui::prelude::*;
@@ -44,8 +44,11 @@ pub const LOAD_OLDER: &str = "Load Older Notifications";
 pub const LOADING: &str = "Loading…";
 /// The notification of a subagent's child thread, as the reference's prefix.
 pub const SUBAGENT_CREATED: &str = "Subagent created";
-/// The notification of a fork, as the reference's prefix.
+/// The notification of a fork of Fork Thread or Start Review, as the reference's prefix.
 pub const FORK_CREATED: &str = "Fork created";
+/// The notification of a thread of Merge or of "Create Merge Skill", as the reference's prefix
+/// (L59, `m6-reference-shell.md` §7).
+pub const SUBTHREAD_CREATED: &str = "Subthread created";
 pub const TURN_FINISHED: &str = "Turn finished";
 pub const TURN_FAILED: &str = "Turn failed";
 
@@ -102,6 +105,10 @@ impl InboxItem {
                 (card.kind.to_owned(), Some(card.text))
             }
             InboxSubject::SubagentCreated { .. } => (SUBAGENT_CREATED.to_owned(), None),
+            InboxSubject::ForkCreated {
+                kind: ForkKind::Land | ForkKind::MergeSkill,
+                ..
+            } => (SUBTHREAD_CREATED.to_owned(), None),
             InboxSubject::ForkCreated { .. } => (FORK_CREATED.to_owned(), None),
             InboxSubject::TurnFinished { .. } => (TURN_FINISHED.to_owned(), None),
             InboxSubject::TurnFailed { message, .. } => {

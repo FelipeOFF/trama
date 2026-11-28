@@ -120,6 +120,10 @@ fn the_bar_of_a_thread_without_a_project_shows_no_checkout_and_its_turn_runs(
 
     assert!(!shows(cx, "bar-checkout".to_owned()));
     assert!(shows(cx, "bar-add-project".to_owned()));
+    assert!(
+        !shows(cx, "open-land-menu".to_owned()),
+        "a thread without a project has no Merge (L42)"
+    );
     let place = view.read_with(cx, |view, cx| {
         view.store().read(cx).place().cloned().unwrap()
     });

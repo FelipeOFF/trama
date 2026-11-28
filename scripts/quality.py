@@ -432,7 +432,7 @@ def reclaim_disk():
     coverage = ROOT / "target/llvm-cov-target"
     if coverage.exists() and shutil.disk_usage(ROOT).free < RECLAIM_BELOW:
         shutil.rmtree(coverage)
-        say(f"Menos de {RECLAIM_BELOW // GIB} GiB livres: target/llvm-cov-target apagado.")
+        say(f"Less than {RECLAIM_BELOW // GIB} GiB free: removed target/llvm-cov-target.")
 
 
 def run(command, log, *, timeout=None, env=None, heavy=False):

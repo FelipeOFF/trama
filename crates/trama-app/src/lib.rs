@@ -212,12 +212,12 @@ fn editing_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("down", MoveDown, editor),
         KeyBinding::new("shift-left", SelectLeft, editor),
         KeyBinding::new("shift-right", SelectRight, editor),
-        KeyBinding::new("cmd-a", SelectAll, editor),
-        KeyBinding::new("cmd-z", Undo, editor),
-        KeyBinding::new("cmd-shift-z", Redo, editor),
-        KeyBinding::new("cmd-c", Copy, editor),
-        KeyBinding::new("cmd-x", Cut, editor),
-        KeyBinding::new("cmd-v", Paste, editor),
+        KeyBinding::new(secondary("cmd-a", "ctrl-a"), SelectAll, editor),
+        KeyBinding::new(secondary("cmd-z", "ctrl-z"), Undo, editor),
+        KeyBinding::new(secondary("cmd-shift-z", "ctrl-shift-z"), Redo, editor),
+        KeyBinding::new(secondary("cmd-c", "ctrl-c"), Copy, editor),
+        KeyBinding::new(secondary("cmd-x", "ctrl-x"), Cut, editor),
+        KeyBinding::new(secondary("cmd-v", "ctrl-v"), Paste, editor),
         KeyBinding::new("shift-enter", Newline, editor),
         KeyBinding::new("escape", CancelGeneration, Some("ThreadView > Editor")),
     ]
@@ -225,15 +225,15 @@ fn editing_bindings() -> Vec<KeyBinding> {
 
 fn app_bindings() -> Vec<KeyBinding> {
     let mut bindings = vec![
-        KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("cmd-b", ToggleSidebar, Some("TramaWindow")),
+        KeyBinding::new(secondary("cmd-q", "ctrl-q"), Quit, None),
+        KeyBinding::new(
+            secondary("cmd-b", "ctrl-b"),
+            ToggleSidebar,
+            Some("TramaWindow"),
+        ),
         // As the reference's `NewEmptyThread` (#155).
         KeyBinding::new(
-            if cfg!(target_os = "macos") {
-                "cmd-shift-n"
-            } else {
-                "ctrl-shift-n"
-            },
+            secondary("cmd-shift-n", "ctrl-shift-n"),
             NewEmptyThread,
             Some("TramaWindow"),
         ),

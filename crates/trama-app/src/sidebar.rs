@@ -53,7 +53,7 @@ mod new_thread;
 mod tags;
 pub use context_menu::{
     CopyOption, DELETE_MESSAGE, DELETE_WITH_FOLDER_MESSAGE, Dialog, GENERATING_TITLE, MenuItem,
-    SUBTHREAD_DELETE_MESSAGE,
+    SUBTHREAD_DELETE_MESSAGE, UNMERGED_DELETE_MESSAGE,
 };
 pub use tags::{DELETE_TAG_MESSAGE, NO_TAGS};
 

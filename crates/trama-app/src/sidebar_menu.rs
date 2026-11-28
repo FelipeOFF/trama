@@ -25,6 +25,10 @@ pub const DELETE_WITH_FOLDER_MESSAGE: &str = "Deletes the thread and its subthre
 /// Why a subthread is not deleted, as the reference.
 pub const SUBTHREAD_DELETE_MESSAGE: &str = "Subthreads can only be archived. To delete one, \
     delete its top-level thread, which also deletes all of its subthreads.";
+/// What deleting a thread with work that has not reached the original checkout says (K13), before
+/// the list of what deleting it discards.
+pub const UNMERGED_DELETE_MESSAGE: &str = "This thread has work that has not been merged into the \
+    original checkout. Deleting it discards:";
 /// The row's title while the model writes a new one, as the reference.
 pub const GENERATING_TITLE: &str = "Generating title…";
 
@@ -175,8 +179,13 @@ pub(super) struct Rename {
 /// A dialog over the window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Dialog {
-    /// Asks before deleting the thread, with what goes with it.
-    Delete { thread: ThreadId, message: String },
+    /// Asks before deleting the thread, with what goes with it; with `discard`, the thread has
+    /// unmerged work, which the confirmation discards (K13).
+    Delete {
+        thread: ThreadId,
+        message: String,
+        discard: bool,
+    },
     /// Tells the person why what they asked did not happen.
     Notice { title: String, message: String },
 }
@@ -412,22 +421,48 @@ impl Sidebar {
         self.dialog = Some(Dialog::Delete {
             thread: row.id,
             message: message.to_owned(),
+            discard: false,
         });
         cx.notify();
     }
 
-    /// Deletes the thread the dialog asked about.
+    /// Deletes the thread the dialog asked about. A thread with unmerged work is not deleted: the
+    /// dialog comes back with what deleting it discards, and its confirmation discards it (K13).
     pub fn confirm_delete(&mut self, cx: &mut Context<Self>) {
-        let Some(Dialog::Delete { thread, .. }) = self.dialog.take() else {
+        let Some(Dialog::Delete {
+            thread, discard, ..
+        }) = self.dialog.take()
+        else {
             return;
         };
         cx.notify();
         let runtime = self.host.runtime().clone();
-        self.run(
-            async move { runtime.delete_thread(thread).await },
-            "Could not delete thread",
-            cx,
-        );
+        let deleted = self
+            .host
+            .spawn(async move { runtime.delete_thread_with(thread, discard).await });
+        cx.spawn(async move |this, cx| {
+            let result = deleted.await;
+            this.update(cx, |this, cx| {
+                match result {
+                    Ok(Err(trama_runtime::RuntimeError::UnmergedWork { lost, .. })) => {
+                        this.dialog = Some(Dialog::Delete {
+                            thread,
+                            message: unmerged_message(&lost),
+                            discard: true,
+                        });
+                        cx.notify();
+                    }
+                    result => {
+                        if let Err(error) = settled(result) {
+                            this.notice("Could not delete thread", error, cx);
+                        }
+                    }
+                }
+                this.reload(cx);
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn start_rename(
@@ -639,6 +674,16 @@ impl Sidebar {
 }
 
 /// The outcome of work run on the runtime's tokio threads, with its error as text.
+/// What deleting the thread discards, after [`UNMERGED_DELETE_MESSAGE`].
+fn unmerged_message(lost: &[String]) -> String {
+    let mut message = UNMERGED_DELETE_MESSAGE.to_owned();
+    for item in lost {
+        message.push_str("\n- ");
+        message.push_str(item);
+    }
+    message
+}
+
 pub(super) fn settled<T>(
     result: Result<Result<T, trama_runtime::RuntimeError>, tokio::task::JoinError>,
 ) -> Result<T, String> {
@@ -703,9 +748,16 @@ pub(super) fn modal(id: &'static str, width: f32) -> Stateful<Div> {
 }
 
 fn render_dialog(dialog: &Dialog, cx: &Context<Sidebar>) -> AnyElement {
-    let (title, message, confirm) = match dialog {
-        Dialog::Delete { message, .. } => ("Delete", message.as_str(), true),
-        Dialog::Notice { title, message } => (title.as_str(), message.as_str(), false),
+    let (title, message, confirm, discard) = match dialog {
+        Dialog::Delete {
+            message, discard, ..
+        } => ("Delete", message.as_str(), true, *discard),
+        Dialog::Notice { title, message } => (title.as_str(), message.as_str(), false, false),
+    };
+    let (delete_id, delete_label) = if discard {
+        ("dialog-discard-and-delete", "Discard and Delete")
+    } else {
+        ("dialog-delete", "Delete")
     };
     let id = if confirm {
         "thread-delete-confirmation"
@@ -733,8 +785,8 @@ fn render_dialog(dialog: &Dialog, cx: &Context<Sidebar>) -> AnyElement {
                 )
                 .when(confirm, |this| {
                     this.child(
-                        div().debug_selector(|| "dialog-delete".to_owned()).child(
-                            Button::new("dialog-delete", "Delete")
+                        div().debug_selector(move || delete_id.to_owned()).child(
+                            Button::new(delete_id, delete_label)
                                 .style(ButtonStyle::Tinted(ui::TintColor::Error))
                                 .on_click(cx.listener(|this, _, _, cx| this.confirm_delete(cx))),
                         ),

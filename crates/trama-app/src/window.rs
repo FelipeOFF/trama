@@ -496,9 +496,13 @@ impl TramaWindow {
                 this.child(Label::new(title.to_owned()).color(Color::Muted).truncate())
             })
             .child(div().flex_1())
-            .when_some(self.thread.as_ref(), |this, open| {
-                this.child(crate::thread_view::merge_button(&open.view, cx))
-            })
+            .when_some(
+                // A thread without a project has nothing to merge (L42).
+                self.thread
+                    .as_ref()
+                    .filter(|open| !open.row.without_project),
+                |this, open| this.child(crate::thread_view::merge_button(&open.view, cx)),
+            )
             .when(!self.drawer.open, |this| {
                 this.child(drawer_toggle(false, cx))
             })

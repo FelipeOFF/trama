@@ -7,7 +7,9 @@
 
 use gpui::{Entity, Modifiers, MouseButton, VisualTestContext};
 use trama_app::TramaWindow;
-use trama_app::sidebar::{DELETE_MESSAGE, DELETE_WITH_FOLDER_MESSAGE, Dialog, MenuItem};
+use trama_app::sidebar::{
+    DELETE_MESSAGE, DELETE_WITH_FOLDER_MESSAGE, Dialog, MenuItem, UNMERGED_DELETE_MESSAGE,
+};
 use trama_core::{MergeIndicator, ThreadId};
 use trama_db::Db;
 
@@ -394,7 +396,8 @@ fn delete_asks_first_and_cancel_keeps_the_thread(cx: &mut gpui::TestAppContext) 
         dialog(&window, cx),
         Some(Dialog::Delete {
             thread,
-            message: DELETE_MESSAGE.to_owned()
+            message: DELETE_MESSAGE.to_owned(),
+            discard: false,
         })
     );
     click(cx, "dialog-cancel");
@@ -421,13 +424,66 @@ fn deleting_a_thread_without_a_project_warns_its_files_go_too(cx: &mut gpui::Tes
         dialog(&window, cx),
         Some(Dialog::Delete {
             thread,
-            message: DELETE_WITH_FOLDER_MESSAGE.to_owned()
+            message: DELETE_WITH_FOLDER_MESSAGE.to_owned(),
+            discard: false,
         })
     );
     click(cx, "dialog-delete");
 
     until(cx, |cx| !shows(cx, row(thread)));
     assert!(!folder.exists());
+}
+
+#[gpui::test]
+fn deleting_a_thread_with_unmerged_work_says_what_is_lost_and_discards_once_confirmed(
+    cx: &mut gpui::TestAppContext,
+) {
+    let env = Env::new();
+    std::fs::write(
+        env.settings_file(),
+        r#"{ "workspace": { "new_thread_checkout": "isolated" } }"#,
+    )
+    .unwrap();
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Start");
+    let runtime = env.runtime().clone();
+    let copy = env
+        .tokio
+        .block_on(
+            env.host
+                .spawn(async move { runtime.thread_isolation(thread).await.unwrap() }),
+        )
+        .unwrap()
+        .expect("the thread works in an isolated copy")
+        .root;
+    std::fs::write(copy.join("notes.md"), "unmerged\n").unwrap();
+    let (window, cx) = env.open(cx);
+
+    choose(cx, thread, MenuItem::Delete);
+    click(cx, "dialog-delete");
+    until(cx, |cx| {
+        matches!(
+            dialog(&window, cx),
+            Some(Dialog::Delete { discard: true, .. })
+        )
+    });
+    let Some(Dialog::Delete { message, .. }) = dialog(&window, cx) else {
+        unreachable!()
+    };
+    assert!(
+        message.starts_with(UNMERGED_DELETE_MESSAGE) && message.contains("\n- "),
+        "{message}"
+    );
+    assert!(shows(cx, "dialog-discard-and-delete".to_owned()));
+    assert!(
+        shows(cx, row(thread)),
+        "nothing is deleted before the confirmation"
+    );
+
+    click(cx, "dialog-discard-and-delete");
+    until(cx, |cx| !shows(cx, row(thread)));
+    assert!(db(&env).thread(thread).is_err());
+    assert!(!copy.exists());
 }
 
 #[gpui::test]

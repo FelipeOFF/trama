@@ -6,7 +6,9 @@
 //!
 //! The block is `<land-result outcome="landed|failed" target=… commit=… ci-status=…>`: the values
 //! may be quoted with `"` or `'`, or bare, and the tag may close itself or hold text up to
-//! `</land-result>`. The reply must end with the complete block.
+//! `</land-result>`. The reply must end with the complete block. A `landed` block that does not
+//! show the change on the target (no target, an invalid commit SHA or unfinished CI) reads as
+//! `failed`, with what is missing as the reason (L60).
 
 use std::fmt::Write as _;
 
@@ -83,27 +85,46 @@ impl LandReport {
         let reason = (outcome == LandOutcome::Failed)
             .then(|| failure_reason(before, body))
             .flatten();
-        let report = Self {
+        let mut report = Self {
             outcome,
             target: value("target"),
             commit: value("commit"),
             ci_status: value("ci-status"),
             reason,
         };
-        (outcome == LandOutcome::Failed || report.confirms_land()).then_some(report)
+        if let Some(unconfirmed) = report.unconfirmed_land() {
+            report.outcome = LandOutcome::Failed;
+            report.reason = Some(unconfirmed);
+        }
+        Some(report)
     }
 
-    fn confirms_land(&self) -> bool {
+    /// Why a `landed` block does not show the change on the target (L60), if it does not: the
+    /// land counts only with the target, its commit and finished CI, or, without Git, with no CI.
+    fn unconfirmed_land(&self) -> Option<String> {
+        if self.outcome != LandOutcome::Landed {
+            return None;
+        }
+        if self.target.is_none() {
+            return Some("Reported as landed without a target branch.".to_owned());
+        }
         let ci = self.ci_status.as_deref();
-        self.target.is_some()
-            && match &self.commit {
-                Some(sha) => {
-                    (4..=64).contains(&sha.len())
-                        && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
-                        && matches!(ci, Some("passed" | "none"))
-                }
-                None => ci == Some("none"),
+        match (&self.commit, ci) {
+            (_, None) => Some("Reported as landed without a CI status.".to_owned()),
+            (Some(sha), _)
+                if !(4..=64).contains(&sha.len())
+                    || !sha.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
+            {
+                Some(format!(
+                    "Reported as landed with an invalid commit SHA: {sha}."
+                ))
             }
+            (Some(_), Some("passed" | "none")) | (None, Some("none")) => None,
+            (None, Some(_)) => {
+                Some("Reported as landed without the commit of the target.".to_owned())
+            }
+            (Some(_), Some(ci)) => Some(format!("Reported as landed while CI is {ci}.")),
+        }
     }
 
     /// The block, as the skill writes it.

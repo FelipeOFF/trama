@@ -7,7 +7,11 @@
 //! fork's agent in the first prompt, as the reference's "The application has attached the following
 //! agent skill", with the protocol of the `<land-result>` block.
 //!
-//! The land is done only when the change is on the target branch (L60): the skill reports
+//! A thread without a project has nothing to land (L42): Merge, "Create Merge Skill" and the
+//! list of land skills refuse it with [`RuntimeError::WithoutProject`].
+//!
+//! The target is the repository's main branch, the default branch of its remote (L63), and the
+//! land is done only when the change is on it (L60): the skill reports
 //! `landed` once the pull request is merged, with the target's commit, and `failed` otherwise.
 //!
 //! When a turn of a land thread ends, the last `<land-result>` block of its replies is kept on the
@@ -23,6 +27,7 @@ use trama_extensions::{Catalog, SkillAction, SkillSource, builtin_land_skill};
 
 pub use trama_extensions::BUILTIN_LAND_SKILL;
 
+use crate::git;
 use crate::runtime::Inner;
 use crate::skills::{self, SkillSettings};
 use crate::{InstanceEvent, Prompt, Runtime, RuntimeError, Sent, Skill, system_prompt};
@@ -82,6 +87,7 @@ impl Runtime {
     }
 
     async fn merge_skill_catalog(&self, thread: ThreadId) -> Result<Catalog, RuntimeError> {
+        self.refuse_without_project(thread).await?;
         let place = self
             .inner
             .db
@@ -128,19 +134,70 @@ impl Runtime {
             }
             None => return Err(RuntimeError::MergeSkillsChanged),
         };
-        self.fork_with(thread, ForkKind::Land, land_prompt(&skill))
-            .await
+        let target = self.default_branch(thread).await?;
+        self.fork_with(
+            thread,
+            ForkKind::Land,
+            land_prompt(&skill, target.as_deref()),
+        )
+        .await
+    }
+
+    /// The repository's main branch (L63): the default branch of `origin` as the checkout knows
+    /// it (`origin/HEAD`), or else its `main` or `master`, without asking the remote.
+    async fn default_branch(&self, thread: ThreadId) -> Result<Option<String>, RuntimeError> {
+        let root = self.thread_checkout(thread).await?.root;
+        let env = git::environment(self.inner.home.as_deref());
+        let found = tokio::task::spawn_blocking(move || {
+            let head = git::run(
+                &env,
+                &root,
+                &[
+                    "symbolic-ref",
+                    "--quiet",
+                    "--short",
+                    "refs/remotes/origin/HEAD",
+                ],
+            )
+            .text()
+            .and_then(|head| head.strip_prefix("origin/").map(str::to_owned));
+            head.or_else(|| {
+                ["main", "master"]
+                    .into_iter()
+                    .find(|branch| {
+                        let name = format!("refs/remotes/origin/{branch}");
+                        git::run(&env, &root, &["show-ref", "--verify", "--quiet", &name]).success
+                    })
+                    .map(str::to_owned)
+            })
+        })
+        .await;
+        Ok(found.unwrap_or_default())
     }
 
     /// "Create Merge Skill": forks the thread into one whose first turn proposes a land skill for
     /// the project, with [`CREATE_MERGE_SKILL_PROMPT`].
     pub async fn create_merge_skill(&self, thread: ThreadId) -> Result<LandFork, RuntimeError> {
+        self.refuse_without_project(thread).await?;
         self.fork_with(
             thread,
-            ForkKind::Plain,
+            ForkKind::MergeSkill,
             CREATE_MERGE_SKILL_PROMPT.to_owned(),
         )
         .await
+    }
+
+    /// A thread without a project has no checkout to land (L42).
+    async fn refuse_without_project(&self, thread: ThreadId) -> Result<(), RuntimeError> {
+        let without_project = self
+            .inner
+            .db
+            .run(move |db| db.is_without_project(db.thread(thread)?.workspace_id))
+            .await?;
+        if without_project {
+            return Err(RuntimeError::WithoutProject { thread });
+        }
+        Ok(())
     }
 
     async fn fork_with(
@@ -167,7 +224,7 @@ impl Runtime {
 }
 
 /// The first prompt of a land thread: the skill, attached by the app, and the result's protocol.
-fn land_prompt(skill: &Skill) -> String {
+fn land_prompt(skill: &Skill, target: Option<&str>) -> String {
     let mut prompt = format!(
         "Merge this thread's changes with the merge skill `{}`.\n\nThe application has attached \
          the following agent skill. You do not need to reread it:\n\n",
@@ -183,11 +240,26 @@ fn land_prompt(skill: &Skill) -> String {
     prompt.push_str(
         "When you finish, end your last message with a `<land-result outcome=\"landed|failed\" \
          target=… commit=… ci-status=…>` block on its own line. It goes back to the thread this \
-         one came from. With a remote, the target is `main`. Report `landed` only when the change \
-         is on the target (for a pull request, once it is merged). Give the target, its commit if \
-         it uses Git, and the CI status. Report `failed` when it did not get there, such as when \
-         CI failed, a conflict stopped the merge or the pull request was refused, and say why before \
-         the block.",
+         one came from. ",
+    );
+    match target {
+        Some(branch) => {
+            let _ = write!(
+                prompt,
+                "With a remote, the target is the repository's main branch, `{branch}`. "
+            );
+        }
+        None => prompt.push_str(
+            "With a remote, the target is the repository's main branch: the remote's default \
+             branch, such as `main` or `master` (`git symbolic-ref refs/remotes/origin/HEAD` or \
+             `git remote show origin`). ",
+        ),
+    }
+    prompt.push_str(
+        "Report `landed` only when the change is on the target (for a pull request, once it is \
+         merged). Give the target, its commit if it uses Git, and the CI status. Report `failed` \
+         when it did not get there, such as when CI failed, a conflict stopped the merge or the \
+         pull request was refused, and say why before the block.",
     );
     prompt
 }

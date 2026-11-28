@@ -219,6 +219,61 @@ async fn merge_runs_the_built_in_skill_in_a_land_fork_that_pushes_and_reports_to
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_target_is_the_default_branch_of_the_remote_not_a_fixed_main() {
+    let scene = Scene::new(json!({})).await;
+    let project = scene.project();
+    repository(&project);
+    let remote = fs::canonicalize(scene.env.dir.path())
+        .unwrap()
+        .join("remote.git");
+    fs::create_dir(&remote).unwrap();
+    git(&remote, &["init", "-q", "--bare"]);
+    git(project.as_path(), &["branch", "-M", "trunk"]);
+    git(
+        &project,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    git(&project, &["push", "-q", "origin", "trunk"]);
+    git(&project, &["remote", "set-head", "origin", "trunk"]);
+    scene.server.reply(done());
+    let (origin, _) = scene.run(Prompt::text("start")).await;
+    scene.server.reply(done());
+
+    let landed = scene.env.runtime.land(origin, None).await.unwrap();
+    finish(landed.sent.started().unwrap()).await;
+
+    assert!(
+        landed
+            .prompt
+            .contains("With a remote, the target is the repository's main branch, `trunk`."),
+        "{}",
+        landed.prompt
+    );
+    assert!(!landed.prompt.contains("the target is `main`"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_known_default_branch_the_agent_is_told_how_to_find_it() {
+    let scene = Scene::new(json!({})).await;
+    repository(&scene.project());
+    scene.server.reply(done());
+    let (origin, _) = scene.run(Prompt::text("start")).await;
+    scene.server.reply(done());
+
+    let landed = scene.env.runtime.land(origin, None).await.unwrap();
+    finish(landed.sent.started().unwrap()).await;
+
+    assert!(
+        landed.prompt.contains(
+            "With a remote, the target is the repository's main branch: the remote's default \
+             branch, such as `main` or `master`"
+        ),
+        "{}",
+        landed.prompt
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_project_skill_marked_land_is_found_and_runs_and_a_failure_shows_as_failed() {
     let scene = Scene::new(json!({})).await;
     let project = scene.project();
@@ -372,6 +427,31 @@ async fn merge_waits_for_the_parent_turn_to_finish() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_landed_block_with_ci_still_pending_reaches_the_parent_as_a_failure() {
+    let scene = Scene::new(json!({})).await;
+    repository(&scene.project());
+    scene.server.reply(done());
+    let (origin, _) = scene.run(Prompt::text("start")).await;
+    scene.server.reply(answer(
+        "<land-result outcome=\"landed\" target=\"main\" commit=\"abc1234\" ci-status=\"pending\" />",
+    ));
+
+    let landed = scene.env.runtime.land(origin, None).await.unwrap();
+    finish(landed.sent.started().unwrap()).await;
+
+    let reported = results(&scene.env.runtime, origin, 1).await;
+    assert_eq!(reported[0].report.outcome, LandOutcome::Failed);
+    assert_eq!(
+        reported[0].report.reason.as_deref(),
+        Some("Reported as landed while CI is pending.")
+    );
+    assert_eq!(
+        summary(&scene.env.runtime, origin).await.merge,
+        Some(MergeIndicator::Failed)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_land_turn_without_the_block_leaves_no_result() {
     let scene = Scene::new(json!({})).await;
     repository(&scene.project());
@@ -423,7 +503,7 @@ async fn create_merge_skill_opens_a_fork_that_asks_how_the_skill_should_work() {
             .other_connection()
             .fork_origin(created.thread.id)
             .unwrap(),
-        Some((origin, ForkKind::Plain))
+        Some((origin, ForkKind::MergeSkill))
     );
     let requests = sent(&scene);
     assert!(requests.contains("Help me create a merge skill for this project."));

@@ -15,10 +15,12 @@ on the target branch, then report the result.
 
 ## Steps
 
-1. **Find the target.** For a checkout without Git, go to step 8. With a remote, land on `main`.
-   Find the remote with `git remote -v`.
-   If the remote has no `main` branch, report `failed` and say why. Without a remote, the target
-   is the branch of the original checkout or the original folder when it has no git branch.
+1. **Find the target.** For a checkout without Git, go to step 8. With a remote, land on the
+   repository's main branch: the default branch of the remote, such as `main` or `master`. Find
+   the remote with `git remote -v` and its default branch with
+   `git symbolic-ref refs/remotes/origin/HEAD` or `git remote show origin`. If the remote has no
+   default branch, report `failed` and say why. Without a remote, the target is the branch of the
+   original checkout or the original folder when it has no git branch.
 2. **Review what lands.** Run `git status` and `git diff`. Leave out files that do not belong to
    the change, such as build output, logs or secrets. If nothing changed and nothing is ahead of
    the target, there is nothing to land: report `failed` with that reason.

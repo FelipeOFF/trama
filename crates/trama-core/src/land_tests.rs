@@ -51,18 +51,92 @@ fn missing_attributes_on_failure_stay_empty_and_explanations_are_kept() {
 }
 
 #[test]
-fn a_success_needs_a_target_commit_and_finished_ci() {
-    for text in [
-        "<land-result outcome=\"landed\" />",
-        "<land-result outcome=\"landed\" target=main commit=abc1234 />",
-        "<land-result outcome=\"landed\" target=main commit=unknown ci-status=passed />",
-        "<land-result outcome=\"landed\" target=main commit=abc1234 ci-status=pending />",
-    ] {
-        assert_eq!(LandReport::find(text), None, "{text}");
+fn a_landed_block_that_does_not_confirm_the_land_is_a_failure_with_the_reason() {
+    let failed = |target: Option<&str>, commit: Option<&str>, ci: Option<&str>, reason: &str| {
+        Some(LandReport {
+            outcome: LandOutcome::Failed,
+            target: target.map(str::to_owned),
+            commit: commit.map(str::to_owned),
+            ci_status: ci.map(str::to_owned),
+            reason: Some(reason.to_owned()),
+        })
+    };
+    let cases = [
+        (
+            "<land-result outcome=\"landed\" />",
+            failed(
+                None,
+                None,
+                None,
+                "Reported as landed without a target branch.",
+            ),
+        ),
+        (
+            "<land-result outcome=\"landed\" target=main commit=abc1234 />",
+            failed(
+                Some("main"),
+                Some("abc1234"),
+                None,
+                "Reported as landed without a CI status.",
+            ),
+        ),
+        (
+            "<land-result outcome=\"landed\" target=main commit=unknown ci-status=passed />",
+            failed(
+                Some("main"),
+                Some("unknown"),
+                Some("passed"),
+                "Reported as landed with an invalid commit SHA: unknown.",
+            ),
+        ),
+        (
+            "<land-result outcome=\"landed\" target=main commit=abc1234 ci-status=pending />",
+            failed(
+                Some("main"),
+                Some("abc1234"),
+                Some("pending"),
+                "Reported as landed while CI is pending.",
+            ),
+        ),
+        (
+            "<land-result outcome=\"landed\" target=main commit=abc1234 ci-status=failed />",
+            failed(
+                Some("main"),
+                Some("abc1234"),
+                Some("failed"),
+                "Reported as landed while CI is failed.",
+            ),
+        ),
+        (
+            "<land-result outcome=\"landed\" target=main ci-status=passed />",
+            failed(
+                Some("main"),
+                None,
+                Some("passed"),
+                "Reported as landed without the commit of the target.",
+            ),
+        ),
+    ];
+    for (text, expected) in cases {
+        assert_eq!(LandReport::find(text), expected, "{text}");
     }
     assert_eq!(LandReport::find("<land-result outcome=\"maybe\" />"), None);
     assert_eq!(LandReport::find("no block here"), None);
     assert_eq!(LandReport::find("<land-result outcome=\"landed\""), None);
+}
+
+#[test]
+fn a_land_without_git_needs_no_commit_when_ci_is_none() {
+    assert_eq!(
+        LandReport::find("<land-result outcome=\"landed\" target=folder ci-status=none />"),
+        Some(LandReport {
+            outcome: LandOutcome::Landed,
+            target: Some("folder".to_owned()),
+            commit: None,
+            ci_status: Some("none".to_owned()),
+            reason: None,
+        })
+    );
 }
 
 #[test]

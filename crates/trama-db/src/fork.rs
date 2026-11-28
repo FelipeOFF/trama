@@ -24,6 +24,9 @@ pub enum ForkKind {
     Review,
     /// To land the thread's changes with its land skill (the Merge button, #153).
     Land,
+    /// To propose a land skill for the project ("Create Merge Skill", L61); the sidebar lists it
+    /// with the plain forks.
+    MergeSkill,
 }
 
 impl ForkKind {
@@ -32,6 +35,7 @@ impl ForkKind {
             Self::Plain => "plain",
             Self::Review => "review",
             Self::Land => "land",
+            Self::MergeSkill => "merge_skill",
         }
     }
 
@@ -40,6 +44,7 @@ impl ForkKind {
             "plain" => Ok(Self::Plain),
             "review" => Ok(Self::Review),
             "land" => Ok(Self::Land),
+            "merge_skill" => Ok(Self::MergeSkill),
             other => Err(crate::stored::unknown("fork_kind", other)),
         }
     }
@@ -65,7 +70,7 @@ pub enum ChildKind {
 impl ChildKind {
     pub fn parse(text: &str) -> Result<Self, DbError> {
         match text {
-            "plain" => Ok(Self::Plain),
+            "plain" | "merge_skill" => Ok(Self::Plain),
             "review" => Ok(Self::Review),
             "land" => Ok(Self::Land),
             "subagent" => Ok(Self::Subagent),

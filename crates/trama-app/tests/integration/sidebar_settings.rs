@@ -117,6 +117,22 @@ fn the_favorite_tags_come_again_from_the_file_and_a_broken_file_keeps_the_color_
     let mut settings = SidebarSettings::load(file.clone());
     assert_eq!(settings.list.favorite_tags, Some(vec![tag]));
 
+    let other = trama_core::TagId::new();
+    fs::write(
+        &file,
+        serde_json::json!({ "thread_list": { "favorite_tags": [
+            tag.to_string(), other.to_string(), tag.to_string()
+        ] } })
+        .to_string(),
+    )
+    .unwrap();
+    settings.reload_favorite_tags();
+    assert_eq!(
+        settings.list.favorite_tags,
+        Some(vec![tag, other]),
+        "a repeated ID is one dot, at its first place"
+    );
+
     fs::write(&file, r#"{ "thread_list": { "favorite_tags": "all" } }"#).unwrap();
     settings.reload_favorite_tags();
     assert_eq!(settings.list.favorite_tags, None);

@@ -14,7 +14,8 @@ use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use serde_json::json;
 use trama_app::TramaWindow;
 use trama_app::inbox::{
-    FORK_CREATED, InboxFilter, NO_UNREAD_LOADED, SUBAGENT_CREATED, TURN_FAILED, TURN_FINISHED,
+    FORK_CREATED, InboxFilter, NO_UNREAD_LOADED, SUBAGENT_CREATED, SUBTHREAD_CREATED, TURN_FAILED,
+    TURN_FINISHED,
 };
 use trama_core::{FixedClock, ThreadId, Timestamp};
 use trama_runtime::{InstanceEvent, ModelSpec, Prompt, WaitingOn};
@@ -681,4 +682,35 @@ fn the_forks_of_fork_thread_and_start_review_show_in_the_inbox_and_open(cx: &mut
 
     click(cx, &item("fork", fork));
     until(cx, |cx| open_title(&window, cx) == Some(fork));
+}
+
+#[gpui::test]
+fn the_threads_of_merge_and_create_merge_skill_show_as_subthreads(cx: &mut TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("Done."));
+    let origin = env.answered("Change the parser");
+    let (window, cx) = env.open(cx);
+    env.server.reply(answer("Could not land."));
+    env.server.reply(answer("How should it work?"));
+
+    let runtime = env.runtime().clone();
+    let (land, skill) = env
+        .tokio
+        .block_on(env.host.spawn(async move {
+            let land = runtime.land(origin, None).await.unwrap();
+            let skill = runtime.create_merge_skill(origin).await.unwrap();
+            (land.thread.id, skill.thread.id)
+        }))
+        .unwrap();
+    open_inbox(&window, cx);
+    until(cx, |cx| {
+        shows(cx, item("fork", land)) && shows(cx, item("fork", skill))
+    });
+
+    for thread in [land, skill] {
+        assert_eq!(
+            labels(&window, thread, cx).last().map(String::as_str),
+            Some(SUBTHREAD_CREATED)
+        );
+    }
 }

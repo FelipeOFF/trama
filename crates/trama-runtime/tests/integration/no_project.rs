@@ -195,6 +195,26 @@ async fn a_thread_without_a_project_refuses_an_isolated_checkout() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_thread_without_a_project_refuses_merge_and_create_merge_skill() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let thread = env.runtime.create_thread_without_project().await.unwrap();
+
+    let merge = env.runtime.land(thread.id, None).await.unwrap_err();
+    let create = env.runtime.create_merge_skill(thread.id).await.unwrap_err();
+    let skills = env.runtime.merge_skills(thread.id).await.unwrap_err();
+
+    for refused in [merge, create, skills] {
+        assert!(
+            matches!(refused, RuntimeError::WithoutProject { thread: refused } if refused == thread.id),
+            "{refused:?}"
+        );
+    }
+    let listed = env.runtime.instance_threads().await.unwrap();
+    assert_eq!(listed.threads.len(), 1, "no land fork is left behind");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_fork_of_a_thread_without_a_project_works_in_a_copy_of_its_folder() {
     let server = TestServer::start().await;
     server.reply(answer("Noted"));
