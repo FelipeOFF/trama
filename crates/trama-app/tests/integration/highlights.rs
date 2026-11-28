@@ -432,7 +432,11 @@ fn the_panel_keys_select_the_highlights_and_open_the_selected_one(cx: &mut TestA
     }
     until(cx, |_| kept(&env, thread).len() == 2);
     // The panel lists the newest first, as the runtime.
-    let listed: Vec<_> = kept(&env, thread).into_iter().map(|kept| kept.id).collect();
+    // Two highlights kept in the same millisecond may list in either order.
+    let (listed, excerpts): (Vec<_>, Vec<_>) = kept(&env, thread)
+        .into_iter()
+        .map(|kept| (kept.id, kept.excerpt))
+        .unzip();
     until(cx, |cx| {
         listed.iter().all(|id| shows(cx, format!("highlight-{id}")))
     });
@@ -446,10 +450,10 @@ fn the_panel_keys_select_the_highlights_and_open_the_selected_one(cx: &mut TestA
     cx.simulate_keystrokes("up");
     until(cx, |cx| selected_highlight(&window, cx) == Some(listed[0]));
     assert!(shows(cx, format!("highlight-{}-selected", listed[0])));
-    assert_eq!(view.read_with(cx, ThreadView::selected_text), "one token");
+    assert_eq!(view.read_with(cx, ThreadView::selected_text), excerpts[0]);
     cx.simulate_keystrokes("down");
     until(cx, |cx| selected_highlight(&window, cx) == Some(listed[1]));
-    assert_eq!(view.read_with(cx, ThreadView::selected_text), "parser");
+    assert_eq!(view.read_with(cx, ThreadView::selected_text), excerpts[1]);
     cx.simulate_keystrokes("end");
     until(cx, |cx| selected_highlight(&window, cx) == Some(listed[1]));
     cx.simulate_keystrokes("ctrl-n");
