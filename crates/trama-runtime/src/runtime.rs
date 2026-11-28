@@ -97,6 +97,9 @@ pub struct Inner {
     pub secrets: Secrets,
     /// Os valores com nome que a redação lê do disco, como os `.env*` do checkout.
     pub disk_sources: Arc<DiskSources>,
+    /// One redaction refresh at a time, so the live values only grow with the checkouts read
+    /// (#161).
+    pub redaction_refresh: tokio::sync::Mutex<()>,
     /// As variáveis do ambiente do processo, pelo seam de ambiente, para a redação (J16 d).
     pub env_vars: EnvVars,
     /// O que o JSONL de cada thread já tem (I20).
@@ -246,6 +249,7 @@ impl Runtime {
                 hooks,
                 secrets,
                 disk_sources: Arc::default(),
+                redaction_refresh: tokio::sync::Mutex::new(()),
                 env_vars: options.env_vars,
                 transcripts: Transcripts::default(),
                 sessions: Sessions::default(),
@@ -1357,7 +1361,11 @@ fn refusal(db: &Db, id: ThreadId) -> Result<Option<RuntimeError>, DbError> {
     Ok(None)
 }
 
-/// Builds the redaction sources and rules for one checkout, with access to the live vault.
+/// The redaction of one checkout's turns and prompts (#161): the rules of its checkout, and the
+/// values of the runtime's live set, which this refresh brings up to date with the files of the
+/// checkout and every checkout the process read before. A turn of another checkout that runs at
+/// the same time keeps its own rules and sees the new values, so a secret of one checkout never
+/// reaches the model through the turn of the other.
 pub async fn refresh_redaction(
     inner: &Inner,
     checkout: CheckoutId,
@@ -1365,7 +1373,8 @@ pub async fn refresh_redaction(
     if let Err(error) = inner.secrets.refresh().await {
         tracing::warn!(%error, "the secret vault could not be read for redaction");
     }
-    let redactions = inner.secrets.redactions().scoped();
+    let live = inner.secrets.redactions();
+    let redactions = live.scoped();
     let (dirs, workspace_root) = inner.db.run(move |db| checkout_place(db, checkout)).await?;
     let rules = crate::redaction::rules(&inner.live_settings(workspace_root.as_deref())?)?;
     let sources = Arc::clone(&inner.disk_sources);
@@ -1375,6 +1384,9 @@ pub async fn refresh_redaction(
         .clone()
         .filter(|_| rules.covers(Source::CredentialFiles));
     let read_providers = inner.providers.credential_values();
+    // The values read last are written last: a refresh that read fewer checkouts does not undo
+    // one that read more.
+    let _refreshing = inner.redaction_refresh.lock().await;
     let (checkout_values, credentials, provider) = tokio::task::spawn_blocking(move || {
         let checkout = if read_checkout {
             sources.checkout(&dirs)
@@ -1391,14 +1403,10 @@ pub async fn refresh_redaction(
     } else {
         Vec::new()
     };
-    inner
-        .secrets
-        .redactions()
-        .replace_source(Source::Provider, provider.clone());
-    redactions.replace_source(Source::Provider, provider);
-    redactions.replace_source_files(Source::Checkout, checkout_values);
-    redactions.replace_source(Source::Process, process);
-    redactions.replace_source_files(Source::CredentialFiles, credentials);
+    live.replace_source(Source::Provider, provider);
+    live.replace_source_files(Source::Checkout, checkout_values);
+    live.replace_source(Source::Process, process);
+    live.replace_source_files(Source::CredentialFiles, credentials);
     redactions.set_rules(rules);
     Ok(redactions)
 }

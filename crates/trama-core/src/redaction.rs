@@ -68,7 +68,8 @@ pub enum Source {
 #[derive(Clone, Default)]
 pub struct Redactions {
     state: Arc<RwLock<State>>,
-    vault: Option<Arc<RwLock<State>>>,
+    /// The live set a scoped set reads its values from; its rules stay out.
+    live: Option<Arc<RwLock<State>>>,
 }
 
 #[derive(Default)]
@@ -141,17 +142,23 @@ impl Redactions {
         Self::default()
     }
 
-    /// An independent set of sources and rules that continues to share the live vault.
+    /// A set with rules of its own that keeps reading the values of this one, the live set, as
+    /// they change: a turn redacts with the patterns of its checkout and with every value the
+    /// runtime knows, also the ones it reads after the turn started (#161). The values put in
+    /// the scoped set add to the live ones.
     #[must_use]
     pub fn scoped(&self) -> Self {
         Self {
             state: Arc::default(),
-            vault: Some(
-                self.vault
-                    .clone()
-                    .unwrap_or_else(|| Arc::clone(&self.state)),
-            ),
+            live: Some(self.live.clone().unwrap_or_else(|| Arc::clone(&self.state))),
         }
+    }
+
+    /// The guard of the live set, for a scoped set.
+    fn live(&self) -> Option<std::sync::RwLockReadGuard<'_, State>> {
+        self.live
+            .as_ref()
+            .map(|live| live.read().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// Troca os valores do cofre pelos segredos dados, cada um como `(nome, valor)`.
@@ -230,7 +237,8 @@ impl Redactions {
 
     /// Quantos valores com nome o conjunto tem, somadas as fontes.
     pub fn len(&self) -> usize {
-        self.read().sources.values().map(BTreeMap::len).sum()
+        let count = |state: &State| state.sources.values().map(BTreeMap::len).sum::<usize>();
+        count(&self.read()) + self.live().as_deref().map_or(0, count)
     }
 
     /// Se o conjunto não tem valor com nome.
@@ -293,17 +301,22 @@ impl Redactions {
                     .is_some_and(|root| file.starts_with(root))
         };
         let state = self.read();
-        let near = state.sources.iter().find_map(|(source, values)| {
-            values.values().find_map(|named| {
-                let file = named.file.as_deref()?;
-                (named.name == label && !state.rules.frees(*source, label) && inside(file)).then(
-                    || Origin::Named {
-                        source: *source,
-                        file: Some(file.to_path_buf()),
-                    },
-                )
-            })
-        });
+        let live = self.live();
+        let near = state
+            .sources
+            .iter()
+            .chain(live.iter().flat_map(|live| &live.sources))
+            .find_map(|(source, values)| {
+                values.values().find_map(|named| {
+                    let file = named.file.as_deref()?;
+                    (named.name == label && !state.rules.frees(*source, label) && inside(file))
+                        .then(|| Origin::Named {
+                            source: *source,
+                            file: Some(file.to_path_buf()),
+                        })
+                })
+            });
+        drop(live);
         drop(state);
         near.or_else(|| self.origin(label))
     }
@@ -313,34 +326,26 @@ impl Redactions {
     /// conjunto não conhece.
     pub fn origin(&self, label: &str) -> Option<Origin> {
         let state = self.read();
-        if let Some(vault) = &self.vault
-            && !state.rules.frees(Source::Vault, label)
-            && vault
-                .read()
-                .unwrap_or_else(PoisonError::into_inner)
-                .sources
-                .get(&Source::Vault)
-                .is_some_and(|values| values.values().any(|named| named.name == label))
-        {
-            return Some(Origin::Named {
-                source: Source::Vault,
-                file: None,
-            });
-        }
-        let named = state
+        let live = self.live();
+        let mut named: Vec<(Source, &Named)> = state
             .sources
             .iter()
+            .chain(live.iter().flat_map(|live| &live.sources))
             .flat_map(|(source, values)| values.values().map(move |named| (*source, named)))
-            .find(|(source, named)| named.name == label && !state.rules.frees(*source, label));
-        if let Some((source, named)) = named {
+            .filter(|(source, named)| named.name == label && !state.rules.frees(*source, label))
+            .collect();
+        // By the order of the sources, the live set's and this set's together.
+        named.sort_by_key(|(source, _)| *source);
+        if let Some((source, named)) = named.first() {
             return Some(Origin::Named {
-                source,
+                source: *source,
                 file: named.file.clone(),
             });
         }
         let unvalued = state
             .names
             .iter()
+            .chain(live.iter().flat_map(|live| &live.names))
             .find(|(source, names)| names.contains(label) && !state.rules.frees(**source, label));
         if let Some((source, _)) = unvalued {
             return Some(Origin::Named {
@@ -398,21 +403,22 @@ impl Redactions {
     fn snapshot(&self) -> Snapshot {
         let state = self.read();
         let rules = Arc::clone(&state.rules);
-        let vault = self
-            .vault
-            .as_ref()
-            .map(|vault| vault.read().unwrap_or_else(PoisonError::into_inner));
-        let sources = vault
-            .as_ref()
-            .and_then(|vault| vault.sources.get_key_value(&Source::Vault))
-            .into_iter()
-            .chain(&state.sources);
-        let values: Vec<(String, String)> = sources
+        let live = self.live();
+        let mut entries: Vec<(Source, (&String, &Named))> = live
+            .iter()
+            .flat_map(|live| &live.sources)
+            .chain(&state.sources)
             .flat_map(|(source, values)| values.iter().map(move |entry| (*source, entry)))
             .filter(|(source, (_, named))| !rules.frees(*source, &named.name))
+            .collect();
+        // By the order of the sources, so a value in more than one names the same marker however
+        // the sets split them.
+        entries.sort_by_key(|(source, _)| *source);
+        let values: Vec<(String, String)> = entries
+            .into_iter()
             .map(|(_, (value, named))| (value.clone(), named.name.clone()))
             .collect();
-        drop(vault);
+        drop(live);
         drop(state);
         Snapshot { values, rules }
     }

@@ -149,6 +149,8 @@ A descrição detalhada das sete telas que o Felipe mandou está no fim deste do
 | L64 `runner-selector-out` | **Decisão do Felipe (27/11), no #151:** o seletor de runner sai da barra do compositor, com o ícone de monitor e os textos "Large 8 CPU / 16GB RAM" e "Available with Trama VIP". Ele volta só com o runner remoto, no marco de conta e servidor. |
 | L65 `app-identifier` | **Decisão do Felipe (27/11), no #157:** o identificador do app é `io.github.felipeoff.trama`. |
 | L66 `question-mark-plain-text` | **Decisão do Felipe (27/11), no #147:** o `?` vira texto comum no rascunho, como a referência faz com o chat mode desligado. O critério do #147 passa a dizer isso. |
+| L67 `timeline-merge-without-git` | **Decisão do Felipe (28/11), no #161:** numa thread de projeto sem git, cuja cópia é do tipo timeline, o Merge traz as edições de volta para a pasta do projeto pelo merge local da K11, com a mesma confirmação. A referência sempre roda a skill de land; aqui o Trama diverge dela. O texto do #159 e o critério ligado à L42 passam a dizer isso. |
+| L68 `pending-after-alpha` | **Decisão do Felipe (28/11), no #161:** as pendências do #159 que ficaram abertas vão para o #162, depois da alfa. O Merge escondido nas mesmas threads em que o Start Review fica escondido vai para o #160. |
 
 ## Apêndice: as sete telas, descritas em detalhe
 
