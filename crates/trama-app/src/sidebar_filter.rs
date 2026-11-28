@@ -105,8 +105,13 @@ impl Sidebar {
             .into_any_element()
     }
 
-    /// The open filter menu, below the top of the sidebar.
-    pub(super) fn render_filter_menu(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    /// The open filter menu, below the top of the sidebar. It scrolls when it is taller than the
+    /// window leaves below its top (L55).
+    pub(super) fn render_filter_menu(
+        &self,
+        window_height: Pixels,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
         if !self.filter_menu_open() {
             return None;
         }
@@ -116,6 +121,8 @@ impl Sidebar {
             .occlude()
             .p_1()
             .min_w(px(200.))
+            .max_h((window_height - px(FILTER_MENU_TOP + FILTER_MENU_MARGIN)).max(px(120.)))
+            .overflow_y_scroll()
             .rounded_md()
             .bg(color(style::ELEMENT_BACKGROUND))
             .border_1()
@@ -132,7 +139,10 @@ impl Sidebar {
         Some(
             deferred(
                 anchored()
-                    .position(gpui::point(px(self.settings.width - 8.), px(28.)))
+                    .position(gpui::point(
+                        px(self.settings.width - 8.),
+                        px(FILTER_MENU_TOP),
+                    ))
                     .anchor(gpui::Anchor::TopRight)
                     .child(menu),
             )
@@ -271,45 +281,27 @@ impl Sidebar {
     }
 }
 
-/// The choices of a limit, "5" to "All", side by side so the menu fits the window, each with the
-/// id `filter-<name>-<choice>`; the one in effect is highlighted.
+/// Where the filter menu opens, below the top of the sidebar, and the room it leaves below it.
+const FILTER_MENU_TOP: f32 = 28.;
+const FILTER_MENU_MARGIN: f32 = 8.;
+
+/// The choices of a limit, "5" to "All", one per row as the other choices of the menu (L55), each
+/// with the id `filter-<name>-<choice>` and a check on the one in effect.
 fn limit_options(
     name: &'static str,
     current: Option<usize>,
     choose: fn(&mut Sidebar, Option<usize>, &mut Context<Sidebar>),
     cx: &Context<Sidebar>,
 ) -> impl IntoElement {
-    h_flex()
-        .px_1()
-        .py_0p5()
-        .gap_0p5()
-        .children(THREAD_LIMITS.map(|limit| {
-            let label = limit_label(limit);
-            let id = format!("filter-{name}-{}", label.to_lowercase());
-            let checked = current == limit;
-            let selector = if checked {
-                format!("{id}-checked")
-            } else {
-                id.clone()
-            };
-            div()
-                .id(SharedString::from(id))
-                .debug_selector(move || selector)
-                .px_1p5()
-                .py_0p5()
-                .rounded_sm()
-                .cursor_pointer()
-                .when(checked, |chip| chip.bg(color(style::ROW_SELECTED)))
-                .hover(|chip| chip.bg(color(style::ROW_HOVER)))
-                .child(Label::new(label).size(LabelSize::Small).color(if checked {
-                    Color::Accent
-                } else {
-                    Color::Default
-                }))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    choose(this, limit, cx);
-                }))
-        }))
+    v_flex().children(THREAD_LIMITS.map(|limit| {
+        let label = limit_label(limit);
+        let id = format!("filter-{name}-{}", label.to_lowercase());
+        option(id, label, current == limit).on_click(cx.listener(
+            move |this, _: &ClickEvent, _, cx| {
+                choose(this, limit, cx);
+            },
+        ))
+    }))
 }
 
 fn heading(text: &'static str) -> impl IntoElement {

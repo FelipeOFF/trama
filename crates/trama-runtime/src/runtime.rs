@@ -569,8 +569,7 @@ impl Runtime {
                 ),
             ) => Err(error),
             Err(error) => {
-                let notice =
-                    format!("o checkout isolado não foi criado: {error}; a thread fica em local");
+                let notice = crate::isolation::not_isolated_notice(error);
                 let _ = events.send(crate::TurnEvent::IsolationNotice { notice });
                 Ok(())
             }

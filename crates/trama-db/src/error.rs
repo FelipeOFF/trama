@@ -75,7 +75,7 @@ pub enum DbError {
     #[error("a thread {thread} tem um turno aberto e não pode ser apagada")]
     ThreadRunning { thread: String },
     /// The family or its checkouts changed after the runtime checked for unmerged work.
-    #[error("a família da thread {thread} mudou durante a exclusão. Tente novamente")]
+    #[error("the family of thread {thread} changed while it was being deleted. Try again")]
     ThreadFamilyChanged { thread: String },
     /// The message belongs to the turn under way, which is not part of the submitted
     /// conversation yet, so the thread cannot be forked through it; nothing was written.

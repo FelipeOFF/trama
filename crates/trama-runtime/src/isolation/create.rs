@@ -140,7 +140,7 @@ impl Plan {
                     && piece.git == matches!(kept, Kept::Branch(_))
             }) else {
                 return Err(format!(
-                    "a origem da peça {} mudou desde o arquivamento",
+                    "the origin of the piece {} changed since it was archived",
                     super::PieceLabel::of(&archived.label)
                 ));
             };
@@ -328,17 +328,13 @@ async fn make(
     let mut plan = match plan {
         Ok(plan) => plan,
         Err(reason) => {
-            notify(format!(
-                "o checkout isolado não foi criado: {reason}; a thread fica em local"
-            ));
+            notify(super::not_isolated_notice(reason));
             return Ok(None);
         }
     };
     let fallback = |plan: &Plan, reason: String| {
         plan.release();
-        notify(format!(
-            "o checkout isolado não foi criado: {reason}; a thread fica em local"
-        ));
+        notify(super::not_isolated_notice(reason));
         Ok(None)
     };
     if let Err(reason) = plan.reserve(inner, &start, settings.disk_min_gib).await {

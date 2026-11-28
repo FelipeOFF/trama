@@ -733,11 +733,11 @@ impl Runtime {
         Ok(listed)
     }
 
-    /// Apaga os checkouts isolados fora de uso (K19): os de thread arquivada e os sem turno há
-    /// `workspace.isolated_idle_days` dias. Um checkout com trabalho não mesclado fica, salvo com
-    /// `discard`, que o descarta. A thread de um checkout apagado volta à pasta original.
-    pub async fn prune_checkouts(&self, discard: bool) -> Result<Vec<Pruned>, RuntimeError> {
+    /// The copies [`Runtime::prune_checkouts`] may remove, with why and what it saw of the thread:
+    /// the idle ones, without the copies of the forks that are not archived (L47).
+    async fn idle_copies(&self) -> Result<Vec<IdleCopy>, RuntimeError> {
         let (isolations, mut threads) = self.live_with_threads().await?;
+        let forks = self.inner.db.run(|db| db.fork_threads()).await?;
         let workspaces: Vec<WorkspaceId> =
             threads.values().map(|found| found.workspace_id).collect();
         let roots = self
@@ -751,6 +751,9 @@ impl Runtime {
             let Some(found) = threads.remove(&isolation.thread) else {
                 continue;
             };
+            if !found.archived && forks.contains(&isolation.thread) {
+                continue;
+            }
             let workspace_root = roots.get(&found.workspace_id).cloned().flatten();
             let settings =
                 IsolationSettings::read(&self.inner.live_settings(workspace_root.as_deref())?)?;
@@ -758,6 +761,17 @@ impl Runtime {
                 idle.push((isolation, reason, (found.last_prompted_at, found.archived)));
             }
         }
+        Ok(idle)
+    }
+
+    /// Apaga os checkouts isolados fora de uso (K19): os de thread arquivada e os sem turno há
+    /// `workspace.isolated_idle_days` dias. Um checkout com trabalho não mesclado fica, salvo com
+    /// `discard`, que o descarta. A thread de um checkout apagado volta à pasta original.
+    ///
+    /// The copy of a fork that is not archived stays, idle or not (L47): a fork is always isolated
+    /// from the thread it came from.
+    pub async fn prune_checkouts(&self, discard: bool) -> Result<Vec<Pruned>, RuntimeError> {
+        let idle = self.idle_copies().await?;
         let copies: Vec<Isolation> = idle
             .iter()
             .map(|(isolation, ..)| isolation.clone())
@@ -787,6 +801,9 @@ impl Runtime {
         Ok(pruned)
     }
 }
+
+/// An idle copy, why it is idle, and the last prompt and the archiving of its thread.
+type IdleCopy = (Isolation, String, (Option<Timestamp>, bool));
 
 async fn prune_copy(
     inner: &Arc<Inner>,

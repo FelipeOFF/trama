@@ -178,11 +178,19 @@ fn a_slash_lists_the_commands_and_the_skills_and_sends_the_chosen_skill(
     until(cx, |cx| lists(&view, cx, "/notes"));
     assert_eq!(
         items(&view, cx).unwrap(),
-        ["/fork", "/review", "/archive", "/notes"]
+        [
+            "/fork",
+            "/review",
+            "/archive",
+            "/compact",
+            "/add-project",
+            "/change-model",
+            "/notes"
+        ]
     );
     assert!(shows(cx, "mention-item-/review".to_owned()));
 
-    cx.simulate_input("no");
+    cx.simulate_input("not");
     until(cx, |cx| {
         items(&view, cx).is_some_and(|items| items == ["/notes"])
     });
@@ -246,6 +254,36 @@ fn the_archive_command_runs_when_chosen(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+fn the_change_model_command_opens_the_model_selector(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    let (_window, view, _thread, cx) = opened(&env, cx);
+
+    cx.simulate_input("/change-model");
+    until(cx, |cx| lists(&view, cx, "/change-model"));
+    cx.simulate_keystrokes("enter");
+
+    until(cx, |cx| {
+        view.read_with(cx, |view, _| view.model_menu_open())
+    });
+    assert_eq!(draft(&view, cx), "");
+}
+
+#[gpui::test]
+fn the_add_project_command_opens_the_add_project_menu(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    let (_window, view, _thread, cx) = opened(&env, cx);
+
+    cx.simulate_input("/add-project");
+    until(cx, |cx| lists(&view, cx, "/add-project"));
+    cx.simulate_keystrokes("enter");
+
+    until(cx, |cx| {
+        view.read_with(cx, |view, _| view.add_project_menu_open())
+    });
+    assert_eq!(draft(&view, cx), "");
+}
+
+#[gpui::test]
 fn the_send_shortcut_does_not_execute_a_selected_command(cx: &mut gpui::TestAppContext) {
     let env = Env::new();
     let (_window, view, thread, cx) = opened(&env, cx);
@@ -273,7 +311,7 @@ fn the_arrows_move_the_choice_and_escape_closes_the_picker(cx: &mut gpui::TestAp
 
     cx.simulate_input("/");
     until(cx, |cx| {
-        items(&view, cx).is_some_and(|items| items.len() == 5)
+        items(&view, cx).is_some_and(|items| items.len() == 8)
     });
     cx.simulate_keystrokes("escape");
     assert_eq!(items(&view, cx), None);
@@ -284,10 +322,10 @@ fn the_arrows_move_the_choice_and_escape_closes_the_picker(cx: &mut gpui::TestAp
 
     cx.simulate_input("/");
     until(cx, |cx| {
-        items(&view, cx).is_some_and(|items| items.len() == 5)
+        items(&view, cx).is_some_and(|items| items.len() == 8)
     });
-    // From /archive: down to /beta, then up to /alpha.
-    cx.simulate_keystrokes("down down down down up enter");
+    // From /fork: down to /beta, then up to /alpha.
+    cx.simulate_keystrokes("down down down down down down down up enter");
     assert_eq!(draft(&view, cx), "/alpha /x\n");
 }
 

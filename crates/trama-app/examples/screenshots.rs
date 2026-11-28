@@ -72,7 +72,7 @@ use trama_db::Db;
 use trama_runtime::{Instance, Options, Prompt};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 62] = [
+const SCREENS: [&str; 61] = [
     "empty-state",
     "thread",
     "composer",
@@ -128,7 +128,6 @@ const SCREENS: [&str; 62] = [
     "attached-project",
     "context-menu",
     "model-selector",
-    "runner-selector",
     "land-menu",
     "land-thread",
     "land-result",
@@ -1337,8 +1336,8 @@ fn attached_project_screens(
 }
 
 /// The screenshots of the composer bar's controls (#151): the ring's menu with the breakdown of
-/// the context, the model selector with the catalog, and the runner selector with "Current
-/// Machine" on. The open thread's last request is recorded with a large input, as a long thread's.
+/// the context and the model selector with the catalog; the runner selector stays out (L64). The
+/// open thread's last request is recorded with a large input, as a long thread's.
 fn composer_bar_screens(
     cx: &mut VisualTestAppContext,
     window: WindowHandle<TramaWindow>,
@@ -1406,21 +1405,7 @@ fn composer_bar_screens(
     save(cx, window, &out.join("model-selector.png"))?;
     window.update(cx, |window, native, cx| {
         if let Some(view) = view(window) {
-            view.update(cx, |view, cx| {
-                view.toggle_model_menu(native, cx);
-                view.toggle_runner_menu(native, cx);
-            });
-        }
-    })?;
-    wait(cx, window, |window, cx| {
-        window
-            .thread_view()
-            .is_some_and(|view| view.read(cx).runner_menu_open())
-    })?;
-    save(cx, window, &out.join("runner-selector.png"))?;
-    window.update(cx, |window, native, cx| {
-        if let Some(view) = view(window) {
-            view.update(cx, |view, cx| view.toggle_runner_menu(native, cx));
+            view.update(cx, |view, cx| view.toggle_model_menu(native, cx));
         }
     })?;
     Ok(())

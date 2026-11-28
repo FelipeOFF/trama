@@ -213,7 +213,7 @@ pub enum Reasoning {
 /// de que API veio cada raciocínio; a v4 aceita os blocos `external` de um agente externo; a v5
 /// aceita os blocos `hook` dos avisos de hook; a v6 aceita os blocos `settings` dos avisos de
 /// mudança nas settings; a v7 aceita os blocos `cache` dos eventos do cache do prompt; a v8
-/// aceita os blocos `machine` das mudanças no uso da máquina; the v9 admits the `image` and
+/// aceita os blocos `machine` das mudanças no uso da máquina. The v9 admits the `image` and
 /// `attachment` blocks.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageContent {

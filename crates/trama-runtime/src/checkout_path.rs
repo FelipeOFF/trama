@@ -3,9 +3,11 @@
 //!
 //! O bloco vai no primeiro turno da thread, quando o caminho muda (a thread é isolada, a cópia é
 //! recolhida ou o checkout é reaberto num caminho novo) e de novo na primeira rodada depois de uma
-//! compactação. Num workspace virtual, ele traz cada membro, `apelido -> caminho`. It also lists the
-//! projects attached to the thread (#150), `alias -> path`, so it goes again when one is attached
-//! or taken out. No ACP, vai no texto da abertura do turno.
+//! compactação. Num workspace virtual, ele traz cada membro, `apelido -> caminho`. No ACP, vai no
+//! texto da abertura do turno.
+//!
+//! The block also lists the projects attached to the thread (#150), `alias -> path`, so it goes
+//! again when one is attached or taken out.
 
 use std::fmt::Write as _;
 

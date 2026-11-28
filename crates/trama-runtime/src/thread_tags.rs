@@ -1,6 +1,11 @@
 //! The tags of the instance (#145, L27): the person creates, renames, recolors and deletes them,
 //! and applies them to threads, to the threads below one ("Apply Tag to Subthreads"), or asks the
-//! model to choose them ("Auto-tag Thread").
+//! model to choose one ("Auto-tag Thread", L57).
+//!
+//! "Auto-tag Thread" works as the reference's: each click asks the auxiliary model for one tag,
+//! with `<existing_tags>`, `<thread_title>` and `<transcript>`, and the reply is
+//! `{"name":"..."}`. A tag whose name matches (trimmed, in any case) is reused; otherwise a new
+//! tag is created with the color fewest tags have.
 //!
 //! Every change goes through the instance event channel: [`InstanceEvent::TagsChanged`] for a tag,
 //! [`InstanceEvent::ThreadChanged`] for each thread whose tags changed.
@@ -22,7 +27,7 @@ use crate::runtime::Inner;
 use crate::thread_title::{self, SentModel};
 use crate::{Runtime, RuntimeError};
 
-/// The output limit of the request: a short list of names.
+/// The output limit of the request: one short name.
 const TAG_TOKENS: u32 = 1_024;
 
 /// How much of the conversation the request carries, in bytes of text.
@@ -132,24 +137,31 @@ impl Runtime {
         .await
     }
 
-    /// Asks the model which of the instance's tags fit the thread ("Auto-tag Thread"), with the
-    /// model of its last turn or, when its provider takes no side request, the default one, and
-    /// applies them, creating new tags when suggested. A thread with no conversation or a reply
-    /// without the expected JSON is refused with
+    /// Asks the model for the one tag that fits the thread best ("Auto-tag Thread", L57), with
+    /// the model of its last turn or, when its provider takes no side request, the default one,
+    /// and applies it: the tag whose name matches, or a new one with the least used color. A
+    /// thread with no conversation or a reply without the expected JSON is refused with
     /// [`RuntimeError::TagsNotApplied`].
-    pub async fn auto_tag_thread(&self, thread: ThreadId) -> Result<Vec<Tag>, RuntimeError> {
-        let (names, offered) = auto_tag(&self.inner, thread).await?;
-        self.change_tags(move |db, events| {
-            let (applied, added, created) = db.apply_suggested_tags(thread, &names, &offered)?;
-            if created {
-                events.send(InstanceEvent::TagsChanged);
-            }
-            if added {
-                threads_changed(events, [thread]);
-            }
-            Ok(applied)
-        })
-        .await
+    pub async fn auto_tag_thread(&self, thread: ThreadId) -> Result<Tag, RuntimeError> {
+        let (name, offered) = auto_tag(&self.inner, thread).await?;
+        let refused = RuntimeError::TagsNotApplied {
+            thread,
+            reason: "the reply has no tag name".to_owned(),
+        };
+        let applied = self
+            .change_tags(move |db, events| {
+                let (applied, added, created) =
+                    db.apply_suggested_tags(thread, &[name], &offered)?;
+                if created {
+                    events.send(InstanceEvent::TagsChanged);
+                }
+                if added {
+                    threads_changed(events, [thread]);
+                }
+                Ok(applied)
+            })
+            .await?;
+        applied.into_iter().next().ok_or(refused)
     }
 
     async fn tag_changed<T: Send + 'static>(
@@ -206,10 +218,7 @@ fn gather(db: &Db, thread: ThreadId) -> Result<Material, DbError> {
     })
 }
 
-async fn auto_tag(
-    inner: &Inner,
-    thread: ThreadId,
-) -> Result<(Vec<String>, Vec<Tag>), RuntimeError> {
+async fn auto_tag(inner: &Inner, thread: ThreadId) -> Result<(String, Vec<Tag>), RuntimeError> {
     let refused = |reason: &str| RuntimeError::TagsNotApplied {
         thread,
         reason: reason.to_owned(),
@@ -248,37 +257,39 @@ async fn auto_tag(
     let content = auxiliary::answer(inner, origin, &model, request)
         .await
         .map_err(|error| refused(&error))?;
-    let names = parse(&content).ok_or_else(|| refused("the reply has no tags"))?;
-    Ok((names, material.tags))
+    let name = parse(&content).ok_or_else(|| refused("the reply has no tag name"))?;
+    Ok((name, material.tags))
 }
 
-/// The request: the tags, the title and the conversation, each between marks of untrusted data.
+/// The request, as the reference's: the existing tags, the title and the transcript, each between
+/// marks of untrusted data.
 fn prompt(material: &Material) -> String {
     let names: Vec<String> = material.tags.iter().map(|tag| tag.name.clone()).collect();
     let conversation = compaction::fitted(&material.conversation, CONVERSATION_LIMIT_BYTES);
     format!(
         "{}\n\n{}\n\n{}",
-        thread_title::untrusted("tags", &thread_title::listing(&names)),
+        thread_title::untrusted("existing_tags", &thread_title::listing(&names)),
         thread_title::untrusted(
             "thread_title",
             material.title.as_deref().unwrap_or("(none)")
         ),
-        thread_title::untrusted("thread_transcript", conversation.trim_end()),
+        thread_title::untrusted("transcript", conversation.trim_end()),
     )
 }
 
 #[derive(Deserialize)]
 struct Chosen {
-    tags: Vec<String>,
+    name: String,
 }
 
-/// The names in the first JSON object of the reply.
-fn parse(content: &[ContentBlock]) -> Option<Vec<String>> {
+/// The name in the first JSON object of the reply, `{"name":"..."}`, if it is not blank.
+fn parse(content: &[ContentBlock]) -> Option<String> {
     let reply = auxiliary::text(content);
     let start = reply.find('{')?;
     let end = reply.rfind('}')?;
     let chosen: Chosen = serde_json::from_str(reply.get(start..=end)?).ok()?;
-    Some(chosen.tags)
+    let name = chosen.name.trim();
+    (!name.is_empty()).then(|| name.to_owned())
 }
 
 #[cfg(test)]

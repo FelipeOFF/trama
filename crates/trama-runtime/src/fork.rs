@@ -88,6 +88,24 @@ impl Runtime {
         Ok((fork, sent))
     }
 
+    /// Whether "Start Review" is offered on the thread (L48), as the reference's
+    /// `can_start_review_or_land`: on a top-level thread and on a plain fork, and not on a
+    /// review, a merge thread or a subagent's thread.
+    pub async fn can_start_review(&self, thread: ThreadId) -> Result<bool, RuntimeError> {
+        self.inner
+            .db
+            .run(move |db| {
+                if db.subagent_parent(thread)?.is_some() {
+                    return Ok(false);
+                }
+                Ok(matches!(
+                    db.fork_origin(thread)?,
+                    None | Some((_, ForkKind::Plain | ForkKind::MergeSkill))
+                ))
+            })
+            .await
+    }
+
     /// The thread the fork came from, if the thread is a fork.
     pub async fn fork_parent(&self, thread: ThreadId) -> Result<Option<ThreadId>, RuntimeError> {
         self.inner.db.run(move |db| db.fork_parent(thread)).await

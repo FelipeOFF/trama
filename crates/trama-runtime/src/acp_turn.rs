@@ -77,8 +77,8 @@ struct Place {
     checkout_id: CheckoutId,
     /// A pasta da sessão: a do checkout ou, num workspace virtual, a do membro principal (K34).
     checkout_root: PathBuf,
-    /// Os outros membros do workspace virtual, e the projects attached to the thread, que vão
-    /// como `additional_directories`.
+    /// Os outros membros do workspace virtual, que vão como `additional_directories`. The
+    /// projects attached to the thread (#150) go there too.
     additional: Vec<PathBuf>,
     path_notice: String,
     setup: SessionSetup,

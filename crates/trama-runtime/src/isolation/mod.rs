@@ -321,8 +321,13 @@ fn try_checkout_lock(inner: &Inner, thread: ThreadId) -> Result<Option<File>, Ru
 pub fn lock_checkout(inner: &Inner, thread: ThreadId) -> Result<File, RuntimeError> {
     try_checkout_lock(inner, thread)?.ok_or_else(|| RuntimeError::IsolationRefused {
         thread,
-        reason: "o checkout está em outra operação".to_owned(),
+        reason: "the checkout is busy with another operation".to_owned(),
     })
+}
+
+/// The notice of a thread whose isolated checkout was not made, which works in `local`.
+pub fn not_isolated_notice(reason: impl std::fmt::Display) -> String {
+    format!("The isolated checkout was not created: {reason}. The thread stays in local.")
 }
 
 /// The notices a copy's creation sent, for the person: the isolation's and the hooks'.

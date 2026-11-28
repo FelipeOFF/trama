@@ -210,7 +210,15 @@ impl Db {
         })
     }
 
-    /// The thread the fork came from, if the thread is a fork.
+    /// The threads that are forks of another (L47), in one read.
+    pub fn fork_threads(&self) -> Result<std::collections::HashSet<ThreadId>, DbError> {
+        self.read(|tx| {
+            let mut statement = tx.prepare("SELECT thread_id FROM thread_forks")?;
+            let ids = statement.query_map([], |row| row.get::<_, Vec<u8>>(0))?;
+            ids.map(|id| Ok(ThreadId::from_bytes(&id?)?)).collect()
+        })
+    }
+
     /// The thread the fork came from and what for, if the thread is a fork.
     pub fn fork_origin(&self, thread: ThreadId) -> Result<Option<(ThreadId, ForkKind)>, DbError> {
         self.read(|tx| {

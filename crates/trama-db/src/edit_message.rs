@@ -81,7 +81,7 @@ impl Db {
             contents.push(content);
             let (turn, mut messages) = open_turn_with(tx, thread, &model, &contents, now)?;
             let edited = messages.pop().ok_or_else(|| DbError::NotFound {
-                entity: "mensagem",
+                entity: "message",
                 id: message.to_string(),
             })?;
             Ok((turn, edited))
@@ -99,7 +99,7 @@ fn editable(
     let message = load_message(tx, id)?;
     if message.thread_id != thread {
         return Err(DbError::NotFound {
-            entity: "mensagem",
+            entity: "message",
             id: id.to_string(),
         });
     }

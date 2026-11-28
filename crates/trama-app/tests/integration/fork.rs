@@ -268,6 +268,23 @@ fn start_review_opens_a_fork_that_walks_through_the_changes(cx: &mut TestAppCont
     );
     assert_eq!(transcript(&env, origin), ["Change the parser", "Done"]);
     assert_eq!(env.summary(reviewed).parent, Some(origin));
+
+    // A review offers no review of its own (L48), in the transcript's menu and in the sidebar's.
+    until(cx, |cx| {
+        review.read_with(cx, |view, cx| !view.store().read(cx).can_start_review())
+    });
+    review.update_in(cx, |view, _, cx| {
+        view.open_thread_menu(0, gpui::point(gpui::px(200.), gpui::px(120.)), cx);
+    });
+    until(cx, |cx| {
+        shows(cx, "thread-menu-create-inline-terminal".to_owned())
+    });
+    assert!(!shows(cx, "thread-menu-start-review".to_owned()));
+    let row = bounds(cx, format!("thread-{reviewed}")).center();
+    cx.simulate_mouse_down(row, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(row, MouseButton::Right, Modifiers::none());
+    until(cx, |cx| shows(cx, "sidebar-thread-menu".to_owned()));
+    assert!(!shows(cx, "sidebar-start-review".to_owned()));
 }
 
 #[gpui::test]

@@ -121,8 +121,10 @@ fn raster_size(svg: &str) -> Option<Size<DevicePixels>> {
         1.0
     };
     let scale = (MAX_WIDTH / width).min(MAX_HEIGHT / height).min(units);
-    // The scaled dimensions are positive and bounded by twice the display size.
-    #[allow(clippy::cast_possible_truncation)]
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "the scaled dimensions are positive and bounded by twice the display size"
+    )]
     let device = |axis: f32| DevicePixels((axis * scale * SMOOTH_SVG_SCALE_FACTOR).max(1.0) as i32);
     Some(size(device(width), device(height)))
 }
@@ -142,8 +144,10 @@ fn view_box_dimensions(root: &BytesStart<'_>) -> Option<(f32, f32)> {
 /// The size a drawn image takes in the transcript: its own, shrunk to fit the column.
 pub fn display_size(image: &RenderImage, max_width: Pixels) -> Size<Pixels> {
     let device = image.size(0);
-    // A drawing is far smaller than the 2^24 pixels an `f32` holds exactly.
-    #[allow(clippy::cast_precision_loss)]
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "a drawing is far smaller than the 2^24 pixels an `f32` holds exactly"
+    )]
     let (width, height) = (
         device.width.0 as f32 / SMOOTH_SVG_SCALE_FACTOR,
         device.height.0 as f32 / SMOOTH_SVG_SCALE_FACTOR,

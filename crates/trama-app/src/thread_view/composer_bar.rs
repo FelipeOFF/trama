@@ -1,12 +1,13 @@
-//! The model, context and runner controls of the composer bar (#151, L05, L15), as the
-//! reference's `render_bottom_bar_context_window`, `ModelSelector` and `RunnerSelector`.
+//! The model and context controls of the composer bar (#151, L05), as the reference's
+//! `render_bottom_bar_context_window` and `ModelSelector`.
 //!
 //! - The ring is the use of the model's context window, from the usage of the thread's last
 //!   request; its menu has "Compact Now" and "View Context Breakdown".
 //! - The model selector lists the models of the providers and of the external agents in one
 //!   menu; the one chosen runs the next turn.
-//! - The runner selector has "Current Machine" on; the Cloud Runners stay disabled until the
-//!   server exists.
+//!
+//! The runner selector stays out until the remote runner of the account and server milestone
+//! (L64).
 
 use gpui::{AnyElement, Entity, PathBuilder, WeakEntity, anchored, canvas, deferred, point};
 use trama_runtime::{CLAUDE_AGENT, ContextUsage};
@@ -14,9 +15,9 @@ use ui::prelude::*;
 use ui::{ButtonLike, ContextMenu, PopoverMenu, PopoverMenuHandle, Tooltip};
 
 use super::ThreadView;
+use crate::ToggleModelSelector;
 use crate::style::{self, color};
 use crate::thread_store::ThreadStore;
-use crate::{ToggleModelSelector, ToggleRunnerSelector};
 
 /// The reference's texts of the ring's menu.
 pub const CONTEXT_WINDOW: &str = "Context Window";
@@ -31,26 +32,16 @@ pub const SELECT_MODEL: &str = "Select Model";
 pub const NO_MODELS: &str = "No models available.";
 pub const MODELS_LOADING: &str = "Models are still loading. Try again in a moment.";
 
-/// The reference's texts of the runner selector: the machine the turns run on, and the Cloud
-/// Runners, which come with the server (L15).
-pub const CHANGE_WHERE_TURNS_RUN: &str = "Change Where Turns Run";
-pub const CURRENT_MACHINE: &str = "Current Machine";
-pub const CLOUD_RUNNERS: [&str; 3] = [
-    "Small 2 CPU / 4GB RAM",
-    "Medium 4 CPU / 8GB RAM",
-    "Large 8 CPU / 16GB RAM",
-];
-pub const RUNNER_WHILE_RUNNING: &str = "Can't change while a turn is running";
-/// Why the Cloud Runners are disabled, as the other places of the account (L14).
-pub const CLOUD_RUNNERS_LATER: &str = "Available with Trama VIP";
-
 /// The size of the ring, in pixels, as the bar's icons.
 const RING: f32 = 14.;
 const RING_STROKE: f32 = 1.75;
 
 /// A count of tokens, short: `950`, `12.3k`, `1M`.
 pub fn tokens(count: u64) -> String {
-    #[allow(clippy::cast_precision_loss)]
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "a short count of tokens needs no more than an `f64` holds"
+    )]
     let value = count as f64;
     if count >= 1_000_000 {
         trimmed(value / 1_000_000., "M")
@@ -69,7 +60,11 @@ fn trimmed(value: f64, unit: &str) -> String {
 /// The share of the window the thread uses, from 0 to 1, when both are known.
 pub fn used_share(usage: &ContextUsage) -> Option<f32> {
     let (used, window) = (usage.used?, usage.window?);
-    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        reason = "the share is clamped between 0 and 1, which an `f32` holds"
+    )]
     (window > 0).then(|| (used as f64 / window as f64).clamp(0., 1.) as f32)
 }
 
@@ -145,25 +140,20 @@ fn ring(share: Option<f32>) -> impl IntoElement {
 }
 
 /// The menus of the composer bar: the ring's, open with or without the breakdown, and the
-/// model and runner selectors, with the catalog reads the model selector has shown.
+/// model selector, with the catalog reads it has shown.
 #[derive(Default)]
 pub struct BarMenus {
     /// `Some` while the ring's menu is open, with whether it shows the breakdown.
     context: Option<bool>,
     model: PopoverMenuHandle<ContextMenu>,
     model_loads: u64,
-    runner: PopoverMenuHandle<ContextMenu>,
 }
 
 impl ThreadView {
     pub(super) fn with_selector_actions(element: Div, cx: &Context<Self>) -> Div {
-        element
-            .on_action(cx.listener(|this, _: &ToggleModelSelector, window, cx| {
-                this.toggle_model_menu(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ToggleRunnerSelector, window, cx| {
-                this.toggle_runner_menu(window, cx);
-            }))
+        element.on_action(cx.listener(|this, _: &ToggleModelSelector, window, cx| {
+            this.toggle_model_menu(window, cx);
+        }))
     }
 
     /// Whether the ring's menu is open.
@@ -211,16 +201,6 @@ impl ThreadView {
         self.bar.model.toggle(window, cx);
     }
 
-    /// Whether the runner selector is open.
-    pub fn runner_menu_open(&self) -> bool {
-        self.bar.runner.is_deployed()
-    }
-
-    /// Opens or closes the runner selector (⌘⌥. in the reference).
-    pub fn toggle_runner_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.bar.runner.toggle(window, cx);
-    }
-
     /// The ring, with its menu over the bar while it is open.
     pub(super) fn render_context_ring(&self, cx: &Context<Self>) -> AnyElement {
         let store = self.store.read(cx);
@@ -249,8 +229,7 @@ impl ThreadView {
         let store = self.store.read(cx);
         let usage = store.context_usage().cloned();
         let compacting = store.compacting();
-        let can_compact =
-            !compacting && !store.is_running() && self.editing.is_none() && usage.is_some();
+        let can_compact = !compacting && self.editing.is_none() && usage.is_some();
         let item = |id: &'static str, label: &'static str| {
             h_flex()
                 .id(id)
@@ -331,65 +310,6 @@ impl ThreadView {
             } else {
                 item("bottom-bar-compact-now-disabled", COMPACT_NOW).opacity(0.5)
             })
-    }
-
-    /// The runner selector: the monitor icon, with "Current Machine" on.
-    pub(super) fn render_runner_selector(&self, cx: &Context<Self>) -> AnyElement {
-        let running = self.store.read(cx).is_running();
-        let button = IconButton::new("thread-runner-selector-button", IconName::Screen)
-            .icon_size(IconSize::Small)
-            .icon_color(Color::Muted);
-        div()
-            .debug_selector(|| "thread-runner-selector".to_owned())
-            .child(
-                PopoverMenu::new("thread-runner-popover")
-                    .anchor(gpui::Anchor::BottomRight)
-                    .attach(gpui::Anchor::TopRight)
-                    .with_handle(self.bar.runner.clone())
-                    .menu(move |window, cx| Some(Self::build_runner_menu(running, window, cx)))
-                    .trigger_with_tooltip(button, Tooltip::text(CURRENT_MACHINE)),
-            )
-            .into_any_element()
-    }
-
-    fn build_runner_menu(running: bool, window: &mut Window, cx: &mut App) -> Entity<ContextMenu> {
-        ContextMenu::build(window, cx, move |mut menu, _, _| {
-            menu = menu.header(CHANGE_WHERE_TURNS_RUN).custom_entry(
-                |_, _| {
-                    h_flex()
-                        .debug_selector(|| "runner-current-machine".to_owned())
-                        .gap_1p5()
-                        .child(Icon::new(IconName::Check).size(IconSize::XSmall))
-                        .child(Label::new(CURRENT_MACHINE).size(LabelSize::Small))
-                        .into_any_element()
-                },
-                |_, _| {},
-            );
-            for (index, runner) in CLOUD_RUNNERS.into_iter().enumerate() {
-                menu = menu.custom_row(move |_, _| {
-                    h_flex()
-                        .debug_selector(move || format!("runner-cloud-{index}-disabled"))
-                        .pl(px(18.))
-                        .child(
-                            Label::new(runner)
-                                .size(LabelSize::Small)
-                                .color(Color::Disabled),
-                        )
-                        .into_any_element()
-                });
-            }
-            let note = if running {
-                RUNNER_WHILE_RUNNING
-            } else {
-                CLOUD_RUNNERS_LATER
-            };
-            menu.separator().custom_row(move |_, _| {
-                div()
-                    .debug_selector(|| "runner-note".to_owned())
-                    .child(Label::new(note).size(LabelSize::XSmall).color(Color::Muted))
-                    .into_any_element()
-            })
-        })
     }
 
     /// The model selector: the icon of the provider or agent and the model's name, with the

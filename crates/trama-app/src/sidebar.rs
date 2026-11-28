@@ -52,8 +52,8 @@ mod new_thread;
 #[path = "sidebar_tags.rs"]
 mod tags;
 pub use context_menu::{
-    CopyOption, DELETE_MESSAGE, DELETE_WITH_FOLDER_MESSAGE, Dialog, GENERATING_TITLE, MenuItem,
-    SUBTHREAD_DELETE_MESSAGE, UNMERGED_DELETE_MESSAGE,
+    CHOOSING_TAG, CopyOption, DELETE_MESSAGE, DELETE_WITH_FOLDER_MESSAGE, Dialog, GENERATING_TITLE,
+    MenuItem, SUBTHREAD_DELETE_MESSAGE, UNMERGED_DELETE_MESSAGE,
 };
 pub use tags::{DELETE_TAG_MESSAGE, NO_TAGS};
 
@@ -405,8 +405,9 @@ impl Sidebar {
             if self.settings.is_collapsed(&section.group) {
                 continue;
             }
-            let limited = list.group_by == GroupBy::Project
-                && matches!(section.kind, SectionKind::Projects | SectionKind::Threads);
+            // The Threads section, of the threads without a project, is not a project (L54).
+            let limited =
+                list.group_by == GroupBy::Project && section.kind == SectionKind::Projects;
             for block in section.blocks {
                 if let Some((id, name)) = block.project {
                     rows.push(Row::Project { id, name });
@@ -1349,7 +1350,7 @@ impl Render for Sidebar {
                     ),
             )
             .child(self.render_footer())
-            .children(self.render_filter_menu(cx))
+            .children(self.render_filter_menu(window.viewport_size().height, cx))
             .when_some(self.thread_menu, |sidebar, menu| {
                 sidebar.child(deferred(
                     anchored()

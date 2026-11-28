@@ -9,6 +9,7 @@
 use editor::Editor;
 use gpui::{ClickEvent, ClipboardItem, Entity, Focusable as _, Point, Stateful, Subscription};
 use trama_core::ThreadId;
+use trama_runtime::ChildKind;
 use ui::prelude::*;
 
 use super::{Sidebar, SidebarEvent};
@@ -31,6 +32,8 @@ pub const UNMERGED_DELETE_MESSAGE: &str = "This thread has work that has not bee
     original checkout. Deleting it discards:";
 /// The row's title while the model writes a new one, as the reference.
 pub const GENERATING_TITLE: &str = "Generating title…";
+/// "Auto-tag Thread" while the model chooses the tag, as the reference's `QuickTagMenu` (L57).
+pub const CHOOSING_TAG: &str = "Choosing a tag…";
 
 /// An item of the thread's context menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,6 +139,11 @@ impl MenuItem {
             (Self::Review, "Start Review"),
             (Self::ViewDetails, "View Details"),
         ];
+        // As the reference's `can_start_review_or_land` (L48): not on a review, a merge thread or
+        // a subagent's thread.
+        if !matches!(row.kind, None | Some(ChildKind::Plain)) {
+            items.retain(|(item, _)| *item != Self::Review);
+        }
         if row.marks.merge.is_some() {
             items.push((Self::ClearMergeIndicators, "Clear Merge Indicators"));
         }
@@ -219,6 +227,13 @@ impl Sidebar {
             .and_then(|menu| self.listed_thread(menu.thread))
             .map(|row| {
                 let mut items = MenuItem::for_thread(row);
+                if self.auto_tagging.contains(&row.id) {
+                    for (item, label) in &mut items {
+                        if *item == MenuItem::AutoTag {
+                            *label = CHOOSING_TAG;
+                        }
+                    }
+                }
                 if self.data.subthreads_miss_tags(row.id) {
                     let label = if row.tags.len() == 1 {
                         "Apply Tag to Subthreads"

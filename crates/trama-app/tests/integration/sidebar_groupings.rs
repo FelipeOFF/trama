@@ -337,6 +337,7 @@ fn unread_threads_stay_in_their_project_while_the_unread_section_is_off(cx: &mut
 
 #[gpui::test]
 fn the_limit_per_project_hides_the_last_threads_until_show_more(cx: &mut TestAppContext) {
+    // The Threads section, without a project, keeps all its threads (L54).
     let clock = Arc::new(FixedClock::at(Timestamp::from_millis(1_000)));
     let env = Env::with(|options| options.with_clock(Arc::clone(&clock)));
     let mut threads = Vec::new();
@@ -361,11 +362,10 @@ fn the_limit_per_project_hides_the_last_threads_until_show_more(cx: &mut TestApp
     ));
     choose(cx, "filter-threads-per-project-5");
 
-    until(cx, |cx| shows(cx, "more-threads-threads".to_owned()));
-    let shown = threads_under(&window, cx, "Threads");
-    assert_eq!(shown.len(), 5);
-    assert!(!shown.contains(&oldest));
-    assert!(!shows(cx, row(oldest)));
+    until(cx, |cx| shows(cx, more_project.clone()));
+    assert_eq!(threads_under(&window, cx, "Threads").len(), 6);
+    assert!(shows(cx, row(oldest)));
+    assert!(!shows(cx, "more-threads-threads".to_owned()));
     assert_eq!(
         threads_under(&window, cx, "Projects"),
         project_threads[1..]
@@ -390,10 +390,6 @@ fn the_limit_per_project_hides_the_last_threads_until_show_more(cx: &mut TestApp
     until(cx, |cx| !shows(cx, "thread-list-filter-menu".to_owned()));
     choose(cx, &more_project);
     until(cx, |cx| shows(cx, row(project_oldest)));
-    assert_eq!(threads_under(&window, cx, "Threads").len(), 5);
-    choose(cx, &more_project);
-    choose(cx, "more-threads-threads");
-    until(cx, |cx| shows(cx, row(oldest)));
     assert_eq!(threads_under(&window, cx, "Threads").len(), 6);
     // "Show more" leaves the setting as it was.
     assert_eq!(
@@ -402,8 +398,30 @@ fn the_limit_per_project_hides_the_last_threads_until_show_more(cx: &mut TestApp
             .threads_per_project,
         Some(5)
     );
-    choose(cx, "more-threads-threads");
-    until(cx, |cx| !shows(cx, row(oldest)));
+    choose(cx, &more_project);
+    until(cx, |cx| !shows(cx, row(project_oldest)));
+}
+
+#[gpui::test]
+fn the_filter_menu_lists_each_limit_in_its_section_and_fits_a_short_window(
+    cx: &mut TestAppContext,
+) {
+    let env = Env::new();
+    env.server.reply(answer("Done."));
+    env.answered("Project thread");
+    let (_window, cx) = env.open(cx);
+    cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(780.)));
+
+    open_filter_menu(cx, "projects");
+
+    let menu = bounds(cx, "thread-list-filter-menu".to_owned());
+    assert!(
+        menu.bottom() <= gpui::px(780.),
+        "the menu scrolls inside the window: {menu:?}"
+    );
+    let five = bounds(cx, "filter-threads-per-project-5".to_owned());
+    let ten = bounds(cx, "filter-threads-per-project-10".to_owned());
+    assert!(five.origin.y < ten.origin.y, "one choice per row");
 }
 
 #[gpui::test]

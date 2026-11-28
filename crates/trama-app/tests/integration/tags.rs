@@ -9,7 +9,7 @@
 
 use gpui::{Entity, Modifiers, MouseButton, VisualTestContext};
 use trama_app::TramaWindow;
-use trama_app::sidebar::{DELETE_TAG_MESSAGE, Dialog, MenuItem, Row};
+use trama_app::sidebar::{CHOOSING_TAG, DELETE_TAG_MESSAGE, Dialog, MenuItem, Row};
 use trama_app::sidebar_data::{Marks, SidebarData, ThreadRow, Times};
 use trama_app::thread_list::{self, GroupBy, ThreadListSettings};
 use trama_core::{Tag, TagColor, TagId, ThreadId, ThreadStatus, Timestamp};
@@ -299,7 +299,7 @@ fn auto_tag_applies_the_tags_the_model_chose(cx: &mut gpui::TestAppContext) {
     create(&env, "Docs", TagColor::Lime);
     let parser = create(&env, "Parser", TagColor::Orange);
     let release = std::sync::Arc::new(tokio::sync::Notify::new());
-    let json = serde_json::json!({ "tags": ["Parser"] }).to_string();
+    let json = serde_json::json!({ "name": "Parser" }).to_string();
     let mut reply = Reply::sse(
         anthropic::message_start("msg_t", 40)
             + &anthropic::text_block(0, &[&json])
@@ -308,11 +308,13 @@ fn auto_tag_applies_the_tags_the_model_chose(cx: &mut gpui::TestAppContext) {
     reply
         .body
         .insert(0, Piece::Wait(std::sync::Arc::clone(&release)));
-    let (_window, cx) = env.open(cx);
+    let (window, cx) = env.open(cx);
     env.server.side_reply(reply);
 
     open_menu(cx, thread);
     click(cx, MenuItem::AutoTag.selector());
+    open_menu(cx, thread);
+    until(cx, |cx| labels(&window, cx).contains(&CHOOSING_TAG));
     release.notify_one();
 
     until(cx, |cx| {
@@ -338,7 +340,7 @@ fn auto_tag_with_an_invalid_reply_says_why_in_a_notice(cx: &mut gpui::TestAppCon
             matches!(
                 window.sidebar().read(cx).dialog(),
                 Some(Dialog::Notice { title, message })
-                    if title == "Auto-tag Thread" && message.contains("the reply has no tags")
+                    if title == "Auto-tag Thread" && message.contains("the reply has no tag name")
             )
         })
     });

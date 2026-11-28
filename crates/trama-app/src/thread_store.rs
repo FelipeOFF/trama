@@ -51,6 +51,9 @@ pub struct Place {
     /// The projects "Add Project to Thread" offers: the others of the instance, most recently
     /// opened first.
     pub attachable: Vec<trama_runtime::AttachableProject>,
+    /// Whether the thread offers "Start Review" (L48): not a review, a merge thread or a
+    /// subagent's thread.
+    pub can_start_review: bool,
 }
 
 /// A project attached to the thread (#150): the alias the agent reaches it by, and its folder.
@@ -213,6 +216,12 @@ struct ContextRead {
 }
 
 /// The open thread.
+/// "Compact Now" under way (#151): asked during a turn, it waits for the turn to end.
+enum CompactNow {
+    AfterTurn,
+    Running { _task: Task<()> },
+}
+
 pub struct ThreadStore {
     host: Arc<Host>,
     thread: ThreadId,
@@ -259,7 +268,7 @@ pub struct ThreadStore {
     /// The use of the context window the ring shows, and "Compact Now" under way.
     context: Option<ContextUsage>,
     loading_context: Option<ContextRead>,
-    compacting: Option<Task<()>>,
+    compacting: Option<CompactNow>,
     /// The skills the Merge button can run (#153), and their search under way.
     merge_skills: MergeSkills,
     finding_merge_skills: Option<Task<()>>,
@@ -409,6 +418,13 @@ impl ThreadStore {
     }
 
     /// The thread this one is a fork of, if it is a fork.
+    /// Whether "Start Review" is offered on the thread (L48).
+    pub fn can_start_review(&self) -> bool {
+        self.place
+            .as_ref()
+            .is_none_or(|place| place.can_start_review)
+    }
+
     pub const fn fork_parent(&self) -> Option<ThreadId> {
         self.fork_parent
     }
@@ -529,14 +545,20 @@ impl ThreadStore {
         });
     }
 
-    /// Whether "Compact Now" is compacting the thread.
+    /// Whether "Compact Now" is compacting the thread, or waits for its turn to end.
     pub const fn compacting(&self) -> bool {
         self.compacting.is_some()
     }
 
-    /// "Compact Now" (#151): compacts the idle thread; a refusal shows as the thread's error.
+    /// "Compact Now" (#151): compacts the thread; during a turn it waits for the turn to end, as
+    /// the reference does, and a refusal shows as the thread's error.
     pub fn compact_now(&mut self, cx: &mut Context<Self>) {
-        if self.compacting.is_some() {
+        if self.compacting() {
+            return;
+        }
+        if self.has_open_turn() {
+            self.compacting = Some(CompactNow::AfterTurn);
+            cx.notify();
             return;
         }
         self.error = None;
@@ -545,18 +567,20 @@ impl ThreadStore {
         let compacted = self
             .host
             .spawn(async move { runtime.compact_now(thread).await });
-        self.compacting = Some(cx.spawn(async move |this, cx| {
-            let compacted = flatten(compacted.await);
-            this.update(cx, |this, cx| {
-                this.compacting = None;
-                if let Err(error) = compacted {
-                    this.fail(&error, cx);
-                }
-                this.load_context(cx);
-                cx.notify();
-            })
-            .ok();
-        }));
+        self.compacting = Some(CompactNow::Running {
+            _task: cx.spawn(async move |this, cx| {
+                let compacted = flatten(compacted.await);
+                this.update(cx, |this, cx| {
+                    this.compacting = None;
+                    if let Err(error) = compacted {
+                        this.fail(&error, cx);
+                    }
+                    this.load_context(cx);
+                    cx.notify();
+                })
+                .ok();
+            }),
+        });
         cx.notify();
     }
 
@@ -1274,6 +1298,12 @@ impl ThreadStore {
                     this.reloading = again;
                     if !again {
                         this.load_context(cx);
+                        if matches!(this.compacting, Some(CompactNow::AfterTurn))
+                            && !this.has_open_turn()
+                        {
+                            this.compacting = None;
+                            this.compact_now(cx);
+                        }
                     }
                     again
                 });
@@ -1318,6 +1348,7 @@ impl ThreadStore {
         let thread = self.thread;
         let read = self.host.spawn(async move {
             let parent = runtime.fork_parent(thread).await?;
+            let review = runtime.can_start_review(thread).await?;
             let attached = runtime
                 .thread_attachments(thread)
                 .await?
@@ -1334,6 +1365,7 @@ impl ThreadStore {
                     branch: None,
                     attached,
                     attachable,
+                    can_start_review: review,
                 };
                 return Ok::<_, RuntimeError>((place, parent));
             };
@@ -1343,6 +1375,7 @@ impl ThreadStore {
                 branch: branch(&checkout.root),
                 attached,
                 attachable,
+                can_start_review: review,
             };
             Ok((place, parent))
         });

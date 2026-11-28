@@ -308,7 +308,7 @@ async fn apply_tags_to_subthreads_gives_every_thread_below_the_tags_of_the_threa
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn auto_tag_applies_the_tags_the_model_chose_among_the_instance_tags() {
+async fn auto_tag_applies_one_tag_and_reuses_the_one_whose_name_matches() {
     let server = TestServer::start().await;
     let env = Env::new(&server).await;
     let thread = answered(&env, &server, "Fix the parser").await;
@@ -317,33 +317,38 @@ async fn auto_tag_applies_the_tags_the_model_chose_among_the_instance_tags() {
         .create_tag("Parser", TagColor::Orange)
         .await
         .unwrap();
-    let docs = env
-        .runtime
+    env.runtime
         .create_tag("Équipe", TagColor::Lime)
         .await
         .unwrap();
     let asked_before = server.side_requests().len();
-    server.side_reply(side(
-        &serde_json::json!({ "tags": ["parser", " équipe ", "PARSER", ""] }),
-    ));
+    server.side_reply(side(&serde_json::json!({ "name": " PARSER " })));
 
     let applied = env.runtime.auto_tag_thread(thread).await.unwrap();
 
-    assert_eq!(applied, [parser, docs]);
-    assert_eq!(names_of(&env.runtime, thread).await, ["Parser", "Équipe"]);
+    assert_eq!(applied, parser);
+    assert_eq!(names_of(&env.runtime, thread).await, ["Parser"]);
+    assert_eq!(env.runtime.thread_tags().await.unwrap().tags.len(), 2);
     let request = server.side_requests()[asked_before].json();
     let asked = request["messages"][0]["content"][0]["text"]
         .as_str()
         .unwrap();
-    assert!(
-        asked.contains("- Parser") && asked.contains("- Équipe"),
-        "{asked}"
-    );
+    for part in [
+        "<existing_tags",
+        "- Parser",
+        "- Équipe",
+        "<thread_title",
+        "<transcript",
+    ] {
+        assert!(asked.contains(part), "{part}: {asked}");
+    }
     assert!(asked.contains("USER: Fix the parser"), "{asked}");
+    let system = request["system"].to_string();
+    assert!(system.contains("`name`"), "{system}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn auto_tag_creates_the_first_tag_and_requires_a_conversation() {
+async fn auto_tag_creates_a_tag_with_the_least_used_color_and_requires_a_conversation() {
     let server = TestServer::start().await;
     let env = Env::new(&server).await;
     let thread = answered(&env, &server, "Fix the parser").await;
@@ -353,11 +358,15 @@ async fn auto_tag_creates_the_first_tag_and_requires_a_conversation() {
         .await
         .unwrap()
         .id;
+    env.runtime
+        .create_tag("Urgent", TagColor::Orange)
+        .await
+        .unwrap();
     let mut events = env.runtime.subscribe();
-    server.side_reply(side(&serde_json::json!({ "tags": ["Parser"] })));
+    server.side_reply(side(&serde_json::json!({ "name": "Parser" })));
     let created = env.runtime.auto_tag_thread(thread).await.unwrap();
-    assert_eq!(created[0].name, "Parser");
-    assert_eq!(created[0].color, TagColor::Orange);
+    assert_eq!(created.name, "Parser");
+    assert_eq!(created.color, TagColor::Pink, "the first color no tag has");
     assert_eq!(names_of(&env.runtime, thread).await, ["Parser"]);
     assert_eq!(events.try_recv().unwrap(), InstanceEvent::TagsChanged);
     assert_eq!(

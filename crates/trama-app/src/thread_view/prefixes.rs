@@ -52,12 +52,12 @@ impl ThreadView {
             &[]
         };
         let skills = self.skills.as_deref().unwrap_or_default();
-        Some(mention_picker::items(
-            &picker.token,
-            files,
-            &self.terminal_choices(cx),
-            skills,
-        ))
+        let mut items =
+            mention_picker::items(&picker.token, files, &self.terminal_choices(cx), skills);
+        if !self.store.read(cx).can_start_review() {
+            items.retain(|item| *item != Item::Command(Command::Review));
+        }
+        Some(items)
     }
 
     fn terminal_choices(&self, cx: &App) -> Vec<TerminalChoice> {
@@ -335,6 +335,9 @@ impl ThreadView {
             Command::Archive => self
                 .store
                 .update(cx, |_, cx| cx.emit(ThreadStoreEvent::ArchiveRequested)),
+            Command::Compact => self.compact_now(cx),
+            Command::AddProject => self.toggle_add_project_menu(window, cx),
+            Command::ChangeModel => self.toggle_model_menu(window, cx),
         }
     }
 

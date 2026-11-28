@@ -1,4 +1,4 @@
-//! Thread não lida (#138): a thread with a turn that ended after the person last opened it is
+//! Unread thread (#138): a thread with a turn that ended after the person last opened it is
 //! unread until she opens it again, and an upgrade counts the threads that exist as read.
 
 // Asserções e preparação de fixtures devem falhar imediatamente no teste.

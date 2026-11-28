@@ -648,6 +648,46 @@ async fn archiving_keeps_the_unmerged_work_and_deleting_it_asks_for_discard() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_prune_leaves_the_copy_of_a_live_fork_even_when_it_is_idle() {
+    let scene = Scene::new(isolated()).await;
+    fs::write(scene.project().join("a.txt"), "um\n").unwrap();
+    scene.server.reply(done());
+    let (origin, _) = scene.run(Prompt::text("oi")).await;
+    let fork = scene
+        .env
+        .runtime
+        .fork_thread(origin, None)
+        .await
+        .unwrap()
+        .id;
+    let copy = scene.copy(fork).await;
+    assert!(copy.exists());
+    scene.env.clock.advance(15 * 24 * 60 * 60 * 1000);
+
+    let pruned = scene.env.runtime.prune_checkouts(true).await.unwrap();
+
+    assert!(
+        pruned.iter().all(|pruned| pruned.thread != fork),
+        "the fork stays isolated: {pruned:?}"
+    );
+    assert!(
+        pruned
+            .iter()
+            .any(|pruned| pruned.thread == origin && pruned.removed)
+    );
+    assert!(copy.exists());
+    assert!(
+        scene
+            .env
+            .runtime
+            .thread_isolation(fork)
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_list_shows_each_copy_and_the_prune_removes_the_idle_ones_without_losing_work() {
     let scene = Scene::new(isolated()).await;
     fs::write(scene.project().join("a.txt"), "um\n").unwrap();
@@ -1642,7 +1682,7 @@ async fn a_remount_that_fails_leaves_the_thread_local_and_keeps_the_branch() {
     assert!(
         notices
             .iter()
-            .any(|notice| notice.contains("a thread fica em local")),
+            .any(|notice| notice.contains("The thread stays in local.")),
         "{notices:?}"
     );
     assert!(!archived(&scene, thread).await);

@@ -60,9 +60,8 @@ mod land_menu;
 mod prefixes;
 pub use attached_projects::{ADD_PROJECT_TO_THREAD, OPEN_GIT_PROJECT, REMOVE_PROJECT};
 pub use composer_bar::{
-    CHANGE_WHERE_TURNS_RUN, CLOUD_RUNNERS, COMPACT_NOW, COMPACTING, CONTEXT_UNAVAILABLE,
-    CURRENT_MACHINE, HIDE_CONTEXT_BREAKDOWN, VIEW_CONTEXT_BREAKDOWN, breakdown_rows, tokens,
-    usage_description, used_share,
+    COMPACT_NOW, COMPACTING, CONTEXT_UNAVAILABLE, HIDE_CONTEXT_BREAKDOWN, VIEW_CONTEXT_BREAKDOWN,
+    breakdown_rows, tokens, usage_description, used_share,
 };
 pub use land_menu::{
     CREATE_MERGE_SKILL, CREATE_MERGE_SKILL_DESCRIPTION, FINDING_MERGE_SKILLS, MERGE, MERGE_CHANGES,
@@ -1197,6 +1196,9 @@ impl ThreadView {
     /// Start Review (L32): opens a fork that walks through the thread's changes.
     pub fn start_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.thread_menu = None;
+        if !self.store.read(cx).can_start_review() {
+            return;
+        }
         self.store.update(cx, ThreadStore::start_review);
         window.focus(&self.editor.focus_handle(cx), cx);
         cx.notify();
@@ -2010,7 +2012,6 @@ impl ThreadView {
                     .gap_2p5()
                     .child(self.render_terminals_button(cx))
                     .child(self.render_context_ring(cx))
-                    .child(self.render_runner_selector(cx))
                     .child(muted(IconName::Chat))
                     .child(self.render_model_selector(cx))
                     .when(running && can_send, |this| {
@@ -2389,14 +2390,16 @@ impl ThreadView {
                     ),
                 )
             })
-            .child(
-                item(
-                    "thread-menu-start-review",
-                    "Start Review",
-                    Some(START_REVIEW_DESCRIPTION),
+            .when(self.store.read(cx).can_start_review(), |menu| {
+                menu.child(
+                    item(
+                        "thread-menu-start-review",
+                        "Start Review",
+                        Some(START_REVIEW_DESCRIPTION),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| this.start_review(window, cx))),
                 )
-                .on_click(cx.listener(|this, _, window, cx| this.start_review(window, cx))),
-            )
+            })
             .child(
                 item(
                     "thread-menu-create-inline-terminal",

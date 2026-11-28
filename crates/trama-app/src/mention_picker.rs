@@ -79,16 +79,32 @@ pub enum Command {
     /// Start Review.
     Review,
     Archive,
+    /// "Compact Now" (#151).
+    Compact,
+    /// "Add Project to Thread" (#150).
+    AddProject,
+    /// The model selector (#151).
+    ChangeModel,
 }
 
 impl Command {
-    pub const ALL: [Self; 3] = [Self::Fork, Self::Review, Self::Archive];
+    pub const ALL: [Self; 6] = [
+        Self::Fork,
+        Self::Review,
+        Self::Archive,
+        Self::Compact,
+        Self::AddProject,
+        Self::ChangeModel,
+    ];
 
     pub const fn name(self) -> &'static str {
         match self {
             Self::Fork => "fork",
             Self::Review => "review",
             Self::Archive => "archive",
+            Self::Compact => "compact",
+            Self::AddProject => "add-project",
+            Self::ChangeModel => "change-model",
         }
     }
 
@@ -97,6 +113,9 @@ impl Command {
             Self::Fork => "Create an isolated fork with this thread's history",
             Self::Review => "Start a review of this thread",
             Self::Archive => "Archive the current thread",
+            Self::Compact => "Compact the thread using soft compaction",
+            Self::AddProject => "Add a project to this thread",
+            Self::ChangeModel => "Open the model picker",
         }
     }
 }

@@ -51,7 +51,7 @@ pub enum RuntimeError {
     #[error("The available merge skills changed. Choose Merge again to select a skill.")]
     MergeSkillsChanged,
     /// The fork is ready, but its first prompt was refused.
-    #[error("o fork {fork} foi criado, mas o primeiro envio falhou: {source}")]
+    #[error("the fork {fork} was created, but its first prompt failed: {source}")]
     ForkPrompt {
         fork: ThreadId,
         source: Box<Self>,

@@ -116,16 +116,17 @@ impl Sidebar {
         Some((found.id, applied))
     }
 
-    /// Asks the model which tags fit the thread and applies them ("Auto-tag Thread"); a refusal
-    /// shows in a notice.
+    /// Asks the model for the tag that fits the thread and applies it ("Auto-tag Thread", L57);
+    /// the item says "Choosing a tag…" meanwhile, and a refusal shows in a notice.
     pub fn auto_tag(&mut self, thread: ThreadId, cx: &mut Context<Self>) {
         if !self.auto_tagging.insert(thread) {
             return;
         }
         let runtime = self.host.runtime().clone();
+        cx.notify();
         let done = self
             .host
-            .spawn(async move { runtime.auto_tag_thread(thread).await });
+            .spawn(async move { runtime.auto_tag_thread(thread).await.map(|_| ()) });
         cx.spawn(async move |this, cx| {
             let result = done.await;
             this.update(cx, |this, cx| {

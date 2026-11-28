@@ -42,9 +42,9 @@ pub use host::Host;
 pub use sidebar::Sidebar;
 pub use thread_store::ThreadStore;
 pub use thread_view::{
-    CHANGE_WHERE_TURNS_RUN, CLOUD_RUNNERS, COMPACT_NOW, COMPACTING, CONTEXT_UNAVAILABLE,
-    CURRENT_MACHINE, FORK_INTRODUCTION, FORK_INTRODUCTION_TITLE, HIDE_CONTEXT_BREAKDOWN,
-    ThreadView, VIEW_CONTEXT_BREAKDOWN, breakdown_rows, tokens, usage_description, used_share,
+    COMPACT_NOW, COMPACTING, CONTEXT_UNAVAILABLE, FORK_INTRODUCTION, FORK_INTRODUCTION_TITLE,
+    HIDE_CONTEXT_BREAKDOWN, ThreadView, VIEW_CONTEXT_BREAKDOWN, breakdown_rows, tokens,
+    usage_description, used_share,
 };
 pub use vim_mode::set_vim_mode;
 pub use window::TramaWindow;
@@ -94,7 +94,6 @@ mod app_actions {
             /// Opens the picker for adding a project to the current thread.
             AddProject,
             ToggleModelSelector,
-            ToggleRunnerSelector,
             /// Keeps the selected text of the conversation as a highlight of the thread.
             HighlightSelection,
             /// Keeps the selected text of the conversation as a highlight, with a note.
@@ -130,7 +129,7 @@ pub use app_actions::{
 };
 use app_actions::{
     FocusNextRequestField, FocusPreviousRequestField, MentionPickerDismissOnNav, SubmitRequestForm,
-    ToggleModelSelector, ToggleRunnerSelector,
+    ToggleModelSelector,
 };
 
 /// Any error of the app's start-up.
@@ -278,7 +277,6 @@ fn app_bindings() -> Vec<KeyBinding> {
             SendMessageToFork,
             Some("SendMessageWithEnter > Editor"),
         ),
-        KeyBinding::new("alt-enter", OpenLinkAtCursor, Some("ThreadView > Editor")),
         // "Add Project to Thread", as the reference's in its `ThreadView` context (#150).
         KeyBinding::new(
             secondary("cmd-shift-a", "ctrl-shift-a"),
@@ -311,19 +309,12 @@ fn app_bindings() -> Vec<KeyBinding> {
     bindings
 }
 
-fn composer_selector_bindings() -> [KeyBinding; 2] {
-    [
-        KeyBinding::new(
-            secondary("cmd-alt-/", "ctrl-alt-/"),
-            ToggleModelSelector,
-            Some("ThreadView"),
-        ),
-        KeyBinding::new(
-            secondary("cmd-alt-.", "ctrl-alt-."),
-            ToggleRunnerSelector,
-            Some("ThreadView"),
-        ),
-    ]
+fn composer_selector_bindings() -> [KeyBinding; 1] {
+    [KeyBinding::new(
+        secondary("cmd-alt-/", "ctrl-alt-/"),
+        ToggleModelSelector,
+        Some("ThreadView"),
+    )]
 }
 
 /// The mention picker's keys, as the reference's (#147).
