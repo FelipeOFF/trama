@@ -31,6 +31,7 @@ mod compact_model_hooks;
 mod compaction;
 mod composer_bar;
 mod config_instruction_hooks;
+mod context_menu;
 mod declared_agents;
 mod default_model;
 mod edit_message;

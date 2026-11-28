@@ -59,6 +59,9 @@ pub enum CompactionContent {
         removed: Vec<RemovedCall>,
         truncated: Vec<TruncatedCall>,
     },
+    /// Soft compaction (#168): the messages through the marker stay literal, and the old tool
+    /// results it trimmed keep only their head. No model wrote it.
+    Soft { truncated: Vec<TruncatedCall> },
 }
 
 impl CompactionContent {
@@ -75,6 +78,7 @@ impl CompactionContent {
                 ..
             } => CompactionMethod::Responses,
             Self::Jev { .. } => CompactionMethod::Jev,
+            Self::Soft { .. } => CompactionMethod::Soft,
         }
     }
 
@@ -91,7 +95,8 @@ impl CompactionContent {
                 native: NativeCompaction::Responses { .. },
                 ..
             }
-            | Self::Jev { .. } => None,
+            | Self::Jev { .. }
+            | Self::Soft { .. } => None,
         }
     }
 
@@ -101,7 +106,7 @@ impl CompactionContent {
             Self::Native {
                 response_prefix, ..
             } => *response_prefix,
-            Self::Summary { .. } | Self::Jev { .. } => 0,
+            Self::Summary { .. } | Self::Jev { .. } | Self::Soft { .. } => 0,
         }
     }
 }
@@ -109,9 +114,11 @@ impl CompactionContent {
 /// Versões: a v2 guarda o `response_prefix` da compactação nativa; a v3 aceita o marcador do Jev.
 /// Nada muda no JSON das anteriores: a v3 sobe para um binário que não conhece o Jev recusar o
 /// marcador como mais novo, em vez de lê-lo como inválido.
+///
+/// Version 4 accepts the soft compaction marker (#168), for the same reason as version 3.
 impl Evolving for CompactionContent {
     const KIND: &'static str = "compaction_content";
-    const CURRENT: u32 = 3;
+    const CURRENT: u32 = 4;
     const STEPS: &'static [Step] = &[
         Step {
             from: 1,
@@ -119,6 +126,10 @@ impl Evolving for CompactionContent {
         },
         Step {
             from: 2,
+            evolve: Ok,
+        },
+        Step {
+            from: 3,
             evolve: Ok,
         },
     ];
@@ -136,6 +147,8 @@ pub enum CompactionMethod {
     Responses,
     /// O fast-jev-compaction, que tira da thread as tool calls que não importam mais.
     Jev,
+    /// Soft compaction, which trims old tool results without asking a model (#168).
+    Soft,
 }
 
 impl CompactionMethod {
@@ -146,6 +159,7 @@ impl CompactionMethod {
             Self::Anthropic => "anthropic",
             Self::Responses => "responses",
             Self::Jev => "jev",
+            Self::Soft => "soft",
         }
     }
 }

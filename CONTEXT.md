@@ -228,6 +228,10 @@ Uma atualização de um agente externo que muda o conteúdo externo do turno, co
 Trocar o começo de uma thread, no que o provider recebe, por uma versão menor quando ela chega perto do limite de contexto do modelo: um resumo, ou as mesmas mensagens sem as tool calls que não importam mais. O transcript guardado não muda.
 _Avoid_: Compactação (sozinha, que também nomeia a da árvore), resumo
 
+**Compactação suave**:
+A compactação da thread sem request ao modelo: os resultados antigos de tools ficam só com o começo, e as mensagens da pessoa e do agente ficam todas. É o "Soft Compaction" do menu do anel de contexto e o método `soft` da `compaction.method`.
+_Avoid_: Soft compaction, compactação leve
+
 **Transcript**:
 A sequência de turnos e mensagens de uma thread.
 _Avoid_: Histórico

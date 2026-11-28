@@ -6,6 +6,9 @@
 //! `PostCompact` hooks fire with `trigger: "manual"`, and a `PreCompact` block stops it. The
 //! marker goes on the thread's last turn, and the next turn opens from it: it fires the
 //! `SessionStart` with `compact` and resends the state blocks, as the round after a compaction.
+//!
+//! "Soft Compaction" (#168) is the same, with soft compaction alone: no model request, and
+//! nothing to compact when no old tool result is long enough to trim.
 
 use std::path::{Path, PathBuf};
 
@@ -18,6 +21,7 @@ use trama_db::DbError;
 use trama_hooks::{Firing, Outcome};
 use trama_llm::CancellationToken;
 
+use super::soft::{NOTHING_TO_TRIM, Soft};
 use super::{Compacted, Job, Measured, Method, Summary, cut, flatten, view};
 use crate::instance_events::InstanceEvent;
 use crate::model::{self, TurnModel};
@@ -63,10 +67,34 @@ fn because(reason: &str) -> String {
     }
 }
 
+/// Which compaction the person asked for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    /// "Compact Now": the method of the settings, with the summary when it does not compact.
+    Now,
+    /// "Soft Compaction": soft compaction alone.
+    Soft,
+}
+
 impl Runtime {
     /// Compacts the thread now ("Compact Now", #151) and tells how. The thread needs to be idle,
     /// on a provider, with messages the last marker does not cover yet.
     pub async fn compact_now(&self, thread: ThreadId) -> Result<CompactionMethod, RuntimeError> {
+        self.compact_idle(thread, Asked::Now).await
+    }
+
+    /// Compacts the thread now with soft compaction ("Soft Compaction", #168), without a model
+    /// request: the old tool results keep their head, and the messages stay. It is refused as
+    /// "Compact Now" is, and with nothing to compact when no old result is long enough to trim.
+    pub async fn soft_compact(&self, thread: ThreadId) -> Result<CompactionMethod, RuntimeError> {
+        self.compact_idle(thread, Asked::Soft).await
+    }
+
+    async fn compact_idle(
+        &self,
+        thread: ThreadId,
+        asked: Asked,
+    ) -> Result<CompactionMethod, RuntimeError> {
         let inner = &self.inner;
         let Some(_claim) = inner.sessions.claim_compaction(thread) else {
             return Err(CompactNowRefusal::Compacting.into());
@@ -80,12 +108,15 @@ impl Runtime {
         )
         .await?;
         let ready = ready(inner, thread, workspace_root.as_deref()).await?;
-        let jev =
-            super::CompactionSettings::read(&ready.settings)?.jev(inner.providers.credentials());
+        let chosen: Option<Box<dyn Method>> = match asked {
+            Asked::Now => super::CompactionSettings::read(&ready.settings)?
+                .first(inner.providers.credentials()),
+            Asked::Soft => Some(Box::new(Soft)),
+        };
         let cancel = CancellationToken::new();
-        let first = jev
+        let first = chosen
             .as_ref()
-            .map_or(CompactionMethod::Summary, Method::method);
+            .map_or(CompactionMethod::Summary, |method| method.method());
         let instructions = match &hooks {
             Some(hooks) => pre_compact(hooks, first, &cancel).await?,
             None => None,
@@ -99,7 +130,9 @@ impl Runtime {
             conversation: None,
             long_context: None,
         };
-        let (method, compacted) = compact_with_fallback(inner, jev.as_ref(), job).await?;
+        let fallback = asked == Asked::Now;
+        let (method, compacted) =
+            compact_with_fallback(inner, chosen.as_deref(), fallback, job).await?;
         let marker = record(inner, thread, ready.through, ready.version, compacted).await?;
         if let Some(hooks) = &hooks {
             let mut fields = Map::new();
@@ -115,17 +148,21 @@ impl Runtime {
     }
 }
 
+/// Compacts with the chosen method and, when it does not compact and `fallback` allows, with the
+/// summary.
 async fn compact_with_fallback<'a>(
     inner: &Inner,
-    jev: Option<&super::Jev>,
+    chosen: Option<&dyn Method>,
+    fallback: bool,
     job: impl Fn() -> Job<'a>,
 ) -> Result<(CompactionMethod, Compacted), RuntimeError> {
-    if let Some(jev) = jev {
-        let compacted = billed(inner, jev, job()).await?;
-        if let Compacted::Failed { message, .. } = &compacted {
-            tracing::info!(%message, "jev did not compact; the summary does");
-        } else {
-            return Ok((jev.method(), compacted));
+    if let Some(chosen) = chosen {
+        let compacted = billed(inner, chosen, job()).await?;
+        match &compacted {
+            Compacted::Failed { message, .. } if fallback => {
+                tracing::info!(%message, method = chosen.method().as_str(), "the method did not compact; the summary does");
+            }
+            _ => return Ok((chosen.method(), compacted)),
         }
     }
     Ok((Summary.method(), billed(inner, &Summary, job()).await?))
@@ -256,6 +293,9 @@ async fn record(
         Compacted::Done {
             content, measured, ..
         } => (content, measured),
+        Compacted::Failed { message, .. } if message == NOTHING_TO_TRIM => {
+            return Err(CompactNowRefusal::NothingToCompact.into());
+        }
         Compacted::Failed { message, .. } => {
             return Err(CompactNowRefusal::Failed { message }.into());
         }

@@ -19,6 +19,7 @@ mod hooks;
 mod jev;
 mod manual;
 mod settings;
+mod soft;
 mod summary;
 mod trigger;
 mod view;
@@ -42,9 +43,9 @@ use crate::usage::{self, Requested};
 use crate::{RuntimeError, TurnEvent};
 
 pub use context::{ContextBreakdown, ContextUsage};
-pub use jev::{JEV_SETTING, Jev};
+pub use jev::JEV_SETTING;
 pub use manual::CompactNowRefusal;
-pub use settings::{CompactionSettings, METHOD_SETTING, SummaryRequest};
+pub use settings::{AUTOMATIC_SETTING, CompactionSettings, METHOD_SETTING, SummaryRequest};
 pub use summary::{Summary, fitted};
 pub use view::View;
 
@@ -163,8 +164,8 @@ pub struct Compactor {
     compact_at: Option<u64>,
     /// A janela útil do modelo, quando o catálogo dá a janela.
     usable: Option<u64>,
-    /// O Jev, quando as settings o põem no lugar do método da referência (H25).
-    jev: Option<Jev>,
+    /// The method the settings put before the reference's: Jev (H25) or soft compaction (#168).
+    first: Option<Box<dyn Method>>,
     /// Se o resumo pode continuar a conversa da rodada (J35): o modo `conversation` num provider
     /// sem compactação nativa.
     continues: bool,
@@ -212,9 +213,13 @@ impl Compactor {
             .flatten();
         Self {
             native: NativeApi::of(provider, &model.model),
-            compact_at: trigger::compact_at(&model.model),
+            // Without the automatic compaction, the request does not compact at the trigger.
+            compact_at: settings
+                .automatic
+                .then(|| trigger::compact_at(&model.model))
+                .flatten(),
             usable: trigger::usable_window(&model.model),
-            jev: settings.jev(context.inner.providers.credentials()),
+            first: settings.first(context.inner.providers.credentials()),
             continues: settings.summary_request == SummaryRequest::Conversation
                 && !NativeApi::in_provider(provider),
             long_context,
@@ -241,9 +246,9 @@ impl Compactor {
         let (messages, compactions) = flatten(transcript);
         let through = messages.last().map(|message| message.id);
         let mut pass = Pass::new(messages, compactions, self.native, &build);
-        let reference = match &self.jev {
-            Some(jev) => match self
-                .jev_pass(context, model, jev, &mut pass, &build)
+        let reference = match &self.first {
+            Some(first) => match self
+                .jev_pass(context, model, first.as_ref(), &mut pass, &build)
                 .await?
             {
                 Plan::Jev => false,
@@ -270,7 +275,7 @@ impl Compactor {
         &self,
         context: &TurnContext,
         model: &TurnModel,
-        jev: &Jev,
+        jev: &dyn Method,
         pass: &mut Pass,
         build: &Build<'_>,
     ) -> Result<Plan, RuntimeError> {
@@ -282,8 +287,10 @@ impl Compactor {
                 // Sem nada a trocar, como no Jev que compactou, a referência não entra.
                 Ran::Compacted | Ran::Skipped => Plan::Jev,
                 Ran::Failed(message) => {
-                    tracing::info!(%message, "jev compaction fell back to the reference method");
-                    context.notify(TurnEvent::JevFallback { message });
+                    tracing::info!(%message, method = jev.method().as_str(), "compaction fell back to the reference method");
+                    if jev.method() == CompactionMethod::Jev {
+                        context.notify(TurnEvent::JevFallback { message });
+                    }
                     Plan::Reference
                 }
                 Ran::Cancelled => Plan::Cancelled,

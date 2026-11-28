@@ -250,6 +250,11 @@ fn compaction_text(compaction: &Compaction) -> String {
         .flatten()
         .collect::<Vec<_>>()
         .join("\n"),
+        CompactionContent::Soft { truncated } => calls_line(
+            "truncadas",
+            truncated.iter().map(|call| (&call.tool, &call.tool_use_id)),
+        )
+        .unwrap_or_default(),
         content => content
             .readable_summary()
             .map_or("(resumo cifrado pela OpenAI)", str::trim_end)
@@ -329,6 +334,7 @@ fn message_json(message: &Message) -> Value {
 fn compaction_json(compaction: &Compaction) -> Value {
     let (removed, truncated) = match &compaction.content {
         CompactionContent::Jev { removed, truncated } => (json!(removed), json!(truncated)),
+        CompactionContent::Soft { truncated } => (json!([]), json!(truncated)),
         _ => (json!([]), json!([])),
     };
     json!({

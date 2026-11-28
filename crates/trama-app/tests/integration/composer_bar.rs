@@ -5,10 +5,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use gpui::{Entity, Focusable as _, Modifiers, VisualTestContext};
+use serde_json::json;
 use trama_app::{ThreadView, TramaWindow};
 use trama_core::ThreadId;
 
-use crate::common::{Env, Reply, answer, anthropic, bounds, held, shows, until};
+use crate::common::{Env, Reply, answer, anthropic, bounds, held, shows, tool_use_block, until};
 
 /// Opens the thread from the sidebar and waits for its transcript.
 fn open_thread(
@@ -151,12 +152,15 @@ fn the_ring_shows_the_last_request_and_compact_now_lowers_it(cx: &mut gpui::Test
         "{share:?}"
     );
     click(cx, "context-usage-trigger");
-    assert!(shows(cx, "context-usage-description".to_owned()));
+    assert!(shows(cx, "context-usage-numbers".to_owned()));
     assert!(!shows(cx, "context-breakdown".to_owned()));
     click(cx, "context-breakdown-toggle");
     until(cx, |cx| shows(cx, "context-breakdown".to_owned()));
     assert!(shows(cx, "context-breakdown-User Messages".to_owned()));
-    assert!(shows(cx, "context-breakdown-Compaction".to_owned()));
+    assert!(
+        !shows(cx, "context-breakdown-Compaction".to_owned()),
+        "a category without bytes has no row"
+    );
     assert!(view.read_with(cx, |view, _| view.shows_context_breakdown()));
 
     env.server
@@ -301,4 +305,175 @@ fn typing_in_the_selector_filters_the_models_and_enter_chooses_the_first(
     cx.simulate_input("nothing like it");
     until(cx, |cx| shows(cx, "model-no-matches".to_owned()));
     assert!(!shows(cx, "model-source-anthropic".to_owned()));
+}
+
+/// A call of the model to the tool.
+fn call(id: &str, tool: &str, input: &serde_json::Value) -> Reply {
+    Reply::sse(
+        anthropic::message_start("msg_1", 10)
+            + &tool_use_block(0, id, tool, input)
+            + &anthropic::message_end("tool_use", 5),
+    )
+}
+
+/// A thread whose model read a long file and then listed four folders, so the long result is old
+/// enough for soft compaction.
+fn worked(env: &Env) -> ThreadId {
+    let line = format!("{}\n", "x".repeat(99));
+    std::fs::write(env.project().join("big.txt"), line.repeat(130)).unwrap();
+    env.server.reply(call(
+        "toolu_read",
+        "read_file",
+        &json!({ "path": "big.txt" }),
+    ));
+    for list in 1..=4 {
+        let folder = format!("folder{list}");
+        std::fs::create_dir_all(env.project().join(&folder)).unwrap();
+        env.server.reply(call(
+            &format!("toolu_list_{list}"),
+            "list_directory",
+            &json!({ "path": folder }),
+        ));
+    }
+    env.server.reply(read("Read it.", 300_000));
+    env.answered("Read big.txt")
+}
+
+fn conversation_requests(env: &Env) -> usize {
+    env.server
+        .requests()
+        .iter()
+        .filter(|request| request.path == "/v1/messages")
+        .count()
+}
+
+#[gpui::test]
+fn the_menu_shows_the_bar_the_trigger_and_the_breakdown_by_tool(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    let thread = worked(&env);
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, thread, cx);
+    until(cx, |cx| used(&view, cx).is_some());
+
+    click(cx, "context-usage-trigger");
+
+    for part in [
+        "context-usage-bar",
+        "context-usage-bar-fill",
+        "context-usage-marker",
+        "context-usage-numbers",
+        "context-compact-at",
+        "bottom-bar-compact-now",
+        "bottom-bar-soft-compaction",
+        "bottom-bar-auto-compaction-check",
+    ] {
+        assert!(shows(cx, part.to_owned()), "{part}");
+    }
+    let usage = view.read_with(cx, |view, cx| {
+        view.store().read(cx).context_usage().cloned().unwrap()
+    });
+    assert_eq!(usage.compact_at, Some(750_000));
+    assert_eq!(trama_app::trigger_share(&usage), Some(0.75));
+    let rows = trama_app::breakdown_rows(&usage.breakdown);
+    let names: Vec<&str> = rows.iter().map(|row| row.name.as_str()).collect();
+    assert!(
+        rows.windows(2).all(|pair| pair[0].bytes >= pair[1].bytes),
+        "the largest first: {names:?}"
+    );
+    assert!(!names.contains(&"Compaction"), "{names:?}");
+    let outputs = rows.iter().find(|row| row.name == "Tool Outputs").unwrap();
+    let tools: Vec<&str> = outputs
+        .tools
+        .iter()
+        .map(|tool| tool.name.as_str())
+        .collect();
+    assert_eq!(tools, ["read_file", "list_directory"]);
+    let total: f32 = rows.iter().map(|row| row.share).sum();
+    assert!((total - 1.).abs() < 0.001, "{total}");
+
+    click(cx, "context-breakdown-toggle");
+
+    until(cx, |cx| shows(cx, "context-breakdown".to_owned()));
+    for part in [
+        "context-breakdown-Tool Outputs",
+        "context-breakdown-tool-read_file",
+        "context-breakdown-tool-list_directory",
+        "context-breakdown-User Messages",
+        "context-usage-bar-Tool Outputs",
+        "context-usage-bar-User Messages",
+    ] {
+        assert!(shows(cx, part.to_owned()), "{part}");
+    }
+    assert!(!shows(cx, "context-usage-bar-fill".to_owned()));
+    assert_eq!(trama_app::byte_size(1_945), "1.9KB");
+    assert_eq!(trama_app::byte_size(512), "512B");
+    assert_eq!(trama_app::byte_size(3 * 1024 * 1024), "3.0MB");
+    assert_eq!(trama_app::percent(0.364), "36.4%");
+}
+
+#[gpui::test]
+fn soft_compaction_trims_without_a_request_and_automatic_compaction_toggles_the_setting(
+    cx: &mut gpui::TestAppContext,
+) {
+    let env = Env::new();
+    let thread = worked(&env);
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, thread, cx);
+    until(cx, |cx| used(&view, cx).is_some());
+    let tool_outputs = |view: &Entity<ThreadView>, cx: &VisualTestContext| {
+        view.read_with(cx, |view, cx| {
+            view.store()
+                .read(cx)
+                .context_usage()
+                .map(|usage| usage.breakdown.tool_output_bytes())
+        })
+    };
+    let before = tool_outputs(&view, cx).unwrap();
+    let requests = conversation_requests(&env);
+
+    click(cx, "context-usage-trigger");
+    click(cx, "bottom-bar-soft-compaction");
+
+    until(cx, |cx| {
+        tool_outputs(&view, cx).is_some_and(|bytes| bytes < before)
+            && !view.read_with(cx, |view, cx| view.store().read(cx).compacting())
+    });
+    assert_eq!(conversation_requests(&env), requests, "no model request");
+    click(cx, "bottom-bar-soft-compaction");
+    until(cx, |cx| shows(cx, "thread-error".to_owned()));
+    assert_eq!(
+        view.read_with(cx, |view, cx| view
+            .store()
+            .read(cx)
+            .error()
+            .map(str::to_owned))
+            .as_deref(),
+        Some("There are no messages available to compact.")
+    );
+
+    let automatic = |env: &Env| {
+        let text = std::fs::read_to_string(env.settings_file()).unwrap_or_default();
+        serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|settings| settings["compaction"]["automatic"].as_bool())
+    };
+    click(cx, "bottom-bar-auto-compaction");
+    until(cx, |cx| {
+        !shows(cx, "bottom-bar-auto-compaction-check".to_owned())
+    });
+    assert_eq!(automatic(&env), Some(false));
+    until(cx, |cx| {
+        view.read_with(cx, |view, cx| {
+            view.store()
+                .read(cx)
+                .context_usage()
+                .is_some_and(|usage| !usage.automatic)
+        })
+    });
+
+    click(cx, "bottom-bar-auto-compaction");
+    until(cx, |cx| {
+        shows(cx, "bottom-bar-auto-compaction-check".to_owned())
+    });
+    assert_eq!(automatic(&env), Some(true));
 }

@@ -233,8 +233,8 @@ pub use assets::IMAGE_UNREADABLE;
 pub use attached_projects::AttachableProject;
 pub use claude_agent::PROVIDER as CLAUDE_AGENT;
 pub use compaction::{
-    CompactNowRefusal, ContextBreakdown, ContextUsage, JEV_SETTING,
-    METHOD_SETTING as COMPACTION_METHOD_SETTING,
+    AUTOMATIC_SETTING as AUTOMATIC_COMPACTION_SETTING, CompactNowRefusal, ContextBreakdown,
+    ContextUsage, JEV_SETTING, METHOD_SETTING as COMPACTION_METHOD_SETTING,
 };
 pub use credentials::{KEY_FILE_VAR, KeyFile};
 pub use error::RuntimeError;

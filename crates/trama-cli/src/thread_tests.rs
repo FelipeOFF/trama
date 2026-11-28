@@ -311,6 +311,46 @@ fn a_jev_marker_shows_the_calls_it_removed_and_truncated() {
 }
 
 #[test]
+fn a_soft_marker_shows_the_results_it_trimmed() {
+    let mut shown = transcript(
+        TurnState::Completed {
+            stop: trama_core::StopReason::EndTurn,
+        },
+        vec![(
+            Role::User,
+            vec![ContentBlock::Text {
+                text: "Oi".to_owned(),
+            }],
+        )],
+    );
+    let record = &mut shown.turns[0];
+    let prompt = record.messages[0].id;
+    let soft = CompactionContent::Soft {
+        truncated: vec![TruncatedCall {
+            tool_use_id: "toolu_3".to_owned(),
+            tool: "terminal".to_owned(),
+            content: "cabeça\n[Trimmed by soft compaction]".to_owned(),
+        }],
+    };
+    record.compactions = vec![marker(&record.turn, prompt, soft)];
+
+    let text = transcript_text(&shown, None);
+    let json = transcript_json(&shown);
+
+    assert!(
+        text.ends_with(
+            "── compactação · suave · os requests seguintes partem daqui\n\
+             truncadas: terminal (toolu_3)\n"
+        ),
+        "{text}"
+    );
+    let marker = &json["turns"][0]["compactions"][0];
+    assert_eq!(marker["method"], "soft");
+    assert_eq!(marker["removed"], json!([]));
+    assert_eq!(marker["truncated"][0]["tool"], "terminal");
+}
+
+#[test]
 fn a_marker_over_an_earlier_turn_opens_its_turn_and_a_cipher_is_not_shown() {
     let mut shown = transcript(
         TurnState::Completed {

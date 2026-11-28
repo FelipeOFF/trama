@@ -259,8 +259,17 @@ struct ContextRead {
 /// The open thread.
 /// "Compact Now" under way (#151): asked during a turn, it waits for the turn to end.
 enum CompactNow {
-    AfterTurn,
+    AfterTurn(Compaction),
     Running { _task: Task<()> },
+}
+
+/// The compaction the ring's menu asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Compaction {
+    /// "Compact Now" (#151), with the method of the settings.
+    Now,
+    /// "Soft Compaction" (#168), with no model request.
+    Soft,
 }
 
 pub struct ThreadStore {
@@ -590,20 +599,32 @@ impl ThreadStore {
     /// "Compact Now" (#151): compacts the thread; during a turn it waits for the turn to end, as
     /// the reference does, and a refusal shows as the thread's error.
     pub fn compact_now(&mut self, cx: &mut Context<Self>) {
+        self.compact(Compaction::Now, cx);
+    }
+
+    /// "Soft Compaction" (#168): trims the old tool results now, as "Compact Now" otherwise does.
+    pub fn soft_compact(&mut self, cx: &mut Context<Self>) {
+        self.compact(Compaction::Soft, cx);
+    }
+
+    fn compact(&mut self, compaction: Compaction, cx: &mut Context<Self>) {
         if self.compacting() {
             return;
         }
         if self.has_open_turn() {
-            self.compacting = Some(CompactNow::AfterTurn);
+            self.compacting = Some(CompactNow::AfterTurn(compaction));
             cx.notify();
             return;
         }
         self.error = None;
         let runtime = self.host.runtime().clone();
         let thread = self.thread;
-        let compacted = self
-            .host
-            .spawn(async move { runtime.compact_now(thread).await });
+        let compacted = self.host.spawn(async move {
+            match compaction {
+                Compaction::Now => runtime.compact_now(thread).await,
+                Compaction::Soft => runtime.soft_compact(thread).await,
+            }
+        });
         self.compacting = Some(CompactNow::Running {
             _task: cx.spawn(async move |this, cx| {
                 let compacted = compacted.await;
@@ -615,7 +636,7 @@ impl ThreadStore {
                             trama_runtime::CompactNowRefusal::TurnRunning
                         )))
                     ) {
-                        this.compacting = Some(CompactNow::AfterTurn);
+                        this.compacting = Some(CompactNow::AfterTurn(compaction));
                         this.reload(cx);
                         return;
                     }
@@ -1362,11 +1383,11 @@ impl ThreadStore {
                     this.reloading = again;
                     if !again {
                         this.load_context(cx);
-                        if matches!(this.compacting, Some(CompactNow::AfterTurn))
+                        if let Some(CompactNow::AfterTurn(compaction)) = this.compacting
                             && !this.has_open_turn()
                         {
                             this.compacting = None;
-                            this.compact_now(cx);
+                            this.compact(compaction, cx);
                         }
                     }
                     again

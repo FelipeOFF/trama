@@ -119,6 +119,7 @@ fn start(content: &CompactionContent, api: Option<NativeApi>) -> Option<Start<'_
         CompactionContent::Jev { removed, truncated } => {
             return Some(Start::Edit(removed, truncated));
         }
+        CompactionContent::Soft { truncated } => return Some(Start::Edit(&[], truncated)),
     };
     Some(Start::Replace(replacement))
 }

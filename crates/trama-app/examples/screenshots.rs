@@ -1512,9 +1512,10 @@ fn attached_project_screens(
     Ok(())
 }
 
-/// The screenshots of the composer bar's controls (#151): the ring's menu with the breakdown of
-/// the context and the model selector with the catalog; the runner selector stays out (L64). The
-/// open thread's last request is recorded with a large input, as a long thread's.
+/// The screenshots of the composer bar's controls (#151): the ring's menu, with the bar of the
+/// use and its trigger, then with the breakdown of the context by category and by tool (#168),
+/// and the model selector with the catalog; the runner selector stays out (L64). The open
+/// thread's last request is recorded with a large input, as a long thread's.
 fn composer_bar_screens(
     cx: &mut VisualTestAppContext,
     window: WindowHandle<TramaWindow>,
@@ -1551,7 +1552,6 @@ fn composer_bar_screens(
                 view.store()
                     .update(cx, trama_app::ThreadStore::load_context);
                 view.toggle_context_menu(cx);
-                view.toggle_context_breakdown(cx);
                 let _ = native;
             });
         }
@@ -1566,6 +1566,13 @@ fn composer_bar_screens(
         })
     })?;
     save(cx, window, &out.join("context-menu.png"))?;
+    window.update(cx, |window, _, cx| {
+        if let Some(view) = view(window) {
+            view.update(cx, trama_app::ThreadView::toggle_context_breakdown);
+        }
+    })?;
+    wait(cx, window, |_, _| true)?;
+    save(cx, window, &out.join("context-breakdown.png"))?;
     window.update(cx, |window, native, cx| {
         if let Some(view) = view(window) {
             view.update(cx, |view, cx| {

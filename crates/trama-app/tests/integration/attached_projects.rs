@@ -246,10 +246,12 @@ fn the_arrows_scroll_the_selected_project_into_view(cx: &mut gpui::TestAppContex
     assert!(bounds(cx, last.clone()).top() >= list.bottom());
 
     cx.simulate_keystrokes("down ".repeat(18).trim_end());
-    let list = bounds(cx, "search-menu-rows".to_owned());
-    let selected = bounds(cx, last);
-    assert!(selected.top() >= list.top());
-    assert!(selected.bottom() <= list.bottom());
+    // The list scrolls on a later frame, which a loaded machine draws late.
+    until(cx, |cx| {
+        let list = bounds(cx, "search-menu-rows".to_owned());
+        let selected = bounds(cx, last.clone());
+        selected.top() >= list.top() && selected.bottom() <= list.bottom()
+    });
     cx.simulate_keystrokes("enter");
     until(cx, |cx| shows(cx, "bar-attached-project-first".to_owned()));
     assert_eq!(attached(&env, thread), [first]);

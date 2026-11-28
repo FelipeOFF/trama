@@ -187,16 +187,8 @@ async fn the_use_is_the_last_request_with_its_answer_split_by_what_it_carries() 
     let parts = usage.breakdown;
     assert!(parts.user_messages > 0, "{parts:?}");
     assert!(parts.assistant_prose > 0, "{parts:?}");
+    assert!(parts.system_prompt > 0, "{parts:?}");
     assert_eq!(parts.compaction, 0);
-    assert_eq!(
-        parts.system_and_tools
-            + parts.user_messages
-            + parts.assistant_prose
-            + parts.tool_inputs
-            + parts.tool_outputs
-            + parts.thinking,
-        32_000
-    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

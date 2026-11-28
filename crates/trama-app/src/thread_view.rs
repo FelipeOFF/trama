@@ -68,8 +68,9 @@ pub use attached_projects::{
     ADD_PROJECT_TO_THREAD, NO_PROJECTS_FOUND, OPEN_GIT_PROJECT, REMOVE_PROJECT, SEARCH_PROJECTS,
 };
 pub use composer_bar::{
-    COMPACT_NOW, COMPACTING, CONTEXT_UNAVAILABLE, HIDE_CONTEXT_BREAKDOWN, VIEW_CONTEXT_BREAKDOWN,
-    breakdown_rows, tokens, usage_description, used_share,
+    AUTOMATIC_COMPACTION, BreakdownRow, COMPACT_AT, COMPACT_NOW, COMPACTING, CONTEXT_UNAVAILABLE,
+    HIDE_CONTEXT_BREAKDOWN, SOFT_COMPACTION, VIEW_CONTEXT_BREAKDOWN, breakdown_rows, byte_size,
+    percent, tokens, trigger_share, usage_description, used_share,
 };
 use drawings::{Drawings, ShownDrawing, drawing_keys, render_drawing};
 pub use edit_prompt::{EDIT_WARNING, EDIT_WARNING_TITLE};

@@ -2,15 +2,17 @@
 //! `render_bottom_bar_context_window` and `ModelSelector`.
 //!
 //! - The ring is the use of the model's context window, from the usage of the thread's last
-//!   request; its menu has "Compact Now" and "View Context Breakdown".
+//!   request. Its menu (#168) has the bar of the use with the trigger's marker, the numbers,
+//!   "View Context Breakdown" with what the request carries by category and by tool, "Compact
+//!   Now", "Soft Compaction" and "Automatic Compaction".
 //! - The model selector lists the models of the providers and of the external agents in one
 //!   menu, with a search (#160); the one chosen runs the next turn.
 //!
 //! The runner selector stays out until the remote runner of the account and server milestone
 //! (L64).
 
-use gpui::{AnyElement, PathBuilder, anchored, canvas, deferred, point};
-use trama_runtime::{CLAUDE_AGENT, ContextUsage};
+use gpui::{AnyElement, PathBuilder, Stateful, anchored, canvas, deferred, point, relative};
+use trama_runtime::{CLAUDE_AGENT, ContextBreakdown, ContextUsage};
 use ui::prelude::*;
 use ui::{ButtonLike, PopoverMenu, PopoverMenuHandle, Tooltip};
 
@@ -28,6 +30,23 @@ pub const COMPACT_NOW: &str = "Compact Now";
 pub const COMPACTING: &str = "Compacting";
 pub const VIEW_CONTEXT_BREAKDOWN: &str = "View Context Breakdown";
 pub const HIDE_CONTEXT_BREAKDOWN: &str = "Hide Context Breakdown";
+pub const SOFT_COMPACTION: &str = "Soft Compaction";
+pub const AUTOMATIC_COMPACTION: &str = "Automatic Compaction";
+pub const COMPACT_AT: &str = "Compact at";
+
+/// The width of the ring's menu, as print 19.
+const MENU_WIDTH: f32 = 352.;
+
+/// The colors of the categories of the breakdown, as prints 19 and 20; the reference's colors of
+/// the thinking blocks and of the compaction were not in a print.
+const SYSTEM_PROMPT_COLOR: u32 = 0x00a0_a4aa;
+const TOOL_DEFINITIONS_COLOR: u32 = 0x005b_63c9;
+const USER_MESSAGES_COLOR: u32 = 0x00c4_a07a;
+const ASSISTANT_PROSE_COLOR: u32 = 0x00b7_8bd8;
+const TOOL_INPUTS_COLOR: u32 = 0x007d_b8c4;
+const TOOL_OUTPUTS_COLOR: u32 = 0x00d0_757a;
+const THINKING_COLOR: u32 = 0x0098_c379;
+const COMPACTION_COLOR: u32 = 0x00e5_c07b;
 
 /// The size of the ring, in pixels, as the bar's icons.
 const RING: f32 = 14.;
@@ -83,19 +102,114 @@ pub fn usage_description(usage: Option<&ContextUsage>) -> String {
     }
 }
 
-/// The rows of the breakdown, with the reference's names: the system prompt and the tool
-/// definitions are one row, since the usage does not split them.
-pub const fn breakdown_rows(usage: &ContextUsage) -> [(&'static str, u64); 7] {
-    let parts = &usage.breakdown;
-    [
-        ("System Prompt and Tool Definitions", parts.system_and_tools),
-        ("User Messages", parts.user_messages),
-        ("Assistant Prose", parts.assistant_prose),
-        ("Tool Inputs", parts.tool_inputs),
-        ("Tool Outputs", parts.tool_outputs),
-        ("Thinking Blocks", parts.thinking),
-        ("Compaction", parts.compaction),
-    ]
+/// A size in bytes, as the reference's breakdown: `512B`, `188.0KB`, `1.2MB`.
+pub fn byte_size(bytes: u64) -> String {
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "a short size needs no more than an `f64` holds"
+    )]
+    let value = bytes as f64;
+    if bytes >= 1024 * 1024 {
+        format!("{:.1}MB", value / (1024. * 1024.))
+    } else if bytes >= 1024 {
+        format!("{:.1}KB", value / 1024.)
+    } else {
+        format!("{bytes}B")
+    }
+}
+
+/// A share from 0 to 1 as a percentage: `36.4%`.
+pub fn percent(share: f32) -> String {
+    format!("{:.1}%", share * 100.)
+}
+
+/// A row of the breakdown: a category, or a tool under "Tool Outputs".
+#[derive(Debug, Clone, PartialEq)]
+pub struct BreakdownRow {
+    pub name: String,
+    pub bytes: u64,
+    /// The share of everything the request carries, from 0 to 1.
+    pub share: f32,
+    pub color: u32,
+    /// The tools of "Tool Outputs", the largest first.
+    pub tools: Vec<Self>,
+}
+
+/// The rows of the breakdown, as the reference's: the categories that carry something, the
+/// largest first, with a row per tool under "Tool Outputs".
+pub fn breakdown_rows(breakdown: &ContextBreakdown) -> Vec<BreakdownRow> {
+    let total = breakdown.total();
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        reason = "a share from 0 to 1 fits an `f32`"
+    )]
+    let share = |bytes: u64| {
+        if total == 0 {
+            0.
+        } else {
+            (bytes as f64 / total as f64) as f32
+        }
+    };
+    let row = |name: &str, bytes: u64, color: u32| BreakdownRow {
+        name: name.to_owned(),
+        bytes,
+        share: share(bytes),
+        color,
+        tools: Vec::new(),
+    };
+    let mut rows = vec![
+        row(
+            "System Prompt",
+            breakdown.system_prompt,
+            SYSTEM_PROMPT_COLOR,
+        ),
+        row(
+            "Tool Definitions",
+            breakdown.tool_definitions,
+            TOOL_DEFINITIONS_COLOR,
+        ),
+        row(
+            "User Messages",
+            breakdown.user_messages,
+            USER_MESSAGES_COLOR,
+        ),
+        row(
+            "Assistant Prose",
+            breakdown.assistant_prose,
+            ASSISTANT_PROSE_COLOR,
+        ),
+        row("Tool Inputs", breakdown.tool_inputs, TOOL_INPUTS_COLOR),
+        BreakdownRow {
+            tools: breakdown
+                .tool_outputs
+                .iter()
+                .filter(|(_, bytes)| *bytes > 0)
+                .map(|(tool, bytes)| row(tool, *bytes, TOOL_OUTPUTS_COLOR))
+                .collect(),
+            ..row(
+                "Tool Outputs",
+                breakdown.tool_output_bytes(),
+                TOOL_OUTPUTS_COLOR,
+            )
+        },
+        row("Thinking Blocks", breakdown.thinking, THINKING_COLOR),
+        row("Compaction", breakdown.compaction, COMPACTION_COLOR),
+    ];
+    rows.retain(|row| row.bytes > 0);
+    rows.sort_by_key(|row| std::cmp::Reverse(row.bytes));
+    rows
+}
+
+/// Where the trigger of the compaction falls in the window, from 0 to 1.
+pub fn trigger_share(usage: &ContextUsage) -> Option<f32> {
+    let (at, window) = (usage.compact_at?, usage.window?);
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        reason = "the share is clamped between 0 and 1, which an `f32` holds"
+    )]
+    (window > 0).then(|| (at as f64 / window as f64).clamp(0., 1.) as f32)
 }
 
 /// The ring: a faint circle, with the used share drawn over it from the top, clockwise.
@@ -136,12 +250,197 @@ fn ring(share: Option<f32>) -> impl IntoElement {
     .size(px(RING))
 }
 
+/// The bar of the use, as wide as the menu: blue with the breakdown closed and split in the
+/// colors of the rows with it open, with a light marker where the compaction triggers.
+fn usage_bar(usage: &ContextUsage, rows: Option<&[BreakdownRow]>) -> impl IntoElement {
+    let used = used_share(usage).unwrap_or_default();
+    let fill = match rows {
+        Some(rows) => h_flex()
+            .h_full()
+            .w(relative(used))
+            .overflow_hidden()
+            .rounded_full()
+            .children(rows.iter().map(|row| {
+                let name = row.name.clone();
+                div()
+                    .debug_selector(move || format!("context-usage-bar-{name}"))
+                    .h_full()
+                    .w(relative(row.share))
+                    .bg(color(row.color))
+            }))
+            .into_any_element(),
+        None => div()
+            .debug_selector(|| "context-usage-bar-fill".to_owned())
+            .h_full()
+            .w(relative(used))
+            .rounded_full()
+            .bg(color(style::ACCENT))
+            .into_any_element(),
+    };
+    div()
+        .debug_selector(|| "context-usage-bar".to_owned())
+        .relative()
+        .w_full()
+        .h(px(10.))
+        .flex()
+        .items_center()
+        .child(
+            div()
+                .w_full()
+                .h(px(4.))
+                .rounded_full()
+                .bg(color(style::BORDER_VARIANT))
+                .child(fill),
+        )
+        .when_some(trigger_share(usage), |this, at| {
+            this.child(
+                div()
+                    .debug_selector(|| "context-usage-marker".to_owned())
+                    .absolute()
+                    .top_0()
+                    .left(relative(at))
+                    .ml(px(-1.5))
+                    .w(px(3.))
+                    .h(px(10.))
+                    .rounded_full()
+                    .bg(color(style::TEXT)),
+            )
+        })
+}
+
+/// "146.6k / 6.2k" on the left and "Compact at 6.2k" on the right.
+fn usage_numbers(usage: &ContextUsage) -> impl IntoElement {
+    let used = usage.used.map(tokens).unwrap_or_default();
+    h_flex()
+        .debug_selector(|| "context-usage-numbers".to_owned())
+        .justify_between()
+        .child(
+            h_flex()
+                .gap_1()
+                .child(Label::new(used).size(LabelSize::Small))
+                .when_some(usage.window, |this, window| {
+                    this.child(
+                        Label::new("/")
+                            .size(LabelSize::Small)
+                            .color(Color::Disabled),
+                    )
+                    .child(
+                        Label::new(tokens(window))
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    )
+                }),
+        )
+        .when_some(usage.compact_at, |this, at| {
+            this.child(
+                h_flex()
+                    .debug_selector(|| "context-compact-at".to_owned())
+                    .gap_1()
+                    .child(
+                        Label::new(COMPACT_AT)
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    )
+                    .child(Label::new(tokens(at)).size(LabelSize::Small)),
+            )
+        })
+}
+
+/// A row of the breakdown: the marker in the category's color, the name, a faint leader, the
+/// size and the share; a tool's row is indented under "Tool Outputs".
+fn breakdown_row(row: &BreakdownRow, tool: bool) -> AnyElement {
+    let name = row.name.clone();
+    h_flex()
+        .debug_selector(move || {
+            if tool {
+                format!("context-breakdown-tool-{name}")
+            } else {
+                format!("context-breakdown-{name}")
+            }
+        })
+        .w_full()
+        .gap_2()
+        .when(tool, Styled::pl_4)
+        .child(
+            div()
+                .w(px(3.))
+                .h(px(14.))
+                .rounded_full()
+                .bg(color(row.color)),
+        )
+        .child(Label::new(row.name.clone()))
+        .child(div().flex_1().h_px().bg(color(style::BORDER_VARIANT)))
+        .child(Label::new(byte_size(row.bytes)))
+        .child(
+            div()
+                .w(px(48.))
+                .flex()
+                .justify_end()
+                .child(Label::new(percent(row.share)).color(Color::Muted)),
+        )
+        .into_any_element()
+}
+
+/// A row of the ring's menu.
+fn menu_item(id: &'static str, label: &'static str) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .w_full()
+        .px_2()
+        .py_0p5()
+        .gap_1()
+        .rounded_sm()
+        .child(Label::new(label))
+}
+
+/// A row of the ring's menu that does something on a click.
+fn menu_action(id: &'static str, label: &'static str) -> Stateful<Div> {
+    menu_item(id, label)
+        .cursor_pointer()
+        .hover(|this| this.bg(color(style::ROW_HOVER)))
+}
+
+fn divider() -> Div {
+    div()
+        .my_1()
+        .h_px()
+        .w_full()
+        .bg(color(style::BORDER_VARIANT))
+}
+
+/// "Context Window", with the bar and the numbers once the use is measured, or the description.
+fn usage_header(usage: Option<&ContextUsage>, rows: Option<&[BreakdownRow]>) -> impl IntoElement {
+    v_flex()
+        .px_2()
+        .pt_0p5()
+        .gap_1p5()
+        .child(
+            Label::new(CONTEXT_WINDOW)
+                .size(LabelSize::Small)
+                .color(Color::Muted),
+        )
+        .child(match usage {
+            Some(usage) if usage.used.is_some() => v_flex()
+                .gap_1()
+                .child(usage_bar(usage, rows))
+                .child(usage_numbers(usage))
+                .into_any_element(),
+            _ => div()
+                .debug_selector(|| "context-usage-description".to_owned())
+                .child(Label::new(usage_description(usage)).size(LabelSize::Small))
+                .into_any_element(),
+        })
+}
+
 /// The menus of the composer bar: the ring's, open with or without the breakdown, and the
 /// model selector.
 #[derive(Default)]
 pub struct BarMenus {
     /// `Some` while the ring's menu is open, with whether it shows the breakdown.
     context: Option<bool>,
+    /// The automatic compaction as the person last set it, until the use read again tells it.
+    automatic: Option<bool>,
     model: PopoverMenuHandle<SearchMenu<ModelMenuDelegate>>,
 }
 
@@ -187,6 +486,31 @@ impl ThreadView {
         self.store.update(cx, ThreadStore::compact_now);
     }
 
+    /// "Soft Compaction" (#168): trims the old tool results, without a model request.
+    pub fn soft_compact(&mut self, cx: &mut Context<Self>) {
+        self.store.update(cx, ThreadStore::soft_compact);
+    }
+
+    /// Whether the automatic compaction is on, as "Automatic Compaction" shows it.
+    pub fn automatic_compaction(&self, cx: &App) -> bool {
+        self.bar.automatic.unwrap_or_else(|| {
+            self.store
+                .read(cx)
+                .context_usage()
+                .is_none_or(|usage| usage.automatic)
+        })
+    }
+
+    /// "Automatic Compaction" (#168): turns the compaction at the trigger on or off, in the
+    /// instance's settings file.
+    pub fn toggle_automatic_compaction(&mut self, cx: &mut Context<Self>) {
+        let automatic = !self.automatic_compaction(cx);
+        crate::composer_settings::set_automatic_compaction(&self.settings_file, automatic);
+        self.bar.automatic = Some(automatic);
+        self.store.update(cx, ThreadStore::load_context);
+        cx.notify();
+    }
+
     /// Whether the model selector is open.
     pub fn model_menu_open(&self) -> bool {
         self.bar.model.is_deployed()
@@ -222,31 +546,39 @@ impl ThreadView {
     }
 
     fn render_context_menu(&self, cx: &Context<Self>) -> impl IntoElement {
-        let store = self.store.read(cx);
-        let usage = store.context_usage().cloned();
-        let compacting = store.compacting();
-        let can_compact = !compacting && self.editing.is_none() && usage.is_some();
-        let item = |id: &'static str, label: &'static str| {
-            h_flex()
-                .id(id)
-                .debug_selector(move || id.to_owned())
-                .px_2()
-                .py_0p5()
-                .rounded_sm()
-                .child(Label::new(label).size(LabelSize::Small))
-        };
+        let usage = self.store.read(cx).context_usage().cloned();
         let breakdown = self.shows_context_breakdown();
-        let breakdown_label = if breakdown {
-            HIDE_CONTEXT_BREAKDOWN
-        } else {
-            VIEW_CONTEXT_BREAKDOWN
-        };
+        let rows = usage
+            .as_ref()
+            .map(|usage| breakdown_rows(&usage.breakdown))
+            .unwrap_or_default();
+        let toggle = menu_item(
+            "context-breakdown-toggle",
+            if breakdown {
+                HIDE_CONTEXT_BREAKDOWN
+            } else {
+                VIEW_CONTEXT_BREAKDOWN
+            },
+        )
+        .cursor_pointer()
+        .child(
+            Icon::new(if breakdown {
+                IconName::Close
+            } else {
+                IconName::ChevronUpDown
+            })
+            .size(IconSize::XSmall)
+            .color(Color::Muted),
+        )
+        .when(breakdown, |this| this.bg(color(style::ROW_SELECTED)))
+        .hover(|this| this.bg(color(style::ROW_HOVER)))
+        .on_click(cx.listener(|this, _, _, cx| this.toggle_context_breakdown(cx)));
         v_flex()
             .id("context-usage-menu")
             .debug_selector(|| "context-usage-menu".to_owned())
             .mb_1()
             .p_1()
-            .min_w(px(240.))
+            .w(px(MENU_WIDTH))
             .rounded_md()
             .bg(color(style::ELEMENT_BACKGROUND))
             .border_1()
@@ -255,57 +587,64 @@ impl ThreadView {
                 this.bar.context = None;
                 cx.notify();
             }))
-            .child(
-                v_flex()
-                    .px_2()
-                    .py_0p5()
-                    .child(
-                        Label::new(CONTEXT_WINDOW)
-                            .size(LabelSize::Small)
-                            .color(Color::Muted),
-                    )
-                    .child(
-                        div()
-                            .debug_selector(|| "context-usage-description".to_owned())
-                            .child(
-                                Label::new(usage_description(usage.as_ref()))
-                                    .size(LabelSize::Small),
-                            ),
-                    ),
-            )
-            .when_some(usage.filter(|_| breakdown), |this, usage| {
+            .child(usage_header(
+                usage.as_ref(),
+                breakdown.then_some(rows.as_slice()),
+            ))
+            .child(divider())
+            .when(breakdown, |this| {
                 this.child(
                     v_flex()
                         .debug_selector(|| "context-breakdown".to_owned())
                         .px_2()
-                        .py_0p5()
-                        .children(breakdown_rows(&usage).into_iter().map(|(name, count)| {
-                            h_flex()
-                                .debug_selector(move || format!("context-breakdown-{name}"))
-                                .justify_between()
-                                .gap_4()
-                                .child(Label::new(name).size(LabelSize::Small).color(Color::Muted))
-                                .child(Label::new(tokens(count)).size(LabelSize::Small))
+                        .pb_1()
+                        .gap_1()
+                        .children(rows.iter().flat_map(|row| {
+                            std::iter::once(breakdown_row(row, false))
+                                .chain(row.tools.iter().map(|tool| breakdown_row(tool, true)))
                         })),
                 )
             })
-            .child(div().my_0p5().h_px().bg(color(style::BORDER_VARIANT)))
-            .child(
-                item("context-breakdown-toggle", breakdown_label)
-                    .cursor_pointer()
-                    .hover(|this| this.bg(color(style::ROW_HOVER)))
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_context_breakdown(cx))),
-            )
-            .child(if compacting {
-                item("bottom-bar-compacting", COMPACTING).opacity(0.6)
+            .child(toggle)
+            .child(divider())
+            .children(self.compaction_actions(usage.is_some(), cx))
+    }
+
+    /// "Compact Now", "Soft Compaction" and "Automatic Compaction", with its check when on.
+    fn compaction_actions(&self, measured: bool, cx: &Context<Self>) -> [Stateful<Div>; 3] {
+        let compacting = self.store.read(cx).compacting();
+        let can_compact = !compacting && self.editing.is_none() && measured;
+        let automatic = self.automatic_compaction(cx);
+        [
+            if compacting {
+                menu_item("bottom-bar-compacting", COMPACTING).opacity(0.6)
             } else if can_compact {
-                item("bottom-bar-compact-now", COMPACT_NOW)
-                    .cursor_pointer()
-                    .hover(|this| this.bg(color(style::ROW_HOVER)))
+                menu_action("bottom-bar-compact-now", COMPACT_NOW)
                     .on_click(cx.listener(|this, _, _, cx| this.compact_now(cx)))
             } else {
-                item("bottom-bar-compact-now-disabled", COMPACT_NOW).opacity(0.5)
-            })
+                menu_item("bottom-bar-compact-now-disabled", COMPACT_NOW).opacity(0.5)
+            },
+            if can_compact {
+                menu_action("bottom-bar-soft-compaction", SOFT_COMPACTION)
+                    .on_click(cx.listener(|this, _, _, cx| this.soft_compact(cx)))
+            } else {
+                menu_item("bottom-bar-soft-compaction-disabled", SOFT_COMPACTION).opacity(0.5)
+            },
+            menu_action("bottom-bar-auto-compaction", AUTOMATIC_COMPACTION)
+                .justify_between()
+                .when(automatic, |this| {
+                    this.child(
+                        div()
+                            .debug_selector(|| "bottom-bar-auto-compaction-check".to_owned())
+                            .child(
+                                Icon::new(IconName::Check)
+                                    .size(IconSize::Small)
+                                    .color(Color::Accent),
+                            ),
+                    )
+                })
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_automatic_compaction(cx))),
+        ]
     }
 
     /// The model selector: the icon of the provider or agent and the model's name, with the

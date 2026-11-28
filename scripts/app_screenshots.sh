@@ -30,7 +30,8 @@
 # with "Highlight Selection", the note of a new highlight, the panel with the thread's highlights
 # tinted in the transcript, and a highlight the panel jumped to, and "Add Project to Thread"
 # (#150): the menu of the bar's folder button and the bar with the project attached, and the
-# composer bar's controls (#151): the ring's menu with the context breakdown and the model
+# composer bar's controls (#151): the ring's menu with the bar of the use, its trigger and the
+# actions, then with the context breakdown by category and by tool (#168), and the model
 # selector with the catalog, without the runner selector (L64), and the Merge button
 # (#153): its menu with the built-in skill and "Create Merge Skill", the land thread that ran it and
 # the thread it came from with the `<land-result>` in its transcript and its row, and the

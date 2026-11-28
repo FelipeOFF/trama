@@ -4,8 +4,15 @@
 //! The use comes from the usage the database keeps of each request: the tokens of the thread's
 //! last conversation request, with its response. A compaction after that request lowers it: what
 //! the request carried besides the messages (the system prompt and the tool definitions) stays,
-//! and the messages count as the thread reads now, from the markers. The breakdown splits the use
-//! by what the request carries, with the messages at the local estimate of 4 bytes per token.
+//! and the messages count as the thread reads now, from the markers.
+//!
+//! The breakdown (#168) is the reference's prompt structure: what the thread's next request
+//! carries, in bytes. The messages count as the thread reads now; the system prompt and the tool
+//! definitions as the thread's last request of the process carried them. Before that request,
+//! what the measured use leaves besides the messages counts as the system prompt, at the local
+//! estimate of 4 bytes per token.
+
+use std::collections::HashMap;
 
 use trama_core::{
     Compaction, CompactionId, ContentBlock, Message, ModelRef, Role, ThreadId, TokenUsage,
@@ -14,11 +21,12 @@ use trama_core::{
 use trama_db::{RequestUsage, TurnRecord};
 
 use super::view::{self, SUMMARY_INTRO};
-use super::{NativeApi, flatten, trigger};
+use super::{CompactionSettings, NativeApi, flatten, trigger};
+use crate::session::PromptStructure;
 use crate::{Runtime, RuntimeError, agents, model};
 
 /// The use of the thread's context window.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ContextUsage {
     /// The tokens the next request carries, as far as the usage tells; `None` before the thread's
@@ -27,28 +35,136 @@ pub struct ContextUsage {
     /// The context window of the thread's model, when its provider's catalog tells it. An
     /// external agent keeps its own.
     pub window: Option<u64>,
+    /// The tokens at which a request compacts the thread, from the model's window (#168).
+    pub compact_at: Option<u64>,
+    /// Whether the automatic compaction at the trigger is on (#168).
+    pub automatic: bool,
     /// The model of the thread's last turn.
     pub model: Option<ModelRef>,
     pub breakdown: ContextBreakdown,
 }
 
-/// The use split by what the request carries, in tokens. The parts add up to the use.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+impl Default for ContextUsage {
+    fn default() -> Self {
+        Self {
+            used: None,
+            window: None,
+            compact_at: None,
+            automatic: true,
+            model: None,
+            breakdown: ContextBreakdown::default(),
+        }
+    }
+}
+
+/// What the thread's next request carries, in bytes, as the reference's prompt structure (#168).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ContextBreakdown {
-    /// What the request carries besides the messages: the system prompt and the tool
-    /// definitions.
-    pub system_and_tools: u64,
+    pub system_prompt: u64,
+    pub tool_definitions: u64,
     pub user_messages: u64,
     pub assistant_prose: u64,
     pub tool_inputs: u64,
-    pub tool_outputs: u64,
+    /// The tool results by tool, the largest first.
+    pub tool_outputs: Vec<(String, u64)>,
     pub thinking: u64,
     /// The summary that replaces the compacted part of the thread.
     pub compaction: u64,
 }
 
 impl ContextBreakdown {
+    /// The bytes of every tool result.
+    pub fn tool_output_bytes(&self) -> u64 {
+        self.tool_outputs.iter().map(|(_, bytes)| bytes).sum()
+    }
+
+    /// The bytes of everything the request carries.
+    pub fn total(&self) -> u64 {
+        self.system_prompt
+            + self.tool_definitions
+            + self.user_messages
+            + self.assistant_prose
+            + self.tool_inputs
+            + self.tool_output_bytes()
+            + self.thinking
+            + self.compaction
+    }
+
+    /// The breakdown of the messages, with what the request carries besides them: the prompt the
+    /// last request of the process recorded or, without it, the tokens the use leaves besides the
+    /// messages, as the system prompt.
+    fn of(messages: &[Message], prompt: Option<PromptStructure>, besides: u64) -> Self {
+        let mut breakdown = Self::default();
+        let tools: HashMap<&str, &str> = messages
+            .iter()
+            .flat_map(|message| &message.content)
+            .filter_map(|block| match block {
+                ContentBlock::ToolUse { id, name, .. } => Some((id.as_str(), name.as_str())),
+                _ => None,
+            })
+            .collect();
+        let mut outputs: HashMap<String, u64> = HashMap::new();
+        for message in messages {
+            for block in &message.content {
+                let bytes = bytes(block);
+                let part = match block {
+                    ContentBlock::Text { text } if text.starts_with(SUMMARY_INTRO) => {
+                        &mut breakdown.compaction
+                    }
+                    ContentBlock::ToolUse { .. } => &mut breakdown.tool_inputs,
+                    ContentBlock::ToolResult { tool_use_id, .. } => {
+                        let tool = tools.get(tool_use_id.as_str()).copied().unwrap_or("tool");
+                        outputs.entry(tool.to_owned()).or_default()
+                    }
+                    ContentBlock::Thinking(_) => &mut breakdown.thinking,
+                    _ if !block.reaches_model() => continue,
+                    _ => match message.role {
+                        Role::Assistant => &mut breakdown.assistant_prose,
+                        Role::User | Role::System => &mut breakdown.user_messages,
+                    },
+                };
+                *part += bytes;
+            }
+        }
+        breakdown.tool_outputs = outputs.into_iter().collect();
+        breakdown
+            .tool_outputs
+            .sort_by(|(a_name, a), (b_name, b)| b.cmp(a).then_with(|| a_name.cmp(b_name)));
+        let prompt = prompt.unwrap_or_else(|| PromptStructure {
+            system_prompt: besides.saturating_mul(BYTES_PER_TOKEN),
+            tool_definitions: 0,
+        });
+        breakdown.system_prompt = prompt.system_prompt;
+        breakdown.tool_definitions = prompt.tool_definitions;
+        breakdown
+    }
+}
+
+/// The local estimate of the bytes of a token.
+const BYTES_PER_TOKEN: u64 = 4;
+
+/// The bytes of a block in the request, as its JSON.
+fn bytes(block: &ContentBlock) -> u64 {
+    serde_json::to_vec(block).map_or(0, |json| json.len() as u64)
+}
+
+/// The use split by what the request carries, in tokens. The parts add up to the use.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Tokens {
+    /// What the request carries besides the messages: the system prompt and the tool
+    /// definitions.
+    system_and_tools: u64,
+    user_messages: u64,
+    assistant_prose: u64,
+    tool_inputs: u64,
+    tool_outputs: u64,
+    thinking: u64,
+    /// The summary that replaces the compacted part of the thread.
+    compaction: u64,
+}
+
+impl Tokens {
     const fn messages(&self) -> u64 {
         self.user_messages
             + self.assistant_prose
@@ -134,12 +250,23 @@ impl Runtime {
             .turns
             .last()
             .map(|record| record.turn.model.clone());
+        let prompt = self.inner.sessions.prompt(thread);
+        let automatic = self
+            .inner
+            .live_settings(workspace_root.as_deref())
+            .ok()
+            .and_then(|settings| CompactionSettings::read(&settings).ok())
+            .is_none_or(|settings| settings.automatic);
         if let Some(context) = agent_context(&transcript.turns) {
+            let messages = flatten(transcript).0;
+            let tokens = Tokens::of(&messages).within(context.used);
             return Ok(ContextUsage {
                 used: Some(context.used),
                 window: Some(context.size),
+                automatic,
                 model,
-                breakdown: ContextBreakdown::of(&flatten(transcript).0).within(context.used),
+                breakdown: ContextBreakdown::of(&messages, prompt, tokens.system_and_tools),
+                ..ContextUsage::default()
             });
         }
         let last = last.filter(|request| {
@@ -166,49 +293,58 @@ impl Runtime {
         let (messages, compactions) = flatten(transcript);
         let Some(last) = last else {
             return Ok(ContextUsage {
+                automatic,
                 model,
-                breakdown: ContextBreakdown::of(&view::of(messages, &compactions, None).messages),
+                breakdown: ContextBreakdown::of(
+                    &view::of(messages, &compactions, None).messages,
+                    prompt,
+                    0,
+                ),
                 ..ContextUsage::default()
             });
         };
-        let breakdown = measured_breakdown(messages, &compactions, &last, manual);
-        let window = self
+        let now = view::of(messages.clone(), &compactions, api(&last)).messages;
+        let tokens = measured_breakdown(messages, &compactions, &last, manual);
+        let (window, compact_at) = self
             .window(&last, request_turn.as_ref(), workspace_root.as_deref())
             .await;
         Ok(ContextUsage {
-            used: Some(
-                breakdown
-                    .system_and_tools
-                    .saturating_add(breakdown.messages()),
-            ),
+            used: Some(tokens.system_and_tools.saturating_add(tokens.messages())),
             window,
+            compact_at,
+            automatic,
             model,
-            breakdown,
+            breakdown: ContextBreakdown::of(&now, prompt, tokens.system_and_tools),
         })
     }
 
-    /// The context window of the model in its provider's catalog; none for an external agent or
-    /// when the catalog does not tell it.
+    /// The context window of the model in its provider's catalog, with the trigger of the
+    /// compaction in it; none for an external agent or when the catalog does not tell it.
     async fn window(
         &self,
         request: &RequestUsage,
         turn_model: Option<&ModelRef>,
         workspace_root: Option<&std::path::Path>,
-    ) -> Option<u64> {
-        let settings = self.inner.live_settings(workspace_root).ok()?;
+    ) -> (Option<u64>, Option<u64>) {
+        let Ok(settings) = self.inner.live_settings(workspace_root) else {
+            return (None, None);
+        };
         if agents::external(&settings, &request.access_provider).unwrap_or(true) {
-            return None;
+            return (None, None);
         }
         let model = turn_model
             .filter(|turn| turn.provider_id == request.access_provider)
             .map_or(request.model.as_str(), |turn| turn.model_id.as_str());
         let spec = model::ModelSpec::new(&request.access_provider, model);
         match model::prepare(&self.inner.providers, &settings, &spec, None).await {
-            Ok(Ok(prepared)) => prepared
-                .model
-                .context_window
-                .or_else(|| trigger::usable_window(&prepared.model)),
-            _ => None,
+            Ok(Ok(prepared)) => (
+                prepared
+                    .model
+                    .context_window
+                    .or_else(|| trigger::usable_window(&prepared.model)),
+                trigger::compact_at(&prepared.model),
+            ),
+            _ => (None, None),
         }
     }
 }
@@ -227,16 +363,21 @@ fn agent_context(turns: &[TurnRecord]) -> Option<trama_core::external::ContextUs
         })
 }
 
+/// The native API whose markers the request of the provider reads.
+fn api(request: &RequestUsage) -> Option<NativeApi> {
+    match request.access_provider.as_str() {
+        "openai" | "chatgpt" => Some(NativeApi::Responses),
+        _ => None,
+    }
+}
+
 fn measured_breakdown(
     messages: Vec<Message>,
     compactions: &[Compaction],
     last: &RequestUsage,
     manual: Option<CompactionId>,
-) -> ContextBreakdown {
-    let api = match last.access_provider.as_str() {
-        "openai" | "chatgpt" => Some(NativeApi::Responses),
-        _ => None,
-    };
+) -> Tokens {
+    let api = api(last);
     let total = in_context(&last.usage);
     let later = compactions.iter().position(|marker| {
         marker.created_at > last.requested_at
@@ -244,11 +385,11 @@ fn measured_breakdown(
                 && last.round.is_some_and(|round| marker.turn_id == round.turn))
     });
     let Some(later) = later else {
-        return ContextBreakdown::of(&view::of(messages, compactions, api).messages).within(total);
+        return Tokens::of(&view::of(messages, compactions, api).messages).within(total);
     };
     let before = view::of(messages.clone(), &compactions[..later], api);
-    let before = ContextBreakdown::of(&before.messages);
-    let now = ContextBreakdown::of(&view::of(messages, compactions, api).messages);
+    let before = Tokens::of(&before.messages);
+    let now = Tokens::of(&view::of(messages, compactions, api).messages);
     let removed = before.messages().saturating_sub(now.messages());
     now.within(total.saturating_sub(removed))
 }

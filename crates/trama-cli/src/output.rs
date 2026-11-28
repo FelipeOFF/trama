@@ -653,6 +653,7 @@ pub const fn compaction_label(method: CompactionMethod) -> &'static str {
         CompactionMethod::Anthropic => "nativa da Anthropic",
         CompactionMethod::Responses => "nativa da OpenAI",
         CompactionMethod::Jev => "Jev",
+        CompactionMethod::Soft => "suave",
     }
 }
 

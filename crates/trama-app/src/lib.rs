@@ -46,8 +46,9 @@ pub use host::Host;
 pub use sidebar::Sidebar;
 pub use thread_store::ThreadStore;
 pub use thread_view::{
-    COMPACT_NOW, COMPACTING, CONTEXT_UNAVAILABLE, FORK_INTRODUCTION, FORK_INTRODUCTION_TITLE,
-    HIDE_CONTEXT_BREAKDOWN, ThreadView, VIEW_CONTEXT_BREAKDOWN, breakdown_rows, tokens,
+    AUTOMATIC_COMPACTION, BreakdownRow, COMPACT_AT, COMPACT_NOW, COMPACTING, CONTEXT_UNAVAILABLE,
+    FORK_INTRODUCTION, FORK_INTRODUCTION_TITLE, HIDE_CONTEXT_BREAKDOWN, SOFT_COMPACTION,
+    ThreadView, VIEW_CONTEXT_BREAKDOWN, breakdown_rows, byte_size, percent, tokens, trigger_share,
     usage_description, used_share,
 };
 pub use vim_mode::set_vim_mode;

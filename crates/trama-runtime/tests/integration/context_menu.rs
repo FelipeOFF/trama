@@ -1,0 +1,302 @@
+//! The context menu of the composer bar at the runtime's seam (#168): the breakdown by what the
+//! request carries, with the tool results by tool and the system prompt apart from the tool
+//! definitions, "Soft Compaction", and the automatic compaction setting.
+
+// Assertions and fixture setup fail the test right away.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
+use crate::common;
+
+use std::fs;
+
+use common::anthropic::{listed, listing, message_end, message_start, text_block};
+use common::{Env, Reply, TestServer, finish, tool_use_block};
+use serde_json::{Value, json};
+use trama_core::{CompactionContent, CompactionMethod, ThreadId};
+use trama_runtime::{CompactNowRefusal, ModelSpec, Prompt, RuntimeError};
+
+const MODEL: &str = "claude-haiku-4-5";
+
+/// The size of the file the model reads, larger than what soft compaction keeps of a result and
+/// within a page of `read_file`.
+const LONG: usize = 13_000;
+
+fn call(id: &str, tool: &str, input: &Value) -> Reply {
+    Reply::sse(
+        message_start("msg_1", 10)
+            + &tool_use_block(0, id, tool, input)
+            + &message_end("tool_use", 5),
+    )
+}
+
+fn answer(text: &str, input: u64) -> Reply {
+    Reply::sse(
+        message_start("msg_2", input) + &text_block(0, &[text]) + &message_end("end_turn", 1),
+    )
+}
+
+/// The conversation requests the server received.
+fn conversation(server: &TestServer) -> Vec<Value> {
+    server
+        .requests()
+        .iter()
+        .filter(|request| request.method == "POST" && request.path == "/v1/messages")
+        .map(common::Recorded::json)
+        .collect()
+}
+
+/// A thread whose model read a long file `reads` times and then listed the project four times,
+/// so the long results are old enough for soft compaction.
+async fn worked(env: &Env, server: &TestServer, reads: usize) -> ThreadId {
+    server.always("GET", "/v1/models", listing(vec![listed(MODEL, 32_000)]));
+    // Each call differs from the others, or the turn stops the repeated ones.
+    let line = format!("{}\n", "x".repeat(99));
+    for read in 1..=reads {
+        let file = format!("big{read}.txt");
+        fs::write(env.project().join(&file), line.repeat(LONG / 100)).unwrap();
+        let id = format!("toolu_read_{read}");
+        server.reply(call(&id, "read_file", &json!({ "path": file })));
+    }
+    for list in 1..=4 {
+        let folder = format!("folder{list}");
+        fs::create_dir_all(env.project().join(&folder)).unwrap();
+        let id = format!("toolu_list_{list}");
+        server.reply(call(&id, "list_directory", &json!({ "path": folder })));
+    }
+    server.reply(answer("Read it.", 9_000));
+    let opened = env.runtime.open_workspace(env.project()).await.unwrap();
+    let prompt = Prompt::text("Read the big files").with_model(ModelSpec::new("anthropic", MODEL));
+    let handle = env
+        .runtime
+        .start_thread(opened.opened.checkout.id, prompt)
+        .await
+        .unwrap();
+    let thread = handle.thread();
+    finish(handle).await;
+    thread
+}
+
+fn refusal(error: RuntimeError) -> CompactNowRefusal {
+    match error {
+        RuntimeError::CompactNow(refusal) => refusal,
+        other => panic!("not a refusal of the compaction: {other}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_breakdown_splits_the_prompt_and_the_tool_results_by_tool_in_bytes() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let thread = worked(&env, &server, 1).await;
+
+    let usage = env.runtime.context_usage(thread).await.unwrap();
+
+    assert_eq!(usage.compact_at, Some(750_000));
+    assert!(usage.automatic);
+    let parts = &usage.breakdown;
+    let last = conversation(&server).pop().unwrap();
+    let system = match &last["system"] {
+        Value::String(text) => text.len(),
+        blocks => blocks
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|block| block["text"].as_str().unwrap().len())
+            .sum(),
+    };
+    assert_eq!(
+        parts.system_prompt, system as u64,
+        "the system prompt is the text the last request carried"
+    );
+    assert!(parts.tool_definitions > 1_000, "{parts:?}");
+    assert!(
+        parts.user_messages > 0 && parts.assistant_prose > 0,
+        "{parts:?}"
+    );
+    assert!(parts.tool_inputs > 0, "{parts:?}");
+    let tools: Vec<&str> = parts
+        .tool_outputs
+        .iter()
+        .map(|(tool, _)| tool.as_str())
+        .collect();
+    assert_eq!(tools, ["read_file", "list_directory"], "the largest first");
+    assert!(parts.tool_outputs[0].1 > LONG as u64, "{parts:?}");
+    assert_eq!(
+        parts.total(),
+        parts.system_prompt
+            + parts.tool_definitions
+            + parts.user_messages
+            + parts.assistant_prose
+            + parts.tool_inputs
+            + parts.tool_output_bytes()
+    );
+
+    let reopened = env.other_runtime(&server, |options| options).await;
+    let before_any_request = reopened.context_usage(thread).await.unwrap();
+    assert_eq!(before_any_request.breakdown.tool_definitions, 0);
+    assert!(
+        before_any_request.breakdown.system_prompt > 0,
+        "without the request of the process, what the use leaves is the system prompt"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn soft_compaction_trims_old_results_without_a_model_request_and_keeps_the_messages() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let thread = worked(&env, &server, 1).await;
+    let before = env.runtime.context_usage(thread).await.unwrap().breakdown;
+    let requests = conversation(&server).len();
+
+    let method = env.runtime.soft_compact(thread).await.unwrap();
+
+    assert_eq!(method, CompactionMethod::Soft);
+    assert_eq!(conversation(&server).len(), requests, "no model request");
+    let transcript = env.runtime.transcript(thread).await.unwrap();
+    let markers: Vec<&CompactionContent> = transcript
+        .turns
+        .iter()
+        .flat_map(|record| &record.compactions)
+        .map(|marker| &marker.content)
+        .collect();
+    let [CompactionContent::Soft { truncated }] = markers.as_slice() else {
+        panic!("one soft marker: {markers:?}");
+    };
+    assert_eq!(truncated.len(), 1);
+    assert_eq!(
+        (
+            truncated[0].tool.as_str(),
+            truncated[0].tool_use_id.as_str()
+        ),
+        ("read_file", "toolu_read_1")
+    );
+    let after = env.runtime.context_usage(thread).await.unwrap().breakdown;
+    assert!(
+        after.tool_outputs[0].1 < before.tool_outputs[0].1,
+        "{after:?}"
+    );
+    assert_eq!(after.user_messages, before.user_messages);
+
+    let again = env.runtime.soft_compact(thread).await.unwrap_err();
+    assert_eq!(refusal(again), CompactNowRefusal::NothingToCompact);
+
+    server.reply(answer("Done.", 12));
+    finish(
+        env.runtime
+            .prompt_thread(thread, Prompt::text("Go on"))
+            .await
+            .unwrap()
+            .started()
+            .unwrap(),
+    )
+    .await;
+    let all = conversation(&server);
+    let (previous, next) = (&all[all.len() - 2], &all[all.len() - 1]);
+    let text = next["messages"].to_string();
+    assert!(text.contains("Trimmed by soft compaction"), "{next}");
+    assert!(
+        text.contains("Read the big files") && text.contains("Go on"),
+        "{next}"
+    );
+    assert!(
+        next["messages"].to_string().len() < previous["messages"].to_string().len(),
+        "the next request is smaller"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_the_automatic_compaction_the_request_does_not_ask_for_it_at_the_trigger() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    server.always(
+        "GET",
+        "/v1/models",
+        listing(vec![listed("claude-opus-5-5", 32_000)]),
+    );
+    server.reply(answer("First", 12));
+    server.reply(answer("Second", 12));
+    let first = env.start("Hi").await;
+    let thread = first.thread();
+    finish(first).await;
+    assert!(
+        conversation(&server)[0]["context_management"].is_object(),
+        "on by default"
+    );
+    fs::write(
+        env.runtime.instance().settings(),
+        json!({ "compaction": { "automatic": false } }).to_string(),
+    )
+    .unwrap();
+
+    finish(
+        env.runtime
+            .prompt_thread(thread, Prompt::text("Again"))
+            .await
+            .unwrap()
+            .started()
+            .unwrap(),
+    )
+    .await;
+
+    let second = conversation(&server).pop().unwrap();
+    assert!(second.get("context_management").is_none(), "{second}");
+    assert!(!env.runtime.context_usage(thread).await.unwrap().automatic);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn soft_compaction_as_the_method_compacts_at_the_trigger_without_a_summary() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let thread = worked(&env, &server, 3).await;
+    let tokens = env
+        .runtime
+        .context_usage(thread)
+        .await
+        .unwrap()
+        .breakdown
+        .total()
+        / 4;
+    fs::write(
+        env.runtime.instance().settings(),
+        json!({ "compaction": { "method": "soft" } }).to_string(),
+    )
+    .unwrap();
+    // A window the thread no longer fits, and fits once the three long results are trimmed; a
+    // runtime of its own reads the catalog with it.
+    let mut small = listed(MODEL, 1_000);
+    small["max_input_tokens"] = json!(tokens - 4_000);
+    server.always("GET", "/v1/models", listing(vec![small]));
+    let runtime = env.other_runtime(&server, |options| options).await;
+    server.reply(answer("Done.", 12));
+    let requests = conversation(&server).len();
+
+    finish(
+        runtime
+            .prompt_thread(thread, Prompt::text("Go on"))
+            .await
+            .unwrap()
+            .started()
+            .unwrap(),
+    )
+    .await;
+
+    let all = conversation(&server);
+    assert_eq!(all.len(), requests + 1, "no summary request");
+    assert!(
+        all[requests]["messages"]
+            .to_string()
+            .contains("Trimmed by soft compaction"),
+        "{}",
+        all[requests]
+    );
+    let methods: Vec<CompactionMethod> = runtime
+        .transcript(thread)
+        .await
+        .unwrap()
+        .turns
+        .iter()
+        .flat_map(|record| &record.compactions)
+        .map(|marker| marker.content.method())
+        .collect();
+    assert_eq!(methods, [CompactionMethod::Soft]);
+}
