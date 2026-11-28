@@ -248,10 +248,10 @@ impl Compactor {
         let mut pass = Pass::new(messages, compactions, self.native, &build);
         let reference = match &self.first {
             Some(first) => match self
-                .jev_pass(context, model, first.as_ref(), &mut pass, &build)
+                .preferred_pass(context, model, first.as_ref(), &mut pass, &build)
                 .await?
             {
-                Plan::Jev => false,
+                Plan::Preferred => false,
                 Plan::Reference => true,
                 Plan::Cancelled => return Ok(pass.cancelled(through)),
             },
@@ -269,26 +269,24 @@ impl Compactor {
         Ok(pass.prepared(through))
     }
 
-    /// Compacta pelo Jev quando o request chega ao gatilho ou passa do limite de tamanho, e diz
-    /// se o método da referência ainda vale.
-    async fn jev_pass(
+    /// Tries the configured method before the reference method at the compaction trigger.
+    async fn preferred_pass(
         &self,
         context: &TurnContext,
         model: &TurnModel,
-        jev: &dyn Method,
+        method: &dyn Method,
         pass: &mut Pass,
         build: &Build<'_>,
     ) -> Result<Plan, RuntimeError> {
         if !self.reached(pass.size) {
-            return Ok(Plan::Jev);
+            return Ok(Plan::Preferred);
         }
         Ok(
-            match self.run(context, model, jev, pass, false, build).await? {
-                // Sem nada a trocar, como no Jev que compactou, a referência não entra.
-                Ran::Compacted | Ran::Skipped => Plan::Jev,
+            match self.run(context, model, method, pass, false, build).await? {
+                Ran::Compacted | Ran::Skipped => Plan::Preferred,
                 Ran::Failed(message) => {
-                    tracing::info!(%message, method = jev.method().as_str(), "compaction fell back to the reference method");
-                    if jev.method() == CompactionMethod::Jev {
+                    tracing::info!(%message, method = method.method().as_str(), "compaction fell back to the reference method");
+                    if method.method() == CompactionMethod::Jev {
                         context.notify(TurnEvent::JevFallback { message });
                     }
                     Plan::Reference
@@ -311,7 +309,11 @@ impl Compactor {
         reference: bool,
         build: &Build<'_>,
     ) -> Result<Ran, RuntimeError> {
-        let refit = !pass.size.fits(self.usable);
+        let soft_needs_summary = self.first.as_ref().is_some_and(|method| {
+            method.method() == CompactionMethod::Soft
+                && (pass.size.oversized || self.crosses_long_context(pass.size))
+        });
+        let refit = !pass.size.fits(self.usable) || soft_needs_summary;
         let due = refit
             || (reference
                 && ((self.native.is_none() && self.reached(pass.size))
@@ -411,7 +413,12 @@ impl Compactor {
             return Ok(Ran::Skipped);
         };
         let through = pass.messages[cut].id;
-        let compacted = view::of(pass.messages[..=cut].to_vec(), &pass.compactions, None);
+        let api = if method.method() == CompactionMethod::Soft {
+            self.native
+        } else {
+            None
+        };
+        let compacted = view::of(pass.messages[..=cut].to_vec(), &pass.compactions, api);
         if compacted.through == Some(through) && !refit {
             // O último marcador já cobre tudo até o corte.
             return Ok(Ran::Skipped);
@@ -514,11 +521,9 @@ impl Compactor {
 /// Quem monta o request da rodada a partir da thread vista dos marcadores.
 type Build<'a> = dyn Fn(View) -> Request + Sync + 'a;
 
-/// O que vale depois da passada do Jev.
+/// Which method prepares the request after trying the preferred method.
 enum Plan {
-    /// O Jev compactou, ou nada precisou ser compactado: a referência fica de fora.
-    Jev,
-    /// O Jev não compactou: vale o método da referência.
+    Preferred,
     Reference,
     Cancelled,
 }

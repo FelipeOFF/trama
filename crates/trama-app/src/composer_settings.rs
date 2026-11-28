@@ -163,21 +163,3 @@ pub fn set_fork_introduction_acknowledged(file: &Path, value: bool) {
         tracing::warn!(%error, "the fork introduction could not be saved");
     }
 }
-
-/// Keeps whether the compaction at the trigger is automatic, as the ring's "Automatic
-/// Compaction" does (#168), in the runtime's `compaction.automatic`.
-pub fn set_automatic_compaction(file: &Path, value: bool) {
-    if let Err(error) = edit_settings_file(file, |root| {
-        let compaction = root
-            .entry("compaction")
-            .or_insert_with(|| Value::Object(serde_json::Map::new()));
-        if !compaction.is_object() {
-            *compaction = Value::Object(serde_json::Map::new());
-        }
-        if let Value::Object(compaction) = compaction {
-            compaction.insert("automatic".to_owned(), Value::Bool(value));
-        }
-    }) {
-        tracing::warn!(%error, "the automatic compaction could not be saved");
-    }
-}

@@ -213,7 +213,6 @@ async fn follow_rounds(
         let Some(mut request) = request else {
             return closing(context, None, TurnState::Cancelled, usage).await;
         };
-        record_prompt(context, &request);
         record_image_warning(context, model, &request.messages).await?;
         request.retry_attempts = retry_attempts;
         let Sent {
@@ -261,19 +260,6 @@ async fn prepared_round(
         .await?;
     let prepared = compactor.prepare(context, model, transcript, build).await?;
     Ok((prepared, history))
-}
-
-/// Keeps what the request carries besides the messages, for the context breakdown (#168).
-fn record_prompt(context: &TurnContext, request: &Request) {
-    let bytes = |len: usize| u64::try_from(len).unwrap_or(u64::MAX);
-    let prompt = crate::session::PromptStructure {
-        system_prompt: bytes(request.system.as_ref().map_or(0, String::len)),
-        tool_definitions: bytes(serde_json::to_vec(&request.tools).map_or(0, |json| json.len())),
-    };
-    context
-        .inner
-        .sessions
-        .record_prompt(context.turn.thread_id, prompt);
 }
 
 /// Se a rodada compactou a thread, antes do request (resumo ou Jev) ou com o marcador nativo

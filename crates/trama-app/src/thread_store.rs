@@ -320,6 +320,7 @@ pub struct ThreadStore {
     /// The use of the context window the ring shows, and "Compact Now" under way.
     context: Option<ContextUsage>,
     loading_context: Option<ContextRead>,
+    changing_automatic_compaction: Option<Task<()>>,
     compacting: Option<CompactNow>,
     /// The skills the Merge button can run (#153), and their search under way.
     merge_skills: MergeSkills,
@@ -412,6 +413,7 @@ impl ThreadStore {
             catalog: Catalog::default(),
             context: None,
             loading_context: None,
+            changing_automatic_compaction: None,
             compacting: None,
             merge_skills: MergeSkills::Unknown,
             finding_merge_skills: None,
@@ -594,6 +596,34 @@ impl ThreadStore {
     /// Whether "Compact Now" is compacting the thread, or waits for its turn to end.
     pub const fn compacting(&self) -> bool {
         self.compacting.is_some()
+    }
+
+    pub const fn changing_automatic_compaction(&self) -> bool {
+        self.changing_automatic_compaction.is_some()
+    }
+
+    pub fn toggle_automatic_compaction(&mut self, cx: &mut Context<Self>) {
+        if self.changing_automatic_compaction() {
+            return;
+        }
+        let runtime = self.host.runtime().clone();
+        let thread = self.thread;
+        let changed = self
+            .host
+            .spawn(async move { runtime.toggle_automatic_compaction(thread).await });
+        self.changing_automatic_compaction = Some(cx.spawn(async move |this, cx| {
+            let changed = flatten(changed.await);
+            this.update(cx, |this, cx| {
+                this.changing_automatic_compaction = None;
+                if let Err(error) = changed {
+                    this.fail(&error, cx);
+                }
+                this.load_context(cx);
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
     }
 
     /// "Compact Now" (#151): compacts the thread; during a turn it waits for the turn to end, as

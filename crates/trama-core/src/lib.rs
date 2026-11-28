@@ -32,7 +32,7 @@ pub mod workspace;
 pub use cache::{
     CacheBaseline, CacheBaselineKind, CacheEvent, CacheEventKind, CacheHistory, CacheParameter,
     CacheParameters, CachePrint, CacheReason, CacheRelationship, CacheRequest, MessageChange,
-    NamedHash,
+    NamedHash, PromptStructure,
 };
 pub use compaction::{
     Compaction, CompactionContent, CompactionMethod, NativeCompaction, RemovedCall, TruncatedCall,

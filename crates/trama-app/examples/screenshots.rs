@@ -1526,25 +1526,46 @@ fn composer_bar_screens(
     let thread = seeded.open;
     let mut db = Db::open(&host.runtime().instance().database(), SystemClock)?;
     let now = SystemClock.now();
-    db.record_requests(&[trama_db::RequestUsage {
-        thread: Some(thread),
-        round: None,
-        attempt: 0,
-        purpose: trama_core::Purpose::Conversation,
-        access_provider: "anthropic".to_owned(),
-        model_provider: "anthropic".to_owned(),
-        model: "claude-opus-5-5".to_owned(),
-        usage: trama_core::TokenUsage {
-            input: 12_000,
-            cache_read: 398_000,
-            output: 2_400,
-            ..trama_core::TokenUsage::default()
+    db.record_stamped_requests(
+        &[trama_db::RequestUsage {
+            thread: Some(thread),
+            round: None,
+            attempt: 0,
+            purpose: trama_core::Purpose::Conversation,
+            access_provider: "anthropic".to_owned(),
+            model_provider: "anthropic".to_owned(),
+            model: "claude-opus-5-5".to_owned(),
+            usage: trama_core::TokenUsage {
+                input: 12_000,
+                cache_read: 398_000,
+                output: 2_400,
+                ..trama_core::TokenUsage::default()
+            },
+            pricing_tier: trama_core::PricingTier::Standard,
+            requested_ttl: None,
+            requested_at: now,
+            local_day: "2026-11-27".to_owned(),
+        }],
+        &trama_db::CacheStamp {
+            print: trama_core::CachePrint {
+                tools: Vec::new(),
+                system: Vec::new(),
+                parameters: trama_core::CacheParameters {
+                    model: "claude-opus-5-5".to_owned(),
+                    effort: None,
+                    thinking: String::new(),
+                    ttl: None,
+                },
+                messages: Vec::new(),
+                compactions: 0,
+                prompt_structure: Some(trama_core::PromptStructure {
+                    system_prompt: 73_700,
+                    tool_definitions: 40_100,
+                }),
+            },
+            explicit_marker: false,
         },
-        pricing_tier: trama_core::PricingTier::Standard,
-        requested_ttl: None,
-        requested_at: now,
-        local_day: "2026-11-27".to_owned(),
-    }])?;
+    )?;
     let view = |window: &TramaWindow| window.thread_view().cloned();
     window.update(cx, |window, native, cx| {
         if let Some(view) = view(window) {

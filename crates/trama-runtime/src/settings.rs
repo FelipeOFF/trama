@@ -106,6 +106,9 @@ pub enum SettingsError {
     /// O arquivo existe, mas não pôde ser lido.
     #[error("não foi possível ler as settings em {}: {source}", path.display())]
     Read { path: PathBuf, source: io::Error },
+    /// O arquivo de settings não pôde ser gravado.
+    #[error("{message}")]
+    Write { message: String },
     /// O arquivo não é um objeto JSON.
     #[error("as settings em {} não são um objeto JSON: {message}", path.display())]
     Malformed { path: PathBuf, message: String },

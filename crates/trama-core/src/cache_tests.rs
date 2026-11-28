@@ -57,6 +57,7 @@ fn print(model: &str) -> CachePrint {
         },
         messages: hashes(&["a"]),
         compactions: 0,
+        prompt_structure: None,
     }
 }
 

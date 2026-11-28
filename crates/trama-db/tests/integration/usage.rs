@@ -439,6 +439,7 @@ fn upgrading_from_version_twenty_three_keeps_the_records_without_a_cache_print()
             },
             messages: vec!["aa".to_owned()],
             compactions: 0,
+            prompt_structure: None,
         },
         explicit_marker: false,
     };

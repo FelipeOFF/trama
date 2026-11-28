@@ -16,7 +16,7 @@ use crate::queue::{decode_queue, enqueue, read_queue, take_queue};
 use crate::stored::{non_negative, parse, saturated, unknown};
 use crate::threads::{claim_version, load_thread};
 use crate::workspaces::availability_of;
-use crate::{Db, DbError, RequestUsage, usage};
+use crate::{Db, DbError, usage};
 
 pub const TURN_COLUMNS: &str = "id, thread_id, turn_index, runner_id, provider_id, model_id, state, \
                             stop_reason, failure_category, failure_message, resume_at, \
@@ -991,7 +991,14 @@ impl Db {
     pub fn load_context_snapshot(
         &self,
         thread: ThreadId,
-    ) -> Result<(Transcript, Option<RequestUsage>, Option<CompactionId>), DbError> {
+    ) -> Result<
+        (
+            Transcript,
+            Option<usage::MeasuredConversation>,
+            Option<CompactionId>,
+        ),
+        DbError,
+    > {
         let (transcript, (request, manual)) = self.transcript_snapshot(thread, |tx| {
             Ok((
                 usage::latest_conversation(tx, thread)?,

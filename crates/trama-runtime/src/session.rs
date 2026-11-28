@@ -45,16 +45,6 @@ pub struct Sessions {
     /// The threads "Compact Now" is compacting.
     compacting: Mutex<HashSet<ThreadId>>,
     instructions: Mutex<HashMap<ThreadId, instruction_hooks::Seen>>,
-    /// What the last request of each thread carried besides the messages (#168).
-    prompts: Mutex<HashMap<ThreadId, PromptStructure>>,
-}
-
-/// What a request carried besides the messages, in bytes, as the reference's prompt structure
-/// (#168): the context breakdown splits the system prompt from the tool definitions with it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct PromptStructure {
-    pub system_prompt: u64,
-    pub tool_definitions: u64,
 }
 
 /// The claim of "Compact Now" on a thread, given back when dropped.
@@ -105,27 +95,6 @@ impl Sessions {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .retain(|thread, _| !threads.contains(thread));
-        self.prompts
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .retain(|thread, _| !threads.contains(thread));
-    }
-
-    /// Keeps what the thread's request carried besides the messages, the last one of the process.
-    pub fn record_prompt(&self, thread: ThreadId, prompt: PromptStructure) {
-        self.prompts
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(thread, prompt);
-    }
-
-    /// What the thread's last request of the process carried besides the messages, if it sent one.
-    pub fn prompt(&self, thread: ThreadId) -> Option<PromptStructure> {
-        self.prompts
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&thread)
-            .copied()
     }
 
     /// Esquece as threads começadas, com os arquivos de instruções que elas leram, e devolve cada

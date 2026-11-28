@@ -21,6 +21,7 @@ fn previous() -> CacheRequest {
             },
             messages: Vec::new(),
             compactions: 0,
+            prompt_structure: None,
         },
         explicit_marker: true,
         started_at: Timestamp::from_millis(0),

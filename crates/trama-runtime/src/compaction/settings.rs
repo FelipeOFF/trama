@@ -4,12 +4,16 @@
 use std::sync::Arc;
 
 use serde::Deserialize;
+use serde_json::{Map, Value};
+use trama_core::ThreadId;
 use trama_llm::credentials::Credentials;
 
 use super::Method;
 use super::jev::{self, Jev, JevSettings};
 use super::soft::Soft;
-use crate::{Settings, SettingsError};
+use crate::settings::Origin;
+use crate::tools::settings_file;
+use crate::{Runtime, RuntimeError, Settings, SettingsError};
 
 /// A setting do método da compactação da thread: `reference`, o padrão, `jev` ou `soft` (#168).
 pub const METHOD_SETTING: &str = "compaction.method";
@@ -29,6 +33,48 @@ pub const AVOID_LONG_CONTEXT_SETTING: &str = "compaction.avoid_long_context";
 /// window, when the request passes the size limit, and before the long context threshold with
 /// [`AVOID_LONG_CONTEXT_SETTING`].
 pub const AUTOMATIC_SETTING: &str = "compaction.automatic";
+
+impl Runtime {
+    /// Toggles the automatic trigger in the file that controls it for this thread.
+    pub async fn toggle_automatic_compaction(&self, thread: ThreadId) -> Result<(), RuntimeError> {
+        let workspace = self
+            .inner
+            .db
+            .run(move |db| db.workspace_root(db.thread(thread)?.workspace_id))
+            .await?;
+        let inner = self.inner.clone();
+        tokio::task::spawn_blocking(move || -> Result<(), RuntimeError> {
+            let settings = inner.live_settings(workspace.as_deref())?;
+            let file = match settings.origin_of(|root| {
+                root.get("compaction")
+                    .is_some_and(|value| value.is_null() || value.get("automatic").is_some())
+            }) {
+                Some(Origin::File(_, path)) => path,
+                Some(Origin::Given) => {
+                    return Err(SettingsError::Write {
+                        message: "Automatic compaction is overridden for this instance.".to_owned(),
+                    }
+                    .into());
+                }
+                None => inner.instance.settings(),
+            };
+            settings_file::edit(&file, |root| {
+                let compaction = root.entry("compaction").or_insert(Value::Null);
+                if !compaction.is_object() {
+                    *compaction = Value::Object(Map::new());
+                }
+                if let Value::Object(compaction) = compaction {
+                    let active = compaction.get("automatic").and_then(Value::as_bool);
+                    compaction.insert("automatic".to_owned(), Value::Bool(!active.unwrap_or(true)));
+                }
+            })
+            .map_err(|message| SettingsError::Write { message })?;
+            Ok(())
+        })
+        .await
+        .map_err(|_| RuntimeError::Stopped)?
+    }
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -694,6 +694,8 @@ async fn openai_requests_ask_for_the_server_compaction_and_the_next_turn_starts_
     let (thread, events, outcome) = start(&env, "Oi", "openai/gpt-5.5").await;
     assert_completed(&outcome);
     assert_eq!(compactions(&events), [CompactionMethod::Responses]);
+    let context = env.runtime.context_usage(thread).await.unwrap();
+    assert_eq!(context.breakdown.compaction, "cifrado".len() as u64);
 
     prompt(&env, thread, "De novo", None).await;
 

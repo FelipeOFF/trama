@@ -107,7 +107,7 @@ impl Runtime {
             discarded(),
         )
         .await?;
-        let ready = ready(inner, thread, workspace_root.as_deref()).await?;
+        let ready = ready(inner, thread, workspace_root.as_deref(), asked).await?;
         let chosen: Option<Box<dyn Method>> = match asked {
             Asked::Now => super::CompactionSettings::read(&ready.settings)?
                 .first(inner.providers.credentials()),
@@ -208,6 +208,7 @@ async fn ready(
     inner: &Inner,
     thread: ThreadId,
     workspace_root: Option<&Path>,
+    asked: Asked,
 ) -> Result<Ready, RuntimeError> {
     let transcript = inner.db.run(move |db| db.load_transcript(thread)).await?;
     let version = transcript.thread.mutation_version;
@@ -231,7 +232,11 @@ async fn ready(
     let (messages, compactions) = flatten(transcript);
     let at = cut(&messages).ok_or(CompactNowRefusal::NothingToCompact)?;
     let through = messages[at].id;
-    let compacted = view::of(messages[..=at].to_vec(), &compactions, None);
+    let api = (asked == Asked::Soft
+        || settings.get::<String>(super::METHOD_SETTING)?.as_deref() == Some("soft"))
+    .then(|| super::NativeApi::of(&chosen.spec.provider, &model.model))
+    .flatten();
+    let compacted = view::of(messages[..=at].to_vec(), &compactions, api);
     if compacted.through == Some(through) {
         return Err(CompactNowRefusal::NothingToCompact.into());
     }

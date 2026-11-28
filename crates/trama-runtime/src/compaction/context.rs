@@ -8,22 +8,21 @@
 //!
 //! The breakdown (#168) is the reference's prompt structure: what the thread's next request
 //! carries, in bytes. The messages count as the thread reads now; the system prompt and the tool
-//! definitions as the thread's last request of the process carried them. Before that request,
+//! definitions as the last measured conversation request carried them. For older data,
 //! what the measured use leaves besides the messages counts as the system prompt, at the local
 //! estimate of 4 bytes per token.
 
 use std::collections::HashMap;
 
 use trama_core::{
-    Compaction, CompactionId, ContentBlock, Message, ModelRef, Role, ThreadId, TokenUsage,
-    external::ExternalBlock,
+    Compaction, CompactionId, ContentBlock, Message, ModelRef, NativeCompaction, PromptStructure,
+    Role, ThreadId, TokenUsage, external::ExternalBlock,
 };
 use trama_db::{RequestUsage, TurnRecord};
 
 use super::view::{self, SUMMARY_INTRO};
 use super::{CompactionSettings, NativeApi, flatten, trigger};
-use crate::session::PromptStructure;
-use crate::{Runtime, RuntimeError, agents, model};
+use crate::{Runtime, RuntimeError, Settings, agents, model, pricing};
 
 /// The use of the thread's context window.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,7 +91,7 @@ impl ContextBreakdown {
     }
 
     /// The breakdown of the messages, with what the request carries besides them: the prompt the
-    /// last request of the process recorded or, without it, the tokens the use leaves besides the
+    /// last measured request recorded or, without it, the tokens the use leaves besides the
     /// messages, as the system prompt.
     fn of(messages: &[Message], prompt: Option<PromptStructure>, besides: u64) -> Self {
         let mut breakdown = Self::default();
@@ -250,12 +249,10 @@ impl Runtime {
             .turns
             .last()
             .map(|record| record.turn.model.clone());
-        let prompt = self.inner.sessions.prompt(thread);
-        let automatic = self
-            .inner
-            .live_settings(workspace_root.as_deref())
-            .ok()
-            .and_then(|settings| CompactionSettings::read(&settings).ok())
+        let settings = self.inner.live_settings(workspace_root.as_deref()).ok();
+        let automatic = settings
+            .as_ref()
+            .and_then(|settings| CompactionSettings::read(settings).ok())
             .is_none_or(|settings| settings.automatic);
         if let Some(context) = agent_context(&transcript.turns) {
             let messages = flatten(transcript).0;
@@ -265,24 +262,21 @@ impl Runtime {
                 window: Some(context.size),
                 automatic,
                 model,
-                breakdown: ContextBreakdown::of(&messages, prompt, tokens.system_and_tools),
+                breakdown: ContextBreakdown::of(&messages, None, tokens.system_and_tools),
                 ..ContextUsage::default()
             });
         }
         let last = last.filter(|request| {
             model.as_ref().is_none_or(|model| {
-                model.provider_id == request.access_provider
-                    || self
-                        .inner
-                        .live_settings(workspace_root.as_deref())
-                        .is_ok_and(|settings| {
-                            matches!(agents::external(&settings, &model.provider_id), Ok(false))
-                        })
+                model.provider_id == request.request.access_provider
+                    || settings.as_ref().is_some_and(|settings| {
+                        matches!(agents::external(settings, &model.provider_id), Ok(false))
+                    })
             })
         });
         let request_turn = last
             .as_ref()
-            .and_then(|request| request.round)
+            .and_then(|request| request.request.round)
             .and_then(|round| {
                 transcript
                     .turns
@@ -297,16 +291,24 @@ impl Runtime {
                 model,
                 breakdown: ContextBreakdown::of(
                     &view::of(messages, &compactions, None).messages,
-                    prompt,
+                    None,
                     0,
                 ),
                 ..ContextUsage::default()
             });
         };
-        let now = view::of(messages.clone(), &compactions, api(&last)).messages;
-        let tokens = measured_breakdown(messages, &compactions, &last, manual);
+        let now = view::of(messages.clone(), &compactions, api(&last.request));
+        let tokens = measured_breakdown(messages, &compactions, &last.request, manual);
+        let mut breakdown =
+            ContextBreakdown::of(&now.messages, last.prompt, tokens.system_and_tools);
+        if let Some(NativeCompaction::Responses {
+            encrypted_content, ..
+        }) = now.native
+        {
+            breakdown.compaction += encrypted_content.len() as u64;
+        }
         let (window, compact_at) = self
-            .window(&last, request_turn.as_ref(), workspace_root.as_deref())
+            .window(&last.request, request_turn.as_ref(), settings.as_ref())
             .await;
         Ok(ContextUsage {
             used: Some(tokens.system_and_tools.saturating_add(tokens.messages())),
@@ -314,7 +316,7 @@ impl Runtime {
             compact_at,
             automatic,
             model,
-            breakdown: ContextBreakdown::of(&now, prompt, tokens.system_and_tools),
+            breakdown,
         })
     }
 
@@ -324,27 +326,45 @@ impl Runtime {
         &self,
         request: &RequestUsage,
         turn_model: Option<&ModelRef>,
-        workspace_root: Option<&std::path::Path>,
+        settings: Option<&Settings>,
     ) -> (Option<u64>, Option<u64>) {
-        let Ok(settings) = self.inner.live_settings(workspace_root) else {
+        let Some(settings) = settings else {
             return (None, None);
         };
-        if agents::external(&settings, &request.access_provider).unwrap_or(true) {
+        if agents::external(settings, &request.access_provider).unwrap_or(true) {
             return (None, None);
         }
         let model = turn_model
             .filter(|turn| turn.provider_id == request.access_provider)
             .map_or(request.model.as_str(), |turn| turn.model_id.as_str());
         let spec = model::ModelSpec::new(&request.access_provider, model);
-        match model::prepare(&self.inner.providers, &settings, &spec, None).await {
+        match model::prepare(&self.inner.providers, settings, &spec, None).await {
             Ok(Ok(prepared)) => (
                 prepared
                     .model
                     .context_window
                     .or_else(|| trigger::usable_window(&prepared.model)),
-                trigger::compact_at(&prepared.model),
+                self.compaction_trigger(&prepared.model, &spec, settings),
             ),
             _ => (None, None),
+        }
+    }
+
+    fn compaction_trigger(
+        &self,
+        model: &trama_llm::Model,
+        spec: &model::ModelSpec,
+        settings: &Settings,
+    ) -> Option<u64> {
+        let compact_at = trigger::compact_at(model);
+        let avoid =
+            CompactionSettings::read(settings).is_ok_and(|settings| settings.avoid_long_context);
+        let long_context = avoid
+            .then(|| pricing::long_context_threshold(&self.inner, &spec.provider, &spec.model))
+            .flatten();
+        match long_context {
+            Some(limit) => Some(compact_at.map_or(limit, |at| at.min(limit))),
+            None => compact_at,
         }
     }
 }

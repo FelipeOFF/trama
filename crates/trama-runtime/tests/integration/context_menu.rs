@@ -48,6 +48,10 @@ fn conversation(server: &TestServer) -> Vec<Value> {
 /// A thread whose model read a long file `reads` times and then listed the project four times,
 /// so the long results are old enough for soft compaction.
 async fn worked(env: &Env, server: &TestServer, reads: usize) -> ThreadId {
+    worked_and_answered(env, server, reads, "Read it.").await
+}
+
+async fn worked_and_answered(env: &Env, server: &TestServer, reads: usize, text: &str) -> ThreadId {
     server.always("GET", "/v1/models", listing(vec![listed(MODEL, 32_000)]));
     // Each call differs from the others, or the turn stops the repeated ones.
     let line = format!("{}\n", "x".repeat(99));
@@ -63,7 +67,7 @@ async fn worked(env: &Env, server: &TestServer, reads: usize) -> ThreadId {
         let id = format!("toolu_list_{list}");
         server.reply(call(&id, "list_directory", &json!({ "path": folder })));
     }
-    server.reply(answer("Read it.", 9_000));
+    server.reply(answer(text, 9_000));
     let opened = env.runtime.open_workspace(env.project()).await.unwrap();
     let prompt = Prompt::text("Read the big files").with_model(ModelSpec::new("anthropic", MODEL));
     let handle = env
@@ -133,11 +137,7 @@ async fn the_breakdown_splits_the_prompt_and_the_tool_results_by_tool_in_bytes()
 
     let reopened = env.other_runtime(&server, |options| options).await;
     let before_any_request = reopened.context_usage(thread).await.unwrap();
-    assert_eq!(before_any_request.breakdown.tool_definitions, 0);
-    assert!(
-        before_any_request.breakdown.system_prompt > 0,
-        "without the request of the process, what the use leaves is the system prompt"
-    );
+    assert_eq!(before_any_request.breakdown, usage.breakdown);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -299,4 +299,60 @@ async fn soft_compaction_as_the_method_compacts_at_the_trigger_without_a_summary
         .map(|marker| marker.content.method())
         .collect();
     assert_eq!(methods, [CompactionMethod::Soft]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn soft_compaction_falls_back_if_it_cannot_get_below_the_long_context_limit() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let thread = worked_and_answered(&env, &server, 1, &"Prior response. ".repeat(1_000)).await;
+    let before = env.runtime.context_usage(thread).await.unwrap().breakdown;
+    let threshold = (before.total() - before.tool_outputs[0].1) / 4 - 1_500;
+    fs::write(
+        env.runtime.instance().settings(),
+        json!({
+            "compaction": { "method": "soft", "avoid_long_context": true },
+            "models": {
+                format!("anthropic/{MODEL}"): {
+                    "pricing": { "input": 1, "output": 2, "long_context_threshold": threshold }
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let usage = env.runtime.context_usage(thread).await.unwrap();
+    assert_eq!(usage.compact_at, Some(threshold));
+    server.reply(answer(
+        "<summary>Already read the requested file.</summary>",
+        12,
+    ));
+    server.reply(answer("Done.", 12));
+    let sent = conversation(&server).len();
+    finish(
+        env.runtime
+            .prompt_thread(thread, Prompt::text("Go on"))
+            .await
+            .unwrap()
+            .started()
+            .unwrap(),
+    )
+    .await;
+    let transcript = env.runtime.transcript(thread).await.unwrap();
+    let methods: Vec<_> = transcript
+        .turns
+        .last()
+        .unwrap()
+        .compactions
+        .iter()
+        .map(|marker| marker.content.method())
+        .collect();
+    assert_eq!(methods, [CompactionMethod::Soft, CompactionMethod::Summary]);
+    let requests = conversation(&server);
+    assert_eq!(requests.len(), sent + 2);
+    assert!(
+        requests[sent + 1]["messages"]
+            .to_string()
+            .contains("Already read the requested file.")
+    );
 }

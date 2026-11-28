@@ -109,10 +109,10 @@ pub fn byte_size(bytes: u64) -> String {
         reason = "a short size needs no more than an `f64` holds"
     )]
     let value = bytes as f64;
-    if bytes >= 1024 * 1024 {
-        format!("{:.1}MB", value / (1024. * 1024.))
-    } else if bytes >= 1024 {
-        format!("{:.1}KB", value / 1024.)
+    if bytes >= 1_000_000 {
+        format!("{:.1}MB", value / 1_000_000.)
+    } else if bytes >= 1_000 {
+        format!("{:.1}KB", value / 1_000.)
     } else {
         format!("{bytes}B")
     }
@@ -439,8 +439,6 @@ fn usage_header(usage: Option<&ContextUsage>, rows: Option<&[BreakdownRow]>) -> 
 pub struct BarMenus {
     /// `Some` while the ring's menu is open, with whether it shows the breakdown.
     context: Option<bool>,
-    /// The automatic compaction as the person last set it, until the use read again tells it.
-    automatic: Option<bool>,
     model: PopoverMenuHandle<SearchMenu<ModelMenuDelegate>>,
 }
 
@@ -493,22 +491,17 @@ impl ThreadView {
 
     /// Whether the automatic compaction is on, as "Automatic Compaction" shows it.
     pub fn automatic_compaction(&self, cx: &App) -> bool {
-        self.bar.automatic.unwrap_or_else(|| {
-            self.store
-                .read(cx)
-                .context_usage()
-                .is_none_or(|usage| usage.automatic)
-        })
+        self.store
+            .read(cx)
+            .context_usage()
+            .is_none_or(|usage| usage.automatic)
     }
 
     /// "Automatic Compaction" (#168): turns the compaction at the trigger on or off, in the
-    /// instance's settings file.
+    /// effective settings file.
     pub fn toggle_automatic_compaction(&mut self, cx: &mut Context<Self>) {
-        let automatic = !self.automatic_compaction(cx);
-        crate::composer_settings::set_automatic_compaction(&self.settings_file, automatic);
-        self.bar.automatic = Some(automatic);
-        self.store.update(cx, ThreadStore::load_context);
-        cx.notify();
+        self.store
+            .update(cx, ThreadStore::toggle_automatic_compaction);
     }
 
     /// Whether the model selector is open.
@@ -596,6 +589,9 @@ impl ThreadView {
                 this.child(
                     v_flex()
                         .debug_selector(|| "context-breakdown".to_owned())
+                        .id("context-breakdown-rows")
+                        .max_h(rems(20.))
+                        .overflow_y_scroll()
                         .px_2()
                         .pb_1()
                         .gap_1()
@@ -630,20 +626,24 @@ impl ThreadView {
             } else {
                 menu_item("bottom-bar-soft-compaction-disabled", SOFT_COMPACTION).opacity(0.5)
             },
-            menu_action("bottom-bar-auto-compaction", AUTOMATIC_COMPACTION)
-                .justify_between()
-                .when(automatic, |this| {
-                    this.child(
-                        div()
-                            .debug_selector(|| "bottom-bar-auto-compaction-check".to_owned())
-                            .child(
-                                Icon::new(IconName::Check)
-                                    .size(IconSize::Small)
-                                    .color(Color::Accent),
-                            ),
-                    )
-                })
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_automatic_compaction(cx))),
+            if !measured || self.store.read(cx).changing_automatic_compaction() {
+                menu_item("bottom-bar-auto-compaction", AUTOMATIC_COMPACTION)
+            } else {
+                menu_action("bottom-bar-auto-compaction", AUTOMATIC_COMPACTION)
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_automatic_compaction(cx)))
+            }
+            .justify_between()
+            .when(automatic, |this| {
+                this.child(
+                    div()
+                        .debug_selector(|| "bottom-bar-auto-compaction-check".to_owned())
+                        .child(
+                            Icon::new(IconName::Check)
+                                .size(IconSize::Small)
+                                .color(Color::Accent),
+                        ),
+                )
+            }),
         ]
     }
 

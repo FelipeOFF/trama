@@ -3,7 +3,7 @@
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use trama_core::{CacheParameters, CachePrint, Effort, NamedHash};
+use trama_core::{CacheParameters, CachePrint, Effort, NamedHash, PromptStructure};
 
 use crate::Request;
 
@@ -60,5 +60,13 @@ pub fn cache_print(
             })
             .collect(),
         compactions,
+        prompt_structure: Some(PromptStructure {
+            system_prompt: request.system.as_ref().map_or(0, String::len) as u64,
+            tool_definitions: if request.tools.is_empty() {
+                0
+            } else {
+                serde_json::to_vec(&request.tools).map_or(0, |json| json.len() as u64)
+            },
+        }),
     }
 }

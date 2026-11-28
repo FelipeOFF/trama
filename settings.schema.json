@@ -136,7 +136,7 @@
         "automatic": {
           "type": ["boolean", "null"],
           "default": true,
-          "description": "Liga a compactação automática no gatilho, cerca de 75% da janela do modelo. Desligada, o request que chega ao gatilho não compacta a thread nem pede a compactação nativa; a thread ainda é compactada quando não cabe na janela do modelo, quando o request passa do limite de 4 MiB e antes do limiar de contexto longo com `compaction.avoid_long_context`. É o \"Automatic Compaction\" do menu do anel de contexto, que grava esta chave no arquivo da instância."
+          "description": "Liga a compactação automática no gatilho, cerca de 75% da janela do modelo. Desligada, o request que chega ao gatilho não compacta a thread nem pede a compactação nativa; a thread ainda é compactada quando não cabe na janela do modelo, quando o request passa do limite de 4 MiB e antes do limiar de contexto longo com `compaction.avoid_long_context`. É o \"Automatic Compaction\" do menu do anel de contexto, que grava esta chave no arquivo que a define ou no arquivo da instância quando ela está ausente."
         },
         "summary_request": {
           "enum": ["conversation", "transcript", null],
