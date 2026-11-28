@@ -72,7 +72,7 @@ use trama_db::Db;
 use trama_runtime::{Instance, Options, Prompt};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 61] = [
+const SCREENS: [&str; 62] = [
     "empty-state",
     "thread",
     "composer",
@@ -134,6 +134,7 @@ const SCREENS: [&str; 61] = [
     "composer-vim-normal",
     "composer-vim-visual",
     "composer-vim-insert",
+    "transcript-rail",
 ];
 
 /// How long the script waits for the window before giving up.
@@ -238,6 +239,7 @@ fn run() -> Result<()> {
     composer_bar_screens(&mut cx, window, &host, &seeded, &out)?;
     land_screens(&mut cx, window, &server, &seeded, &out)?;
     vim_screens(&mut cx, window, &out)?;
+    rail_screen(&mut cx, window, &host, &seeded, &out)?;
     drop(handle);
     for name in SCREENS {
         println!("{}", out.join(format!("{name}.png")).display());
@@ -1918,12 +1920,76 @@ fn status_transcript(db: &mut Db, thread: ThreadId) -> Result<()> {
             "27-brand-assets-ingestion    34-browser-os-chrome-theming\n28-design-tokens             35-shadcn-components-adaptation\n29-typography-scale          36-icon-set-review\n30-motion-guidelines         37-docs-site-refresh\n---\n260504-mfu-medium-followups\n260504-orm-query-interceptor",
         )],
     )?;
+    // The "18ms" of image 3's card (#137).
+    db.record_tool_duration(turn.id, "t7", 18)?;
     let version = db.thread(thread)?.mutation_version;
     let state = TurnState::Completed {
         stop: StopReason::EndTurn,
     };
     db.close_turn(turn.id, None, state, None, version)?;
     Ok(())
+}
+
+/// The rail of the person's messages (#137): a thread of three questions, each with a long answer,
+/// scrolled to the second by a click on its dash. It comes last: the new thread would change the
+/// screens before it.
+fn rail_screen(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    host: &Arc<Host>,
+    seeded: &Seeded,
+    out: &Path,
+) -> Result<()> {
+    let mut db = Db::open(&host.runtime().instance().database(), SystemClock)?;
+    let thread = db
+        .create_thread(seeded.cortex, Some("Release checklist"))?
+        .id;
+    let answer = (1..=24)
+        .map(|step| format!("Step {step}: check the release notes, the tags and the build."))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    for question in [
+        "What is left before the release?",
+        "Which of these can wait?",
+        "Write the checklist for tomorrow.",
+    ] {
+        let version = db.thread(thread)?.mutation_version;
+        let model = ModelRef::new("anthropic", "kimi-for-coding");
+        let Some((turn, _)) = db
+            .submit_prompt(thread, vec![text(question)], model, version)?
+            .turn()
+        else {
+            return Err("the sample thread had a turn open".into());
+        };
+        let version = db.thread(thread)?.mutation_version;
+        db.advance_turn(turn.id, TurnState::Streaming, None, version)?;
+        agent(&mut db, thread, turn.id, vec![text(&answer)])?;
+        let version = db.thread(thread)?.mutation_version;
+        let state = TurnState::Completed {
+            stop: StopReason::EndTurn,
+        };
+        db.close_turn(turn.id, None, state, None, version)?;
+    }
+    drop(db);
+    window.update(cx, |window, _, cx| {
+        window
+            .sidebar()
+            .update(cx, |sidebar, cx| sidebar.open_when_listed(thread, cx));
+    })?;
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            let view = view.read(cx);
+            let store = view.store().read(cx);
+            store.thread() == thread && store.loaded() && view.rail_messages().len() == 3
+        })
+    })?;
+    window.update(cx, |window, native, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| view.jump_to_message(1, native, cx));
+        }
+    })?;
+    wait(cx, window, |_, _| true)?;
+    save(cx, window, &out.join("transcript-rail.png"))
 }
 
 fn text(text: &str) -> ContentBlock {

@@ -291,6 +291,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "auto_tag_usage",
         sql: include_str!("../migrations/0054_auto_tag_usage.sql"),
     },
+    Migration {
+        version: 55,
+        name: "tool_durations",
+        sql: include_str!("../migrations/0055_tool_durations.sql"),
+    },
 ];
 
 /// A versão de schema mais nova que este binário conhece.

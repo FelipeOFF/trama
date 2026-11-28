@@ -9,6 +9,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use tokio::task::{AbortHandle, JoinError, JoinSet};
@@ -49,6 +50,11 @@ struct Call {
     /// modelo recebe a última página no lugar da primeira.
     paging: Option<bool>,
     task: AbortHandle,
+    /// When the call started, and how long it ran once it ended (#137).
+    started: Instant,
+    duration: Option<Duration>,
+    /// Whether the duration was already handed to be recorded.
+    timed: bool,
 }
 
 impl Calls {
@@ -118,6 +124,9 @@ impl Calls {
             edits_files,
             paging,
             task,
+            started: Instant::now(),
+            duration: None,
+            timed: false,
         };
         self.calls.insert(index, call);
         TurnEvent::ToolStarted {
@@ -204,6 +213,20 @@ impl Calls {
         }
     }
 
+    /// How long each call that ended since the last read ran, by its id, for the time on the card
+    /// of its command (#137). A call the abort left without output is left out.
+    pub fn take_durations(&mut self) -> Vec<(String, Duration)> {
+        self.calls
+            .values_mut()
+            .filter(|call| call.output.is_some() && !call.timed)
+            .filter_map(|call| {
+                let duration = call.duration?;
+                call.timed = true;
+                Some((call.id.clone(), duration))
+            })
+            .collect()
+    }
+
     /// Se o hook de alguma chamada que terminou pediu para o agente parar (`continue: false`).
     pub fn halted(&self) -> bool {
         self.calls
@@ -218,6 +241,7 @@ impl Calls {
         if let Some(Ok((index, mut output))) = finished
             && let Some(call) = self.calls.get_mut(&index)
         {
+            call.duration = Some(call.started.elapsed());
             output = match call.paging {
                 Some(false) => self.context.pages.shown(&call.id, output).await,
                 Some(true) => self.context.pages.latest(&call.id, output).await,

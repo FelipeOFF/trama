@@ -503,6 +503,19 @@ impl ThreadView {
                     .debug_selector(|| "transcript-editor".to_owned())
                     .size_full()
                     .max_w(px(760.))
+                    // ⌘-click opens the link under the pointer: the editor puts the caret there
+                    // on the press, and the link at the caret opens once the click ends.
+                    .capture_any_mouse_up(cx.listener(
+                        |_, event: &gpui::MouseUpEvent, window, cx| {
+                            if event.button == gpui::MouseButton::Left
+                                && event.modifiers.secondary(cx)
+                            {
+                                cx.defer_in(window, |this, _, cx| {
+                                    this.open_link_at_caret(cx);
+                                });
+                            }
+                        },
+                    ))
                     .child(self.editor.clone()),
             )
             .when_some(self.render_picker(cx), |this, picker| {

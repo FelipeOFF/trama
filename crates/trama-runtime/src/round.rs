@@ -316,7 +316,7 @@ impl<'a> Round<'a> {
                 }
                 finished = self.calls.next(), if self.calls.is_running() => {
                     self.calls.keep(finished).await;
-                    self.recorder.results(self.calls.results()).await?;
+                    self.record_results().await?;
                 }
                 _ = batch.tick() => self.recorder.flush().await?,
             }
@@ -415,7 +415,7 @@ impl<'a> Round<'a> {
             tokio::select! {
                 finished = self.calls.next() => {
                     self.calls.keep(finished).await;
-                    self.recorder.results(self.calls.results()).await?;
+                    self.record_results().await?;
                 }
                 () = self.context.cancel.cancelled() => {
                     self.cancel_tools().await?;
@@ -439,13 +439,34 @@ impl<'a> Round<'a> {
     /// cancelamento nas que não tinham terminado (H22).
     async fn cancel_tools(&mut self) -> Result<(), RuntimeError> {
         self.calls.cancel().await;
-        self.recorder.results(self.calls.results()).await
+        self.record_results().await
     }
 
     /// Derruba as tools que ainda rodam, sem saída, e grava as que terminaram.
     async fn stop_tools(&mut self) -> Result<(), RuntimeError> {
         self.calls.abort().await;
-        self.recorder.results(self.calls.results()).await
+        self.record_results().await
+    }
+
+    /// Records the results of the calls that ended, then how long each of them ran (#137).
+    async fn record_results(&mut self) -> Result<(), RuntimeError> {
+        self.recorder.results(self.calls.results()).await?;
+        let durations = self.calls.take_durations();
+        if durations.is_empty() {
+            return Ok(());
+        }
+        let turn = self.context.turn.id;
+        self.context
+            .inner
+            .db
+            .run(move |db| {
+                for (call, duration) in &durations {
+                    let millis = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
+                    db.record_tool_duration(turn, call, millis)?;
+                }
+                Ok(())
+            })
+            .await
     }
 }
 

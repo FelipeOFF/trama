@@ -168,6 +168,7 @@ fn more_plain_events() -> Vec<TurnEvent> {
                 messages: vec![message(thread)],
                 compactions: Vec::new(),
                 images_not_sent: 0,
+                tool_durations: std::collections::BTreeMap::new(),
             },
         },
         TurnEvent::Synced {

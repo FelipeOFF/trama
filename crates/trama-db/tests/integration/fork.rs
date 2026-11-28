@@ -302,3 +302,39 @@ fn each_child_thread_says_what_kind_it_is() {
         Some(ChildKind::Review)
     );
 }
+
+#[test]
+fn the_time_of_each_tool_call_stays_with_its_turn_goes_with_a_fork_and_leaves_with_the_thread() {
+    let mut env = env();
+    let (thread, turn) = env.streaming();
+    env.db.record_tool_duration(turn.id, "toolu_1", 18).unwrap();
+    env.db
+        .record_tool_duration(turn.id, "toolu_2", 1_250)
+        .unwrap();
+    env.db.record_tool_duration(turn.id, "toolu_1", 20).unwrap();
+    complete(&mut env, &thread, &turn);
+    let durations = |env: &Env, thread: trama_core::ThreadId| {
+        env.db.load_transcript(thread).unwrap().turns[0]
+            .tool_durations
+            .clone()
+    };
+    let recorded = std::collections::BTreeMap::from([
+        ("toolu_1".to_owned(), 20),
+        ("toolu_2".to_owned(), 1_250),
+    ]);
+    assert_eq!(durations(&env, thread.id), recorded);
+
+    let fork = env
+        .db
+        .fork_thread(thread.id, None, ForkKind::Plain)
+        .unwrap();
+    assert_eq!(durations(&env, fork.id), recorded);
+
+    env.db.delete_thread(fork.id).unwrap();
+    assert_eq!(durations(&env, thread.id), recorded);
+    let rows: i64 = rusqlite::Connection::open(env.db_path())
+        .unwrap()
+        .query_row("SELECT count(*) FROM tool_durations", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 2, "the fork's times left with it");
+}

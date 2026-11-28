@@ -27,6 +27,7 @@ fn action(kind: ActionKind) -> Action {
         title: String::new(),
         output: None,
         failed: false,
+        duration_ms: None,
     }
 }
 
@@ -73,6 +74,7 @@ fn tools_and_thinking_between_two_pieces_of_prose_make_one_group() {
             id: "t1".to_owned(),
             content: "a\nb".to_owned(),
             failed: false,
+            duration_ms: None,
         },
         Piece::Text("All good.".to_owned()),
     ];
@@ -170,6 +172,7 @@ fn the_recorded_messages_leave_the_notices_for_the_agent_out() {
                 id: "t1".to_owned(),
                 content: "fn a() {}".to_owned(),
                 failed: true,
+                duration_ms: None,
             },
         ]
     );

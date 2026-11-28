@@ -396,6 +396,12 @@ fn copy_transcript(
          JOIN fork_ids AS mapping ON mapping.original = turn_id AND mapping.kind = 'turn'",
         [],
     )?;
+    tx.execute(
+        "INSERT INTO tool_durations (turn_id, tool_use_id, duration_ms)
+         SELECT mapping.copy, tool_use_id, duration_ms FROM tool_durations
+         JOIN fork_ids AS mapping ON mapping.original = turn_id AND mapping.kind = 'turn'",
+        [],
+    )?;
     map_ids(
         tx,
         "message",

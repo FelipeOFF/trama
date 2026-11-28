@@ -28,6 +28,8 @@ pub const ROW_SELECTED: u32 = 0x0027_2c32;
 pub const ROW_HOVER: u32 = 0x0021_2429;
 pub const TEXT: u32 = 0x00de_e0e2;
 pub const TEXT_MUTED: u32 = 0x00ad_b1b7;
+/// Small tertiary text, as the "18ms" of a command's card in image 3.
+pub const TEXT_TERTIARY: u32 = 0x007e_8086;
 /// The text of a failed command's output.
 pub const TEXT_ERROR: u32 = 0x00e0_6c75;
 pub const TEXT_PLACEHOLDER: u32 = 0x0087_8d96;

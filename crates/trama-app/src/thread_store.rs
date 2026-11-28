@@ -32,7 +32,7 @@ use crate::composer;
 use crate::host::Host;
 use crate::mention_picker::SkillChoice;
 use crate::terminal::ThreadTerminals;
-use crate::transcript::{Piece, content_pieces, pieces, recorded_pieces};
+use crate::transcript::{Piece, content_pieces, pieces, recorded_pieces, with_durations};
 
 #[path = "thread_store_land.rs"]
 mod land;
@@ -830,12 +830,15 @@ impl ThreadStore {
         let mut turns = self
             .recorded
             .iter()
-            .map(|record| match live.remove(&record.turn.id) {
-                Some(live) => (Some(record.turn.started_at), live.display(Some(record))),
-                None => (
+            .map(|record| {
+                let shown = match live.remove(&record.turn.id) {
+                    Some(live) => live.display(Some(record)),
+                    None => recorded_pieces(&record.messages),
+                };
+                (
                     Some(record.turn.started_at),
-                    recorded_pieces(&record.messages),
-                ),
+                    with_durations(shown, &record.tool_durations),
+                )
             })
             .collect::<Vec<_>>();
         turns.extend(

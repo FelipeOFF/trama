@@ -56,6 +56,7 @@ mod edit_prompt;
 mod images;
 mod land_menu;
 mod prefixes;
+mod rail;
 mod send_menu;
 mod terminals;
 mod thread_menu;
@@ -296,6 +297,11 @@ impl ThreadView {
     /// The thread's store.
     pub const fn store(&self) -> &Entity<ThreadStore> {
         &self.store
+    }
+
+    /// The editor of the transcript and the composer.
+    pub const fn editor(&self) -> &Entity<Editor> {
+        &self.editor
     }
 
     /// The composer's Vim mode, as Zed's Vim names it (`normal`, `insert`, `visual`…), or `None`
@@ -691,6 +697,9 @@ impl ThreadView {
             self.render_markdown(window, cx);
             self.sync_picker(window, cx);
             cx.notify();
+        } else if matches!(event, EditorEvent::ScrollPositionChanged { .. }) {
+            // The rail follows the message at the top of the view.
+            cx.notify();
         }
     }
 
@@ -751,6 +760,14 @@ impl ThreadView {
     }
 
     fn open_link(&self, cx: &mut Context<Self>) {
+        if !self.open_link_at_caret(cx) {
+            cx.propagate();
+        }
+    }
+
+    /// Opens the link at the caret, as ⌘-click (Ctrl-click off macOS) and "Open Link" do, and
+    /// gives whether there was one.
+    pub fn open_link_at_caret(&self, cx: &Context<Self>) -> bool {
         let editor = self.editor.read(cx);
         let snapshot = editor.buffer().read(cx).snapshot(cx);
         let caret = editor
@@ -768,11 +785,10 @@ impl ThreadView {
                 let offset = caret - section.start;
                 link_at(&text[section], offset)
             });
-        if let Some(target) = target {
+        target.is_some_and(|target| {
             self.open_link_target(target, cx);
-        } else {
-            cx.propagate();
-        }
+            true
+        })
     }
 
     fn open_link_target(&self, target: &str, cx: &Context<Self>) {
@@ -1656,11 +1672,7 @@ fn render_action(action: &Action, cx: &mut BlockContext) -> AnyElement {
                                 .whitespace_nowrap()
                                 .child(action.title.clone()),
                         )
-                        .child(
-                            Icon::new(IconName::ChevronDown)
-                                .size(IconSize::XSmall)
-                                .color(Color::Muted),
-                        ),
+                        .child(render_card_controls(action)),
                 )
                 .child(
                     div()
@@ -1675,6 +1687,31 @@ fn render_action(action: &Action, cx: &mut BlockContext) -> AnyElement {
                 ),
         )
         .into_any_element()
+}
+
+/// The top right of a command's card: the chevron and, once the command ended, how long it ran,
+/// as the reference's `terminal-header-controls` and `terminal-execution-timing`.
+fn render_card_controls(action: &Action) -> impl IntoElement {
+    h_flex()
+        .flex_none()
+        .gap_1()
+        .child(
+            Icon::new(IconName::ChevronDown)
+                .size(IconSize::XSmall)
+                .color(Color::Muted),
+        )
+        .when_some(action.duration_ms, |this, duration| {
+            let label = crate::transcript::duration_label(duration);
+            let selector = format!("terminal-execution-timing-{label}");
+            this.child(
+                div()
+                    .debug_selector(move || selector)
+                    .font_family(PROSE_FONT)
+                    .text_size(px(11.))
+                    .text_color(color(style::TEXT_TERTIARY))
+                    .child(label),
+            )
+        })
 }
 
 fn render_queue(messages: &[String], cx: &mut BlockContext) -> AnyElement {
@@ -1811,7 +1848,7 @@ impl Render for ThreadView {
             .bg(color(style::CONTENT_BACKGROUND))
             .text_color(color(style::TEXT))
             .font_family(PROSE_FONT)
-            .child(self.render_transcript(cx))
+            .child(self.render_transcript_with_rail(cx))
             .when(self.shows_fork_introduction(cx), |this| {
                 this.child(Self::render_fork_introduction(cx))
             })

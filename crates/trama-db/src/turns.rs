@@ -1,6 +1,6 @@
 //! Turnos, mensagens e o runner local.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use rusqlite::{OptionalExtension, Transaction, params};
 use trama_core::{
@@ -45,6 +45,9 @@ pub struct TurnRecord {
     /// How many images in this turn the selected model could not receive.
     #[serde(default)]
     pub images_not_sent: usize,
+    /// How long each tool call of the turn ran, in milliseconds, by its `tool_use_id` (#137).
+    #[serde(default)]
+    pub tool_durations: BTreeMap<String, u64>,
 }
 
 /// As colunas de estado de um turno: estado, motivo de parada, categoria, mensagem e volta.
@@ -1000,6 +1003,7 @@ impl Db {
                 messages.entry(message.turn_id).or_default().push(message);
             }
             let mut compactions = load_compactions(tx, thread.id)?;
+            let mut durations = load_tool_durations(tx, thread.id)?;
             let mut statement = tx.prepare(&format!(
                 "SELECT {TURN_COLUMNS},
                         coalesce((SELECT image_count FROM turn_image_warnings
@@ -1016,11 +1020,13 @@ impl Db {
                     let turn = turn.into_turn()?;
                     let messages = messages.remove(&turn.id).unwrap_or_default();
                     let compactions = compactions.by_turn.remove(&turn.id).unwrap_or_default();
+                    let tool_durations = durations.remove(&turn.id).unwrap_or_default();
                     Ok(TurnRecord {
                         turn,
                         messages,
                         compactions,
                         images_not_sent,
+                        tool_durations,
                     })
                 })
                 .collect::<Result<_, DbError>>()?;
@@ -1048,6 +1054,26 @@ impl Db {
         })
     }
 
+    /// Records how long the tool call `tool_use_id` of the turn ran, in milliseconds (#137). A
+    /// call recorded again keeps the newer time.
+    pub fn record_tool_duration(
+        &mut self,
+        turn: TurnId,
+        tool_use_id: &str,
+        duration_ms: u64,
+    ) -> Result<(), DbError> {
+        let duration = i64::try_from(duration_ms).unwrap_or(i64::MAX);
+        self.write(|tx, _| {
+            tx.execute(
+                "INSERT INTO tool_durations (turn_id, tool_use_id, duration_ms) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (turn_id, tool_use_id) DO UPDATE SET
+                     duration_ms = excluded.duration_ms",
+                params![turn.as_bytes(), tool_use_id, duration],
+            )?;
+            Ok(())
+        })
+    }
+
     /// O status da thread, derivado do último turno.
     pub fn thread_status(&self, thread: ThreadId) -> Result<ThreadStatus, DbError> {
         self.read(|tx| {
@@ -1067,4 +1093,31 @@ impl Db {
             Ok(ThreadStatus::derive(last.as_ref().map(|turn| &turn.state)))
         })
     }
+}
+
+/// How long each tool call of the thread's turns ran, by turn and `tool_use_id`.
+fn load_tool_durations(
+    tx: &Transaction<'_>,
+    thread: ThreadId,
+) -> Result<HashMap<TurnId, BTreeMap<String, u64>>, DbError> {
+    let mut statement = tx.prepare(
+        "SELECT tool_durations.turn_id, tool_use_id, duration_ms
+         FROM tool_durations JOIN turns ON turns.id = tool_durations.turn_id
+         WHERE turns.thread_id = ?1",
+    )?;
+    let mut durations: HashMap<TurnId, BTreeMap<String, u64>> = HashMap::new();
+    for row in statement.query_map([thread.as_bytes()], |row| {
+        Ok((
+            row.get::<_, Vec<u8>>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, i64>(2)?,
+        ))
+    })? {
+        let (turn, call, duration) = row?;
+        durations
+            .entry(TurnId::from_bytes(&turn)?)
+            .or_default()
+            .insert(call, u64::try_from(duration).unwrap_or_default());
+    }
+    Ok(durations)
 }

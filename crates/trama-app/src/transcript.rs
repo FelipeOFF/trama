@@ -7,7 +7,7 @@
 //! events of the live turn. [`entries`] groups them, and [`Document`] lays the entries out as the
 //! text of the read-only part of the transcript, with the lines the view swaps for blocks.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 
 use trama_core::external::{ExternalBlock, ExternalContent, MessageKind, ToolKind};
@@ -32,11 +32,12 @@ pub enum Piece {
         name: String,
         title: String,
     },
-    /// What a tool call gave back.
+    /// What a tool call gave back, and how long it ran when the turn recorded it (#137).
     Output {
         id: String,
         content: String,
         failed: bool,
+        duration_ms: Option<u64>,
     },
     /// The `<land-result>` of a land thread the Merge button opened (#153).
     Land(LandReport),
@@ -141,6 +142,7 @@ pub(crate) fn content_pieces(
                 id: tool_use_id.clone(),
                 content: content.clone(),
                 failed: *is_error,
+                duration_ms: None,
             }),
             (Role::Assistant, ContentBlock::External(block)) => external_piece(block),
             _ => None,
@@ -273,6 +275,8 @@ pub struct Action {
     /// What it gave back, once it ended.
     pub output: Option<String>,
     pub failed: bool,
+    /// How long it ran, in milliseconds, once the turn recorded it (#137).
+    pub duration_ms: Option<u64>,
 }
 
 /// One entry of the transcript.
@@ -343,26 +347,38 @@ pub(crate) fn located_entries(turns: &[Vec<Piece>]) -> Vec<LocatedEntry> {
     entries
 }
 
+/// What a tool call gave back, for the action of its call.
+struct Ended<'a> {
+    id: &'a str,
+    content: &'a str,
+    failed: bool,
+    duration_ms: Option<u64>,
+}
+
+impl Ended<'_> {
+    fn apply(&self, action: &mut Action) {
+        action.output = Some(self.content.to_owned());
+        action.failed = self.failed;
+        action.duration_ms = self.duration_ms;
+    }
+}
+
 fn attach_output(
     run: &mut Run,
     entries: &mut [LocatedEntry],
-    id: &str,
-    content: &str,
-    failed: bool,
+    ended: &Ended<'_>,
     message: Option<MessageId>,
 ) {
-    if let Some(action) = run.actions.iter_mut().find(|action| action.id == id) {
-        action.output = Some(content.to_owned());
-        action.failed = failed;
+    if let Some(action) = run.actions.iter_mut().find(|action| action.id == ended.id) {
+        ended.apply(action);
         run.message = message;
     } else if let Some((Entry::Actions { actions, .. }, _)) = entries
         .iter_mut()
         .rev()
         .find(|(entry, _)| matches!(entry, Entry::Actions { .. }))
-        && let Some(action) = actions.iter_mut().find(|action| action.id == id)
+        && let Some(action) = actions.iter_mut().find(|action| action.id == ended.id)
     {
-        action.output = Some(content.to_owned());
-        action.failed = failed;
+        ended.apply(action);
     }
 }
 
@@ -400,13 +416,21 @@ impl Run {
                 title: title.clone(),
                 output: None,
                 failed: false,
+                duration_ms: None,
             }),
             Piece::Output {
                 id,
                 content,
                 failed,
+                duration_ms,
             } => {
-                attach_output(self, entries, id, content, *failed, message);
+                let ended = Ended {
+                    id,
+                    content,
+                    failed: *failed,
+                    duration_ms: *duration_ms,
+                };
+                attach_output(self, entries, &ended, message);
                 return None;
             }
             Piece::Text(_) | Piece::MessageBoundary(_) => return None,
@@ -475,6 +499,46 @@ fn capitalized(text: &str) -> String {
     characters.next().map_or_else(String::new, |first| {
         first.to_uppercase().chain(characters).collect()
     })
+}
+
+/// The pieces with how long each tool call ran, from the times the turn recorded (#137).
+#[must_use]
+pub fn with_durations(mut pieces: Vec<Piece>, durations: &BTreeMap<String, u64>) -> Vec<Piece> {
+    for piece in &mut pieces {
+        if let Piece::Output {
+            id, duration_ms, ..
+        } = piece
+            && let Some(&ran) = durations.get(id.as_str())
+        {
+            *duration_ms = Some(ran);
+        }
+    }
+    pieces
+}
+
+/// How long a command ran, as the reference's terminal card shows it: "18ms" under a second,
+/// then "5s", "2m 5s", "1h 3m" and "2d 4h", leaving out a zero second part.
+pub fn duration_label(duration_ms: u64) -> String {
+    let seconds = duration_ms / 1000;
+    let (minutes, hours, days) = (seconds / 60, seconds / 3600, seconds / 86_400);
+    let pair = |whole: u64, unit: &str, part: u64, part_unit: &str| {
+        if part == 0 {
+            format!("{whole}{unit}")
+        } else {
+            format!("{whole}{unit} {part}{part_unit}")
+        }
+    };
+    if seconds == 0 {
+        format!("{duration_ms}ms")
+    } else if seconds < 60 {
+        format!("{seconds}s")
+    } else if seconds < 3600 {
+        pair(minutes, "m", seconds % 60, "s")
+    } else if seconds < 86_400 {
+        pair(hours, "h", minutes % 60, "m")
+    } else {
+        pair(days, "d", hours % 24, "h")
+    }
 }
 
 /// The label of thinking alone.
@@ -572,6 +636,8 @@ pub struct Document {
     pub muted: Vec<Range<usize>>,
     /// The prompts the person can edit, in order.
     pub prompts: Vec<EditablePrompt>,
+    /// Every message of the person, in order, for the rail of the transcript (#137).
+    pub person: Vec<Range<usize>>,
     /// The end of each rendered entry and the persisted message it represents.
     message_ends: Vec<(usize, Option<MessageId>)>,
 }
@@ -769,6 +835,7 @@ impl Document {
                 .collect(),
             markdown: self.markdown.iter().map(moved).collect(),
             muted: self.muted.iter().map(moved).collect(),
+            person: self.person.iter().map(moved).collect(),
             message_ends: self
                 .message_ends
                 .iter()
@@ -858,6 +925,7 @@ impl Document {
     /// A message of the person, with her avatar above it.
     fn user_line(&mut self, text: &str) -> usize {
         let start = self.markdown_line(text);
+        self.person.push(start..self.text.len());
         self.blocks.push(Placed {
             line: start..start,
             block: Block::Avatar,

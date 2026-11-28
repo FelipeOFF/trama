@@ -1,0 +1,254 @@
+//! What the open transcript shows around its messages (#137): how long each command ran on its
+//! card, the rail of the person's messages at the right edge, and ⌘-click (Ctrl-click off macOS)
+//! on a relative link, which opens the checkout's file.
+
+// Assertions and fixture setup fail the test right away.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use gpui::{Entity, Modifiers, VisualTestContext, point, px};
+use serde_json::json;
+use trama_app::ThreadView;
+use trama_app::transcript::duration_label;
+use trama_core::{ContentBlock, ModelRef, Role, StopReason, ThreadId, TurnId, TurnState};
+
+use crate::common::{Env, answer, bounds, document, open_thread, shows, until};
+
+fn text(text: &str) -> Vec<ContentBlock> {
+    vec![ContentBlock::Text {
+        text: text.to_owned(),
+    }]
+}
+
+fn database(env: &Env) -> trama_db::Db {
+    trama_db::Db::open(
+        &env.runtime().instance().database(),
+        trama_core::SystemClock,
+    )
+    .unwrap()
+}
+
+/// Records a finished turn of the thread straight in the database, as another process would.
+fn record_turn(
+    db: &mut trama_db::Db,
+    thread: ThreadId,
+    prompt: &str,
+    reply: Vec<(Role, Vec<ContentBlock>)>,
+) -> TurnId {
+    let version = db.thread(thread).unwrap().mutation_version;
+    let model = ModelRef::new("anthropic", "claude-opus-5-5");
+    let (turn, _) = db
+        .submit_prompt(thread, text(prompt), model, version)
+        .unwrap()
+        .turn()
+        .unwrap();
+    let version = db.thread(thread).unwrap().mutation_version;
+    db.advance_turn(turn.id, TurnState::Streaming, None, version)
+        .unwrap();
+    for (role, content) in reply {
+        let version = db.thread(thread).unwrap().mutation_version;
+        db.append_message(turn.id, role, content, version).unwrap();
+    }
+    let version = db.thread(thread).unwrap().mutation_version;
+    let state = TurnState::Completed {
+        stop: StopReason::EndTurn,
+    };
+    db.close_turn(turn.id, None, state, None, version).unwrap();
+    turn.id
+}
+
+#[test]
+fn the_time_of_a_command_reads_as_the_reference_writes_it() {
+    for (millis, label) in [
+        (0, "0ms"),
+        (18, "18ms"),
+        (999, "999ms"),
+        (1_000, "1s"),
+        (59_999, "59s"),
+        (60_000, "1m"),
+        (125_000, "2m 5s"),
+        (3_600_000, "1h"),
+        (3_780_000, "1h 3m"),
+        (86_400_000, "1d"),
+        (187_200_000, "2d 4h"),
+    ] {
+        assert_eq!(duration_label(millis), label, "{millis}ms");
+    }
+}
+
+#[gpui::test]
+fn a_command_card_shows_how_long_its_command_ran(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    let mut db = database(&env);
+    let thread = db
+        .create_thread(env.workspace_checkout(), Some("Phases"))
+        .unwrap()
+        .id;
+    let command = |id: &str| ContentBlock::ToolUse {
+        id: id.to_owned(),
+        name: "terminal".to_owned(),
+        input: json!({ "command": "ls .planning/phases/" }),
+    };
+    let output = |id: &str| ContentBlock::ToolResult {
+        tool_use_id: id.to_owned(),
+        content: "27-brand-assets-ingestion".to_owned(),
+        is_error: false,
+    };
+    let turn = record_turn(
+        &mut db,
+        thread,
+        "List the phases",
+        vec![
+            (Role::Assistant, vec![command("timed"), command("untimed")]),
+            (Role::User, vec![output("timed"), output("untimed")]),
+        ],
+    );
+    db.record_tool_duration(turn, "timed", 18).unwrap();
+    drop(db);
+    let (window, cx) = env.open(cx);
+
+    open_thread(&window, thread, cx);
+
+    until(cx, |cx| shows(cx, "action-timed".to_owned()));
+    assert!(shows(cx, "terminal-execution-timing-18ms".to_owned()));
+    assert!(shows(cx, "action-untimed".to_owned()));
+    let timed = bounds(cx, "action-timed".to_owned());
+    let label = bounds(cx, "terminal-execution-timing-18ms".to_owned());
+    assert!(
+        timed.contains(&label.center()),
+        "the time sits on its own card"
+    );
+}
+
+/// A thread of three questions, each with an answer long enough to scroll the view.
+fn long_thread(env: &Env) -> ThreadId {
+    let mut db = database(env);
+    let thread = db
+        .create_thread(env.workspace_checkout(), Some("Questions"))
+        .unwrap()
+        .id;
+    let long = (1..=40)
+        .map(|line| format!("Line {line} of the answer."))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    for prompt in ["First question", "Second question", "Third question"] {
+        record_turn(
+            &mut db,
+            thread,
+            prompt,
+            vec![(Role::Assistant, text(&long))],
+        );
+    }
+    thread
+}
+
+fn top_row(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> f64 {
+    view.update_in(cx, |view, _, cx| {
+        view.editor()
+            .update(cx, |editor, cx| editor.scroll_position(cx).y)
+    })
+}
+
+#[gpui::test]
+fn the_rail_marks_each_message_of_the_person_and_jumps_to_the_one_clicked(
+    cx: &mut gpui::TestAppContext,
+) {
+    let env = Env::new();
+    let thread = long_thread(&env);
+    let (window, cx) = env.open(cx);
+
+    let view = open_thread(&window, thread, cx);
+
+    until(cx, |cx| shows(cx, "rail-marker-2-current".to_owned()));
+    assert!(shows(cx, "rail-marker-0".to_owned()));
+    assert!(shows(cx, "rail-marker-1".to_owned()));
+    let rail = bounds(cx, "user-message-rail".to_owned());
+    let transcript = bounds(cx, "transcript-editor".to_owned());
+    assert!(
+        rail.left() > transcript.right(),
+        "the rail sits right of the text column"
+    );
+
+    let first = bounds(cx, "rail-marker-0".to_owned()).center();
+    cx.simulate_click(first, Modifiers::none());
+
+    until(cx, |cx| shows(cx, "rail-marker-0-current".to_owned()));
+    assert!(top_row(&view, cx) < 1.0, "the first message is at the top");
+    let second = bounds(cx, "rail-marker-1".to_owned()).center();
+    cx.simulate_click(second, Modifiers::none());
+    until(cx, |cx| shows(cx, "rail-marker-1-current".to_owned()));
+}
+
+#[gpui::test]
+fn a_thread_without_messages_of_the_person_shows_no_rail(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    let thread = env.without_project();
+    let (window, cx) = env.open(cx);
+
+    open_thread(&window, thread, cx);
+
+    assert!(!shows(cx, "user-message-rail".to_owned()));
+}
+
+/// Where the text sits on the screen, on its second character.
+fn screen_point(
+    view: &Entity<ThreadView>,
+    text: &str,
+    cx: &mut VisualTestContext,
+) -> gpui::Point<gpui::Pixels> {
+    let start = document(view, cx).find(text).unwrap() + 2;
+    let origin = bounds(cx, "transcript-editor".to_owned()).origin;
+    let at = view.update_in(cx, |view, window, cx| {
+        view.editor().update(cx, |editor, cx| {
+            let snapshot = editor.snapshot(window, cx);
+            let anchor = snapshot
+                .buffer_snapshot()
+                .anchor_after(editor::MultiBufferOffset(start));
+            let line_height = editor
+                .style(cx)
+                .text
+                .line_height_in_pixels(window.rem_size());
+            editor
+                .to_pixel_point(anchor, &snapshot, window, cx)
+                .map(|at| at + point(px(2.), line_height / 2.))
+        })
+    });
+    origin + at.unwrap()
+}
+
+#[gpui::test]
+fn command_clicking_a_relative_link_opens_the_file_of_the_checkout(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    let notes = env.project().join("notes.md");
+    std::fs::write(&notes, "notes").unwrap();
+    env.server
+        .reply(answer("See [the notes](notes.md) for the details."));
+    let thread = env.answered("Where are the notes?");
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, thread, cx);
+    // A relative link resolves against the checkout, which the store reads after the transcript.
+    until(cx, |cx| {
+        document(&view, cx).contains("[the notes]")
+            && view.read_with(cx, |view, cx| view.store().read(cx).place().is_some())
+    });
+    let link = screen_point(&view, "[the notes]", cx);
+
+    cx.simulate_click(link, Modifiers::none());
+    cx.run_until_parked();
+    let caret = view.read_with(cx, ThreadView::selected_range).start;
+    let label = document(&view, cx).find("[the notes]").unwrap() + 1;
+    assert!(
+        (label..label + "the notes".len()).contains(&caret),
+        "the click lands on the link"
+    );
+    assert_eq!(cx.opened_url(), None, "a plain click only moves the caret");
+
+    let secondary = cx.update(|_, cx| Modifiers::secondary_key(cx));
+    cx.simulate_click(link, secondary);
+
+    until(cx, |cx| cx.opened_url().is_some());
+    let opened = url::Url::parse(&cx.opened_url().unwrap()).unwrap();
+    assert_eq!(
+        opened.to_file_path().unwrap(),
+        notes.canonicalize().unwrap()
+    );
+}
