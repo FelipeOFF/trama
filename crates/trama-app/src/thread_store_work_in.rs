@@ -3,7 +3,8 @@
 //! `workspace.new_thread_checkout` setting. Once the agent used the project, the choice is fixed.
 
 use gpui::Context;
-use trama_runtime::CheckoutMode;
+use trama_core::TurnState;
+use trama_runtime::{CheckoutMode, TurnRecord};
 
 use super::ThreadStore;
 
@@ -24,7 +25,9 @@ impl ThreadStore {
 
     /// Whether "Work In" can no longer change: the agent already used the project.
     pub fn work_in_locked(&self) -> bool {
-        self.place.as_ref().is_some_and(|place| place.isolated) || self.agent_used_project()
+        self.place.as_ref().is_some_and(|place| place.isolated)
+            || self.agent_used_project()
+            || self.submissions.is_some()
     }
 
     /// Chooses where the empty thread's first turn works.
@@ -38,13 +41,28 @@ impl ThreadStore {
 
     /// The checkout mode the next prompt asks for: the person's choice, while the thread is empty.
     pub(super) fn first_checkout(&self) -> Option<CheckoutMode> {
-        self.checkout_choice.filter(|_| !self.work_in_locked())
+        self.checkout_choice.filter(|_| {
+            !self.agent_used_project() && !self.place.as_ref().is_some_and(|place| place.isolated)
+        })
+    }
+
+    pub(crate) const fn restore_work_in(&mut self, mode: Option<CheckoutMode>) {
+        self.checkout_choice = mode;
+    }
+
+    pub(super) fn refresh_first_checkout(&mut self, turns: &[TurnRecord], cx: &Context<Self>) {
+        let started = |turns: &[TurnRecord]| {
+            turns
+                .first()
+                .is_some_and(|record| record.turn.state != TurnState::Pending)
+        };
+        // Virtual workspaces keep the same checkout ID even when the first turn gets a copy.
+        if self.loaded && !started(&self.recorded) && started(turns) {
+            self.load_place(cx);
+        }
     }
 
     fn agent_used_project(&self) -> bool {
-        !self.recorded.is_empty()
-            || !self.live.is_empty()
-            || self.has_open_turn()
-            || self.submissions.is_some()
+        !self.recorded.is_empty() || !self.live.is_empty() || self.has_open_turn()
     }
 }

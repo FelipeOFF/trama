@@ -71,6 +71,7 @@ fn an_empty_thread_works_where_work_in_says(cx: &mut TestAppContext) {
     let env = Env::new();
     env.server.reply(answer("Done."));
     let thread = empty_thread(&env);
+    let other = empty_thread(&env);
     let (window, cx) = env.open(cx);
     let view = open_thread(&window, thread, cx);
     until(cx, |cx| work_in(&view, cx).is_some());
@@ -85,6 +86,11 @@ fn an_empty_thread_works_where_work_in_says(cx: &mut TestAppContext) {
     until(cx, |cx| !shows(cx, "work-in-menu".to_owned()));
     assert_eq!(work_in(&view, cx), Some(CheckoutMode::Isolated));
     assert!(shows(cx, "bar-work-in-isolated".to_owned()));
+
+    drop(view);
+    open_thread(&window, other, cx);
+    let view = open_thread(&window, thread, cx);
+    until(cx, |cx| work_in(&view, cx) == Some(CheckoutMode::Isolated));
 
     view.update_in(cx, ThreadView::focus_composer);
     send(&view, "Fix the parser", "Done.", cx);
@@ -163,4 +169,40 @@ fn a_thread_without_a_project_has_no_work_in(cx: &mut TestAppContext) {
     });
     assert_eq!(work_in(&view, cx), None);
     assert!(!shows(cx, "bar-checkout".to_owned()));
+}
+
+#[gpui::test]
+fn the_work_in_menu_shows_the_isolated_copy_of_a_virtual_workspace(cx: &mut TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("Done."));
+    let runtime = env.runtime().clone();
+    let project = env.project();
+    let thread = env
+        .tokio
+        .block_on(env.host.spawn(async move {
+            let workspace = runtime
+                .create_virtual_workspace("Services", &[("service".to_owned(), project)])
+                .await
+                .unwrap()
+                .opened
+                .workspace
+                .id;
+            runtime.create_thread(workspace).await.unwrap().id
+        }))
+        .unwrap();
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, thread, cx);
+    until(cx, |cx| work_in(&view, cx) == Some(CheckoutMode::Local));
+
+    open_menu(cx);
+    click(cx, "work-in-isolated");
+    until(cx, |cx| !shows(cx, "work-in-menu".to_owned()));
+    view.update_in(cx, ThreadView::focus_composer);
+    send(&view, "Look at the service", "Done.", cx);
+    assert!(isolation(&env, thread).is_some());
+
+    until(cx, |cx| work_in(&view, cx) == Some(CheckoutMode::Isolated));
+    open_menu(cx);
+    assert!(shows(cx, "work-in-isolated-checked".to_owned()));
+    assert!(shows(cx, "work-in-locked".to_owned()));
 }

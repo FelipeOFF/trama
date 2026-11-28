@@ -311,7 +311,7 @@ impl TramaWindow {
         if let Some(open) = &self.thread {
             let view = open.view.read(cx);
             let draft = view.store().read(cx).draft(view.draft_text(cx));
-            if !draft.text.is_empty() || draft.model.is_some() {
+            if !draft.is_empty() {
                 self.drafts.insert(open.row.id, draft);
             }
         }
@@ -330,6 +330,7 @@ impl TramaWindow {
             if let Some(draft) = draft {
                 store.update(cx, |store, cx| {
                     store.restore_attachments(draft.attachments);
+                    store.restore_work_in(draft.checkout);
                     if let Some(model) = draft.model {
                         store.choose_model(model, cx);
                     }

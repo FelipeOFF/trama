@@ -671,6 +671,7 @@ impl ThreadStore {
             text,
             attachments,
             model: self.chosen_model.clone(),
+            checkout: self.first_checkout(),
         }
     }
 
@@ -1160,6 +1161,7 @@ impl ThreadStore {
                                 text: retry_text.unwrap_or(fallback),
                                 attachments: HashMap::new(),
                                 model: None,
+                                checkout: None,
                             }),
                             source.to_string(),
                         )),
@@ -1347,6 +1349,7 @@ impl ThreadStore {
                 let again = this.update(cx, |this, cx| {
                     match flatten(read) {
                         Ok(((transcript, queue), lands)) => {
+                            this.refresh_first_checkout(&transcript.turns, cx);
                             this.install(transcript.turns, queue);
                             this.lands = lands;
                         }

@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 
 use trama_core::{Attachment, ContentBlock, ImageBlock, MessageId};
-use trama_runtime::ModelSpec;
+use trama_runtime::{CheckoutMode, ModelSpec};
 
 /// The source of an image line that names an asset of the thread.
 pub const ASSET_SCHEME: &str = "asset://";
@@ -23,6 +23,13 @@ pub(crate) struct Draft {
     pub text: String,
     pub attachments: HashMap<String, Attachment>,
     pub model: Option<ModelSpec>,
+    pub checkout: Option<CheckoutMode>,
+}
+
+impl Draft {
+    pub const fn is_empty(&self) -> bool {
+        self.text.is_empty() && self.model.is_none() && self.checkout.is_none()
+    }
 }
 
 pub(crate) fn recorded_attachment_id(message: MessageId, index: usize) -> String {
