@@ -4,8 +4,8 @@
 //! há política automática: um pedido que ninguém responde vai ao agente como `cancelled` quando o
 //! último clone dele sai de cena, e o turno segue.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak};
 
 use trama_acp::{
     ElicitationAnswer, ElicitationRequest, PermissionAnswer, PermissionRequest, Replies,
@@ -49,9 +49,17 @@ impl PermissionPrompt {
         self.pending.is_pending()
     }
 
-    /// What fires when the request gets its answer, from any clone.
+    /// What fires when the request gets its answer, from any clone, or no clone is left.
     pub(crate) fn answered(&self) -> CancellationToken {
         self.pending.settled.clone()
+    }
+
+    /// A handle that does not keep the request open (#138).
+    pub(crate) fn downgrade(&self) -> WeakPermission {
+        WeakPermission {
+            request: self.request.clone(),
+            pending: Arc::downgrade(&self.pending),
+        }
     }
 
     /// Responde ao agente. Uma opção que ele não ofereceu é recusada, e o pedido segue aberto.
@@ -110,9 +118,17 @@ impl ElicitationPrompt {
         self.pending.is_pending()
     }
 
-    /// What fires when the question gets its answer, from any clone.
+    /// What fires when the question gets its answer, from any clone, or no clone is left.
     pub(crate) fn answered(&self) -> CancellationToken {
         self.pending.settled.clone()
+    }
+
+    /// A handle that does not keep the question open (#138).
+    pub(crate) fn downgrade(&self) -> WeakElicitation {
+        WeakElicitation {
+            request: self.request.clone(),
+            pending: Arc::downgrade(&self.pending),
+        }
     }
 
     /// Responde ao agente.
@@ -132,6 +148,39 @@ impl PartialEq for ElicitationPrompt {
 }
 
 impl Eq for ElicitationPrompt {}
+
+/// A permission request that the handle does not keep open: it answers while some prompt of the
+/// request lives (#138).
+#[derive(Debug, Clone)]
+pub struct WeakPermission {
+    request: PermissionRequest,
+    pending: Weak<Pending>,
+}
+
+impl WeakPermission {
+    pub(crate) fn upgrade(&self) -> Option<PermissionPrompt> {
+        Some(PermissionPrompt {
+            request: self.request.clone(),
+            pending: self.pending.upgrade()?,
+        })
+    }
+}
+
+/// A question of the agent that the handle does not keep open (#138).
+#[derive(Debug, Clone)]
+pub struct WeakElicitation {
+    request: ElicitationRequest,
+    pending: Weak<Pending>,
+}
+
+impl WeakElicitation {
+    pub(crate) fn upgrade(&self) -> Option<ElicitationPrompt> {
+        Some(ElicitationPrompt {
+            request: self.request.clone(),
+            pending: self.pending.upgrade()?,
+        })
+    }
+}
 
 /// Who gets the answer of a request.
 #[derive(Debug)]
@@ -157,7 +206,7 @@ struct Pending {
     responder: Responder,
     kind: Kind,
     answered: AtomicBool,
-    /// Fires on the answer, for the runtime that keeps the request open (#138).
+    /// Fires on the answer, or when the last clone leaves without one (#138).
     settled: CancellationToken,
 }
 
@@ -203,16 +252,15 @@ impl Pending {
 
 impl Drop for Pending {
     fn drop(&mut self) {
-        let Responder::Agent(replies) = &self.responder else {
-            return;
-        };
-        if self.answered.load(Ordering::Acquire) {
-            return;
+        if let Responder::Agent(replies) = &self.responder
+            && !self.answered.load(Ordering::Acquire)
+        {
+            // A request the turn already interrupted is no longer open; nothing to answer.
+            let _ = match self.kind {
+                Kind::Permission => replies.permission(&self.id, PermissionAnswer::Dismissed),
+                Kind::Elicitation => replies.elicitation(&self.id, ElicitationAnswer::Cancel),
+            };
         }
-        // Um pedido que o turno já interrompeu não está mais aberto; não há o que responder.
-        let _ = match self.kind {
-            Kind::Permission => replies.permission(&self.id, PermissionAnswer::Dismissed),
-            Kind::Elicitation => replies.elicitation(&self.id, ElicitationAnswer::Cancel),
-        };
+        self.settled.cancel();
     }
 }

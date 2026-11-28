@@ -51,7 +51,7 @@ pub enum PersonRequest {
 }
 
 impl PersonRequest {
-    fn of(event: &TurnEvent) -> Option<Self> {
+    pub(crate) fn of(event: &TurnEvent) -> Option<Self> {
         Some(match event {
             TurnEvent::Permission(prompt) => Self::Permission(Box::new(prompt.clone())),
             TurnEvent::Elicitation(prompt) => Self::Elicitation(Box::new(prompt.clone())),
@@ -59,6 +59,27 @@ impl PersonRequest {
             TurnEvent::Confirmation(prompt) => Self::Confirmation(prompt.clone()),
             _ => return None,
         })
+    }
+
+    /// The turn's event that carries the request.
+    pub(crate) fn into_event(self) -> TurnEvent {
+        match self {
+            Self::Permission(prompt) => TurnEvent::Permission(*prompt),
+            Self::Elicitation(prompt) => TurnEvent::Elicitation(*prompt),
+            Self::McpElicitation(prompt) => TurnEvent::McpElicitation(prompt),
+            Self::Confirmation(prompt) => TurnEvent::Confirmation(prompt),
+        }
+    }
+
+    /// A handle that answers the request while its turn's reader still holds it, and does not
+    /// keep it open after (#138).
+    pub(crate) fn downgrade(&self) -> WeakRequest {
+        match self {
+            Self::Permission(prompt) => WeakRequest::Permission(Box::new(prompt.downgrade())),
+            Self::Elicitation(prompt) => WeakRequest::Elicitation(Box::new(prompt.downgrade())),
+            Self::McpElicitation(prompt) => WeakRequest::McpElicitation(prompt.downgrade()),
+            Self::Confirmation(prompt) => WeakRequest::Confirmation(prompt.downgrade()),
+        }
     }
 
     /// Whether the request still waits for an answer.
@@ -88,6 +109,27 @@ impl PersonRequest {
             Self::Elicitation(prompt) => Some(&prompt.request().id),
             Self::McpElicitation(_) | Self::Confirmation(_) => None,
         }
+    }
+}
+
+/// A request that the handle does not keep open, from [`PersonRequest::downgrade`].
+#[derive(Debug, Clone)]
+pub enum WeakRequest {
+    Permission(Box<crate::agent_requests::WeakPermission>),
+    Elicitation(Box<crate::agent_requests::WeakElicitation>),
+    McpElicitation(crate::mcp_elicitation::WeakMcpElicitation),
+    Confirmation(crate::isolation::tool::WeakConfirmation),
+}
+
+impl WeakRequest {
+    /// The request, while some prompt of it lives.
+    pub(crate) fn upgrade(&self) -> Option<PersonRequest> {
+        Some(match self {
+            Self::Permission(weak) => PersonRequest::Permission(Box::new(weak.upgrade()?)),
+            Self::Elicitation(weak) => PersonRequest::Elicitation(Box::new(weak.upgrade()?)),
+            Self::McpElicitation(weak) => PersonRequest::McpElicitation(weak.upgrade()?),
+            Self::Confirmation(weak) => PersonRequest::Confirmation(weak.upgrade()?),
+        })
     }
 }
 
@@ -163,10 +205,16 @@ impl OpenRequests {
             .collect()
     }
 
-    /// Keeps the request open and tells the readers, until someone answers it.
-    fn open(inner: &Arc<Inner>, thread: ThreadId, turn: TurnId, request: PersonRequest) {
+    /// Keeps the request open and tells the readers, until someone answers it; its key, unless
+    /// it no longer waited.
+    pub(crate) fn open(
+        inner: &Arc<Inner>,
+        thread: ThreadId,
+        turn: TurnId,
+        request: PersonRequest,
+    ) -> Option<RequestKey> {
         if !request.is_pending() {
-            return;
+            return None;
         }
         let key = RequestKey(inner.requests.next.fetch_add(1, Ordering::Relaxed));
         let answered = request.answered();
@@ -194,10 +242,11 @@ impl OpenRequests {
                 () = closed.cancelled() => {}
             }
         });
+        Some(key)
     }
 
     /// Closes the open requests that match, and tells the readers.
-    fn close(&self, inner: &Inner, matches: impl Fn(&OpenRequest) -> bool) {
+    pub(crate) fn close(&self, inner: &Inner, matches: impl Fn(&OpenRequest) -> bool) {
         let closed: Vec<Entry> = {
             let mut open = self.lock();
             let keys: Vec<RequestKey> = open
@@ -238,6 +287,9 @@ pub fn between(
             let _ = to_reader.send(event);
         }
         inner.requests.close(&inner, |open| open.turn == turn);
+        if let Some(published) = &inner.published {
+            published.close_turn(turn);
+        }
     });
     reader
 }
@@ -248,19 +300,31 @@ fn observe(inner: &Arc<Inner>, thread: ThreadId, turn: TurnId, event: &TurnEvent
         TurnEvent::Resumed => inner
             .events
             .send(InstanceEvent::TurnResumed { thread, turn }),
-        TurnEvent::Withdrawn(id) => inner.requests.close(inner, |open| {
-            open.turn == turn && open.request.agent_id() == Some(id)
-        }),
-        TurnEvent::NextTurn { ended, next } => {
-            inner.requests.close(inner, |open| open.turn == ended.id);
-            return next.turn.id;
-        }
-        event if inner.open_requests => {
-            if let Some(request) = PersonRequest::of(event) {
-                OpenRequests::open(inner, thread, turn, request);
+        TurnEvent::Withdrawn(id) => {
+            inner.requests.close(inner, |open| {
+                open.turn == turn && open.request.agent_id() == Some(id)
+            });
+            if let Some(published) = &inner.published {
+                published.withdraw(turn, id);
             }
         }
-        _ => {}
+        TurnEvent::NextTurn { ended, next } => {
+            inner.requests.close(inner, |open| open.turn == ended.id);
+            if let Some(published) = &inner.published {
+                published.close_turn(ended.id);
+            }
+            return next.turn.id;
+        }
+        event => {
+            if let Some(request) = PersonRequest::of(event) {
+                if let Some(published) = &inner.published {
+                    published.open(thread, turn, &request, inner.secrets.redactions());
+                }
+                if inner.open_requests {
+                    OpenRequests::open(inner, thread, turn, request);
+                }
+            }
+        }
     }
     turn
 }

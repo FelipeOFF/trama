@@ -151,7 +151,9 @@ async fn execute(
     if let Some(mode) = args.checkout {
         prompt = prompt.with_checkout(mode.into());
     }
-    let mut options = Options::default();
+    // Running alone, the CLI still shows its open requests in the app, for the app to answer them
+    // too (#138).
+    let mut options = Options::default().with_requests_to_app(true);
     if args.sandbox {
         options = options.with_setting(SANDBOX_SETTING, true);
     }

@@ -18,7 +18,7 @@ use trama_app::inbox::{
     TURN_FINISHED,
 };
 use trama_core::{FixedClock, ThreadId, Timestamp};
-use trama_runtime::{InstanceEvent, ModelSpec, Prompt, WaitingOn};
+use trama_runtime::{InstanceEvent, ModelSpec, Prompt, TurnEvent, WaitingOn};
 
 use crate::common::agent::{FakeAgent, answered_then_idle, request, turn_steps};
 use crate::common::{
@@ -174,6 +174,72 @@ fn an_open_request_shows_until_it_is_answered_from_the_thread_it_opens(cx: &mut 
     until(cx, |cx| {
         !shows(cx, item("request", thread)) && shows(cx, item("finished", thread))
     });
+}
+
+#[gpui::test]
+fn a_request_of_a_cli_running_alone_shows_in_the_inbox_and_its_thread_answers_it(
+    cx: &mut TestAppContext,
+) {
+    let env = Env::new();
+    fs::write(
+        env.settings_file(),
+        json!({ "workspace": { "new_thread_checkout": "isolated" } }).to_string(),
+    )
+    .unwrap();
+    fs::write(env.project().join("a.txt"), "one\n").unwrap();
+    env.server.reply(Reply::sse(
+        anthropic::message_start("msg_1", 12)
+            + &tool_use_block(
+                0,
+                "toolu_1",
+                "edit_file",
+                &json!({ "path": "a.txt", "edits": [{ "old_string": "one\n", "new_string": "two\n" }] }),
+            )
+            + &anthropic::message_end("tool_use", 3),
+    ));
+    env.server.reply(merge_call());
+    env.server.reply(answer("Merged."));
+    let (window, cx) = env.open(cx);
+    // The CLI's own runtime, in another process, with the app open.
+    let alone = env.other_runtime_with(|options| options.with_requests_to_app(true));
+    let project = env.project();
+    let (started, thread) = std::sync::mpsc::channel();
+    let turn = env.tokio.spawn(async move {
+        let opened = alone.open_workspace(project).await.unwrap();
+        let mut handle = alone
+            .start_thread(opened.opened.checkout.id, Prompt::text("Merge it"))
+            .await
+            .unwrap();
+        started.send(handle.thread()).unwrap();
+        // The CLI holds the question, as its terminal asks it.
+        let mut asked = Vec::new();
+        while let Some(event) = handle.next_event().await {
+            if let TurnEvent::Confirmation(prompt) = event {
+                asked.push(prompt);
+            }
+        }
+        handle.outcome().await.unwrap();
+        asked.iter().all(|prompt| !prompt.is_pending()) && asked.len() == 1
+    });
+    let thread = thread.recv_timeout(PATIENCE).unwrap();
+
+    open_inbox(&window, cx);
+    until(cx, |cx| shows(cx, item("request", thread)));
+    assert_eq!(labels(&window, thread, cx), ["Needs approval"]);
+    click(cx, &item("request", thread));
+    until(cx, |cx| open_title(&window, cx) == Some(thread));
+    answer_request(&window, thread, "allow", cx);
+
+    let answered = env
+        .tokio
+        .block_on(async { tokio::time::timeout(PATIENCE, turn).await })
+        .expect("the CLI's turn did not end in time")
+        .unwrap();
+    assert!(answered);
+    assert_eq!(
+        fs::read_to_string(env.project().join("a.txt")).unwrap(),
+        "two\n"
+    );
 }
 
 #[gpui::test]

@@ -10,6 +10,7 @@ mod acp_agents_overlay;
 mod acp_environments;
 mod acp_request_redaction;
 mod agent_usage;
+mod app_requests;
 mod app_socket;
 mod attached_projects;
 mod attachments;

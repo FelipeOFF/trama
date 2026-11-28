@@ -11,8 +11,13 @@
 //! the events of the turns it started for the client and how they ended. A turn the app runs for
 //! a client is the app's: it runs to the end when the client leaves, and the app's views follow it
 //! live through [`Server::watch`].
+//!
+//! A CLI that runs alone still tells the app the requests that wait for the person, when an app
+//! is open or opens while they wait, and the app answers them over the same socket (#138,
+//! `publish`).
 
 mod client;
+mod publish;
 mod remote;
 mod server;
 pub mod wire;
@@ -20,6 +25,7 @@ pub mod wire;
 use std::path::PathBuf;
 
 pub use client::Client;
+pub(crate) use publish::Published;
 pub(crate) use remote::{Remote, Waiting};
 pub use server::{Server, Watch};
 pub(crate) use wire::Answer;

@@ -118,6 +118,8 @@ pub struct Inner {
     pub open_requests: bool,
     /// The requests open in this runtime, when it keeps them.
     pub requests: crate::open_requests::OpenRequests,
+    /// The requests the open app shows too, for a runtime of its own (#138).
+    pub published: Option<Arc<crate::ipc::Published>>,
     /// How many notifications a page of the Inbox brings.
     pub inbox_page: usize,
     /// The interactive terminals of the threads (#146).
@@ -224,6 +226,9 @@ impl Runtime {
         );
         let events = crate::instance_events::InstanceEvents::default();
         let terminals = crate::terminals::Terminals::new(options.pty_host, events.clone());
+        let published = options
+            .requests_to_app
+            .then(|| crate::ipc::Published::start(instance.clone()));
         Ok(Self {
             titles: Arc::default(),
             inner: Arc::new(Inner {
@@ -259,6 +264,7 @@ impl Runtime {
                 events,
                 open_requests: options.open_requests,
                 requests: crate::open_requests::OpenRequests::default(),
+                published,
                 inbox_page: options.inbox_page,
                 terminals,
             }),

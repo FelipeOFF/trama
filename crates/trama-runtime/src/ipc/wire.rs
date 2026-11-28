@@ -53,6 +53,15 @@ pub mod method {
     pub const TURN_EVENT: &str = "turn/event";
     /// A notification from the app with how a turn ended: [`super::EndedNote`].
     pub const TURN_ENDED: &str = "turn/ended";
+    /// A notification from a runtime of its own with a request that waits for the person, for the
+    /// app to show and answer (#138): [`super::PublishedNote`].
+    pub const REQUEST_PUBLISH: &str = "request/publish";
+    /// A notification from a runtime of its own when a request it published no longer waits:
+    /// [`super::UnpublishedNote`].
+    pub const REQUEST_UNPUBLISH: &str = "request/unpublish";
+    /// A notification from the app with the person's answer to a published request:
+    /// [`super::Answered`].
+    pub const PUBLISHED_ANSWER: &str = "request/published-answer";
 }
 
 /// The JSON-RPC error codes of the socket, besides the standard ones.
@@ -178,6 +187,21 @@ pub struct EventNote {
 pub struct EndedNote {
     pub handle: TurnId,
     pub outcome: Result<Turn, WireError>,
+}
+
+/// A request that waits for the person in a runtime of its own, for the app to show (#138). The
+/// event is one of the requests', under the same key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublishedNote {
+    pub key: u64,
+    pub thread: ThreadId,
+    pub turn: TurnId,
+    pub event: WireEvent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnpublishedNote {
+    pub key: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

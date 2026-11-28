@@ -21,11 +21,14 @@ use trama_core::{Message, Redactions, ThreadId, TurnId, TurnState};
 use trama_llm::CancellationToken;
 use trama_remote_protocol::{Error, JSONRPC, Request, Response, code as rpc};
 
+use super::Remote;
 use super::wire::{
-    self, Answered, Cancel, ClosedNote, EndedNote, EventNote, Initialize, Last, Send, SentWire,
-    Start, Started, ThreadStarted, WireError, WireEvent, WorkspaceNotes, method,
+    self, Answer, Answered, Cancel, ClosedNote, EndedNote, EventNote, Initialize, Last,
+    PublishedNote, Send, SentWire, Start, Started, ThreadStarted, UnpublishedNote, WireError,
+    WireEvent, WorkspaceNotes, method,
 };
 use crate::instance_events::InstanceEvent;
+use crate::open_requests::{OpenRequests, RequestKey};
 use crate::{PersonRequest, Runtime, RuntimeError, Sent, TurnCancellation, TurnEvent, TurnHandle};
 
 /// How long the accept loop rests after a failed accept, such as one with no file descriptors
@@ -233,6 +236,24 @@ async fn serve(shared: Arc<Shared>, stream: UnixStream, closed: CancellationToke
             => {},
         }
     });
+    let (mirror_answers, mut answered) = mpsc::unbounded_channel::<(u64, Answer)>();
+    let to_client = out.clone();
+    let forwarding = closed.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                () = forwarding.cancelled() => break,
+                answer = answered.recv() => match answer {
+                    Some((key, answer)) => notify(
+                        &to_client,
+                        method::PUBLISHED_ANSWER,
+                        &Answered { key, answer },
+                    ),
+                    None => break,
+                },
+            }
+        }
+    });
     let mut connection = Connection {
         shared,
         out,
@@ -240,6 +261,8 @@ async fn serve(shared: Arc<Shared>, stream: UnixStream, closed: CancellationToke
         kept: Arc::default(),
         keys: Arc::default(),
         handles: Arc::default(),
+        mirrored: HashMap::new(),
+        mirror_answers,
     };
     let mut lines = BufReader::new(read).lines();
     while let Ok(Some(line)) = tokio::select! {
@@ -249,6 +272,17 @@ async fn serve(shared: Arc<Shared>, stream: UnixStream, closed: CancellationToke
     } {
         connection.handle(&line).await;
     }
+    connection.unmirror(|_| true);
+}
+
+/// A request of the client's own runtime that the app shows among its open requests (#138), until
+/// the client says it closed or leaves.
+#[derive(Debug)]
+struct Mirrored {
+    /// The key of the request among the app's open requests.
+    request: RequestKey,
+    /// Stops the app's prompt of the request from waiting.
+    closed: CancellationToken,
 }
 
 /// A request the server sent to a client, under its key, until the client answers it or the turn
@@ -280,6 +314,10 @@ struct Connection {
     keys: Arc<AtomicU64>,
     /// The cancellation of each handle the connection started, by its first turn.
     handles: Locked<HashMap<TurnId, TurnCancellation>>,
+    /// The requests the client published, by the client's key.
+    mirrored: HashMap<u64, Mirrored>,
+    /// Where the app's prompts of the published requests send their answers.
+    mirror_answers: mpsc::UnboundedSender<(u64, Answer)>,
 }
 
 /// What a method gives back: the result and, for one that started a turn, its handle, which the
@@ -336,8 +374,17 @@ impl Connection {
         }
     }
 
-    fn control(&self, method: &str, params: Value) -> Called {
+    fn control(&mut self, method: &str, params: Value) -> Called {
         match method {
+            method::REQUEST_PUBLISH => {
+                self.mirror(parse(params)?);
+                plain(&Value::Null)
+            }
+            method::REQUEST_UNPUBLISH => {
+                let UnpublishedNote { key } = parse(params)?;
+                self.unmirror(|client| client == key);
+                plain(&Value::Null)
+            }
             method::TURN_CANCEL => {
                 self.cancel(&parse(params)?);
                 plain(&Value::Null)
@@ -386,6 +433,45 @@ impl Connection {
             && kept.request.is_pending()
         {
             lock(&self.kept).insert(answered.key, kept);
+        }
+    }
+
+    /// Keeps the client's request among the app's open requests, with a prompt whose answer goes
+    /// back to the client.
+    fn mirror(&mut self, note: PublishedNote) {
+        if self.mirrored.contains_key(&note.key) {
+            return;
+        }
+        let closed = CancellationToken::new();
+        let event = note
+            .event
+            .into_event(|key| Remote::new(key, self.mirror_answers.clone(), closed.clone()));
+        let Some(request) = PersonRequest::of(&event) else {
+            tracing::info!("the client published an event that is not a request");
+            return;
+        };
+        let runtime = &self.shared.runtime;
+        if let Some(request) = OpenRequests::open(&runtime.inner, note.thread, note.turn, request) {
+            self.mirrored.insert(note.key, Mirrored { request, closed });
+        }
+    }
+
+    /// Takes the client's requests that match out of the app's open requests.
+    fn unmirror(&mut self, matches: impl Fn(u64) -> bool) {
+        let keys: Vec<u64> = self
+            .mirrored
+            .keys()
+            .copied()
+            .filter(|key| matches(*key))
+            .collect();
+        let inner = &self.shared.runtime.inner;
+        for key in keys {
+            if let Some(mirrored) = self.mirrored.remove(&key) {
+                mirrored.closed.cancel();
+                inner
+                    .requests
+                    .close(inner, |open| open.key == mirrored.request);
+            }
         }
     }
 
@@ -502,7 +588,7 @@ fn request(line: &str) -> Result<Request, Box<Response>> {
     }
 }
 
-fn redact_event(event: &mut WireEvent, redactions: &Redactions) {
+pub(super) fn redact_event(event: &mut WireEvent, redactions: &Redactions) {
     let redact = |text: &mut String| {
         if let std::borrow::Cow::Owned(masked) = redactions.text(text) {
             *text = masked;

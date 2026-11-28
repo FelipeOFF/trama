@@ -21,7 +21,8 @@ use trama_remote_protocol::{Error, JSONRPC, Request, Response};
 use super::Remote;
 use super::wire::{
     self, Answer, Answered, Cancel, ClosedNote, EndedNote, ErrorKind, EventNote, Initialize, Last,
-    Send, SentWire, Start, Started, ThreadStarted, WireError, WireEvent, WorkspaceNotes, method,
+    PublishedNote, Send, SentWire, Start, Started, ThreadStarted, UnpublishedNote, WireError,
+    WireEvent, WorkspaceNotes, method,
 };
 use crate::{Instance, Prompt, RuntimeError, Sent, TurnCancellation, TurnHandle, TurnOutcome};
 
@@ -46,6 +47,8 @@ struct State {
     calls: HashMap<u64, oneshot::Sender<Result<Value, Error>>>,
     /// What came for each handle, by its first turn, until its reader takes it.
     handles: HashMap<TurnId, Slot>,
+    /// Where the app's answers to the requests this process published go (#138).
+    published: Option<mpsc::UnboundedSender<Answered>>,
 }
 
 #[derive(Debug)]
@@ -94,6 +97,7 @@ impl State {
     fn close(&mut self) {
         self.closed = true;
         self.calls.clear();
+        self.published = None;
         for slot in self.handles.values_mut() {
             // A response may have reached its caller before it took the buffered events.
             slot.sender.take();
@@ -257,6 +261,31 @@ impl Client {
         }
     }
 
+    /// The app's answers to the requests this process publishes, until the connection ends
+    /// (#138).
+    pub(crate) fn published_answers(&self) -> mpsc::UnboundedReceiver<Answered> {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        let mut state = lock(&self.state);
+        if !state.closed {
+            state.published = Some(sender);
+        }
+        receiver
+    }
+
+    /// Tells the app a request that waits for the person here.
+    pub(crate) fn publish(&self, note: &PublishedNote) {
+        notify(&self.out, method::REQUEST_PUBLISH, note);
+    }
+
+    /// Tells the app that a request it was told no longer waits.
+    pub(crate) fn unpublish(&self, key: u64) {
+        notify(
+            &self.out,
+            method::REQUEST_UNPUBLISH,
+            &UnpublishedNote { key },
+        );
+    }
+
     /// The handle of a turn the app started for the client: its events come from the app, and
     /// cancelling it asks the app to cancel.
     fn handle(&self, started: Started) -> TurnHandle {
@@ -370,6 +399,14 @@ fn heard(state: &mut State, value: Value) {
         method::TURN_ENDED => match serde_json::from_value::<EndedNote>(params) {
             Ok(note) => state.deliver(note.handle, Item::Ended(Box::new(note.outcome))),
             Err(error) => tracing::warn!(%error, "the app sent an end the CLI does not read"),
+        },
+        method::PUBLISHED_ANSWER => match serde_json::from_value::<Answered>(params) {
+            Ok(answered) => {
+                if let Some(published) = &state.published {
+                    let _ = published.send(answered);
+                }
+            }
+            Err(error) => tracing::warn!(%error, "the app sent an answer the CLI does not read"),
         },
         method::REQUEST_CLOSED => match serde_json::from_value::<ClosedNote>(params) {
             Ok(note) => state.deliver(note.handle, Item::Closed(note.key)),
