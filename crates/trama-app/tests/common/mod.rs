@@ -474,6 +474,25 @@ pub fn open_thread(
     window.read_with(cx, |window, _| window.thread_view().cloned().unwrap())
 }
 
+/// Where the character at the offset of the transcript is drawn, a line high. The text starts right
+/// of the gutter, the column of the avatars.
+pub fn character(
+    view: &Entity<ThreadView>,
+    offset: usize,
+    cx: &mut VisualTestContext,
+) -> gpui::Bounds<gpui::Pixels> {
+    use gpui::EntityInputHandler as _;
+    let editor = view.read_with(cx, |view, _| view.editor().clone());
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            let element = *editor.last_bounds().expect("the editor was drawn");
+            editor
+                .bounds_for_range(offset..offset, element, window, cx)
+                .expect("the offset is on screen")
+        })
+    })
+}
+
 pub fn document(view: &Entity<ThreadView>, cx: &VisualTestContext) -> String {
     view.read_with(cx, |view, _| view.document().text.clone())
 }

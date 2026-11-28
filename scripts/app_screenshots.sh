@@ -39,7 +39,8 @@
 # the filter menu with a row per limit, the `/` picker with /compact, /add-project and
 # /change-model, and the bar without the runner selector, and the pending items after the alpha
 # (#162): the "18ms" of the command's card in the thread above, and the rail of the person's
-# messages in a thread of three questions scrolled to the second, from
+# messages in a thread of three questions scrolled to the second, and the draft of the empty
+# thread (#166): the avatar beside its first line and ⌘A selecting only the draft, from
 # sample data in a temporary instance (never
 # ~/.trama). The request comes from a turn on a local
 # fake provider, with no network.

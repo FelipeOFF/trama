@@ -11,7 +11,9 @@ use trama_app::{ThreadView, TramaWindow, sidebar::REREAD_INTERVAL, transcript::B
 use trama_core::{Highlight, ThreadId};
 use trama_runtime::Prompt;
 
-use crate::common::{Env, Reply, answer, anthropic, bounds, shows, thinking_block, until};
+use crate::common::{
+    Env, Reply, answer, anthropic, bounds, character, shows, thinking_block, until,
+};
 
 const ANSWER: &str = "The parser reads one token at a time.";
 
@@ -390,7 +392,7 @@ fn a_right_click_on_the_selection_offers_to_highlight_it(cx: &mut TestAppContext
         view.select_transcript(0.."How does the parser".len(), window, cx);
     });
 
-    let inside = bounds(cx, "transcript-editor".to_owned()).origin + point(px(4.), px(8.));
+    let inside = character(&view, 4, cx).center();
     cx.simulate_mouse_down(inside, MouseButton::Right, Modifiers::none());
     cx.simulate_mouse_up(inside, MouseButton::Right, Modifiers::none());
     until(cx, |cx| {

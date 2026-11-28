@@ -563,7 +563,7 @@ pub struct Placed {
 /// A block of the transcript's own, in place of a line of the document.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Block {
-    /// The person's avatar, above the first line of a message.
+    /// The person's avatar, beside the first line of a message.
     Avatar,
     /// The folded or open line of thinking or of a group of actions, which toggles on a click.
     Fold {
@@ -584,10 +584,10 @@ pub enum Block {
 }
 
 impl Block {
-    /// How many rows the block takes.
+    /// How many rows the block takes; the avatar takes none, as it draws beside its line.
     pub fn rows(&self) -> u32 {
         match self {
-            Self::Avatar => 2,
+            Self::Avatar => 0,
             Self::Action(action) if action.kind == ActionKind::Command => {
                 let output = action
                     .output
@@ -611,7 +611,7 @@ impl Block {
         }
     }
 
-    /// Whether the block takes the line's place; the avatar sits above it.
+    /// Whether the block takes the line's place; the avatar sits beside it.
     pub const fn replaces(&self) -> bool {
         !matches!(self, Self::Avatar)
     }

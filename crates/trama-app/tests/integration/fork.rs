@@ -10,7 +10,7 @@ use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext};
 use trama_app::{ThreadView, TramaWindow};
 use trama_core::ThreadId;
 
-use crate::common::{Env, answer, bounds, shows, until};
+use crate::common::{Env, answer, bounds, character, shows, until};
 
 fn open_thread(
     window: &Entity<TramaWindow>,
@@ -217,8 +217,7 @@ fn fork_thread_in_the_transcript_menu_forks_through_the_message_clicked(cx: &mut
     until(cx, |cx| document(&view, cx).ends_with("Two"));
     let before = transcript(&env, origin);
 
-    let one =
-        bounds(cx, "transcript-editor".to_owned()).origin + gpui::point(gpui::px(4.), gpui::px(8.));
+    let one = character(&view, 2, cx).center();
     cx.simulate_mouse_down(one, MouseButton::Right, Modifiers::none());
     cx.simulate_mouse_up(one, MouseButton::Right, Modifiers::none());
     until(cx, |cx| shows(cx, "thread-menu".to_owned()));

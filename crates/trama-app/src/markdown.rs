@@ -474,6 +474,25 @@ pub(crate) fn caret_line(text: &str, caret: usize) -> usize {
         .map_or(0, |index| index + 1)
 }
 
+/// The code of the fenced block, in one of the sections, whose code holds the range.
+pub(crate) fn code_block_around(
+    text: &str,
+    sections: impl IntoIterator<Item = Range<usize>>,
+    range: &Range<usize>,
+) -> Option<Range<usize>> {
+    sections
+        .into_iter()
+        .flat_map(|section| decorations_in(text, section))
+        .find_map(|decoration| match decoration {
+            Decoration::CodeBlock { code, .. }
+                if code.start <= range.start && range.end <= code.end =>
+            {
+                Some(code)
+            }
+            _ => None,
+        })
+}
+
 /// Parses each message and the draft independently so an unfinished fence stays in its message.
 pub fn preview_sections(
     text: &str,

@@ -496,7 +496,8 @@ impl ThreadView {
             .flex_1()
             .min_h_0()
             .w_full()
-            .pl(px(50.))
+            // With the gutter of the avatars, the text starts about 50 px in, as the reference's.
+            .pl(px(18.))
             .pt_2()
             .child(
                 div()

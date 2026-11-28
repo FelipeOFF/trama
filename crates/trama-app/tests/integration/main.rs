@@ -9,6 +9,7 @@ mod account;
 mod attached_projects;
 mod attention;
 mod composer_bar;
+mod composer_draft;
 mod drawing;
 mod edit_message;
 mod fork;

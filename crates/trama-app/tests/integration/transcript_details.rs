@@ -13,7 +13,8 @@ use trama_core::{ContentBlock, ModelRef, Role, StopReason, ThreadId, TurnId, Tur
 
 use crate::common::anthropic::{message_end, message_start};
 use crate::common::{
-    Env, Reply, answer, bounds, document, held, open_thread, shows, tool_use_block, until,
+    Env, Reply, answer, bounds, character, document, held, open_thread, shows, tool_use_block,
+    until,
 };
 
 fn text(text: &str) -> Vec<ContentBlock> {
@@ -271,23 +272,8 @@ fn screen_point(
     cx: &mut VisualTestContext,
 ) -> gpui::Point<gpui::Pixels> {
     let start = document(view, cx).find(text).unwrap() + 2;
-    let origin = bounds(cx, "transcript-editor".to_owned()).origin;
-    let at = view.update_in(cx, |view, window, cx| {
-        view.editor().update(cx, |editor, cx| {
-            let snapshot = editor.snapshot(window, cx);
-            let anchor = snapshot
-                .buffer_snapshot()
-                .anchor_after(editor::MultiBufferOffset(start));
-            let line_height = editor
-                .style(cx)
-                .text
-                .line_height_in_pixels(window.rem_size());
-            editor
-                .to_pixel_point(anchor, &snapshot, window, cx)
-                .map(|at| at + point(px(2.), line_height / 2.))
-        })
-    });
-    origin + at.unwrap()
+    let at = character(view, start, cx);
+    at.origin + point(px(2.), at.size.height / 2.)
 }
 
 #[gpui::test]

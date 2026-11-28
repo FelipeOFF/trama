@@ -72,7 +72,7 @@ use trama_db::Db;
 use trama_runtime::{Instance, Options, Prompt};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 62] = [
+const SCREENS: [&str; 64] = [
     "empty-state",
     "thread",
     "composer",
@@ -112,6 +112,8 @@ const SCREENS: [&str; 62] = [
     "new-thread-in-menu",
     "project-menu",
     "new-thread-in-project",
+    "empty-thread-draft",
+    "empty-thread-select-all",
     "inline-terminal",
     "background-terminals-menu",
     "mention-picker",
@@ -231,6 +233,7 @@ fn run() -> Result<()> {
     tag_screens(&mut cx, window, &host, &tokio, &seeded, &out)?;
     inbox_screens(&mut cx, window, &host, &tokio, &server, &seeded, &out)?;
     new_thread_in_screens(&mut cx, window, &out)?;
+    empty_draft_screens(&mut cx, window, &out)?;
     terminal_screens(&mut cx, window, &out)?;
     prefix_screens(&mut cx, window, &out)?;
     drawing_screens(&mut cx, window, &host, &tokio, &server, &seeded, &out)?;
@@ -963,6 +966,43 @@ fn new_thread_in_screens(
             })
     })?;
     save(cx, window, &out.join("new-thread-in-project.png"))?;
+    Ok(())
+}
+
+/// The draft of the empty thread (#166): the avatar beside its first line, and ⌘A selecting only
+/// the draft. The draft is emptied again for the screens that follow.
+fn empty_draft_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    out: &Path,
+) -> Result<()> {
+    const TYPED: &str = "Plan the parser rewrite\nKeep the public API as it is";
+    window.update(cx, |window, window_cx, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| {
+                view.set_draft(TYPED, window_cx, cx);
+                view.focus_composer(window_cx, cx);
+            });
+        }
+    })?;
+    wait(cx, window, |window, cx| {
+        window
+            .thread_view()
+            .is_some_and(|view| view.read(cx).draft_text(cx) == TYPED)
+    })?;
+    save(cx, window, &out.join("empty-thread-draft.png"))?;
+    cx.simulate_keystrokes(window.into(), "cmd-a");
+    wait(cx, window, |window, cx| {
+        window
+            .thread_view()
+            .is_some_and(|view| view.read(cx).selected_range(cx) == (0..TYPED.len()))
+    })?;
+    save(cx, window, &out.join("empty-thread-select-all.png"))?;
+    window.update(cx, |window, window_cx, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| view.set_draft("", window_cx, cx));
+        }
+    })?;
     Ok(())
 }
 

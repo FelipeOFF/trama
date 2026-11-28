@@ -57,6 +57,7 @@ mod images;
 mod land_menu;
 mod prefixes;
 mod rail;
+mod select_all;
 mod send_menu;
 mod terminals;
 mod thread_menu;
@@ -82,6 +83,9 @@ use thread_menu::{PendingNote, ThreadMenu};
 
 /// Rows taken by a rendered heading, so its larger text fits.
 const HEADING_ROWS: u32 = 2;
+/// The person's avatar, and the space between it and the text of her message.
+const AVATAR_SIZE: Pixels = px(20.);
+const AVATAR_GAP: Pixels = px(12.);
 /// Width of a request's card, as the column of the transcript.
 const REQUEST_WIDTH: f32 = 640.0;
 const PROSE_FONT: &str = ".ZedSans";
@@ -225,6 +229,11 @@ impl ThreadView {
         let draft = cx.new(|cx| Buffer::local("", cx));
         let multibuffer = cx.new(|_| MultiBuffer::without_headers(Capability::ReadWrite));
         let editor = cx.new(|cx| transcript_editor(multibuffer.clone(), window, cx));
+        // The parts of the document join with no boundary between them, as one document.
+        for buffer in [&history, &edited, &tail, &draft] {
+            let id = buffer.read(cx).remote_id();
+            editor.update(cx, |editor, cx| editor.disable_header_for_buffer(id, cx));
+        }
         let terminals = store.read(cx).terminals().clone();
         let subscriptions = vec![
             cx.observe_in(&terminals, window, |this, _, window, cx| {
@@ -560,11 +569,11 @@ impl ThreadView {
             }
         };
         let editing = self.editing.is_some();
-        // Outside an edit the transcript shows even when empty, so the draft starts after it.
+        // A thread without messages holds only the draft, so the caret has nowhere else to go.
         part(
             HISTORY,
             &self.history,
-            !editing || !self.history.read(cx).text().is_empty(),
+            !self.history.read(cx).text().is_empty(),
         );
         part(EDITED, &self.edited, editing);
         part(
@@ -801,6 +810,30 @@ impl ThreadView {
         }
     }
 
+    /// The blocks above the draft: the inline terminals, the blank row under the messages and the
+    /// person's avatar beside the draft's first line.
+    fn draft_blocks(
+        &self,
+        draft_start: usize,
+        cx: &Context<Self>,
+    ) -> Vec<(Range<usize>, BlockKind)> {
+        let draft = draft_start..draft_start;
+        // The inline terminals sit below the transcript, right above the composer.
+        let mut blocks: Vec<_> = self
+            .terminals()
+            .read(cx)
+            .inline(cx)
+            .into_iter()
+            .map(|terminal| (draft.clone(), BlockKind::Terminal(terminal)))
+            .collect();
+        // A blank row parts the draft from the messages above it, as a blank line parts them.
+        if draft_start > 0 {
+            blocks.push((draft.clone(), BlockKind::Gap));
+        }
+        blocks.push((draft, BlockKind::Avatar));
+        blocks
+    }
+
     fn blocks(
         &self,
         document: &Document,
@@ -810,12 +843,7 @@ impl ThreadView {
         cx: &Context<Self>,
     ) -> Vec<(Range<usize>, BlockKind)> {
         let view = cx.entity().downgrade();
-        let mut blocks = vec![(draft_start..draft_start, BlockKind::Avatar)];
-        // The inline terminals sit below the transcript, right above the composer.
-        let last_line = draft_start.saturating_sub(1);
-        for terminal in self.terminals().read(cx).inline(cx) {
-            blocks.push((last_line..last_line, BlockKind::Terminal(terminal)));
-        }
+        let mut blocks = self.draft_blocks(draft_start, cx);
         for placed in &document.blocks {
             let form = match &placed.block {
                 Block::Request(card) => self.request_forms.get(&card.key).cloned(),
@@ -1041,7 +1069,10 @@ fn markdown_sections(document: &Document, draft: Range<usize>) -> Vec<Range<usiz
 }
 
 enum BlockKind {
+    /// The person's avatar beside the draft.
     Avatar,
+    /// The blank row between the messages and the draft.
+    Gap,
     Heading(SharedString, u8),
     Image {
         image: Option<Arc<Image>>,
@@ -1068,6 +1099,16 @@ enum BlockKind {
     Terminal(Entity<InlineTerminal>),
 }
 
+impl BlockKind {
+    /// The avatar comes after the other blocks above its line, so it draws on that line.
+    const fn priority(&self) -> usize {
+        match self {
+            Self::Avatar | Self::Transcript(Block::Avatar, ..) => 1,
+            _ => 0,
+        }
+    }
+}
+
 fn transcript_editor(
     multibuffer: Entity<MultiBuffer>,
     window: &mut Window,
@@ -1081,8 +1122,15 @@ fn transcript_editor(
     let mut editor = Editor::new(mode, multibuffer, None, window, cx);
     // Vim takes the composer when Vim mode is on (#154), as in Zed's agent composer.
     editor.set_use_modal_editing(true);
-    editor.set_show_gutter(false, cx);
+    // The gutter is the column of the avatars, as the reference's: the text of every message
+    // starts right of it, and only the avatars are drawn in it.
+    editor.set_show_gutter(true, cx);
     editor.set_show_line_numbers(false, cx);
+    editor.set_show_git_diff_gutter(false, cx);
+    editor.set_show_code_actions(false, cx);
+    editor.set_show_runnables(false, cx);
+    editor.set_show_breakpoints(false, cx);
+    editor.set_show_bookmarks(false, cx);
     editor.set_show_indent_guides(false, cx);
     editor.set_show_wrap_guides(false, cx);
     editor.set_show_vertical_scrollbar(false, cx);
@@ -1161,11 +1209,17 @@ fn block_properties(
     kind: BlockKind,
 ) -> BlockProperties<editor::Anchor> {
     let replace = BlockPlacement::Replace(range.start..=range.end);
+    let priority = kind.priority();
     let (placement, height, render): (_, _, editor::display_map::RenderBlock) = match kind {
         BlockKind::Avatar => (
             BlockPlacement::Above(range.start),
             Block::Avatar.rows(),
-            Arc::new(render_avatar),
+            Arc::new(|cx: &mut BlockContext| render_avatar("composer-avatar", cx)),
+        ),
+        BlockKind::Gap => (
+            BlockPlacement::Above(range.start),
+            1,
+            Arc::new(|_: &mut BlockContext| div().into_any_element()),
         ),
         BlockKind::Heading(title, level) => (
             replace,
@@ -1180,11 +1234,7 @@ fn block_properties(
             occurrence,
             view,
         } => {
-            let rows = match (folded || image.is_none(), thumbnail) {
-                (true, _) => 0,
-                (false, true) => THUMBNAIL_ROWS,
-                (false, false) => IMAGE_ROWS,
-            };
+            let rows = image_rows(folded || image.is_none(), thumbnail);
             let shown = ShownImage {
                 image,
                 folded,
@@ -1223,7 +1273,7 @@ fn block_properties(
             Arc::new(move |cx: &mut BlockContext| render_drawing(&shown, cx)),
         ),
         BlockKind::Terminal(terminal) => (
-            BlockPlacement::Below(range.start),
+            BlockPlacement::Above(range.start),
             TERMINAL_BLOCK_ROWS,
             Arc::new(move |cx: &mut BlockContext| render_terminal(&terminal, cx)),
         ),
@@ -1241,20 +1291,35 @@ fn block_properties(
     };
     BlockProperties {
         placement,
-        height: Some(height),
+        // A block of no rows, as the avatar, draws over the line it sits above.
+        height: (height > 0).then_some(height),
         style: BlockStyle::Fixed,
         render,
-        priority: 0,
+        priority,
     }
 }
 
-fn render_avatar(cx: &mut BlockContext) -> AnyElement {
+/// The rows of an image under its label: none when it is folded or not loaded yet.
+const fn image_rows(hidden: bool, thumbnail: bool) -> u8 {
+    match (hidden, thumbnail) {
+        (true, _) => 0,
+        (false, true) => THUMBNAIL_ROWS,
+        (false, false) => IMAGE_ROWS,
+    }
+}
+
+/// The person's avatar, in the gutter left of the line below it and centered on that line.
+fn render_avatar(selector: &'static str, cx: &mut BlockContext) -> AnyElement {
+    let left = (cx.margins.gutter.full_width() - AVATAR_SIZE - AVATAR_GAP).max(px(0.));
     div()
-        .pl(cx.margins.gutter.full_width())
-        .pt_1()
+        .relative()
         .child(
             div()
-                .size(px(24.))
+                .debug_selector(move || selector.to_owned())
+                .absolute()
+                .left(left)
+                .top((cx.line_height - AVATAR_SIZE) / 2.)
+                .size(AVATAR_SIZE)
                 .rounded_full()
                 .bg(color(style::ELEMENT_BACKGROUND))
                 .border_1()
@@ -1434,7 +1499,7 @@ fn render_transcript_block(
     cx: &mut BlockContext,
 ) -> AnyElement {
     match block {
-        Block::Avatar => render_avatar(cx),
+        Block::Avatar => render_avatar("user-avatar", cx),
         Block::Fold {
             key, label, open, ..
         } => render_fold(key, label, *open, view, cx),
@@ -1841,6 +1906,7 @@ impl Render for ThreadView {
                 }),
             )
             .capture_action(cx.listener(Self::paste))
+            .capture_action(cx.listener(Self::select_all))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.drop_paths(paths.paths(), window, cx);
             }))
