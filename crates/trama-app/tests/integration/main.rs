@@ -35,3 +35,4 @@ mod transcript;
 mod transcript_details;
 mod vim;
 mod window;
+mod work_in;

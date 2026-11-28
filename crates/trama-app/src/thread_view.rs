@@ -62,6 +62,7 @@ mod send_menu;
 mod terminals;
 mod thread_menu;
 mod vim_search;
+mod work_in;
 pub use attached_projects::{ADD_PROJECT_TO_THREAD, OPEN_GIT_PROJECT, REMOVE_PROJECT};
 pub use composer_bar::{
     COMPACT_NOW, COMPACTING, CONTEXT_UNAVAILABLE, HIDE_CONTEXT_BREAKDOWN, VIEW_CONTEXT_BREAKDOWN,
@@ -81,6 +82,11 @@ use prefixes::PickerState;
 use terminals::{TERMINAL_BLOCK_ROWS, TerminalBlocks, TranscriptTerminals, render_terminal};
 pub use thread_menu::{HIGHLIGHT_NOTE_CONTEXT, START_REVIEW_DESCRIPTION};
 use thread_menu::{PendingNote, ThreadMenu};
+pub use vim_search::{PATTERN_NOT_FOUND, VIM_SEARCH_CONTEXT};
+pub use work_in::{
+    ISOLATED_CHECKOUT, ISOLATED_CHECKOUT_DESCRIPTION, LOCAL_CHECKOUT, LOCAL_CHECKOUT_DESCRIPTION,
+    WORK_IN, WORK_IN_LOCKED,
+};
 
 /// Rows taken by a rendered heading, so its larger text fits.
 const HEADING_ROWS: u32 = 2;
@@ -184,6 +190,8 @@ pub struct ThreadView {
     add_project_menu: PopoverMenuHandle<ContextMenu>,
     /// The menu of the Merge button in the title strip (#153).
     merge_menu: PopoverMenuHandle<ContextMenu>,
+    /// The "Work In" menu of the checkout chip (#160).
+    work_in_menu: PopoverMenuHandle<ContextMenu>,
     /// The composer bar's ring, model and runner menus (#151).
     bar: composer_bar::BarMenus,
     /// The `@` or `/` picker of the word at the caret (#147).
@@ -293,6 +301,7 @@ impl ThreadView {
             terminals: TranscriptTerminals::new(terminals),
             add_project_menu: PopoverMenuHandle::default(),
             merge_menu: PopoverMenuHandle::default(),
+            work_in_menu: PopoverMenuHandle::default(),
             bar: composer_bar::BarMenus::default(),
             picker: PickerState::new(),
             vim_search: vim_search::VimSearch::default(),
@@ -1025,7 +1034,11 @@ impl ThreadView {
                     // A thread without a project (#155) has no checkout nor branch to show.
                     .when_some(
                         place.and_then(|place| Some((place.project?, place.branch))),
-                        |this, (project, branch)| this.child(checkout_chip(project, branch)),
+                        |this, (project, branch)| {
+                            this.child(
+                                self.render_checkout_chip(checkout_chip(project, branch), cx),
+                            )
+                        },
                     )
                     .children(self.render_attached_projects(cx))
                     // "Add Project to Thread" (#150) also applies to a thread without a project.

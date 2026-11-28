@@ -37,6 +37,8 @@ use crate::transcript::{Piece, content_pieces, pieces, recorded_pieces, with_dur
 #[path = "thread_store_land.rs"]
 mod land;
 pub use land::MergeSkills;
+#[path = "thread_store_work_in.rs"]
+mod work_in;
 
 /// A page an elicitation asks to open, once the runtime that owns the question takes the reply.
 #[derive(Debug)]
@@ -63,6 +65,10 @@ pub struct Place {
     /// Whether the thread offers "Start Review" (L48): not a review, a merge thread or a
     /// subagent's thread.
     pub can_start_review: bool,
+    /// Whether the thread works in a live isolated checkout.
+    pub isolated: bool,
+    /// Where a new thread of the project works, as `workspace.new_thread_checkout` says.
+    pub new_thread_checkout: trama_runtime::CheckoutMode,
 }
 
 /// A project attached to the thread (#150): the alias the agent reaches it by, and its folder.
@@ -208,6 +214,8 @@ struct Submission {
     now: bool,
     /// The model the person chose in the selector (#151), which the turn runs on.
     model: Option<ModelSpec>,
+    /// Where the empty thread's first turn works, as the person chose in "Work In" (#160).
+    checkout: Option<trama_runtime::CheckoutMode>,
 }
 
 fn with_model(prompt: Prompt, model: Option<ModelSpec>) -> Prompt {
@@ -298,6 +306,8 @@ pub struct ThreadStore {
     loading_highlights: Option<Task<()>>,
     /// The model the person chose for the next turn (#151), and the catalog of the selector.
     chosen_model: Option<ModelSpec>,
+    /// Where the empty thread's first turn works, as the person chose in "Work In" (#160).
+    checkout_choice: Option<trama_runtime::CheckoutMode>,
     catalog: Catalog,
     /// The use of the context window the ring shows, and "Compact Now" under way.
     context: Option<ContextUsage>,
@@ -390,6 +400,7 @@ impl ThreadStore {
             highlights: Vec::new(),
             loading_highlights: None,
             chosen_model: None,
+            checkout_choice: None,
             catalog: Catalog::default(),
             context: None,
             loading_context: None,
@@ -1004,6 +1015,7 @@ impl ThreadStore {
                 content,
                 now: false,
                 model: self.chosen_model.clone(),
+                checkout: self.first_checkout(),
             },
             cx,
         );
@@ -1018,6 +1030,7 @@ impl ThreadStore {
                 content,
                 now: true,
                 model: self.chosen_model.clone(),
+                checkout: self.first_checkout(),
             },
             cx,
         );
@@ -1038,6 +1051,10 @@ impl ThreadStore {
                     Prompt::new(std::mem::take(&mut submission.content)),
                     submission.model.take(),
                 );
+                let prompt = match submission.checkout.take() {
+                    Some(mode) => prompt.with_checkout(mode),
+                    None => prompt,
+                };
                 let sent = host
                     .spawn(async move {
                         if submission.now {
@@ -1412,6 +1429,10 @@ impl ThreadStore {
                 .collect();
             let attachable = runtime.attachable_projects(thread).await?;
             let checkout = runtime.thread_checkout(thread).await?;
+            let isolated = runtime
+                .thread_isolation(thread)
+                .await?
+                .is_some_and(|isolation| isolation.is_live());
             let Some(project) = runtime.thread_project(thread).await? else {
                 let place = Place {
                     root: checkout.root,
@@ -1420,9 +1441,16 @@ impl ThreadStore {
                     attached,
                     attachable,
                     can_start_review: review,
+                    isolated,
+                    new_thread_checkout: trama_runtime::CheckoutMode::Local,
                 };
                 return Ok::<_, RuntimeError>((place, parent));
             };
+            let new_thread_checkout = runtime
+                .settings(project.id)
+                .await?
+                .get(trama_runtime::NEW_THREAD_CHECKOUT_SETTING)?
+                .unwrap_or_default();
             let place = Place {
                 project: Some(project.name),
                 branch: branch(&checkout.root),
@@ -1430,6 +1458,8 @@ impl ThreadStore {
                 attached,
                 attachable,
                 can_start_review: review,
+                isolated,
+                new_thread_checkout,
             };
             Ok((place, parent))
         });
