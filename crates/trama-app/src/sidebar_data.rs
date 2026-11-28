@@ -4,7 +4,8 @@
 use std::collections::HashMap;
 
 use trama_core::{
-    CheckoutId, MergeIndicator, Tag, TagId, ThreadId, ThreadStatus, Timestamp, WorkspaceId,
+    CheckoutId, MergeIndicator, MutationVersion, Tag, TagId, ThreadId, ThreadStatus, Timestamp,
+    WorkspaceId,
 };
 use trama_runtime::{ChildKind, Runtime, RuntimeError, ThreadOrder, ThreadSummary, WaitingOn};
 
@@ -54,6 +55,8 @@ pub struct ThreadRow {
     pub checkout_id: CheckoutId,
     pub title: String,
     pub status: ThreadStatus,
+    /// Changes when another process flushes transcript updates to the database.
+    pub mutation_version: MutationVersion,
     /// What its open turn waits for: the person or the usage limit (L18).
     pub waiting_on: Option<WaitingOn>,
     /// Whether a turn ended after the person last opened it.
@@ -234,6 +237,7 @@ pub fn rows(threads: impl IntoIterator<Item = ThreadSummary>) -> Vec<ThreadRow> 
             checkout_id: summary.thread.checkout_id,
             title: summary.thread.title.unwrap_or_else(|| UNTITLED.to_owned()),
             status: summary.status,
+            mutation_version: summary.thread.mutation_version,
             waiting_on: summary.waiting_on,
             unread: summary.unread,
             parent,

@@ -42,6 +42,9 @@ pub struct TurnRecord {
     pub messages: Vec<Message>,
     /// Os marcadores das compactações do turno, na ordem em que foram gravados (H27).
     pub compactions: Vec<Compaction>,
+    /// How many images in this turn the selected model could not receive.
+    #[serde(default)]
+    pub images_not_sent: usize,
 }
 
 /// As colunas de estado de um turno: estado, motivo de parada, categoria, mensagem e volta.
@@ -998,18 +1001,26 @@ impl Db {
             }
             let mut compactions = load_compactions(tx, thread.id)?;
             let mut statement = tx.prepare(&format!(
-                "SELECT {TURN_COLUMNS} FROM turns WHERE thread_id = ?1 ORDER BY turn_index"
+                "SELECT {TURN_COLUMNS},
+                        coalesce((SELECT image_count FROM turn_image_warnings
+                                  WHERE turn_id = turns.id), 0)
+                 FROM turns
+                 WHERE thread_id = ?1 ORDER BY turn_index"
             ))?;
             let turns = statement
-                .query_map([thread.id.as_bytes()], read_turn)?
+                .query_map([thread.id.as_bytes()], |row| {
+                    Ok((read_turn(row)?, row.get::<_, usize>(20)?))
+                })?
                 .map(|row| {
-                    let turn = row?.into_turn()?;
+                    let (turn, images_not_sent) = row?;
+                    let turn = turn.into_turn()?;
                     let messages = messages.remove(&turn.id).unwrap_or_default();
                     let compactions = compactions.by_turn.remove(&turn.id).unwrap_or_default();
                     Ok(TurnRecord {
                         turn,
                         messages,
                         compactions,
+                        images_not_sent,
                     })
                 })
                 .collect::<Result<_, DbError>>()?;
@@ -1023,6 +1034,18 @@ impl Db {
         content::rewrite(self, "messages", &evolved)?;
         compactions::rewrite(self, &evolved_compactions)?;
         Ok((transcript, extra))
+    }
+
+    /// Records the warning before reporting it to listeners of the turn.
+    pub fn record_images_not_sent(&mut self, turn: TurnId, count: usize) -> Result<bool, DbError> {
+        self.write(|tx, _| {
+            let changed = tx.execute(
+                "INSERT INTO turn_image_warnings (turn_id, image_count) VALUES (?1, ?2)
+                 ON CONFLICT (turn_id) DO NOTHING",
+                params![turn.as_bytes(), count],
+            )?;
+            Ok(changed != 0)
+        })
     }
 
     /// O status da thread, derivado do último turno.

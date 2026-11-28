@@ -562,6 +562,7 @@ fn unread_row() -> ThreadRow {
         checkout_id: trama_core::CheckoutId::new(),
         title: "A thread".to_owned(),
         status: ThreadStatus::Idle,
+        mutation_version: trama_core::MutationVersion::INITIAL,
         waiting_on: None,
         unread: true,
         parent: None,

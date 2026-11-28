@@ -304,6 +304,45 @@ fn returning_to_a_running_thread_keeps_its_live_reply_and_stop(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn the_open_transcript_shows_flushed_text_from_another_runtime_before_it_finishes(
+    cx: &mut TestAppContext,
+) {
+    let env = Env::new();
+    env.server.reply(answer("First answer."));
+    let thread = env.answered("Start");
+    let (reply, release) = streamed("From the other runtime", " and finished.");
+    env.server.reply(reply);
+    let other = env.other_runtime();
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, thread, cx);
+    let started = env.tokio.spawn(async move {
+        other
+            .prompt_thread(thread, trama_runtime::Prompt::text("Continue"))
+            .await
+            .unwrap()
+            .started()
+            .unwrap()
+    });
+    let mut handle = env.tokio.block_on(started).unwrap();
+
+    until(cx, |cx| {
+        cx.executor()
+            .advance_clock(trama_app::sidebar::REREAD_INTERVAL);
+        document(&view, cx).contains("From the other runtime")
+    });
+    release.notify_one();
+    env.tokio.block_on(async {
+        while handle.next_event().await.is_some() {}
+        handle.outcome().await.unwrap();
+    });
+    until(cx, |cx| {
+        cx.executor()
+            .advance_clock(trama_app::sidebar::REREAD_INTERVAL);
+        document(&view, cx).ends_with("and finished.")
+    });
+}
+
+#[gpui::test]
 fn a_message_sent_during_a_turn_waits_in_the_queue_and_send_now_interrupts_the_turn(
     cx: &mut TestAppContext,
 ) {

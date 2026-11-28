@@ -196,14 +196,10 @@ impl Tool for MergeCheckout {
                 .unwrap_or_default();
             if !allowed.iter().any(|name| name == NAME) {
                 let question = format!(
-                    "o agente quer mesclar o checkout isolado da thread em {}",
-                    origin.display()
-                );
-                let (mut prompt, answer) = ConfirmationPrompt::new(NAME, question);
-                prompt.english_question = Some(format!(
                     "The agent wants to merge this thread's isolated checkout into {}.",
                     origin.display()
-                ));
+                );
+                let (prompt, answer) = ConfirmationPrompt::new(NAME, question);
                 let _settle_on_drop = prompt.answered().drop_guard();
                 let _ = access.events.send(TurnEvent::Confirmation(prompt));
                 if !answer.await.unwrap_or(false) {

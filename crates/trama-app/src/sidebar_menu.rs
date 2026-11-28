@@ -295,6 +295,10 @@ impl Sidebar {
             cx.notify();
             return;
         }
+        if item == MenuItem::AutoTag {
+            self.auto_tag(thread, cx);
+            return;
+        }
         let bookmark = self.thread_menu.take().is_some_and(|menu| menu.bookmark);
         cx.notify();
         match item {
@@ -304,7 +308,6 @@ impl Sidebar {
             MenuItem::Review => cx.emit(SidebarEvent::Review(thread)),
             MenuItem::ViewDetails => self.view_details(thread, cx),
             MenuItem::Delete => self.ask_delete(&row, cx),
-            MenuItem::AutoTag => self.auto_tag(thread, cx),
             MenuItem::ManageTags => self.open_tag_manager(cx),
             MenuItem::ApplyTagsToSubthreads => self.apply_tags_to_subthreads(thread, cx),
             _ => self.change(&row, item, cx),

@@ -235,6 +235,8 @@ async fn a_model_that_reads_only_text_gets_a_note_and_the_person_a_notice() {
         events.contains(&TurnEvent::ImagesNotSent { count: 1 }),
         "{events:?}"
     );
+    let transcript = env.runtime.transcript(thread).await.unwrap();
+    assert_eq!(transcript.turns.last().unwrap().images_not_sent, 1);
     assert_eq!(
         last_message(&server),
         json!([

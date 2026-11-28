@@ -45,6 +45,11 @@ SELECT id, thread_id, kind, parent_thread_id, fork_kind, turn_id, message, resum
        created_at, read_at
 FROM inbox_notifications;
 
+-- Deleted notifications must not make previously issued cursor IDs reusable.
+DELETE FROM sqlite_sequence WHERE name = 'inbox_notifications_new';
+INSERT INTO sqlite_sequence (name, seq)
+SELECT 'inbox_notifications_new', seq FROM sqlite_sequence WHERE name = 'inbox_notifications';
+
 DROP TABLE inbox_notifications;
 ALTER TABLE inbox_notifications_new RENAME TO inbox_notifications;
 CREATE INDEX inbox_notifications_thread ON inbox_notifications (thread_id);

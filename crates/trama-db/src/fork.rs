@@ -390,6 +390,12 @@ fn copy_transcript(
         ),
         [fork.as_bytes()],
     )?;
+    tx.execute(
+        "INSERT INTO turn_image_warnings (turn_id, image_count)
+         SELECT mapping.copy, image_count FROM turn_image_warnings
+         JOIN fork_ids AS mapping ON mapping.original = turn_id AND mapping.kind = 'turn'",
+        [],
+    )?;
     map_ids(
         tx,
         "message",

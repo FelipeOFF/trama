@@ -213,6 +213,7 @@ async fn follow_rounds(
         let Some(mut request) = request else {
             return closing(context, None, TurnState::Cancelled, usage).await;
         };
+        record_image_warning(context, model, &request.messages).await?;
         request.retry_attempts = retry_attempts;
         let Sent {
             mut round,
@@ -686,12 +687,6 @@ fn request(
     }
     if model.model.images {
         crate::assets::fill(&context.inner.instance, turn.thread_id, &mut messages);
-    } else if !context.images_noticed.load(Ordering::Relaxed) {
-        let count =
-            crate::assets::count(messages.iter().filter(|message| message.turn_id == turn.id));
-        if count > 0 && !context.images_noticed.swap(true, Ordering::Relaxed) {
-            context.notify(TurnEvent::ImagesNotSent { count });
-        }
     }
     let mut request = Request::new(&turn.model.model_id, messages, model.max_output_tokens());
     request.compacted = view.native;
@@ -704,6 +699,30 @@ fn request(
         tools::describe_sandbox(&mut request.tools);
     }
     request
+}
+
+async fn record_image_warning(
+    context: &TurnContext,
+    model: &TurnModel,
+    messages: &[Message],
+) -> Result<(), RuntimeError> {
+    if model.model.images || context.images_noticed.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    let turn = context.turn.id;
+    let count = crate::assets::count(messages.iter().filter(|message| message.turn_id == turn));
+    if count != 0 {
+        let recorded = context
+            .inner
+            .db
+            .run(move |db| db.record_images_not_sent(turn, count))
+            .await?;
+        context.images_noticed.store(true, Ordering::Relaxed);
+        if recorded {
+            context.notify(TurnEvent::ImagesNotSent { count });
+        }
+    }
+    Ok(())
 }
 
 /// Fecha o turno das rodadas, depois de gravar as mudanças do uso da máquina que o transcript

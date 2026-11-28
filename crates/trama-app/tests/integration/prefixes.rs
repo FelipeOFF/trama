@@ -56,6 +56,9 @@ fn opened<'a>(
     let (window, cx) = env.open(cx);
     until(cx, |cx| shows(cx, format!("thread-{thread}")));
     let view = open_thread(&window, thread, cx);
+    until(cx, |cx| {
+        view.read_with(cx, |view, cx| view.store().read(cx).can_start_review())
+    });
     (window, view, thread, cx)
 }
 
@@ -185,12 +188,13 @@ fn a_slash_lists_the_commands_and_the_skills_and_sends_the_chosen_skill(
             "/compact",
             "/add-project",
             "/change-model",
+            "/reset-fork-introduction",
             "/notes"
         ]
     );
     assert!(shows(cx, "mention-item-/review".to_owned()));
 
-    cx.simulate_input("not");
+    cx.simulate_input("notes");
     until(cx, |cx| {
         items(&view, cx).is_some_and(|items| items == ["/notes"])
     });
@@ -311,7 +315,7 @@ fn the_arrows_move_the_choice_and_escape_closes_the_picker(cx: &mut gpui::TestAp
 
     cx.simulate_input("/");
     until(cx, |cx| {
-        items(&view, cx).is_some_and(|items| items.len() == 8)
+        items(&view, cx).is_some_and(|items| items.len() == 9)
     });
     cx.simulate_keystrokes("escape");
     assert_eq!(items(&view, cx), None);
@@ -322,10 +326,10 @@ fn the_arrows_move_the_choice_and_escape_closes_the_picker(cx: &mut gpui::TestAp
 
     cx.simulate_input("/");
     until(cx, |cx| {
-        items(&view, cx).is_some_and(|items| items.len() == 8)
+        items(&view, cx).is_some_and(|items| items.len() == 9)
     });
     // From /fork: down to /beta, then up to /alpha.
-    cx.simulate_keystrokes("down down down down down down down up enter");
+    cx.simulate_keystrokes("down down down down down down down down up enter");
     assert_eq!(draft(&view, cx), "/alpha /x\n");
 }
 

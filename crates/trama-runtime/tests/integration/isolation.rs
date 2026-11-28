@@ -388,7 +388,9 @@ async fn the_merge_tool_asks_the_person_and_runs_alone_when_the_settings_allow_i
     while let Some(event) = common::next(&mut handle).await {
         if let TurnEvent::Confirmation(prompt) = event {
             assert!(
-                prompt.question().contains("mesclar"),
+                prompt
+                    .question()
+                    .starts_with("The agent wants to merge this thread's isolated checkout into "),
                 "{}",
                 prompt.question()
             );

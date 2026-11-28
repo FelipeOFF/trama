@@ -27,6 +27,7 @@ fn row(id: ThreadId, parent: Option<ThreadId>, kind: Option<ChildKind>) -> Threa
         checkout_id: trama_core::CheckoutId::new(),
         title: "A thread".to_owned(),
         status: ThreadStatus::Idle,
+        mutation_version: trama_core::MutationVersion::INITIAL,
         waiting_on: None,
         unread: false,
         parent,

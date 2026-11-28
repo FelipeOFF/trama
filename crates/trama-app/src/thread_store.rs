@@ -41,6 +41,8 @@ pub use land::MergeSkills;
 /// Where the thread works: the project and the branch of its checkout.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Place {
+    /// The checkout folder, used by links in the transcript.
+    pub(crate) root: PathBuf,
     /// The project; none for a thread without a project (#155), which works in a folder of the
     /// instance.
     pub project: Option<String>,
@@ -422,7 +424,7 @@ impl ThreadStore {
     pub fn can_start_review(&self) -> bool {
         self.place
             .as_ref()
-            .is_none_or(|place| place.can_start_review)
+            .is_some_and(|place| place.can_start_review)
     }
 
     pub const fn fork_parent(&self) -> Option<ThreadId> {
@@ -569,10 +571,20 @@ impl ThreadStore {
             .spawn(async move { runtime.compact_now(thread).await });
         self.compacting = Some(CompactNow::Running {
             _task: cx.spawn(async move |this, cx| {
-                let compacted = flatten(compacted.await);
+                let compacted = compacted.await;
                 this.update(cx, |this, cx| {
                     this.compacting = None;
-                    if let Err(error) = compacted {
+                    if matches!(
+                        compacted,
+                        Ok(Err(RuntimeError::CompactNow(
+                            trama_runtime::CompactNowRefusal::TurnRunning
+                        )))
+                    ) {
+                        this.compacting = Some(CompactNow::AfterTurn);
+                        this.reload(cx);
+                        return;
+                    }
+                    if let Err(error) = flatten(compacted) {
                         this.fail(&error, cx);
                     }
                     this.load_context(cx);
@@ -590,7 +602,12 @@ impl ThreadStore {
 
     /// The notice of the turn for the person, such as [`IMAGES_NOT_SENT`].
     pub fn notice(&self) -> Option<&str> {
-        self.notice.as_deref()
+        self.notice.as_deref().or_else(|| {
+            self.recorded
+                .last()
+                .filter(|record| record.images_not_sent != 0)
+                .map(|_| IMAGES_NOT_SENT)
+        })
     }
 
     /// Keeps the text the person attached to the draft and gives the id of its line.
@@ -1359,8 +1376,10 @@ impl ThreadStore {
                 })
                 .collect();
             let attachable = runtime.attachable_projects(thread).await?;
+            let checkout = runtime.thread_checkout(thread).await?;
             let Some(project) = runtime.thread_project(thread).await? else {
                 let place = Place {
+                    root: checkout.root,
                     project: None,
                     branch: None,
                     attached,
@@ -1369,10 +1388,10 @@ impl ThreadStore {
                 };
                 return Ok::<_, RuntimeError>((place, parent));
             };
-            let checkout = runtime.thread_checkout(thread).await?;
             let place = Place {
                 project: Some(project.name),
                 branch: branch(&checkout.root),
+                root: checkout.root,
                 attached,
                 attachable,
                 can_start_review: review,

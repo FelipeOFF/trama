@@ -143,13 +143,12 @@ impl Runtime {
         .await
     }
 
-    /// The repository's main branch (L63): the default branch of `origin` as the checkout knows
-    /// it (`origin/HEAD`), or else its `main` or `master`, without asking the remote.
+    /// The default branch recorded by the checkout for `origin` (L63).
     async fn default_branch(&self, thread: ThreadId) -> Result<Option<String>, RuntimeError> {
         let root = self.thread_checkout(thread).await?.root;
         let env = git::environment(self.inner.home.as_deref());
         let found = tokio::task::spawn_blocking(move || {
-            let head = git::run(
+            git::run(
                 &env,
                 &root,
                 &[
@@ -160,16 +159,7 @@ impl Runtime {
                 ],
             )
             .text()
-            .and_then(|head| head.strip_prefix("origin/").map(str::to_owned));
-            head.or_else(|| {
-                ["main", "master"]
-                    .into_iter()
-                    .find(|branch| {
-                        let name = format!("refs/remotes/origin/{branch}");
-                        git::run(&env, &root, &["show-ref", "--verify", "--quiet", &name]).success
-                    })
-                    .map(str::to_owned)
-            })
+            .and_then(|head| head.strip_prefix("origin/").map(str::to_owned))
         })
         .await;
         Ok(found.unwrap_or_default())

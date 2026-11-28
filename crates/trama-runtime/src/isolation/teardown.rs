@@ -286,13 +286,31 @@ async fn remove(
     isolation: &Isolation,
     (discard, seen): (bool, Option<Timestamp>),
 ) -> Result<Vec<String>, RuntimeError> {
+    check_removal(inner, isolation, seen).await?;
+    remove_checked(inner, isolation, (discard, seen)).await
+}
+
+async fn check_removal(
+    inner: &Inner,
+    isolation: &Isolation,
+    seen: Option<Timestamp>,
+) -> Result<(), RuntimeError> {
+    if isolation.is_live() {
+        refuse_working(inner, isolation.thread, seen).await?;
+        removing(inner, isolation).await?;
+    }
+    Ok(())
+}
+
+async fn remove_checked(
+    inner: &Arc<Inner>,
+    isolation: &Isolation,
+    (discard, seen): (bool, Option<Timestamp>),
+) -> Result<Vec<String>, RuntimeError> {
     let env = git::environment(inner.home.as_deref());
     let origins = origins(inner, isolation).await?;
     let mut notices = Vec::new();
     if isolation.is_live() {
-        // Antes do snapshot e do `WorktreeRemove`: o hook não avisa de uma remoção que não vai
-        // acontecer.
-        refuse_working(inner, isolation.thread, seen).await?;
         remove_copy(
             inner,
             isolation,
@@ -318,8 +336,7 @@ async fn remove(
     Ok(notices)
 }
 
-/// Sincroniza a cópia, guarda as mudanças não commitadas (sem `discard`), dispara o
-/// `WorktreeRemove`, tira a cópia do banco e apaga os worktrees e as pastas.
+/// Syncs the copy, snapshots uncommitted changes unless discarding, and removes the copy.
 async fn remove_copy(
     inner: &Arc<Inner>,
     isolation: &Isolation,
@@ -332,7 +349,6 @@ async fn remove_copy(
     if !discard {
         snapshot(isolation, env, notices).await?;
     }
-    removing(inner, isolation).await?;
     // A conferência do turno e o recolhimento no banco vão na mesma transação.
     if !inner
         .db
@@ -684,18 +700,26 @@ impl Runtime {
                 .iter()
                 .map(|(copy, _)| copy.clone())
                 .collect();
-            // O que falta mesclar é conferido aqui, fora do banco; o recolhimento recusa se um
-            // turno abriu desde `seen`, e o `--discard` não descarta trabalho que ninguém viu.
-            let left = unmerged_all(&self.inner, &copies).await?;
-            if let Some((copy, left)) = copies.iter().zip(left).find(|(_, left)| !left.is_empty()) {
-                return Err(RuntimeError::UnmergedWork {
-                    thread: copy.thread,
-                    lost: left.lines(),
-                });
+            let unmerged = unmerged_all(&self.inner, &copies).await?;
+            let lost = copies
+                .iter()
+                .zip(unmerged)
+                .filter(|(_, left)| !left.is_empty())
+                .flat_map(|(copy, left)| {
+                    left.lines()
+                        .into_iter()
+                        .map(move |line| format!("{}: {line}", copy.root.display()))
+                })
+                .collect::<Vec<_>>();
+            if !lost.is_empty() {
+                return Err(RuntimeError::UnmergedWork { thread, lost });
             }
         }
         for (isolation, seen) in &family.checkouts {
-            remove(&self.inner, isolation, (true, *seen)).await?;
+            check_removal(&self.inner, isolation, *seen).await?;
+        }
+        for (isolation, seen) in &family.checkouts {
+            remove_checked(&self.inner, isolation, (true, *seen)).await?;
         }
         self.delete_thread_alone(thread, family.threads).await
     }

@@ -59,6 +59,9 @@ impl Runtime {
     /// Start Review (L32): forks the thread through its last finished turn and opens in the fork
     /// a turn that walks through the changes, with [`REVIEW_PROMPT`].
     pub async fn start_review(&self, thread: ThreadId) -> Result<(Thread, Sent), RuntimeError> {
+        if !self.can_start_review(thread).await? {
+            return Err(RuntimeError::ReviewUnavailable { thread });
+        }
         let fork = self.fork(thread, None, ForkKind::Review).await?;
         self.prompt_fork(fork, Prompt::text(REVIEW_PROMPT)).await
     }

@@ -313,7 +313,6 @@ fn auto_tag_applies_the_tags_the_model_chose(cx: &mut gpui::TestAppContext) {
 
     open_menu(cx, thread);
     click(cx, MenuItem::AutoTag.selector());
-    open_menu(cx, thread);
     until(cx, |cx| labels(&window, cx).contains(&CHOOSING_TAG));
     release.notify_one();
 
@@ -407,6 +406,7 @@ fn row(tags: Vec<TagId>, parent: Option<ThreadId>) -> ThreadRow {
         checkout_id: trama_core::CheckoutId::new(),
         title: "A thread".to_owned(),
         status: ThreadStatus::Idle,
+        mutation_version: trama_core::MutationVersion::INITIAL,
         waiting_on: None,
         unread: false,
         parent,

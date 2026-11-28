@@ -298,13 +298,19 @@ async fn deleting_a_thread_takes_the_copies_of_its_forks_and_asks_before_losing_
     fs::write(project.join("a.txt"), "changed\n").unwrap();
     let fork = scene.env.runtime.fork_thread(origin, None).await.unwrap();
     let copy = scene.copy(fork.id).await;
+    let other = scene.env.runtime.fork_thread(origin, None).await.unwrap();
+    let other_copy = scene.copy(other.id).await;
 
     let refused = scene.env.runtime.delete_thread(origin).await;
 
-    let Err(RuntimeError::UnmergedWork { thread, .. }) = refused else {
+    let Err(RuntimeError::UnmergedWork { thread, lost }) = refused else {
         panic!("the fork's uncommitted work asks for discard: {refused:?}");
     };
-    assert_eq!(thread, fork.id);
+    assert_eq!(thread, origin);
+    for root in [&copy, &other_copy] {
+        let path = root.to_string_lossy();
+        assert!(lost.iter().any(|line| line.starts_with(path.as_ref())));
+    }
     assert!(copy.exists());
     assert!(scene.env.other_connection().thread(origin).is_ok());
 
@@ -316,10 +322,38 @@ async fn deleting_a_thread_takes_the_copies_of_its_forks_and_asks_before_losing_
         .unwrap();
 
     assert!(!copy.exists());
+    assert!(!other_copy.exists());
     let branches = git(&project, &["branch", "--list", "trama/*"]);
     assert!(branches.trim().is_empty(), "{branches}");
     assert_eq!(
         fs::read_to_string(project.join("a.txt")).unwrap(),
         "changed\n"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hook_that_refuses_to_remove_one_fork_keeps_all_copies() {
+    let scene = Scene::new(json!({})).await;
+    repository(&scene.project());
+    scene.server.reply(done());
+    let (origin, _) = scene.run(Prompt::text("start")).await;
+    let first = scene.env.runtime.fork_thread(origin, None).await.unwrap();
+    let second = scene.env.runtime.fork_thread(origin, None).await.unwrap();
+    let first_copy = scene.copy(first.id).await;
+    let second_copy = scene.copy(second.id).await;
+    let directory = second_copy.to_str().unwrap();
+    fs::write(scene.env.runtime.instance().settings(), json!({
+        "hooks": {
+            "WorktreeRemove": [{ "hooks": [{ "type": "command", "command": format!("test \"$PWD\" != '{directory}'") }] }]
+        }
+    }).to_string()).unwrap();
+
+    let result = scene.env.runtime.delete_thread_with(origin, true).await;
+
+    assert!(matches!(result, Err(RuntimeError::IsolationRefused { .. })));
+    assert!(first_copy.exists());
+    assert!(second_copy.exists());
+    let db = scene.env.other_connection();
+    assert!(db.thread(first.id).is_ok());
+    assert!(db.thread(second.id).is_ok());
 }

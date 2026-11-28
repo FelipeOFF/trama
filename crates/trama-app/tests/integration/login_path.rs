@@ -39,8 +39,8 @@ fn the_path_is_the_one_the_login_shell_sets_up_after_its_profile() {
     let dir = tempfile::tempdir().unwrap();
     let shell = fake_shell(
         dir.path(),
-        "echo 'noise from the profile'\nprintf '%s' __TRAMA_LOGIN_SHELL_ENVIRONMENT__\n\
-         printf 'HOME=/nowhere\\000PATH=/opt/fake/bin:/usr/bin\\000'",
+        "echo 'noise from the profile'\n\
+         printf '\\000__TRAMA_LOGIN_PATH__\\000/opt/fake/bin:/usr/bin\\000'",
     );
 
     assert_eq!(path_of(&shell), Some("/opt/fake/bin:/usr/bin".into()));
@@ -51,9 +51,6 @@ fn a_shell_that_fails_or_gives_no_path_leaves_the_path_as_it_is() {
     let dir = tempfile::tempdir().unwrap();
     assert_eq!(path_of(&fake_shell(dir.path(), "exit 3")), None);
     let other = tempfile::tempdir().unwrap();
-    let silent = fake_shell(
-        other.path(),
-        "printf '%s' __TRAMA_LOGIN_SHELL_ENVIRONMENT__\nprintf 'HOME=/nowhere\\000'",
-    );
+    let silent = fake_shell(other.path(), "printf '\\000__TRAMA_LOGIN_PATH__\\000\\000'");
     assert_eq!(path_of(&silent), None);
 }

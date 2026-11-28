@@ -7,6 +7,8 @@
 
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
+use std::process::Stdio;
+use std::time::Duration;
 
 /// Marks the process that already started again with the login shell's `PATH`.
 pub const LOGIN_PATH_MARK: &str = "TRAMA_LOGIN_PATH_LOADED";
@@ -19,10 +21,37 @@ pub const fn wanted(from_terminal: bool, relaunched: bool) -> bool {
 
 /// The `PATH` the login shell `shell` sets up, if it answers with one.
 pub async fn login_path(shell: &Path) -> Option<OsString> {
-    let mut environment = trama_runtime::login_shell_environment(shell).await.ok()?;
-    environment
-        .remove(OsStr::new("PATH"))
-        .filter(|path| !path.is_empty())
+    use std::os::unix::ffi::OsStringExt as _;
+
+    const MARKER: &str = "__TRAMA_LOGIN_PATH__";
+    let script = format!("printf '\\000%s\\000%s\\000' {MARKER} \"$PATH\"");
+    let mut command = tokio::process::Command::new(shell);
+    command
+        .args(["-l", "-i", "-c", &script])
+        .env_clear()
+        .envs(
+            ["HOME", "USER", "LOGNAME", "SHELL", "TMPDIR"]
+                .into_iter()
+                .filter_map(|key| std::env::var_os(key).map(|value| (key, value))),
+        )
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(Duration::from_secs(30), command.output())
+        .await
+        .ok()?
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let path = output
+        .stdout
+        .split(|byte| *byte == 0)
+        .skip_while(|cell| *cell != MARKER.as_bytes())
+        .nth(1)
+        .filter(|path| !path.is_empty())?;
+    Some(OsString::from_vec(path.to_vec()))
 }
 
 /// Starts the app again in this process with the `PATH`, marked so it does not start again; it

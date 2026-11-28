@@ -18,16 +18,26 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
 use trama_core::{TagColor, TagId, ThreadId, Timestamp, WorkspaceId};
 use trama_runtime::{ChildKind, Settings};
 
 use crate::sidebar_data::{SidebarData, ThreadRow};
 
+fn choice<T: DeserializeOwned + Default>(settings: &Settings, key: &str) -> T {
+    settings
+        .get(&format!("thread_list.{key}"))
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
+
 pub(crate) const PINNED_GROUP: &str = "pinned";
 
 /// How the sidebar groups its threads, as the reference's `SidebarGrouping`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum GroupBy {
     #[default]
     Project,
@@ -67,14 +77,11 @@ impl GroupBy {
             Self::Tag => "Tag",
         }
     }
-
-    fn parse(text: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|group| group.as_str() == text)
-    }
 }
 
 /// How the sidebar orders the threads and their child threads, as the reference's `SidebarSort`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SortBy {
     /// The newest first, the order the sidebar had before the setting.
     #[default]
@@ -112,10 +119,6 @@ impl SortBy {
         }
     }
 
-    pub(crate) fn parse(text: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|sort| sort.as_str() == text)
-    }
-
     /// The time the thread is ordered and grouped by. The manual order has none of its own, so
     /// the grouping by time uses the last prompt, as the reference ("Manual sorting rolls back to
     /// Last Prompted"). A thread not yet prompted or answered counts from its creation.
@@ -132,7 +135,8 @@ impl SortBy {
 
 /// Whose threads the sidebar shows, as the reference's `SidebarOwners`. Every thread is the local
 /// person's until the server exists (L27), so both show them all.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Owners {
     #[default]
     Anyone,
@@ -154,10 +158,6 @@ impl Owners {
             Self::Anyone => "Anyone",
             Self::Me => "Me",
         }
-    }
-
-    fn parse(text: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|owners| owners.as_str() == text)
     }
 }
 
@@ -313,12 +313,6 @@ impl ThreadListSettings {
     /// The choices in the settings; a key that is missing or holds an unknown value gives its
     /// default.
     pub fn read(settings: &Settings) -> Self {
-        let text = |key: &str| {
-            settings
-                .get::<String>(&format!("thread_list.{key}"))
-                .ok()
-                .flatten()
-        };
         let value = |key: &str| {
             settings
                 .get::<Value>(&format!("thread_list.{key}"))
@@ -326,19 +320,10 @@ impl ThreadListSettings {
                 .flatten()
         };
         Self {
-            group_by: text(GROUP_BY_KEY)
-                .as_deref()
-                .and_then(GroupBy::parse)
-                .unwrap_or_default(),
-            sort_by: text(SORT_BY_KEY)
-                .as_deref()
-                .and_then(SortBy::parse)
-                .unwrap_or_default(),
+            group_by: choice(settings, GROUP_BY_KEY),
+            sort_by: choice(settings, SORT_BY_KEY),
             threads_per_project: read_limit(value(THREADS_PER_PROJECT_KEY).as_ref()),
-            owners: text(OWNERS_KEY)
-                .as_deref()
-                .and_then(Owners::parse)
-                .unwrap_or_default(),
+            owners: choice(settings, OWNERS_KEY),
             unread_section: settings
                 .get::<bool>(UNREAD_SECTION_KEY)
                 .ok()

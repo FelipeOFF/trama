@@ -1,7 +1,35 @@
 use trama_app::markdown::{
-    Decoration, RenderedCode, RenderedHeading, RenderedMath, RenderedTable, decorations, preview,
-    preview_outside, preview_sections, web_link_at,
+    Decoration, RenderedCode, RenderedHeading, RenderedMath, RenderedTable, checkout_file_url,
+    decorations, preview, preview_outside, preview_sections, web_link_at,
 };
+
+#[test]
+fn a_relative_transcript_link_resolves_to_a_file_inside_the_checkout() -> std::io::Result<()> {
+    let folder = tempfile::tempdir()?;
+    let checkout = folder.path().join("project");
+    std::fs::create_dir(&checkout)?;
+    let file = checkout.join("build notes.md");
+    std::fs::write(&file, "notes")?;
+    let outside = folder.path().join("outside.md");
+    std::fs::write(&outside, "outside")?;
+    std::os::unix::fs::symlink(outside, checkout.join("symlink.md"))?;
+
+    assert_eq!(
+        checkout_file_url(&checkout, "./build%20notes.md#L2")
+            .and_then(|url| url.to_file_path().ok()),
+        Some(file.canonicalize()?),
+    );
+    for link in [
+        "../outside.md",
+        "symlink.md",
+        "missing.md",
+        "file:///etc/passwd",
+        "https://example.invalid",
+    ] {
+        assert!(checkout_file_url(&checkout, link).is_none());
+    }
+    Ok(())
+}
 
 #[test]
 fn a_heading_line_keeps_its_marker_and_text_apart() {

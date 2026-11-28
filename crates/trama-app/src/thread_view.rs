@@ -39,7 +39,9 @@ use crate::composer;
 use crate::composer_settings::{self, ComposerSettings, ImageDisplay, modifier_label};
 use crate::drawing::{self, DrawingKey, DrawingKind, Drawn};
 use crate::highlight;
-use crate::markdown::{Preview, caret_line, preview_sections, web_link_at};
+use crate::markdown::{
+    Preview, caret_line, checkout_file_url, is_web_link, link_at, preview_sections,
+};
 use crate::mention_picker::{Picker, SkillChoice};
 use crate::request_form::RequestForm;
 use crate::style::{self, color};
@@ -250,6 +252,7 @@ enum DraftSend {
 #[derive(Debug, Clone)]
 struct ThreadMenu {
     target: Option<ForkTarget>,
+    link: Option<String>,
     position: gpui::Point<Pixels>,
     selection: Option<NewHighlight>,
 }
@@ -1254,8 +1257,10 @@ impl ThreadView {
             self.document.message_at(offset).map(ForkTarget::Message)
         };
         let selection = self.highlight_of(selected);
+        let link = link_at(&self.document.text, offset).map(str::to_owned);
         self.thread_menu = Some(ThreadMenu {
             target,
+            link,
             position,
             selection,
         });
@@ -1756,12 +1761,22 @@ impl ThreadView {
             .find(|section| section.contains(&caret))
             .and_then(|section| {
                 let offset = caret - section.start;
-                web_link_at(&text[section], offset)
+                link_at(&text[section], offset)
             });
         if let Some(target) = target {
-            cx.open_url(target);
+            self.open_link_target(target, cx);
         } else {
             cx.propagate();
+        }
+    }
+
+    fn open_link_target(&self, target: &str, cx: &Context<Self>) {
+        if is_web_link(target) {
+            cx.open_url(target);
+        } else if let Some(place) = self.store.read(cx).place()
+            && let Some(url) = checkout_file_url(&place.root, target)
+        {
+            cx.open_url(url.as_str());
         }
     }
 
@@ -2362,6 +2377,7 @@ impl ThreadView {
                 })
         };
         let target = self.thread_menu.as_ref().and_then(|menu| menu.target);
+        let link = self.thread_menu.as_ref().and_then(|menu| menu.link.clone());
         let highlights = self.thread_menu_highlights();
         v_flex()
             .id("thread-menu")
@@ -2376,6 +2392,17 @@ impl ThreadView {
                 this.thread_menu = None;
                 cx.notify();
             }))
+            .when_some(link, |menu, link| {
+                menu.child(
+                    item("thread-menu-open-link", "Open Link", None).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.thread_menu = None;
+                            this.open_link_target(&link, cx);
+                            cx.notify();
+                        },
+                    )),
+                )
+            })
             .when(highlights, |menu| {
                 menu.child(
                     item(

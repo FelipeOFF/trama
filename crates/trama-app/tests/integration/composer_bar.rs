@@ -111,6 +111,30 @@ fn the_selector_lists_models_and_agents_and_the_next_turn_runs_on_the_chosen_one
 }
 
 #[gpui::test]
+fn the_saved_image_warning_appears_after_opening_the_thread(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Check this image");
+    let mut db = trama_db::Db::open(
+        &env.runtime().instance().database(),
+        trama_core::SystemClock,
+    )
+    .unwrap();
+    let turn = db.load_transcript(thread).unwrap().turns[0].turn.id;
+    assert!(db.record_images_not_sent(turn, 1).unwrap());
+    drop(db);
+    let other = env.without_project();
+    let (window, cx) = env.open(cx);
+
+    open_thread(&window, thread, cx);
+    until(cx, |cx| shows(cx, "thread-notice".to_owned()));
+    open_thread(&window, other, cx);
+    until(cx, |cx| !shows(cx, "thread-notice".to_owned()));
+    open_thread(&window, thread, cx);
+    until(cx, |cx| shows(cx, "thread-notice".to_owned()));
+}
+
+#[gpui::test]
 fn the_ring_shows_the_last_request_and_compact_now_lowers_it(cx: &mut gpui::TestAppContext) {
     let env = Env::new();
     env.server.reply(read(&"word ".repeat(400), 300_000));

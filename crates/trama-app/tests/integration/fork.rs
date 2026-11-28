@@ -383,7 +383,11 @@ fn a_fork_tells_it_is_isolated_until_the_person_dismisses_it(cx: &mut TestAppCon
         trama_app::composer_settings::ComposerSettings::load(&env.settings_file())
             .fork_introduction_acknowledged
     );
-    cx.dispatch_action(trama_app::ResetForkIntroduction);
+    cx.simulate_input("/reset-fork-introduction");
+    until(cx, |cx| {
+        shows(cx, "mention-item-/reset-fork-introduction".to_owned())
+    });
+    cx.simulate_keystrokes("enter");
     until(cx, |cx| shows(cx, "fork-introduction".to_owned()));
     assert!(
         !trama_app::composer_settings::ComposerSettings::load(&env.settings_file())

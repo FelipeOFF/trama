@@ -281,6 +281,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "merge_skill_threads",
         sql: include_str!("../migrations/0052_merge_skill_threads.sql"),
     },
+    Migration {
+        version: 53,
+        name: "turn_image_warning",
+        sql: include_str!("../migrations/0053_turn_image_warning.sql"),
+    },
 ];
 
 /// A versão de schema mais nova que este binário conhece.

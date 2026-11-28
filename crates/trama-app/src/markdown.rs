@@ -4,6 +4,7 @@
 //! markers, styles content and swaps whole lines for blocks from these ranges.
 
 use std::ops::Range;
+use std::path::Path;
 
 /// One piece of markdown found in the text. Every range is a byte range into the parsed text.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,15 +77,40 @@ pub fn decorations(text: &str) -> Vec<Decoration> {
 
 /// The HTTP(S) destination of the markdown link that contains the caret.
 pub fn web_link_at(text: &str, caret: usize) -> Option<&str> {
+    link_at(text, caret).filter(|target| is_web_link(target))
+}
+
+pub(crate) fn is_web_link(target: &str) -> bool {
+    target.starts_with("https://") || target.starts_with("http://")
+}
+
+pub(crate) fn link_at(text: &str, caret: usize) -> Option<&str> {
     decorations(text)
         .into_iter()
         .find_map(|decoration| match decoration {
-            Decoration::Link { span, url, .. } if span.contains(&caret) => {
-                let target = &text[url];
-                (target.starts_with("https://") || target.starts_with("http://")).then_some(target)
-            }
+            Decoration::Link { span, url, .. } if span.contains(&caret) => Some(&text[url]),
             _ => None,
         })
+}
+
+/// Resolves a relative Markdown link to a regular file inside the current checkout.
+pub fn checkout_file_url(root: &Path, target: &str) -> Option<url::Url> {
+    if !Path::new(target).is_relative() || url::Url::parse(target).is_ok() {
+        return None;
+    }
+    let root = root.canonicalize().ok()?;
+    let base = url::Url::from_directory_path(&root).ok()?;
+    let file = base
+        .join(target)
+        .ok()?
+        .to_file_path()
+        .ok()?
+        .canonicalize()
+        .ok()?;
+    if !file.starts_with(root) || !file.is_file() {
+        return None;
+    }
+    url::Url::from_file_path(file).ok()
 }
 
 fn decorations_in(text: &str, section: Range<usize>) -> Vec<Decoration> {

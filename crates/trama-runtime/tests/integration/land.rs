@@ -246,6 +246,10 @@ async fn the_target_is_the_default_branch_of_the_remote_not_a_fixed_main() {
 async fn without_a_known_default_branch_the_agent_is_told_how_to_find_it() {
     let scene = Scene::new(json!({})).await;
     repository(&scene.project());
+    git(
+        &scene.project(),
+        &["update-ref", "refs/remotes/origin/main", "HEAD"],
+    );
     scene.server.reply(done());
     let (origin, _) = scene.run(Prompt::text("start")).await;
     scene.server.reply(done());

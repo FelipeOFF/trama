@@ -72,6 +72,7 @@ fn transcript(state: TurnState, messages: Vec<(Role, Vec<ContentBlock>)>) -> Tra
             turn,
             messages,
             compactions: Vec::new(),
+            images_not_sent: 0,
         }],
     }
 }

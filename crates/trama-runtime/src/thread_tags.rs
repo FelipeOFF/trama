@@ -247,8 +247,7 @@ async fn auto_tag(inner: &Inner, thread: ThreadId) -> Result<(String, Vec<Tag>),
     let mut request = Request::new(&model.model.id, vec![message], output);
     request.system = Some(INSTRUCTIONS.trim_end().to_owned());
     request.thinking = model.model.thinking_off();
-    // The tags describe the thread, as its title: their usage counts with the title's.
-    request.purpose = Purpose::Title;
+    request.purpose = Purpose::CompactionSummary;
     request.thread = Some(thread);
     let origin = Origin {
         thread: Some(thread),

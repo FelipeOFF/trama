@@ -234,8 +234,7 @@ type Read = (Option<f32>, Option<Vec<String>>, ThreadListSettings);
 fn list_sort(root: &Map<String, Value>) -> SortBy {
     root.get("thread_list")
         .and_then(|list| list.get(SORT_BY_KEY))
-        .and_then(Value::as_str)
-        .and_then(SortBy::parse)
+        .and_then(|value| serde_json::from_value(value.clone()).ok())
         .unwrap_or_default()
 }
 

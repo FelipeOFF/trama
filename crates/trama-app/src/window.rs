@@ -411,12 +411,15 @@ impl TramaWindow {
             return;
         };
         // The sidebar also polls SQLite for turns that run outside this process.
+        let store = open.view.read(cx).store().clone();
+        let external_write =
+            row.mutation_version != open.row.mutation_version && !store.read(cx).is_running();
         if row.status != open.row.status
             || row.waiting_on != open.row.waiting_on
             || row.times != open.row.times
             || row.unread && !open.row.unread
+            || external_write
         {
-            let store = open.view.read(cx).store().clone();
             store.update(cx, ThreadStore::reload);
         }
         let title_changed = row.title != open.row.title;
