@@ -121,6 +121,14 @@ mod app_actions {
             SubmitRequestForm,
             FocusNextRequestField,
             FocusPreviousRequestField,
+            /// Searches the composer forward from the caret, as Vim's `/`.
+            ComposerSearch,
+            /// Searches the composer backward from the caret, as Vim's `?`.
+            ComposerSearchBackward,
+            /// Repeats the last search of the composer, as Vim's `n`.
+            ComposerNextMatch,
+            /// Repeats the last search of the composer the other way, as Vim's `N`.
+            ComposerPreviousMatch,
         ]
     );
 }
@@ -134,6 +142,7 @@ pub use app_actions::{
     ToggleHighlightsPanel, ToggleInbox, ToggleRightSidebar, ToggleSidebar,
 };
 use app_actions::{
+    ComposerNextMatch, ComposerPreviousMatch, ComposerSearch, ComposerSearchBackward,
     FocusNextRequestField, FocusPreviousRequestField, MentionPickerDismissOnNav, SubmitRequestForm,
     ToggleModelSelector,
 };
@@ -194,6 +203,11 @@ pub(crate) fn bind_keys(vim: bool, cx: &mut App) {
     }
     bindings.extend(app_bindings());
     bindings.extend(composer_selector_bindings());
+    // Last, so ↩ in the field searches whatever key sends the draft.
+    bindings.extend([
+        KeyBinding::new("enter", menu::Confirm, Some("VimSearch > Editor")),
+        KeyBinding::new("escape", menu::Cancel, Some("VimSearch > Editor")),
+    ]);
     cx.clear_key_bindings();
     cx.bind_keys(bindings);
 }

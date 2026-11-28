@@ -61,6 +61,7 @@ mod select_all;
 mod send_menu;
 mod terminals;
 mod thread_menu;
+mod vim_search;
 pub use attached_projects::{ADD_PROJECT_TO_THREAD, OPEN_GIT_PROJECT, REMOVE_PROJECT};
 pub use composer_bar::{
     COMPACT_NOW, COMPACTING, CONTEXT_UNAVAILABLE, HIDE_CONTEXT_BREAKDOWN, VIEW_CONTEXT_BREAKDOWN,
@@ -187,6 +188,8 @@ pub struct ThreadView {
     bar: composer_bar::BarMenus,
     /// The `@` or `/` picker of the word at the caret (#147).
     picker: PickerState,
+    /// The search of the composer's Vim mode (#160).
+    vim_search: vim_search::VimSearch,
     /// The highlight that waits for the note the person types (#149).
     pending_note: Option<PendingNote>,
     _subscriptions: Vec<Subscription>,
@@ -292,6 +295,7 @@ impl ThreadView {
             merge_menu: PopoverMenuHandle::default(),
             bar: composer_bar::BarMenus::default(),
             picker: PickerState::new(),
+            vim_search: vim_search::VimSearch::default(),
             pending_note: None,
             _subscriptions: subscriptions,
         };
@@ -1457,6 +1461,26 @@ fn render_heading(title: &SharedString, level: u8, cx: &mut BlockContext) -> Any
 }
 
 /// A notice of the turn for the person, such as images its model did not read.
+/// The notice of a turn that waits for the usage limit, with when it resumes.
+fn render_usage_limit(resume_at: trama_core::Timestamp) -> impl IntoElement {
+    let at = crate::attention::time_of_day(resume_at);
+    h_flex()
+        .debug_selector(move || format!("thread-usage-limit-{at}"))
+        .px_3()
+        .py_1()
+        .gap_1p5()
+        .child(
+            Icon::new(IconName::Clock)
+                .size(IconSize::XSmall)
+                .color(Color::Warning),
+        )
+        .child(
+            Label::new(usage_limit_notice(resume_at))
+                .size(LabelSize::Small)
+                .color(Color::Muted),
+        )
+}
+
 fn render_notice(notice: String) -> impl IntoElement {
     h_flex()
         .debug_selector(|| "thread-notice".to_owned())
@@ -1979,7 +2003,8 @@ impl Render for ThreadView {
         if self.picker_takes_keys(cx) {
             context.add(prefixes::PICKER_CONTEXT);
         }
-        let view = Self::with_selector_actions(Self::with_picker_actions(v_flex(), cx), cx)
+        let view = Self::with_selector_actions(Self::with_picker_actions(v_flex(), cx), cx);
+        let view = Self::with_vim_search_actions(view, cx)
             .key_context(context)
             .on_action(cx.listener(|this, _: &SendMessage, window, cx| this.send(window, cx)))
             .on_action(cx.listener(|this, _: &SendMessageToFork, window, cx| {
@@ -2020,24 +2045,7 @@ impl Render for ThreadView {
                 this.child(Self::render_edit_warning(cx))
             })
             .when_some(self.store.read(cx).usage_limit(), |this, resume_at| {
-                let at = crate::attention::time_of_day(resume_at);
-                this.child(
-                    h_flex()
-                        .debug_selector(move || format!("thread-usage-limit-{at}"))
-                        .px_3()
-                        .py_1()
-                        .gap_1p5()
-                        .child(
-                            Icon::new(IconName::Clock)
-                                .size(IconSize::XSmall)
-                                .color(Color::Warning),
-                        )
-                        .child(
-                            Label::new(usage_limit_notice(resume_at))
-                                .size(LabelSize::Small)
-                                .color(Color::Muted),
-                        ),
-                )
+                this.child(render_usage_limit(resume_at))
             })
             .when_some(
                 self.store.read(cx).notice().map(str::to_owned),
@@ -2067,6 +2075,7 @@ impl Render for ThreadView {
                     )
                 },
             )
+            .children(self.render_vim_search(cx))
             .child(self.render_bar(cx));
         self.with_overlays(view, cx)
     }

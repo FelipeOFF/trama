@@ -1,6 +1,7 @@
 //! The composer's Vim mode (#154, L38) in the GPUI test context: with `vim_mode` on, the composer
 //! opens in normal mode and takes Zed's Vim keymap, ⌘↩ still sends and ⎋ in normal mode still
-//! cancels the turn; with it off, the composer types as always.
+//! cancels the turn; with it off, the composer types as always. `/` and `?` search the composer
+//! forward and backward, and `n` and `N` repeat the search (#160).
 
 // Assertions and fixture setup fail the test right away.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -9,7 +10,9 @@ use gpui::{Entity, TestAppContext, VisualTestContext};
 use trama_app::ThreadView;
 use trama_core::{ThreadId, TurnState};
 
-use crate::common::{Env, answer, asked, document, draft, hanging, open_thread, running, until};
+use crate::common::{
+    Env, answer, asked, document, draft, hanging, open_thread, running, shows, until,
+};
 
 /// An instance whose settings file holds `settings`.
 fn env_with(settings: &str) -> Env {
@@ -197,4 +200,70 @@ fn a_settings_file_that_does_not_hold_valid_settings_leaves_vim_mode_off(cx: &mu
     assert_eq!(mode(&view, cx), None);
     cx.simulate_keystrokes("x");
     assert_eq!(draft(&view, cx), "x");
+}
+
+#[gpui::test]
+fn slash_and_question_mark_search_the_composer_and_n_repeats_the_search(cx: &mut TestAppContext) {
+    let env = env_with(r#"{ "vim_mode": true }"#);
+    env.server.reply(answer("First answer."));
+    let thread = env.answered("First");
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, thread, cx);
+    cx.simulate_keystrokes("i");
+    cx.simulate_input("abc xyz abc abc");
+    cx.simulate_keystrokes("escape 0");
+
+    cx.simulate_keystrokes("/");
+    assert!(shows(cx, "vim-search-forward".to_owned()));
+    cx.simulate_input("xyz");
+    cx.simulate_keystrokes("enter");
+    assert!(!shows(cx, "vim-search-forward".to_owned()));
+    assert_eq!(mode(&view, cx).as_deref(), Some("normal"));
+    cx.simulate_keystrokes("x");
+    assert_eq!(draft(&view, cx), "abc yz abc abc");
+
+    // Backward from the "y", to the "abc" before it, whatever the case.
+    cx.simulate_keystrokes("?");
+    assert!(shows(cx, "vim-search-backward".to_owned()));
+    cx.simulate_input("ABC");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_keystrokes("x");
+    assert_eq!(draft(&view, cx), "bc yz abc abc");
+
+    // `n` searches backward again, and wraps past the start to the last "abc".
+    cx.simulate_keystrokes("n x");
+    assert_eq!(draft(&view, cx), "bc yz abc bc");
+    // `N` searches the other way.
+    cx.simulate_keystrokes("0 N x");
+    assert_eq!(draft(&view, cx), "bc yz bc bc");
+}
+
+#[gpui::test]
+fn escape_closes_the_search_and_a_query_with_no_match_leaves_the_caret(cx: &mut TestAppContext) {
+    let env = env_with(r#"{ "vim_mode": true }"#);
+    env.server.reply(answer("First answer."));
+    let thread = env.answered("First");
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, thread, cx);
+    cx.simulate_keystrokes("i");
+    cx.simulate_input("abc xyz");
+    cx.simulate_keystrokes("escape 0");
+
+    cx.simulate_keystrokes("/");
+    cx.simulate_input("xyz");
+    cx.simulate_keystrokes("escape");
+    assert!(!shows(cx, "vim-search-forward".to_owned()));
+    assert_eq!(mode(&view, cx).as_deref(), Some("normal"));
+    cx.simulate_keystrokes("x");
+    assert_eq!(draft(&view, cx), "bc xyz");
+
+    cx.simulate_keystrokes("/");
+    cx.simulate_input("nothing");
+    cx.simulate_keystrokes("enter");
+    assert!(shows(cx, "vim-search-not-found".to_owned()));
+    cx.simulate_keystrokes("x");
+    assert_eq!(draft(&view, cx), "c xyz");
+    // An empty query searches the last one again.
+    cx.simulate_keystrokes("/ enter");
+    assert!(shows(cx, "vim-search-not-found".to_owned()));
 }
