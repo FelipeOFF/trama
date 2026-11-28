@@ -2,6 +2,8 @@
 //! `inbox-trigger` lists each local event of the instance channel, forks included, filters
 //! All/Unread, marks everything read with ⌘⇧R and opens the notification's thread on a click. The
 //! notifications and what was read survive a restart, and the older ones load a page at a time.
+//! The notifications show under a header for each day, and the selected one is marked read alone
+//! with "Mark As Read" or opens with ⌘↩ (#160).
 
 // Assertions and fixture setup fail the test right away.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -818,4 +820,183 @@ fn the_threads_of_merge_and_create_merge_skill_show_as_subthreads(cx: &mut TestA
             Some(SUBTHREAD_CREATED)
         );
     }
+}
+
+const DAY: i64 = 24 * 60 * 60 * 1000;
+
+/// The top of the element, to compare where two elements sit in the list.
+fn top(cx: &mut VisualTestContext, selector: &str) -> gpui::Pixels {
+    bounds(cx, selector.to_owned()).top()
+}
+
+#[gpui::test]
+fn the_notifications_group_by_day_under_today_yesterday_and_older_headers(cx: &mut TestAppContext) {
+    let tuesday: jiff::Zoned = "2026-11-24T12:00:00+00:00[UTC]".parse().unwrap();
+    let clock = Arc::new(FixedClock::at(Timestamp::from_millis(
+        tuesday.timestamp().as_millisecond(),
+    )));
+    let env = Env::with(|options| {
+        options
+            .with_clock(Arc::clone(&clock))
+            .with_time_zone(tuesday.time_zone().clone())
+    });
+    // Two weeks before, a day before and today.
+    env.server.reply(answer("Old."));
+    let old = env.answered("Old");
+    clock.advance(14 * DAY);
+    env.server.reply(answer("Yesterday."));
+    let yesterday = env.answered("Yesterday");
+    clock.advance(DAY);
+    env.server.reply(answer("Today."));
+    let today = env.answered("Today");
+
+    let (window, cx) = env.open(cx);
+    open_inbox(&window, cx);
+    until(cx, |cx| {
+        shows(cx, item("finished", old)) && shows(cx, "inbox-group-today".to_owned())
+    });
+    assert!(shows(cx, "inbox-group-yesterday".to_owned()));
+    assert!(shows(cx, "inbox-group-month-2026-11".to_owned()));
+    assert!(top(cx, "inbox-group-today") < top(cx, &item("finished", today)));
+    assert!(top(cx, &item("finished", today)) < top(cx, "inbox-group-yesterday"));
+    assert!(top(cx, "inbox-group-yesterday") < top(cx, &item("finished", yesterday)));
+    assert!(top(cx, &item("finished", yesterday)) < top(cx, "inbox-group-month-2026-11"));
+    assert!(top(cx, "inbox-group-month-2026-11") < top(cx, &item("finished", old)));
+    let sections = window.read_with(cx, |window, cx| {
+        window
+            .inbox()
+            .read(cx)
+            .sections()
+            .into_iter()
+            .map(|section| (section.label, section.items.len()))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        sections,
+        [
+            ("Today".to_owned(), 1),
+            ("Yesterday".to_owned(), 1),
+            ("November".to_owned(), 1)
+        ]
+    );
+
+    // Under "Unread", a day with nothing unread has no header.
+    click(cx, &item("finished", yesterday));
+    until(cx, |cx| open_title(&window, cx) == Some(yesterday));
+    open_inbox(&window, cx);
+    click(cx, "inbox-filter-unread");
+    until(cx, |cx| shows(cx, "inbox-filter-unread-checked".to_owned()));
+    assert!(!shows(cx, "inbox-group-yesterday".to_owned()));
+    assert!(shows(cx, "inbox-group-today".to_owned()));
+}
+
+#[gpui::test]
+fn mark_as_read_marks_only_the_selected_notification(cx: &mut TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("One."));
+    env.server.reply(answer("Two."));
+    let older = env.answered("First");
+    let newer = env.answered("Second");
+    let (window, cx) = env.open(cx);
+    open_inbox(&window, cx);
+    until(cx, |cx| {
+        shows(cx, item("finished", older)) && shows(cx, item("finished", newer))
+    });
+
+    // The newest is selected first; ↓ selects the next one.
+    assert!(shows(cx, format!("{}-selected", item("finished", newer))));
+    cx.simulate_keystrokes("down");
+    until(cx, |cx| {
+        shows(cx, format!("{}-selected", item("finished", older)))
+    });
+    assert!(!shows(cx, format!("{}-selected", item("finished", newer))));
+
+    click(cx, "inbox-footer-mark-read");
+    until(cx, |_| kept_read(&env, older));
+    until(cx, |cx| {
+        !shows(cx, format!("{}-unread", item("finished", older)))
+    });
+    assert!(!kept_read(&env, newer));
+    assert!(shows(cx, format!("{}-unread", item("finished", newer))));
+    assert!(shows(cx, "inbox-popover".to_owned()));
+    assert_eq!(open_title(&window, cx), None);
+    assert_eq!(
+        window.read_with(cx, |window, cx| window.inbox().read(cx).unread()),
+        1
+    );
+    // A read notification has nothing left to mark.
+    assert!(shows(cx, "inbox-footer-mark-read-disabled".to_owned()));
+}
+
+#[gpui::test]
+fn cmd_enter_opens_the_selected_notification(cx: &mut TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("One."));
+    env.server.reply(answer("Two."));
+    let older = env.answered("First");
+    let newer = env.answered("Second");
+    let (window, cx) = env.open(cx);
+    open_inbox(&window, cx);
+    until(cx, |cx| {
+        shows(cx, item("finished", older)) && shows(cx, item("finished", newer))
+    });
+
+    cx.simulate_keystrokes("down");
+    until(cx, |cx| {
+        shows(cx, format!("{}-selected", item("finished", older)))
+    });
+    cx.simulate_keystrokes("up");
+    until(cx, |cx| {
+        shows(cx, format!("{}-selected", item("finished", newer)))
+    });
+    cx.simulate_keystrokes("down");
+    until(cx, |cx| {
+        shows(cx, format!("{}-selected", item("finished", older)))
+    });
+    inbox_shortcut(cx, "enter");
+    until(cx, |cx| open_title(&window, cx) == Some(older));
+    until(cx, |cx| !shows(cx, "inbox-popover".to_owned()));
+    until(cx, |_| kept_read(&env, older));
+    assert!(!kept_read(&env, newer));
+
+    // The footer's "Open" opens the selected one too.
+    open_inbox(&window, cx);
+    until(cx, |cx| {
+        shows(cx, format!("{}-selected", item("finished", newer)))
+    });
+    click(cx, "inbox-footer-open");
+    until(cx, |cx| open_title(&window, cx) == Some(newer));
+}
+
+#[gpui::test]
+fn mark_as_read_reads_an_open_request_without_answering_it(cx: &mut TestAppContext) {
+    let env = Env::new();
+    fs::write(
+        env.settings_file(),
+        json!({ "workspace": { "new_thread_checkout": "isolated" } }).to_string(),
+    )
+    .unwrap();
+    let (window, cx) = env.open(cx);
+    env.server.reply(merge_call());
+    env.server.reply(answer("Merged."));
+    let handle = env.start("Merge it");
+    let thread = handle.thread();
+    open_inbox(&window, cx);
+    until(cx, |cx| {
+        shows(cx, format!("{}-selected", item("request", thread)))
+    });
+    assert!(shows(cx, format!("{}-unread", item("request", thread))));
+
+    click(cx, "inbox-footer-mark-read");
+    until(cx, |cx| {
+        !shows(cx, format!("{}-unread", item("request", thread)))
+    });
+    assert!(shows(cx, item("request", thread)));
+    assert!(shows(cx, "inbox-footer-mark-read-disabled".to_owned()));
+    assert_eq!(
+        window.read_with(cx, |window, cx| window.inbox().read(cx).unread()),
+        0
+    );
+    assert!(!shows(cx, "inbox-mark-read-error".to_owned()));
+    drop(handle);
 }

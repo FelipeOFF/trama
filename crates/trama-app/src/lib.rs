@@ -80,6 +80,8 @@ mod app_actions {
             ShowAllInboxNotifications,
             /// Marks all active inbox notifications read.
             MarkAllInboxNotificationsRead,
+            /// Opens the selected inbox notification's thread.
+            OpenInboxNotification,
         ]
     );
     gpui::actions!(
@@ -127,8 +129,8 @@ pub use app_actions::{
     AddProject, CancelGeneration, HighlightSelection, HighlightSelectionWithNote,
     MarkAllInboxNotificationsRead, MentionPickerCancel, MentionPickerConfirm,
     MentionPickerConfirmAndSend, MentionPickerInvoke, MentionPickerNext, MentionPickerPrev,
-    NewEmptyThread, OpenInteractiveShell, Quit, ResetForkIntroduction, SendMessage,
-    SendMessageToFork, ShowAllInboxNotifications, ShowUnreadInboxNotifications,
+    NewEmptyThread, OpenInboxNotification, OpenInteractiveShell, Quit, ResetForkIntroduction,
+    SendMessage, SendMessageToFork, ShowAllInboxNotifications, ShowUnreadInboxNotifications,
     ToggleHighlightsPanel, ToggleInbox, ToggleRightSidebar, ToggleSidebar,
 };
 use app_actions::{
@@ -263,6 +265,15 @@ fn app_bindings() -> Vec<KeyBinding> {
             Some("Inbox"),
         ),
         KeyBinding::new("escape", menu::Cancel, Some("Inbox")),
+        // The selected notification (#160): ↑ and ↓ move it, ↩ and ⌘↩ open it.
+        KeyBinding::new("down", menu::SelectNext, Some("Inbox")),
+        KeyBinding::new("up", menu::SelectPrevious, Some("Inbox")),
+        KeyBinding::new("enter", menu::Confirm, Some("Inbox")),
+        KeyBinding::new(
+            secondary("cmd-enter", "ctrl-enter"),
+            OpenInboxNotification,
+            Some("Inbox"),
+        ),
         // After the editor's own, so they win in the composer (L39): the modifier sends, or ↩ does.
         KeyBinding::new(
             composer_settings::send_keys(),

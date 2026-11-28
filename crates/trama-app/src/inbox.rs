@@ -5,12 +5,14 @@
 //! turns that finished or failed and the usage limit, the newest first.
 //!
 //! As the reference's `InboxPopover`: the title "Inbox", the filter "All"/"Unread" (⌘2/⌘1),
-//! "Mark All As Read" (⌘⇧R), "Load Older Notifications" and, on a click, the notification's
-//! thread opens. The reference keeps its notifications on its server; the runtime keeps these in
+//! the notifications under a header for each day ("Today", "Yesterday"…), "Mark All As Read"
+//! (⌘⇧R), "Load Older Notifications" and, on a click, the notification's thread opens. ↑ and ↓
+//! select a notification, and the footer's "Mark As Read" reads only it and "Open" (⌘↩) opens it
+//! (#160). The reference keeps its notifications on its server; the runtime keeps these in
 //! the instance's database with whether they were read (L58), and the Inbox reads them a page at
 //! a time. An open request's notification lives in memory, with the request.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use gpui::{ClickEvent, Entity, EventEmitter, FocusHandle, Focusable, MouseButton, Task};
@@ -27,8 +29,10 @@ use crate::host::Host;
 use crate::sidebar::Sidebar;
 use crate::sidebar_data::UNTITLED;
 use crate::style::{self, color};
+use crate::thread_list::TimeBucket;
 use crate::{
-    MarkAllInboxNotificationsRead, ShowAllInboxNotifications, ShowUnreadInboxNotifications,
+    MarkAllInboxNotificationsRead, OpenInboxNotification, ShowAllInboxNotifications,
+    ShowUnreadInboxNotifications,
 };
 
 /// The empty Inbox, as the reference.
@@ -51,6 +55,23 @@ pub const FORK_CREATED: &str = "Fork created";
 pub const SUBTHREAD_CREATED: &str = "Subthread created";
 pub const TURN_FINISHED: &str = "Turn finished";
 pub const TURN_FAILED: &str = "Turn failed";
+/// The footer's buttons on the selected notification, as the reference.
+pub const MARK_AS_READ: &str = "Mark As Read";
+pub const MARKING_AS_READ: &str = "Marking As Read…";
+pub const OPEN: &str = "Open";
+/// The reference's message when one notification could not be marked read.
+pub const MARK_READ_FAILED: &str = "Could not mark the notification as read. Please try again.";
+
+/// The notifications of a day of the Inbox, under its header.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InboxSection<'a> {
+    /// The id of the day, as the sidebar's grouping by time names it: `today`, `yesterday`,
+    /// `this_week`, `month-2026-11`.
+    pub group: String,
+    /// The header: "Today", "Yesterday", "This Week", the month.
+    pub label: String,
+    pub items: Vec<&'a InboxItem>,
+}
 
 /// Which notifications the Inbox shows.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -129,6 +150,24 @@ impl InboxItem {
     }
 }
 
+/// Where "Mark As Read" of the selected notification stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MarkState {
+    Idle,
+    Pending,
+    Failed,
+}
+
+/// What "Mark As Read" did to the notification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Marked {
+    /// An open request, read in memory.
+    Request,
+    /// A kept notification, with the database's count of unread ones after it.
+    Kept(usize),
+    Failed,
+}
+
 /// What the Inbox asks of the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InboxEvent {
@@ -142,11 +181,13 @@ enum Command {
     Refresh,
     LoadOlder,
     MarkAllRead,
+    MarkRead(InboxId),
     Open(InboxId),
 }
 
 /// The Inbox's notifications, its filter and its popover.
 pub struct Inbox {
+    host: Arc<Host>,
     sidebar: Entity<Sidebar>,
     /// The newest first: the open requests and the loaded pages of the kept notifications.
     items: Vec<InboxItem>,
@@ -159,6 +200,10 @@ pub struct Inbox {
     /// How many kept notifications the person has not read, the ones not loaded too.
     kept_unread: usize,
     filter: InboxFilter,
+    /// The notification the footer acts on; the first one shown when `None` or hidden.
+    selected: Option<InboxId>,
+    /// "Mark As Read" of the selected notification.
+    marking: MarkState,
     focus: FocusHandle,
     commands: mpsc::UnboundedSender<Command>,
     _events: Task<()>,
@@ -188,8 +233,9 @@ impl Inbox {
     /// sidebar gives the threads their current titles.
     pub fn new(host: Arc<Host>, sidebar: Entity<Sidebar>, cx: &mut Context<Self>) -> Self {
         let (commands, receiver) = mpsc::unbounded_channel();
-        let events = Self::follow_events(host, receiver, cx);
+        let events = Self::follow_events(Arc::clone(&host), receiver, cx);
         Self {
+            host,
             sidebar,
             items: Vec::new(),
             loaded: false,
@@ -197,6 +243,8 @@ impl Inbox {
             loading_older: false,
             kept_unread: 0,
             filter: InboxFilter::All,
+            selected: None,
+            marking: MarkState::Idle,
             focus: cx.focus_handle(),
             commands,
             _events: events,
@@ -324,25 +372,49 @@ impl Inbox {
                     }
                 })?;
             }
-            Command::Open(id) => {
-                let item = inbox.read_with(cx, |this, _| {
-                    this.items
-                        .iter()
-                        .find(|item| item.id() == id)
-                        .map(|item| (item.notification.thread, item.read()))
-                })?;
-                if let Some((thread, read)) = item {
-                    let unread = if let (InboxId::Stored(kept), false) = (id, read) {
-                        Self::result(
-                            host.spawn(async move { runtime.mark_inbox_read(kept).await })
-                                .await,
-                        )
-                    } else {
-                        None
-                    };
-                    inbox.update(cx, |this, cx| this.open(id, thread, unread, cx))?;
-                }
+            Command::MarkRead(id) => {
+                let saved = match id {
+                    InboxId::Stored(kept) => Self::result(
+                        host.spawn(async move { runtime.mark_inbox_read(kept).await })
+                            .await,
+                    )
+                    .map_or(Marked::Failed, Marked::Kept),
+                    InboxId::Request(_) => Marked::Request,
+                };
+                inbox.update(cx, |this, cx| this.marked(id, saved, cx))?;
             }
+            Command::Open(id) => Self::apply_open(host, inbox, cx, id).await?,
+        }
+        Ok(())
+    }
+
+    #[expect(
+        clippy::future_not_send,
+        reason = "GPUI drives this future on the UI thread"
+    )]
+    async fn apply_open(
+        host: &Host,
+        inbox: &gpui::WeakEntity<Self>,
+        cx: &mut gpui::AsyncApp,
+        id: InboxId,
+    ) -> gpui::Result<()> {
+        let runtime = host.runtime().clone();
+        let item = inbox.read_with(cx, |this, _| {
+            this.items
+                .iter()
+                .find(|item| item.id() == id)
+                .map(|item| (item.notification.thread, item.read()))
+        })?;
+        if let Some((thread, read)) = item {
+            let unread = if let (InboxId::Stored(kept), false) = (id, read) {
+                Self::result(
+                    host.spawn(async move { runtime.mark_inbox_read(kept).await })
+                        .await,
+                )
+            } else {
+                None
+            };
+            inbox.update(cx, |this, cx| this.open(id, thread, unread, cx))?;
         }
         Ok(())
     }
@@ -475,7 +547,12 @@ impl Inbox {
         cx.notify();
     }
 
-    pub(crate) fn refresh(&self) {
+    /// Reads again the loaded notifications as the popover opens, with the first one selected.
+    pub(crate) fn refresh(&mut self) {
+        self.selected = None;
+        if self.marking == MarkState::Failed {
+            self.marking = MarkState::Idle;
+        }
         let _ = self.commands.send(Command::Refresh);
     }
 
@@ -559,6 +636,107 @@ impl Inbox {
         cx.notify();
     }
 
+    /// The notifications the filter shows under the header of their day, the newest day first.
+    pub fn sections(&self) -> Vec<InboxSection<'_>> {
+        let now = self.host.runtime().local_now();
+        let mut days: BTreeMap<TimeBucket, Vec<&InboxItem>> = BTreeMap::new();
+        for item in self.visible() {
+            days.entry(TimeBucket::for_timestamp(item.notification.at, &now))
+                .or_default()
+                .push(item);
+        }
+        days.into_iter()
+            .map(|(day, items)| InboxSection {
+                group: day.group(),
+                label: day.label(&now),
+                items,
+            })
+            .collect()
+    }
+
+    /// The notifications in the order the popover shows them.
+    fn shown(&self) -> Vec<&InboxItem> {
+        self.sections()
+            .into_iter()
+            .flat_map(|section| section.items)
+            .collect()
+    }
+
+    /// The notification the footer acts on: the one selected, or the first one shown.
+    pub fn selected(&self) -> Option<&InboxItem> {
+        let shown = self.shown();
+        self.selected
+            .and_then(|id| shown.iter().find(|item| item.id() == id).copied())
+            .or_else(|| shown.first().copied())
+    }
+
+    /// Selects the notification, as the pointer over it does.
+    pub fn select(&mut self, id: InboxId, cx: &mut Context<Self>) {
+        if self.selected != Some(id) {
+            self.selected = Some(id);
+            cx.notify();
+        }
+    }
+
+    /// Selects the notification below the selected one (↓), or above it (↑).
+    pub fn select_next(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let shown: Vec<InboxId> = self.shown().iter().map(|item| item.id()).collect();
+        let current = self
+            .selected()
+            .and_then(|item| shown.iter().position(|id| *id == item.id()));
+        let next = match current {
+            Some(at) if forward => (at + 1).min(shown.len().saturating_sub(1)),
+            Some(at) => at.saturating_sub(1),
+            None => 0,
+        };
+        if let Some(id) = shown.get(next).copied() {
+            self.select(id, cx);
+        }
+    }
+
+    /// Marks only the selected notification as read ("Mark As Read").
+    pub fn mark_selected_read(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self
+            .selected()
+            .filter(|item| !item.read())
+            .map(InboxItem::id)
+        else {
+            return;
+        };
+        if self.marking == MarkState::Pending {
+            return;
+        }
+        if self.commands.send(Command::MarkRead(id)).is_ok() {
+            self.marking = MarkState::Pending;
+            cx.notify();
+        }
+    }
+
+    /// Reads the selected notification and opens its thread ("Open", ⌘↩).
+    pub fn open_selected(&self) {
+        if let Some(id) = self.selected().map(InboxItem::id) {
+            self.activate(id);
+        }
+    }
+
+    /// Applies what "Mark As Read" did to the notification.
+    fn marked(&mut self, id: InboxId, saved: Marked, cx: &mut Context<Self>) {
+        self.marking = MarkState::Idle;
+        match saved {
+            Marked::Failed => {
+                self.marking = MarkState::Failed;
+                cx.notify();
+                return;
+            }
+            Marked::Kept(unread) => self.kept_unread = unread,
+            Marked::Request => {}
+        }
+        if let Some(item) = self.items.iter_mut().find(|item| item.id() == id) {
+            item.notification.read = true;
+        }
+        cx.notify();
+    }
+
     fn render_header(&self, cx: &Context<Self>) -> impl IntoElement {
         let filter = |id: &'static str, label: &'static str, value: InboxFilter| {
             let checked = self.filter == value;
@@ -601,10 +779,16 @@ impl Inbox {
             )
     }
 
-    fn render_item(item: &InboxItem, title: &str, cx: &Context<Self>) -> AnyElement {
+    fn render_item(
+        item: &InboxItem,
+        title: &str,
+        selected: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let (label, detail) = item.label();
         let selector = format!("inbox-item-{}-{}", item.kind(), item.notification.thread);
         let unread = (!item.read()).then(|| format!("{selector}-unread"));
+        let chosen = selected.then(|| format!("{selector}-selected"));
         let id = item.id();
         let element = match id {
             InboxId::Stored(kept) => format!("inbox-item-{}", kept.get()),
@@ -619,7 +803,12 @@ impl Inbox {
             .gap_2()
             .items_start()
             .cursor_pointer()
-            .hover(|this| this.bg(color(style::ROW_HOVER)))
+            .when(selected, |this| this.bg(color(style::ROW_SELECTED)))
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                if *hovered {
+                    this.select(id, cx);
+                }
+            }))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, _| this.activate(id)))
             .child(
                 div().pt(px(7.)).w(px(6.)).flex_none().child(
@@ -633,6 +822,7 @@ impl Inbox {
             )
             .child(
                 v_flex()
+                    .when_some(chosen, |this, chosen| this.debug_selector(move || chosen))
                     .flex_1()
                     .min_w_0()
                     .child(
@@ -671,6 +861,104 @@ impl Inbox {
 }
 
 impl Inbox {
+    fn render_section_header(section: &InboxSection<'_>) -> AnyElement {
+        let selector = format!("inbox-group-{}", section.group);
+        div()
+            .debug_selector(move || selector)
+            .px_3()
+            .pt_2()
+            .pb_0p5()
+            .child(
+                Label::new(section.label.clone())
+                    .size(LabelSize::XSmall)
+                    .color(Color::Muted),
+            )
+            .into_any_element()
+    }
+
+    /// The footer: "Mark All As Read", and "Mark As Read" and "Open" on the selected one.
+    fn render_footer(&self, cx: &Context<Self>) -> impl IntoElement {
+        let selected = self.selected();
+        let marking = self.marking == MarkState::Pending;
+        let can_mark = selected.is_some_and(|item| !item.read()) && !marking;
+        h_flex()
+            .px_2()
+            .py_1p5()
+            .gap_1()
+            .justify_between()
+            .border_t_1()
+            .border_color(color(style::BORDER_VARIANT))
+            .child(
+                div()
+                    .debug_selector(|| "inbox-mark-all-read".to_owned())
+                    .child(
+                        Button::new("inbox-mark-all-read", "Mark All As Read")
+                            .label_size(LabelSize::Small)
+                            .disabled(self.unread() == 0)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, _| {
+                                this.mark_all_read();
+                            })),
+                    ),
+            )
+            .when(self.marking == MarkState::Failed, |this| {
+                this.child(
+                    div()
+                        .debug_selector(|| "inbox-mark-read-error".to_owned())
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            Label::new(MARK_READ_FAILED)
+                                .size(LabelSize::XSmall)
+                                .color(Color::Error)
+                                .truncate(),
+                        ),
+                )
+            })
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .debug_selector(move || {
+                                if can_mark {
+                                    "inbox-footer-mark-read".to_owned()
+                                } else {
+                                    "inbox-footer-mark-read-disabled".to_owned()
+                                }
+                            })
+                            .child(
+                                Button::new(
+                                    "inbox-footer-mark-read",
+                                    if marking {
+                                        MARKING_AS_READ
+                                    } else {
+                                        MARK_AS_READ
+                                    },
+                                )
+                                .label_size(LabelSize::Small)
+                                .disabled(!can_mark)
+                                .on_click(cx.listener(
+                                    |this, _: &ClickEvent, _, cx| {
+                                        this.mark_selected_read(cx);
+                                    },
+                                )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "inbox-footer-open".to_owned())
+                            .child(
+                                Button::new("inbox-footer-open", OPEN)
+                                    .label_size(LabelSize::Small)
+                                    .disabled(selected.is_none())
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, _| {
+                                        this.open_selected();
+                                    })),
+                            ),
+                    ),
+            )
+    }
+
     /// "Load Older Notifications", or "Loading…" while the page is on its way.
     fn render_load_older(&self, cx: &Context<Self>) -> impl IntoElement {
         let loading = self.loading_older;
@@ -699,17 +987,19 @@ impl Render for Inbox {
             .chain(&data.archived)
             .map(|row| (row.id, row.title.as_str()))
             .collect();
-        let items: Vec<AnyElement> = self
-            .visible()
-            .map(|item| {
+        let selected = self.selected().map(InboxItem::id);
+        let mut items: Vec<AnyElement> = Vec::new();
+        for section in self.sections() {
+            items.push(Self::render_section_header(&section));
+            items.extend(section.items.iter().map(|item| {
                 let title = titles
                     .get(&item.notification.thread)
                     .copied()
                     .or(item.notification.title.as_deref())
                     .unwrap_or(UNTITLED);
-                Self::render_item(item, title, cx)
-            })
-            .collect();
+                Self::render_item(item, title, selected == Some(item.id()), cx)
+            }));
+        }
         let empty = self.empty_text();
         v_flex()
             .id("inbox-popover")
@@ -736,6 +1026,16 @@ impl Render for Inbox {
                     this.mark_all_read();
                 }),
             )
+            .on_action(cx.listener(|this, _: &menu::SelectNext, _, cx| {
+                this.select_next(true, cx);
+            }))
+            .on_action(cx.listener(|this, _: &menu::SelectPrevious, _, cx| {
+                this.select_next(false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &menu::Confirm, _, _| this.open_selected()))
+            .on_action(cx.listener(|this, _: &OpenInboxNotification, _, _| {
+                this.open_selected();
+            }))
             .on_action(cx.listener(|_, _: &menu::Cancel, _, cx| cx.emit(InboxEvent::Dismiss)))
             .on_mouse_up_out(
                 MouseButton::Left,
@@ -762,25 +1062,6 @@ impl Render for Inbox {
                     .children(items)
                     .when(self.older, |this| this.child(self.render_load_older(cx))),
             )
-            .child(
-                h_flex()
-                    .px_2()
-                    .py_1p5()
-                    .justify_end()
-                    .border_t_1()
-                    .border_color(color(style::BORDER_VARIANT))
-                    .child(
-                        div()
-                            .debug_selector(|| "inbox-mark-all-read".to_owned())
-                            .child(
-                                Button::new("inbox-mark-all-read", "Mark All As Read")
-                                    .label_size(LabelSize::Small)
-                                    .disabled(self.unread() == 0)
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, _| {
-                                        this.mark_all_read();
-                                    })),
-                            ),
-                    ),
-            )
+            .child(self.render_footer(cx))
     }
 }
