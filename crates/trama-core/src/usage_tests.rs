@@ -99,7 +99,8 @@ fn the_names_round_trip() {
             "hook_prompt",
             "compaction_summary",
             "commit_message",
-            "jev"
+            "jev",
+            "auto_tag"
         ]
     );
     for tier in PricingTier::ALL {

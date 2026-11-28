@@ -497,3 +497,80 @@ fn the_snapshot_of_a_thread_counts_only_its_own_gaps() {
     assert_eq!((gaps(silent.id), gaps(other.id)), (1, 0));
     assert_eq!(env.db.usage_gaps(START).unwrap().acp_turns, 1);
 }
+
+#[test]
+fn an_auto_tag_request_is_recorded_and_summed_under_its_own_purpose() {
+    let mut env = env();
+    let (thread, turn) = env.streaming();
+    let tagged = RequestUsage {
+        purpose: Purpose::AutoTag,
+        round: None,
+        ..request(&thread, &turn, 0, tokens(40, 3, 0, 0, 0))
+    };
+
+    env.db
+        .record_requests(std::slice::from_ref(&tagged))
+        .unwrap();
+
+    assert_eq!(env.db.request_usage(thread.id).unwrap(), [tagged]);
+    assert_eq!(
+        env.db.daily_usage().unwrap(),
+        [day(
+            "2025-11-16",
+            Purpose::AutoTag,
+            1,
+            tokens(40, 3, 0, 0, 0)
+        )]
+    );
+}
+
+#[test]
+fn rebuilding_the_usage_tables_for_the_auto_tag_purpose_keeps_every_row() {
+    let mut env = env();
+    let (thread, turn) = env.streaming();
+    let title = RequestUsage {
+        purpose: Purpose::Title,
+        round: None,
+        ..request(&thread, &turn, 0, tokens(4, 4, 0, 0, 0))
+    };
+    let conversation = request(&thread, &turn, 0, tokens(10, 2, 30, 5, 0));
+    env.db
+        .record_requests(&[conversation.clone(), title.clone()])
+        .unwrap();
+    let daily = env.db.daily_usage().unwrap();
+    let conn = rusqlite::Connection::open(env.db_path()).unwrap();
+    let held = |conn: &rusqlite::Connection| -> i64 {
+        conn.query_row("SELECT count(*) FROM agent_provisional_usage", [], |row| {
+            row.get(0)
+        })
+        .unwrap()
+    };
+    conn.execute(
+        "INSERT INTO agent_provisional_usage (request_id, thread_id, session_id)
+         SELECT id, thread_id, 'session' FROM request_usage WHERE purpose = 'conversation'",
+        [],
+    )
+    .unwrap();
+    conn.execute_batch(
+        "DELETE FROM schema_migrations WHERE version >= 54;
+         PRAGMA user_version = 53;",
+    )
+    .unwrap();
+
+    env.reopen();
+
+    assert_eq!(
+        env.db.info().unwrap().schema_version,
+        trama_db::SCHEMA_VERSION
+    );
+    assert_eq!(
+        env.db.request_usage(thread.id).unwrap(),
+        [conversation, title]
+    );
+    assert_eq!(env.db.daily_usage().unwrap(), daily);
+    assert_eq!(
+        held(&conn),
+        1,
+        "the held tokens still point at their request"
+    );
+}

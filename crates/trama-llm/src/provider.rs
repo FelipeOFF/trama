@@ -48,9 +48,11 @@ impl Intent {
         match purpose {
             Purpose::Conversation => Self::Conversation,
             Purpose::CommitMessage => Self::CommitMessage,
-            Purpose::Title | Purpose::HookPrompt | Purpose::CompactionSummary | Purpose::Jev => {
-                Self::Summary
-            }
+            Purpose::Title
+            | Purpose::HookPrompt
+            | Purpose::CompactionSummary
+            | Purpose::Jev
+            | Purpose::AutoTag => Self::Summary,
         }
     }
 }

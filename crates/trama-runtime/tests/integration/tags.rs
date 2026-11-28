@@ -9,7 +9,7 @@ use crate::common;
 
 use common::anthropic::{message_end, message_start, text_block};
 use common::{Env, Reply, TestServer, finish, heard as until};
-use trama_core::{TagColor, ThreadId};
+use trama_core::{Purpose, TagColor, ThreadId};
 use trama_runtime::{InstanceEvent, Runtime, RuntimeError};
 
 fn answer(text: &str) -> Reply {
@@ -382,6 +382,41 @@ async fn auto_tag_creates_a_tag_with_the_least_used_color_and_requires_a_convers
         Err(RuntimeError::TagsNotApplied { .. })
     ));
     assert_eq!(server.side_requests().len(), asked_before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_request_of_auto_tag_counts_in_the_usage_tables_under_its_own_purpose() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let thread = answered(&env, &server, "Fix the parser").await;
+    server.side_reply(side(&serde_json::json!({ "name": "Parser" })));
+
+    env.runtime.auto_tag_thread(thread).await.unwrap();
+
+    let db = env.other_connection();
+    let tagged: Vec<_> = db
+        .request_usage(thread)
+        .unwrap()
+        .into_iter()
+        .filter(|record| record.purpose == Purpose::AutoTag)
+        .collect();
+    assert_eq!(tagged.len(), 1);
+    assert_eq!((tagged[0].usage.input, tagged[0].usage.output), (40, 30));
+    let days: Vec<_> = db
+        .daily_usage()
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.purpose == Purpose::AutoTag)
+        .collect();
+    assert_eq!(days.len(), 1);
+    assert_eq!(days[0].request_count, 1);
+    assert!(
+        db.request_usage(thread)
+            .unwrap()
+            .iter()
+            .all(|record| record.purpose != Purpose::CompactionSummary),
+        "the tag's request is not a summary"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -286,6 +286,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "turn_image_warning",
         sql: include_str!("../migrations/0053_turn_image_warning.sql"),
     },
+    Migration {
+        version: 54,
+        name: "auto_tag_usage",
+        sql: include_str!("../migrations/0054_auto_tag_usage.sql"),
+    },
 ];
 
 /// A versão de schema mais nova que este binário conhece.
