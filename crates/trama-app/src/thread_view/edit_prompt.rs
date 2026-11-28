@@ -11,6 +11,7 @@ use ui::prelude::*;
 
 use super::ThreadView;
 use crate::style::{self, color};
+use crate::thread_store::SUBAGENT_CANT_REVERT;
 use crate::transcript::Document;
 
 /// The reference's warning while the person edits an earlier prompt.
@@ -62,6 +63,11 @@ impl ThreadView {
     /// Starts editing the earlier prompt in place, with the caret where it was. A message the
     /// transcript does not show as an editable prompt is left alone.
     pub fn edit_prompt(&mut self, message: MessageId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.store.update(cx, |store, cx| {
+            store.refuse_on_subagent(None, SUBAGENT_CANT_REVERT, cx)
+        }) {
+            return;
+        }
         if self.editing.is_some() || self.images.saving() {
             return;
         }

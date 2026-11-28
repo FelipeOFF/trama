@@ -162,6 +162,12 @@ fn family(env: &Env) -> Family {
                 content: vec![text(DELEGATED)],
                 ..SessionMessage::new("delegated-1")
             })),
+            ContentBlock::External(ExternalBlock::SessionMessage(SessionMessage {
+                sender_session_id: Some(SessionId::new("done-1")),
+                recipient_session_id: Some(SessionId::new("grandchild-1")),
+                content: vec![text("Check the second report.")],
+                ..SessionMessage::new("outgoing-1")
+            })),
             ContentBlock::External(ExternalBlock::Message(ExternalMessage {
                 kind: MessageKind::Agent,
                 message_id: "agent-1".to_owned(),
@@ -304,6 +310,7 @@ fn a_subagent_thread_starts_with_the_parent_prompt_and_goes_back_to_the_parent(
     let text = document(&view, cx);
     assert!(text.starts_with(DELEGATED), "{text:?}");
     assert!(text.contains("Both rankers agree."));
+    assert!(!text.contains("Check the second report."));
     assert!(shows(cx, "agent-avatar".to_owned()));
     assert!(!shows(cx, "user-avatar".to_owned()));
 
@@ -317,16 +324,19 @@ fn a_subagent_thread_cannot_be_continued_reverted_or_forked(cx: &mut TestAppCont
     let env = Env::new();
     let family = family(&env);
     let (window, cx) = env.open(cx);
-    let view = open_child(&window, &family, family.done, cx);
-    until(cx, |cx| {
-        view.read_with(cx, |view, cx| {
-            view.store().read(cx).subagent_parent() == Some(family.parent)
-        })
-    });
+    click(cx, format!("thread-children-{}", family.parent));
+    until(cx, |cx| shows(cx, format!("thread-{}", family.done)));
+    let at = bounds(cx, format!("thread-{}", family.done)).center();
+    cx.simulate_click(at, Modifiers::none());
+    let view = window.read_with(cx, |window, _| window.thread_view().cloned().unwrap());
+    assert_eq!(
+        view.read_with(cx, |view, cx| view.store().read(cx).subagent_parent()),
+        Some(family.parent)
+    );
     assert!(shows(cx, "subagent-read-only".to_owned()));
     let store = view.read_with(cx, |view, _| view.store().clone());
-    let turns = |cx: &VisualTestContext| store.read_with(cx, |store, _| store.turns().len());
-    let before = turns(cx);
+    let read = || db(&env).load_transcript(family.done).unwrap().turns;
+    let before = read();
 
     store.update(cx, |store, cx| store.send("Go on".to_owned(), cx));
     cx.run_until_parked();
@@ -334,7 +344,12 @@ fn a_subagent_thread_cannot_be_continued_reverted_or_forked(cx: &mut TestAppCont
         store.read_with(cx, |store, _| store.error().map(str::to_owned)),
         Some(SUBAGENT_CANT_CONTINUE.to_owned())
     );
-    let message = db(&env).load_transcript(family.done).unwrap().turns[0].messages[0].id;
+    let message = before[0].messages[0].id;
+    view.update_in(cx, |view, window, cx| view.edit_prompt(message, window, cx));
+    assert_eq!(
+        store.read_with(cx, |store, _| store.error().map(str::to_owned)),
+        Some(SUBAGENT_CANT_REVERT.to_owned())
+    );
     store.update(cx, |store, cx| store.edit(message, "Again".to_owned(), cx));
     assert_eq!(
         store.read_with(cx, |store, _| store.error().map(str::to_owned)),
@@ -359,7 +374,7 @@ fn a_subagent_thread_cannot_be_continued_reverted_or_forked(cx: &mut TestAppCont
         Some(SUBAGENT_CANT_FORK.to_owned())
     );
     cx.run_until_parked();
-    assert_eq!(turns(cx), before);
+    assert_eq!(read().len(), before.len());
     let (_, threads, _) = db(&env).instance_threads_with_archive().unwrap();
     assert_eq!(threads.len(), 5, "no fork was made");
 }
@@ -406,6 +421,24 @@ fn the_parent_shows_a_card_per_subagent_that_opens_its_thread(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn a_card_opens_an_archived_subagent(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let family = family(&env);
+    env.tokio
+        .block_on(env.runtime().archive_thread(family.done))
+        .unwrap();
+    let (window, cx) = env.open(cx);
+    open_thread(&window, family.parent, cx);
+    until(cx, |cx| shows(cx, "subagent-activity-done-1".to_owned()));
+
+    click(cx, "subagent-activity-done-1".to_owned());
+    until(cx, |cx| open_thread_id(&window, cx) == Some(family.done));
+    assert!(shows(cx, "subagent-read-only".to_owned()));
+    click(cx, "parent-thread-navigation".to_owned());
+    until(cx, |cx| open_thread_id(&window, cx) == Some(family.parent));
+}
+
+#[gpui::test]
 fn the_bottom_bar_lists_the_subagents_of_the_thread(cx: &mut TestAppContext) {
     let env = Env::new();
     let family = family(&env);
@@ -449,41 +482,41 @@ fn a_card_says_the_state_of_its_subagent_and_how_the_parent_turn_left_it() {
         message: "down".to_owned(),
         resume_at: None,
     };
-    assert_eq!(card_state(None, &open, false), SubagentState::Queued);
+    assert_eq!(card_state(None, &open), SubagentState::Queued);
     assert_eq!(
-        card_state(Some(SessionState::Unknown), &open, false),
+        card_state(Some(SessionState::Unknown), &open),
         SubagentState::Queued
     );
     assert_eq!(
-        card_state(Some(SessionState::Running), &open, false),
+        card_state(Some(SessionState::Running), &open),
         SubagentState::Running
     );
     assert_eq!(
-        card_state(Some(SessionState::RequiresAction), &open, false),
+        card_state(Some(SessionState::RequiresAction), &open),
         SubagentState::Running
     );
     assert_eq!(
-        card_state(Some(SessionState::Idle), &open, false),
+        card_state(Some(SessionState::Idle), &open),
         SubagentState::Done
     );
     assert_eq!(
-        card_state(Some(SessionState::Idle), &open, true),
+        card_state(Some(SessionState::Stopped), &open),
         SubagentState::Stopped
     );
     assert_eq!(
-        card_state(Some(SessionState::Running), &completed, false),
+        card_state(Some(SessionState::Running), &completed),
         SubagentState::Stopped
     );
     assert_eq!(
-        card_state(Some(SessionState::Running), &TurnState::Cancelled, false),
+        card_state(Some(SessionState::Running), &TurnState::Cancelled),
         SubagentState::Stopped
     );
     assert_eq!(
-        card_state(Some(SessionState::Running), &failed, false),
+        card_state(Some(SessionState::Running), &failed),
         SubagentState::Failed
     );
     assert_eq!(
-        card_state(Some(SessionState::Idle), &failed, false),
+        card_state(Some(SessionState::Idle), &failed),
         SubagentState::Done
     );
     assert_eq!(SubagentState::Queued.label(), Some("Queued"));
@@ -503,7 +536,11 @@ fn stop_subagent_on_the_card_stops_the_running_subagent(cx: &mut TestAppContext)
     let mut steps = turn_steps();
     steps.push(subagent_update("running"));
     steps.push(json!({"expect": "session/cancel"}));
-    steps.push(subagent_update("idle"));
+    steps.push(
+        json!({"notify": {"method": "session/update", "params": {"sessionId": "sess-1",
+        "update": {"sessionUpdate": "subagent_update", "sessionId": "child-1",
+            "state": {"state": "idle", "stopReason": "cancelled"}}}}}),
+    );
     steps.push(
         json!({"notify": {"method": "session/update", "params": {"sessionId": "sess-1",
         "update": {"sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn"}}}}),
@@ -527,4 +564,13 @@ fn stop_subagent_on_the_card_stops_the_running_subagent(cx: &mut TestAppContext)
         shows(cx, "subagent-state-child-1-stopped".to_owned())
     });
     assert!(!shows(cx, "stop-subagent-child-1".to_owned()));
+
+    click(cx, "subagent-activity-child-1".to_owned());
+    until(cx, |cx| shows(cx, "parent-thread-navigation".to_owned()));
+    drop(store);
+    drop(view);
+    click(cx, "parent-thread-navigation".to_owned());
+    until(cx, |cx| {
+        shows(cx, "subagent-state-child-1-stopped".to_owned())
+    });
 }

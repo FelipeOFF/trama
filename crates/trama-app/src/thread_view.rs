@@ -249,7 +249,11 @@ impl ThreadView {
         let history = read_only(cx);
         let tail = read_only(cx);
         let edited = cx.new(|cx| Buffer::local("", cx));
-        let draft = cx.new(|cx| Buffer::local("", cx));
+        let draft = if store.read(cx).subagent_parent().is_some() {
+            read_only(cx)
+        } else {
+            cx.new(|cx| Buffer::local("", cx))
+        };
         let multibuffer = cx.new(|_| MultiBuffer::without_headers(Capability::ReadWrite));
         let editor = cx.new(|cx| transcript_editor(multibuffer.clone(), window, cx));
         // The parts of the document join with no boundary between them, as one document.
@@ -276,7 +280,6 @@ impl ThreadView {
             cx.subscribe_in(&editor, window, Self::on_editor_event),
             cx.observe_in(&store, window, |this, _, window, cx| {
                 this.sync_history(window, cx);
-                this.close_subagent_composer(cx);
                 cx.notify();
             }),
             cx.on_release_in(window, |this, window, cx| {
@@ -385,17 +388,6 @@ impl ThreadView {
             self.draft_text(cx)
         };
         !text.trim().is_empty()
-    }
-
-    /// Closes the draft of a subagent's thread, which its agent runs (#169).
-    fn close_subagent_composer(&self, cx: &mut Context<Self>) {
-        if self.store.read(cx).subagent_parent().is_some()
-            && self.draft.read(cx).capability() != Capability::ReadOnly
-        {
-            self.draft.update(cx, |draft, cx| {
-                draft.set_capability(Capability::ReadOnly, cx);
-            });
-        }
     }
 
     /// Puts the caret at the offset of the transcript, as a click there does.

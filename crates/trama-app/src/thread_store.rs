@@ -293,10 +293,9 @@ pub struct ThreadStore {
     place: Option<Place>,
     /// The thread this one is a fork of (#142), once read.
     fork_parent: Option<ThreadId>,
-    /// The thread whose agent runs this subagent's thread (#169), once read.
+    /// The thread whose agent runs this subagent's thread (#169).
     subagent_parent: Option<ThreadId>,
-    /// The subagents of the thread the person stopped (#169).
-    stopped_subagents: HashSet<external::SessionId>,
+    subagent_session: Option<external::SessionId>,
     /// The model of the last recorded turn.
     thread_model: Option<ModelSpec>,
     loaded: bool,
@@ -394,7 +393,12 @@ impl std::fmt::Debug for ThreadStore {
 impl ThreadStore {
     /// The store of the thread: it reads the transcript, the queue and the place now, and again
     /// whenever this runtime tells that the thread changed.
-    pub fn new(host: Arc<Host>, thread: ThreadId, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        host: Arc<Host>,
+        thread: ThreadId,
+        subagent_parent: Option<ThreadId>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let events = Self::follow_instance(&host, thread, cx);
         let terminals = {
             let host = Arc::clone(&host);
@@ -407,8 +411,8 @@ impl ThreadStore {
             queue: Vec::new(),
             place: None,
             fork_parent: None,
-            subagent_parent: None,
-            stopped_subagents: HashSet::new(),
+            subagent_parent,
+            subagent_session: None,
             thread_model: None,
             loaded: false,
             live: Vec::new(),
@@ -972,11 +976,18 @@ impl ThreadStore {
         let subagent = self.subagent_parent.is_some();
         pieces
             .into_iter()
-            .filter(|piece| subagent || !matches!(piece, Piece::Delegated(_)))
+            .filter(|piece| match piece {
+                Piece::Delegated { recipient, .. } => {
+                    subagent
+                        && recipient.as_ref().is_none_or(|recipient| {
+                            self.subagent_session.as_ref() == Some(recipient)
+                        })
+                }
+                _ => true,
+            })
             .map(|piece| match piece {
                 Piece::Subagent(mut card) => {
-                    let stopped = self.stopped_subagents.contains(&card.session);
-                    card.state = card_state(card.state.session(), state, stopped);
+                    card.state = card_state(card.state.session(), state);
                     Piece::Subagent(card)
                 }
                 piece => piece,
@@ -1006,7 +1017,7 @@ impl ThreadStore {
 
     /// Refuses what a subagent's thread does not take (#169), with the reference's reason, and
     /// gives the text back to the draft.
-    fn refuse_on_subagent(
+    pub(crate) fn refuse_on_subagent(
         &mut self,
         text: Option<String>,
         reason: &str,
@@ -1042,8 +1053,6 @@ impl ThreadStore {
     /// "Stop Subagent" (#169): asks the agent to stop the subagent of the session, whose card then
     /// says "Stopped" once it ends.
     pub fn stop_subagent(&mut self, session: external::SessionId, cx: &mut Context<Self>) {
-        self.stopped_subagents.insert(session.clone());
-        cx.notify();
         let runtime = self.host.runtime().clone();
         let parent = self.thread;
         let stopped = self.host.spawn(async move {
@@ -1603,10 +1612,15 @@ impl ThreadStore {
     pub(crate) fn load_place(&mut self, cx: &Context<Self>) {
         let runtime = self.host.runtime().clone();
         let thread = self.thread;
+        let subagent = self.subagent_parent.is_some();
         let read = self.host.spawn(async move {
             let parent = (
                 runtime.fork_parent(thread).await?,
-                runtime.subagent_parent(thread).await?,
+                if subagent {
+                    runtime.subagent_session(thread).await?
+                } else {
+                    None
+                },
             );
             let review = runtime.can_start_review(thread).await?;
             let attached = runtime
@@ -1657,10 +1671,10 @@ impl ThreadStore {
         self.loading_place = Some(cx.spawn(async move |this, cx| {
             let place = read.await;
             this.update(cx, |this, cx| match flatten(place) {
-                Ok((place, (fork, subagent))) => {
+                Ok((place, (fork, session))) => {
                     this.place = Some(place);
                     this.fork_parent = fork;
-                    this.subagent_parent = subagent;
+                    this.subagent_session = session;
                     cx.notify();
                 }
                 Err(error) => {

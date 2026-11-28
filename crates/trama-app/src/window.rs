@@ -178,7 +178,7 @@ impl TramaWindow {
         self.set_inbox_open(false, window, cx);
         if let InboxEvent::Open(thread) = *event {
             self.sidebar
-                .update(cx, |sidebar, cx| sidebar.open_from_inbox(thread, cx));
+                .update(cx, |sidebar, cx| sidebar.open_linked_thread(thread, cx));
         }
     }
 
@@ -368,7 +368,13 @@ impl TramaWindow {
             return store.clone();
         }
         let host = Arc::clone(&self.host);
-        let store = cx.new(|cx| ThreadStore::new(host, thread, cx));
+        let parent = self
+            .sidebar
+            .read(cx)
+            .listed_thread(thread)
+            .filter(|row| row.kind == Some(ChildKind::Subagent))
+            .and_then(|row| row.parent);
+        let store = cx.new(|cx| ThreadStore::new(host, thread, parent, cx));
         self.store_events.insert(
             thread,
             cx.subscribe(
@@ -386,9 +392,16 @@ impl TramaWindow {
                             .update(cx, |sidebar, cx| sidebar.archive_thread(thread, cx));
                     }
                     ThreadStoreEvent::Open(thread) => {
-                        let thread = *thread;
-                        this.sidebar
-                            .update(cx, |sidebar, cx| sidebar.select(thread, cx));
+                        let origin = store.read(cx).thread();
+                        if this
+                            .thread
+                            .as_ref()
+                            .is_some_and(|open| open.row.id == origin)
+                        {
+                            let thread = *thread;
+                            this.sidebar
+                                .update(cx, |sidebar, cx| sidebar.open_linked_thread(thread, cx));
+                        }
                     }
                 },
             ),
@@ -530,8 +543,6 @@ impl TramaWindow {
             })
     }
 
-    /// The drawer's header, in the title bar's strip: the Highlights button on the left and the
-    /// drawer's toggle on the right, as image 6, without a title.
     /// The parent of the open thread when it is a subagent's (#169), for the way back.
     fn subagent_parent(&self) -> Option<ThreadId> {
         self.thread
@@ -540,6 +551,8 @@ impl TramaWindow {
             .and_then(|open| open.row.parent)
     }
 
+    /// The drawer's header, in the title bar's strip: the Highlights button on the left and the
+    /// drawer's toggle on the right, as image 6, without a title.
     fn render_drawer_title_bar(&self, cx: &Context<Self>) -> impl IntoElement {
         let active = self.drawer.highlights;
         h_flex()
@@ -601,7 +614,6 @@ impl TramaWindow {
     }
 }
 
-/// The button that shows or hides the right-side drawer ("Toggle Right Sidebar").
 /// The reference's `parent-thread-navigation`: the "←" before the title of a subagent's thread,
 /// "Back to Parent Thread", which opens the parent (#169).
 fn parent_navigation(parent: ThreadId, cx: &Context<TramaWindow>) -> impl IntoElement {
@@ -614,7 +626,7 @@ fn parent_navigation(parent: ThreadId, cx: &Context<TramaWindow>) -> impl IntoEl
                 .tooltip(ui::Tooltip::text(BACK_TO_PARENT))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.sidebar
-                        .update(cx, |sidebar, cx| sidebar.select(parent, cx));
+                        .update(cx, |sidebar, cx| sidebar.open_linked_thread(parent, cx));
                 })),
         )
 }
@@ -622,6 +634,7 @@ fn parent_navigation(parent: ThreadId, cx: &Context<TramaWindow>) -> impl IntoEl
 /// The tooltip of the way back from a subagent's thread, as the reference.
 pub const BACK_TO_PARENT: &str = "Back to Parent Thread";
 
+/// The button that shows or hides the right-side drawer ("Toggle Right Sidebar").
 fn drawer_toggle(open: bool, cx: &Context<TramaWindow>) -> impl IntoElement {
     let icon = if open {
         IconName::ThreadsSidebarRightOpen

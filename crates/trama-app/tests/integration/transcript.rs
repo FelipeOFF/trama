@@ -208,7 +208,10 @@ fn external_agent_messages_and_tools_appear_once_in_the_recorded_turn() {
     assert_eq!(
         pieces(&[message(Role::Assistant, blocks)]),
         [
-            Piece::Delegated("Ignored echo".to_owned()),
+            Piece::Delegated {
+                text: "Ignored echo".to_owned(),
+                recipient: None,
+            },
             Piece::Thinking("Let me check.".to_owned()),
             tool("call", "terminal", "ls"),
             Piece::Text("All good.".to_owned()),

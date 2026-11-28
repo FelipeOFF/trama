@@ -11,7 +11,7 @@ use common::{Env, TestServer, finish};
 use serde_json::{Value, json};
 use trama_core::external::{
     ExternalBlock, ExternalContent, ExternalEvent, ExternalMessage, ExternalToolCall, MessageKind,
-    SessionId, ToolCallStatus,
+    SessionId, SessionMessage, ToolCallStatus,
 };
 use trama_core::{
     ContentBlock, LeaseOwnerId, ModelRef, Role, StopReason, ThreadId, TurnId, TurnState,
@@ -869,30 +869,49 @@ async fn a_successor_that_cannot_be_prepared_stays_open_for_the_lease_to_expire(
 #[tokio::test(flavor = "multi_thread")]
 async fn stop_subagent_cancels_the_session_of_the_subagent_and_the_parent_goes_on() {
     let server = TestServer::start().await;
+    let prompt = json!({
+        "sessionUpdate": "session_message",
+        "messageId": "task-1",
+        "senderSessionId": "sess-1",
+        "recipientSessionId": "child-1",
+        "content": [{"type": "text", "text": "Revise"}],
+    });
+    let chunk = json!({
+        "sessionUpdate": "session_message_chunk",
+        "messageId": "task-1",
+        "content": {"type": "text", "text": " o diff"},
+    });
     let script = subagent(
         turn(),
         "sess-1",
         "child-1",
         json!({"title": "Revisor", "state": {"state": "running"}}),
     )
+    .update("sess-1", prompt.clone())
+    .update("sess-1", chunk.clone())
+    .update("child-1", prompt)
+    .update("child-1", chunk)
     .chunk("child-1", "agent-1", "Revisando")
     .expect("session/cancel");
-    let fake = FakeAgent::new([subagent(script, "sess-1", "child-1", idle())
-        .chunk("sess-1", "msg-1", "Pronto")
-        .idle("sess-1", "end_turn")]);
+    let fake = FakeAgent::new([subagent(
+        script,
+        "sess-1",
+        "child-1",
+        json!({"state": {"state": "idle", "stopReason": "cancelled"}}),
+    )
+    .chunk("sess-1", "msg-1", "Pronto")
+    .idle("sess-1", "end_turn")]);
     let env = Env::with_agent(&server, &fake).await;
     let mut handle = start(&env).await;
     let parent = handle.thread();
 
-    let child = tokio::time::timeout(common::PATIENCE, async {
-        loop {
-            if let Some(TurnEvent::ChildStarted { thread, .. }) = handle.next_event().await {
-                break thread;
-            }
+    let child = loop {
+        match common::next(&mut handle).await {
+            Some(TurnEvent::ChildStarted { thread, .. }) => break thread,
+            Some(_) => {}
+            None => panic!("o turno terminou sem anunciar a filha"),
         }
-    })
-    .await
-    .unwrap();
+    };
     assert_eq!(
         env.runtime.subagent_parent(child).await.unwrap(),
         Some(parent)
@@ -910,6 +929,23 @@ async fn stop_subagent_cancels_the_session_of_the_subagent_and_the_parent_goes_o
 
     assert_eq!(outcome.turn.state, completed());
     assert_eq!(
+        turns(&env, child),
+        [(
+            TurnState::Cancelled,
+            vec![
+                ContentBlock::External(ExternalBlock::SessionMessage(SessionMessage {
+                    sender_session_id: Some(SessionId::new("sess-1")),
+                    recipient_session_id: Some(SessionId::new("child-1")),
+                    content: vec![ExternalContent::Text {
+                        text: "Revise o diff".to_owned(),
+                    }],
+                    ..SessionMessage::new("task-1")
+                })),
+                agent_message("agent-1", "Revisando"),
+            ],
+        )]
+    );
+    assert_eq!(
         fake.params("session/cancel"),
         [json!({"sessionId": "child-1"})]
     );
@@ -917,4 +953,34 @@ async fn stop_subagent_cancels_the_session_of_the_subagent_and_the_parent_goes_o
         !env.runtime.stop_subagent(child).await.unwrap(),
         "no turn of the parent runs to take it"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subagent_can_fail_without_failing_its_parent() {
+    let server = TestServer::start().await;
+    let script = subagent(turn(), "sess-1", "child-1", json!({"title": "Revisor"}));
+    let failed = json!({"state": {"state": "idle", "stopReason": "error"}});
+    let fake = FakeAgent::new([subagent(
+        subagent(script, "sess-1", "child-1", failed.clone()),
+        "sess-1",
+        "child-1",
+        failed,
+    )
+    .idle("sess-1", "end_turn")]);
+    let env = Env::with_agent(&server, &fake).await;
+    let handle = start(&env).await;
+    let parent = handle.thread();
+    let (_, outcome) = finish(handle).await;
+
+    assert_eq!(outcome.turn.state, completed());
+    let child = env
+        .runtime
+        .subagent_thread(parent, SessionId::new("child-1"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        turns(&env, child).as_slice(),
+        [(TurnState::Failed { .. }, _)]
+    ));
 }

@@ -46,7 +46,10 @@ pub enum Piece {
     /// The `<land-result>` of a land thread the Merge button opened (#153).
     Land(LandReport),
     /// What the agent that started a subagent sent it (#169), shown only in the subagent's thread.
-    Delegated(String),
+    Delegated {
+        text: String,
+        recipient: Option<SessionId>,
+    },
     /// A subagent the agent started in the turn (#169), as the reference's `subagent-activity`.
     Subagent(SubagentCard),
 }
@@ -98,8 +101,8 @@ impl SubagentState {
             Self::Queued => None,
             Self::Running => Some(SessionState::Running),
             Self::Done => Some(SessionState::Idle),
-            // A card read from the session is never failed or stopped before the turn settles it.
-            Self::Failed | Self::Stopped => Some(SessionState::Unknown),
+            Self::Stopped => Some(SessionState::Stopped),
+            Self::Failed => Some(SessionState::Failed),
         }
     }
 
@@ -111,21 +114,17 @@ impl SubagentState {
 
 /// The state of a subagent's card, from what its session reported and the turn's state.
 ///
-/// A turn that ended without its subagent done left it stopped, or failed with it. `stopped` says
-/// the person stopped it, and its end is then "Stopped".
-pub fn card_state(session: Option<SessionState>, turn: &TurnState, stopped: bool) -> SubagentState {
-    let done = session == Some(SessionState::Idle);
-    if done {
-        return if stopped {
-            SubagentState::Stopped
-        } else {
-            SubagentState::Done
-        };
+/// A turn that ended without its subagent done left it stopped, or failed with it.
+pub const fn card_state(session: Option<SessionState>, turn: &TurnState) -> SubagentState {
+    match session {
+        Some(SessionState::Idle) => return SubagentState::Done,
+        Some(SessionState::Stopped) => return SubagentState::Stopped,
+        Some(SessionState::Failed) => return SubagentState::Failed,
+        _ => {}
     }
     match turn {
         TurnState::Failed { .. } => SubagentState::Failed,
         state if state.is_final() => SubagentState::Stopped,
-        _ if stopped => SubagentState::Stopped,
         _ => match session {
             Some(SessionState::Running | SessionState::RequiresAction) => SubagentState::Running,
             _ => SubagentState::Queued,
@@ -262,13 +261,17 @@ fn external_piece(block: &ExternalBlock) -> Option<Piece> {
                 MessageKind::Thought => Some(Piece::Thinking(text)),
                 // A thread's prompt is already recorded in its turn; a subagent's came from the
                 // agent that started it (#169).
-                MessageKind::User => Some(Piece::Delegated(text)),
+                MessageKind::User => Some(Piece::Delegated {
+                    text,
+                    recipient: None,
+                }),
             }
         }
         // The other session's message: in a subagent's thread, what its parent sent it (#169).
-        ExternalBlock::SessionMessage(message) => {
-            Some(Piece::Delegated(external_text(&message.content)))
-        }
+        ExternalBlock::SessionMessage(message) => Some(Piece::Delegated {
+            text: external_text(&message.content),
+            recipient: message.recipient_session_id.clone(),
+        }),
         ExternalBlock::Subagent(subagent) => Some(Piece::Subagent(SubagentCard {
             session: subagent.session_id.clone(),
             title: subagent
@@ -276,7 +279,7 @@ fn external_piece(block: &ExternalBlock) -> Option<Piece> {
                 .clone()
                 .unwrap_or_else(|| UNTITLED_SUBAGENT.to_owned()),
             // The store settles the state with the turn's (`card_state`).
-            state: card_state(subagent.state, &TurnState::Streaming, false),
+            state: card_state(subagent.state, &TurnState::Streaming),
         })),
         ExternalBlock::ToolCall(call) => {
             let name = match call.kind {
@@ -527,7 +530,7 @@ impl Run {
                 return Some(Entry::Prose(text.trim().to_owned()));
             }
             Piece::Land(report) => return Some(Entry::Land(report.clone())),
-            Piece::Delegated(text) if !text.trim().is_empty() => {
+            Piece::Delegated { text, .. } if !text.trim().is_empty() => {
                 return Some(Entry::Delegated(text.trim().to_owned()));
             }
             Piece::Subagent(card) => return Some(Entry::Subagent(card.clone())),
@@ -556,7 +559,7 @@ impl Run {
                 attach_output(self, entries, &ended, message);
                 return None;
             }
-            Piece::Text(_) | Piece::Delegated(_) | Piece::MessageBoundary(_) => return None,
+            Piece::Text(_) | Piece::Delegated { .. } | Piece::MessageBoundary(_) => return None,
         }
         self.message = message;
         None

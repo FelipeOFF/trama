@@ -27,7 +27,7 @@ use trama_db::{Db, DbError, Transcript};
 use trama_llm::CancellationToken;
 
 use crate::agents::{self, Kind};
-use crate::children::Children;
+use crate::children::{Children, StopRequest};
 use crate::claude_agent::{model_option, offers};
 use crate::external_redaction::ExternalRedaction;
 use crate::lease;
@@ -300,11 +300,8 @@ impl AcpTurn {
         let prompted = stream.is_ok();
         let end = match stream {
             Ok(stream) => {
-                let thread = self.turn.thread_id;
-                let mut stops = self.inner.subagent_stops.listen(thread);
-                let end = self.follow(stream, &session, &mut stops).await;
-                self.inner.subagent_stops.forget(thread);
-                end
+                let mut stops = self.children.listen_for_stops();
+                self.follow(stream, &session, &mut stops).await
             }
             Err(failure) => Ok(failed_end(failure, Vec::new())),
         };
@@ -543,7 +540,7 @@ impl AcpTurn {
         &mut self,
         mut stream: TurnStream,
         session: &Session,
-        stops: &mut mpsc::UnboundedReceiver<SessionId>,
+        stops: &mut mpsc::UnboundedReceiver<StopRequest>,
     ) -> Result<TurnEnd, RuntimeError> {
         let result = self.read(&mut stream, session, stops).await;
         if result.is_err() {
@@ -561,7 +558,7 @@ impl AcpTurn {
         &mut self,
         stream: &mut TurnStream,
         session: &Session,
-        stops: &mut mpsc::UnboundedReceiver<SessionId>,
+        stops: &mut mpsc::UnboundedReceiver<StopRequest>,
     ) -> Result<TurnEnd, RuntimeError> {
         let mut batch = tokio::time::interval(self.inner.flush_interval);
         batch.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -573,12 +570,7 @@ impl AcpTurn {
                     Some((event, replies)) => self.receive(event, &replies).await?,
                     None => return Ok(lost_end(self.reply.content().to_vec())),
                 },
-                Some(subagent) = stops.recv() => {
-                    // "Stop Subagent" (#169): the end of its work comes as its `idle`.
-                    if let Err(error) = session.cancel_subagent(&subagent) {
-                        tracing::warn!("could not stop subagent {subagent}: {error}");
-                    }
-                }
+                Some(request) = stops.recv() => self.children.stop(request, session),
                 _ = batch.tick() => {
                     self.reply.flush().await?;
                     self.record_machine().await?;
@@ -602,28 +594,12 @@ impl AcpTurn {
                 return Ok(());
             }
             Acp::Child { session_id, event } => {
-                let idle = matches!(
-                    &event,
-                    ExternalEvent::Subagent(patch)
-                        if matches!(patch.state, Patch::Set(SessionState::Idle))
-                );
                 let redaction = self
                     .child_redactions
                     .entry(session_id.clone())
                     .or_insert_with(|| ExternalRedaction::new(self.inner.redactions()));
-                let mut events = redaction.apply(event);
-                // O subagente que ficou ocioso fecha o turno da filha: o que o redator dela
-                // segurava sai antes do patch que a fecha, e o redator sai de cena.
-                if idle {
-                    let patch = events.pop();
-                    let finished = redaction.finish(false);
-                    self.child_redactions.remove(&session_id);
-                    for event in finished {
-                        self.children.child_event(session_id.clone(), event).await;
-                    }
-                    events.extend(patch);
-                }
-                for event in events {
+                for event in redaction.apply(event) {
+                    self.flush_ending_child(&event).await;
                     self.children.child_event(session_id.clone(), event).await;
                 }
                 return Ok(());
@@ -655,9 +631,28 @@ impl AcpTurn {
 
     /// Aplica um evento externo já redigido às threads filhas e à resposta, e o repassa.
     async fn external(&mut self, event: ExternalEvent) {
+        self.flush_ending_child(&event).await;
         self.children.parent_event(&event).await;
         self.reply.apply(event.clone());
         let _ = self.events.send(TurnEvent::External(event));
+    }
+
+    /// Delivers the last buffered content before the patch that ends the child's turn.
+    async fn flush_ending_child(&mut self, event: &ExternalEvent) {
+        let ExternalEvent::Subagent(patch) = event else {
+            return;
+        };
+        let aborted = match patch.state {
+            Patch::Set(SessionState::Idle) => false,
+            Patch::Set(SessionState::Failed | SessionState::Stopped) => true,
+            _ => return,
+        };
+        let session = &patch.session_id;
+        if let Some(mut redaction) = self.child_redactions.remove(session) {
+            for event in redaction.finish(aborted) {
+                self.children.child_event(session.clone(), event).await;
+            }
+        }
     }
 
     /// Grava no transcript as mudanças de nível da máquina que ele ainda não tem, só para a

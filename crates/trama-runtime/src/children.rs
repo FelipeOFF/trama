@@ -10,10 +10,10 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use trama_core::external::{ExternalEvent, Patch, SessionId, SessionState, SubagentPatch};
-use trama_core::{ModelRef, StopReason, ThreadId, Turn, TurnId, TurnState};
+use trama_core::{FailureCategory, ModelRef, StopReason, ThreadId, Turn, TurnId, TurnState};
 use trama_llm::CancellationToken;
 
 use crate::lease::Lease;
@@ -32,6 +32,8 @@ pub struct Children {
     model: ModelRef,
     events: mpsc::UnboundedSender<TurnEvent>,
     known: HashMap<SessionId, Child>,
+    message_recipients: HashMap<(ThreadId, String), SessionId>,
+    stop_sender: Option<mpsc::UnboundedSender<StopRequest>>,
     /// Os turnos que as filas das filhas abriram, executados até o fim no `close`.
     successors: Vec<JoinHandle<()>>,
 }
@@ -42,6 +44,10 @@ struct Child {
     parent: ThreadId,
     title: Option<String>,
     turn: Option<ChildTurn>,
+    fresh: bool,
+    accepts_stop: bool,
+    stop_sent: bool,
+    message_sources: HashMap<String, ThreadId>,
 }
 
 struct ChildTurn {
@@ -58,6 +64,8 @@ impl Children {
             model: turn.model.clone(),
             events,
             known: HashMap::new(),
+            message_recipients: HashMap::new(),
+            stop_sender: None,
             successors: Vec::new(),
         }
     }
@@ -83,6 +91,10 @@ impl Children {
                                 parent,
                                 title: thread.title,
                                 turn: None,
+                                fresh: false,
+                                accepts_stop: false,
+                                stop_sent: false,
+                                message_sources: HashMap::new(),
                             },
                         );
                     }
@@ -98,6 +110,9 @@ impl Children {
         if let ExternalEvent::Subagent(patch) = event {
             let announced = self.announce(self.root, patch).await;
             unrecorded(&patch.session_id, announced);
+        }
+        if let Err(error) = self.deliver_message(self.root, event).await {
+            tracing::warn!(%error, "could not record the delegated message");
         }
     }
 
@@ -144,12 +159,38 @@ impl Children {
         }
     }
 
+    pub(crate) fn listen_for_stops(&mut self) -> mpsc::UnboundedReceiver<StopRequest> {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        self.stop_sender = Some(sender);
+        receiver
+    }
+
+    pub(crate) fn stop(&mut self, request: StopRequest, session: &trama_acp::Session) {
+        let result = match self.known.get_mut(&request.session) {
+            Some(child) if child.accepts_stop => {
+                if child.stop_sent {
+                    Ok(true)
+                } else {
+                    session.cancel_subagent(&request.session).map(|()| {
+                        child.stop_sent = true;
+                        true
+                    })
+                }
+            }
+            _ => Ok(false),
+        };
+        let _ = request.result.send(result);
+    }
+
     async fn record(
         &mut self,
         session: &SessionId,
         event: ExternalEvent,
     ) -> Result<(), RuntimeError> {
         let thread = self.child(self.root, session).await?;
+        if self.deliver_message(thread, &event).await? {
+            return Ok(());
+        }
         self.open(session).await?;
         if let ExternalEvent::Subagent(patch) = &event {
             self.announce(thread, patch).await?;
@@ -159,6 +200,48 @@ impl Children {
         }
         let _ = self.events.send(TurnEvent::Child { thread, event });
         Ok(())
+    }
+
+    /// Records the delegated message on its recipient. ACP may report it in either session or
+    /// both, and only one origin supplies the chunks.
+    async fn deliver_message(
+        &mut self,
+        origin: ThreadId,
+        event: &ExternalEvent,
+    ) -> Result<bool, RuntimeError> {
+        let id = match event {
+            ExternalEvent::SessionMessage(patch) => {
+                if let Patch::Set(recipient) = &patch.recipient_session_id {
+                    self.message_recipients
+                        .insert((origin, patch.message_id.clone()), recipient.clone());
+                }
+                &patch.message_id
+            }
+            ExternalEvent::SessionMessageChunk { message_id, .. } => message_id,
+            _ => return Ok(false),
+        };
+        let Some(recipient) = self.message_recipients.get(&(origin, id.clone())).cloned() else {
+            return Ok(false);
+        };
+        let Some(child) = self.known.get_mut(&recipient) else {
+            return Ok(false);
+        };
+        if let Some(source) = child.message_sources.get(id)
+            && (*source != origin || child.turn.is_none())
+        {
+            return Ok(true);
+        }
+        child.message_sources.insert(id.clone(), origin);
+        let thread = child.thread;
+        self.open(&recipient).await?;
+        if let Some(reply) = self.turn(&recipient) {
+            reply.apply(event.clone());
+        }
+        let _ = self.events.send(TurnEvent::Child {
+            thread,
+            event: event.clone(),
+        });
+        Ok(true)
     }
 
     /// Aplica o patch do subagente à filha dele, criada abaixo de `parent` se ainda não existe: o
@@ -173,12 +256,49 @@ impl Children {
         if let Patch::Set(title) = &patch.title {
             self.rename(session, title).await?;
         }
+        let state = match patch.state {
+            Patch::Set(SessionState::Idle) => Some(TurnState::Completed {
+                stop: StopReason::EndTurn,
+            }),
+            Patch::Set(SessionState::Stopped) => Some(TurnState::Cancelled),
+            Patch::Set(SessionState::Failed) => Some(TurnState::Failed {
+                category: FailureCategory::Unknown,
+                message: "The subagent failed.".to_owned(),
+                resume_at: None,
+            }),
+            _ => None,
+        };
+        if let Some(state) = state {
+            return self.finish(session, state).await;
+        }
+        if patch.state != Patch::Unchanged
+            || self.known.get(session).is_some_and(|child| child.fresh)
+        {
+            self.route_stop(session, true);
+        }
         match patch.state {
             Patch::Set(SessionState::Running | SessionState::RequiresAction) => {
                 self.open(session).await
             }
-            Patch::Set(SessionState::Idle) => self.finish(session).await,
             _ => Ok(()),
+        }
+    }
+
+    fn route_stop(&mut self, session: &SessionId, accepts_stop: bool) {
+        let Some(child) = self.known.get_mut(session) else {
+            return;
+        };
+        child.fresh = false;
+        child.accepts_stop = accepts_stop;
+        if let Some(sender) = &self.stop_sender {
+            if accepts_stop {
+                self.inner
+                    .subagent_stops
+                    .register(child.thread, session.clone(), sender.clone());
+            } else {
+                self.inner.subagent_stops.forget(child.thread, sender);
+                child.stop_sent = false;
+            }
         }
     }
 
@@ -217,6 +337,10 @@ impl Children {
                 parent,
                 title: thread.title,
                 turn: None,
+                fresh: true,
+                accepts_stop: false,
+                stop_sent: false,
+                message_sources: HashMap::new(),
             },
         );
         Ok(thread.id)
@@ -254,16 +378,23 @@ impl Children {
 
     /// Fecha o turno da filha de um subagente que ficou ocioso: ele terminou o que fazia. A fila
     /// dela abre o turno seguinte, que este runtime executa sem prender o turno da mãe.
-    async fn finish(&mut self, session: &SessionId) -> Result<(), RuntimeError> {
+    async fn finish(&mut self, session: &SessionId, state: TurnState) -> Result<(), RuntimeError> {
+        // A queued delegation can fail or stop without ever reporting that it ran.
+        if !matches!(state, TurnState::Completed { .. })
+            && self
+                .known
+                .get(session)
+                .is_some_and(|child| child.fresh || child.accepts_stop)
+        {
+            self.open(session).await?;
+        }
+        self.route_stop(session, false);
         let Some(turn) = self
             .known
             .get_mut(session)
             .and_then(|child| child.turn.take())
         else {
             return Ok(());
-        };
-        let state = TurnState::Completed {
-            stop: StopReason::EndTurn,
         };
         let closed = turn
             .reply
@@ -359,36 +490,66 @@ fn unrecorded(session: &SessionId, result: Result<(), RuntimeError>) {
     }
 }
 
-/// Where "Stop Subagent" reaches the agent turns this process runs (#169): the requests of each
-/// turn, by the turn's thread, until it ends.
+impl Drop for Children {
+    fn drop(&mut self) {
+        if let Some(sender) = &self.stop_sender {
+            for child in self.known.values().filter(|child| child.accepts_stop) {
+                self.inner.subagent_stops.forget(child.thread, sender);
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct StopRequest {
+    session: SessionId,
+    result: oneshot::Sender<Result<bool, trama_acp::Error>>,
+}
+
+#[derive(Debug)]
+struct StopRoute {
+    session: SessionId,
+    sender: mpsc::UnboundedSender<StopRequest>,
+}
+
+/// Routes a child's stop request to the agent turn that announced its current work (#169).
 #[derive(Debug, Default)]
-pub struct SubagentStops(Mutex<HashMap<ThreadId, mpsc::UnboundedSender<SessionId>>>);
+pub struct SubagentStops(Mutex<HashMap<ThreadId, StopRoute>>);
 
 impl SubagentStops {
-    /// The requests for the turn of `thread`, while it runs.
-    pub(crate) fn listen(&self, thread: ThreadId) -> mpsc::UnboundedReceiver<SessionId> {
-        let (sender, receiver) = mpsc::unbounded_channel();
+    fn register(
+        &self,
+        child: ThreadId,
+        session: SessionId,
+        sender: mpsc::UnboundedSender<StopRequest>,
+    ) {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(thread, sender);
-        receiver
+            .insert(child, StopRoute { session, sender });
     }
 
-    /// The turn of `thread` ended and takes no more requests.
-    pub(crate) fn forget(&self, thread: ThreadId) {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&thread);
+    fn forget(&self, child: ThreadId, sender: &mpsc::UnboundedSender<StopRequest>) {
+        let mut routes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if routes
+            .get(&child)
+            .is_some_and(|route| route.sender.same_channel(sender))
+        {
+            routes.remove(&child);
+        }
     }
 
-    fn send(&self, thread: ThreadId, session: SessionId) -> bool {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&thread)
-            .is_some_and(|sender| sender.send(session).is_ok())
+    fn send(&self, child: ThreadId) -> Option<oneshot::Receiver<Result<bool, trama_acp::Error>>> {
+        let (result, response) = oneshot::channel();
+        let routes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let route = routes.get(&child)?;
+        let sent = route.sender.send(StopRequest {
+            session: route.session.clone(),
+            result,
+        });
+        drop(routes);
+        sent.ok()?;
+        Some(response)
     }
 }
 
@@ -401,6 +562,17 @@ impl Runtime {
         self.inner
             .db
             .run(move |db| db.subagent_parent(thread))
+            .await
+    }
+
+    /// The external session of an attached subagent (#169).
+    pub async fn subagent_session(
+        &self,
+        thread: ThreadId,
+    ) -> Result<Option<SessionId>, RuntimeError> {
+        self.inner
+            .db
+            .run(move |db| Ok(db.subagent_session(thread)?.map(|(_, session)| session)))
             .await
     }
 
@@ -421,20 +593,9 @@ impl Runtime {
     /// put it to work again. Whether a running turn took the request: none does for a thread that
     /// is not a subagent's, or when no turn of its parent runs here.
     pub async fn stop_subagent(&self, thread: ThreadId) -> Result<bool, RuntimeError> {
-        let found = self
-            .inner
-            .db
-            .run(move |db| {
-                let Some((mut root, session)) = db.subagent_session(thread)? else {
-                    return Ok(None);
-                };
-                // A subagent of a subagent runs in the turn of the first thread above them.
-                while let Some((parent, _)) = db.subagent_session(root)? {
-                    root = parent;
-                }
-                Ok::<_, trama_db::DbError>(Some((root, session)))
-            })
-            .await?;
-        Ok(found.is_some_and(|(root, session)| self.inner.subagent_stops.send(root, session)))
+        let Some(reply) = self.inner.subagent_stops.send(thread) else {
+            return Ok(false);
+        };
+        Ok(reply.await.unwrap_or(Ok(false))?)
     }
 }
