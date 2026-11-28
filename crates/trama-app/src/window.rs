@@ -22,10 +22,11 @@ use crate::sidebar_data::ThreadRow;
 use crate::style::{self, color};
 use crate::thread_store::{ThreadStore, ThreadStoreEvent};
 use crate::thread_view::ThreadView;
+use crate::user_menu::{self, UserMenuItem};
 use crate::vim_mode;
 use crate::{
-    NewEmptyThread, ResetForkIntroduction, ToggleHighlightsPanel, ToggleInbox, ToggleRightSidebar,
-    ToggleSidebar,
+    NewEmptyThread, OpenKeymap, OpenSettings, ResetForkIntroduction, ToggleHighlightsPanel,
+    ToggleInbox, ToggleRightSidebar, ToggleSidebar,
 };
 
 /// The height of the title bars, as the reference: `max(1.75 rem, 34 px)`.
@@ -645,6 +646,12 @@ impl Render for TramaWindow {
             .on_action(cx.listener(|this, _: &ResetForkIntroduction, _, cx| {
                 let settings = this.host.runtime().instance().settings();
                 crate::thread_view::set_fork_introduction(&settings, false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
+                user_menu::open(UserMenuItem::Settings, &this.host, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenKeymap, _, cx| {
+                user_menu::open(UserMenuItem::Keymap, &this.host, cx);
             }))
             .on_action(cx.listener(|this, _: &NewEmptyThread, _, cx| {
                 this.sidebar.update(cx, Sidebar::new_thread_without_project);

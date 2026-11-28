@@ -14,6 +14,10 @@ pub trait AccountProvider: std::fmt::Debug {
     /// The name shown in the sidebar footer.
     fn display_name(&self) -> String;
 
+    /// The `@handle` of the account, below the name in the account menu. Without an account,
+    /// there is none.
+    fn handle(&self) -> Option<String>;
+
     /// Whether the person can sign in. Without an account server, nobody can.
     fn can_sign_in(&self) -> bool;
 
@@ -69,6 +73,10 @@ impl LocalAccount {
 impl AccountProvider for LocalAccount {
     fn display_name(&self) -> String {
         self.name.clone()
+    }
+
+    fn handle(&self) -> Option<String> {
+        None
     }
 
     fn can_sign_in(&self) -> bool {

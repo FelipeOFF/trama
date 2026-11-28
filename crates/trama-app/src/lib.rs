@@ -28,6 +28,7 @@ pub mod thread_list;
 pub mod thread_store;
 pub mod thread_view;
 pub mod transcript;
+pub mod user_menu;
 pub mod vim_mode;
 pub mod window;
 
@@ -70,6 +71,10 @@ mod app_actions {
             ToggleHighlightsPanel,
             /// Shows the introduction of a fork again ("Reset Fork Introduction", #142).
             ResetForkIntroduction,
+            /// Opens the instance's settings, from the account menu or with ⌘, (#167).
+            OpenSettings,
+            /// Opens the key bindings, from the account menu or with ⌘/ (#167).
+            OpenKeymap,
         ]
     );
     gpui::actions!(
@@ -153,9 +158,10 @@ pub use app_actions::{
     AddProject, CancelGeneration, HighlightSelection, HighlightSelectionWithNote,
     MarkAllInboxNotificationsRead, MentionPickerCancel, MentionPickerConfirm,
     MentionPickerConfirmAndSend, MentionPickerInvoke, MentionPickerNext, MentionPickerPrev,
-    NewEmptyThread, OpenInboxNotification, OpenInteractiveShell, Quit, ResetForkIntroduction,
-    SendMessage, SendMessageToFork, ShowAllInboxNotifications, ShowUnreadInboxNotifications,
-    ToggleHighlightsPanel, ToggleInbox, ToggleRightSidebar, ToggleSidebar,
+    NewEmptyThread, OpenInboxNotification, OpenInteractiveShell, OpenKeymap, OpenSettings, Quit,
+    ResetForkIntroduction, SendMessage, SendMessageToFork, ShowAllInboxNotifications,
+    ShowUnreadInboxNotifications, ToggleHighlightsPanel, ToggleInbox, ToggleRightSidebar,
+    ToggleSidebar,
 };
 use app_actions::{
     ComposerNextMatch, ComposerPreviousMatch, ComposerSearch, ComposerSearchBackward,
@@ -222,6 +228,7 @@ pub(crate) fn bind_keys(vim: bool, cx: &mut App) {
         ));
     }
     bindings.extend(app_bindings());
+    bindings.extend(user_menu_bindings());
     bindings.extend(composer_selector_bindings());
     // Last, so ↩ in these fields does not send the draft, whatever key sends it.
     bindings.extend([
@@ -372,6 +379,22 @@ fn app_bindings() -> Vec<KeyBinding> {
     // Last, so they win in the composer while the picker has items.
     bindings.extend(picker_bindings());
     bindings
+}
+
+/// The account menu's Settings and Keymap (#167), which work with the menu closed too.
+fn user_menu_bindings() -> [KeyBinding; 2] {
+    [
+        KeyBinding::new(
+            secondary("cmd-,", "ctrl-,"),
+            OpenSettings,
+            Some("TramaWindow"),
+        ),
+        KeyBinding::new(
+            secondary("cmd-/", "ctrl-/"),
+            OpenKeymap,
+            Some("TramaWindow"),
+        ),
+    ]
 }
 
 fn composer_selector_bindings() -> [KeyBinding; 1] {

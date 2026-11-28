@@ -34,6 +34,7 @@ mod thread_menu;
 mod thread_view;
 mod transcript;
 mod transcript_details;
+mod user_menu;
 mod vim;
 mod window;
 mod work_in;

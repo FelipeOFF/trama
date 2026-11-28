@@ -46,7 +46,7 @@
 # the model selector's search with a query, and the search of Vim mode with `/`, the stars of the
 # tag manager, the project row's "…" menu as print 8, every project removed with "All projects
 # removed", "All Projects" in the filter menu, "Unpin All" of Pinned and a highlight selected with
-# the panel's keys, from
+# the panel's keys, and the account menu of the sidebar's footer (#167), from
 # sample data in a temporary instance (never
 # ~/.trama). The request comes from a turn on a local
 # fake provider, with no network.

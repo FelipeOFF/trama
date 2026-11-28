@@ -33,7 +33,7 @@ use gpui::{AnyView, ClickEvent, EventEmitter, MouseButton, Task, anchored, defer
 use tokio::sync::broadcast::error::RecvError;
 use trama_core::{MergeIndicator, ThreadId, ThreadStatus, WorkspaceId};
 use trama_runtime::WaitingOn;
-use ui::prelude::*;
+use ui::{ButtonLike, ContextMenu, PopoverMenu, PopoverMenuHandle, prelude::*};
 
 use crate::account::{AccountProvider, initials};
 use crate::attention::{self, WAITING_FOR_INPUT};
@@ -75,6 +75,9 @@ const ROW_HEIGHT: f32 = 27.0;
 const THREAD_INDENT: f32 = 30.0;
 const CHILD_INDENT: f32 = 16.0;
 const EMPTY_SIDEBAR: &str = "empty";
+
+/// How much narrower than the sidebar the account menu is, as the reference's.
+const USER_MENU_MARGIN: f32 = 10.0;
 
 /// What the person did in the sidebar that the window answers to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -190,6 +193,8 @@ pub struct Sidebar {
     /// The thread opened from "Unread", which stays there until another is opened.
     kept_unread: Option<ThreadId>,
     thread_menu: Option<context_menu::ThreadMenu>,
+    /// The account menu of the footer (#167).
+    user_menu: PopoverMenuHandle<ContextMenu>,
     project_menu: Option<projects::ProjectMenu>,
     rename: Option<context_menu::Rename>,
     project_rename: Option<projects::ProjectRename>,
@@ -241,6 +246,7 @@ impl Sidebar {
             shown_children: HashSet::new(),
             kept_unread: None,
             thread_menu: None,
+            user_menu: PopoverMenuHandle::default(),
             project_menu: None,
             rename: None,
             project_rename: None,
@@ -291,6 +297,22 @@ impl Sidebar {
     /// The sidebar's settings: the width and the folded groups.
     pub const fn settings(&self) -> &SidebarSettings {
         &self.settings
+    }
+
+    /// Whether the account menu of the footer is open (#167).
+    pub fn user_menu_open(&self) -> bool {
+        self.user_menu.is_deployed()
+    }
+
+    /// Whether the open account menu has the keyboard, so ⎋ closes it.
+    pub fn user_menu_focused(&self, window: &Window, cx: &App) -> bool {
+        self.user_menu.is_focused(window, cx)
+    }
+
+    /// Opens or closes the account menu of the footer, after this update.
+    pub fn toggle_user_menu(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = self.user_menu.clone();
+        window.defer(cx, move |window, cx| handle.toggle(window, cx));
     }
 
     /// The width the sidebar has now.
@@ -1077,19 +1099,20 @@ impl Sidebar {
             .into_any_element()
     }
 
+    /// The footer: the avatar and the name, which open the account menu (#167), and "Sign In".
     fn render_footer(&self) -> impl IntoElement {
         let name = self.account.display_name();
         let letters = initials(&name);
         let note = self.account.sign_in_note();
-        h_flex()
-            .h(px(36.))
-            .flex_none()
-            .px(px(9.))
-            .justify_between()
-            .border_t_1()
-            .border_color(color(style::BORDER))
+        let menu_width = px(self.width() - USER_MENU_MARGIN);
+        let (account, host) = (Arc::clone(&self.account), Arc::clone(&self.host));
+        // Marked while the menu is open, as the reference's.
+        let trigger = ButtonLike::new("user-menu-trigger")
+            .full_width()
+            .selected_style(ButtonStyle::Filled)
             .child(
                 h_flex()
+                    .w_full()
                     .gap_1p5()
                     .min_w_0()
                     .child(
@@ -1117,6 +1140,30 @@ impl Sidebar {
                             .min_w_0()
                             .child(Label::new(name).truncate()),
                     ),
+            );
+        h_flex()
+            .h(px(36.))
+            .flex_none()
+            .px(px(5.))
+            .gap_2()
+            .justify_between()
+            .border_t_1()
+            .border_color(color(style::BORDER))
+            .child(
+                div().flex_1().min_w_0().child(
+                    PopoverMenu::new("user-menu")
+                        .full_width(true)
+                        .anchor(gpui::Anchor::BottomLeft)
+                        .attach(gpui::Anchor::TopLeft)
+                        .offset(gpui::point(px(0.), px(-4.)))
+                        .with_handle(self.user_menu.clone())
+                        .menu(move |window, cx| {
+                            Some(crate::user_menu::build(
+                                &account, &host, menu_width, window, cx,
+                            ))
+                        })
+                        .trigger(trigger),
+                ),
             )
             .when(self.account.organization().is_none(), |this| {
                 this.child(

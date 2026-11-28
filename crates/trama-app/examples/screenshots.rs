@@ -72,8 +72,9 @@ use trama_db::Db;
 use trama_runtime::{Instance, Options, Prompt};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 74] = [
+const SCREENS: [&str; 75] = [
     "empty-state",
+    "user-menu",
     "thread",
     "composer",
     "composer-image-folded",
@@ -200,6 +201,7 @@ fn run() -> Result<()> {
     })?;
 
     save(&mut cx, window, &out.join("empty-state.png"))?;
+    user_menu_screen(&mut cx, window, &out)?;
     window.update(&mut cx, |window, _, cx| {
         window
             .sidebar()
@@ -257,6 +259,31 @@ fn run() -> Result<()> {
     for name in SCREENS {
         println!("{}", out.join(format!("{name}.png")).display());
     }
+    Ok(())
+}
+
+/// The account menu of the sidebar's footer (#167), open over the empty center.
+fn user_menu_screen(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    out: &Path,
+) -> Result<()> {
+    let toggle = |cx: &mut VisualTestAppContext| {
+        window.update(cx, |window, window_cx, cx| {
+            window
+                .sidebar()
+                .update(cx, |sidebar, cx| sidebar.toggle_user_menu(window_cx, cx));
+        })
+    };
+    toggle(cx)?;
+    wait(cx, window, |window, cx| {
+        window.sidebar().read(cx).user_menu_open()
+    })?;
+    save(cx, window, &out.join("user-menu.png"))?;
+    toggle(cx)?;
+    wait(cx, window, |window, cx| {
+        !window.sidebar().read(cx).user_menu_open()
+    })?;
     Ok(())
 }
 
