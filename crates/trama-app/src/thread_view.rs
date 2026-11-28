@@ -11,44 +11,37 @@
 //! sending removes the later messages, and ⎋ puts it back as it was. The bar below holds the
 //! thread's checkout and branch, and the send button, which turns into Stop while a turn runs.
 
-use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::{any::TypeId, ops::Range, sync::Arc};
 
 use editor::{
     Editor, EditorEvent, EditorMode, FoldPlaceholder, HighlightKey, MultiBuffer, MultiBufferOffset,
     PathKey, SelectionEffects, SizingBehavior, ToOffset as _,
-    actions::{MoveToEnd, Paste},
+    actions::MoveToEnd,
     display_map::{
         BlockContext, BlockPlacement, BlockProperties, BlockStyle, Crease, CustomBlockId,
     },
     scroll::Autoscroll,
 };
 use gpui::{
-    ClipboardEntry, ElementId, Entity, ExternalPaths, Focusable as _, FontStyle, FontWeight,
-    Global, HighlightStyle, Image, ImageFormat, KeyContext, KeystrokeEvent, MouseButton,
-    StyledText, Subscription, TextStyleRefinement, UnderlineStyle, WeakEntity, anchored, deferred,
-    img,
+    Entity, ExternalPaths, Focusable as _, FontStyle, FontWeight, Global, HighlightStyle, Image,
+    KeyContext, StyledText, Subscription, TextStyleRefinement, UnderlineStyle, WeakEntity,
 };
 use language::{Buffer, Capability, Point, language_settings::SoftWrap};
 use ui::prelude::*;
-use ui::{ContextMenu, PopoverMenu, PopoverMenuHandle};
+use ui::{ContextMenu, PopoverMenuHandle};
 
 use crate::attention::{RequestCard, usage_limit_notice};
-use crate::composer;
-use crate::composer_settings::{self, ComposerSettings, ImageDisplay, modifier_label};
-use crate::drawing::{self, DrawingKey, DrawingKind, Drawn};
+use crate::composer_settings::{self, ComposerSettings};
+use crate::drawing::{self, DrawingKind};
 use crate::highlight;
 use crate::markdown::{
     Preview, caret_line, checkout_file_url, is_web_link, link_at, preview_sections,
 };
-use crate::mention_picker::{Picker, SkillChoice};
 use crate::request_form::RequestForm;
 use crate::style::{self, color};
-use crate::terminal::{
-    InlineTerminal, InlineTerminalEvent, RUNNING_TERMINALS, TERMINAL_ROWS, ThreadTerminals,
-    ThreadTerminalsEvent,
-};
+use crate::terminal::{InlineTerminal, ThreadTerminalsEvent};
 use crate::thread_store::{STALE_EDIT, ThreadStore};
 use crate::transcript::{Action, ActionKind, Block, Document, OUTPUT_LINES, located_entries};
 use crate::{
@@ -58,34 +51,38 @@ use crate::{
 
 mod attached_projects;
 mod composer_bar;
+mod drawings;
+mod edit_prompt;
+mod images;
 mod land_menu;
 mod prefixes;
+mod send_menu;
+mod terminals;
+mod thread_menu;
 pub use attached_projects::{ADD_PROJECT_TO_THREAD, OPEN_GIT_PROJECT, REMOVE_PROJECT};
 pub use composer_bar::{
     COMPACT_NOW, COMPACTING, CONTEXT_UNAVAILABLE, HIDE_CONTEXT_BREAKDOWN, VIEW_CONTEXT_BREAKDOWN,
     breakdown_rows, tokens, usage_description, used_share,
 };
+use drawings::{Drawings, ShownDrawing, drawing_keys, render_drawing};
+pub use edit_prompt::{EDIT_WARNING, EDIT_WARNING_TITLE};
+use edit_prompt::{Editing, after};
+pub use images::UNSUPPORTED_IMAGE;
+use images::{IMAGE_ROWS, ImageState, ShownImage, THUMBNAIL_ROWS, image_source, render_image};
 pub use land_menu::{
     CREATE_MERGE_SKILL, CREATE_MERGE_SKILL_DESCRIPTION, FINDING_MERGE_SKILLS, MERGE, MERGE_CHANGES,
     MERGE_DESCRIPTION, RETRY_FINDING_MERGE_SKILLS, RUNS_MERGE_SKILL, SKILL_DISCOVERY_FAILED,
     SUBMIT_DRAFT_FIRST, WAIT_FOR_RESPONSE, merge_button,
 };
-use trama_core::{Highlight, HighlightId, MessageId};
-use trama_runtime::{NewHighlight, TerminalId};
+use prefixes::PickerState;
+use terminals::{TERMINAL_BLOCK_ROWS, TranscriptTerminals, render_terminal};
+pub use thread_menu::{HIGHLIGHT_NOTE_CONTEXT, START_REVIEW_DESCRIPTION};
+use thread_menu::{PendingNote, ThreadMenu};
 
-/// Rows of the transcript an inline terminal takes: its screen, its header and the padding.
-const TERMINAL_BLOCK_ROWS: u32 = TERMINAL_ROWS as u32 + 1;
 /// Rows taken by a rendered heading, so its larger text fits.
 const HEADING_ROWS: u32 = 2;
 /// Width of a request's card, as the column of the transcript.
 const REQUEST_WIDTH: f32 = 640.0;
-/// Width of an image at the column's width, in the draft and the transcript.
-const IMAGE_WIDTH: f32 = 560.0;
-/// Rows below the "image ⌄" label taken by the expanded image (at the 21 px prose line).
-const IMAGE_ROWS: u8 = 18;
-/// Rows below the label taken by a thumbnail, and its widest.
-const THUMBNAIL_ROWS: u8 = 6;
-const THUMBNAIL_WIDTH: f32 = 180.0;
 const PROSE_FONT: &str = ".ZedSans";
 const CODE_FONT: &str = ".ZedMono";
 const PROSE_FONT_SIZE: f32 = 15.0;
@@ -104,14 +101,6 @@ const LINK: HighlightKey = HighlightKey::ConsoleAnsiHighlight(4);
 const MUTED: HighlightKey = HighlightKey::ConsoleAnsiHighlight(5);
 /// The excerpts of the thread's highlights (#149), tinted in the transcript.
 const HIGHLIGHTED: HighlightKey = HighlightKey::ConsoleAnsiHighlight(6);
-
-/// The key context of the note typed for a new highlight.
-pub const HIGHLIGHT_NOTE_CONTEXT: &str = "HighlightNote";
-
-/// The reference's warning while the person edits an earlier prompt.
-pub const EDIT_WARNING_TITLE: &str = "You're editing an earlier message";
-pub const EDIT_WARNING: &str = "Sending this edit will remove later messages and stop any \
-in-progress response. Press Escape to cancel editing.";
 
 /// The reference's introduction of a fork (L43): the fork works in its own copy of the checkout.
 pub const FORK_INTRODUCTION_TITLE: &str = "This fork is isolated from its parent thread";
@@ -138,22 +127,6 @@ pub fn set_fork_introduction(settings_file: &std::path::Path, dismissed: bool, c
     cx.set_global(ForkIntroductionDismissed(dismissed));
     composer_settings::set_fork_introduction_acknowledged(settings_file, dismissed);
     cx.refresh_windows();
-}
-
-/// Whether the person chose "Don't show this again" on the warning of an edit. As in the
-/// reference, it lasts while the app runs.
-#[derive(Default)]
-struct EditWarningDismissed(bool);
-
-impl Global for EditWarningDismissed {}
-
-/// The earlier prompt the person edits in place.
-#[derive(Debug, Clone)]
-struct Editing {
-    message: MessageId,
-    /// Its text in the store's document.
-    range: Range<usize>,
-    original: String,
 }
 
 /// The excerpts of the document, in order: the transcript (before an edited prompt), the edited
@@ -184,19 +157,10 @@ pub struct ThreadView {
     /// The folds the person opened or closed, by key.
     toggled: HashMap<String, bool>,
     request_forms: HashMap<u64, Entity<RequestForm>>,
-    /// The images of the draft and the transcript, by the source of their line.
-    images: HashMap<String, Arc<Image>>,
-    /// The images of the thread being read from their assets.
-    loading: HashSet<String>,
-    pending_image_saves: usize,
-    send_after_image_save: Option<DraftSend>,
-    /// The images the person folded or unfolded, by source; the others follow the setting.
-    folded: HashMap<String, HashMap<usize, bool>>,
-    image_display: ImageDisplay,
+    /// The images of the draft and the transcript.
+    images: ImageState,
     /// The Mermaid diagrams and the formulas of the document (#148), drawn or being drawn.
-    drawings: HashMap<DrawingKey, Drawn>,
-    /// The occurrences of each diagram source the person switched to Source.
-    drawing_sources: HashMap<String, HashSet<usize>>,
+    drawings: Drawings,
     paste_attachment_chars: usize,
     blocks: Vec<CustomBlockId>,
     /// The text and caret line of the last markdown pass, so a pass runs only on a change.
@@ -208,36 +172,18 @@ pub struct ThreadView {
     thread_menu: Option<ThreadMenu>,
     /// The thread's inline terminals (#146), the ones the transcript shows and the composer bar's
     /// menu of them.
-    terminals: Entity<ThreadTerminals>,
-    inline_terminals: Vec<TerminalId>,
-    terminal_blocks: HashMap<TerminalId, CustomBlockId>,
-    terminal_events: HashMap<TerminalId, Subscription>,
-    terminal_menu: PopoverMenuHandle<ContextMenu>,
+    terminals: TranscriptTerminals,
     /// The menu of "Add Project to Thread" (#150).
     add_project_menu: PopoverMenuHandle<ContextMenu>,
     /// The menu of the Merge button in the title strip (#153).
     merge_menu: PopoverMenuHandle<ContextMenu>,
     /// The composer bar's ring, model and runner menus (#151).
     bar: composer_bar::BarMenus,
-    /// The `@` or `/` picker of the word at the caret (#147), and the start of a word whose
-    /// picker the person closed.
-    picker: Option<Picker>,
-    picker_dismissed: Option<usize>,
-    picker_scroll: gpui::ScrollHandle,
-    picker_file_search: Option<gpui::Task<()>>,
-    /// The skills the person can invoke, read for the current picker.
-    skills: Option<Vec<SkillChoice>>,
-    picker_skills_load: Option<gpui::Task<()>>,
+    /// The `@` or `/` picker of the word at the caret (#147).
+    picker: PickerState,
     /// The highlight that waits for the note the person types (#149).
     pending_note: Option<PendingNote>,
     _subscriptions: Vec<Subscription>,
-}
-
-/// A highlight with a note, while the person types the note.
-struct PendingNote {
-    highlight: NewHighlight,
-    editor: Entity<Editor>,
-    position: gpui::Point<Pixels>,
 }
 
 #[derive(Clone, Copy)]
@@ -246,25 +192,6 @@ enum DraftSend {
     Now,
     Fork,
 }
-
-/// The transcript's context menu: where it opened, the selected message and the selected excerpt,
-/// captured before a refresh.
-#[derive(Debug, Clone)]
-struct ThreadMenu {
-    target: Option<ForkTarget>,
-    link: Option<String>,
-    position: gpui::Point<Pixels>,
-    selection: Option<NewHighlight>,
-}
-
-#[derive(Debug, Clone, Copy)]
-enum ForkTarget {
-    Message(MessageId),
-    Latest,
-}
-
-/// The reference's description of "Start Review".
-pub const START_REVIEW_DESCRIPTION: &str = "Creates a fork that walks through the changes.";
 
 impl std::fmt::Debug for ThreadView {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -319,10 +246,8 @@ impl ThreadView {
                 cx.notify();
             }),
             cx.on_release_in(window, |this, window, cx| {
-                for drawn in this.drawings.drain().map(|(_, drawn)| drawn) {
-                    if let Drawn::Ready(image) = drawn {
-                        cx.drop_image(image, Some(window));
-                    }
+                for image in this.drawings.release_all() {
+                    cx.drop_image(image, Some(window));
                 }
             }),
             Self::intercept_edits(cx),
@@ -341,14 +266,8 @@ impl ThreadView {
             editing: None,
             toggled: HashMap::new(),
             request_forms: HashMap::new(),
-            images: HashMap::new(),
-            loading: HashSet::new(),
-            pending_image_saves: 0,
-            send_after_image_save: None,
-            folded: HashMap::new(),
-            image_display: composer.image_display,
-            drawings: HashMap::new(),
-            drawing_sources: HashMap::new(),
+            images: ImageState::new(composer.image_display),
+            drawings: Drawings::default(),
             paste_attachment_chars: composer.paste_attachment_chars,
             blocks: Vec::new(),
             rendered: None,
@@ -356,20 +275,11 @@ impl ThreadView {
             send_with_modifier: composer.send_with_modifier,
             send_menu_open: false,
             thread_menu: None,
-            terminals,
-            inline_terminals: Vec::new(),
-            terminal_blocks: HashMap::new(),
-            terminal_events: HashMap::new(),
-            terminal_menu: PopoverMenuHandle::default(),
+            terminals: TranscriptTerminals::new(terminals),
             add_project_menu: PopoverMenuHandle::default(),
             merge_menu: PopoverMenuHandle::default(),
             bar: composer_bar::BarMenus::default(),
-            picker: None,
-            picker_dismissed: None,
-            picker_scroll: gpui::ScrollHandle::new(),
-            picker_file_search: None,
-            skills: None,
-            picker_skills_load: None,
+            picker: PickerState::new(),
             pending_note: None,
             _subscriptions: subscriptions,
         };
@@ -414,11 +324,6 @@ impl ThreadView {
         self.render_markdown(window, cx);
     }
 
-    /// Gives the image a name the draft's markdown can show, as `![image](name)`.
-    pub fn add_image(&mut self, name: &str, image: Arc<Image>) {
-        self.images.insert(name.to_owned(), image);
-    }
-
     /// The whole transcript: the old messages and the draft, as one document.
     pub fn transcript_text(&self, cx: &App) -> String {
         self.editor.read(cx).text(cx)
@@ -449,24 +354,6 @@ impl ThreadView {
         });
     }
 
-    /// The earlier prompt the person edits in place, if she edits one.
-    pub fn edited_message(&self) -> Option<MessageId> {
-        self.editing.as_ref().map(|editing| editing.message)
-    }
-
-    /// The text of the prompt the person edits, as she has it now.
-    pub fn edited_text(&self, cx: &App) -> Option<String> {
-        self.editing.as_ref().map(|_| self.edited.read(cx).text())
-    }
-
-    /// Whether the view shows the warning of an edit of an earlier prompt.
-    pub fn shows_edit_warning(&self, cx: &App) -> bool {
-        self.editing.is_some()
-            && !cx
-                .try_global::<EditWarningDismissed>()
-                .is_some_and(|dismissed| dismissed.0)
-    }
-
     /// Whether the view shows the introduction of a fork: the thread is a fork, and the person
     /// has not dismissed it.
     pub fn shows_fork_introduction(&self, cx: &App) -> bool {
@@ -480,153 +367,6 @@ impl ThreadView {
     pub fn dismiss_fork_introduction(&mut self, cx: &mut Context<Self>) {
         set_fork_introduction(&self.settings_file, true, cx);
         cx.notify();
-    }
-
-    /// Hides the warning of an edit while the app runs, as "Don't show this again".
-    pub fn dismiss_edit_warning(&mut self, cx: &mut Context<Self>) {
-        cx.set_global(EditWarningDismissed(true));
-        cx.notify();
-    }
-
-    /// Starts editing the earlier prompt in place, with the caret where it was. A message the
-    /// transcript does not show as an editable prompt is left alone.
-    pub fn edit_prompt(&mut self, message: MessageId, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editing.is_some() || self.pending_image_saves > 0 {
-            return;
-        }
-        let Some(prompt) = self
-            .document
-            .prompts
-            .iter()
-            .find(|prompt| prompt.message == message)
-            .cloned()
-        else {
-            return;
-        };
-        let selections = self.selection_offsets(cx);
-        let text = self.document.text.clone();
-        let range = prompt.range;
-        self.history.update(cx, |history, cx| {
-            history.set_text(before(&text, &range), cx)
-        });
-        let original = text[range.clone()].to_owned();
-        self.edited
-            .update(cx, |edited, cx| edited.set_text(original.as_str(), cx));
-        self.tail
-            .update(cx, |tail, cx| tail.set_text(after(&text, &range), cx));
-        self.editing = Some(Editing {
-            message,
-            range,
-            original,
-        });
-        self.set_excerpts(cx);
-        // The document reads as before, so the offsets of the caret hold.
-        self.editor.update(cx, |editor, cx| {
-            editor.change_selections(SelectionEffects::default(), window, cx, |selections_| {
-                selections_.select_ranges(selections);
-            });
-        });
-        self.rendered = None;
-        self.render_markdown(window, cx);
-        self.paint_highlights(cx);
-        cx.notify();
-    }
-
-    /// Gives up the edit of the earlier prompt: the transcript reads as it was.
-    pub fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editing) = self.editing.take() else {
-            return;
-        };
-        let text = self.document.text.clone();
-        self.history
-            .update(cx, |history, cx| history.set_text(text.as_str(), cx));
-        self.edited.update(cx, |edited, cx| edited.set_text("", cx));
-        self.tail.update(cx, |tail, cx| tail.set_text("", cx));
-        self.set_excerpts(cx);
-        let at = MultiBufferOffset(editing.range.end);
-        self.editor.update(cx, |editor, cx| {
-            editor.change_selections(SelectionEffects::default(), window, cx, |selections| {
-                selections.select_ranges([at..at]);
-            });
-        });
-        self.rendered = None;
-        self.render_markdown(window, cx);
-        self.paint_highlights(cx);
-        cx.notify();
-    }
-
-    /// Sends the edited prompt in place of the earlier one; an edit that changed nothing just
-    /// ends, and an empty one is not sent.
-    fn send_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editing) = &self.editing else {
-            return;
-        };
-        let text = self.edited.read(cx).text().trim().to_owned();
-        if text.is_empty() {
-            return;
-        }
-        let message = editing.message;
-        let unchanged = text == editing.original.trim();
-        self.cancel_edit(window, cx);
-        if unchanged {
-            return;
-        }
-        self.store
-            .update(cx, |store, cx| store.edit(message, text, cx));
-        self.editor
-            .update(cx, |editor, cx| editor.move_to_end(&MoveToEnd, window, cx));
-    }
-
-    /// Starts editing an earlier prompt when the person types in it, before the keystroke reaches
-    /// the editor, which then edits the prompt's own buffer.
-    fn intercept_edits(cx: &mut Context<Self>) -> Subscription {
-        let view = cx.entity().downgrade();
-        cx.intercept_keystrokes(move |event, window, cx| {
-            if !edits_text(event) {
-                return;
-            }
-            view.update(cx, |view, cx| {
-                if view.editing.is_some() || !view.editor.focus_handle(cx).is_focused(window) {
-                    return;
-                }
-                if opens_shell(event) && view.caret_at_draft_line_start(cx) {
-                    cx.stop_propagation();
-                    view.open_terminal(cx);
-                    return;
-                }
-                // In Vim, a printable key can be a command instead of text input.
-                if crate::vim_mode::enabled(cx)
-                    && view.editor.update(cx, |editor, cx| {
-                        !matches!(
-                            editor
-                                .key_context(window, cx)
-                                .get("vim_mode")
-                                .map(AsRef::as_ref),
-                            None | Some("insert" | "replace")
-                        )
-                    })
-                {
-                    return;
-                }
-                let selections = view.selection_offsets(cx);
-                let history = view.document.text.len();
-                let prompt = selections.first().and_then(|first| {
-                    let prompt = view.document.prompt_at(first.start.0)?;
-                    selections
-                        .iter()
-                        .all(|range| {
-                            range.start.0 >= prompt.range.start
-                                && range.end.0 <= prompt.range.end
-                                && range.end.0 <= history
-                        })
-                        .then_some(prompt.message)
-                });
-                if let Some(message) = prompt {
-                    view.edit_prompt(message, window, cx);
-                }
-            })
-            .ok();
-        })
     }
 
     fn selection_offsets(&self, cx: &App) -> Vec<Range<MultiBufferOffset>> {
@@ -646,32 +386,9 @@ impl ThreadView {
             .collect()
     }
 
-    /// The transcript as the view shows it: the store's, with the edited prompt's text in place.
-    fn shown(&self, cx: &App) -> Document {
-        match &self.editing {
-            Some(editing) => self
-                .document
-                .with_prompt_text(&editing.range, &self.edited.read(cx).text()),
-            None => self.document.clone(),
-        }
-    }
-
-    /// The thread's inline terminals (#146).
-    pub const fn terminals(&self) -> &Entity<ThreadTerminals> {
-        &self.terminals
-    }
-
     /// Moves the focus to the composer, as a click on it does.
     pub fn focus_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.editor.focus_handle(cx), cx);
-    }
-
-    /// Opens a shell in the transcript ("Create Inline Terminal", or `!` at the start of a
-    /// composer line), which takes the focus once it runs.
-    pub fn open_terminal(&mut self, cx: &mut Context<Self>) {
-        self.thread_menu = None;
-        self.terminals.update(cx, ThreadTerminals::open);
-        cx.notify();
     }
 
     /// Whether the caret is at the start of a line of the draft, with nothing selected: where
@@ -693,238 +410,9 @@ impl ThreadView {
             .is_some_and(|before| before.is_empty() || before.ends_with('\n'))
     }
 
-    /// Follows the thread's terminals: the transcript shows the inline ones, and the focus goes
-    /// back to the composer when one releases it.
-    fn sync_terminals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.terminal_menu.is_deployed() && self.terminals.read(cx).running(cx).is_empty() {
-            self.terminal_menu.hide(cx);
-        }
-        let terminals = self.terminals.read(cx);
-        let all: Vec<Entity<InlineTerminal>> = terminals.all().to_vec();
-        let inline: Vec<TerminalId> = terminals
-            .inline(cx)
-            .iter()
-            .map(|terminal| terminal.read(cx).id())
-            .collect();
-        self.terminal_events
-            .retain(|id, _| all.iter().any(|terminal| terminal.read(cx).id() == *id));
-        for terminal in all {
-            let id = terminal.read(cx).id();
-            if self.inline_terminals.contains(&id)
-                && !inline.contains(&id)
-                && terminal.focus_handle(cx).is_focused(window)
-            {
-                self.focus_composer(window, cx);
-            }
-            if self.terminal_events.contains_key(&id) {
-                continue;
-            }
-            let subscription =
-                cx.subscribe_in(
-                    &terminal,
-                    window,
-                    |this, _, event, window, cx| match event {
-                        InlineTerminalEvent::Released => {
-                            window.focus(&this.editor.focus_handle(cx), cx);
-                            cx.notify();
-                        }
-                    },
-                );
-            self.terminal_events.insert(id, subscription);
-        }
-        if inline != self.inline_terminals {
-            self.inline_terminals = inline;
-            self.rendered = None;
-            self.render_markdown(window, cx);
-        }
-        cx.notify();
-    }
-
-    /// Whether the composer bar's menu of the thread's terminals is open.
-    pub fn terminal_menu_open(&self) -> bool {
-        self.terminal_menu.is_deployed()
-    }
-
-    /// Opens or closes the composer bar's menu of the thread's terminals.
-    pub fn toggle_terminal_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.terminal_menu.toggle(window, cx);
-    }
-
-    /// "Bring Inline": the terminal comes back to the transcript and takes the focus.
-    pub fn bring_terminal_inline(
-        &mut self,
-        id: TerminalId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.terminals.update(cx, |terminals, cx| {
-            terminals.set_background(id, false, cx);
-        });
-        self.sync_terminals(window, cx);
-        self.focus_terminal(id, window, cx);
-    }
-
-    /// "Scroll to Terminal": the transcript shows the terminal, which takes the focus.
-    pub fn focus_terminal(&mut self, id: TerminalId, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(&block) = self.terminal_blocks.get(&id)
-            && let Some(terminal) = self.terminals.read(cx).terminal(id, cx)
-        {
-            self.editor.update(cx, |editor, cx| {
-                if let Some(row) = editor.row_for_block(block, cx) {
-                    let mut position = editor.scroll_position(cx);
-                    position.y = f64::from(row.0);
-                    editor.set_scroll_position(position, window, cx);
-                }
-            });
-            window.focus(&terminal.focus_handle(cx), cx);
-        }
-        cx.notify();
-    }
-
-    /// "Stop Process".
-    pub fn stop_terminal(&mut self, id: TerminalId, cx: &mut Context<Self>) {
-        self.terminals.read(cx).stop(id);
-    }
-
-    /// "Stop All Terminals".
-    pub fn stop_all_terminals(&mut self, cx: &mut Context<Self>) {
-        self.terminals.read(cx).stop_all();
-    }
-
     /// Whether ⌘↩ sends and ↩ breaks the line, or ↩ sends.
     pub const fn sends_with_modifier(&self) -> bool {
         self.send_with_modifier
-    }
-
-    /// Whether the image of the line with the source is folded under its "image ⌄" label: as
-    /// the person left it, or as `thread_layout.image_display` says.
-    pub fn image_folded(&self, source: &str) -> bool {
-        self.image_occurrence_folded(source, 0)
-    }
-
-    fn image_occurrence_folded(&self, source: &str, occurrence: usize) -> bool {
-        self.folded
-            .get(source)
-            .and_then(|folded| folded.get(&occurrence))
-            .copied()
-            .unwrap_or(self.image_display == ImageDisplay::Collapsed)
-    }
-
-    /// Folds or unfolds the image of the line with the source under its "image ⌄" label.
-    pub fn toggle_image(&mut self, source: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.toggle_image_occurrence(source, 0, window, cx);
-    }
-
-    fn toggle_image_occurrence(
-        &mut self,
-        source: &str,
-        occurrence: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let folded = !self.image_occurrence_folded(source, occurrence);
-        self.folded
-            .entry(source.to_owned())
-            .or_default()
-            .insert(occurrence, folded);
-        self.rendered = None;
-        self.render_markdown(window, cx);
-        cx.notify();
-    }
-
-    /// Pastes into the draft (L40): an image becomes an asset of the thread with its line, and a
-    /// text from the size of `composer.paste_attachment_chars` becomes an attachment. Anything
-    /// else, or a paste outside the draft, goes on to the editor.
-    fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editing.is_some() || self.caret_in_draft(cx).is_none() {
-            return;
-        }
-        let Some(item) = cx.read_from_clipboard() else {
-            return;
-        };
-        let mut images = Vec::new();
-        for entry in item.entries() {
-            match entry {
-                ClipboardEntry::Image(image) => {
-                    images.push((image.bytes.clone(), image.format));
-                }
-                ClipboardEntry::ExternalPaths(paths) => {
-                    images.extend(paths.paths().iter().filter_map(|path| image_file(path)));
-                }
-                ClipboardEntry::String(_) => {}
-            }
-        }
-        if !images.is_empty() {
-            cx.stop_propagation();
-            for (bytes, format) in images {
-                self.attach_image(bytes, format, window, cx);
-            }
-            return;
-        }
-        let pasted = item
-            .text()
-            .and_then(|text| composer::pasted(&text, self.paste_attachment_chars));
-        if let Some(attachment) = pasted {
-            cx.stop_propagation();
-            let line = self.store.update(cx, |store, _| {
-                let id = store.add_attachment(attachment.clone());
-                composer::attachment_line(&id, &attachment)
-            });
-            self.insert_line(&line, window, cx);
-        }
-    }
-
-    /// Takes the image files dropped on the thread into the draft, as a paste of them.
-    pub fn drop_paths(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
-        if self.editing.is_some() {
-            return;
-        }
-        for (bytes, format) in paths.iter().filter_map(|path| image_file(path)) {
-            self.attach_image(bytes, format, window, cx);
-        }
-    }
-
-    /// Keeps the image as an asset of the thread, then puts its line in the draft.
-    fn attach_image(
-        &mut self,
-        bytes: Vec<u8>,
-        format: ImageFormat,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(media_type) = composer::media_type(&format!("image.{}", format.extension()))
-        else {
-            self.store
-                .update(cx, |store, cx| store.report(UNSUPPORTED_IMAGE, cx));
-            return;
-        };
-        self.pending_image_saves += 1;
-        let image = Arc::new(Image::from_bytes(format, bytes.clone()));
-        let saved = self.store.read(cx).save_image(bytes, media_type);
-        cx.spawn_in(window, async move |this, cx| {
-            let saved = saved.await;
-            this.update_in(cx, |this, window, cx| {
-                this.pending_image_saves -= 1;
-                match flatten(saved) {
-                    Ok(block) => {
-                        let line = composer::image_line(&block.asset);
-                        this.images.insert(asset_source(&block.asset), image);
-                        this.insert_line(&line, window, cx);
-                    }
-                    Err(error) => {
-                        this.send_after_image_save = None;
-                        this.store.update(cx, |store, cx| store.report(&error, cx));
-                    }
-                }
-                if this.pending_image_saves == 0
-                    && let Some(send) = this.send_after_image_save.take()
-                {
-                    this.submit_draft(send, window, cx);
-                }
-            })
-            .ok();
-        })
-        .detach();
     }
 
     /// Puts the line in the draft at the caret, on a line of its own, or at the draft's end when
@@ -945,139 +433,6 @@ impl ThreadView {
         self.rendered = None;
         self.render_markdown(window, cx);
         cx.notify();
-    }
-
-    /// Reads the thread's images that the document shows and the view does not have yet.
-    fn load_images(&mut self, sources: Vec<String>, window: &Window, cx: &Context<Self>) {
-        for source in sources {
-            let Some(asset) = source.strip_prefix(composer::ASSET_SCHEME) else {
-                continue;
-            };
-            if self.images.contains_key(&source) || !self.loading.insert(source.clone()) {
-                continue;
-            }
-            let format = composer::media_type(asset).and_then(ImageFormat::from_mime_type);
-            let read = self.store.read(cx).read_image(asset.to_owned());
-            cx.spawn_in(window, async move |this, cx| {
-                let read = flatten(read.await);
-                this.update_in(cx, |this, window, cx| match (read, format) {
-                    (Ok(bytes), Some(format)) => {
-                        this.images
-                            .insert(source, Arc::new(Image::from_bytes(format, bytes)));
-                        this.rendered = None;
-                        this.render_markdown(window, cx);
-                        cx.notify();
-                    }
-                    (Err(error), _) => {
-                        tracing::warn!(%error, "an image of the thread could not be read");
-                    }
-                    (Ok(_), None) => {}
-                })
-                .ok();
-            })
-            .detach();
-        }
-    }
-
-    /// Draws the diagrams and formulas the document shows, and lets go of the ones it no longer
-    /// shows.
-    fn draw(&mut self, keys: HashSet<DrawingKey>, window: &mut Window, cx: &mut Context<Self>) {
-        self.drawings.retain(|key, drawn| {
-            if keys.contains(key) {
-                return true;
-            }
-            if let Drawn::Ready(image) = drawn {
-                cx.drop_image(image.clone(), Some(window));
-            }
-            false
-        });
-        let missing: Vec<DrawingKey> = keys
-            .into_iter()
-            .filter(|key| !self.drawings.contains_key(key))
-            .collect();
-        if missing.is_empty() {
-            return;
-        }
-        let theme = drawing::mermaid_theme(cx);
-        for key in missing {
-            let job = key.clone();
-            let renderer = cx.svg_renderer();
-            let theme = theme.clone();
-            let task = cx.spawn_in(window, async move |this, cx| {
-                let key = job.clone();
-                let drawn = cx
-                    .background_spawn(async move {
-                        // A source the renderers choke on is shown as code, not a crash.
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            drawing::svg(&job, &theme)
-                                .and_then(|svg| drawing::rasterize(&renderer, &svg))
-                        }))
-                        .unwrap_or_else(|_| Err("the renderer panicked".to_owned()))
-                    })
-                    .await;
-                this.update_in(cx, |this, window, cx| {
-                    let drawn = match drawn {
-                        Ok(image) => Drawn::Ready(image),
-                        Err(error) => {
-                            tracing::debug!(%error, kind = ?key.kind, "a drawing did not render");
-                            Drawn::Failed
-                        }
-                    };
-                    if let Some(slot) = this.drawings.get_mut(&key) {
-                        *slot = drawn;
-                        this.rendered = None;
-                        this.render_markdown(window, cx);
-                        cx.notify();
-                    }
-                })
-                .ok();
-            });
-            self.drawings.insert(key, Drawn::Pending { _task: task });
-        }
-    }
-
-    /// How many diagrams and formulas of the document are still being drawn.
-    pub fn pending_drawings(&self) -> usize {
-        self.drawings
-            .values()
-            .filter(|drawn| matches!(drawn, Drawn::Pending { .. }))
-            .count()
-    }
-
-    /// Switches a diagram between its drawing ("Preview") and its source ("Source").
-    pub fn show_drawing_source(
-        &mut self,
-        source: &str,
-        show: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.show_drawing_occurrence_source(source, 0, show, window, cx);
-    }
-
-    fn show_drawing_occurrence_source(
-        &mut self,
-        source: &str,
-        occurrence: usize,
-        show: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let changed = if show {
-            self.drawing_sources
-                .entry(source.to_owned())
-                .or_default()
-                .insert(occurrence)
-        } else {
-            self.drawing_sources
-                .get_mut(source)
-                .is_some_and(|shown| shown.remove(&occurrence))
-        };
-        if changed {
-            self.rendered = None;
-            self.render_markdown(window, cx);
-            cx.notify();
-        }
     }
 
     /// Opens or folds the thinking or the group of actions with the key.
@@ -1113,8 +468,8 @@ impl ThreadView {
     }
 
     fn submit_draft(&mut self, send: DraftSend, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pending_image_saves > 0 {
-            self.send_after_image_save = Some(send);
+        if self.images.saving() {
+            self.images.send_after_saves(send);
             return;
         }
         let text = self.take_draft(window, cx);
@@ -1165,26 +520,6 @@ impl ThreadView {
         }
     }
 
-    /// Chooses the send keys and keeps the choice in the settings.
-    pub fn set_send_with_modifier(
-        &mut self,
-        value: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.send_with_modifier = value;
-        self.send_menu_open = false;
-        composer_settings::set_send_with_modifier(&self.settings_file, value);
-        window.focus(&self.editor.focus_handle(cx), cx);
-        cx.notify();
-    }
-
-    /// Opens or closes the menu of the send keys, as a right click on the send button does.
-    pub fn toggle_send_menu(&mut self, cx: &mut Context<Self>) {
-        self.send_menu_open = !self.send_menu_open;
-        cx.notify();
-    }
-
     /// Send to Fork (L39): sends the draft to a new fork of the thread, which opens; with an empty
     /// draft, the fork opens with no new message. It does nothing while the person edits an
     /// earlier prompt.
@@ -1195,323 +530,6 @@ impl ThreadView {
         }
         self.submit_draft(DraftSend::Fork, window, cx);
         cx.notify();
-    }
-
-    /// Activates Fork Thread for the message selected by the open transcript menu.
-    pub fn fork_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(target) = self.thread_menu.take().and_then(|menu| menu.target) else {
-            return;
-        };
-        let message = match target {
-            ForkTarget::Message(id) => Some(id),
-            ForkTarget::Latest => None,
-        };
-        self.store.update(cx, |store, cx| store.fork(message, cx));
-        window.focus(&self.editor.focus_handle(cx), cx);
-        cx.notify();
-    }
-
-    /// Start Review (L32): opens a fork that walks through the thread's changes.
-    pub fn start_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.thread_menu = None;
-        if !self.store.read(cx).can_start_review() {
-            return;
-        }
-        self.store.update(cx, ThreadStore::start_review);
-        window.focus(&self.editor.focus_handle(cx), cx);
-        cx.notify();
-    }
-
-    /// Whether the transcript's context menu is open.
-    pub const fn thread_menu_open(&self) -> bool {
-        self.thread_menu.is_some()
-    }
-
-    /// Opens the transcript's context menu at the position, acting on the offset, as a right click
-    /// on the transcript does.
-    pub fn open_thread_menu(
-        &mut self,
-        offset: usize,
-        position: gpui::Point<Pixels>,
-        cx: &mut Context<Self>,
-    ) {
-        let selected = self.selected_range(cx);
-        self.show_thread_menu(offset, selected, position, cx);
-    }
-
-    /// Opens the transcript's menu with the selection the editor has, which a right click passes
-    /// along while the editor is busy with the click.
-    fn show_thread_menu(
-        &mut self,
-        offset: usize,
-        selected: Range<usize>,
-        position: gpui::Point<Pixels>,
-        cx: &mut Context<Self>,
-    ) {
-        self.send_menu_open = false;
-        let target = if self.editing.is_some() {
-            None
-        } else if self.document.text.is_empty() || offset > self.document.text.len() {
-            Some(ForkTarget::Latest)
-        } else {
-            self.document.message_at(offset).map(ForkTarget::Message)
-        };
-        let selection = self.highlight_of(selected);
-        let link = link_at(&self.document.text, offset).map(str::to_owned);
-        self.thread_menu = Some(ThreadMenu {
-            target,
-            link,
-            position,
-            selection,
-        });
-        cx.notify();
-    }
-
-    /// Selects the range of the transcript, as dragging over it does.
-    pub fn select_transcript(
-        &mut self,
-        range: Range<usize>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let range = MultiBufferOffset(range.start)..MultiBufferOffset(range.end);
-        self.editor.update(cx, |editor, cx| {
-            editor.change_selections(
-                SelectionEffects::scroll(Autoscroll::center()),
-                window,
-                cx,
-                |selections| selections.select_ranges([range]),
-            );
-        });
-    }
-
-    /// Where the newest selection of the document is.
-    pub fn selected_range(&self, cx: &App) -> Range<usize> {
-        let editor = self.editor.read(cx);
-        let snapshot = editor.buffer().read(cx).snapshot(cx);
-        let selection = editor.selections.newest_anchor();
-        selection.start.to_offset(&snapshot).0..selection.end.to_offset(&snapshot).0
-    }
-
-    /// The text the newest selection of the document holds.
-    pub fn selected_text(&self, cx: &App) -> String {
-        let snapshot = self.editor.read(cx).buffer().read(cx).snapshot(cx);
-        snapshot
-            .text()
-            .get(self.selected_range(cx))
-            .unwrap_or_default()
-            .to_owned()
-    }
-
-    /// The trimmed selection, when it falls entirely within a recorded message and no edit is open.
-    fn highlight_of(&self, Range { start, end }: Range<usize>) -> Option<NewHighlight> {
-        if self.editing.is_some() {
-            return None;
-        }
-        let selected = self.document.text.get(start..end)?;
-        let excerpt = selected.trim();
-        if excerpt.is_empty() {
-            return None;
-        }
-        let start = start + (selected.len() - selected.trim_start().len());
-        let (message, offset) = self
-            .document
-            .highlight_anchor(start..start + excerpt.len())?;
-        Some(NewHighlight {
-            message,
-            excerpt: excerpt.to_owned(),
-            offset,
-            note: None,
-        })
-    }
-
-    /// Whether the transcript's menu offers to highlight the selection.
-    pub fn thread_menu_highlights(&self) -> bool {
-        self.thread_menu
-            .as_ref()
-            .is_some_and(|menu| menu.selection.is_some())
-    }
-
-    /// "Highlight Selection": keeps the selected excerpt as a highlight of the thread.
-    pub fn highlight_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(highlight) = self.take_selection(cx) {
-            self.store
-                .update(cx, |store, cx| store.add_highlight(highlight, cx));
-        }
-        window.focus(&self.editor.focus_handle(cx), cx);
-        cx.notify();
-    }
-
-    /// "Highlight Selection With Note": asks for the note, and keeps the excerpt with it once
-    /// the person confirms; ⎋ keeps nothing.
-    pub fn highlight_selection_with_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let position = self
-            .thread_menu
-            .as_ref()
-            .map_or_else(|| window.mouse_position(), |menu| menu.position);
-        let Some(highlight) = self.take_selection(cx) else {
-            cx.notify();
-            return;
-        };
-        let editor = cx.new(|cx| {
-            let mut editor = Editor::single_line(window, cx);
-            editor.set_placeholder_text("Add a note", window, cx);
-            editor
-        });
-        window.focus(&editor.focus_handle(cx), cx);
-        self.pending_note = Some(PendingNote {
-            highlight,
-            editor,
-            position,
-        });
-        cx.notify();
-    }
-
-    /// Whether the view asks for the note of a new highlight.
-    pub const fn asks_highlight_note(&self) -> bool {
-        self.pending_note.is_some()
-    }
-
-    /// Replaces the note typed for the new highlight, as if the person typed it.
-    pub fn set_highlight_note(&mut self, note: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(pending) = &self.pending_note {
-            pending
-                .editor
-                .update(cx, |editor, cx| editor.set_text(note, window, cx));
-        }
-    }
-
-    /// Keeps the new highlight with the note typed, as ↩ in the note does.
-    pub fn confirm_highlight_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(pending) = self.pending_note.take() else {
-            return;
-        };
-        let note = pending.editor.read(cx).text(cx);
-        let highlight = NewHighlight {
-            note: Some(note),
-            ..pending.highlight
-        };
-        self.store
-            .update(cx, |store, cx| store.add_highlight(highlight, cx));
-        window.focus(&self.editor.focus_handle(cx), cx);
-        cx.notify();
-    }
-
-    /// Drops the new highlight that waits for its note, as ⎋ in the note does.
-    pub fn cancel_highlight_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.pending_note = None;
-        window.focus(&self.editor.focus_handle(cx), cx);
-        cx.notify();
-    }
-
-    /// The excerpt the open menu captured, or else the selection now; the menu closes.
-    fn take_selection(&mut self, cx: &App) -> Option<NewHighlight> {
-        match self.thread_menu.take() {
-            Some(menu) => menu.selection,
-            None => self.highlight_of(self.selected_range(cx)),
-        }
-    }
-
-    /// Selects and scrolls to the saved excerpt, expanding its message's folds if needed.
-    pub fn reveal_highlight(
-        &mut self,
-        highlight: HighlightId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.editing.is_some() {
-            return;
-        }
-        let highlight = self
-            .store
-            .read(cx)
-            .highlights()
-            .iter()
-            .find(|kept| kept.id == highlight)
-            .cloned();
-        let Some(kept) = highlight else {
-            return;
-        };
-        let range = self
-            .document
-            .locate(kept.message, &kept.excerpt, kept.offset)
-            .or_else(|| self.expand_highlight(&kept, window, cx));
-        let Some(range) = range else {
-            return;
-        };
-        self.select_transcript(range, window, cx);
-        window.focus(&self.editor.focus_handle(cx), cx);
-        cx.notify();
-    }
-
-    fn expand_highlight(
-        &mut self,
-        kept: &Highlight,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<Range<usize>> {
-        let mut folds = self.document.closed_folds(kept.message).peekable();
-        folds.peek()?;
-        let mut toggled = self.toggled.clone();
-        toggled.extend(folds.map(|key| (key.to_owned(), true)));
-        let entries = located_entries(&self.store.read(cx).turns());
-        let expanded = Document::with_messages(&entries, &toggled, &[], &[]);
-        let range = expanded.locate(kept.message, &kept.excerpt, kept.offset)?;
-        self.toggled = toggled;
-        self.sync_history(window, cx);
-        Some(range)
-    }
-
-    /// Tints the excerpts of the thread's highlights in the transcript.
-    fn paint_highlights(&self, cx: &mut Context<Self>) {
-        let ranges: Vec<Range<usize>> = if self.editing.is_some() {
-            Vec::new()
-        } else {
-            self.store
-                .read(cx)
-                .highlights()
-                .iter()
-                .filter_map(|kept| {
-                    self.document
-                        .locate(kept.message, &kept.excerpt, kept.offset)
-                })
-                .collect()
-        };
-        self.editor.update(cx, |editor, cx| {
-            editor.clear_highlights(HIGHLIGHTED, cx);
-            if ranges.is_empty() {
-                return;
-            }
-            let snapshot = editor.buffer().read(cx).snapshot(cx);
-            let anchors = ranges
-                .iter()
-                .map(|range| {
-                    snapshot.anchor_after(MultiBufferOffset(range.start))
-                        ..snapshot.anchor_before(MultiBufferOffset(range.end))
-                })
-                .collect();
-            editor.highlight_text(HIGHLIGHTED, anchors, highlighted_style(), cx);
-        });
-    }
-
-    /// A right click on the transcript opens the view's own menu instead of the editor's.
-    fn set_thread_menu(&self, cx: &mut Context<Self>) {
-        let view = cx.entity().downgrade();
-        self.editor.update(cx, |editor, _| {
-            editor.set_custom_context_menu(move |editor, point, window, cx| {
-                let offset = point.to_offset(&editor.display_snapshot(cx), language::Bias::Left);
-                let position = window.mouse_position();
-                let snapshot = editor.buffer().read(cx).snapshot(cx);
-                let selection = editor.selections.newest_anchor();
-                let selected =
-                    selection.start.to_offset(&snapshot).0..selection.end.to_offset(&snapshot).0;
-                view.update(cx, |view, cx| {
-                    view.show_thread_menu(offset.0, selected, position, cx);
-                })
-                .ok();
-                None
-            });
-        });
     }
 
     fn take_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<String> {
@@ -1632,20 +650,6 @@ impl ThreadView {
         cx.notify();
     }
 
-    /// Whether the edit of the earlier prompt holds in the store's new document: the prompt and
-    /// everything before it read as they did, and only what follows changed.
-    fn keep_edit(&self, document: &Document) -> bool {
-        let Some(editing) = &self.editing else {
-            return false;
-        };
-        let end = editing.range.end;
-        document
-            .prompts
-            .iter()
-            .any(|prompt| prompt.message == editing.message && prompt.range == editing.range)
-            && document.text.get(..end) == self.document.text.get(..end)
-    }
-
     /// Where the caret sits in the draft, if it is there.
     fn caret_in_draft(&self, cx: &App) -> Option<usize> {
         let snapshot = self.editor.read(cx).buffer().read(cx).snapshot(cx);
@@ -1722,7 +726,7 @@ impl ThreadView {
             .images
             .iter()
             .map(|line| image_source(&text[line.clone()]).to_owned())
-            .filter(|source| !self.images.contains_key(source))
+            .filter(|source| !self.images.contains(source))
             .collect();
         self.load_images(missing, window, cx);
         self.draw(drawing_keys(&text, &plan), window, cx);
@@ -1738,10 +742,11 @@ impl ThreadView {
         self.blocks = self.editor.update(cx, |editor, cx| {
             apply_preview(editor, &plan, &muted, old_blocks, blocks, window, cx)
         });
-        self.terminal_blocks = terminals
+        let terminal_blocks = terminals
             .into_iter()
             .filter_map(|(index, id)| self.blocks.get(index).map(|&block| (id, block)))
             .collect();
+        self.terminals.set_blocks(terminal_blocks);
         self.rendered = Some((text, line));
     }
 
@@ -1792,7 +797,7 @@ impl ThreadView {
         let mut blocks = vec![(draft_start..draft_start, BlockKind::Avatar)];
         // The inline terminals sit below the transcript, right above the composer.
         let last_line = draft_start.saturating_sub(1);
-        for terminal in self.terminals.read(cx).inline(cx) {
+        for terminal in self.terminals().read(cx).inline(cx) {
             blocks.push((last_line..last_line, BlockKind::Terminal(terminal)));
         }
         for placed in &document.blocks {
@@ -1812,7 +817,7 @@ impl ThreadView {
                 BlockKind::Heading(title, heading.level),
             ));
         }
-        let thumbnail = self.image_display == ImageDisplay::Thumbnail;
+        let thumbnail = self.images.thumbnails();
         let mut occurrences = HashMap::new();
         for line in &plan.images {
             let source = image_source(&text[line.clone()]);
@@ -1820,8 +825,8 @@ impl ThreadView {
             blocks.push((
                 line.clone(),
                 BlockKind::Image {
-                    image: self.images.get(source).cloned(),
-                    folded: self.image_occurrence_folded(source, *occurrence),
+                    image: self.images.get(source),
+                    folded: self.images.folded(source, *occurrence),
                     thumbnail,
                     source: source.into(),
                     occurrence: *occurrence,
@@ -1883,88 +888,6 @@ impl ThreadView {
             blocks.push((table.lines.clone(), BlockKind::Table(table.rows.clone())));
         }
         blocks
-    }
-
-    /// The block of a diagram or a formula once it is drawn; before that, or when it does not
-    /// draw, the caller shows it as code. `occurrences` counts the drawings of each kind, for
-    /// their selectors.
-    fn drawn_block(
-        &self,
-        kind: DrawingKind,
-        source: &str,
-        highlights: &[(Range<usize>, HighlightStyle)],
-        occurrences: &mut HashMap<DrawingKind, usize>,
-        source_occurrence: usize,
-        cx: &Context<Self>,
-    ) -> Option<BlockKind> {
-        let key = DrawingKey {
-            kind,
-            source: source.to_owned(),
-        };
-        let Some(Drawn::Ready(image)) = self.drawings.get(&key) else {
-            return None;
-        };
-        let occurrence = occurrences.entry(kind).or_insert(0);
-        let block = BlockKind::Drawing(ShownDrawing {
-            kind,
-            image: image.clone(),
-            showing_source: kind == DrawingKind::Mermaid
-                && self
-                    .drawing_sources
-                    .get(source)
-                    .is_some_and(|shown| shown.contains(&source_occurrence)),
-            source: key.source,
-            source_occurrence,
-            highlights: highlights.to_vec(),
-            occurrence: *occurrence,
-            view: cx.entity().downgrade(),
-        });
-        *occurrence += 1;
-        Some(block)
-    }
-
-    /// The reference's warning while the person edits an earlier prompt.
-    fn render_edit_warning(cx: &Context<Self>) -> impl IntoElement {
-        h_flex()
-            .debug_selector(|| "edit-warning".to_owned())
-            .mx_3()
-            .mb_1()
-            .px_3()
-            .py_1p5()
-            .gap_2()
-            .items_start()
-            .rounded_md()
-            .border_1()
-            .border_color(color(style::BORDER_VARIANT))
-            .bg(color(style::ELEMENT_BACKGROUND))
-            .child(
-                div().pt_0p5().child(
-                    Icon::new(IconName::Warning)
-                        .size(IconSize::Small)
-                        .color(Color::Warning),
-                ),
-            )
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_0p5()
-                    .child(Label::new(EDIT_WARNING_TITLE).size(LabelSize::Small))
-                    .child(
-                        Label::new(EDIT_WARNING)
-                            .size(LabelSize::Small)
-                            .color(Color::Muted),
-                    ),
-            )
-            .child(
-                div()
-                    .debug_selector(|| "dismiss-history-edit-warning".to_owned())
-                    .child(
-                        Button::new("dismiss-history-edit-warning", "Don't show this again")
-                            .size(ButtonSize::Compact)
-                            .on_click(cx.listener(|this, _, _, cx| this.dismiss_edit_warning(cx))),
-                    ),
-            )
     }
 
     fn render_fork_introduction(cx: &Context<Self>) -> impl IntoElement {
@@ -2058,407 +981,6 @@ impl ThreadView {
                     .child(self.render_send_button(running, can_send, cx)),
             )
     }
-
-    /// The composer bar's button of the thread's running terminals, with their menu: "Running
-    /// Terminals", each with "Bring Inline" or "Scroll to Terminal" and "Stop Process", and
-    /// "Stop All Terminals". Without a running terminal, the bar has no button.
-    fn render_terminals_button(&self, cx: &Context<Self>) -> AnyElement {
-        let running = self.terminals.read(cx).running(cx);
-        if running.is_empty() {
-            return gpui::Empty.into_any_element();
-        }
-        let button = Button::new("background-terminals-button", running.len().to_string())
-            .start_icon(Icon::new(IconName::Terminal).size(IconSize::Small))
-            .size(ButtonSize::Compact);
-        let view = cx.entity().downgrade();
-        let terminals = self.terminals.downgrade();
-        div()
-            .debug_selector(|| "background-terminals-button".to_owned())
-            .child(
-                PopoverMenu::new("background-terminals-popover")
-                    .anchor(gpui::Anchor::BottomRight)
-                    .attach(gpui::Anchor::TopRight)
-                    .with_handle(self.terminal_menu.clone())
-                    .menu(move |window, cx| {
-                        let running = terminals.upgrade()?.read(cx).running(cx);
-                        (!running.is_empty())
-                            .then(|| Self::build_terminal_menu(&running, &view, window, cx))
-                    })
-                    .trigger_with_tooltip(button, ui::Tooltip::text("Background Terminals")),
-            )
-            .into_any_element()
-    }
-
-    fn build_terminal_menu(
-        running: &[trama_runtime::TerminalInfo],
-        view: &WeakEntity<Self>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Entity<ContextMenu> {
-        ContextMenu::build(window, cx, |mut menu, _, _| {
-            menu = menu.header(RUNNING_TERMINALS);
-            for info in running {
-                let id = info.id;
-                let dir = info.dir.file_name().unwrap_or_default().to_string_lossy();
-                let title = format!("{} — {dir}", info.title);
-                menu = menu.custom_row(move |_, _| {
-                    h_flex()
-                        .debug_selector(move || format!("background-terminal-{id}"))
-                        .gap_1p5()
-                        .child(
-                            Icon::new(IconName::Terminal)
-                                .size(IconSize::XSmall)
-                                .color(Color::Muted),
-                        )
-                        .child(
-                            Label::new(title.clone())
-                                .size(LabelSize::Small)
-                                .color(Color::Muted),
-                        )
-                        .into_any_element()
-                });
-                let (action, label) = if info.background {
-                    ("bring-inline", "Bring Inline")
-                } else {
-                    ("scroll-to-terminal", "Scroll to Terminal")
-                };
-                let background = info.background;
-                let thread_view = view.clone();
-                menu = menu.custom_entry(
-                    move |_, _| Self::terminal_menu_label(format!("{action}-{id}"), label),
-                    move |window, cx| {
-                        thread_view
-                            .update(cx, |this, cx| {
-                                if background {
-                                    this.bring_terminal_inline(id, window, cx);
-                                } else {
-                                    this.focus_terminal(id, window, cx);
-                                }
-                            })
-                            .ok();
-                    },
-                );
-                let thread_view = view.clone();
-                menu = menu.custom_entry(
-                    move |_, _| {
-                        Self::terminal_menu_label(format!("stop-process-{id}"), "Stop Process")
-                    },
-                    move |_, cx| {
-                        thread_view
-                            .update(cx, |this, cx| this.stop_terminal(id, cx))
-                            .ok();
-                    },
-                );
-            }
-            let view = view.clone();
-            menu.separator().custom_entry(
-                |_, _| {
-                    Self::terminal_menu_label("stop-all-terminals".to_owned(), "Stop All Terminals")
-                },
-                move |_, cx| {
-                    view.update(cx, Self::stop_all_terminals).ok();
-                },
-            )
-        })
-    }
-
-    fn terminal_menu_label(selector: String, label: &'static str) -> AnyElement {
-        div()
-            .debug_selector(move || selector)
-            .child(Label::new(label).size(LabelSize::Small))
-            .into_any_element()
-    }
-
-    fn render_send_button(&self, running: bool, can_send: bool, cx: &Context<Self>) -> AnyElement {
-        if running {
-            return div()
-                .debug_selector(|| "stop-button".to_owned())
-                .child(
-                    IconButton::new("send-stop-button", IconName::Stop)
-                        .icon_size(IconSize::Small)
-                        .icon_color(Color::Error)
-                        .tooltip(ui::Tooltip::text("Stop Generation"))
-                        .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
-                )
-                .into_any_element();
-        }
-        let send_color = if can_send {
-            style::SEND_ENABLED
-        } else {
-            style::SEND_DISABLED
-        };
-        div()
-            .id("send-button-area")
-            .debug_selector(move || {
-                format!(
-                    "send-button-{}",
-                    if can_send { "enabled" } else { "disabled" }
-                )
-            })
-            .relative()
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|this, _, _, cx| this.toggle_send_menu(cx)),
-            )
-            .child(
-                IconButton::new("send-stop-button", IconName::Send)
-                    .icon_size(IconSize::Small)
-                    .icon_color(Color::Custom(color(send_color)))
-                    .disabled(!can_send)
-                    .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
-            )
-            .when(self.send_menu_open, |this| {
-                this.child(deferred(
-                    anchored()
-                        .anchor(gpui::Anchor::BottomRight)
-                        .child(self.render_send_menu(cx)),
-                ))
-            })
-            .into_any_element()
-    }
-
-    fn render_send_menu(&self, cx: &Context<Self>) -> impl IntoElement {
-        let option = |id: &'static str, label: &'static str, value: bool, checked: bool| {
-            h_flex()
-                .id(id)
-                .debug_selector(move || id.to_owned())
-                .px_2()
-                .py_0p5()
-                .gap_2()
-                .rounded_sm()
-                .cursor_pointer()
-                .hover(|this| this.bg(color(style::ROW_HOVER)))
-                .child(div().w(px(14.)).when(checked, |this| {
-                    this.child(Icon::new(IconName::Check).size(IconSize::XSmall))
-                }))
-                .child(Label::new(label).size(LabelSize::Small))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.set_send_with_modifier(value, window, cx);
-                }))
-        };
-        v_flex()
-            .id("send-shortcut-menu")
-            .debug_selector(|| "send-shortcut-menu".to_owned())
-            .mb_1()
-            .p_1()
-            .min_w(px(160.))
-            .rounded_md()
-            .bg(color(style::ELEMENT_BACKGROUND))
-            .border_1()
-            .border_color(color(style::BORDER_VARIANT))
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.send_menu_open = false;
-                cx.notify();
-            }))
-            .child(
-                div().px_2().py_0p5().child(
-                    Label::new("Send Messages With")
-                        .size(LabelSize::Small)
-                        .color(Color::Muted),
-                ),
-            )
-            .child(option(
-                "send-with-modifier",
-                modifier_label(),
-                true,
-                self.send_with_modifier,
-            ))
-            .child(option(
-                "send-with-enter",
-                "↩",
-                false,
-                !self.send_with_modifier,
-            ))
-            .child(div().my_0p5().h_px().bg(color(style::BORDER_VARIANT)))
-            .child(
-                h_flex()
-                    .id("send-to-fork")
-                    .debug_selector(|| "send-to-fork".to_owned())
-                    .px_2()
-                    .py_0p5()
-                    .gap_2()
-                    .justify_between()
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .hover(|this| this.bg(color(style::ROW_HOVER)))
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(div().w(px(14.)))
-                            .child(Label::new("Send to Fork").size(LabelSize::Small)),
-                    )
-                    .child(
-                        Label::new(composer_settings::fork_label(self.send_with_modifier))
-                            .size(LabelSize::Small)
-                            .color(Color::Muted),
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| this.send_to_fork(window, cx))),
-            )
-    }
-
-    /// The transcript's menu and the note of a new highlight, over the view.
-    fn with_overlays(&self, view: Div, cx: &Context<Self>) -> Div {
-        view.when_some(
-            self.thread_menu.as_ref().map(|menu| menu.position),
-            |this, position| {
-                this.child(deferred(
-                    anchored()
-                        .position(position)
-                        .child(self.render_thread_menu(cx)),
-                ))
-            },
-        )
-        .when_some(self.pending_note.as_ref(), |this, pending| {
-            this.child(deferred(
-                anchored()
-                    .position(pending.position)
-                    .child(Self::render_highlight_note(pending, cx)),
-            ))
-        })
-    }
-
-    /// The card where the person types the note of a new highlight: ↩ keeps it, ⎋ drops it.
-    fn render_highlight_note(pending: &PendingNote, cx: &Context<Self>) -> impl IntoElement {
-        v_flex()
-            .id("highlight-note")
-            .debug_selector(|| "highlight-note".to_owned())
-            .key_context(HIGHLIGHT_NOTE_CONTEXT)
-            .on_action(cx.listener(|this, _: &::menu::Confirm, window, cx| {
-                this.confirm_highlight_note(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &::menu::Cancel, window, cx| {
-                this.cancel_highlight_note(window, cx);
-            }))
-            .on_mouse_down_out(cx.listener(|this, _, window, cx| {
-                this.cancel_highlight_note(window, cx);
-            }))
-            .w(px(280.))
-            .p_2()
-            .gap_1p5()
-            .rounded_md()
-            .bg(color(style::ELEMENT_BACKGROUND))
-            .border_1()
-            .border_color(color(style::BORDER_VARIANT))
-            .child(
-                Label::new(pending.highlight.excerpt.clone())
-                    .size(LabelSize::Small)
-                    .color(Color::Muted)
-                    .truncate(),
-            )
-            .child(
-                div()
-                    .debug_selector(|| "highlight-note-editor".to_owned())
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(color(style::BORDER_VARIANT))
-                    .child(pending.editor.clone()),
-            )
-    }
-
-    fn render_thread_menu(&self, cx: &Context<Self>) -> impl IntoElement {
-        let item = |id: &'static str, label: &'static str, description: Option<&'static str>| {
-            v_flex()
-                .id(id)
-                .debug_selector(move || id.to_owned())
-                .px_2()
-                .py_0p5()
-                .rounded_sm()
-                .cursor_pointer()
-                .hover(|this| this.bg(color(style::ROW_HOVER)))
-                .child(Label::new(label).size(LabelSize::Small))
-                .when_some(description, |this, description| {
-                    this.child(
-                        Label::new(description)
-                            .size(LabelSize::XSmall)
-                            .color(Color::Muted),
-                    )
-                })
-        };
-        let target = self.thread_menu.as_ref().and_then(|menu| menu.target);
-        let link = self.thread_menu.as_ref().and_then(|menu| menu.link.clone());
-        let highlights = self.thread_menu_highlights();
-        v_flex()
-            .id("thread-menu")
-            .debug_selector(|| "thread-menu".to_owned())
-            .p_1()
-            .min_w(px(200.))
-            .rounded_md()
-            .bg(color(style::ELEMENT_BACKGROUND))
-            .border_1()
-            .border_color(color(style::BORDER_VARIANT))
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.thread_menu = None;
-                cx.notify();
-            }))
-            .when_some(link, |menu, link| {
-                menu.child(
-                    item("thread-menu-open-link", "Open Link", None).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            this.thread_menu = None;
-                            this.open_link_target(&link, cx);
-                            cx.notify();
-                        },
-                    )),
-                )
-            })
-            .when(highlights, |menu| {
-                menu.child(
-                    item(
-                        "thread-menu-highlight-selection",
-                        "Highlight Selection",
-                        None,
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.highlight_selection(window, cx);
-                    })),
-                )
-                .child(
-                    item(
-                        "thread-menu-highlight-selection-with-note",
-                        "Highlight Selection With Note",
-                        None,
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.highlight_selection_with_note(window, cx);
-                    })),
-                )
-            })
-            .when(target.is_some(), |menu| {
-                menu.child(
-                    item("thread-menu-fork-thread", "Fork Thread", None).on_click(
-                        cx.listener(|this, _, window, cx| this.fork_selected(window, cx)),
-                    ),
-                )
-            })
-            .when(self.store.read(cx).can_start_review(), |menu| {
-                menu.child(
-                    item(
-                        "thread-menu-start-review",
-                        "Start Review",
-                        Some(START_REVIEW_DESCRIPTION),
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| this.start_review(window, cx))),
-                )
-            })
-            .child(
-                item(
-                    "thread-menu-create-inline-terminal",
-                    "Create Inline Terminal",
-                    None,
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.open_terminal(cx))),
-            )
-    }
-}
-
-/// The tint of a highlighted excerpt in the transcript.
-fn highlighted_style() -> HighlightStyle {
-    HighlightStyle {
-        background_color: Some(color(style::HIGHLIGHT_BACKGROUND)),
-        ..HighlightStyle::default()
-    }
 }
 
 /// The chip of the checkout in the bar: the project and, in git, the branch.
@@ -2502,37 +1024,6 @@ fn markdown_sections(document: &Document, draft: Range<usize>) -> Vec<Range<usiz
         .collect()
 }
 
-/// The transcript before the prompt at `range`, less the line break the excerpts put between them.
-fn before<'a>(text: &'a str, range: &Range<usize>) -> &'a str {
-    text.get(..range.start.saturating_sub(1))
-        .unwrap_or_default()
-}
-
-/// The transcript after the prompt at `range`, less the line break the excerpts put between them.
-fn after<'a>(text: &'a str, range: &Range<usize>) -> &'a str {
-    text.get(range.end + 1..).unwrap_or_default()
-}
-
-/// Whether the keystroke types or deletes text, as one that starts the edit of a prompt.
-fn edits_text(event: &KeystrokeEvent) -> bool {
-    let keystroke = &event.keystroke;
-    let modifiers = &keystroke.modifiers;
-    if modifiers.platform || modifiers.control || modifiers.function {
-        return false;
-    }
-    keystroke.key_char.is_some() || matches!(keystroke.key.as_str(), "backspace" | "delete")
-}
-
-/// Whether the keystroke types the `!` that opens a shell at the start of a composer line.
-fn opens_shell(event: &KeystrokeEvent) -> bool {
-    event.keystroke.key_char.as_deref() == Some("!")
-}
-
-fn image_source(line: &str) -> &str {
-    line.rsplit_once("](")
-        .map_or("", |(_, source)| source.trim_end_matches(')'))
-}
-
 enum BlockKind {
     Avatar,
     Heading(SharedString, u8),
@@ -2559,48 +1050,6 @@ enum BlockKind {
     Transcript(Block, WeakEntity<ThreadView>, Option<Entity<RequestForm>>),
     /// An inline terminal of the thread (#146).
     Terminal(Entity<InlineTerminal>),
-}
-
-/// A drawn diagram or formula as the transcript shows it.
-#[derive(Clone)]
-struct ShownDrawing {
-    kind: DrawingKind,
-    image: Arc<gpui::RenderImage>,
-    /// Whether a diagram shows its source, under the "Source" tab.
-    showing_source: bool,
-    source: String,
-    source_occurrence: usize,
-    highlights: Vec<(Range<usize>, HighlightStyle)>,
-    occurrence: usize,
-    view: WeakEntity<ThreadView>,
-}
-
-impl ShownDrawing {
-    /// The debug selector of its image: the first of a kind is plain, the next ones are numbered.
-    fn selector(&self, name: &str) -> String {
-        if self.occurrence == 0 {
-            name.to_owned()
-        } else {
-            format!("{name}-{}", self.occurrence + 1)
-        }
-    }
-}
-
-/// The diagrams and formulas the preview shows drawn.
-fn drawing_keys(text: &str, plan: &Preview) -> HashSet<DrawingKey> {
-    let diagrams = plan
-        .code_blocks
-        .iter()
-        .filter(|block| drawing::is_mermaid(&block.language))
-        .map(|block| DrawingKey {
-            kind: DrawingKind::Mermaid,
-            source: text[block.code.clone()].to_owned(),
-        });
-    let formulas = plan.formulas.iter().map(|formula| DrawingKey {
-        kind: DrawingKind::Math,
-        source: text[formula.formula.clone()].to_owned(),
-    });
-    diagrams.chain(formulas).collect()
 }
 
 fn transcript_editor(
@@ -2783,19 +1232,6 @@ fn block_properties(
     }
 }
 
-fn render_terminal(terminal: &Entity<InlineTerminal>, cx: &mut BlockContext) -> AnyElement {
-    let line_height = cx.line_height;
-    // A fixed block takes its content's width; the terminal takes the transcript's.
-    div()
-        .w(cx.max_width)
-        .h_full()
-        .pl(cx.margins.gutter.full_width())
-        .pr_4()
-        .py(line_height / 4.)
-        .child(div().size_full().child(terminal.clone()))
-        .into_any_element()
-}
-
 fn render_avatar(cx: &mut BlockContext) -> AnyElement {
     div()
         .pl(cx.margins.gutter.full_width())
@@ -2838,91 +1274,6 @@ fn render_heading(title: &SharedString, level: u8, cx: &mut BlockContext) -> Any
         .font_weight(FontWeight::BOLD)
         .text_color(color(style::TEXT))
         .child(title.clone())
-        .into_any_element()
-}
-
-/// An image line as the view shows it.
-struct ShownImage {
-    image: Option<Arc<Image>>,
-    folded: bool,
-    /// The rows below the label the image takes: the thumbnail's or the full image's.
-    rows: u8,
-    source: SharedString,
-    occurrence: usize,
-}
-
-fn render_image(
-    shown: &ShownImage,
-    view: &WeakEntity<ThreadView>,
-    cx: &mut BlockContext,
-) -> AnyElement {
-    let view = view.clone();
-    let source = shown.source.clone();
-    let occurrence = shown.occurrence;
-    let thumbnail = shown.rows == THUMBNAIL_ROWS;
-    v_flex()
-        .pl(cx.margins.gutter.full_width())
-        .child(
-            h_flex()
-                .id(ElementId::Name(
-                    format!("image-toggle-{source}-{occurrence}").into(),
-                ))
-                .debug_selector(move || {
-                    if occurrence == 0 {
-                        "image-toggle".to_owned()
-                    } else {
-                        format!("image-toggle-{}", occurrence + 1)
-                    }
-                })
-                .gap_1()
-                .cursor_pointer()
-                .child(Label::new("image").color(Color::Muted))
-                .child(
-                    Icon::new(if shown.folded {
-                        IconName::ChevronRight
-                    } else {
-                        IconName::ChevronDown
-                    })
-                    .size(IconSize::XSmall)
-                    .color(Color::Muted),
-                )
-                .on_click(move |_, window, cx| {
-                    view.update(cx, |view, cx| {
-                        view.toggle_image_occurrence(&source, occurrence, window, cx);
-                    })
-                    .ok();
-                }),
-        )
-        .when_some(
-            shown.image.clone().filter(|_| shown.rows > 0),
-            |this, image| {
-                let height = f32::from(cx.line_height).mul_add(f32::from(shown.rows), -8.0);
-                let width = if thumbnail {
-                    THUMBNAIL_WIDTH
-                } else {
-                    IMAGE_WIDTH
-                };
-                this.child(
-                    img(image)
-                        .debug_selector(move || {
-                            let name = if thumbnail {
-                                "image-thumbnail"
-                            } else {
-                                "pasted-image"
-                            };
-                            if occurrence == 0 {
-                                name.to_owned()
-                            } else {
-                                format!("{name}-{}", occurrence + 1)
-                            }
-                        })
-                        .mt_2()
-                        .max_w(px(width))
-                        .h(px(height))
-                        .rounded_md(),
-                )
-            },
-        )
         .into_any_element()
 }
 
@@ -2975,24 +1326,6 @@ fn render_attachment(label: &SharedString, cx: &mut BlockContext) -> AnyElement 
         .into_any_element()
 }
 
-/// The source of the line of an asset of the thread.
-fn asset_source(asset: &str) -> String {
-    format!("{}{asset}", composer::ASSET_SCHEME)
-}
-
-/// The bytes and format of a file that is an image the models read, from its extension.
-fn image_file(path: &Path) -> Option<(Vec<u8>, ImageFormat)> {
-    let name = path.file_name()?.to_str()?.to_ascii_lowercase();
-    let format = composer::media_type(&name).and_then(ImageFormat::from_mime_type)?;
-    match std::fs::read(path) {
-        Ok(bytes) => Some((bytes, format)),
-        Err(error) => {
-            tracing::warn!(%error, path = %path.display(), "a dropped image could not be read");
-            None
-        }
-    }
-}
-
 /// The result of a task on the runtime, with the failure of either as text.
 fn flatten<T>(
     result: Result<Result<T, trama_runtime::RuntimeError>, tokio::task::JoinError>,
@@ -3003,9 +1336,6 @@ fn flatten<T>(
         Err(error) => Err(error.to_string()),
     }
 }
-
-/// What the thread says when the person pastes an image of a type the models do not read.
-pub const UNSUPPORTED_IMAGE: &str = "Only PNG, JPEG, GIF and WebP images can be sent to the agent.";
 
 fn render_code(
     code: &str,
@@ -3042,96 +1372,6 @@ fn render_code(
                 .text_color(color(style::TEXT))
                 .child(StyledText::new(code.to_owned()).with_highlights(highlights.to_vec())),
         )
-        .into_any_element()
-}
-
-/// A drawn diagram or formula. A diagram has the reference's "Preview" and "Source" tabs.
-fn render_drawing(shown: &ShownDrawing, cx: &mut BlockContext) -> AnyElement {
-    let line_height = cx.line_height;
-    let gutter = cx.margins.gutter.full_width();
-    let right = cx.window.rem_size();
-    let tab = |label: &'static str, source: bool| {
-        let view = shown.view.clone();
-        let diagram = shown.source.clone();
-        let occurrence = shown.source_occurrence;
-        let selected = shown.showing_source == source;
-        let name = if source {
-            "mermaid-source-tab"
-        } else {
-            "mermaid-preview-tab"
-        };
-        div()
-            .debug_selector({
-                let selector = shown.selector(name);
-                move || selector
-            })
-            .child(
-                Button::new(
-                    ElementId::Name(format!("{name}-{}", shown.occurrence).into()),
-                    label,
-                )
-                .label_size(LabelSize::Small)
-                .size(ButtonSize::Compact)
-                .toggle_state(selected)
-                .on_click(move |_, window, cx| {
-                    view.update(cx, |view, cx| {
-                        view.show_drawing_occurrence_source(
-                            &diagram, occurrence, source, window, cx,
-                        );
-                    })
-                    .ok();
-                }),
-            )
-    };
-    let body = if shown.showing_source {
-        div()
-            .debug_selector({
-                let selector = shown.selector("mermaid-source");
-                move || selector
-            })
-            .w_full()
-            .flex_1()
-            .px_3()
-            .py(line_height / 4.)
-            .overflow_hidden()
-            .rounded_md()
-            .border_1()
-            .border_color(color(style::BORDER))
-            .bg(color(style::CODE_BACKGROUND))
-            .font_family(CODE_FONT)
-            .text_size(px(CODE_FONT_SIZE))
-            .line_height(line_height)
-            .text_color(color(style::TEXT))
-            .child(StyledText::new(shown.source.clone()).with_highlights(shown.highlights.clone()))
-            .into_any_element()
-    } else {
-        let size = drawing::display_size(&shown.image, (cx.max_width - gutter - right).max(px(1.)));
-        let name = match shown.kind {
-            DrawingKind::Mermaid => "mermaid-diagram",
-            DrawingKind::Math => "math-formula",
-        };
-        img(shown.image.clone())
-            .debug_selector({
-                let selector = shown.selector(name);
-                move || selector
-            })
-            .w(size.width)
-            .h(size.height)
-            .into_any_element()
-    };
-    v_flex()
-        .pl(gutter)
-        .pr(right)
-        .when(shown.kind == DrawingKind::Mermaid, |this| {
-            this.child(
-                h_flex()
-                    .h(line_height)
-                    .gap_0p5()
-                    .child(tab("Preview", false))
-                    .child(tab("Source", true)),
-            )
-        })
-        .child(div().py(line_height / 4.).child(body))
         .into_any_element()
 }
 
@@ -3603,7 +1843,7 @@ impl Render for ThreadView {
                 |this, notice| this.child(render_notice(notice)),
             )
             .when_some(
-                self.terminals.read(cx).error().map(str::to_owned),
+                self.terminals().read(cx).error().map(str::to_owned),
                 |this, error| {
                     this.child(
                         div()

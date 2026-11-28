@@ -8,7 +8,7 @@
 
 use std::ops::Range;
 
-use gpui::{AnyElement, MouseButton};
+use gpui::{AnyElement, MouseButton, ScrollHandle, Task};
 use trama_core::Attachment;
 use trama_runtime::exact_file_mention;
 use ui::prelude::*;
@@ -17,7 +17,7 @@ use super::{ThreadView, flatten};
 use crate::composer;
 use crate::mention_picker::{
     self, Command, FILE_LIMIT, Item, NO_MATCHING_MENTIONS, NO_MATCHING_SLASH_COMMANDS, Picker,
-    TerminalChoice, Token, Trigger, token_at,
+    SkillChoice, TerminalChoice, Token, Trigger, token_at,
 };
 use crate::style::{self, color};
 use crate::thread_store::ThreadStoreEvent;
@@ -32,6 +32,176 @@ pub const PICKER_CONTEXT: &str = "MentionPickerOpen";
 /// The width of the picker's card.
 const PICKER_WIDTH: f32 = 440.0;
 
+/// The view's picker: the one of the word at the caret, the word whose picker the person closed,
+/// and what it reads for its items.
+pub(super) struct PickerState {
+    open: Option<Picker>,
+    /// The start of a word whose picker the person closed, until the caret leaves it.
+    dismissed: Option<usize>,
+    scroll: ScrollHandle,
+    file_search: Option<Task<()>>,
+    /// The skills the person can invoke, read for the current picker.
+    skills: Option<Vec<SkillChoice>>,
+    skills_load: Option<Task<()>>,
+}
+
+impl PickerState {
+    pub(super) fn new() -> Self {
+        Self {
+            open: None,
+            dismissed: None,
+            scroll: ScrollHandle::new(),
+            file_search: None,
+            skills: None,
+            skills_load: None,
+        }
+    }
+
+    /// The open picker.
+    pub(super) const fn open(&self) -> Option<&Picker> {
+        self.open.as_ref()
+    }
+
+    /// Closes the picker as the caret leaves every `@` or `/` word.
+    pub(super) fn close(&mut self) {
+        self.open = None;
+        self.dismissed = None;
+        self.file_search = None;
+    }
+
+    /// Follows the word at the caret: the picker of the same word takes its new query, and
+    /// another word opens a new picker. Whether the picker follows it, which it does not for the
+    /// word whose picker the person closed.
+    pub(super) fn follow(&mut self, token: Token) -> bool {
+        if self.dismissed == Some(token.range.start) {
+            return false;
+        }
+        self.dismissed = None;
+        match &mut self.open {
+            Some(picker)
+                if picker.token.range.start == token.range.start
+                    && picker.token.trigger == token.trigger =>
+            {
+                if picker.token.query != token.query {
+                    picker.selected = None;
+                    self.scroll.scroll_to_item(0);
+                    self.file_search = None;
+                }
+                picker.token = token;
+            }
+            _ => {
+                self.open = Some(Picker::new(token));
+                self.scroll.scroll_to_item(0);
+                self.file_search = None;
+                self.skills_load = None;
+                self.skills = None;
+            }
+        }
+        true
+    }
+
+    /// The files found for the query the picker has now.
+    pub(super) fn files(&self) -> &[String] {
+        match &self.open {
+            Some(picker) if picker.files_query.as_ref() == Some(&picker.token.query) => {
+                &picker.files
+            }
+            _ => &[],
+        }
+    }
+
+    /// The skills read for this picker, once read.
+    pub(super) fn skills(&self) -> Option<&[SkillChoice]> {
+        self.skills.as_deref()
+    }
+
+    /// Whether the skills of this picker still need to be read.
+    pub(super) const fn needs_skills(&self) -> bool {
+        self.skills_load.is_none()
+    }
+
+    pub(super) fn load_skills(&mut self, task: Task<()>) {
+        self.skills_load = Some(task);
+    }
+
+    pub(super) fn set_skills(&mut self, skills: Vec<SkillChoice>) {
+        self.skills = Some(skills);
+    }
+
+    /// The mention query whose checkout files still need to be searched.
+    pub(super) fn files_to_search(&self) -> Option<String> {
+        let picker = self.open.as_ref()?;
+        let query = &picker.token.query;
+        (picker.token.trigger == Trigger::Mention
+            && picker.files_query.as_ref() != Some(query)
+            && self.file_search.is_none())
+        .then(|| query.clone())
+    }
+
+    pub(super) fn search_files(&mut self, task: Task<()>) {
+        self.file_search = Some(task);
+    }
+
+    /// Takes the files found for the query, while a picker is open; whether one is.
+    pub(super) fn set_files(&mut self, query: String, files: impl FnOnce() -> Vec<String>) -> bool {
+        let Some(picker) = &mut self.open else {
+            return false;
+        };
+        picker.files = files();
+        picker.files_query = Some(query);
+        true
+    }
+
+    /// Moves the choice among the items by `step`, wrapping around, and scrolls to it; whether
+    /// a picker is open.
+    pub(super) fn step(&mut self, items: &[Item], step: isize) -> bool {
+        let Some(picker) = &mut self.open else {
+            return false;
+        };
+        let selected = picker.selected_index(items).map_or(0, |index| {
+            (index.cast_signed() + step)
+                .rem_euclid(items.len().cast_signed())
+                .cast_unsigned()
+        });
+        picker.selected = Some(items[selected].clone());
+        let sections = 1 + items[..=selected]
+            .windows(2)
+            .filter(|pair| pair[0].section() != pair[1].section())
+            .count();
+        self.scroll.scroll_to_item(selected + sections);
+        true
+    }
+
+    /// Closes the picker until the caret leaves its word; whether one was open.
+    pub(super) fn dismiss(&mut self) -> bool {
+        let Some(picker) = self.open.take() else {
+            return false;
+        };
+        self.dismissed = Some(picker.token.range.start);
+        self.file_search = None;
+        true
+    }
+
+    /// Closes the picker for its choice to be taken, and gives the word the choice replaces.
+    pub(super) fn confirm(&mut self) -> Option<Range<usize>> {
+        let picker = self.open.take()?;
+        self.dismissed = Some(picker.token.range.start);
+        self.file_search = None;
+        Some(picker.token.range)
+    }
+
+    /// The chosen item among the items.
+    pub(super) fn selection(&self, items: Vec<Item>) -> Option<Item> {
+        let picker = self.open.as_ref()?;
+        let index = picker.selected_index(&items)?;
+        items.into_iter().nth(index)
+    }
+
+    pub(super) const fn scroll(&self) -> &ScrollHandle {
+        &self.scroll
+    }
+}
+
 impl ThreadView {
     /// The labels of the open picker's items, in order; `None` while no picker is open.
     pub fn picker_labels(&self, cx: &App) -> Option<Vec<String>> {
@@ -45,13 +215,9 @@ impl ThreadView {
     }
 
     pub(super) fn picker_items(&self, cx: &App) -> Option<Vec<Item>> {
-        let picker = self.picker.as_ref()?;
-        let files: &[String] = if picker.files_query.as_ref() == Some(&picker.token.query) {
-            &picker.files
-        } else {
-            &[]
-        };
-        let skills = self.skills.as_deref().unwrap_or_default();
+        let picker = self.picker.open()?;
+        let files = self.picker.files();
+        let skills = self.picker.skills().unwrap_or_default();
         let mut items =
             mention_picker::items(&picker.token, files, &self.terminal_choices(cx), skills);
         if !self.store.read(cx).can_start_review() {
@@ -61,7 +227,7 @@ impl ThreadView {
     }
 
     fn terminal_choices(&self, cx: &App) -> Vec<TerminalChoice> {
-        self.terminals
+        self.terminals()
             .read(cx)
             .all()
             .iter()
@@ -89,80 +255,51 @@ impl ThreadView {
             caret.and_then(|caret| token_at(&self.draft_text(cx), caret))
         };
         let Some(token) = token else {
-            self.picker = None;
-            self.picker_dismissed = None;
-            self.picker_file_search = None;
+            self.picker.close();
             return;
         };
-        if self.picker_dismissed == Some(token.range.start) {
-            return;
+        if self.picker.follow(token) {
+            self.load_picker(window, cx);
         }
-        self.picker_dismissed = None;
-        match &mut self.picker {
-            Some(picker)
-                if picker.token.range.start == token.range.start
-                    && picker.token.trigger == token.trigger =>
-            {
-                if picker.token.query != token.query {
-                    picker.selected = None;
-                    self.picker_scroll.scroll_to_item(0);
-                    self.picker_file_search = None;
-                }
-                picker.token = token;
-            }
-            _ => {
-                self.picker = Some(Picker::new(token));
-                self.picker_scroll.scroll_to_item(0);
-                self.picker_file_search = None;
-                self.picker_skills_load = None;
-                self.skills = None;
-            }
-        }
-        self.load_picker(window, cx);
     }
 
     /// Reads the skills for this picker and the checkout files for each mention query.
     fn load_picker(&mut self, window: &Window, cx: &Context<Self>) {
-        if self.picker_skills_load.is_none() {
+        if self.picker.needs_skills() {
             let read = self.store.read(cx).invocable_skills();
-            self.picker_skills_load = Some(cx.spawn_in(window, async move |this, cx| {
-                let read = flatten(read.await);
+            self.picker
+                .load_skills(cx.spawn_in(window, async move |this, cx| {
+                    let read = flatten(read.await);
+                    this.update(cx, |this, cx| {
+                        this.picker.set_skills(read.unwrap_or_else(|error| {
+                            tracing::warn!(%error, "the skills could not be read");
+                            Vec::new()
+                        }));
+                        cx.notify();
+                    })
+                    .ok();
+                }));
+        }
+        let Some(query) = self.picker.files_to_search() else {
+            return;
+        };
+        let search = self.store.read(cx).search_files(query.clone(), FILE_LIMIT);
+        self.picker
+            .search_files(cx.spawn_in(window, async move |this, cx| {
+                let found = flatten(search.await);
                 this.update(cx, |this, cx| {
-                    this.skills = Some(read.unwrap_or_else(|error| {
-                        tracing::warn!(%error, "the skills could not be read");
-                        Vec::new()
-                    }));
-                    cx.notify();
+                    let found = || {
+                        found.unwrap_or_else(|error| {
+                            tracing::warn!(%error, "the checkout's files could not be read");
+                            Vec::new()
+                        })
+                    };
+                    if this.picker.set_files(query, found) {
+                        cx.notify();
+                    }
                 })
                 .ok();
             }));
-        }
-        let Some(picker) = &self.picker else {
-            return;
-        };
-        let query = picker.token.query.clone();
-        if picker.token.trigger != Trigger::Mention
-            || picker.files_query.as_ref() == Some(&query)
-            || self.picker_file_search.is_some()
-        {
-            return;
-        }
-        let search = self.store.read(cx).search_files(query.clone(), FILE_LIMIT);
-        self.picker_file_search = Some(cx.spawn_in(window, async move |this, cx| {
-            let found = flatten(search.await);
-            this.update(cx, |this, cx| {
-                let Some(picker) = &mut this.picker else {
-                    return;
-                };
-                picker.files = found.unwrap_or_else(|error| {
-                    tracing::warn!(%error, "the checkout's files could not be read");
-                    Vec::new()
-                });
-                picker.files_query = Some(query);
-                cx.notify();
-            })
-            .ok();
-        }));
     }
 
     /// Opens the mentions at the caret, as ctrl-space (`MentionPickerInvoke`): it types the `@`,
@@ -189,49 +326,29 @@ impl ThreadView {
         let Some(items) = self.picker_items(cx).filter(|items| !items.is_empty()) else {
             return;
         };
-        let Some(picker) = &mut self.picker else {
-            return;
-        };
-        let selected = picker.selected_index(&items).map_or(0, |index| {
-            (index.cast_signed() + step)
-                .rem_euclid(items.len().cast_signed())
-                .cast_unsigned()
-        });
-        picker.selected = Some(items[selected].clone());
-        let sections = 1 + items[..=selected]
-            .windows(2)
-            .filter(|pair| pair[0].section() != pair[1].section())
-            .count();
-        self.picker_scroll.scroll_to_item(selected + sections);
-        cx.notify();
+        if self.picker.step(&items, step) {
+            cx.notify();
+        }
     }
 
     /// Closes the picker until the caret leaves its word (`MentionPickerCancel`).
     pub(super) fn dismiss_picker(&mut self, cx: &mut Context<Self>) {
-        if let Some(picker) = self.picker.take() {
-            self.picker_dismissed = Some(picker.token.range.start);
-            self.picker_file_search = None;
+        if self.picker.dismiss() {
             cx.notify();
         }
     }
 
     fn picker_selection(&self, cx: &App) -> Option<Item> {
-        let picker = self.picker.as_ref()?;
-        let items = self.picker_items(cx)?;
-        let index = picker.selected_index(&items)?;
-        items.into_iter().nth(index)
+        self.picker.selection(self.picker_items(cx)?)
     }
 
     /// Takes the picker's choice (`MentionPickerConfirm`): a file goes into the draft as
     /// an exact file mention, a terminal's screen as an attachment and a skill as `/name` at the
     /// draft's start. "New Terminal" opens a terminal, and a command runs.
     fn confirm_picker(&mut self, item: Item, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(picker) = self.picker.take() else {
+        let Some(range) = self.picker.confirm() else {
             return;
         };
-        self.picker_dismissed = Some(picker.token.range.start);
-        self.picker_file_search = None;
-        let range = picker.token.range;
         match item {
             Item::File(path) => {
                 self.replace_in_draft(range, &exact_file_mention(&path), window, cx);
@@ -314,7 +431,7 @@ impl ThreadView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(entity) = self.terminals.read(cx).terminal(terminal.id, cx) else {
+        let Some(entity) = self.terminals().read(cx).terminal(terminal.id, cx) else {
             return;
         };
         let attachment = Attachment::new(
@@ -403,7 +520,7 @@ impl ThreadView {
     /// The open picker's card, above the composer bar.
     fn render_picker(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let items = self.picker_items(cx)?;
-        let picker = self.picker.as_ref()?;
+        let picker = self.picker.open()?;
         let card = v_flex()
             .id("mention-picker")
             .debug_selector(|| "mention-picker".to_owned())
@@ -417,11 +534,11 @@ impl ThreadView {
             .bg(color(style::ELEMENT_BACKGROUND))
             .shadow_md()
             .overflow_y_scroll()
-            .track_scroll(&self.picker_scroll);
+            .track_scroll(self.picker.scroll());
         if items.is_empty() {
             let loading = picker.token.trigger == Trigger::Mention
                 && picker.files_query.as_ref() != Some(&picker.token.query);
-            if loading || self.skills.is_none() {
+            if loading || self.picker.skills().is_none() {
                 return None;
             }
             let empty = match picker.token.trigger {
@@ -508,7 +625,7 @@ impl ThreadView {
                     cx.stop_propagation();
                     if this
                         .picker
-                        .as_ref()
+                        .open()
                         .is_some_and(|picker| picker.token == token)
                         && this
                             .picker_items(cx)
@@ -521,3 +638,7 @@ impl ThreadView {
             .into_any_element()
     }
 }
+
+#[cfg(test)]
+#[path = "prefixes_tests.rs"]
+mod tests;
