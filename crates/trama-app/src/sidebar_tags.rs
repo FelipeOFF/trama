@@ -15,7 +15,7 @@ use std::collections::HashMap;
 
 use editor::Editor;
 use gpui::{ClickEvent, Entity, Focusable as _};
-use trama_core::{TagColor, TagId, ThreadId};
+use trama_core::{Tag, TagColor, TagId, ThreadId};
 use ui::prelude::*;
 
 use super::Sidebar;
@@ -110,13 +110,13 @@ impl Sidebar {
     }
 
     /// The tag a color shortcut applies, once a click chose it, and whether the thread has it.
-    fn color_shortcut(&self, thread: ThreadId, tag: TagColor) -> Option<(TagId, bool)> {
+    fn color_shortcut(&self, thread: ThreadId, tag: TagColor) -> Option<(&Tag, bool)> {
         let found = self.data.tag(*self.data.color_shortcuts.get(&tag)?)?;
         let applied = self
             .data
             .any_thread(thread)
             .is_some_and(|row| row.tags.contains(&found.id));
-        Some((found.id, applied))
+        Some((found, applied))
     }
 
     /// Asks the model for the tag that fits the thread and applies it ("Auto-tag Thread", L57);
@@ -159,6 +159,7 @@ impl Sidebar {
 
     /// Opens the tag manager ("Manage Tags…"), on its list of tags.
     pub fn open_tag_manager(&mut self, cx: &mut Context<Self>) {
+        self.settings.reload_favorite_tags();
         self.thread_menu = None;
         self.header_menu = None;
         self.tag_manager = Some(TagManager {
@@ -309,9 +310,13 @@ impl Sidebar {
         };
         self.back_to_tags(cx);
         let runtime = self.host.runtime().clone();
-        self.run(
+        self.run_reporting(
             async move { runtime.delete_tag(tag).await },
             "Could not delete tag",
+            move |this, (), cx| {
+                this.settings.remove_favorite_tag(tag);
+                cx.notify();
+            },
             cx,
         );
     }
@@ -351,6 +356,7 @@ impl Sidebar {
                                 id.clone()
                             };
                             let target = shortcut.target;
+                            let tag_color = shortcut.color;
                             div()
                                 .id(SharedString::from(format!("{id}-{position}")))
                                 .debug_selector(move || selector)
@@ -365,7 +371,9 @@ impl Sidebar {
                                     this.border_1().border_color(color(style::TEXT))
                                 })
                                 .hover(|this| this.bg(color(style::ROW_HOVER)))
-                                .child(dot(shortcut.color, 10.))
+                                .child(dot(tag_color, 10.).debug_selector(move || {
+                                    format!("{id}-dot-{}", tag_color.as_str())
+                                }))
                                 .tooltip(ui::Tooltip::text(shortcut.name))
                                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                     cx.stop_propagation();
@@ -418,10 +426,11 @@ impl Sidebar {
                     let shortcut = self.color_shortcut(thread, tag);
                     QuickTagDot {
                         target: QuickTag::Color(tag),
-                        color: tag,
-                        name: shortcut
-                            .and_then(|(id, _)| self.data.tag(id))
-                            .map_or_else(|| tag.label().to_owned(), |known| known.name.clone()),
+                        color: shortcut.map_or(tag, |(known, _)| known.color),
+                        name: shortcut.map_or_else(
+                            || tag.label().to_owned(),
+                            |(known, _)| known.name.clone(),
+                        ),
                         checked: shortcut.is_some_and(|(_, on)| on),
                     }
                 })
@@ -578,12 +587,14 @@ impl Sidebar {
             })
             .children(self.data.tags.iter().map(|tag| {
                 let id = tag.id;
-                let favorite = self
-                    .settings
-                    .list
-                    .favorite_tags
-                    .as_ref()
-                    .is_some_and(|favorites| favorites.contains(&id));
+                let favorite = match &self.settings.list.favorite_tags {
+                    Some(favorites) => favorites.contains(&id),
+                    None => self
+                        .data
+                        .color_shortcuts
+                        .values()
+                        .any(|mapped| *mapped == id),
+                };
                 h_flex()
                     .debug_selector(move || format!("tag-row-{id}"))
                     .gap_2()

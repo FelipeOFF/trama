@@ -481,13 +481,8 @@ impl Runtime {
     /// every reader of the instance hears each thread. A thread that does not exist refuses the
     /// whole list.
     pub async fn mark_threads_unread(&self, threads: Vec<ThreadId>) -> Result<(), RuntimeError> {
-        let changed = threads.clone();
-        self.inner
-            .db
-            .run(move |db| db.mark_threads_unread(&threads))
-            .await?;
-        self.all_changed(changed);
-        Ok(())
+        self.change_thread_marks(threads, Db::mark_threads_unread)
+            .await
     }
 
     /// Pins or unpins every thread in one write ("Unpin All" of Pinned, #160), with the refusal
@@ -497,24 +492,30 @@ impl Runtime {
         threads: Vec<ThreadId>,
         pinned: bool,
     ) -> Result<(), RuntimeError> {
-        let changed = threads.clone();
-        self.inner
-            .db
-            .run(move |db| db.set_threads_pinned(&threads, pinned))
-            .await?;
-        self.all_changed(changed);
-        Ok(())
+        self.change_thread_marks(threads, move |db, threads| {
+            db.set_threads_pinned(threads, pinned)
+        })
+        .await
     }
 
-    fn all_changed(&self, threads: Vec<ThreadId>) {
-        let mut seen = std::collections::HashSet::new();
-        for thread in threads {
-            if seen.insert(thread) {
-                self.inner
-                    .events
-                    .send(InstanceEvent::ThreadChanged { thread });
-            }
-        }
+    async fn change_thread_marks(
+        &self,
+        threads: Vec<ThreadId>,
+        change: impl FnOnce(&mut Db, &[ThreadId]) -> Result<(), DbError> + Send + 'static,
+    ) -> Result<(), RuntimeError> {
+        let events = self.inner.events.clone();
+        self.inner
+            .db
+            .run(move |db| {
+                change(db, &threads)?;
+                // A committed batch must notify readers even if the caller has stopped waiting.
+                let mut seen = HashSet::new();
+                for thread in threads.into_iter().filter(|thread| seen.insert(*thread)) {
+                    events.send(InstanceEvent::ThreadChanged { thread });
+                }
+                Ok(())
+            })
+            .await
     }
 
     /// Clears the indicator of the thread's last merge ("Clear Merge Indicators", #143).

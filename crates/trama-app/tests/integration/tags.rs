@@ -176,6 +176,10 @@ fn manage_tags_creates_renames_recolors_and_deletes_a_tag(cx: &mut gpui::TestApp
     });
 
     until(cx, |cx| shows(cx, format!("delete-tag-{id}")));
+    click(cx, &format!("favorite-tag-{id}"));
+    until(cx, |_| {
+        favorites_in_file(&env) == serde_json::json!([id.to_string()])
+    });
     click(cx, &format!("delete-tag-{id}"));
     until(cx, |cx| shows(cx, "tag-delete-confirmation".to_owned()));
     assert_eq!(
@@ -184,6 +188,7 @@ fn manage_tags_creates_renames_recolors_and_deletes_a_tag(cx: &mut gpui::TestApp
     );
     click(cx, "confirm-delete-tag");
     until(cx, |_| tags(&env).tags.is_empty());
+    until(cx, |_| favorites_in_file(&env) == serde_json::json!([]));
     until(cx, |cx| shows(cx, "tag-manager-empty".to_owned()));
     click(cx, "back-from-tag-manager");
     until(cx, |cx| !shows(cx, "tag-manager".to_owned()));
@@ -649,11 +654,23 @@ fn the_manager_favorites_a_tag_into_the_settings_and_takes_it_back(cx: &mut gpui
     let thread = env.answered("Fix the parser");
     let parser = create(&env, "Parser", TagColor::Orange);
     let review = create(&env, "Review", TagColor::Purple);
+    let orange = create(&env, "Orange", TagColor::Orange);
     let (_window, cx) = env.open(cx);
 
     open_menu(cx, thread);
+    click(cx, "quick-tag-orange");
+    until(cx, |cx| shows(cx, "quick-tag-orange-checked".to_owned()));
+    on_runtime(&env, move |runtime| async move {
+        runtime
+            .update_tag(orange.id, "Orange", TagColor::Red)
+            .await
+            .unwrap();
+    });
+    until(cx, |cx| shows(cx, "quick-tag-orange-dot-red".to_owned()));
     click(cx, MenuItem::ManageTags.selector());
     until(cx, |cx| shows(cx, "tag-manager-favorites-hint".to_owned()));
+    assert!(shows(cx, format!("favorite-tag-{}-checked", orange.id)));
+    assert_eq!(favorites_in_file(&env), serde_json::Value::Null);
     // The first favorite turns the null list, the color shortcuts, into a list of one, as the
     // reference's `render_managed_tag`.
     click(cx, &format!("favorite-tag-{}", review.id));
@@ -664,6 +681,7 @@ fn the_manager_favorites_a_tag_into_the_settings_and_takes_it_back(cx: &mut gpui
         favorites_in_file(&env),
         serde_json::json!([review.id.to_string()])
     );
+    assert!(shows(cx, format!("favorite-tag-{}", orange.id)));
     click(cx, &format!("favorite-tag-{}", parser.id));
     until(cx, |_| {
         favorites_in_file(&env) == serde_json::json!([review.id.to_string(), parser.id.to_string()])

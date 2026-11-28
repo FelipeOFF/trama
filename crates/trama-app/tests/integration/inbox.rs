@@ -472,6 +472,7 @@ fn a_subagent_s_child_thread_shows_in_the_inbox_and_opens(cx: &mut TestAppContex
 
     click(cx, &item("subagent", child));
     until(cx, |cx| open_title(&window, cx) == Some(child));
+    assert!(!shows(cx, "open-land-menu".to_owned()));
 }
 
 #[gpui::test]

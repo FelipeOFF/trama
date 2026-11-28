@@ -265,6 +265,7 @@ impl ThreadView {
     pub fn reveal_highlight(
         &mut self,
         highlight: HighlightId,
+        focus: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -289,7 +290,9 @@ impl ThreadView {
             return;
         };
         self.select_transcript(range, window, cx);
-        window.focus(&self.editor.focus_handle(cx), cx);
+        if focus {
+            window.focus(&self.editor.focus_handle(cx), cx);
+        }
         cx.notify();
     }
 

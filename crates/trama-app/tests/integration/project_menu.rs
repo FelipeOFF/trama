@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext};
 use trama_app::TramaWindow;
 use trama_app::sidebar::Row;
-use trama_core::{ThreadId, WorkspaceId};
+use trama_core::{TagColor, ThreadId, WorkspaceId};
 
 use crate::common::{Env, answer, bounds, shows, until};
 
@@ -109,9 +109,19 @@ fn the_project_menu_marks_the_threads_unread_renames_and_archives_them(cx: &mut 
     let second = env.answered("Fix the lexer");
     env.seen(first);
     env.seen(second);
-    let (window, cx) = env.open(cx);
     let project = env.summary(first).thread.workspace_id;
+    let original_name = workspace_names(&env).remove(0);
+    let alias = project.to_string().to_ascii_uppercase();
+    std::fs::write(
+        env.settings_file(),
+        serde_json::json!({ "sidebar": { "project_names": { (alias): "Old name" } } }).to_string(),
+    )
+    .unwrap();
+    let (window, cx) = env.open(cx);
     let row = format!("project-{project}");
+    until(cx, |cx| {
+        project_rows(&window, cx) == [(project, "Old name".to_owned())]
+    });
 
     click_on_hover(cx, &row, &format!("project-actions-{project}"));
     until(cx, |cx| shows(cx, "sidebar-project-menu".to_owned()));
@@ -152,10 +162,12 @@ fn the_project_menu_marks_the_threads_unread_renames_and_archives_them(cx: &mut 
     until(cx, |cx| shows(cx, format!("project-rename-{project}")));
     cx.simulate_keystrokes("cmd-a backspace enter");
     until(cx, |cx| {
-        project_rows(&window, cx)
-            .iter()
-            .all(|(_, name)| name != "Cortex")
+        project_rows(&window, cx) == [(project, original_name.clone())]
     });
+    assert_eq!(
+        settings(&env).pointer("/sidebar/project_names"),
+        Some(&serde_json::json!({}))
+    );
 
     click_on_hover(cx, &row, &format!("project-actions-{project}"));
     click(cx, "project-menu-archive-all");
@@ -288,4 +300,36 @@ fn pinned_unpins_all_and_archive_unarchives_all(cx: &mut TestAppContext) {
     click(cx, "section-menu-unarchive-all");
     until(cx, |cx| archived(&window, cx).is_empty());
     assert!(!shows(cx, "section-archive".to_owned()));
+}
+
+#[gpui::test]
+fn unarchive_all_restores_only_the_threads_in_the_filtered_archive(cx: &mut TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("Done."));
+    env.server.reply(answer("Done."));
+    let tagged = env.answered("Fix the parser");
+    let untagged = env.answered("Fix the lexer");
+    let runtime = env.runtime().clone();
+    let tag = env.tokio.block_on(async {
+        let tag = runtime
+            .create_tag("Parser", TagColor::Orange)
+            .await
+            .unwrap();
+        runtime.set_thread_tag(tagged, tag.id, true).await.unwrap();
+        runtime.archive_thread(tagged).await.unwrap();
+        runtime.archive_thread(untagged).await.unwrap();
+        tag.id
+    });
+    std::fs::write(
+        env.settings_file(),
+        serde_json::json!({"thread_list": {"group_by": "state", "tags": [tag.to_string()]}})
+            .to_string(),
+    )
+    .unwrap();
+    let (window, cx) = env.open(cx);
+
+    click_on_hover(cx, "section-archive", "section-actions-archive");
+    click(cx, "section-menu-unarchive-all");
+    until(cx, |cx| !shows(cx, "section-archive".to_owned()));
+    assert_eq!(archived(&window, cx), [untagged]);
 }

@@ -3,13 +3,15 @@
 //! It lists the Destaques of the open thread, the newest first, each with its note. A click
 //! selects the excerpt in the transcript and scrolls to it; a right click offers "Delete
 //! Highlight". With the focus, the keys of the reference's `HighlightsPanel` context move over the
-//! list and open the selected one (#160): ↓ or ^N and ↑ or ^P, which wrap around, Home and End,
-//! and ↩.
+//! list and preview the selected excerpt (#160): ↓ or ^N and ↑ or ^P stop at the ends, Home and
+//! End jump to the edges, and ↩ moves focus to the excerpt.
 //!
 //! No image of the reference shows the panel open, so it follows the look of the other panels:
 //! rows on the content background, the hovered one a little lighter.
 
-use gpui::{Entity, FocusHandle, Focusable, MouseButton, Subscription, anchored, deferred};
+use gpui::{
+    Entity, FocusHandle, Focusable, MouseButton, ScrollHandle, Subscription, anchored, deferred,
+};
 use trama_core::{Highlight, HighlightId};
 use ui::prelude::*;
 
@@ -33,6 +35,7 @@ pub struct HighlightsPanel {
     /// The highlight the keys moved to, which ↩ opens.
     selected: Option<HighlightId>,
     focus: FocusHandle,
+    scroll: ScrollHandle,
     observer: Option<Subscription>,
 }
 
@@ -58,6 +61,7 @@ impl HighlightsPanel {
             menu: None,
             selected: None,
             focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
             observer: None,
         }
     }
@@ -68,35 +72,41 @@ impl HighlightsPanel {
             .filter(|selected| self.highlights(cx).iter().any(|kept| kept.id == *selected))
     }
 
-    /// Selects the highlight after the selected one, or before it, wrapping around; with none
-    /// selected, forward starts at the first and backward at the last.
-    fn select_by(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let ids: Vec<_> = self.highlights(cx).iter().map(|kept| kept.id).collect();
-        if ids.is_empty() {
-            return;
-        }
-        let at = self
-            .selected(cx)
-            .and_then(|selected| ids.iter().position(|id| *id == selected));
+    /// Moves the selection within the list. Without a selection, either direction starts at the first.
+    fn select_by(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let highlights = self.highlights(cx);
+        let at = highlights
+            .iter()
+            .position(|highlight| Some(highlight.id) == self.selected);
         let next = match (at, forward) {
-            (Some(at), true) => (at + 1) % ids.len(),
-            (Some(at), false) => (at + ids.len() - 1) % ids.len(),
-            (None, true) => 0,
-            (None, false) => ids.len() - 1,
+            (Some(at), true) => (at + 1).min(highlights.len() - 1),
+            (Some(at), false) => at.saturating_sub(1),
+            (None, _) => 0,
         };
-        self.selected = Some(ids[next]);
-        cx.notify();
+        self.select_entry(next, window, cx);
     }
 
     /// Selects the first highlight, or the last with `last`.
-    fn select_edge(&mut self, last: bool, cx: &mut Context<Self>) {
-        let highlights = self.highlights(cx);
-        let edge = if last {
-            highlights.last()
+    fn select_edge(&mut self, last: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let index = if last {
+            self.highlights(cx).len().saturating_sub(1)
         } else {
-            highlights.first()
+            0
         };
-        self.selected = edge.map(|kept| kept.id);
+        self.select_entry(index, window, cx);
+    }
+
+    fn select_entry(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(highlight) = self.highlights(cx).get(index).map(|entry| entry.id) else {
+            return;
+        };
+        self.selected = Some(highlight);
+        self.scroll.scroll_to_item(index);
+        if let Some(view) = &self.view {
+            view.update(cx, |view, cx| {
+                view.reveal_highlight(highlight, false, window, cx);
+            });
+        }
         cx.notify();
     }
 
@@ -119,6 +129,7 @@ impl HighlightsPanel {
         self.view = view;
         self.menu = None;
         self.selected = None;
+        self.scroll = ScrollHandle::new();
         cx.notify();
     }
 
@@ -134,7 +145,9 @@ impl HighlightsPanel {
         self.menu = None;
         self.selected = Some(highlight);
         if let Some(view) = &self.view {
-            view.update(cx, |view, cx| view.reveal_highlight(highlight, window, cx));
+            view.update(cx, |view, cx| {
+                view.reveal_highlight(highlight, true, window, cx);
+            });
         }
         cx.notify();
     }
@@ -155,6 +168,7 @@ impl HighlightsPanel {
         v_flex()
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector)
+            .flex_none()
             .when(selected, |this| {
                 this.bg(color(style::ROW_HOVER))
                     .child(div().debug_selector(move || format!("highlight-{id}-selected")))
@@ -268,17 +282,19 @@ impl Render for HighlightsPanel {
             .debug_selector(|| "highlights-panel".to_owned())
             .key_context("HighlightsPanel")
             .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &SelectNextHighlight, _, cx| {
-                this.select_by(true, cx);
+            .on_action(cx.listener(|this, _: &SelectNextHighlight, window, cx| {
+                this.select_by(true, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &SelectPreviousHighlight, _, cx| {
-                this.select_by(false, cx);
+            .on_action(
+                cx.listener(|this, _: &SelectPreviousHighlight, window, cx| {
+                    this.select_by(false, window, cx);
+                }),
+            )
+            .on_action(cx.listener(|this, _: &SelectFirstHighlight, window, cx| {
+                this.select_edge(false, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &SelectFirstHighlight, _, cx| {
-                this.select_edge(false, cx);
-            }))
-            .on_action(cx.listener(|this, _: &SelectLastHighlight, _, cx| {
-                this.select_edge(true, cx);
+            .on_action(cx.listener(|this, _: &SelectLastHighlight, window, cx| {
+                this.select_edge(true, window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenHighlight, window, cx| {
                 this.open_selected(window, cx);
@@ -287,6 +303,7 @@ impl Render for HighlightsPanel {
             .p_1()
             .gap_0p5()
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .when(entries.is_empty(), |this| this.child(render_empty()))
             .children(entries)
             .when_some(self.menu, |this, (highlight, position)| {

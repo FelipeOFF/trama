@@ -13,6 +13,7 @@ use crate::common;
 use common::anthropic::{message_end, message_start, text_block};
 use common::{Env, Piece, Reply, TestServer, finish, heard as until};
 use tokio::sync::Notify;
+use tokio::sync::broadcast::error::TryRecvError;
 use trama_core::{MergeIndicator, ThreadId};
 use trama_runtime::{InstanceEvent, Prompt, Runtime, ThreadSummary};
 
@@ -133,7 +134,7 @@ async fn the_actions_of_a_list_mark_or_unpin_its_threads_in_one_write() {
 
     // "Mark All as Unread" of a project, as the reference's section actions.
     env.runtime
-        .mark_threads_unread(listed.clone())
+        .mark_threads_unread(vec![listed[0], listed[1], listed[0]])
         .await
         .unwrap();
     for thread in &listed {
@@ -143,6 +144,7 @@ async fn the_actions_of_a_list_mark_or_unpin_its_threads_in_one_write() {
             InstanceEvent::ThreadChanged { thread: *thread }
         );
     }
+    assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
     assert!(!summary(&env.runtime, kept).await.unread);
 
     // "Unpin All" of the Pinned section.
@@ -152,6 +154,10 @@ async fn the_actions_of_a_list_mark_or_unpin_its_threads_in_one_write() {
         .unwrap();
     for thread in &listed {
         assert!(!summary(&env.runtime, *thread).await.pinned);
+        assert_eq!(
+            events.try_recv().unwrap(),
+            InstanceEvent::ThreadChanged { thread: *thread }
+        );
     }
     assert!(summary(&env.runtime, kept).await.pinned);
 
@@ -171,6 +177,7 @@ async fn the_actions_of_a_list_mark_or_unpin_its_threads_in_one_write() {
     );
     let listed = summary(&env.runtime, kept).await;
     assert!(!listed.unread && listed.pinned);
+    assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
 }
 
 #[tokio::test(flavor = "multi_thread")]

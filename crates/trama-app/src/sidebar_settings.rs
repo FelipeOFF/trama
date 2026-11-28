@@ -189,18 +189,41 @@ impl SidebarSettings {
     /// one turns the unset list, the color shortcuts, into a list. The file's list is the one
     /// changed, so an edit by the agent is kept.
     pub fn toggle_favorite_tag(&mut self, tag: TagId) {
-        match edit_settings_file(&self.file, |root| {
-            let list = object(root, "thread_list");
-            let mut ids = read_favorite_tags(list.get(FAVORITE_TAGS_KEY)).unwrap_or_default();
+        self.edit_favorite_tags(|current| {
+            let ids = current.get_or_insert_default();
             if ids.contains(&tag) {
                 ids.retain(|id| *id != tag);
             } else {
                 ids.push(tag);
             }
-            list.insert(
-                FAVORITE_TAGS_KEY.to_owned(),
-                ids.iter().map(|id| Value::from(id.to_string())).collect(),
+        });
+    }
+
+    /// Drops a deleted tag from the explicit favorites, preserving the color-shortcut default.
+    pub fn remove_favorite_tag(&mut self, tag: TagId) {
+        self.edit_favorite_tags(|ids| {
+            if let Some(ids) = ids {
+                ids.retain(|id| *id != tag);
+            }
+        });
+    }
+
+    fn edit_favorite_tags(&mut self, change: impl Fn(&mut Option<Vec<TagId>>)) {
+        match edit_settings_file(&self.file, |root| {
+            let current = read_favorite_tags(
+                root.get("thread_list")
+                    .and_then(|list| list.get(FAVORITE_TAGS_KEY)),
             );
+            let mut updated = current.clone();
+            change(&mut updated);
+            if updated != current
+                && let Some(ids) = updated
+            {
+                object(root, "thread_list").insert(
+                    FAVORITE_TAGS_KEY.to_owned(),
+                    ids.iter().map(|id| Value::from(id.to_string())).collect(),
+                );
+            }
         }) {
             Ok(root) => {
                 self.list.favorite_tags = read_favorite_tags(
@@ -221,13 +244,11 @@ impl SidebarSettings {
     /// blank one, and keeps the choice in `sidebar.project_names`.
     pub fn set_project_name(&mut self, project: WorkspaceId, name: &str) {
         let name = name.trim().to_owned();
-        let key = project.to_string();
         match edit_settings_file(&self.file, |root| {
             let names = object(sidebar_object(root), "project_names");
-            if name.is_empty() {
-                names.remove(&key);
-            } else {
-                names.insert(key.clone(), Value::from(name.clone()));
+            names.retain(|id, _| id.parse::<WorkspaceId>().ok() != Some(project));
+            if !name.is_empty() {
+                names.insert(project.to_string(), Value::from(name.clone()));
             }
         }) {
             Ok(root) => {

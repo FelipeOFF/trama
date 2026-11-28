@@ -182,18 +182,28 @@ impl Sidebar {
         );
     }
 
-    /// "Unarchive All": brings every archived thread back, the parents before their children;
+    /// "Unarchive All": brings back the threads of the Archive section, parents before children;
     /// the notices of each show in one at the end.
     pub fn unarchive_all(&mut self, cx: &mut Context<Self>) {
         self.header_menu = None;
         cx.notify();
-        let threads: Vec<ThreadId> = self.data.archived.iter().map(|row| row.id).collect();
+        let Some(section) = self
+            .sections()
+            .into_iter()
+            .find(|section| section.group == "archive")
+        else {
+            return;
+        };
+        let mut threads = Vec::new();
+        for block in section.blocks {
+            crate::thread_list::flatten(&block.threads, 0, &mut threads);
+        }
         let runtime = self.host.runtime().clone();
         self.run_reporting(
             async move {
                 let mut notices = Vec::new();
-                for thread in threads {
-                    match runtime.unarchive_thread(thread).await {
+                for row in threads {
+                    match runtime.unarchive_thread(row.id).await {
                         Ok(more) => notices.extend(more),
                         Err(error) => notices.push(error.to_string()),
                     }
