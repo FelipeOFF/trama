@@ -7,7 +7,9 @@
 
 use std::sync::Arc;
 
-use gpui::{App, DevicePixels, RenderImage, SMOOTH_SVG_SCALE_FACTOR, Size, SvgSize, px, size};
+use gpui::{
+    App, DevicePixels, Hsla, RenderImage, SMOOTH_SVG_SCALE_FACTOR, Size, SvgSize, px, size,
+};
 use quick_xml::{
     Reader,
     events::{BytesStart, Event},
@@ -156,10 +158,53 @@ pub fn display_size(image: &RenderImage, max_width: Pixels) -> Size<Pixels> {
     size(px(width * fit), px(height * fit))
 }
 
+/// The contrast the lines and arrows of a diagram keep against its background, as WCAG asks of
+/// the parts of a graphic.
+pub const LINE_CONTRAST: f32 = 3.0;
+
+/// The contrast ratio of two opaque colors, from 1 to 21, as WCAG measures it.
+pub fn contrast_ratio(one: Hsla, other: Hsla) -> f32 {
+    let (lighter, darker) = {
+        let (a, b) = (luminance(one), luminance(other));
+        if a >= b { (a, b) } else { (b, a) }
+    };
+    (lighter + 0.05) / (darker + 0.05)
+}
+
+fn luminance(color: Hsla) -> f32 {
+    let rgb = color.to_rgb();
+    let channel = |value: f32| {
+        if value <= 0.039_28 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.0722f32.mul_add(
+        channel(rgb.b),
+        0.2126f32.mul_add(channel(rgb.r), 0.7152 * channel(rgb.g)),
+    )
+}
+
+/// The first of the colors that keeps [`LINE_CONTRAST`] against the background, or the last.
+fn readable(choices: &[Hsla], background: Hsla) -> Hsla {
+    choices
+        .iter()
+        .copied()
+        .find(|color| contrast_ratio(*color, background) >= LINE_CONTRAST)
+        .or_else(|| choices.last().copied())
+        .unwrap_or(background)
+}
+
 /// The theme of the diagrams, from the app's theme, as Zed builds it for its own markdown.
+///
+/// The lines and arrows take the muted text color, since the border's is too faint against the
+/// background (1.25:1); they keep at least [`LINE_CONTRAST`].
 pub fn mermaid_theme(cx: &App) -> mermaid_render::MermaidTheme {
     let theme = cx.theme();
     let colors = theme.colors();
+    let background = style::color(style::CONTENT_BACKGROUND);
+    let line_color = readable(&[colors.text_muted, colors.text], background);
     let players = theme.players();
     let git_branch_colors = std::array::from_fn(|index| players.0[index % players.0.len()].cursor);
     mermaid_render::MermaidTheme {
@@ -174,7 +219,7 @@ pub fn mermaid_theme(cx: &App) -> mermaid_render::MermaidTheme {
         primary_border_color: colors.border,
         secondary_color: colors.element_background,
         tertiary_color: colors.ghost_element_hover,
-        line_color: colors.border,
+        line_color,
         text_color: colors.text,
         edge_label_background: style::color(style::CONTENT_BACKGROUND),
         cluster_background: colors.panel_background,

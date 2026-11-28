@@ -17,6 +17,7 @@ mod highlights;
 mod images;
 mod inbox;
 mod land;
+mod login_path;
 mod markdown;
 mod new_thread_in;
 mod prefixes;

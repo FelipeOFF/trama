@@ -292,7 +292,7 @@ pub use tools::{MAX_TERMINAL_TIMEOUT_SETTING, SANDBOX_SETTING};
 pub use trama_acp::{
     ElicitationAnswer, ElicitationMode, ElicitationRequest, PermissionAnswer, PermissionKind,
     PermissionOption, PermissionRequest, PermissionSubject, ReplyError, RequestId,
-    elicitation_form,
+    elicitation_form, login_shell_environment, user_shell,
 };
 pub use trama_core::{CompactionMethod, ThreadMetadata};
 pub use trama_db::NotificationId;

@@ -47,6 +47,7 @@ theme_settings.workspace = true
 ui.workspace = true
 zed_actions.workspace = true
 # The settings file of the instance, where the sidebar keeps its width and folded groups.
+serde.workspace = true
 serde_json.workspace = true
 # The runtime runs inside the app (L02), on a tokio runtime beside GPUI's executor.
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync"] }

@@ -10,7 +10,6 @@
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 use serde_json::json;
 use tokio::sync::Notify;
@@ -21,7 +20,7 @@ use trama_runtime::{
 };
 
 use crate::common::anthropic::{message_end, message_start, text_block};
-use crate::common::{Ending, Piece, Reply, finish};
+use crate::common::{Ending, Piece, Reply, finish, wait_until};
 use crate::isolation::{Scene, done, editing, git, repository, tool_call};
 
 fn answer(text: &str) -> Reply {
@@ -41,17 +40,11 @@ async fn summary(runtime: &Runtime, thread: ThreadId) -> ThreadSummary {
 
 /// The results the thread shows, once it has `count` of them.
 async fn results(runtime: &Runtime, thread: ThreadId, count: usize) -> Vec<LandResult> {
-    tokio::time::timeout(Duration::from_secs(120), async {
-        loop {
-            let results = runtime.land_results(thread).await.unwrap();
-            if results.len() >= count {
-                return results;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+    wait_until("the land result reaching the thread", async || {
+        let results = runtime.land_results(thread).await.unwrap();
+        (results.len() >= count).then_some(results)
     })
     .await
-    .expect("the land result reached the thread")
 }
 
 /// A bare repository in the test's folder, as the project's `origin`, with its `main` pushed.
@@ -145,13 +138,10 @@ async fn merge_runs_the_built_in_skill_in_a_land_fork_that_pushes_and_reports_to
     let fork = landed.thread;
     assert!(landed.prompt.contains(BUILTIN_LAND_SKILL));
 
-    tokio::time::timeout(Duration::from_secs(120), async {
-        while !remote.join("refs/heads/review").is_file() {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+    wait_until("the proposed branch reaching the remote", async || {
+        remote.join("refs/heads/review").is_file().then_some(())
     })
-    .await
-    .expect("the proposed branch reached the remote");
+    .await;
     assert_eq!(git(&remote, &["show", "main:a.txt"]), "um\n");
     assert!(
         scene

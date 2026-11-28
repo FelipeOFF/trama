@@ -26,6 +26,20 @@ fn a_large_svg_is_rasterized_at_its_display_size(cx: &TestAppContext) {
     });
 }
 
+#[gpui::test]
+fn the_lines_and_arrows_of_a_diagram_stand_out_from_its_background(cx: &TestAppContext) {
+    cx.update(|cx| {
+        trama_app::init(cx).unwrap();
+        let theme = drawing::mermaid_theme(cx);
+        let ratio = drawing::contrast_ratio(theme.line_color, theme.background);
+        assert!(ratio >= drawing::LINE_CONTRAST, "{ratio}");
+    });
+    let black = gpui::hsla(0., 0., 0., 1.);
+    let white = gpui::hsla(0., 0., 1., 1.);
+    let ratio = drawing::contrast_ratio(black, white);
+    assert!((ratio - 21.).abs() < 0.01, "{ratio}");
+}
+
 fn open_thread(
     window: &Entity<TramaWindow>,
     thread: ThreadId,

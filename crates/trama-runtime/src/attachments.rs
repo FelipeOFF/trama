@@ -58,7 +58,7 @@ pub fn keep(
         }
         let id = id_of(attachment);
         let path = folder(instance, thread).join(&id).join(&attachment.name);
-        match write(&path, attachment.text.as_bytes()) {
+        match crate::assets::write_once(&path, attachment.text.as_bytes()) {
             Ok(()) => attachment.id = id,
             Err(error) => {
                 tracing::warn!(%thread, %error, "an attachment went to the model in full");
@@ -74,20 +74,6 @@ fn id_of(attachment: &Attachment) -> String {
         let _ = write!(id, "{byte:02x}");
     }
     id
-}
-
-/// Writes the attachment through a temporary file, so a reader never sees half of it. A kept
-/// attachment does not change.
-fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    if path.exists() {
-        return Ok(());
-    }
-    let dir = path.parent().ok_or_else(|| io::Error::other("no folder"))?;
-    fs::create_dir_all(dir)?;
-    let mut temporary = tempfile::NamedTempFile::new_in(dir)?;
-    io::Write::write_all(&mut temporary, bytes)?;
-    temporary.persist(path).map_err(|error| error.error)?;
-    Ok(())
 }
 
 /// The path inside the attachments folder that the URI names, `<id>/<name>`; `None` when the

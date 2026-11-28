@@ -23,7 +23,8 @@ use crate::thread_store::{ThreadStore, ThreadStoreEvent};
 use crate::thread_view::ThreadView;
 use crate::vim_mode;
 use crate::{
-    NewEmptyThread, ToggleHighlightsPanel, ToggleInbox, ToggleRightSidebar, ToggleSidebar,
+    NewEmptyThread, ResetForkIntroduction, ToggleHighlightsPanel, ToggleInbox, ToggleRightSidebar,
+    ToggleSidebar,
 };
 
 /// The height of the title bars, as the reference: `max(1.75 rem, 34 px)`.
@@ -626,6 +627,10 @@ impl Render for TramaWindow {
             }))
             .on_action(cx.listener(|this, _: &ToggleHighlightsPanel, _, cx| {
                 this.toggle_highlights(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ResetForkIntroduction, _, cx| {
+                let settings = this.host.runtime().instance().settings();
+                crate::thread_view::set_fork_introduction(&settings, false, cx);
             }))
             .on_action(cx.listener(|this, _: &NewEmptyThread, _, cx| {
                 this.sidebar.update(cx, Sidebar::new_thread_without_project);

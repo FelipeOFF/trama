@@ -36,7 +36,7 @@ use ui::{ContextMenu, PopoverMenu, PopoverMenuHandle};
 
 use crate::attention::{RequestCard, usage_limit_notice};
 use crate::composer;
-use crate::composer_settings::{self, ImageDisplay, modifier_label};
+use crate::composer_settings::{self, ComposerSettings, ImageDisplay, modifier_label};
 use crate::drawing::{self, DrawingKey, DrawingKind, Drawn};
 use crate::highlight;
 use crate::markdown::{Preview, caret_line, preview_sections, web_link_at};
@@ -115,12 +115,28 @@ in-progress response. Press Escape to cancel editing.";
 pub const FORK_INTRODUCTION_TITLE: &str = "This fork is isolated from its parent thread";
 pub const FORK_INTRODUCTION: &str = "It starts with an isolated copy of the parent thread";
 
-/// Whether the person dismissed the introduction of a fork. It lasts while the app runs, as the
-/// warning of an edit.
+/// Whether the person dismissed the introduction of a fork. It comes from the setting
+/// `thread_layout.fork_introduction_acknowledged` when the first thread opens, and "Dismiss" and
+/// "Reset Fork Introduction" keep it there (#142).
 #[derive(Default)]
 struct ForkIntroductionDismissed(bool);
 
 impl Global for ForkIntroductionDismissed {}
+
+/// Takes whether the introduction of a fork was dismissed from the settings, when the first thread
+/// opens; after that, "Dismiss" and "Reset Fork Introduction" change it.
+fn remember_fork_introduction(acknowledged: bool, cx: &mut App) {
+    if !cx.has_global::<ForkIntroductionDismissed>() {
+        cx.set_global(ForkIntroductionDismissed(acknowledged));
+    }
+}
+
+/// Shows or hides the introduction of a fork in every view, and keeps it in the settings file.
+pub fn set_fork_introduction(settings_file: &std::path::Path, dismissed: bool, cx: &mut App) {
+    cx.set_global(ForkIntroductionDismissed(dismissed));
+    composer_settings::set_fork_introduction_acknowledged(settings_file, dismissed);
+    cx.refresh_windows();
+}
 
 /// Whether the person chose "Don't show this again" on the warning of an edit. As in the
 /// reference, it lasts while the app runs.
@@ -308,9 +324,8 @@ impl ThreadView {
             }),
             Self::intercept_edits(cx),
         ];
-        let send_with_modifier = composer_settings::send_with_modifier(&settings_file);
-        let image_display = composer_settings::image_display(&settings_file);
-        let paste_attachment_chars = composer_settings::paste_attachment_chars(&settings_file);
+        let composer = ComposerSettings::load(&settings_file);
+        remember_fork_introduction(composer.fork_introduction_acknowledged, cx);
         let mut this = Self {
             store,
             editor,
@@ -328,14 +343,14 @@ impl ThreadView {
             pending_image_saves: 0,
             send_after_image_save: None,
             folded: HashMap::new(),
-            image_display,
+            image_display: composer.image_display,
             drawings: HashMap::new(),
             drawing_sources: HashMap::new(),
-            paste_attachment_chars,
+            paste_attachment_chars: composer.paste_attachment_chars,
             blocks: Vec::new(),
             rendered: None,
             settings_file,
-            send_with_modifier,
+            send_with_modifier: composer.send_with_modifier,
             send_menu_open: false,
             thread_menu: None,
             terminals,
@@ -458,9 +473,9 @@ impl ThreadView {
                 .is_some_and(|dismissed| dismissed.0)
     }
 
-    /// Hides the introduction of a fork in every fork while the app runs, as "Dismiss".
+    /// Hides the introduction of a fork in every fork, for good, as "Dismiss" (#142).
     pub fn dismiss_fork_introduction(&mut self, cx: &mut Context<Self>) {
-        cx.set_global(ForkIntroductionDismissed(true));
+        set_fork_introduction(&self.settings_file, true, cx);
         cx.notify();
     }
 

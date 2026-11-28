@@ -30,12 +30,14 @@
 # with "Highlight Selection", the note of a new highlight, the panel with the thread's highlights
 # tinted in the transcript, and a highlight the panel jumped to, and "Add Project to Thread"
 # (#150): the menu of the bar's folder button and the bar with the project attached, and the
-# composer bar's controls (#151): the ring's menu with the context breakdown, the model selector
-# with the catalog and the runner selector with "Current Machine" on, and the Merge button
+# composer bar's controls (#151): the ring's menu with the context breakdown and the model
+# selector with the catalog, without the runner selector (L64), and the Merge button
 # (#153): its menu with the built-in skill and "Create Merge Skill", the land thread that ran it and
 # the thread it came from with the `<land-result>` in its transcript and its row, and the
 # composer's Vim mode (#154): a draft in normal mode, a word selected in visual mode and a line
-# opened with `o` in insert mode, from
+# opened with `o` in insert mode, and the final fixes of the M6a (#159) in the screens above:
+# the filter menu with a row per limit, the `/` picker with /compact, /add-project and
+# /change-model, and the bar without the runner selector, from
 # sample data in a temporary instance (never
 # ~/.trama). The request comes from a turn on a local
 # fake provider, with no network.

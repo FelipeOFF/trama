@@ -85,7 +85,7 @@ impl Runtime {
         }
         let _ = write!(asset, ".{extension}");
         let path = file(&self.inner.instance, thread, &asset)?;
-        let written = tokio::task::spawn_blocking(move || write(&path, &bytes))
+        let written = tokio::task::spawn_blocking(move || write_once(&path, &bytes))
             .await
             .map_err(io::Error::other)
             .and_then(|written| written);
@@ -108,8 +108,9 @@ impl Runtime {
     }
 }
 
-/// Writes the asset through a temporary file, so a reader never sees half of it.
-fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+/// Writes the file through a temporary file in its folder, so a reader never sees half of it. A
+/// file that exists stays as it is: an asset or an attachment does not change once kept.
+pub fn write_once(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if path.exists() {
         return Ok(());
     }

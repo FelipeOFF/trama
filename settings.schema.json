@@ -772,12 +772,17 @@
       "type": ["object", "null"],
       "x-scope": "instance",
       "additionalProperties": false,
-      "description": "A thread aberta no app desktop: como as imagens do transcript e do rascunho aparecem.",
+      "description": "A thread aberta no app desktop: como as imagens do transcript e do rascunho aparecem, e se o aviso do fork aparece.",
       "properties": {
         "image_display": {
           "enum": ["collapsed", "thumbnail", "full_width", null],
           "default": "full_width",
           "description": "Como cada imagem aparece sob o rótulo \"image ⌄\", que dobra e desdobra a imagem. `collapsed` mostra só o rótulo, e desdobrar mostra a imagem na largura da coluna; `thumbnail` mostra uma miniatura de até 180 pixels de largura; `full_width` mostra a imagem na largura da coluna, como na referência. Vale na próxima thread aberta."
+        },
+        "fork_introduction_acknowledged": {
+          "type": ["boolean", "null"],
+          "default": false,
+          "description": "Se a pessoa dispensou o aviso do fork (\"This fork is isolated from its parent thread\"), como a setting `subthread_introduction_acknowledged` da referência. O próprio app grava `true` no \"Dismiss\" do aviso e `false` no comando \"Reset Fork Introduction\". Com `true`, nenhum fork mostra o aviso. Vale na próxima abertura do app."
         }
       }
     },

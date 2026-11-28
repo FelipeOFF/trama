@@ -8,13 +8,12 @@
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
-use std::time::Duration;
 
 use serde_json::json;
 use trama_runtime::{MachineSample, Prompt, RuntimeError};
 
-use crate::common::finish;
 use crate::common::machine::FakeMachine;
+use crate::common::{finish, wait_until};
 use crate::isolation::{Scene, done, editing, git, isolated, repository, tool_call};
 
 #[tokio::test(flavor = "multi_thread")]
@@ -88,14 +87,11 @@ async fn a_fork_is_listed_only_after_its_checkout_is_ready() {
     fs::set_permissions(prepare, fs::Permissions::from_mode(0o755)).unwrap();
     let runtime = scene.env.runtime.clone();
     let task = tokio::spawn(async move { runtime.fork_thread(origin, None).await });
-    tokio::time::timeout(Duration::from_secs(60), async {
-        while !ready.exists() {
-            assert!(!task.is_finished(), "the fork stopped before its prepare");
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+    wait_until("the fork's prepare starting", async || {
+        assert!(!task.is_finished(), "the fork stopped before its prepare");
+        ready.exists().then_some(())
     })
-    .await
-    .unwrap();
+    .await;
 
     let listed = scene.env.runtime.workspace_threads().await.unwrap();
     fs::write(release, "").unwrap();

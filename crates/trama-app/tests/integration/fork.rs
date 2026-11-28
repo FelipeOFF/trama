@@ -377,6 +377,18 @@ fn a_fork_tells_it_is_isolated_until_the_person_dismisses_it(cx: &mut TestAppCon
     let again = open_thread(&window, forked, cx);
     cx.run_until_parked();
     assert!(!again.read_with(cx, ThreadView::shows_fork_introduction));
+    // The dismissal stays in the settings file, as the reference's
+    // `subthread_introduction_acknowledged`, and "Reset Fork Introduction" brings it back.
+    assert!(
+        trama_app::composer_settings::ComposerSettings::load(&env.settings_file())
+            .fork_introduction_acknowledged
+    );
+    cx.dispatch_action(trama_app::ResetForkIntroduction);
+    until(cx, |cx| shows(cx, "fork-introduction".to_owned()));
+    assert!(
+        !trama_app::composer_settings::ComposerSettings::load(&env.settings_file())
+            .fork_introduction_acknowledged
+    );
     assert_eq!(
         (
             trama_app::FORK_INTRODUCTION_TITLE,

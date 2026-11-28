@@ -7,7 +7,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use crate::common;
 
@@ -204,13 +203,10 @@ async fn a_manual_title_wins_over_a_request_already_in_flight() {
     server.side_reply(reply);
     let runtime = env.runtime.clone();
     let generating = tokio::spawn(async move { runtime.regenerate_thread_title(thread).await });
-    tokio::time::timeout(Duration::from_secs(30), async {
-        while server.side_requests().len() < 2 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+    common::wait_until("the second title request", async || {
+        (server.side_requests().len() >= 2).then_some(())
     })
-    .await
-    .unwrap();
+    .await;
 
     env.runtime
         .rename_thread(thread, "Manual title".to_owned())

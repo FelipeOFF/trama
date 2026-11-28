@@ -11,6 +11,8 @@ pub mod highlight;
 pub mod highlights_panel;
 pub mod host;
 pub mod inbox;
+#[cfg(unix)]
+pub mod login_path;
 pub mod markdown;
 pub mod mention_picker;
 mod request_form;
@@ -65,6 +67,8 @@ mod app_actions {
             ToggleRightSidebar,
             /// Shows or hides the conversation's saved text and notes.
             ToggleHighlightsPanel,
+            /// Shows the introduction of a fork again ("Reset Fork Introduction", #142).
+            ResetForkIntroduction,
         ]
     );
     gpui::actions!(
@@ -123,9 +127,9 @@ pub use app_actions::{
     AddProject, CancelGeneration, HighlightSelection, HighlightSelectionWithNote,
     MarkAllInboxNotificationsRead, MentionPickerCancel, MentionPickerConfirm,
     MentionPickerConfirmAndSend, MentionPickerInvoke, MentionPickerNext, MentionPickerPrev,
-    NewEmptyThread, OpenInteractiveShell, Quit, SendMessage, SendMessageToFork,
-    ShowAllInboxNotifications, ShowUnreadInboxNotifications, ToggleHighlightsPanel, ToggleInbox,
-    ToggleRightSidebar, ToggleSidebar,
+    NewEmptyThread, OpenInteractiveShell, Quit, ResetForkIntroduction, SendMessage,
+    SendMessageToFork, ShowAllInboxNotifications, ShowUnreadInboxNotifications,
+    ToggleHighlightsPanel, ToggleInbox, ToggleRightSidebar, ToggleSidebar,
 };
 use app_actions::{
     FocusNextRequestField, FocusPreviousRequestField, MentionPickerDismissOnNav, SubmitRequestForm,

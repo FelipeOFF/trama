@@ -365,6 +365,21 @@ pub async fn next(handle: &mut TurnHandle) -> Option<TurnEvent> {
         .expect("o turno não mandou evento a tempo")
 }
 
+/// Asks `check` again, a moment apart, until it gives a value, and returns the value; after the
+/// patience, the test fails with `what`. The patience is only the bound to call a failure.
+pub async fn wait_until<T>(what: &str, mut check: impl AsyncFnMut() -> Option<T>) -> T {
+    tokio::time::timeout(PATIENCE, async {
+        loop {
+            if let Some(found) = check().await {
+                return found;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{what} did not happen in time"))
+}
+
 /// Reads the instance events of the subscriber until one matches, and returns it.
 pub async fn heard(
     events: &mut tokio::sync::broadcast::Receiver<trama_runtime::InstanceEvent>,
