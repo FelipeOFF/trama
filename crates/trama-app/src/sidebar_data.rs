@@ -7,7 +7,9 @@ use trama_core::{
     CheckoutId, MergeIndicator, MutationVersion, Tag, TagColor, TagId, ThreadId, ThreadStatus,
     Timestamp, WorkspaceId,
 };
-use trama_runtime::{ChildKind, Runtime, RuntimeError, ThreadOrder, ThreadSummary, WaitingOn};
+use trama_runtime::{
+    ChildKind, Progress, Runtime, RuntimeError, ThreadOrder, ThreadSummary, WaitingOn,
+};
 
 /// The title of a thread that has none yet, as in the reference.
 pub const UNTITLED: &str = "Untitled Thread";
@@ -81,6 +83,8 @@ pub struct ThreadRow {
     pub tags: Vec<TagId>,
     /// How many of its terminals run in the background (#146), in this process.
     pub background_terminals: usize,
+    /// How far its turns went, which the row of a subagent shows (#169).
+    pub progress: Progress,
 }
 
 /// When a thread was created, last prompted and last answered: what "Sort By" orders it by and
@@ -263,6 +267,7 @@ pub fn rows(threads: impl IntoIterator<Item = ThreadSummary>) -> Vec<ThreadRow> 
             },
             tags: Vec::new(),
             background_terminals: 0,
+            progress: summary.progress,
         });
     }
     rows

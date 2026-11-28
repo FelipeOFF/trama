@@ -46,7 +46,7 @@ use crate::thread_store::{STALE_EDIT, ThreadStore};
 use crate::transcript::{Action, ActionKind, Block, Document, OUTPUT_LINES, located_entries};
 use crate::{
     AddProject, CancelGeneration, HighlightSelection, HighlightSelectionWithNote,
-    OpenInteractiveShell, OpenLinkAtCursor, SendMessage, SendMessageToFork,
+    OpenInteractiveShell, OpenLinkAtCursor, OpenSubagentAsPrimary, SendMessage, SendMessageToFork,
 };
 
 mod attached_projects;
@@ -60,6 +60,7 @@ mod prefixes;
 mod rail;
 mod select_all;
 mod send_menu;
+mod subagents;
 mod terminals;
 mod thread_menu;
 mod vim_search;
@@ -86,6 +87,7 @@ pub use model_menu::{
     MODELS_LOADING, NO_MATCHING_MODELS, NO_MODELS, SELECT_MODEL, SELECT_MODEL_OR_AGENT,
 };
 use prefixes::PickerState;
+pub use subagents::{STOP_SUBAGENT, SUBAGENTS, subagent_icon};
 use terminals::{TERMINAL_BLOCK_ROWS, TerminalBlocks, TranscriptTerminals, render_terminal};
 pub use thread_menu::{HIGHLIGHT_NOTE_CONTEXT, START_REVIEW_DESCRIPTION};
 use thread_menu::{PendingNote, ThreadMenu};
@@ -208,6 +210,8 @@ pub struct ThreadView {
     vim_search: vim_search::VimSearch,
     /// The highlight that waits for the note the person types (#149).
     pending_note: Option<PendingNote>,
+    /// The bottom bar's list of the thread's subagents (#169).
+    subagents_menu: subagents::SubagentsMenu,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -272,6 +276,7 @@ impl ThreadView {
             cx.subscribe_in(&editor, window, Self::on_editor_event),
             cx.observe_in(&store, window, |this, _, window, cx| {
                 this.sync_history(window, cx);
+                this.close_subagent_composer(cx);
                 cx.notify();
             }),
             cx.on_release_in(window, |this, window, cx| {
@@ -313,6 +318,7 @@ impl ThreadView {
             picker: PickerState::new(),
             vim_search: vim_search::VimSearch::default(),
             pending_note: None,
+            subagents_menu: subagents::SubagentsMenu::default(),
             _subscriptions: subscriptions,
         };
         this.sync_terminals(window, cx);
@@ -379,6 +385,17 @@ impl ThreadView {
             self.draft_text(cx)
         };
         !text.trim().is_empty()
+    }
+
+    /// Closes the draft of a subagent's thread, which its agent runs (#169).
+    fn close_subagent_composer(&self, cx: &mut Context<Self>) {
+        if self.store.read(cx).subagent_parent().is_some()
+            && self.draft.read(cx).capability() != Capability::ReadOnly
+        {
+            self.draft.update(cx, |draft, cx| {
+                draft.set_capability(Capability::ReadOnly, cx);
+            });
+        }
     }
 
     /// Puts the caret at the offset of the transcript, as a click there does.
@@ -873,7 +890,10 @@ impl ThreadView {
         if draft_start > 0 {
             blocks.push((draft.clone(), BlockKind::Gap));
         }
-        blocks.push((draft, BlockKind::Avatar));
+        // The composer of a subagent's thread is closed (#169): no one writes there.
+        if self.store.read(cx).subagent_parent().is_none() {
+            blocks.push((draft, BlockKind::Avatar));
+        }
         blocks
     }
 
@@ -1054,6 +1074,7 @@ impl ThreadView {
             .child(
                 h_flex()
                     .gap_2p5()
+                    .child(self.render_subagents_button(cx))
                     .child(self.render_terminals_button(cx))
                     .child(self.render_context_ring(cx))
                     .child(muted(IconName::Chat))
@@ -1649,6 +1670,14 @@ fn render_transcript_block(
         Block::Queue(messages) => render_queue(messages, cx),
         Block::Request(card) => render_request(card, view, form, cx),
         Block::Land(report) => render_land_result(report, cx),
+        Block::AgentAvatar => {
+            let provider = view.upgrade().and_then(|view| {
+                let store = view.read(cx.app).store().read(cx.app);
+                store.next_model().map(|model| model.provider.clone())
+            });
+            subagents::render_agent_avatar(composer_bar::provider_icon(provider.as_deref()), cx)
+        }
+        Block::Subagent(card) => subagents::render_subagent_card(card, view, cx),
     }
 }
 
@@ -2036,6 +2065,11 @@ impl Render for ThreadView {
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenLinkAtCursor, _, cx| this.open_link(cx)))
+            .on_action(cx.listener(|this, _: &OpenSubagentAsPrimary, _, cx| {
+                if !this.open_subagent_at_caret(cx) {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|this, _: &OpenInteractiveShell, _, cx| this.open_terminal(cx)))
             .on_action(cx.listener(|this, _: &AddProject, window, cx| {
                 this.toggle_add_project_menu(window, cx);
@@ -2099,6 +2133,7 @@ impl Render for ThreadView {
                 },
             )
             .children(self.render_vim_search(cx))
+            .children(self.render_subagent_read_only(cx))
             .child(self.render_bar(cx));
         self.with_overlays(view, cx)
     }

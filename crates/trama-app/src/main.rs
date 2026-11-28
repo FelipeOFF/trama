@@ -11,7 +11,7 @@ fn main() {
     #[cfg(unix)]
     trama_app::login_path::adopt();
     gpui_platform::application()
-        .with_assets(assets::Assets)
+        .with_assets(trama_app::Assets)
         .run(|cx| {
             if let Err(error) = start(cx) {
                 report(&error);

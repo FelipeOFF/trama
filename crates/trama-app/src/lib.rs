@@ -3,6 +3,7 @@
 //! the open thread, with its transcript and the composer at its end, or the τ.
 
 pub mod account;
+pub mod assets;
 pub mod attention;
 pub mod composer;
 pub mod composer_settings;
@@ -42,6 +43,7 @@ use settings::SettingsStore;
 use theme::ThemeRegistry;
 
 pub use account::{AccountProvider, LocalAccount};
+pub use assets::Assets;
 pub use host::Host;
 pub use sidebar::Sidebar;
 pub use thread_store::ThreadStore;
@@ -119,6 +121,8 @@ mod app_actions {
             CancelGeneration,
             /// Opens the web link at the cursor in the transcript.
             OpenLinkAtCursor,
+            /// Opens the subagent of the card at the cursor as the primary thread.
+            OpenSubagentAsPrimary,
             /// Create Inline Terminal: opens a shell in the transcript, in the thread's checkout.
             OpenInteractiveShell,
             /// Opens the picker for adding a project to the current thread.
@@ -161,10 +165,10 @@ pub use app_actions::{
     AddProject, CancelGeneration, HighlightSelection, HighlightSelectionWithNote,
     MarkAllInboxNotificationsRead, MentionPickerCancel, MentionPickerConfirm,
     MentionPickerConfirmAndSend, MentionPickerInvoke, MentionPickerNext, MentionPickerPrev,
-    NewEmptyThread, OpenInboxNotification, OpenInteractiveShell, OpenKeymap, OpenSettings, Quit,
-    ResetForkIntroduction, SendMessage, SendMessageToFork, ShowAllInboxNotifications,
-    ShowUnreadInboxNotifications, ToggleHighlightsPanel, ToggleInbox, ToggleRightSidebar,
-    ToggleSidebar,
+    NewEmptyThread, OpenInboxNotification, OpenInteractiveShell, OpenKeymap, OpenSettings,
+    OpenSubagentAsPrimary, Quit, ResetForkIntroduction, SendMessage, SendMessageToFork,
+    ShowAllInboxNotifications, ShowUnreadInboxNotifications, ToggleHighlightsPanel, ToggleInbox,
+    ToggleRightSidebar, ToggleSidebar,
 };
 use app_actions::{
     ComposerNextMatch, ComposerPreviousMatch, ComposerSearch, ComposerSearchBackward,
@@ -402,12 +406,20 @@ fn user_menu_bindings() -> [KeyBinding; 2] {
     ]
 }
 
-fn composer_selector_bindings() -> [KeyBinding; 1] {
-    [KeyBinding::new(
-        secondary("cmd-alt-/", "ctrl-alt-/"),
-        ToggleModelSelector,
-        Some("ThreadView"),
-    )]
+fn composer_selector_bindings() -> [KeyBinding; 2] {
+    [
+        KeyBinding::new(
+            secondary("cmd-alt-/", "ctrl-alt-/"),
+            ToggleModelSelector,
+            Some("ThreadView"),
+        ),
+        // As the reference's ⌥↩ on a subagent's card (#169).
+        KeyBinding::new(
+            "alt-enter",
+            OpenSubagentAsPrimary,
+            Some("ThreadView > Editor"),
+        ),
+    ]
 }
 
 /// The mention picker's keys, as the reference's (#147).

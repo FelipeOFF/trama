@@ -203,9 +203,12 @@ fn external_agent_messages_and_tools_appear_once_in_the_recorded_turn() {
     external::apply(&mut blocks, chunk(MessageKind::Agent, "reply", "All "));
     external::apply(&mut blocks, chunk(MessageKind::Agent, "reply", "good."));
 
+    // The echo of the prompt is what a subagent's parent sent it (#169); the store shows it only
+    // in a subagent's thread, where no prompt of the person is recorded.
     assert_eq!(
         pieces(&[message(Role::Assistant, blocks)]),
         [
+            Piece::Delegated("Ignored echo".to_owned()),
             Piece::Thinking("Let me check.".to_owned()),
             tool("call", "terminal", "ls"),
             Piece::Text("All good.".to_owned()),

@@ -10,8 +10,12 @@
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 
-use trama_core::external::{ExternalBlock, ExternalContent, MessageKind, ToolKind};
-use trama_core::{ContentBlock, LandOutcome, LandReport, Message, MessageId, Reasoning, Role};
+use trama_core::external::{
+    ExternalBlock, ExternalContent, MessageKind, SessionId, SessionState, ToolKind,
+};
+use trama_core::{
+    ContentBlock, LandOutcome, LandReport, Message, MessageId, Reasoning, Role, TurnState,
+};
 
 /// One piece of a turn, in the order it happened.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,7 +45,96 @@ pub enum Piece {
     },
     /// The `<land-result>` of a land thread the Merge button opened (#153).
     Land(LandReport),
+    /// What the agent that started a subagent sent it (#169), shown only in the subagent's thread.
+    Delegated(String),
+    /// A subagent the agent started in the turn (#169), as the reference's `subagent-activity`.
+    Subagent(SubagentCard),
 }
+
+/// A subagent of the turn (#169): its session, its title and its state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubagentCard {
+    pub session: SessionId,
+    pub title: String,
+    pub state: SubagentState,
+}
+
+/// The state a subagent's card shows, as the reference's "Queued", "Running", "Failed" and
+/// "Stopped"; one that finished its work shows none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubagentState {
+    Queued,
+    Running,
+    Done,
+    Failed,
+    Stopped,
+}
+
+impl SubagentState {
+    pub const fn label(self) -> Option<&'static str> {
+        match self {
+            Self::Queued => Some("Queued"),
+            Self::Running => Some("Running"),
+            Self::Failed => Some("Failed"),
+            Self::Stopped => Some("Stopped"),
+            Self::Done => None,
+        }
+    }
+
+    /// The name in the card's debug selector.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Running => "running",
+            Self::Done => "done",
+            Self::Failed => "failed",
+            Self::Stopped => "stopped",
+        }
+    }
+
+    /// The session state the card was read with, before the turn settles it.
+    pub const fn session(self) -> Option<SessionState> {
+        match self {
+            Self::Queued => None,
+            Self::Running => Some(SessionState::Running),
+            Self::Done => Some(SessionState::Idle),
+            // A card read from the session is never failed or stopped before the turn settles it.
+            Self::Failed | Self::Stopped => Some(SessionState::Unknown),
+        }
+    }
+
+    /// Whether "Stop Subagent" can stop it.
+    pub const fn stoppable(self) -> bool {
+        matches!(self, Self::Queued | Self::Running)
+    }
+}
+
+/// The state of a subagent's card, from what its session reported and the turn's state.
+///
+/// A turn that ended without its subagent done left it stopped, or failed with it. `stopped` says
+/// the person stopped it, and its end is then "Stopped".
+pub fn card_state(session: Option<SessionState>, turn: &TurnState, stopped: bool) -> SubagentState {
+    let done = session == Some(SessionState::Idle);
+    if done {
+        return if stopped {
+            SubagentState::Stopped
+        } else {
+            SubagentState::Done
+        };
+    }
+    match turn {
+        TurnState::Failed { .. } => SubagentState::Failed,
+        state if state.is_final() => SubagentState::Stopped,
+        _ if stopped => SubagentState::Stopped,
+        _ => match session {
+            Some(SessionState::Running | SessionState::RequiresAction) => SubagentState::Running,
+            _ => SubagentState::Queued,
+        },
+    }
+}
+
+/// What a subagent with no title is called.
+pub const UNTITLED_SUBAGENT: &str = "Subagent";
 
 /// The pieces of the recorded messages of one turn. The notices the runtime adds for the agent,
 /// such as the `<checkout-path>` block, are left out.
@@ -149,25 +242,42 @@ pub(crate) fn content_pieces(
         })
 }
 
+fn external_text(content: &[ExternalContent]) -> String {
+    content
+        .iter()
+        .filter_map(|content| match content {
+            ExternalContent::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
 fn external_piece(block: &ExternalBlock) -> Option<Piece> {
     match block {
         ExternalBlock::Message(message) => {
-            let text = message
-                .content
-                .iter()
-                .filter_map(|content| match content {
-                    ExternalContent::Text { text } => Some(text.as_str()),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-                .join("\n\n");
+            let text = external_text(&message.content);
             match message.kind {
                 MessageKind::Agent => Some(Piece::Text(text)),
                 MessageKind::Thought => Some(Piece::Thinking(text)),
-                // The prompt is already recorded in the turn.
-                MessageKind::User => None,
+                // A thread's prompt is already recorded in its turn; a subagent's came from the
+                // agent that started it (#169).
+                MessageKind::User => Some(Piece::Delegated(text)),
             }
         }
+        // The other session's message: in a subagent's thread, what its parent sent it (#169).
+        ExternalBlock::SessionMessage(message) => {
+            Some(Piece::Delegated(external_text(&message.content)))
+        }
+        ExternalBlock::Subagent(subagent) => Some(Piece::Subagent(SubagentCard {
+            session: subagent.session_id.clone(),
+            title: subagent
+                .title
+                .clone()
+                .unwrap_or_else(|| UNTITLED_SUBAGENT.to_owned()),
+            // The store settles the state with the turn's (`card_state`).
+            state: card_state(subagent.state, &TurnState::Streaming, false),
+        })),
         ExternalBlock::ToolCall(call) => {
             let name = match call.kind {
                 ToolKind::Execute => "terminal",
@@ -303,6 +413,10 @@ pub enum Entry {
     },
     /// The result of a land thread (#153).
     Land(LandReport),
+    /// What the agent that started the subagent sent it (#169).
+    Delegated(String),
+    /// A subagent of the turn (#169).
+    Subagent(SubagentCard),
 }
 
 impl Entry {
@@ -310,7 +424,12 @@ impl Entry {
     pub fn key(&self) -> Option<&str> {
         match self {
             Self::Thinking { key, .. } | Self::Actions { key, .. } => Some(key),
-            Self::User(_) | Self::Prompt { .. } | Self::Prose(_) | Self::Land(_) => None,
+            Self::User(_)
+            | Self::Prompt { .. }
+            | Self::Prose(_)
+            | Self::Land(_)
+            | Self::Delegated(_)
+            | Self::Subagent(_) => None,
         }
     }
 }
@@ -408,6 +527,10 @@ impl Run {
                 return Some(Entry::Prose(text.trim().to_owned()));
             }
             Piece::Land(report) => return Some(Entry::Land(report.clone())),
+            Piece::Delegated(text) if !text.trim().is_empty() => {
+                return Some(Entry::Delegated(text.trim().to_owned()));
+            }
+            Piece::Subagent(card) => return Some(Entry::Subagent(card.clone())),
             Piece::Thinking(text) => self.thinking.push(text.clone()),
             Piece::Tool { id, name, title } => self.actions.push(Action {
                 id: id.clone(),
@@ -433,7 +556,7 @@ impl Run {
                 attach_output(self, entries, &ended, message);
                 return None;
             }
-            Piece::Text(_) | Piece::MessageBoundary(_) => return None,
+            Piece::Text(_) | Piece::Delegated(_) | Piece::MessageBoundary(_) => return None,
         }
         self.message = message;
         None
@@ -581,13 +704,18 @@ pub enum Block {
     Request(crate::attention::RequestCard),
     /// The result a land thread sent back (#153).
     Land(LandReport),
+    /// The icon of the agent that started the subagent, beside the first line of what it sent
+    /// (#169).
+    AgentAvatar,
+    /// The card of a subagent (#169).
+    Subagent(SubagentCard),
 }
 
 impl Block {
     /// How many rows the block takes; the avatar takes none, as it draws beside its line.
     pub fn rows(&self) -> u32 {
         match self {
-            Self::Avatar => 0,
+            Self::Avatar | Self::AgentAvatar => 0,
             Self::Action(action) if action.kind == ActionKind::Command => {
                 let output = action
                     .output
@@ -595,7 +723,7 @@ impl Block {
                     .map_or(0, |output| output.lines().count().min(OUTPUT_LINES));
                 u32::try_from(output).unwrap_or(0) + 2
             }
-            Self::Fold { .. } | Self::Action(_) | Self::Land(_) => 1,
+            Self::Fold { .. } | Self::Action(_) | Self::Land(_) | Self::Subagent(_) => 1,
             Self::Queue(messages) => u32::try_from(messages.len()).unwrap_or(0) + 1,
             Self::Request(card) => {
                 let form_rows = card.form.as_ref().map_or(0, |fields| {
@@ -613,7 +741,7 @@ impl Block {
 
     /// Whether the block takes the line's place; the avatar sits beside it.
     pub const fn replaces(&self) -> bool {
-        !matches!(self, Self::Avatar)
+        !matches!(self, Self::Avatar | Self::AgentAvatar)
     }
 }
 
@@ -805,6 +933,16 @@ impl Document {
         Some(start..self.message_ends[last].0)
     }
 
+    /// The subagent whose card is on the line that holds the offset (#169).
+    pub fn subagent_at(&self, offset: usize) -> Option<&SubagentCard> {
+        self.blocks.iter().find_map(|placed| match &placed.block {
+            Block::Subagent(card) if placed.line.start <= offset && offset <= placed.line.end => {
+                Some(card)
+            }
+            _ => None,
+        })
+    }
+
     /// The editable prompt whose text holds the offset, its end included.
     pub fn prompt_at(&self, offset: usize) -> Option<&EditablePrompt> {
         self.prompts
@@ -890,6 +1028,7 @@ impl Document {
             Entry::Land(report) => {
                 self.placed_line(&land_line(report), Block::Land(report.clone()));
             }
+            Entry::Delegated(_) | Entry::Subagent(_) => self.subagent_entry(entry),
             Entry::Thinking { key, text } => {
                 let hidden_bytes = usize::from(!open && !text.is_empty()) * (1 + text.trim().len());
                 self.fold(key, THINKING, open, hidden_bytes);
@@ -928,6 +1067,43 @@ impl Document {
                     }
                 }
             }
+        }
+    }
+
+    /// What a subagent's parent sent it and the cards of the subagents (#169).
+    fn subagent_entry(&mut self, entry: &Entry) {
+        match entry {
+            Entry::Delegated(text) => self.delegated(text),
+            Entry::Subagent(card) => self.subagent_card(card),
+            _ => {}
+        }
+    }
+
+    /// What a subagent's parent sent it, with the agent's icon beside its first line (#169).
+    fn delegated(&mut self, text: &str) {
+        let start = self.markdown_line(text);
+        self.blocks.push(Placed {
+            line: start..start,
+            block: Block::AgentAvatar,
+        });
+    }
+
+    /// A subagent's card (#169). The cards of the subagents a turn started stack with no blank
+    /// line between.
+    fn subagent_card(&mut self, card: &SubagentCard) {
+        let stacked = matches!(
+            self.blocks.last(),
+            Some(Placed {
+                block: Block::Subagent(_),
+                line,
+            }) if line.end == self.text.len()
+        );
+        let block = Block::Subagent(card.clone());
+        if stacked {
+            self.text.push('\n');
+            self.line(&one_line(&card.title), block);
+        } else {
+            self.placed_line(&one_line(&card.title), block);
         }
     }
 

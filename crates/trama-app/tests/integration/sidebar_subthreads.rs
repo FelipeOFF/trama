@@ -43,6 +43,7 @@ fn row(id: ThreadId, parent: Option<ThreadId>, kind: Option<ChildKind>) -> Threa
         },
         tags: Vec::new(),
         background_terminals: 0,
+        progress: trama_runtime::Progress::Started,
     }
 }
 

@@ -58,11 +58,15 @@ mod tags;
 
 #[path = "sidebar_projects.rs"]
 mod projects;
+
+#[path = "sidebar_subagents.rs"]
+mod subagents;
 pub use context_menu::{
     CHOOSING_TAG, CopyOption, DELETE_MESSAGE, DELETE_WITH_FOLDER_MESSAGE, Dialog, GENERATING_TITLE,
     MenuItem, SUBTHREAD_DELETE_MESSAGE, UNMERGED_DELETE_MESSAGE,
 };
 pub use projects::{ALL_PROJECTS_REMOVED, ListActions};
+pub use subagents::{QUEUED, STOPPED_BEFORE_RESULT};
 pub use tags::{DELETE_TAG_MESSAGE, NO_TAGS};
 
 /// How often the sidebar reads the database again, to see the turns of other processes. The
@@ -981,7 +985,8 @@ impl Sidebar {
         )]
         let indent = (thread.depth as f32).mul_add(CHILD_INDENT, THREAD_INDENT);
         let selector = format!("{prefix}-{id}");
-        let indicator = attention_indicator(&thread);
+        let subagent = listed && subagents::is_subagent(&thread);
+        let indicator = subagents::indicator(&thread, subagent, attention_indicator(&thread));
         let marks = listed.then(|| marks(&thread));
         let tag_dots = self.render_row_tags(&thread);
         let tag_names = self.render_tag_names(&thread);
@@ -1002,28 +1007,14 @@ impl Sidebar {
                 this.hover(|this| this.bg(color(style::ROW_HOVER)))
             })
             .when(thread.has_children, |this| {
-                let chevron = format!("thread-children-{id}");
-                this.child(
-                    div()
-                        .id(SharedString::from(chevron.clone()))
-                        .debug_selector(move || chevron)
-                        .absolute()
-                        .left(px(indent - 18.))
-                        .child(
-                            Icon::new(if expanded {
-                                IconName::ChevronDown
-                            } else {
-                                IconName::ChevronRight
-                            })
-                            .size(IconSize::XSmall)
-                            .color(Color::Muted),
-                        )
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            cx.stop_propagation();
-                            this.toggle_children(id, cx);
-                        })),
-                )
+                this.child(Self::render_children_toggle(id, indent, expanded, cx))
             })
+            .children(
+                subagent
+                    .then(|| subagents::lead(&thread, indent))
+                    .into_iter()
+                    .flatten(),
+            )
             .child(
                 v_flex()
                     .flex_1()
@@ -1066,6 +1057,34 @@ impl Sidebar {
                 ))
             })
             .into_any_element()
+    }
+
+    /// The chevron left of a parent's title, which shows or hides its children.
+    fn render_children_toggle(
+        id: ThreadId,
+        indent: f32,
+        expanded: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let chevron = format!("thread-children-{id}");
+        div()
+            .id(SharedString::from(chevron.clone()))
+            .debug_selector(move || chevron)
+            .absolute()
+            .left(px(indent - 18.))
+            .child(
+                Icon::new(if expanded {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                })
+                .size(IconSize::XSmall)
+                .color(Color::Muted),
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                this.toggle_children(id, cx);
+            }))
     }
 
     /// The thread's title, the editor while the person renames it, or "Generating title…".

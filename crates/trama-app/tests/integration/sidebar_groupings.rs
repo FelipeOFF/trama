@@ -578,6 +578,7 @@ fn unread_row() -> ThreadRow {
         },
         tags: Vec::new(),
         background_terminals: 0,
+        progress: trama_runtime::Progress::Started,
     }
 }
 

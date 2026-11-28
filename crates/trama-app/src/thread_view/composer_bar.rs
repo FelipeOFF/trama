@@ -652,17 +652,7 @@ impl ThreadView {
     pub(super) fn render_model_selector(&self, cx: &Context<Self>) -> AnyElement {
         let store = self.store.read(cx);
         let label = store.model_label();
-        let icon = match store.next_model().map(|spec| spec.provider.as_str()) {
-            Some(CLAUDE_AGENT) => IconName::AiClaude,
-            Some("anthropic") => IconName::AiAnthropic,
-            Some("openai") => IconName::AiOpenAi,
-            Some("chatgpt") => IconName::AiOpenAiGptSub,
-            Some("google") => IconName::AiGemini,
-            Some("grok") => IconName::AiXAi,
-            Some("opencode" | "opencode-go") => IconName::AiOpenCode,
-            Some("openrouter") => IconName::AiOpenRouter,
-            _ => IconName::AcpRegistry,
-        };
+        let icon = provider_icon(store.next_model().map(|spec| spec.provider.as_str()));
         let selector = label.clone();
         let trigger = ButtonLike::new("model-selector-button").child(
             h_flex()
@@ -683,5 +673,20 @@ impl ThreadView {
                     .trigger_with_tooltip(trigger, Tooltip::text(SELECT_MODEL)),
             )
             .into_any_element()
+    }
+}
+
+/// The icon of the provider or agent of a model, as the model selector shows it.
+pub(super) fn provider_icon(provider: Option<&str>) -> IconName {
+    match provider {
+        Some(CLAUDE_AGENT) => IconName::AiClaude,
+        Some("anthropic") => IconName::AiAnthropic,
+        Some("openai") => IconName::AiOpenAi,
+        Some("chatgpt") => IconName::AiOpenAiGptSub,
+        Some("google") => IconName::AiGemini,
+        Some("grok") => IconName::AiXAi,
+        Some("opencode" | "opencode-go") => IconName::AiOpenCode,
+        Some("openrouter") => IconName::AiOpenRouter,
+        _ => IconName::AcpRegistry,
     }
 }

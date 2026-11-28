@@ -385,6 +385,11 @@ impl TramaWindow {
                         this.sidebar
                             .update(cx, |sidebar, cx| sidebar.archive_thread(thread, cx));
                     }
+                    ThreadStoreEvent::Open(thread) => {
+                        let thread = *thread;
+                        this.sidebar
+                            .update(cx, |sidebar, cx| sidebar.select(thread, cx));
+                    }
                 },
             ),
         );
@@ -503,6 +508,9 @@ impl TramaWindow {
                     ),
                 )
             })
+            .when_some(self.subagent_parent(), |this, parent| {
+                this.child(parent_navigation(parent, cx))
+            })
             .when_some(self.open_thread_title(), |this, title| {
                 this.child(Label::new(title.to_owned()).color(Color::Muted).truncate())
             })
@@ -524,6 +532,14 @@ impl TramaWindow {
 
     /// The drawer's header, in the title bar's strip: the Highlights button on the left and the
     /// drawer's toggle on the right, as image 6, without a title.
+    /// The parent of the open thread when it is a subagent's (#169), for the way back.
+    fn subagent_parent(&self) -> Option<ThreadId> {
+        self.thread
+            .as_ref()
+            .filter(|open| open.row.kind == Some(ChildKind::Subagent))
+            .and_then(|open| open.row.parent)
+    }
+
     fn render_drawer_title_bar(&self, cx: &Context<Self>) -> impl IntoElement {
         let active = self.drawer.highlights;
         h_flex()
@@ -586,6 +602,26 @@ impl TramaWindow {
 }
 
 /// The button that shows or hides the right-side drawer ("Toggle Right Sidebar").
+/// The reference's `parent-thread-navigation`: the "←" before the title of a subagent's thread,
+/// "Back to Parent Thread", which opens the parent (#169).
+fn parent_navigation(parent: ThreadId, cx: &Context<TramaWindow>) -> impl IntoElement {
+    div()
+        .debug_selector(|| "parent-thread-navigation".to_owned())
+        .child(
+            IconButton::new("parent-thread-navigation", IconName::ArrowLeft)
+                .icon_size(IconSize::Small)
+                .icon_color(Color::Muted)
+                .tooltip(ui::Tooltip::text(BACK_TO_PARENT))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.sidebar
+                        .update(cx, |sidebar, cx| sidebar.select(parent, cx));
+                })),
+        )
+}
+
+/// The tooltip of the way back from a subagent's thread, as the reference.
+pub const BACK_TO_PARENT: &str = "Back to Parent Thread";
+
 fn drawer_toggle(open: bool, cx: &Context<TramaWindow>) -> impl IntoElement {
     let icon = if open {
         IconName::ThreadsSidebarRightOpen

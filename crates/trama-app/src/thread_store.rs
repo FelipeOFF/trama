@@ -32,7 +32,9 @@ use crate::composer;
 use crate::host::Host;
 use crate::mention_picker::SkillChoice;
 use crate::terminal::ThreadTerminals;
-use crate::transcript::{Piece, content_pieces, pieces, recorded_pieces, with_durations};
+use crate::transcript::{
+    Piece, SubagentCard, card_state, content_pieces, pieces, recorded_pieces, with_durations,
+};
 
 #[path = "thread_store_land.rs"]
 mod land;
@@ -77,6 +79,17 @@ pub struct AttachedProject {
     pub alias: String,
     pub root: PathBuf,
 }
+
+/// Why the composer of a subagent's thread takes no message (#169), as the reference.
+pub const SUBAGENT_CANT_CONTINUE: &str =
+    "This subagent is run by the agent that started it, so it can't be continued here.";
+/// Why an earlier message of a subagent's thread is not edited (#169), as the reference.
+pub const SUBAGENT_CANT_REVERT: &str = "A subagent run by its agent can't be reverted";
+/// Why a subagent's thread is not forked (#169), as the reference.
+pub const SUBAGENT_CANT_FORK: &str = "An attached subagent cannot create a fork.";
+
+/// Why "Stop Subagent" did nothing: no turn of this app runs the subagent.
+pub const SUBAGENT_NOT_RUNNING: &str = "The subagent is not running in this app.";
 
 /// What the reference says when a project could not be added to the thread.
 pub const ADD_PROJECT_FAILED: &str = "Couldn't add the project.";
@@ -280,6 +293,10 @@ pub struct ThreadStore {
     place: Option<Place>,
     /// The thread this one is a fork of (#142), once read.
     fork_parent: Option<ThreadId>,
+    /// The thread whose agent runs this subagent's thread (#169), once read.
+    subagent_parent: Option<ThreadId>,
+    /// The subagents of the thread the person stopped (#169).
+    stopped_subagents: HashSet<external::SessionId>,
     /// The model of the last recorded turn.
     thread_model: Option<ModelSpec>,
     loaded: bool,
@@ -357,6 +374,8 @@ pub enum ThreadStoreEvent {
     ForkFailed,
     /// The composer asked the sidebar to archive the thread.
     ArchiveRequested,
+    /// The person asked to open another thread from this one, as a subagent's (#169).
+    Open(ThreadId),
 }
 
 impl gpui::EventEmitter<ThreadStoreEvent> for ThreadStore {}
@@ -388,6 +407,8 @@ impl ThreadStore {
             queue: Vec::new(),
             place: None,
             fork_parent: None,
+            subagent_parent: None,
+            stopped_subagents: HashSet::new(),
             thread_model: None,
             loaded: false,
             live: Vec::new(),
@@ -924,7 +945,10 @@ impl ThreadStore {
                 };
                 (
                     Some(record.turn.started_at),
-                    with_durations(shown, &record.tool_durations),
+                    self.settled(
+                        with_durations(shown, &record.tool_durations),
+                        &record.turn.state,
+                    ),
                 )
             })
             .collect::<Vec<_>>();
@@ -932,9 +956,112 @@ impl ThreadStore {
             self.live
                 .iter()
                 .filter(|item| live.contains_key(&item.turn))
-                .map(|item| (None, item.display(None))),
+                .map(|item| {
+                    (
+                        None,
+                        self.settled(item.display(None), &TurnState::Streaming),
+                    )
+                }),
         );
         land::with_lands(turns, &self.lands)
+    }
+
+    /// The pieces of a turn now in `state`: each subagent's card with the state the turn left it
+    /// in, and what a parent sent its subagent only in the subagent's thread (#169).
+    fn settled(&self, pieces: Vec<Piece>, state: &TurnState) -> Vec<Piece> {
+        let subagent = self.subagent_parent.is_some();
+        pieces
+            .into_iter()
+            .filter(|piece| subagent || !matches!(piece, Piece::Delegated(_)))
+            .map(|piece| match piece {
+                Piece::Subagent(mut card) => {
+                    let stopped = self.stopped_subagents.contains(&card.session);
+                    card.state = card_state(card.state.session(), state, stopped);
+                    Piece::Subagent(card)
+                }
+                piece => piece,
+            })
+            .collect()
+    }
+
+    /// The subagents the thread's turns started (#169), each once, with its latest state, for the
+    /// bottom bar's list.
+    pub fn subagents(&self) -> Vec<SubagentCard> {
+        let mut cards: Vec<SubagentCard> = Vec::new();
+        for piece in self.turns().into_iter().flatten() {
+            if let Piece::Subagent(card) = piece {
+                match cards.iter_mut().find(|known| known.session == card.session) {
+                    Some(known) => *known = card,
+                    None => cards.push(card),
+                }
+            }
+        }
+        cards
+    }
+
+    /// The thread whose agent runs this one, if it is a subagent's thread (#169).
+    pub const fn subagent_parent(&self) -> Option<ThreadId> {
+        self.subagent_parent
+    }
+
+    /// Refuses what a subagent's thread does not take (#169), with the reference's reason, and
+    /// gives the text back to the draft.
+    fn refuse_on_subagent(
+        &mut self,
+        text: Option<String>,
+        reason: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.subagent_parent.is_none() {
+            return false;
+        }
+        self.rejected.extend(text.filter(|text| !text.is_empty()));
+        self.fail(reason, cx);
+        true
+    }
+
+    /// Opens the thread of the subagent of the session (#169), once the runtime finds it.
+    pub fn open_subagent(&self, session: external::SessionId, cx: &Context<Self>) {
+        let runtime = self.host.runtime().clone();
+        let parent = self.thread;
+        let found = self
+            .host
+            .spawn(async move { runtime.subagent_thread(parent, session).await });
+        cx.spawn(async move |this, cx| {
+            let found = found.await;
+            this.update(cx, |this, cx| match flatten(found) {
+                Ok(Some(thread)) => cx.emit(ThreadStoreEvent::Open(thread)),
+                Ok(None) => {}
+                Err(error) => this.fail(&error, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// "Stop Subagent" (#169): asks the agent to stop the subagent of the session, whose card then
+    /// says "Stopped" once it ends.
+    pub fn stop_subagent(&mut self, session: external::SessionId, cx: &mut Context<Self>) {
+        self.stopped_subagents.insert(session.clone());
+        cx.notify();
+        let runtime = self.host.runtime().clone();
+        let parent = self.thread;
+        let stopped = self.host.spawn(async move {
+            let Some(thread) = runtime.subagent_thread(parent, session).await? else {
+                return Ok(false);
+            };
+            runtime.stop_subagent(thread).await
+        });
+        cx.spawn(async move |this, cx| {
+            let stopped = stopped.await;
+            this.update(cx, |this, cx| match flatten(stopped) {
+                Ok(true) => {}
+                Ok(false) => this.fail(SUBAGENT_NOT_RUNNING, cx),
+                Err(error) => this.fail(&error, cx),
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Whether the window needs this store even when another thread is selected.
@@ -957,6 +1084,9 @@ impl ThreadStore {
     /// after it make way for a turn with the text. A turn under way stops first, as the reference's
     /// "Sending this edit will remove later messages and stop any in-progress response."
     pub fn edit(&mut self, message: MessageId, text: String, cx: &mut Context<Self>) {
+        if self.refuse_on_subagent(Some(text.clone()), SUBAGENT_CANT_REVERT, cx) {
+            return;
+        }
         let original = self
             .recorded
             .iter()
@@ -1052,6 +1182,9 @@ impl ThreadStore {
 
     /// Sends the text to the thread, following the turn it opens or refreshing the queue.
     pub fn send(&mut self, text: String, cx: &mut Context<Self>) {
+        if self.refuse_on_subagent(Some(text.clone()), SUBAGENT_CANT_CONTINUE, cx) {
+            return;
+        }
         let content = self.content(&text);
         self.submit(
             Submission {
@@ -1067,6 +1200,9 @@ impl ThreadStore {
 
     /// Sends the text now (D16), using the runtime's atomic queue and turn handoff.
     pub fn send_now(&mut self, text: String, cx: &mut Context<Self>) {
+        if self.refuse_on_subagent(Some(text.clone()), SUBAGENT_CANT_CONTINUE, cx) {
+            return;
+        }
         let content = self.content(&text);
         self.submit(
             Submission {
@@ -1135,6 +1271,9 @@ impl ThreadStore {
     /// Forks the thread (L32, "Fork Thread") through the chosen message, or its latest
     /// finished turn if the action is invoked without a message.
     pub fn fork(&mut self, through: Option<MessageId>, cx: &mut Context<Self>) {
+        if self.refuse_on_subagent(None, SUBAGENT_CANT_FORK, cx) {
+            return;
+        }
         let runtime = self.host.runtime().clone();
         let thread = self.thread;
         let made = self.host.spawn(async move {
@@ -1151,6 +1290,9 @@ impl ThreadStore {
     /// Send to Fork (L39): sends the text to a new fork of the thread, which takes its finished
     /// turns. Without a text, the fork starts empty of new messages, as the reference's.
     pub fn send_to_fork(&mut self, text: Option<String>, cx: &mut Context<Self>) {
+        if self.refuse_on_subagent(text.clone(), SUBAGENT_CANT_FORK, cx) {
+            return;
+        }
         let Some(text) = text else {
             self.fork(None, cx);
             return;
@@ -1462,7 +1604,10 @@ impl ThreadStore {
         let runtime = self.host.runtime().clone();
         let thread = self.thread;
         let read = self.host.spawn(async move {
-            let parent = runtime.fork_parent(thread).await?;
+            let parent = (
+                runtime.fork_parent(thread).await?,
+                runtime.subagent_parent(thread).await?,
+            );
             let review = runtime.can_start_review(thread).await?;
             let attached = runtime
                 .thread_attachments(thread)
@@ -1512,9 +1657,10 @@ impl ThreadStore {
         self.loading_place = Some(cx.spawn(async move |this, cx| {
             let place = read.await;
             this.update(cx, |this, cx| match flatten(place) {
-                Ok((place, parent)) => {
+                Ok((place, (fork, subagent))) => {
                     this.place = Some(place);
-                    this.fork_parent = parent;
+                    this.fork_parent = fork;
+                    this.subagent_parent = subagent;
                     cx.notify();
                 }
                 Err(error) => {

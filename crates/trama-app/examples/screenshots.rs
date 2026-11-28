@@ -72,7 +72,7 @@ use trama_db::Db;
 use trama_runtime::{Instance, Options, Prompt};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 75] = [
+const SCREENS: [&str; 78] = [
     "empty-state",
     "user-menu",
     "thread",
@@ -148,6 +148,9 @@ const SCREENS: [&str; 75] = [
     "composer-vim-insert",
     "composer-vim-search",
     "transcript-rail",
+    "subagents-sidebar",
+    "subagent-thread",
+    "subagents-list",
 ];
 
 /// How long the script waits for the window before giving up.
@@ -186,7 +189,7 @@ fn run() -> Result<()> {
 
     let mut cx = VisualTestAppContext::with_asset_source(
         gpui_platform::current_platform(false),
-        Arc::new(assets::Assets),
+        Arc::new(trama_app::Assets),
     );
     // The runtime answers from its own threads.
     cx.executor().allow_parking();
@@ -255,6 +258,7 @@ fn run() -> Result<()> {
     land_screens(&mut cx, window, &server, &seeded, &out)?;
     vim_screens(&mut cx, window, &out)?;
     rail_screen(&mut cx, window, &host, &seeded, &out)?;
+    subagent_screens(&mut cx, window, &host, &seeded, &out)?;
     drop(handle);
     for name in SCREENS {
         println!("{}", out.join(format!("{name}.png")).display());
@@ -1787,6 +1791,215 @@ fn vim_screens(
     cx.update(|cx| trama_app::set_vim_mode(false, cx))?;
     Ok(())
 }
+
+/// The subagents (#169), as prints 21 and 22 of 28/11: the parent unfolded in the sidebar with
+/// its subagents, each with the robot, the guide and its status, and their cards in the parent's
+/// transcript; a subagent's thread open, with "←" before its title, what the parent sent it at
+/// the start and the composer closed; and the bottom bar's "Subagents" list.
+fn subagent_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    host: &Arc<Host>,
+    seeded: &Seeded,
+    out: &Path,
+) -> Result<()> {
+    let (mother, consolidate) = seed_subagents(host, seeded)?;
+    window.update(cx, |window, _, cx| {
+        window.sidebar().update(cx, |sidebar, cx| {
+            sidebar.set_group_by(trama_app::thread_list::GroupBy::Project, cx);
+            sidebar.reload(cx);
+        });
+    })?;
+    wait(cx, window, |window, cx| {
+        window
+            .sidebar()
+            .read(cx)
+            .listed_thread(consolidate)
+            .is_some()
+    })?;
+    window.update(cx, |window, _, cx| {
+        window.sidebar().update(cx, |sidebar, cx| {
+            sidebar.toggle_children(mother, cx);
+            sidebar.select(mother, cx);
+        });
+    })?;
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            let store = view.read(cx).store().read(cx);
+            store.thread() == mother && store.loaded() && store.subagents().len() == 5
+        })
+    })?;
+    save(cx, window, &out.join("subagents-sidebar.png"))?;
+    let toggle = |window: &TramaWindow, native: &mut gpui::Window, cx: &mut gpui::App| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| view.toggle_subagents_list(native, cx));
+        }
+    };
+    window.update(cx, |window, native, cx| toggle(window, native, cx))?;
+    wait(cx, window, |window, cx| {
+        window
+            .thread_view()
+            .is_some_and(|view| view.read(cx).subagents_list_open())
+    })?;
+    save(cx, window, &out.join("subagents-list.png"))?;
+    window.update(cx, |window, native, cx| {
+        toggle(window, native, cx);
+        window
+            .sidebar()
+            .update(cx, |sidebar, cx| sidebar.select(consolidate, cx));
+    })?;
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            let view = view.read(cx);
+            let store = view.store().read(cx);
+            store.thread() == consolidate
+                && store.subagent_parent().is_some()
+                && view.document().text.starts_with(DELEGATED_PROMPT)
+        })
+    })?;
+    save(cx, window, &out.join("subagent-thread.png"))
+}
+
+/// How far a sample subagent went.
+#[derive(Clone, Copy)]
+enum Work {
+    Done,
+    Running,
+    Stopped,
+    Queued,
+}
+
+/// A parent in cortex whose open turn started five subagents, as print 21, and the one that
+/// finished first.
+fn seed_subagents(host: &Arc<Host>, seeded: &Seeded) -> Result<(ThreadId, ThreadId)> {
+    use trama_core::external::{ExternalBlock, ExternalMessage, MessageKind, Subagent};
+    let mut db = Db::open(&host.runtime().instance().database(), SystemClock)?;
+    let mother = db
+        .create_thread(seeded.cortex, Some("Rank the tests of PR 160 and PR 167"))?
+        .id;
+    let model = ModelRef::new("claude-agent", "default");
+    let version = db.thread(mother)?.mutation_version;
+    let prompt = vec![text(
+        "Rank the tests of PR 160 and PR 167, then consolidate.",
+    )];
+    let Some((turn, _)) = db
+        .submit_prompt(mother, prompt, model.clone(), version)?
+        .turn()
+    else {
+        return Err("the sample thread had a turn open".into());
+    };
+    let version = db.thread(mother)?.mutation_version;
+    db.advance_turn(turn.id, TurnState::Streaming, None, version)?;
+    let mut cards = vec![ContentBlock::External(ExternalBlock::Message(
+        ExternalMessage {
+            kind: MessageKind::Agent,
+            message_id: "split".to_owned(),
+            content: vec![external_text("I'll split the ranking among subagents.")],
+        },
+    ))];
+    let mut first_done = None;
+    for (session, title, work) in [
+        (
+            "consolidate-160",
+            "Consolidate test ranks PR 160",
+            Work::Done,
+        ),
+        (
+            "rank-160-b",
+            "Rank tests frontend PR 160 ranker B",
+            Work::Done,
+        ),
+        (
+            "rank-160-a",
+            "Rank tests frontend PR 160 ranker A",
+            Work::Running,
+        ),
+        (
+            "rank-167-b",
+            "Rank tests frontend PR 167 ranker B",
+            Work::Stopped,
+        ),
+        (
+            "review-cortex-1",
+            "Review code track cortex PR 1",
+            Work::Queued,
+        ),
+    ] {
+        let child = sample_subagent(&mut db, mother, (session, title), work, &model)?;
+        if matches!(work, Work::Done) && first_done.is_none() {
+            first_done = Some(child);
+        }
+        cards.push(ContentBlock::External(ExternalBlock::Subagent(Subagent {
+            title: Some(title.to_owned()),
+            state: match work {
+                Work::Running => Some(trama_core::external::SessionState::Running),
+                Work::Queued => None,
+                Work::Done | Work::Stopped => Some(trama_core::external::SessionState::Idle),
+            },
+            ..Subagent::new(session)
+        })));
+    }
+    let version = db.thread(mother)?.mutation_version;
+    db.append_message(turn.id, Role::Assistant, cards, version)?;
+    Ok((mother, first_done.ok_or("no sample subagent finished")?))
+}
+
+/// The thread of a sample subagent below the parent, with the turn its work left.
+fn sample_subagent(
+    db: &mut Db,
+    mother: ThreadId,
+    (session, title): (&str, &str),
+    work: Work,
+    model: &ModelRef,
+) -> Result<ThreadId> {
+    use trama_core::external::{ExternalBlock, ExternalMessage, MessageKind, SessionMessage};
+    let version = db.thread(mother)?.mutation_version;
+    let child = db
+        .child_thread(mother, &SessionId::new(session), version)?
+        .id;
+    let version = db.thread(child)?.mutation_version;
+    db.rename_thread(child, Some(title), version)?;
+    if matches!(work, Work::Queued) {
+        return Ok(child);
+    }
+    let version = db.thread(child)?.mutation_version;
+    let turn = db.start_child_turn(child, model, version)?;
+    let version = db.thread(child)?.mutation_version;
+    let sent = ContentBlock::External(ExternalBlock::SessionMessage(SessionMessage {
+        sender_session_id: Some(SessionId::new("sess-1")),
+        recipient_session_id: Some(SessionId::new(session)),
+        content: vec![external_text(DELEGATED_PROMPT)],
+        ..SessionMessage::new(format!("{session}-prompt"))
+    }));
+    let reply = ContentBlock::External(ExternalBlock::Message(ExternalMessage {
+        kind: MessageKind::Agent,
+        message_id: format!("{session}-reply"),
+        content: vec![external_text("Both rankers agree on the removals.")],
+    }));
+    db.append_message(turn.id, Role::Assistant, vec![sent, reply], version)?;
+    let end = match work {
+        Work::Running | Work::Queued => return Ok(child),
+        Work::Stopped => TurnState::Cancelled,
+        Work::Done => TurnState::Completed {
+            stop: StopReason::EndTurn,
+        },
+    };
+    let version = db.thread(child)?.mutation_version;
+    db.close_turn(turn.id, None, end, None, version)?;
+    Ok(child)
+}
+
+fn external_text(text: &str) -> trama_core::external::ExternalContent {
+    trama_core::external::ExternalContent::Text {
+        text: text.to_owned(),
+    }
+}
+
+/// What the sample parent sent its subagents, as print 22.
+const DELEGATED_PROMPT: &str = "You are the test-value consolidator in the pr-autopilot \
+    pipeline. You receive only the two ranker outputs, no other review context.\n\nYour task:\n\n\
+    1. Read both ranker reports.\n2. Compare their \"candidates for removal\" lists.\n\
+    3. Build one consolidated plan.";
 
 fn wait(
     cx: &mut VisualTestAppContext,

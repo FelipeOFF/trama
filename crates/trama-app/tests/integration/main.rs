@@ -28,6 +28,7 @@ mod sidebar_groupings;
 mod sidebar_settings;
 mod sidebar_subthreads;
 mod socket;
+mod subagents;
 mod tags;
 mod terminal;
 mod thread_menu;

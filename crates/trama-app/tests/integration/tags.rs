@@ -437,6 +437,7 @@ fn row(tags: Vec<TagId>, parent: Option<ThreadId>) -> ThreadRow {
         },
         tags,
         background_terminals: 0,
+        progress: trama_runtime::Progress::Started,
     }
 }
 
