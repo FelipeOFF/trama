@@ -9,7 +9,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use serde_json::Value;
 use tokio::task::{AbortHandle, JoinError, JoinSet};
@@ -50,11 +50,6 @@ struct Call {
     /// modelo recebe a última página no lugar da primeira.
     paging: Option<bool>,
     task: AbortHandle,
-    /// When the call started, and how long it ran once it ended (#137).
-    started: Instant,
-    duration: Option<Duration>,
-    /// Whether the duration was already handed to be recorded.
-    timed: bool,
 }
 
 impl Calls {
@@ -124,9 +119,6 @@ impl Calls {
             edits_files,
             paging,
             task,
-            started: Instant::now(),
-            duration: None,
-            timed: false,
         };
         self.calls.insert(index, call);
         TurnEvent::ToolStarted {
@@ -215,15 +207,10 @@ impl Calls {
 
     /// How long each call that ended since the last read ran, by its id, for the time on the card
     /// of its command (#137). A call the abort left without output is left out.
-    pub fn take_durations(&mut self) -> Vec<(String, Duration)> {
+    pub fn take_durations(&mut self) -> Vec<(String, u64)> {
         self.calls
             .values_mut()
-            .filter(|call| call.output.is_some() && !call.timed)
-            .filter_map(|call| {
-                let duration = call.duration?;
-                call.timed = true;
-                Some((call.id.clone(), duration))
-            })
+            .filter_map(|call| Some((call.id.clone(), call.output.as_mut()?.duration_ms.take()?)))
             .collect()
     }
 
@@ -241,7 +228,6 @@ impl Calls {
         if let Some(Ok((index, mut output))) = finished
             && let Some(call) = self.calls.get_mut(&index)
         {
-            call.duration = Some(call.started.elapsed());
             output = match call.paging {
                 Some(false) => self.context.pages.shown(&call.id, output).await,
                 Some(true) => self.context.pages.latest(&call.id, output).await,
@@ -294,7 +280,9 @@ pub(super) fn execution(tool: &dyn Tool, input: Value, context: ToolContext) -> 
         interruptible(run, cancel)
     };
     Box::pin(async move {
+        let started = Instant::now();
         let mut output = run.await;
+        output.duration_ms = Some(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
         if let Cow::Owned(redacted) = redactions.text(&output.content) {
             output.content = redacted;
         }

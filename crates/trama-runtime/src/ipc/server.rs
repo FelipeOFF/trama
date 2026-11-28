@@ -427,7 +427,7 @@ impl Connection {
                     }
                     _ => {}
                 }
-                let mut event = WireEvent::of(
+                let Some(mut event) = WireEvent::of(
                     event,
                     || keys.fetch_add(1, Ordering::Relaxed),
                     |key, request| {
@@ -449,7 +449,9 @@ impl Connection {
                             key
                         });
                     },
-                );
+                ) else {
+                    continue;
+                };
                 redact_event(&mut event, redactions);
                 notify(
                     &out,

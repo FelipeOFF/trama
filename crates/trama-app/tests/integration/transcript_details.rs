@@ -11,7 +11,10 @@ use trama_app::ThreadView;
 use trama_app::transcript::duration_label;
 use trama_core::{ContentBlock, ModelRef, Role, StopReason, ThreadId, TurnId, TurnState};
 
-use crate::common::{Env, answer, bounds, document, open_thread, shows, until};
+use crate::common::anthropic::{message_end, message_start};
+use crate::common::{
+    Env, Reply, answer, bounds, document, held, open_thread, shows, tool_use_block, until,
+};
 
 fn text(text: &str) -> Vec<ContentBlock> {
     vec![ContentBlock::Text {
@@ -117,6 +120,58 @@ fn a_command_card_shows_how_long_its_command_ran(cx: &mut gpui::TestAppContext) 
         timed.contains(&label.center()),
         "the time sits on its own card"
     );
+}
+
+#[gpui::test]
+fn a_completed_command_shows_its_duration_while_the_turn_is_running(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    let thread = database(&env)
+        .create_thread(env.workspace_checkout(), Some("Command"))
+        .unwrap()
+        .id;
+    env.server.reply(Reply::sse(
+        message_start("msg_1", 10)
+            + &tool_use_block(0, "timed", "terminal", &json!({ "command": "echo ready" }))
+            + &message_end("tool_use", 5),
+    ));
+    let (reply, release) = held("Done.");
+    env.server.reply(reply);
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, thread, cx);
+
+    cx.simulate_input("Run a command");
+    cx.simulate_keystrokes(trama_app::composer_settings::send_keys());
+
+    until(cx, |cx| {
+        let millis = view.read_with(cx, |view, cx| {
+            view.store()
+                .read(cx)
+                .turns()
+                .into_iter()
+                .flatten()
+                .find_map(|piece| {
+                    if let trama_app::transcript::Piece::Output {
+                        id, duration_ms, ..
+                    } = piece
+                        && id == "timed"
+                    {
+                        return duration_ms;
+                    }
+                    None
+                })
+        });
+        millis.is_some_and(|ms| {
+            shows(
+                cx,
+                format!("terminal-execution-timing-{}", duration_label(ms)),
+            )
+        })
+    });
+    assert!(view.read_with(cx, |view, cx| view.store().read(cx).is_running()));
+    release.notify_one();
+    until(cx, |cx| {
+        !view.read_with(cx, |view, cx| view.store().read(cx).is_running())
+    });
 }
 
 /// A thread of questions, each with an answer long enough to scroll the view.

@@ -194,6 +194,8 @@ pub struct ToolOutput {
     pub content: String,
     /// Se a chamada falhou: o conteúdo diz por quê.
     pub is_error: bool,
+    /// The time spent executing the tool, excluding hooks and result processing.
+    pub(crate) duration_ms: Option<u64>,
     /// Candidatos lidos no disco; só são marcados como entregues quando o resultado é aceito.
     pub(crate) instructions: Vec<crate::nested::Found>,
     /// Os caminhos reais que a chamada leu ou gravou.
@@ -213,6 +215,7 @@ impl ToolOutput {
         Self {
             content: content.into(),
             is_error: false,
+            duration_ms: None,
             instructions: Vec::new(),
             touched: Vec::new(),
             seen: Vec::new(),
@@ -226,6 +229,7 @@ impl ToolOutput {
         Self {
             content: content.into(),
             is_error: true,
+            duration_ms: None,
             instructions: Vec::new(),
             touched: Vec::new(),
             seen: Vec::new(),

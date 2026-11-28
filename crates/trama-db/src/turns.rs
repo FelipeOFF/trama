@@ -945,6 +945,38 @@ impl Db {
         })
     }
 
+    /// Saves the tool results and new timings in the same mutation of an open turn.
+    pub fn record_tool_results(
+        &mut self,
+        turn: TurnId,
+        saved: Option<MessageId>,
+        content: Vec<ContentBlock>,
+        durations: &[(String, u64)],
+        expected: MutationVersion,
+    ) -> Result<Message, DbError> {
+        let content = self.redacted(content);
+        self.write(|tx, clock| {
+            let now = clock.now();
+            let turn = load_open_turn(tx, turn)?;
+            claim_version(tx, turn.thread_id, expected, now)?;
+            let message = if let Some(id) = saved {
+                let message = load_message(tx, id)?;
+                if message.turn_id != turn.id || message.role != Role::User {
+                    return Err(unknown("messages", id.to_string()));
+                }
+                replace_content(tx, message, content)?
+            } else {
+                insert_messages(tx, &turn, Role::User, &[content], now)?
+                    .pop()
+                    .ok_or_else(|| unknown("messages", "nenhuma mensagem gravada"))?
+            };
+            for (call, duration) in durations {
+                store_tool_duration(tx, turn.id, call, *duration)?;
+            }
+            Ok(message)
+        })
+    }
+
     /// O transcript da thread: os turnos em ordem, cada um com as suas mensagens.
     ///
     /// Uma mensagem gravada numa versão antiga do formato volta na versão atual e é regravada
@@ -1062,16 +1094,7 @@ impl Db {
         tool_use_id: &str,
         duration_ms: u64,
     ) -> Result<(), DbError> {
-        let duration = i64::try_from(duration_ms).unwrap_or(i64::MAX);
-        self.write(|tx, _| {
-            tx.execute(
-                "INSERT INTO tool_durations (turn_id, tool_use_id, duration_ms) VALUES (?1, ?2, ?3)
-                 ON CONFLICT (turn_id, tool_use_id) DO UPDATE SET
-                     duration_ms = excluded.duration_ms",
-                params![turn.as_bytes(), tool_use_id, duration],
-            )?;
-            Ok(())
-        })
+        self.write(|tx, _| store_tool_duration(tx, turn, tool_use_id, duration_ms))
     }
 
     /// O status da thread, derivado do último turno.
@@ -1093,6 +1116,21 @@ impl Db {
             Ok(ThreadStatus::derive(last.as_ref().map(|turn| &turn.state)))
         })
     }
+}
+
+fn store_tool_duration(
+    tx: &Transaction<'_>,
+    turn: TurnId,
+    tool_use_id: &str,
+    duration_ms: u64,
+) -> Result<(), DbError> {
+    let duration = i64::try_from(duration_ms).unwrap_or(i64::MAX);
+    tx.execute(
+        "INSERT INTO tool_durations (turn_id, tool_use_id, duration_ms) VALUES (?1, ?2, ?3)
+         ON CONFLICT (turn_id, tool_use_id) DO UPDATE SET duration_ms = excluded.duration_ms",
+        params![turn.as_bytes(), tool_use_id, duration],
+    )?;
+    Ok(())
 }
 
 /// How long each tool call of the thread's turns ran, by turn and `tool_use_id`.

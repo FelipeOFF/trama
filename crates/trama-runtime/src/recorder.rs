@@ -2,7 +2,7 @@
 //! pedaço e atualizada no lugar depois (H20), e a mensagem com os resultados das tools que ela
 //! pediu, atualizada a cada tool que termina.
 
-use trama_core::{ContentBlock, MessageId, Role, ThreadId, Turn, TurnId};
+use trama_core::{ContentBlock, Message, MessageId, Role, ThreadId, Turn, TurnId};
 use trama_db::TurnReply;
 use trama_llm::StreamEvent;
 
@@ -75,10 +75,25 @@ impl Recorder {
         self.draft.prefix_len(index)
     }
 
-    /// Grava os resultados das tools que terminaram, na ordem dos `tool_use`.
-    pub async fn results(&mut self, results: Vec<ContentBlock>) -> Result<(), RuntimeError> {
-        self.results = self.write(self.results, Role::User, results).await?;
-        Ok(())
+    /// Records the results in tool-use order and the timings from the latest completions.
+    pub async fn results(
+        &mut self,
+        results: Vec<ContentBlock>,
+        durations: Vec<(String, u64)>,
+    ) -> Result<Option<Message>, RuntimeError> {
+        let saved = self.results;
+        if saved.is_none() && results.is_empty() {
+            return Ok(None);
+        }
+        let turn = self.turn;
+        let message = self
+            .db
+            .write(self.thread, move |db, version| {
+                db.record_tool_results(turn, saved, results.clone(), &durations, version)
+            })
+            .await?;
+        self.results = Some(message.id);
+        Ok(Some(message))
     }
 
     /// A resposta que fecha o turno: no lugar do parcial gravado, ou numa mensagem nova.

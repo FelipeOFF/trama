@@ -75,6 +75,7 @@ struct Live {
     /// The prompt shown until the recorded turn holds it.
     prompt: Vec<Piece>,
     pieces: Vec<Piece>,
+    outputs: HashMap<String, Piece>,
     delivered: HashSet<MessageId>,
     external: Vec<ContentBlock>,
     /// Where each block of the current response sits in `pieces`, by the block's index.
@@ -89,6 +90,7 @@ impl Live {
             turn,
             prompt,
             pieces: Vec::new(),
+            outputs: HashMap::new(),
             delivered: HashSet::new(),
             external: Vec::new(),
             blocks: HashMap::new(),
@@ -108,6 +110,22 @@ impl Live {
                 };
                 self.pieces.push(Piece::Tool { id, name, title });
                 self.next_response();
+            }
+            TurnEvent::ToolFinished {
+                id,
+                content,
+                is_error,
+                duration_ms,
+            } => {
+                self.outputs.insert(
+                    id.clone(),
+                    Piece::Output {
+                        id,
+                        content,
+                        failed: is_error,
+                        duration_ms: Some(duration_ms),
+                    },
+                );
             }
             TurnEvent::Retrying { .. } => {
                 self.pieces.truncate(self.response_start);
@@ -138,7 +156,14 @@ impl Live {
                 )
             },
         );
-        turn.extend(self.pieces.iter().cloned());
+        for piece in &self.pieces {
+            turn.push(piece.clone());
+            if let Piece::Tool { id, .. } = piece
+                && let Some(output) = self.outputs.get(id)
+            {
+                turn.push(output.clone());
+            }
+        }
         turn.extend(content_pieces(Role::Assistant, &self.external, None));
         turn
     }
@@ -821,7 +846,7 @@ impl ThreadStore {
                 .recorded
                 .iter()
                 .take_while(|record| record.turn.id != edit.from)
-                .map(|record| pieces(&record.messages))
+                .map(|record| with_durations(pieces(&record.messages), &record.tool_durations))
                 .collect();
             turns.push(vec![Piece::User(edit.text.clone())]);
             return turns;

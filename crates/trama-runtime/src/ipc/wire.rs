@@ -376,11 +376,12 @@ macro_rules! wire_events {
         }
 
         /// The wire form of an event that carries plain data; a request comes back as it is.
-        fn plain(event: TurnEvent) -> Result<WireEvent, Box<crate::PersonRequest>> {
+        fn plain(event: TurnEvent) -> Result<Option<WireEvent>, Box<crate::PersonRequest>> {
             match event {
-                $( TurnEvent::$variant { $( $field ),* } => Ok(WireEvent::$variant { $( $field ),* }), )*
-                $( TurnEvent::$tuple(value) => Ok(WireEvent::$tuple(value)), )*
-                $( TurnEvent::$unit => Ok(WireEvent::$unit), )*
+                $( TurnEvent::$variant { $( $field ),* } => Ok(Some(WireEvent::$variant { $( $field ),* })), )*
+                $( TurnEvent::$tuple(value) => Ok(Some(WireEvent::$tuple(value))), )*
+                $( TurnEvent::$unit => Ok(Some(WireEvent::$unit)), )*
+                TurnEvent::ToolFinished { .. } => Ok(None),
                 TurnEvent::Permission(prompt) => Err(Box::new(crate::PersonRequest::Permission(Box::new(prompt)))),
                 TurnEvent::Elicitation(prompt) => Err(Box::new(crate::PersonRequest::Elicitation(Box::new(prompt)))),
                 TurnEvent::McpElicitation(prompt) => Err(Box::new(crate::PersonRequest::McpElicitation(prompt))),
@@ -453,11 +454,12 @@ wire_events! {
 impl WireEvent {
     /// The wire form of the event. A request gets the next key from `key` and goes, with it, to
     /// `keep`, so the answer that comes back under the key reaches it.
+    /// Tool completion is consumed by the transcript locally, including for turns started over IPC.
     pub(crate) fn of(
         event: TurnEvent,
         key: impl FnOnce() -> u64,
         keep: impl FnOnce(u64, crate::PersonRequest),
-    ) -> Self {
+    ) -> Option<Self> {
         let request = match plain(event) {
             Ok(wire) => return wire,
             Err(request) => request,
@@ -486,7 +488,7 @@ impl WireEvent {
             },
         };
         keep(key, *request);
-        wire
+        Some(wire)
     }
 
     /// The event, with each request's prompt answering to the app through `answers`.

@@ -9,7 +9,8 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::MissedTickBehavior;
 use trama_core::{
-    CompactionContent, FailureCategory, StopReason, Timestamp, TokenUsage, Turn, TurnState,
+    CompactionContent, ContentBlock, FailureCategory, StopReason, Timestamp, TokenUsage, Turn,
+    TurnState,
 };
 use trama_db::{RequestRound, TurnReply};
 use trama_extensions::HookCatalog;
@@ -448,25 +449,34 @@ impl<'a> Round<'a> {
         self.record_results().await
     }
 
-    /// Records the results of the calls that ended, then how long each of them ran (#137).
+    /// Records the results and timings of the calls together (#137).
     async fn record_results(&mut self) -> Result<(), RuntimeError> {
-        self.recorder.results(self.calls.results()).await?;
         let durations = self.calls.take_durations();
-        if durations.is_empty() {
+        let recorded = self
+            .recorder
+            .results(self.calls.results(), durations.clone())
+            .await?;
+        let Some(message) = recorded else {
             return Ok(());
+        };
+        let mut durations: std::collections::HashMap<_, _> = durations.into_iter().collect();
+        for block in message.content {
+            if let ContentBlock::ToolResult {
+                tool_use_id,
+                content,
+                is_error,
+            } = block
+                && let Some(duration_ms) = durations.remove(&tool_use_id)
+            {
+                self.context.notify(TurnEvent::ToolFinished {
+                    id: tool_use_id,
+                    content,
+                    is_error,
+                    duration_ms,
+                });
+            }
         }
-        let turn = self.context.turn.id;
-        self.context
-            .inner
-            .db
-            .run(move |db| {
-                for (call, duration) in &durations {
-                    let millis = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
-                    db.record_tool_duration(turn, call, millis)?;
-                }
-                Ok(())
-            })
-            .await
+        Ok(())
     }
 }
 

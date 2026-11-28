@@ -91,6 +91,13 @@ pub enum TurnEvent {
         /// existe.
         summary: String,
     },
+    /// A completed tool's result and timing are now in the transcript.
+    ToolFinished {
+        id: String,
+        content: String,
+        is_error: bool,
+        duration_ms: u64,
+    },
     /// O request falhou com um erro temporário e vai ser refeito depois da espera. O texto que
     /// chegou desde o início da tentativa foi descartado, e a próxima o substitui (F21). As tools
     /// que a tentativa pediu ficam: as que terminaram, com o resultado, e as que ainda rodavam,
