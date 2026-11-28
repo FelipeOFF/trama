@@ -286,7 +286,9 @@ pub use terminals::{
     LocalPty, PtyChannels, PtyCommand, PtyHost, PtyInput, SHELL_SETTING as TERMINAL_SHELL_SETTING,
     TerminalId, TerminalInfo, TerminalOutput, TerminalSize,
 };
-pub use threads::{InstanceThreads, ThreadSummary, ThreadTree, WaitingOn, WorkspaceThreads};
+pub use threads::{
+    InstanceThreads, Progress, ThreadSummary, ThreadTree, WaitingOn, WorkspaceThreads,
+};
 pub use tools::settings_file::edit as edit_settings_file;
 pub use tools::{MAX_TERMINAL_TIMEOUT_SETTING, SANDBOX_SETTING};
 pub use trama_acp::{

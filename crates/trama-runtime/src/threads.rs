@@ -45,6 +45,30 @@ pub struct ThreadSummary {
     pub last_response_at: Option<Timestamp>,
     /// What kind of child thread it is, or `None` for a top-level thread (#144, L53).
     pub child_kind: Option<trama_db::ChildKind>,
+    /// How far the thread's turns went, which the row of a subagent shows (#169).
+    pub progress: Progress,
+}
+
+/// How far the turns of a thread went (#169).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Progress {
+    /// No turn yet: a subagent that has not started working is queued.
+    Queued,
+    /// The last turn was cancelled, as a subagent stopped before it returned.
+    Stopped,
+    /// It has turns, and the last was not cancelled.
+    #[default]
+    Started,
+}
+
+impl Progress {
+    const fn of(state: &ThreadState) -> Self {
+        match (state.started, state.stopped) {
+            (false, _) => Self::Queued,
+            (true, true) => Self::Stopped,
+            (true, false) => Self::Started,
+        }
+    }
 }
 
 /// What an open turn waits for before it goes on (L18).
@@ -80,6 +104,7 @@ impl ThreadSummary {
             pinned_position: state.marks.pinned_position,
             last_response_at: state.last_response_at,
             child_kind: state.child_kind,
+            progress: Progress::of(&state),
             thread,
         }
     }

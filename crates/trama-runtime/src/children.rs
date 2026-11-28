@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -356,5 +356,85 @@ impl Children {
 fn unrecorded(session: &SessionId, result: Result<(), RuntimeError>) {
     if let Err(error) = result {
         tracing::warn!("could not record the work of subagent {session}: {error}");
+    }
+}
+
+/// Where "Stop Subagent" reaches the agent turns this process runs (#169): the requests of each
+/// turn, by the turn's thread, until it ends.
+#[derive(Debug, Default)]
+pub struct SubagentStops(Mutex<HashMap<ThreadId, mpsc::UnboundedSender<SessionId>>>);
+
+impl SubagentStops {
+    /// The requests for the turn of `thread`, while it runs.
+    pub(crate) fn listen(&self, thread: ThreadId) -> mpsc::UnboundedReceiver<SessionId> {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(thread, sender);
+        receiver
+    }
+
+    /// The turn of `thread` ended and takes no more requests.
+    pub(crate) fn forget(&self, thread: ThreadId) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&thread);
+    }
+
+    fn send(&self, thread: ThreadId, session: SessionId) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&thread)
+            .is_some_and(|sender| sender.send(session).is_ok())
+    }
+}
+
+impl Runtime {
+    /// The parent of a subagent's thread, or `None` for any other thread (#169).
+    pub async fn subagent_parent(
+        &self,
+        thread: ThreadId,
+    ) -> Result<Option<ThreadId>, RuntimeError> {
+        self.inner
+            .db
+            .run(move |db| db.subagent_parent(thread))
+            .await
+    }
+
+    /// The thread of the subagent `session` below `parent`, if the runtime made one (#169).
+    pub async fn subagent_thread(
+        &self,
+        parent: ThreadId,
+        session: SessionId,
+    ) -> Result<Option<ThreadId>, RuntimeError> {
+        self.inner
+            .db
+            .run(move |db| db.subagent_thread(parent, &session))
+            .await
+    }
+
+    /// "Stop Subagent" (#169): asks the agent to stop the work of the subagent of `thread`, through
+    /// the turn of this process that runs it. The subagent's session goes on, and its parent may
+    /// put it to work again. Whether a running turn took the request: none does for a thread that
+    /// is not a subagent's, or when no turn of its parent runs here.
+    pub async fn stop_subagent(&self, thread: ThreadId) -> Result<bool, RuntimeError> {
+        let found = self
+            .inner
+            .db
+            .run(move |db| {
+                let Some((mut root, session)) = db.subagent_session(thread)? else {
+                    return Ok(None);
+                };
+                // A subagent of a subagent runs in the turn of the first thread above them.
+                while let Some((parent, _)) = db.subagent_session(root)? {
+                    root = parent;
+                }
+                Ok::<_, trama_db::DbError>(Some((root, session)))
+            })
+            .await?;
+        Ok(found.is_some_and(|(root, session)| self.inner.subagent_stops.send(root, session)))
     }
 }

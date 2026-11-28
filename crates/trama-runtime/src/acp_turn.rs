@@ -299,7 +299,13 @@ impl AcpTurn {
         self.watch_title(&session);
         let prompted = stream.is_ok();
         let end = match stream {
-            Ok(stream) => self.follow(stream).await,
+            Ok(stream) => {
+                let thread = self.turn.thread_id;
+                let mut stops = self.inner.subagent_stops.listen(thread);
+                let end = self.follow(stream, &session, &mut stops).await;
+                self.inner.subagent_stops.forget(thread);
+                end
+            }
             Err(failure) => Ok(failed_end(failure, Vec::new())),
         };
         let closed = async {
@@ -533,8 +539,13 @@ impl AcpTurn {
 
     /// Lê o turno do agente até o fim: repassa cada evento a quem lê o turno e grava o conteúdo
     /// externo a cada intervalo.
-    async fn follow(&mut self, mut stream: TurnStream) -> Result<TurnEnd, RuntimeError> {
-        let result = self.read(&mut stream).await;
+    async fn follow(
+        &mut self,
+        mut stream: TurnStream,
+        session: &Session,
+        stops: &mut mpsc::UnboundedReceiver<SessionId>,
+    ) -> Result<TurnEnd, RuntimeError> {
+        let result = self.read(&mut stream, session, stops).await;
         if result.is_err() {
             self.cancel.cancel();
             while let Some(event) = stream.next().await {
@@ -546,7 +557,12 @@ impl AcpTurn {
         result
     }
 
-    async fn read(&mut self, stream: &mut TurnStream) -> Result<TurnEnd, RuntimeError> {
+    async fn read(
+        &mut self,
+        stream: &mut TurnStream,
+        session: &Session,
+        stops: &mut mpsc::UnboundedReceiver<SessionId>,
+    ) -> Result<TurnEnd, RuntimeError> {
         let mut batch = tokio::time::interval(self.inner.flush_interval);
         batch.set_missed_tick_behavior(MissedTickBehavior::Delay);
         batch.reset();
@@ -557,6 +573,12 @@ impl AcpTurn {
                     Some((event, replies)) => self.receive(event, &replies).await?,
                     None => return Ok(lost_end(self.reply.content().to_vec())),
                 },
+                Some(subagent) = stops.recv() => {
+                    // "Stop Subagent" (#169): the end of its work comes as its `idle`.
+                    if let Err(error) = session.cancel_subagent(&subagent) {
+                        tracing::warn!("could not stop subagent {subagent}: {error}");
+                    }
+                }
                 _ = batch.tick() => {
                     self.reply.flush().await?;
                     self.record_machine().await?;

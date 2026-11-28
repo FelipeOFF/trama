@@ -196,6 +196,11 @@ fn read_usage(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<RawUsage>> {
 impl RawTurn {
     /// The thread's status from this turn, its last, and when the usage limit it waits for
     /// resets, if it waits.
+    /// Whether the turn ended cancelled.
+    pub(crate) fn cancelled(&self) -> bool {
+        self.state == "cancelled"
+    }
+
     pub(crate) fn thread_status(
         &self,
     ) -> Result<(ThreadId, (ThreadStatus, Option<Timestamp>)), DbError> {

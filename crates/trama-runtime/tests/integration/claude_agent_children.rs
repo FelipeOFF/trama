@@ -11,7 +11,7 @@ use common::{Env, TestServer, finish};
 use serde_json::{Value, json};
 use trama_core::external::{
     ExternalBlock, ExternalContent, ExternalEvent, ExternalMessage, ExternalToolCall, MessageKind,
-    ToolCallStatus,
+    SessionId, ToolCallStatus,
 };
 use trama_core::{
     ContentBlock, LeaseOwnerId, ModelRef, Role, StopReason, ThreadId, TurnId, TurnState,
@@ -864,4 +864,57 @@ async fn a_successor_that_cannot_be_prepared_stays_open_for_the_lease_to_expire(
     assert_eq!(outcome.turn.state, completed());
     let open = env.other_connection().open_turn(child).unwrap().unwrap();
     assert_eq!(open.state, TurnState::Pending);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_subagent_cancels_the_session_of_the_subagent_and_the_parent_goes_on() {
+    let server = TestServer::start().await;
+    let script = subagent(
+        turn(),
+        "sess-1",
+        "child-1",
+        json!({"title": "Revisor", "state": {"state": "running"}}),
+    )
+    .chunk("child-1", "agent-1", "Revisando")
+    .expect("session/cancel");
+    let fake = FakeAgent::new([subagent(script, "sess-1", "child-1", idle())
+        .chunk("sess-1", "msg-1", "Pronto")
+        .idle("sess-1", "end_turn")]);
+    let env = Env::with_agent(&server, &fake).await;
+    let mut handle = start(&env).await;
+    let parent = handle.thread();
+
+    let child = tokio::time::timeout(common::PATIENCE, async {
+        loop {
+            if let Some(TurnEvent::ChildStarted { thread, .. }) = handle.next_event().await {
+                break thread;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        env.runtime.subagent_parent(child).await.unwrap(),
+        Some(parent)
+    );
+    assert_eq!(
+        env.runtime
+            .subagent_thread(parent, SessionId::new("child-1"))
+            .await
+            .unwrap(),
+        Some(child)
+    );
+    assert!(!env.runtime.stop_subagent(parent).await.unwrap());
+    assert!(env.runtime.stop_subagent(child).await.unwrap());
+    let (_, outcome) = finish(handle).await;
+
+    assert_eq!(outcome.turn.state, completed());
+    assert_eq!(
+        fake.params("session/cancel"),
+        [json!({"sessionId": "child-1"})]
+    );
+    assert!(
+        !env.runtime.stop_subagent(child).await.unwrap(),
+        "no turn of the parent runs to take it"
+    );
 }

@@ -124,6 +124,8 @@ pub struct Inner {
     pub inbox_page: usize,
     /// The interactive terminals of the threads (#146).
     pub terminals: Arc<crate::terminals::Terminals>,
+    /// Where "Stop Subagent" reaches the agent turns of this process (#169).
+    pub subagent_stops: crate::children::SubagentStops,
 }
 
 /// O workspace aberto num diretório.
@@ -267,6 +269,7 @@ impl Runtime {
                 published,
                 inbox_page: options.inbox_page,
                 terminals,
+                subagent_stops: crate::children::SubagentStops::default(),
             }),
         })
     }
