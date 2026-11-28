@@ -1109,6 +1109,9 @@ impl Sidebar {
         // Marked while the menu is open, as the reference's.
         let trigger = ButtonLike::new("user-menu-trigger")
             .full_width()
+            .tab_index(0_isize)
+            .aria_label(format!("Account menu for {name}"))
+            .aria_expanded(self.user_menu_open())
             .selected_style(ButtonStyle::Filled)
             .child(
                 h_flex()

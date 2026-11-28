@@ -8,10 +8,13 @@
 //! the other items open the repository's pages in the browser. The reference's "Delta Status" and
 //! "Sign Out" come with the account and server milestone, and its organization entries with #165.
 
+use std::cell::Cell;
+use std::io::{self, Write as _};
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{Action, App, Entity, Focusable as _, Window};
+use gpui::{Action, App, DismissEvent, Entity, Focusable as _, Window};
 use ui::{ContextMenu, prelude::*};
 
 use crate::account::AccountProvider;
@@ -86,10 +89,11 @@ impl UserMenuItem {
         }
     }
 
-    /// What the item opens, as a URL: the instance's settings file, or a page of the repository.
+    /// What the item opens, as a URL: a file in the instance or a page of the repository.
     pub fn url(self, settings: &Path) -> Option<String> {
         match self {
-            Self::Settings | Self::Keymap => settings_url(settings),
+            Self::Settings => file_url(settings, EMPTY_SETTINGS),
+            Self::Keymap => file_url(&settings.with_file_name("keymap.json"), "[]\n"),
             Self::Documentation => Some(format!("{REPOSITORY}#readme")),
             Self::WhatsNew => Some(format!(
                 "{REPOSITORY}/releases/tag/v{}",
@@ -125,21 +129,32 @@ pub fn open(item: UserMenuItem, host: &Host, cx: &App) {
     cx.open_url(&url);
 }
 
-/// The settings file as a `file://` URL, created empty first when it is missing, so the editor
-/// opens it.
-fn settings_url(path: &Path) -> Option<String> {
-    let created = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .and_then(|mut file| std::io::Write::write_all(&mut file, EMPTY_SETTINGS.as_bytes()));
-    if let Err(error) = created
-        && error.kind() != std::io::ErrorKind::AlreadyExists
-    {
-        tracing::warn!(%error, path = %path.display(), "the settings file could not be created");
+fn file_url(path: &Path, initial_contents: &str) -> Option<String> {
+    let path = std::path::absolute(path).ok()?;
+    if let Err(error) = initialize_file(&path, initial_contents) {
+        tracing::warn!(%error, path = %path.display(), "the menu file could not be created");
         return None;
     }
-    url::Url::from_file_path(path).ok().map(String::from)
+    url::Url::from_file_path(&path).ok().map(String::from)
+}
+
+fn initialize_file(path: &Path, contents: &str) -> io::Result<()> {
+    if path.is_file() {
+        return Ok(());
+    }
+    let parent = path.parent().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "file has no parent directory")
+    })?;
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    file.write_all(contents.as_bytes())?;
+    // Publish the complete JSON without replacing a concurrent writer's file.
+    match file.persist_noclobber(path) {
+        Ok(_) => Ok(()),
+        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists && path.is_file() => {
+            Ok(())
+        }
+        Err(error) => Err(error.error),
+    }
 }
 
 /// The menu, as wide as `width`.
@@ -176,11 +191,39 @@ pub fn build(
         }
         menu
     });
-    // The keyboard goes to the menu as it opens, so ⎋ closes it from the first frame; the
-    // popover alone hands it over two frames later.
+    focus_menu(&menu, window, cx);
+    menu
+}
+
+fn focus_menu(menu: &Entity<ContextMenu>, window: &mut Window, cx: &mut App) {
     let focus = menu.focus_handle(cx);
     window.focus(&focus, cx);
-    menu
+
+    let dismissed = Rc::new(Cell::new(false));
+    let was_dismissed = Rc::clone(&dismissed);
+    window
+        .subscribe(menu, cx, move |_, _: &DismissEvent, _, _| {
+            dismissed.set(true);
+        })
+        .detach();
+
+    // PopoverMenu queues focus two frames after the builder runs. Preserve the current focus
+    // if that callback targets a menu that has already closed.
+    window.on_next_frame(move |window, _| {
+        window.on_next_frame(move |window, cx| {
+            if was_dismissed.get() {
+                let previous = window.focused(cx);
+                window.defer(cx, move |window, cx| {
+                    if focus.is_focused(window) {
+                        match previous {
+                            Some(previous) => window.focus(&previous, cx),
+                            None => window.blur(cx),
+                        }
+                    }
+                });
+            }
+        });
+    });
 }
 
 /// The head of the menu: the name in evidence and the `@handle` below it, in gray.

@@ -75,6 +75,8 @@ mod app_actions {
             OpenSettings,
             /// Opens the key bindings, from the account menu or with ⌘/ (#167).
             OpenKeymap,
+            FocusNextControl,
+            FocusPreviousControl,
         ]
     );
     gpui::actions!(
@@ -165,8 +167,8 @@ pub use app_actions::{
 };
 use app_actions::{
     ComposerNextMatch, ComposerPreviousMatch, ComposerSearch, ComposerSearchBackward,
-    FocusNextRequestField, FocusPreviousRequestField, MentionPickerDismissOnNav, SubmitRequestForm,
-    ToggleModelSelector,
+    FocusNextControl, FocusNextRequestField, FocusPreviousControl, FocusPreviousRequestField,
+    MentionPickerDismissOnNav, SubmitRequestForm, ToggleModelSelector,
 };
 pub use app_actions::{
     Open as OpenHighlight, SelectFirst as SelectFirstHighlight, SelectLast as SelectLastHighlight,
@@ -277,6 +279,8 @@ fn editing_bindings() -> Vec<KeyBinding> {
 fn app_bindings() -> Vec<KeyBinding> {
     let mut bindings = vec![
         KeyBinding::new(secondary("cmd-q", "ctrl-q"), Quit, None),
+        KeyBinding::new("tab", FocusNextControl, Some("TramaWindow")),
+        KeyBinding::new("shift-tab", FocusPreviousControl, Some("TramaWindow")),
         KeyBinding::new(
             secondary("cmd-b", "ctrl-b"),
             ToggleSidebar,

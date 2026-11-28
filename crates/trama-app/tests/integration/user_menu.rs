@@ -5,9 +5,10 @@
 // Assertions and fixture setup fail the test right away.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::path::Path;
 use std::sync::Arc;
 
-use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
+use gpui::{Entity, KeyUpEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext};
 use trama_app::TramaWindow;
 use trama_app::account::{AccountProvider, LocalAccount};
 use trama_app::user_menu::{UserMenuEntry, UserMenuItem, entries};
@@ -93,6 +94,40 @@ fn the_avatar_opens_the_menu_and_escape_closes_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn dismissing_the_menu_before_the_next_frame_keeps_focus(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let (window, cx) = env.open(cx);
+    let previous_focus = cx.update(|win, app| win.focused(app));
+    open_menu(&window, cx);
+
+    click(cx, "empty-state-logo");
+    until(cx, |cx| !menu_open(&window, cx));
+    cx.update(|win, app| {
+        win.simulate_next_frame(app);
+        win.simulate_next_frame(app);
+    });
+
+    assert_eq!(cx.update(|win, app| win.focused(app)), previous_focus);
+}
+
+#[gpui::test]
+fn the_account_menu_can_be_opened_from_the_keyboard(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let (window, cx) = env.open(cx);
+    let previous_focus = cx.update(|win, app| win.focused(app));
+
+    cx.simulate_keystrokes("tab");
+    assert_ne!(cx.update(|win, app| win.focused(app)), previous_focus);
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(KeyUpEvent {
+        keystroke: Keystroke::parse("enter").unwrap(),
+    });
+
+    until(cx, |cx| shows(cx, item("settings")));
+    assert!(menu_open(&window, cx));
+}
+
+#[gpui::test]
 fn a_click_outside_closes_the_menu(cx: &mut TestAppContext) {
     let env = Env::new();
     let (window, cx) = env.open(cx);
@@ -141,19 +176,26 @@ fn settings_opens_the_instance_settings_file_and_closes_the_menu(cx: &mut TestAp
 }
 
 #[gpui::test]
-fn keymap_creates_the_missing_settings_file_and_opens_it(cx: &mut TestAppContext) {
+fn keymap_creates_and_opens_its_own_file(cx: &mut TestAppContext) {
     let env = Env::new();
     let settings = env.settings_file();
-    let _ = std::fs::remove_file(&settings);
+    let keymap = settings.with_file_name("keymap.json");
+    let original_settings = "{ \"vim_mode\": false }\n";
+    std::fs::write(&settings, original_settings).unwrap();
     let (window, cx) = env.open(cx);
     open_menu(&window, cx);
 
     click(cx, &item("keymap"));
 
     until(cx, |cx| cx.opened_url().is_some());
-    let url = url::Url::from_file_path(&settings).unwrap().to_string();
+    let url = url::Url::from_file_path(&keymap).unwrap().to_string();
     assert_eq!(cx.opened_url(), Some(url));
-    assert_eq!(std::fs::read_to_string(&settings).unwrap(), "{}\n");
+    assert_eq!(std::fs::read_to_string(&keymap).unwrap(), "[]\n");
+    assert_eq!(
+        std::fs::read_to_string(&settings).unwrap(),
+        original_settings
+    );
+    assert!(!menu_open(&window, cx));
 }
 
 #[gpui::test]
@@ -183,12 +225,9 @@ fn the_links_open_the_repository_pages(cx: &mut TestAppContext) {
     }
 }
 
-/// Presses the keys with the menu closed and checks that they opened the settings file.
-fn shortcut_opens_the_settings(keys: &str, cx: &mut TestAppContext) {
-    let env = Env::new();
-    let url = url::Url::from_file_path(env.settings_file())
-        .unwrap()
-        .to_string();
+/// Presses the keys with the menu closed and checks that they opened the requested file.
+fn shortcut_opens_file(keys: &str, env: &Env, path: &Path, cx: &mut TestAppContext) {
+    let url = url::Url::from_file_path(path).unwrap().to_string();
     let (window, cx) = env.open(cx);
 
     cx.simulate_keystrokes(keys);
@@ -199,13 +238,29 @@ fn shortcut_opens_the_settings(keys: &str, cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn command_comma_opens_settings_with_the_menu_closed(cx: &mut TestAppContext) {
-    shortcut_opens_the_settings("cmd-,", cx);
+fn comma_shortcut_opens_settings_with_the_menu_closed(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let keys = if cfg!(target_os = "macos") {
+        "cmd-,"
+    } else {
+        "ctrl-,"
+    };
+    shortcut_opens_file(keys, &env, &env.settings_file(), cx);
 }
 
 #[gpui::test]
-fn command_slash_opens_keymap_with_the_menu_closed(cx: &mut TestAppContext) {
-    shortcut_opens_the_settings("cmd-/", cx);
+fn slash_shortcut_opens_keymap_with_the_menu_closed(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let keymap = env.settings_file().with_file_name("keymap.json");
+    let existing_keymap = "[{\"context\": \"Editor\", \"bindings\": {}}]\n";
+    std::fs::write(&keymap, existing_keymap).unwrap();
+    let keys = if cfg!(target_os = "macos") {
+        "cmd-/"
+    } else {
+        "ctrl-/"
+    };
+    shortcut_opens_file(keys, &env, &keymap, cx);
+    assert_eq!(std::fs::read_to_string(&keymap).unwrap(), existing_keymap);
 }
 
 #[test]
@@ -252,6 +307,23 @@ fn a_settings_file_that_cannot_be_created_opens_nothing() {
 
     assert_eq!(UserMenuItem::Settings.url(&missing), None);
     assert!(!missing.exists());
+}
+
+#[test]
+fn concurrent_settings_openers_see_a_complete_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = dir.path().join("settings.json");
+    let start = std::sync::Barrier::new(4);
+
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                start.wait();
+                assert!(UserMenuItem::Settings.url(&settings).is_some());
+                assert_eq!(std::fs::read_to_string(&settings).unwrap(), "{}\n");
+            });
+        }
+    });
 }
 
 /// An account with a handle, as the one of the account milestone will be.

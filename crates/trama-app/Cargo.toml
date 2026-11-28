@@ -49,6 +49,7 @@ zed_actions.workspace = true
 # The settings file of the instance, where the sidebar keeps its width and folded groups.
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 # The runtime runs inside the app (L02), on a tokio runtime beside GPUI's executor.
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync"] }
 tracing.workspace = true
@@ -72,7 +73,6 @@ gpui = { workspace = true, features = ["test-support"] }
 # `render_to_image` for the screenshots example.
 gpui_platform = { workspace = true, features = ["font-kit", "runtime_shaders", "test-support"] }
 image.workspace = true
-tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "rt-multi-thread", "sync", "time"] }
 tokio-tungstenite.workspace = true
 trama-core = { workspace = true, features = ["test-support"] }

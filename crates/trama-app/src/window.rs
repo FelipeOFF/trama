@@ -25,8 +25,8 @@ use crate::thread_view::ThreadView;
 use crate::user_menu::{self, UserMenuItem};
 use crate::vim_mode;
 use crate::{
-    NewEmptyThread, OpenKeymap, OpenSettings, ResetForkIntroduction, ToggleHighlightsPanel,
-    ToggleInbox, ToggleRightSidebar, ToggleSidebar,
+    FocusNextControl, FocusPreviousControl, NewEmptyThread, OpenKeymap, OpenSettings,
+    ResetForkIntroduction, ToggleHighlightsPanel, ToggleInbox, ToggleRightSidebar, ToggleSidebar,
 };
 
 /// The height of the title bars, as the reference: `max(1.75 rem, 34 px)`.
@@ -631,6 +631,8 @@ impl Render for TramaWindow {
         h_flex()
             .key_context("TramaWindow")
             .track_focus(&self.focus)
+            .on_action(|_: &FocusNextControl, window, cx| window.focus_next(cx))
+            .on_action(|_: &FocusPreviousControl, window, cx| window.focus_prev(cx))
             .on_action(
                 cx.listener(|this, _: &ToggleSidebar, window, cx| this.toggle_sidebar(window, cx)),
             )

@@ -5,6 +5,8 @@ As settings do Trama ficam em dois arquivos JSON (H31, H44):
 - **instância**: `~/.trama/settings.json`, ou `$TRAMA_HOME/settings.json` quando `TRAMA_HOME` troca o diretório da instância. Vale para todos os workspaces.
 - **workspace**: `<workspace>/.trama/settings.json`, na raiz do workspace. Sobrescreve o arquivo da instância chave por chave e é versionado junto com o `.trama/`, então vai para o time: nada pessoal nem secreto entra nele.
 
+O item **Keymap** do menu da conta abre o `keymap.json` no diretório da instância e cria uma lista JSON vazia (`[]`) quando o arquivo falta. A aplicação de atalhos personalizados fica para o Keymap do M6c.
+
 O arquivo do workspace sobrescreve o da instância assim: dois objetos se mesclam chave por chave, e qualquer outro valor substitui o de baixo. `null` apaga a chave, inclusive dentro de um objeto, e a setting volta ao padrão. As flags do CLI, como o `--model` e o `--sandbox` do `trama run`, passam na frente dos dois arquivos, mas só no turno que o próprio processo executa: o prompt que entra na fila de uma thread com turno aberto é lido pelo turno do outro processo, no modelo e com as settings dele.
 
 Os segredos nunca entram nas settings. As chaves de API e os logins ficam nas credenciais cifradas da instância (`trama auth login <provider>`), e as variáveis de ambiente do provider passam na frente delas.
