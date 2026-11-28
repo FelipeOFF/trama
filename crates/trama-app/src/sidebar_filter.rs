@@ -13,7 +13,9 @@ use ui::prelude::*;
 use super::tags::{NO_TAGS, manage_tags_entry};
 use super::{HeaderMenu, Sidebar};
 use crate::style::{self, color};
-use crate::thread_list::{GroupBy, Owners, SortBy, SubthreadFilter, THREAD_LIMITS, limit_label};
+use crate::thread_list::{
+    GroupBy, Owners, SortBy, SubthreadFilter, THREAD_LIMITS, limit_label, setting_text,
+};
 
 impl Sidebar {
     /// Opens or closes the filter menu.
@@ -158,7 +160,7 @@ impl Sidebar {
             .child(heading("Group By"))
             .children(GroupBy::ALL.map(|group_by| {
                 option(
-                    format!("filter-group-by-{}", group_by.as_str()),
+                    format!("filter-group-by-{}", setting_text(group_by)),
                     group_by.label(),
                     list.group_by == group_by,
                 )
@@ -171,7 +173,7 @@ impl Sidebar {
             .child(heading("Sort By"))
             .children(SortBy::ALL.map(|sort_by| {
                 option(
-                    format!("filter-sort-by-{}", sort_by.as_str()),
+                    format!("filter-sort-by-{}", setting_text(sort_by)),
                     sort_by.label(),
                     list.sort_by == sort_by,
                 )
@@ -227,7 +229,7 @@ impl Sidebar {
             .child(heading("Owners"))
             .children(Owners::ALL.map(|owners| {
                 option(
-                    format!("filter-owners-{}", owners.as_str()),
+                    format!("filter-owners-{}", setting_text(owners)),
                     owners.label(),
                     list.owners == owners,
                 )
@@ -239,7 +241,7 @@ impl Sidebar {
             .child(heading("Subthreads"))
             .children(SubthreadFilter::ALL.map(|filter| {
                 option(
-                    format!("filter-subthreads-{}", filter.key()),
+                    format!("filter-subthreads-{}", setting_text(filter)),
                     filter.label(),
                     list.subthreads.get(filter),
                 )

@@ -18,7 +18,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use trama_core::{TagColor, TagId, ThreadId, Timestamp, WorkspaceId};
 use trama_runtime::{ChildKind, Settings};
@@ -35,8 +35,21 @@ fn choice<T: DeserializeOwned + Default>(settings: &Settings, key: &str) -> T {
 
 pub(crate) const PINNED_GROUP: &str = "pinned";
 
+/// A choice as the settings file holds it, written by serde as it is read.
+pub fn setting_value<T: Serialize>(choice: T) -> Value {
+    serde_json::to_value(choice).unwrap_or(Value::Null)
+}
+
+/// The text of a choice in the settings file, which also names its menu item.
+pub fn setting_text<T: Serialize>(choice: T) -> String {
+    match setting_value(choice) {
+        Value::String(text) => text,
+        _ => String::new(),
+    }
+}
+
 /// How the sidebar groups its threads, as the reference's `SidebarGrouping`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GroupBy {
     #[default]
@@ -56,17 +69,6 @@ impl GroupBy {
         Self::Tag,
     ];
 
-    /// The value in the settings file.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Project => "project",
-            Self::Time => "time",
-            Self::State => "state",
-            Self::Owner => "owner",
-            Self::Tag => "tag",
-        }
-    }
-
     /// The text of the option, as the reference.
     pub const fn label(self) -> &'static str {
         match self {
@@ -80,7 +82,7 @@ impl GroupBy {
 }
 
 /// How the sidebar orders the threads and their child threads, as the reference's `SidebarSort`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SortBy {
     /// The newest first, the order the sidebar had before the setting.
@@ -99,15 +101,6 @@ impl SortBy {
         Self::LastResponse,
         Self::Manual,
     ];
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Creation => "creation",
-            Self::LastPrompted => "last_prompted",
-            Self::LastResponse => "last_response",
-            Self::Manual => "manual",
-        }
-    }
 
     /// The text of the option, as the reference's sidebar.
     pub const fn label(self) -> &'static str {
@@ -135,7 +128,7 @@ impl SortBy {
 
 /// Whose threads the sidebar shows, as the reference's `SidebarOwners`. Every thread is the local
 /// person's until the server exists (L27), so both show them all.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Owners {
     #[default]
@@ -145,13 +138,6 @@ pub enum Owners {
 
 impl Owners {
     pub const ALL: [Self; 2] = [Self::Anyone, Self::Me];
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Anyone => "anyone",
-            Self::Me => "me",
-        }
-    }
 
     pub const fn label(self) -> &'static str {
         match self {
@@ -202,7 +188,8 @@ pub struct ThreadListSettings {
 
 /// A kind of child thread the sidebar can hide, as a field of the reference's
 /// `SubthreadVisibility`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SubthreadFilter {
     Plain,
     Reviews,
@@ -213,16 +200,6 @@ pub enum SubthreadFilter {
 
 impl SubthreadFilter {
     pub const ALL: [Self; 4] = [Self::Plain, Self::Reviews, Self::Land, Self::Subagents];
-
-    /// The key under `thread_list.subthreads`.
-    pub const fn key(self) -> &'static str {
-        match self {
-            Self::Plain => "plain",
-            Self::Reviews => "reviews",
-            Self::Land => "land",
-            Self::Subagents => "subagents",
-        }
-    }
 
     /// The text of the option, as the reference.
     pub const fn label(self) -> &'static str {
@@ -287,7 +264,7 @@ impl SubthreadVisibility {
             .into_iter()
             .fold(Self::default(), |visibility, filter| {
                 let shown = value
-                    .and_then(|value| value.get(filter.key()))
+                    .and_then(|value| value.get(setting_text(filter)))
                     .and_then(Value::as_bool)
                     .unwrap_or(true);
                 visibility.with(filter, shown)

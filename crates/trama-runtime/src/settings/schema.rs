@@ -162,6 +162,8 @@ impl SettingsSchema {
     }
 
     /// Se o texto é um valor que a chave aceita.
+    // Only the debug check of the keys the code reads uses it, as `settings::shape`.
+    #[cfg(debug_assertions)]
     pub(crate) fn accepts_text(&self, path: &[&str], text: &str) -> bool {
         self.node(path)
             .is_some_and(|node| mismatch(node, &Value::String(text.to_owned())).is_none())

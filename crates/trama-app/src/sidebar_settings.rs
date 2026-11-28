@@ -15,7 +15,7 @@ use trama_runtime::{Settings, SettingsScope, edit_settings_file};
 use crate::thread_list::{
     GROUP_BY_KEY, GroupBy, OWNERS_KEY, Owners, SHOW_TAG_NAMES_KEY, SORT_BY_KEY, SUBTHREADS_KEY,
     SUBTHREADS_PER_THREAD_KEY, SortBy, SubthreadFilter, TAGS_KEY, THREADS_PER_PROJECT_KEY,
-    ThreadListSettings, limit_value,
+    ThreadListSettings, limit_value, setting_text, setting_value,
 };
 
 /// The width the sidebar has by default, in pixels, as measured on the reference.
@@ -103,13 +103,13 @@ impl SidebarSettings {
     /// Groups the threads another way and keeps the choice.
     pub fn set_group_by(&mut self, group_by: GroupBy) {
         self.list.group_by = group_by;
-        self.save_list(GROUP_BY_KEY, Value::from(group_by.as_str()));
+        self.save_list(GROUP_BY_KEY, setting_value(group_by));
     }
 
     /// Orders the threads another way and keeps the choice.
     pub fn set_sort_by(&mut self, sort_by: SortBy) {
         self.list.sort_by = sort_by;
-        self.save_list(SORT_BY_KEY, Value::from(sort_by.as_str()));
+        self.save_list(SORT_BY_KEY, setting_value(sort_by));
     }
 
     /// A drag chooses Manual only if the sort preference is still the one the drag started with.
@@ -120,7 +120,7 @@ impl SidebarSettings {
         match edit_settings_file(&self.file, |root| {
             if list_sort(root) == previous {
                 object(root, "thread_list")
-                    .insert(SORT_BY_KEY.to_owned(), Value::from(SortBy::Manual.as_str()));
+                    .insert(SORT_BY_KEY.to_owned(), setting_value(SortBy::Manual));
             }
         }) {
             Ok(root) => self.list.sort_by = list_sort(&root),
@@ -138,7 +138,7 @@ impl SidebarSettings {
     /// Shows the threads of anyone or only the person's, and keeps the choice.
     pub fn set_owners(&mut self, owners: Owners) {
         self.list.owners = owners;
-        self.save_list(OWNERS_KEY, Value::from(owners.as_str()));
+        self.save_list(OWNERS_KEY, setting_value(owners));
     }
 
     /// Limits the direct children of each parent, or shows them all with `None`, and keeps the
@@ -153,7 +153,7 @@ impl SidebarSettings {
         self.list.subthreads = self.list.subthreads.with(filter, shown);
         if let Err(error) = edit_settings_file(&self.file, |root| {
             object(object(root, "thread_list"), SUBTHREADS_KEY)
-                .insert(filter.key().to_owned(), Value::from(shown));
+                .insert(setting_text(filter), Value::from(shown));
         }) {
             tracing::warn!(%error, "the shown child threads could not be saved");
         }

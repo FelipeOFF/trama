@@ -141,3 +141,46 @@ fn the_favorite_tags_come_again_from_the_file_and_a_broken_file_keeps_the_color_
     settings.reload_favorite_tags();
     assert_eq!(settings.list.favorite_tags, Some(Vec::new()));
 }
+
+#[test]
+fn each_choice_of_the_thread_list_is_saved_under_its_serde_name_and_read_back() {
+    use trama_app::thread_list::{GroupBy, Owners, SortBy, SubthreadFilter, setting_text};
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("settings.json");
+    let mut settings = SidebarSettings::load(file.clone());
+    let saved = || -> serde_json::Value {
+        serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap()
+    };
+
+    for group_by in GroupBy::ALL {
+        settings.set_group_by(group_by);
+        assert_eq!(saved()["thread_list"]["group_by"], setting_text(group_by));
+        assert_eq!(SidebarSettings::load(file.clone()).list.group_by, group_by);
+    }
+    for sort_by in SortBy::ALL {
+        settings.set_sort_by(sort_by);
+        assert_eq!(saved()["thread_list"]["sort_by"], setting_text(sort_by));
+        assert_eq!(SidebarSettings::load(file.clone()).list.sort_by, sort_by);
+    }
+    for owners in Owners::ALL {
+        settings.set_owners(owners);
+        assert_eq!(saved()["thread_list"]["owners"], setting_text(owners));
+        assert_eq!(SidebarSettings::load(file.clone()).list.owners, owners);
+    }
+    for filter in SubthreadFilter::ALL {
+        settings.set_subthread_shown(filter, false);
+        assert_eq!(
+            saved()["thread_list"]["subthreads"][setting_text(filter)],
+            false
+        );
+        assert!(
+            !SidebarSettings::load(file.clone())
+                .list
+                .subthreads
+                .get(filter)
+        );
+    }
+    assert_eq!(setting_text(SortBy::LastResponse), "last_response");
+    assert_eq!(setting_text(SubthreadFilter::Land), "land");
+}
