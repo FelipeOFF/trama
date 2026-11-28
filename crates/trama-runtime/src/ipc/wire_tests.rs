@@ -158,7 +158,7 @@ fn more_plain_events() -> Vec<TurnEvent> {
     vec![
         TurnEvent::NextTurn {
             ended: turn(thread),
-            next: TurnRecord {
+            next: Box::new(TurnRecord {
                 turn: Turn {
                     state: TurnState::Completed {
                         stop: StopReason::EndTurn,
@@ -169,7 +169,9 @@ fn more_plain_events() -> Vec<TurnEvent> {
                 compactions: Vec::new(),
                 images_not_sent: 0,
                 tool_durations: std::collections::BTreeMap::new(),
-            },
+                summary: None,
+                bookmarks: Vec::new(),
+            }),
         },
         TurnEvent::Synced {
             warnings: vec![SyncWarning::NotWritable {

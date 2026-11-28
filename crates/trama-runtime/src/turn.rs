@@ -174,7 +174,7 @@ pub enum TurnEvent {
         /// O turno que terminou, como ficou gravado.
         ended: Turn,
         /// O turno que a fila abriu, com as mensagens dela.
-        next: TurnRecord,
+        next: Box<TurnRecord>,
     },
     /// O checkout foi sincronizado com a árvore depois do turno do agente externo (G04), com os
     /// avisos do sync.

@@ -180,10 +180,12 @@ pub enum Purpose {
     Jev,
     /// The tag that "Auto-tag Thread" asks the auxiliary model to choose (#145, L57).
     AutoTag,
+    /// The summary of a finished turn, for the card of the rail of messages (#171).
+    TurnSummary,
 }
 
 impl Purpose {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Conversation,
         Self::Title,
         Self::HookPrompt,
@@ -191,6 +193,7 @@ impl Purpose {
         Self::CommitMessage,
         Self::Jev,
         Self::AutoTag,
+        Self::TurnSummary,
     ];
 
     /// O nome do propósito, no banco e no `--json`.
@@ -203,6 +206,7 @@ impl Purpose {
             Self::CommitMessage => "commit_message",
             Self::Jev => "jev",
             Self::AutoTag => "auto_tag",
+            Self::TurnSummary => "turn_summary",
         }
     }
 }

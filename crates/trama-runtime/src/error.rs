@@ -70,6 +70,9 @@ pub enum RuntimeError {
     /// The thread's title was not generated again ("Regenerate Title", #143).
     #[error("the title of thread {thread} was not generated: {reason}")]
     TitleNotGenerated { thread: ThreadId, reason: String },
+    /// The summary of a turn of the thread was not generated (#171).
+    #[error("the turn of thread {thread} was not summarized: {reason}")]
+    TurnNotSummarized { thread: ThreadId, reason: String },
     /// The model did not tag the thread ("Auto-tag Thread", #145).
     #[error("Could not auto-tag this thread: {reason}.")]
     TagsNotApplied { thread: ThreadId, reason: String },

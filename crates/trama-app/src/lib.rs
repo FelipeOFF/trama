@@ -28,6 +28,7 @@ pub mod thread_export;
 pub mod thread_list;
 pub mod thread_store;
 pub mod thread_view;
+pub mod time_label;
 pub mod transcript;
 pub mod user_menu;
 pub mod vim_mode;

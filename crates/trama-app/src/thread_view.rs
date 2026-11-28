@@ -212,6 +212,12 @@ pub struct ThreadView {
     pending_note: Option<PendingNote>,
     /// The bottom bar's list of the thread's subagents (#169).
     subagents_menu: subagents::SubagentsMenu,
+    /// The rail's dash under the mouse, whose card shows (#171), and the ⌥-scroll not yet spent
+    /// on a jump, in lines.
+    rail_hover: Option<usize>,
+    marker_scroll: f32,
+    /// Who sends the thread's messages, as the card of the rail names them.
+    person: SharedString,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -322,6 +328,9 @@ impl ThreadView {
             vim_search: vim_search::VimSearch::default(),
             pending_note: None,
             subagents_menu: subagents::SubagentsMenu::default(),
+            rail_hover: None,
+            marker_scroll: 0.,
+            person: crate::account::FALLBACK_NAME.into(),
             _subscriptions: subscriptions,
         };
         this.sync_terminals(window, cx);

@@ -74,6 +74,8 @@ fn transcript(state: TurnState, messages: Vec<(Role, Vec<ContentBlock>)>) -> Tra
             compactions: Vec::new(),
             images_not_sent: 0,
             tool_durations: std::collections::BTreeMap::new(),
+            summary: None,
+            bookmarks: Vec::new(),
         }],
     }
 }

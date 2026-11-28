@@ -52,6 +52,7 @@ mod tool_outputs;
 mod trees;
 mod turn_checkout_threads;
 mod turn_environments;
+mod turn_summaries;
 mod turns;
 mod usage;
 mod workspaces;

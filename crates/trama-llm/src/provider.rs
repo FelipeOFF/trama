@@ -52,7 +52,8 @@ impl Intent {
             | Purpose::HookPrompt
             | Purpose::CompactionSummary
             | Purpose::Jev
-            | Purpose::AutoTag => Self::Summary,
+            | Purpose::AutoTag
+            | Purpose::TurnSummary => Self::Summary,
         }
     }
 }

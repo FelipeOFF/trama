@@ -215,6 +215,7 @@ mod tools;
 mod transcript;
 mod turn;
 mod turn_end;
+mod turn_summary;
 mod usage;
 mod usage_report;
 mod virtual_workspace;

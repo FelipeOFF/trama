@@ -82,6 +82,8 @@ pub struct TramaWindow {
     /// The window's subscription to the events of each store, such as a fork made (#142).
     store_events: HashMap<ThreadId, Subscription>,
     drafts: HashMap<ThreadId, Draft>,
+    /// The name of the person of the account, for the card of the rail of messages (#171).
+    person: SharedString,
     focus: FocusHandle,
     _subscription: Subscription,
     _sidebar_observer: Subscription,
@@ -109,6 +111,7 @@ impl TramaWindow {
         if let Err(error) = vim_mode::set_vim_mode(vim, cx) {
             tracing::warn!(%error, "the Vim mode could not be set");
         }
+        let person: SharedString = account.display_name().into();
         let sidebar = cx.new(|cx| Sidebar::new(Arc::clone(&host), account, cx));
         let subscription = cx.subscribe_in(&sidebar, window, Self::on_sidebar_event);
         let sidebar_observer = cx.observe(&sidebar, Self::refresh_thread);
@@ -131,6 +134,7 @@ impl TramaWindow {
             stores: HashMap::new(),
             store_events: HashMap::new(),
             drafts: HashMap::new(),
+            person,
             focus,
             _subscription: subscription,
             _sidebar_observer: sidebar_observer,
@@ -331,8 +335,10 @@ impl TramaWindow {
             .retain(|id, _| self.stores.contains_key(id));
         let store = self.thread_store(thread, cx);
         let draft = self.drafts.remove(&thread);
+        let person = self.person.clone();
         let view = cx.new(|cx| {
             let mut view = ThreadView::new(store.clone(), settings, window, cx);
+            view.set_person(person);
             if let Some(draft) = draft {
                 store.update(cx, |store, cx| {
                     store.restore_attachments(draft.attachments);

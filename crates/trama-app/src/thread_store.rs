@@ -39,6 +39,9 @@ use crate::transcript::{
 #[path = "thread_store_land.rs"]
 mod land;
 pub use land::MergeSkills;
+#[path = "thread_store_rail.rs"]
+mod rail;
+pub use rail::MessageDetails;
 #[path = "thread_store_work_in.rs"]
 mod work_in;
 

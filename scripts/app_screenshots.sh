@@ -40,7 +40,8 @@
 # the filter menu with a row per limit, the `/` picker with /compact, /add-project and
 # /change-model, and the bar without the runner selector, and the pending items after the alpha
 # (#162): the "18ms" of the command's card in the thread above, and the rail of the person's
-# messages in a thread of three questions scrolled to the second, and the draft of the empty
+# messages in a thread of three questions scrolled to the second, with the card of its dash: the
+# prompt, the summary of its turn, who sent it, the model, when and the keys (#171), and the draft of the empty
 # thread (#166): the avatar beside its first line and ⌘A selecting only the draft, and the
 # parity after the alpha (#160): the Inbox under the header of each day, with a notification
 # selected and marked read alone, the "Work In" menu of the empty thread, "Search projects…" and

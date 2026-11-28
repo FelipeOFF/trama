@@ -100,7 +100,8 @@ fn the_names_round_trip() {
             "compaction_summary",
             "commit_message",
             "jev",
-            "auto_tag"
+            "auto_tag",
+            "turn_summary"
         ]
     );
     for tier in PricingTier::ALL {

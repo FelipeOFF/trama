@@ -111,6 +111,7 @@ mod tool_definitions;
 mod tool_output_redaction;
 mod tool_outputs;
 mod turn_end_hooks;
+mod turn_summary;
 mod usage_prices;
 mod usage_records;
 mod usage_report;

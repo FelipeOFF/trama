@@ -48,6 +48,13 @@ pub struct TurnRecord {
     /// How long each tool call of the turn ran, in milliseconds, by its `tool_use_id` (#137).
     #[serde(default)]
     pub tool_durations: BTreeMap<String, u64>,
+    /// What the person asked and what the agent did in the turn, in a sentence of the auxiliary
+    /// model, once the turn ended (#171).
+    #[serde(default)]
+    pub summary: Option<String>,
+    /// The messages of the turn the person bookmarked (#171), in order.
+    #[serde(default)]
+    pub bookmarks: Vec<MessageId>,
 }
 
 /// As colunas de estado de um turno: estado, motivo de parada, categoria, mensagem e volta.
@@ -1048,6 +1055,8 @@ impl Db {
             }
             let mut compactions = load_compactions(tx, thread.id)?;
             let mut durations = load_tool_durations(tx, thread.id)?;
+            let mut summaries = crate::turn_summaries::load_summaries(tx, thread.id)?;
+            let mut bookmarks = crate::turn_summaries::load_bookmarks(tx, thread.id)?;
             let mut statement = tx.prepare(&format!(
                 "SELECT {TURN_COLUMNS},
                         coalesce((SELECT image_count FROM turn_image_warnings
@@ -1065,12 +1074,16 @@ impl Db {
                     let messages = messages.remove(&turn.id).unwrap_or_default();
                     let compactions = compactions.by_turn.remove(&turn.id).unwrap_or_default();
                     let tool_durations = durations.remove(&turn.id).unwrap_or_default();
+                    let summary = summaries.remove(&turn.id);
+                    let bookmarks = bookmarks.remove(&turn.id).unwrap_or_default();
                     Ok(TurnRecord {
                         turn,
                         messages,
                         compactions,
                         images_not_sent,
                         tool_durations,
+                        summary,
+                        bookmarks,
                     })
                 })
                 .collect::<Result<_, DbError>>()?;

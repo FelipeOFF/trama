@@ -56,9 +56,10 @@ pub enum SentModel {
     Unprepared,
 }
 
-/// Os pedidos de título em andamento no runtime.
+/// The auxiliary requests under way in the runtime, beside the turns: the thread titles (H19)
+/// and the turn summaries (#171), each set on its own.
 #[derive(Debug, Default)]
-pub struct Titles {
+pub struct AuxiliaryRequests {
     tasks: Mutex<TitleTasks>,
 }
 
@@ -68,22 +69,35 @@ struct TitleTasks {
     pending: HashMap<Id, (ThreadId, watch::Receiver<()>)>,
 }
 
-impl Titles {
+impl AuxiliaryRequests {
     /// Começa o pedido de título da thread que acabou de receber um envio no modelo `model`.
     pub fn start(&self, inner: Arc<Inner>, thread: ThreadId, model: ModelRef, sent: SentModel) {
+        let redactions = inner.redactions();
+        self.spawn(redactions, thread, async move {
+            if let Err(error) = generate(&inner, thread, model, sent).await {
+                tracing::warn!(%thread, %error, "failed to generate the thread title");
+            }
+        });
+    }
+
+    /// Runs the request of the thread, under the redaction of the runtime, until it ends or the
+    /// last clone of the runtime goes.
+    pub fn spawn(
+        &self,
+        redactions: trama_core::Redactions,
+        thread: ThreadId,
+        request: impl Future<Output = ()> + Send + 'static,
+    ) {
         let mut tasks = self.lock();
         while let Some(result) = tasks.running.try_join_next_with_id() {
             let id = result.map_or_else(|error| error.id(), |(id, ())| id);
             tasks.pending.remove(&id);
         }
         let (done, finished) = watch::channel(());
-        let redactions = inner.redactions();
         let task = tasks
             .running
             .spawn(crate::redaction::CURRENT.scope(redactions, async move {
-                if let Err(error) = generate(&inner, thread, model, sent).await {
-                    tracing::warn!(%thread, %error, "failed to generate the thread title");
-                }
+                request.await;
                 drop(done);
             }));
         tasks.pending.insert(task.id(), (thread, finished));

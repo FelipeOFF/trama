@@ -835,6 +835,24 @@
       "x-scope": "instance",
       "default": false,
       "description": "Liga o modo Vim no compositor do app desktop: o compositor abre em modo normal e aceita os motions, os operadores e o `i`, o `a` e o `o` do Vim, com o keymap Vim do Zed. Com o atalho de envio padrão, ⌘↩ (Ctrl+↩ fora do macOS) envia nos modos normal e insert. Se ↩ estiver configurado para enviar, ⌘↩ (Ctrl+↩ fora do macOS) envia para um fork. ⎋ volta ao modo normal e, no modo normal, cancela a geração. `/` e `?` buscam no documento, para a frente e para trás a partir do cursor, e `n` e `N` repetem a busca. A referência não tem modo Vim: é um acréscimo do Trama. Com `false`, o compositor é o de sempre. Vale na próxima abertura do app."
+    },
+    "turn_summary": {
+      "type": ["object", "null"],
+      "x-scope": "instance_and_workspace",
+      "additionalProperties": false,
+      "description": "O resumo de cada turno, que o cartão da régua de mensagens do app desktop mostra abaixo do prompt, como o \"turn summary\" da referência.",
+      "properties": {
+        "enabled": {
+          "type": ["boolean", "null"],
+          "default": true,
+          "description": "Quando um turno termina, pede ao modelo uma frase de até 35 palavras com o que a pessoa pediu e o que o agente fez, e a guarda com o turno. O pedido leva as mensagens da pessoa e o texto do agente no turno, sem as tools, o raciocínio e as saídas, e conta no uso com o propósito `turn_summary`. Um turno sem mensagem da pessoa ou sem texto do agente não pede nada, nem a thread de um agente externo (ACP). Desligada, nenhum turno pede o resumo, e o cartão mostra o que já foi guardado. Vale no próximo turno que terminar."
+        },
+        "model": {
+          "type": ["string", "null"],
+          "x-default": "o modelo do pedido de título da thread: o do turno, se o provider dele aceita pedido auxiliar, senão o padrão",
+          "description": "O modelo do resumo, `provider/model-id` ou `provider/model-id[effort=LEVEL]`, no lugar do modelo do título da thread, como o \"Fast model\" da referência. Vale no próximo turno que terminar."
+        }
+      }
     }
   },
   "$defs": {

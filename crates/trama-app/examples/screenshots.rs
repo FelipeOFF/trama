@@ -72,7 +72,7 @@ use trama_db::Db;
 use trama_runtime::{Instance, Options, Prompt};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 78] = [
+const SCREENS: [&str; 79] = [
     "empty-state",
     "user-menu",
     "thread",
@@ -148,6 +148,7 @@ const SCREENS: [&str; 78] = [
     "composer-vim-insert",
     "composer-vim-search",
     "transcript-rail",
+    "transcript-rail-card",
     "subagents-sidebar",
     "subagent-thread",
     "subagents-list",
@@ -2376,7 +2377,8 @@ fn status_transcript(db: &mut Db, thread: ThreadId) -> Result<()> {
 }
 
 /// The rail of the person's messages (#137): a thread of three questions, each with a long answer,
-/// scrolled to the second by a click on its dash. It comes last: the new thread would change the
+/// the first bookmarked, scrolled to the second by a click on its dash, and then the card of the
+/// second dash, with the summary of its turn (#171). It comes last: the new thread would change the
 /// screens before it.
 fn rail_screen(
     cx: &mut VisualTestAppContext,
@@ -2393,14 +2395,17 @@ fn rail_screen(
         .map(|step| format!("Step {step}: check the release notes, the tags and the build."))
         .collect::<Vec<_>>()
         .join("\n\n");
-    for question in [
+    for (index, question) in [
         "What is left before the release?",
         "Which of these can wait?",
         "Write the checklist for tomorrow.",
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let version = db.thread(thread)?.mutation_version;
         let model = ModelRef::new("anthropic", "kimi-for-coding");
-        let Some((turn, _)) = db
+        let Some((turn, message)) = db
             .submit_prompt(thread, vec![text(question)], model, version)?
             .turn()
         else {
@@ -2414,6 +2419,16 @@ fn rail_screen(
             stop: StopReason::EndTurn,
         };
         db.close_turn(turn.id, None, state, None, version)?;
+        if index == 0 {
+            db.set_message_bookmarked(thread, message.id, true)?;
+        }
+        if index == 1 {
+            db.save_turn_summary(
+                turn.id,
+                "The user asked which release steps can wait, and the agent listed the tags and \
+                 the build notes as the steps that can move to the next day.",
+            )?;
+        }
     }
     drop(db);
     window.update(cx, |window, _, cx| {
@@ -2434,7 +2449,15 @@ fn rail_screen(
         }
     })?;
     wait(cx, window, |_, _| true)?;
-    save(cx, window, &out.join("transcript-rail.png"))
+    save(cx, window, &out.join("transcript-rail.png"))?;
+    // The card of the second message, as the mouse on its dash opens it (#171).
+    window.update(cx, |window, _, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| view.hover_rail_marker(Some(1), cx));
+        }
+    })?;
+    wait(cx, window, |_, _| true)?;
+    save(cx, window, &out.join("transcript-rail-card.png"))
 }
 
 fn text(text: &str) -> ContentBlock {

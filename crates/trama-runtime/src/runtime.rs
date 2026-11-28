@@ -36,7 +36,7 @@ use crate::session::Sessions;
 use crate::settings::{self, LiveSettings};
 use crate::skill_command::{self, Target};
 use crate::thread_settings::{Barred, Checks};
-use crate::thread_title::{SentModel, Titles};
+use crate::thread_title::{AuxiliaryRequests, SentModel};
 use crate::tools::ToolSet;
 use crate::transcript::Transcripts;
 use crate::turn_end;
@@ -50,7 +50,9 @@ use crate::{
 pub struct Runtime {
     pub(crate) inner: Arc<Inner>,
     /// Os pedidos de título em andamento (H19). Fora do [`Inner`], que eles levam junto.
-    titles: Arc<Titles>,
+    titles: Arc<AuxiliaryRequests>,
+    /// The turn summaries under way (#171), apart from the titles, which `trama run` waits for.
+    pub(crate) summaries: Arc<AuxiliaryRequests>,
 }
 
 /// A pasta do Trama na raiz do workspace, onde ficam as settings dele.
@@ -233,6 +235,7 @@ impl Runtime {
             .then(|| crate::ipc::Published::start(instance.clone()));
         Ok(Self {
             titles: Arc::default(),
+            summaries: Arc::default(),
             inner: Arc::new(Inner {
                 instance,
                 db,

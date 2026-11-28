@@ -1,23 +1,49 @@
 //! The rail of the person's messages, at the right edge of the transcript (#137), as the
 //! reference's `UserMessageRail`: a dash per message of the person, in order, the one of the
-//! message at the top of the view brighter and longer. Hovering a dash shows the start of its
-//! message, and a click scrolls the transcript to it.
+//! message at the top of the view brighter and longer, and the bookmarked ones in the accent color.
+//!
+//! Hovering a dash opens its card at the left of the rail (#171): the prompt, the summary of its
+//! turn once the runtime has it, who sent it, the model and the provider, when it was sent, and the
+//! keys of the rail. A click scrolls the transcript to the message, ⌘-click (Ctrl-click off macOS)
+//! bookmarks it or removes its bookmark, and ⌥-scroll (Alt-scroll) over the transcript or the rail
+//! jumps from message to message.
 
 use editor::{Bias, MultiBufferOffset, ToPoint as _, display_map::DisplaySnapshot};
-use gpui::{Context, MouseButton, Window};
+use gpui::{
+    AnyElement, ClickEvent, Context, DispatchPhase, MouseButton, ScrollDelta, ScrollEvent, Window,
+    canvas,
+};
+use trama_core::MessageId;
 use ui::Tooltip;
 use ui::prelude::*;
 
 use super::ThreadView;
-use crate::style::color;
+use super::composer_bar::provider_icon;
+use crate::style::{self, color};
+use crate::thread_store::MessageDetails;
 
 /// The colors of the reference's dashes: the current one, and the others.
 const CURRENT: u32 = 0x0098_9a9d;
 const MARKER: u32 = 0x004b_4e54;
 /// The most dashes the rail shows, around the current one.
 const MAX_MARKERS: usize = 24;
-/// The longest start of a message the tooltip of a dash shows.
-const TOOLTIP_CHARS: usize = 80;
+/// The width of the card, and how far above and below its dash it may reach.
+const CARD_WIDTH: f32 = 300.;
+const CARD_REACH: f32 = 400.;
+/// How many pixels of a trackpad's scroll count as a line of ⌥-scroll.
+const PIXELS_PER_LINE: f32 = 20.;
+
+/// The keys of the rail, as the reference's hints write them.
+const BOOKMARK_KEY: &str = if cfg!(target_os = "macos") {
+    "⌘"
+} else {
+    "Ctrl"
+};
+const MARKER_SCROLL_KEY: &str = if cfg!(target_os = "macos") {
+    "⌥"
+} else {
+    "Alt"
+};
 
 impl ThreadView {
     /// Where each message of the person starts in the transcript, in order. While an earlier
@@ -31,6 +57,17 @@ impl ThreadView {
             .iter()
             .map(|message| message.start)
             .collect()
+    }
+
+    /// Names the person who sends the thread's messages, on the card of the rail.
+    pub fn set_person(&mut self, person: impl Into<SharedString>) {
+        self.person = person.into();
+    }
+
+    /// Opens the card of the dash, as the mouse on it does, or closes it.
+    pub fn hover_rail_marker(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
+        self.rail_hover = index;
+        cx.notify();
     }
 
     /// The message at the top of the view: the last one that starts there or above it, or the
@@ -73,10 +110,70 @@ impl ThreadView {
         cx.notify();
     }
 
-    /// The transcript, with the rail at its right edge.
+    /// Jumps a message up or down for each line the ⌥-scroll moved, as the reference's "scroll
+    /// by marker".
+    fn scroll_by_marker(
+        &mut self,
+        event: &ScrollEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let lines = match event.delta {
+            ScrollDelta::Lines(lines) => lines.y,
+            ScrollDelta::Pixels(pixels) => f32::from(pixels.y) / PIXELS_PER_LINE,
+        };
+        self.marker_scroll += lines;
+        let steps = self.marker_scroll.trunc();
+        if steps == 0. {
+            return;
+        }
+        self.marker_scroll -= steps;
+        let Some(current) = self.rail_current(cx) else {
+            return;
+        };
+        let last = self.document.person.len().saturating_sub(1);
+        // A scroll down, a negative delta, moves to the later messages.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let moved = steps.abs() as usize;
+        let target = if steps < 0. {
+            current.saturating_add(moved).min(last)
+        } else {
+            current.saturating_sub(moved)
+        };
+        self.jump_to_message(target, window, cx);
+    }
+
+    /// The transcript, with the rail at its right edge and ⌥-scroll over both.
     pub(super) fn render_transcript_with_rail(&self, cx: &mut Context<Self>) -> Div {
         let rail = self.render_rail(cx);
-        self.render_transcript(cx).children(rail)
+        self.render_transcript(cx)
+            .child(Self::marker_scroll(cx))
+            .children(rail)
+    }
+
+    /// Takes an ⌥-scroll over the transcript and the rail before the editor scrolls with it.
+    fn marker_scroll(cx: &Context<Self>) -> impl IntoElement {
+        let view = cx.weak_entity();
+        canvas(
+            |_, _, _| {},
+            move |bounds, (), window, _| {
+                window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Capture
+                        || !event.modifiers.alt
+                        || !bounds.contains(&event.position)
+                    {
+                        return;
+                    }
+                    cx.stop_propagation();
+                    view.update(cx, |this, cx| this.scroll_by_marker(event, window, cx))
+                        .ok();
+                });
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
     }
 
     /// The rail, when the thread has a message of the person.
@@ -87,34 +184,9 @@ impl ThreadView {
             .saturating_sub(MAX_MARKERS / 2)
             .min(messages.len().saturating_sub(MAX_MARKERS));
         let end = (first + MAX_MARKERS).min(messages.len());
-        let markers = (first..end).map(|index| {
-            let is_current = index == current;
-            let summary = self.rail_summary(messages[index].start);
-            let dash = div()
-                .debug_selector(move || {
-                    if is_current {
-                        format!("rail-marker-{index}-current")
-                    } else {
-                        format!("rail-marker-{index}")
-                    }
-                })
-                .h(px(2.))
-                .w(px(if is_current { 16. } else { 10. }))
-                .rounded_sm()
-                .bg(color(if is_current { CURRENT } else { MARKER }));
-            h_flex()
-                .id(("user-message-marker", index))
-                .justify_end()
-                .w(px(20.))
-                .py(px(3.))
-                .cursor_pointer()
-                .tooltip(Tooltip::text(summary))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.jump_to_message(index, window, cx);
-                }))
-                .child(dash)
-        });
+        let markers: Vec<_> = (first..end)
+            .map(|index| self.render_marker(index, index == current, cx))
+            .collect();
         Some(
             v_flex()
                 .id("user-message-rail")
@@ -135,6 +207,151 @@ impl ThreadView {
         )
     }
 
+    /// The dash of the message, with its card while the mouse is on it.
+    fn render_marker(&self, index: usize, is_current: bool, cx: &Context<Self>) -> AnyElement {
+        let start = self.document.person[index].start;
+        let message = self.document.message_at(start);
+        let details = message.and_then(|message| self.store.read(cx).message_details(message));
+        let bookmarked = details.as_ref().is_some_and(|details| details.bookmarked);
+        let selector = format!(
+            "rail-marker-{index}{}{}",
+            if is_current { "-current" } else { "" },
+            if bookmarked { "-bookmarked" } else { "" }
+        );
+        let dash_color = match (bookmarked, is_current) {
+            (true, _) => style::ACCENT,
+            (false, true) => CURRENT,
+            (false, false) => MARKER,
+        };
+        let dash = div()
+            .debug_selector(move || selector)
+            .h(px(2.))
+            .w(px(if is_current { 16. } else { 10. }))
+            .rounded_sm()
+            .bg(color(dash_color));
+        let card = (self.rail_hover == Some(index))
+            .then(|| self.render_rail_card(start, details, &self.person));
+        h_flex()
+            .id(("user-message-marker", index))
+            .relative()
+            .justify_end()
+            .w(px(20.))
+            .py(px(3.))
+            .cursor_pointer()
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                if *hovered {
+                    this.rail_hover = Some(index);
+                } else if this.rail_hover == Some(index) {
+                    this.rail_hover = None;
+                }
+                cx.notify();
+            }))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                if event.modifiers().secondary(cx) {
+                    this.toggle_bookmark(message, bookmarked, cx);
+                } else {
+                    this.jump_to_message(index, window, cx);
+                }
+            }))
+            .child(dash)
+            .children(card)
+            .into_any_element()
+    }
+
+    fn toggle_bookmark(
+        &self,
+        message: Option<MessageId>,
+        bookmarked: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(message) = message else {
+            return;
+        };
+        self.store.update(cx, |store, cx| {
+            store.set_message_bookmarked(message, !bookmarked, cx);
+        });
+    }
+
+    /// The card of a dash, left of the rail and centered on the dash, as the reference's.
+    fn render_rail_card(
+        &self,
+        start: usize,
+        details: Option<MessageDetails>,
+        person: &SharedString,
+    ) -> AnyElement {
+        let prompt = self.rail_prompt(start);
+        let bookmarked = details.as_ref().is_some_and(|details| details.bookmarked);
+        let action = if bookmarked { "remove" } else { "bookmark" };
+        let prompt_selector = format!("rail-card-prompt-{prompt}");
+        let sender_selector = format!("rail-card-sender-{person}");
+        let mut card = v_flex()
+            .debug_selector(|| "rail-card".to_owned())
+            .occlude()
+            .w(px(CARD_WIDTH))
+            .p_2()
+            .gap_1p5()
+            .rounded_lg()
+            .border_1()
+            .border_color(color(style::BORDER))
+            .bg(color(style::ELEMENT_BACKGROUND))
+            .shadow_md()
+            .text_size(px(13.))
+            .line_height(px(18.))
+            .child(
+                div()
+                    .debug_selector(move || prompt_selector)
+                    .line_clamp(2)
+                    .text_ellipsis()
+                    .text_color(color(style::TEXT))
+                    .child(prompt),
+            );
+        if let Some(summary) = details.as_ref().and_then(|details| details.summary.clone()) {
+            let selector = format!("rail-card-summary-{summary}");
+            card = card.child(card_divider()).child(
+                div()
+                    .debug_selector(move || selector)
+                    .text_color(color(style::TEXT_MUTED))
+                    .child(summary),
+            );
+        }
+        card = card.child(card_divider()).child(
+            card_row(sender_selector, IconName::Person)
+                .child(Label::new(person.clone()).size(LabelSize::Small).truncate()),
+        );
+        if let Some(details) = details {
+            card = card.child(model_row(&details)).child(
+                card_row("rail-card-time".to_owned(), IconName::Clock).child(
+                    Label::new(crate::time_label::sent_label(
+                        details.sent_at,
+                        &jiff::Zoned::now(),
+                    ))
+                    .size(LabelSize::Small),
+                ),
+            );
+        }
+        let card = card
+            .child(card_divider())
+            .child(card_hint(
+                format!("{BOOKMARK_KEY} + click to {action}"),
+                None,
+            ))
+            .child(card_hint(
+                format!("{MARKER_SCROLL_KEY} + scroll by marker"),
+                Some("rail-card-scroll-hint"),
+            ));
+        div()
+            .absolute()
+            .right(px(24.))
+            .top(px(-CARD_REACH))
+            .h(px(2. * CARD_REACH))
+            .flex()
+            .flex_col()
+            .justify_center()
+            .child(card)
+            .into_any_element()
+    }
+
     fn rail_overflow(label: &'static str, index: usize, cx: &Context<Self>) -> impl IntoElement {
         h_flex()
             .id(("rail-overflow", index))
@@ -151,17 +368,61 @@ impl ThreadView {
             .child("…")
     }
 
-    /// The start of the message, in a line.
-    fn rail_summary(&self, start: usize) -> String {
-        let text = self.document.text.get(start..).unwrap_or_default();
-        let line = text.lines().next().unwrap_or_default().trim();
-        if line.chars().count() > TOOLTIP_CHARS {
-            let cut: String = line.chars().take(TOOLTIP_CHARS).collect();
-            format!("{cut}…")
-        } else {
-            line.to_owned()
-        }
+    /// The message, its lines joined with spaces, for the card to cut at two lines.
+    fn rail_prompt(&self, start: usize) -> String {
+        let end = self
+            .document
+            .person
+            .iter()
+            .find(|message| message.start == start)
+            .map_or(start, |message| message.end);
+        let text = self.document.text.get(start..end).unwrap_or_default();
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
     }
+}
+
+/// The line between the parts of the card.
+fn card_divider() -> impl IntoElement {
+    div().h(px(1.)).w_full().bg(color(style::BORDER))
+}
+
+/// A line of the card with its icon.
+fn card_row(selector: String, icon: IconName) -> Div {
+    h_flex()
+        .debug_selector(move || selector)
+        .gap_1p5()
+        .min_w_0()
+        .child(Icon::new(icon).size(IconSize::XSmall).color(Color::Muted))
+}
+
+/// The model of the message's turn, and its provider in gray, cut with "…".
+fn model_row(details: &MessageDetails) -> impl IntoElement {
+    let model = &details.model;
+    let selector = format!(
+        "rail-card-model-{}-via-{}",
+        model.model_id, model.provider_id
+    );
+    card_row(selector, provider_icon(Some(&model.provider_id)))
+        .child(
+            Label::new(model.model_id.clone())
+                .size(LabelSize::Small)
+                .flex_none(),
+        )
+        .child(
+            Label::new(format!("via {}", model.provider_id))
+                .size(LabelSize::Small)
+                .color(Color::Muted)
+                .truncate(),
+        )
+}
+
+fn card_hint(text: String, selector: Option<&'static str>) -> impl IntoElement {
+    let selector = selector.map_or_else(|| format!("rail-card-hint-{text}"), str::to_owned);
+    div()
+        .debug_selector(move || selector)
+        .text_size(px(12.))
+        .text_color(color(style::TEXT_TERTIARY))
+        .child(text)
 }
 
 fn message_row(snapshot: &DisplaySnapshot, start: usize) -> f64 {

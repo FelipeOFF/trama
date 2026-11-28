@@ -171,6 +171,8 @@ pub(super) struct State {
     fixed_requests: Vec<Recorded>,
     /// A fila à parte dos requests que um predicado escolhe.
     side: Side,
+    /// The queue of the turn summaries the runtime asks for after each turn (#171).
+    summaries: Side,
     pub(super) websocket: WsState,
 }
 
@@ -195,19 +197,28 @@ impl std::fmt::Debug for Side {
     }
 }
 
-impl State {
-    /// A resposta da fila à parte, se o request é dela; ele fica registrado nela.
-    fn side_reply(&mut self, request: &Recorded) -> Option<Reply> {
-        let side = &mut self.side;
-        if !side
+impl Side {
+    /// The side's reply, when the request is the side's; the request is kept in it.
+    fn take(&mut self, request: &Recorded) -> Option<Reply> {
+        if !self
             .matches
             .as_ref()
             .is_some_and(|matches| matches(request))
         {
             return None;
         }
-        side.requests.push(request.clone());
-        side.replies.pop_front().or_else(|| side.fallback.clone())
+        self.requests.push(request.clone());
+        self.replies.pop_front().or_else(|| self.fallback.clone())
+    }
+}
+
+impl State {
+    /// A resposta da fila à parte, se o request é dela; ele fica registrado nela.
+    fn side_reply(&mut self, request: &Recorded) -> Option<Reply> {
+        if let Some(reply) = self.summaries.take(request) {
+            return Some(reply);
+        }
+        self.side.take(request)
     }
 
     fn fixed_reply(&self, request: &Recorded) -> Option<Reply> {
@@ -225,6 +236,12 @@ impl State {
 pub fn is_title_request(request: &Recorded) -> bool {
     let body = String::from_utf8_lossy(&request.body);
     body.contains("<thread_transcript") || body.contains("<transcript ")
+}
+
+/// Whether the request is the summary of a finished turn (#171), by the tag around the person's
+/// request in it.
+pub fn is_turn_summary_request(request: &Recorded) -> bool {
+    String::from_utf8_lossy(&request.body).contains("<user_request")
 }
 
 /// O servidor, ouvindo numa porta livre de `127.0.0.1` até ser descartado.
@@ -248,6 +265,14 @@ impl TestServer {
             fallback: Some(Reply::json(
                 400,
                 serde_json::json!({ "error": "o teste não roteirizou o pedido de título" }),
+            )),
+            ..Side::default()
+        };
+        state.lock().unwrap().summaries = Side {
+            matches: Some(Box::new(is_turn_summary_request)),
+            fallback: Some(Reply::json(
+                400,
+                serde_json::json!({ "error": "the test did not script the turn summary" }),
             )),
             ..Side::default()
         };
@@ -313,6 +338,22 @@ impl TestServer {
     /// Os requests da fila à parte, na ordem de chegada.
     pub fn side_requests(&self) -> Vec<Recorded> {
         self.state.lock().unwrap().side.requests.clone()
+    }
+
+    /// Puts a reply at the end of the queue of the turn summaries; without one, a summary request
+    /// gets a 400.
+    pub fn summary_reply(&self, reply: Reply) {
+        self.state
+            .lock()
+            .unwrap()
+            .summaries
+            .replies
+            .push_back(reply);
+    }
+
+    /// The turn summary requests, in the order they came.
+    pub fn summary_requests(&self) -> Vec<Recorded> {
+        self.state.lock().unwrap().summaries.requests.clone()
     }
 
     /// O endereço WebSocket de `path`, como `ws://127.0.0.1:1234/responses`.

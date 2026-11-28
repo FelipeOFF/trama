@@ -17,13 +17,13 @@ use crate::common::{
     until,
 };
 
-fn text(text: &str) -> Vec<ContentBlock> {
+pub fn text(text: &str) -> Vec<ContentBlock> {
     vec![ContentBlock::Text {
         text: text.to_owned(),
     }]
 }
 
-fn database(env: &Env) -> trama_db::Db {
+pub fn database(env: &Env) -> trama_db::Db {
     trama_db::Db::open(
         &env.runtime().instance().database(),
         trama_core::SystemClock,
@@ -32,7 +32,7 @@ fn database(env: &Env) -> trama_db::Db {
 }
 
 /// Records a finished turn of the thread straight in the database, as another process would.
-fn record_turn(
+pub fn record_turn(
     db: &mut trama_db::Db,
     thread: ThreadId,
     prompt: &str,
@@ -176,7 +176,7 @@ fn a_completed_command_shows_its_duration_while_the_turn_is_running(cx: &mut gpu
 }
 
 /// A thread of questions, each with an answer long enough to scroll the view.
-fn long_thread(env: &Env, prompts: impl IntoIterator<Item = impl AsRef<str>>) -> ThreadId {
+pub fn long_thread(env: &Env, prompts: impl IntoIterator<Item = impl AsRef<str>>) -> ThreadId {
     let mut db = database(env);
     let thread = db
         .create_thread(env.workspace_checkout(), Some("Questions"))

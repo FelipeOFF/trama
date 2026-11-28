@@ -460,7 +460,7 @@ wire_events! {
         ElicitationComplete { elicitation_id: String },
         ChildStarted { thread: ThreadId, parent: ThreadId, title: Option<String> },
         Child { thread: ThreadId, event: ExternalEvent },
-        NextTurn { ended: Turn, next: TurnRecord },
+        NextTurn { ended: Turn, next: Box<TurnRecord> },
         Synced { warnings: Vec<SyncWarning> },
         SyncFailed { message: String },
         SettingsRejected { problems: Vec<String> },
