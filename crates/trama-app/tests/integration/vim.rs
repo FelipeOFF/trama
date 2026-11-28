@@ -216,6 +216,10 @@ fn slash_and_question_mark_search_the_composer_and_n_repeats_the_search(cx: &mut
     cx.simulate_keystrokes("/");
     assert!(shows(cx, "vim-search-forward".to_owned()));
     cx.simulate_input("xyz");
+    cx.simulate_keystrokes(trama_app::composer_settings::send_keys());
+    cx.simulate_keystrokes(trama_app::composer_settings::fork_keys());
+    assert_eq!(draft(&view, cx), "abc xyz abc abc");
+    assert!(shows(cx, "vim-search-forward".to_owned()));
     cx.simulate_keystrokes("enter");
     assert!(!shows(cx, "vim-search-forward".to_owned()));
     assert_eq!(mode(&view, cx).as_deref(), Some("normal"));
@@ -236,6 +240,12 @@ fn slash_and_question_mark_search_the_composer_and_n_repeats_the_search(cx: &mut
     // `N` searches the other way.
     cx.simulate_keystrokes("0 N x");
     assert_eq!(draft(&view, cx), "bc yz bc bc");
+
+    // A forward search with an empty query keeps the pattern but changes `n` to forward.
+    cx.simulate_keystrokes("0 ?");
+    cx.simulate_input("bc");
+    cx.simulate_keystrokes("enter / enter n x");
+    assert_eq!(draft(&view, cx), "bc yz c bc");
 }
 
 #[gpui::test]

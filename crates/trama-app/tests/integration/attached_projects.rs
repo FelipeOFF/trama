@@ -136,7 +136,7 @@ fn open_git_project_attaches_the_picked_folder_and_refuses_the_thread_own(
 
     click(cx, "bar-add-project");
     until(cx, |cx| shows(cx, "add-project-new-project".to_owned()));
-    click(cx, "add-project-open-folder");
+    cx.simulate_keystrokes("down enter");
     until(cx, |cx| cx.did_prompt_for_paths());
     let picked = docs.clone();
     cx.simulate_path_prompt_response(move |options| {
@@ -174,6 +174,7 @@ fn search_projects_filters_the_menu_and_enter_attaches_the_first_match(
     let view = open_thread(&window, thread, cx);
     other_project(&env, "api");
     let web = other_project(&env, "web-app");
+    other_project(&env, "web-app-tools");
 
     cx.simulate_keystrokes("cmd-shift-a");
     until(cx, |cx| {
@@ -181,9 +182,10 @@ fn search_projects_filters_the_menu_and_enter_attaches_the_first_match(
     });
     assert!(shows(cx, "add-project-header".to_owned()));
     assert_eq!(trama_app::thread_view::SEARCH_PROJECTS, "Search projects…");
-    cx.simulate_input("web");
+    cx.simulate_input("web app");
     until(cx, |cx| !shows(cx, "add-project-api".to_owned()));
     assert!(shows(cx, "add-project-web-app".to_owned()));
+    assert!(shows(cx, "add-project-web-app-tools".to_owned()));
     assert!(shows(cx, "add-project-open-folder".to_owned()));
 
     cx.simulate_keystrokes("enter");
@@ -219,8 +221,36 @@ fn the_arrows_move_over_the_projects_of_the_menu(cx: &mut gpui::TestAppContext) 
     until(cx, |cx| {
         shows(cx, "add-project-api".to_owned()) && shows(cx, "add-project-web-app".to_owned())
     });
-    // The most recently opened first: "web-app", then "api", the last row.
-    cx.simulate_keystrokes("down down up down enter");
+    // The most recently opened first: "web-app", then "api", then the folder picker.
+    cx.simulate_keystrokes("down down up enter");
     until(cx, |cx| shows(cx, "bar-attached-api".to_owned()));
     assert_eq!(attached(&env, thread), [api]);
+}
+
+#[gpui::test]
+fn the_arrows_scroll_the_selected_project_into_view(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Look at both");
+    let first = other_project(&env, "project-first");
+    for index in 0..18 {
+        other_project(&env, &format!("project-{index:02}"));
+    }
+    let (window, cx) = env.open(cx);
+    open_thread(&window, thread, cx);
+
+    cx.simulate_keystrokes("cmd-shift-a");
+    let last = "add-project-project-first".to_owned();
+    until(cx, |cx| shows(cx, last.clone()));
+    let list = bounds(cx, "search-menu-rows".to_owned());
+    assert!(bounds(cx, last.clone()).top() >= list.bottom());
+
+    cx.simulate_keystrokes("down ".repeat(18).trim_end());
+    let list = bounds(cx, "search-menu-rows".to_owned());
+    let selected = bounds(cx, last);
+    assert!(selected.top() >= list.top());
+    assert!(selected.bottom() <= list.bottom());
+    cx.simulate_keystrokes("enter");
+    until(cx, |cx| shows(cx, "bar-attached-project-first".to_owned()));
+    assert_eq!(attached(&env, thread), [first]);
 }

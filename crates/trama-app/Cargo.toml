@@ -57,6 +57,7 @@ tree-sitter-json.workspace = true
 tree-sitter-python.workspace = true
 tree-sitter-rust.workspace = true
 trama-core.workspace = true
+trama-fuzzy.workspace = true
 trama-runtime.workspace = true
 url.workspace = true
 # The composer's Vim mode (#154, L38), with Zed's Vim keymap.

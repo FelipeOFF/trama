@@ -6,8 +6,7 @@ use gpui::{AnyElement, Entity, WeakEntity};
 use trama_runtime::{CLAUDE_AGENT, ModelCatalog, ModelSpec};
 use ui::prelude::*;
 
-use super::attached_projects::matches_query;
-use crate::search_menu::{SearchMenu, SearchMenuDelegate};
+use crate::search_menu::{SearchMenu, SearchMenuDelegate, search_rank};
 use crate::thread_store::ThreadStore;
 
 /// The reference's texts of the model selector.
@@ -54,17 +53,22 @@ impl ModelMenuDelegate {
             .sources
             .iter()
             .flat_map(|source| {
-                let models: Vec<_> = source
+                let mut matches: Vec<_> = source
                     .models
                     .iter()
-                    .filter(|model| {
-                        matches_query(&model.name, query)
-                            || matches_query(&model.spec.to_string(), query)
+                    .filter_map(|model| {
+                        search_rank(query, &model.name)
+                            .into_iter()
+                            .chain(search_rank(query, &model.spec.to_string()))
+                            .min()
+                            .map(|rank| (rank, model))
                     })
                     .collect();
-                if models.is_empty() && !query.is_empty() {
+                if matches.is_empty() && !query.is_empty() {
                     return Vec::new();
                 }
+                matches.sort_by_key(|(rank, _)| *rank);
+                let models: Vec<_> = matches.into_iter().map(|(_, model)| model).collect();
                 Self::source_rows(source, &models)
             })
             .collect();
@@ -111,7 +115,7 @@ impl SearchMenuDelegate for ModelMenuDelegate {
         self.loads = store.catalog_loads();
         self.rows = store.catalog().map_or_else(
             || vec![Row::Note("model-catalog-loading", MODELS_LOADING)],
-            |catalog| Self::rows(catalog, query.trim()),
+            |catalog| Self::rows(catalog, query),
         );
     }
 

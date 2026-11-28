@@ -4,13 +4,13 @@
 //! the project chosen is attached to the thread under its folder's name. Each attached project
 //! shows as a chip in the bar, with a button that takes it out of the thread.
 
-use gpui::{AnyElement, ClickEvent, DismissEvent, Entity, PathPromptOptions, WeakEntity};
+use gpui::{AnyElement, Entity, PathPromptOptions, WeakEntity};
 use trama_runtime::AttachableProject;
 use ui::prelude::*;
 use ui::{PopoverMenu, Tooltip};
 
 use super::ThreadView;
-use crate::search_menu::{SearchMenu, SearchMenuDelegate};
+use crate::search_menu::{SearchMenu, SearchMenuDelegate, search_rank};
 use crate::style::{self, color};
 use crate::thread_store::{AttachedProject, ThreadStore};
 
@@ -30,16 +30,6 @@ pub struct AddProjectDelegate {
     matches: Vec<AttachableProject>,
 }
 
-/// Whether the name has the letters of the query in order, whatever the case.
-pub fn matches_query(name: &str, query: &str) -> bool {
-    let mut letters = name.chars().flat_map(char::to_lowercase);
-    query
-        .chars()
-        .filter(|letter| !letter.is_whitespace())
-        .flat_map(char::to_lowercase)
-        .all(|wanted| letters.any(|letter| letter == wanted))
-}
-
 impl SearchMenuDelegate for AddProjectDelegate {
     fn placeholder(&self) -> &'static str {
         SEARCH_PROJECTS
@@ -51,21 +41,35 @@ impl SearchMenuDelegate for AddProjectDelegate {
             .upgrade()
             .and_then(|store| store.read(cx).place().map(|place| place.attachable.clone()))
             .unwrap_or_default();
-        self.matches = offered
+        let mut matches: Vec<_> = offered
             .into_iter()
-            .filter(|project| matches_query(&project.name, query))
+            .filter_map(|project| search_rank(query, &project.name).map(|rank| (rank, project)))
             .collect();
+        matches.sort_by_key(|(rank, _)| *rank);
+        self.matches = matches.into_iter().map(|(_, project)| project).collect();
     }
 
     fn row_count(&self) -> usize {
-        self.matches.len().max(1)
+        self.matches.len().max(1) + 1
     }
 
     fn selectable(&self, row: usize) -> bool {
-        row < self.matches.len()
+        row < self.matches.len() || row == self.row_count() - 1
     }
 
     fn render_row(&self, row: usize, _: bool) -> AnyElement {
+        if row == self.row_count() - 1 {
+            return div()
+                .border_t_1()
+                .border_color(color(style::BORDER_VARIANT))
+                .p_1()
+                .child(menu_row(
+                    "add-project-open-folder".to_owned(),
+                    OPEN_GIT_PROJECT.to_owned(),
+                    IconName::FolderOpen,
+                ))
+                .into_any_element();
+        }
         let Some(project) = self.matches.get(row) else {
             return menu_note("add-project-no-matches", NO_PROJECTS_FOUND);
         };
@@ -82,6 +86,8 @@ impl SearchMenuDelegate for AddProjectDelegate {
             self.store
                 .update(cx, |store, cx| store.attach_project(root, cx))
                 .ok();
+        } else {
+            pick_folder(self.store.clone(), cx);
         }
     }
 
@@ -100,31 +106,8 @@ impl SearchMenuDelegate for AddProjectDelegate {
         )
     }
 
-    fn render_footer(&self, cx: &mut Context<SearchMenu<Self>>) -> Option<AnyElement> {
-        let store = self.store.clone();
-        Some(
-            div()
-                .border_t_1()
-                .border_color(color(style::BORDER_VARIANT))
-                .p_1()
-                .child(
-                    div()
-                        .id("add-project-open-folder")
-                        .cursor_pointer()
-                        .rounded_sm()
-                        .hover(|this| this.bg(color(style::ROW_HOVER)))
-                        .child(menu_row(
-                            "add-project-open-folder".to_owned(),
-                            OPEN_GIT_PROJECT.to_owned(),
-                            IconName::FolderOpen,
-                        ))
-                        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                            pick_folder(store.clone(), cx);
-                            cx.emit(DismissEvent);
-                        })),
-                )
-                .into_any_element(),
-        )
+    fn pinned_footer(&self) -> bool {
+        true
     }
 }
 

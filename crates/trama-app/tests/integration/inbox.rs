@@ -969,6 +969,33 @@ fn cmd_enter_opens_the_selected_notification(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn inbox_selection_wraps_and_scrolls_into_view(cx: &mut TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("Oldest."));
+    let oldest = env.answered("Oldest");
+    for index in 0..16 {
+        env.server.reply(answer("More."));
+        env.answered(&format!("Notification {index}"));
+    }
+    let (window, cx) = env.open(cx);
+    open_inbox(&window, cx);
+    let row = item("finished", oldest);
+    until(cx, |cx| shows(cx, row.clone()));
+    let list = bounds(cx, "inbox-items".to_owned());
+    assert!(bounds(cx, row.clone()).top() >= list.bottom());
+
+    cx.simulate_keystrokes("up");
+    let selected = format!("{row}-selected");
+    until(cx, |cx| shows(cx, selected.clone()));
+    let list = bounds(cx, "inbox-items".to_owned());
+    let selected = bounds(cx, selected);
+    assert!(selected.top() >= list.top());
+    assert!(selected.bottom() <= list.bottom());
+    inbox_shortcut(cx, "enter");
+    until(cx, |cx| open_title(&window, cx) == Some(oldest));
+}
+
+#[gpui::test]
 fn mark_as_read_reads_an_open_request_without_answering_it(cx: &mut TestAppContext) {
     let env = Env::new();
     fs::write(

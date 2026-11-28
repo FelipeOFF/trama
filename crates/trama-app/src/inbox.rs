@@ -15,7 +15,9 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use gpui::{ClickEvent, Entity, EventEmitter, FocusHandle, Focusable, MouseButton, Task};
+use gpui::{
+    ClickEvent, Entity, EventEmitter, FocusHandle, Focusable, MouseButton, ScrollHandle, Task,
+};
 use tokio::sync::mpsc;
 use trama_core::ThreadId;
 use trama_runtime::{
@@ -202,6 +204,7 @@ pub struct Inbox {
     filter: InboxFilter,
     /// The notification the footer acts on; the first one shown when `None` or hidden.
     selected: Option<InboxId>,
+    scroll: ScrollHandle,
     /// "Mark As Read" of the selected notification.
     marking: MarkState,
     focus: FocusHandle,
@@ -244,6 +247,7 @@ impl Inbox {
             kept_unread: 0,
             filter: InboxFilter::All,
             selected: None,
+            scroll: ScrollHandle::new(),
             marking: MarkState::Idle,
             focus: cx.focus_handle(),
             commands,
@@ -550,6 +554,7 @@ impl Inbox {
     /// Reads again the loaded notifications as the popover opens, with the first one selected.
     pub(crate) fn refresh(&mut self) {
         self.selected = None;
+        self.scroll.scroll_to_item(0);
         if self.marking == MarkState::Failed {
             self.marking = MarkState::Idle;
         }
@@ -680,18 +685,27 @@ impl Inbox {
 
     /// Selects the notification below the selected one (↓), or above it (↑).
     pub fn select_next(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let shown: Vec<InboxId> = self.shown().iter().map(|item| item.id()).collect();
-        let current = self
-            .selected()
-            .and_then(|item| shown.iter().position(|id| *id == item.id()));
-        let next = match current {
-            Some(at) if forward => (at + 1).min(shown.len().saturating_sub(1)),
-            Some(at) => at.saturating_sub(1),
-            None => 0,
-        };
-        if let Some(id) = shown.get(next).copied() {
-            self.select(id, cx);
+        let rows: Vec<_> = self
+            .sections()
+            .into_iter()
+            .flat_map(|section| {
+                std::iter::once(None).chain(section.items.into_iter().map(|item| Some(item.id())))
+            })
+            .enumerate()
+            .filter_map(|(row, id)| id.map(|id| (row, id)))
+            .collect();
+        if rows.is_empty() {
+            return;
         }
+        let current = self
+            .selected
+            .and_then(|selected| rows.iter().position(|(_, id)| *id == selected))
+            .unwrap_or(0);
+        let step = if forward { 1 } else { rows.len() - 1 };
+        let (row, id) = rows[(current + step) % rows.len()];
+        self.select(id, cx);
+        self.scroll.scroll_to_item(row);
+        cx.notify();
     }
 
     /// Marks only the selected notification as read ("Mark As Read").
@@ -1045,8 +1059,10 @@ impl Render for Inbox {
             .child(
                 v_flex()
                     .id("inbox-items")
+                    .debug_selector(|| "inbox-items".to_owned())
                     .max_h(px(420.))
                     .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
                     .py_1()
                     .when(items.is_empty(), |this| {
                         this.child(

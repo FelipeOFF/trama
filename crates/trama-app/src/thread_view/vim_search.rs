@@ -113,17 +113,15 @@ impl ThreadView {
             return;
         };
         let typed = field.editor.read(cx).text(cx);
-        if !typed.is_empty() {
-            self.vim_search.last = Some((typed, field.backwards));
-        }
+        let query = if typed.is_empty() {
+            self.vim_search.last.take().map(|(query, _)| query)
+        } else {
+            Some(typed)
+        };
         self.focus_composer(window, cx);
-        let query = self
-            .vim_search
-            .last
-            .as_ref()
-            .map(|(query, _)| query.clone());
         if let Some(query) = query {
             self.search_composer(&query, field.backwards, window, cx);
+            self.vim_search.last = Some((query, field.backwards));
         }
         cx.notify();
     }

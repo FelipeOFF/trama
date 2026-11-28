@@ -66,7 +66,6 @@ mod vim_search;
 mod work_in;
 pub use attached_projects::{
     ADD_PROJECT_TO_THREAD, NO_PROJECTS_FOUND, OPEN_GIT_PROJECT, REMOVE_PROJECT, SEARCH_PROJECTS,
-    matches_query,
 };
 pub use composer_bar::{
     COMPACT_NOW, COMPACTING, CONTEXT_UNAVAILABLE, HIDE_CONTEXT_BREAKDOWN, VIEW_CONTEXT_BREAKDOWN,
@@ -2015,11 +2014,11 @@ impl Render for ThreadView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut context = KeyContext::default();
         context.add(KEY_CONTEXT);
-        context.add(if self.send_with_modifier {
+        let send_context = if self.send_with_modifier {
             SEND_WITH_MODIFIER_CONTEXT
         } else {
             SEND_WITH_ENTER_CONTEXT
-        });
+        };
         if self.picker_takes_keys(cx) {
             context.add(prefixes::PICKER_CONTEXT);
         }
@@ -2048,7 +2047,6 @@ impl Render for ThreadView {
                     this.highlight_selection_with_note(window, cx);
                 }),
             )
-            .capture_action(cx.listener(Self::paste))
             .capture_action(cx.listener(Self::select_all))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.drop_paths(paths.paths(), window, cx);
@@ -2057,7 +2055,11 @@ impl Render for ThreadView {
             .bg(color(style::CONTENT_BACKGROUND))
             .text_color(color(style::TEXT))
             .font_family(PROSE_FONT)
-            .child(self.render_transcript_with_rail(cx))
+            .child(
+                self.render_transcript_with_rail(cx)
+                    .key_context(send_context)
+                    .capture_action(cx.listener(Self::paste)),
+            )
             .when(self.shows_fork_introduction(cx), |this| {
                 this.child(Self::render_fork_introduction(cx))
             })

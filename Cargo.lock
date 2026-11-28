@@ -10963,6 +10963,7 @@ dependencies = [
  "tracing",
  "trama-core",
  "trama-db",
+ "trama-fuzzy",
  "trama-llm",
  "trama-runtime",
  "tree-sitter-bash",
