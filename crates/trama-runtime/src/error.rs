@@ -82,7 +82,13 @@ pub enum RuntimeError {
          descartaria:{}\nmescle com `trama thread merge` ou apague com --discard",
         listed(lost)
     )]
-    UnmergedWork { thread: ThreadId, lost: Vec<String> },
+    UnmergedWork {
+        thread: ThreadId,
+        lost: Vec<String>,
+        /// The fingerprint of the work listed, which [`crate::Runtime::delete_thread_seen`] takes
+        /// as the confirmation.
+        seal: crate::isolation::UnmergedSeal,
+    },
     /// A thread está arquivada e não aceita prompt até ser desarquivada (D10).
     #[error("a thread {thread} está arquivada e não aceita prompt até ser desarquivada")]
     ThreadArchived { thread: ThreadId },

@@ -1164,6 +1164,62 @@ async fn uncommitted_changes_count_as_unmerged_and_a_remove_hook_can_stop_the_ar
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_delete_confirmed_for_a_list_that_changed_deletes_nothing_and_shows_the_new_list() {
+    let scene = Scene::new(isolated()).await;
+    repository(&scene.project());
+    scene.server.reply(editing("a.txt", "um\n", "dois\n"));
+    scene.server.reply(done());
+    let (thread, _) = scene.run(Prompt::text("mude")).await;
+    let copy = scene.copy(thread).await;
+    let Err(RuntimeError::UnmergedWork { lost, seal, .. }) =
+        scene.env.runtime.delete_thread(thread).await
+    else {
+        panic!("the copy has unmerged work");
+    };
+
+    // The same count of changed files, with other content: the list reads the same, but the
+    // person did not see this work.
+    fs::write(copy.join("a.txt"), "dois, e mais trabalho\n").unwrap();
+    let changed = scene.env.runtime.delete_thread_seen(thread, seal).await;
+
+    let Err(RuntimeError::UnmergedWork {
+        lost: again,
+        seal: shown,
+        ..
+    }) = changed
+    else {
+        panic!("a changed list deletes nothing: {changed:?}");
+    };
+    assert_eq!(again, lost);
+    assert_ne!(shown, seal);
+    assert!(copy.exists());
+    assert!(scene.env.other_connection().thread(thread).is_ok());
+
+    fs::write(copy.join("b.txt"), "novo\n").unwrap();
+    let grown = scene.env.runtime.delete_thread_seen(thread, shown).await;
+
+    let Err(RuntimeError::UnmergedWork {
+        lost: listed,
+        seal: last,
+        ..
+    }) = grown
+    else {
+        panic!("{grown:?}");
+    };
+    assert!(listed[0].contains("2 arquivo(s)"), "{listed:?}");
+    assert!(copy.exists());
+
+    scene
+        .env
+        .runtime
+        .delete_thread_seen(thread, last)
+        .await
+        .unwrap();
+    assert!(!copy.exists());
+    assert!(scene.env.other_connection().thread(thread).is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_merge_tool_reports_an_incomplete_merge_as_an_error_to_the_agent() {
     let mut settings = isolated();
     settings["permissions"] = json!({ "allow": ["merge_checkout"] });

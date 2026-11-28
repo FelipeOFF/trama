@@ -620,6 +620,28 @@ impl Db {
         })
     }
 
+    /// The stored heads of each timeline, by its id, in one read; a timeline that does not exist
+    /// is left out.
+    pub fn timeline_heads(
+        &self,
+        timelines: &[TimelineId],
+    ) -> Result<HashMap<TimelineId, Vec<u8>>, DbError> {
+        let ids: Vec<&[u8; 16]> = timelines.iter().map(TimelineId::as_bytes).collect();
+        let values: Vec<&dyn ToSql> = ids.iter().map(|id| id as &dyn ToSql).collect();
+        self.read(|tx| {
+            batch::select(
+                tx,
+                "SELECT id, heads FROM timelines WHERE id IN ({list})",
+                &[],
+                &values,
+                |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?)),
+            )?
+            .into_iter()
+            .map(|(id, heads)| Ok::<_, DbError>((TimelineId::from_bytes(&id)?, heads)))
+            .collect()
+        })
+    }
+
     /// Os rótulos das peças sem git de cada thread cuja linha do tempo tem edições que a origem
     /// ainda não tem, pela thread, numa leitura só das linhas do tempo e dos heads.
     pub fn timelines_unmerged(

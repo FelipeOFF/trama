@@ -252,7 +252,7 @@ pub use isolation::{
     Ahead, CheckoutListing, CheckoutMode, GitMerge, ISOLATED_CHECKOUT_DIR_SETTING,
     ISOLATED_IDLE_DAYS_SETTING, Isolated, Left, MergeReport, NEW_THREAD_CHECKOUT_SETTING,
     PERMISSIONS_ALLOW_SETTING, PieceLabel, PieceLeft, PieceMerge, PieceOutcome, Pruned,
-    STARTING_BRANCH_SETTING, Unmerged,
+    STARTING_BRANCH_SETTING, Unmerged, UnmergedSeal,
 };
 pub use land::{BUILTIN_LAND_SKILL, CREATE_MERGE_SKILL_PROMPT, LandFork, MergeSkill};
 pub use machine_sampler::{

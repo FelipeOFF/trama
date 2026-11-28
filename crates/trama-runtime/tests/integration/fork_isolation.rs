@@ -303,7 +303,7 @@ async fn deleting_a_thread_takes_the_copies_of_its_forks_and_asks_before_losing_
 
     let refused = scene.env.runtime.delete_thread(origin).await;
 
-    let Err(RuntimeError::UnmergedWork { thread, lost }) = refused else {
+    let Err(RuntimeError::UnmergedWork { thread, lost, .. }) = refused else {
         panic!("the fork's uncommitted work asks for discard: {refused:?}");
     };
     assert_eq!(thread, origin);

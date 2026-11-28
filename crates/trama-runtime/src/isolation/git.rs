@@ -146,6 +146,16 @@ pub fn branch_exists(env: &[(OsString, OsString)], dir: &Path, branch: &str) -> 
     .success
 }
 
+/// The commit `reference` points to in the repository in `dir`: a branch name or `HEAD`.
+pub fn tip(env: &[(OsString, OsString)], dir: &Path, reference: &str) -> Option<String> {
+    let reference = if reference == "HEAD" {
+        reference.to_owned()
+    } else {
+        format!("refs/heads/{reference}")
+    };
+    run(env, dir, &["rev-parse", "--verify", "-q", &reference]).text()
+}
+
 /// Quantos commits a branch tem que `into` não tem.
 pub fn ahead(env: &[(OsString, OsString)], dir: &Path, branch: &str, into: &str) -> usize {
     run(

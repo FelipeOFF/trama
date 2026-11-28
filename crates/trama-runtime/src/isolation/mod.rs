@@ -35,7 +35,7 @@ use crate::{Runtime, RuntimeError, SettingsError};
 
 pub use block::{opened, round};
 pub use merge::{GitMerge, MergeReport, PieceMerge, PieceOutcome};
-pub use teardown::{Ahead, CheckoutListing, Left, PieceLeft, Pruned, Unmerged};
+pub use teardown::{Ahead, CheckoutListing, Left, PieceLeft, Pruned, Unmerged, UnmergedSeal};
 
 pub use create::{create, create_for_first_turn, fork_copy, remount};
 pub use teardown::sync_copies;

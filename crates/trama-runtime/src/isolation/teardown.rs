@@ -108,6 +108,21 @@ impl Unmerged {
     }
 }
 
+/// The fingerprint of the unmerged work a list of losses showed.
+///
+/// It covers the lines, the branch tips, the state and the size and time of each uncommitted
+/// file, and the heads of each timeline. Deleting with it discards only that work (#161).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnmergedSeal(u64);
+
+/// What a delete discards: nothing, everything, or only the work a list showed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Discard {
+    Nothing,
+    All,
+    Seen(UnmergedSeal),
+}
+
 /// Um checkout isolado do `trama checkout list`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -248,6 +263,82 @@ async fn unmerged_all(
                 Unmerged { pieces }
             })
             .collect()
+    })
+    .await
+    .map_err(|_| RuntimeError::Stopped)
+}
+
+/// Refuses the delete with the list of what it would discard, unless that is nothing or, with
+/// [`Discard::Seen`], exactly the work the person saw.
+async fn confirm_losses(
+    inner: &Inner,
+    thread: ThreadId,
+    copies: &[Isolation],
+    discard: Discard,
+) -> Result<(), RuntimeError> {
+    let unmerged = unmerged_all(inner, copies).await?;
+    let lost = copies
+        .iter()
+        .zip(&unmerged)
+        .filter(|(_, left)| !left.is_empty())
+        .flat_map(|(copy, left)| {
+            left.lines()
+                .into_iter()
+                .map(move |line| format!("{}: {line}", copy.root.display()))
+        })
+        .collect::<Vec<_>>();
+    if lost.is_empty() {
+        return Ok(());
+    }
+    let seal = seal(inner, copies, &lost).await?;
+    if discard == Discard::Seen(seal) {
+        return Ok(());
+    }
+    Err(RuntimeError::UnmergedWork { thread, lost, seal })
+}
+
+/// The fingerprint of the unmerged work of the copies, with the lines that list it.
+async fn seal(
+    inner: &Inner,
+    copies: &[Isolation],
+    lost: &[String],
+) -> Result<UnmergedSeal, RuntimeError> {
+    use std::hash::{Hash, Hasher};
+
+    let timelines: Vec<trama_core::TimelineId> = copies
+        .iter()
+        .flat_map(|copy| copy.pieces.iter().filter_map(|piece| piece.timeline))
+        .collect();
+    let origins: Vec<_> = copies
+        .iter()
+        .flat_map(|copy| copy.pieces.iter().map(|piece| piece.origin))
+        .collect();
+    let (heads, roots) = inner
+        .db
+        .run(move |db| Ok((db.timeline_heads(&timelines)?, db.checkout_roots(&origins)?)))
+        .await?;
+    let env = git::environment(inner.home.as_deref());
+    let copies = copies.to_vec();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    lost.hash(&mut hasher);
+    tokio::task::spawn_blocking(move || {
+        let pieces = copies.iter().flat_map(|copy| &copy.pieces);
+        for (piece, origin) in pieces.zip(&roots) {
+            piece.label.hash(&mut hasher);
+            piece.timeline.map(|id| heads.get(&id)).hash(&mut hasher);
+            if let Some(branch) = &piece.branch {
+                git::tip(&env, origin, branch).hash(&mut hasher);
+                git::tip(&env, origin, "HEAD").hash(&mut hasher);
+            }
+            if piece.kind == IsolationKind::Git && piece.checkout.is_some() {
+                for path in git::uncommitted(&env, &piece.root).unwrap_or_default() {
+                    let metadata = std::fs::symlink_metadata(piece.root.join(&path)).ok();
+                    let stamp = metadata.map(|metadata| (metadata.len(), metadata.modified().ok()));
+                    (path, stamp).hash(&mut hasher);
+                }
+            }
+        }
+        UnmergedSeal(hasher.finish())
     })
     .await
     .map_err(|_| RuntimeError::Stopped)
@@ -671,6 +762,28 @@ impl Runtime {
         thread: ThreadId,
         discard: bool,
     ) -> Result<(), RuntimeError> {
+        let discard = if discard {
+            Discard::All
+        } else {
+            Discard::Nothing
+        };
+        self.delete_family(thread, discard).await
+    }
+
+    /// Deletes the thread as [`Runtime::delete_thread_with`] with `discard`, but discards only the
+    /// unmerged work that the list with `seal` showed (#161). If that work changed, nothing is
+    /// deleted and [`RuntimeError::UnmergedWork`] comes back with the new list. The check runs
+    /// under the checkout locks, again right before the copies go, so no change of the runtime
+    /// fits between the check and the removal.
+    pub async fn delete_thread_seen(
+        &self,
+        thread: ThreadId,
+        seal: UnmergedSeal,
+    ) -> Result<(), RuntimeError> {
+        self.delete_family(thread, Discard::Seen(seal)).await
+    }
+
+    async fn delete_family(&self, thread: ThreadId, discard: Discard) -> Result<(), RuntimeError> {
         // The forks go with the thread, each with its own copy (L43): every copy is checked
         // before any is removed, so a refusal leaves them all.
         let before = self
@@ -694,29 +807,20 @@ impl Runtime {
             }
             .into());
         }
-        if !discard {
-            let copies: Vec<_> = family
-                .checkouts
-                .iter()
-                .map(|(copy, _)| copy.clone())
-                .collect();
-            let unmerged = unmerged_all(&self.inner, &copies).await?;
-            let lost = copies
-                .iter()
-                .zip(unmerged)
-                .filter(|(_, left)| !left.is_empty())
-                .flat_map(|(copy, left)| {
-                    left.lines()
-                        .into_iter()
-                        .map(move |line| format!("{}: {line}", copy.root.display()))
-                })
-                .collect::<Vec<_>>();
-            if !lost.is_empty() {
-                return Err(RuntimeError::UnmergedWork { thread, lost });
-            }
+        let copies: Vec<_> = family
+            .checkouts
+            .iter()
+            .map(|(copy, _)| copy.clone())
+            .collect();
+        if discard != Discard::All {
+            confirm_losses(&self.inner, thread, &copies, discard).await?;
         }
         for (isolation, seen) in &family.checkouts {
             check_removal(&self.inner, isolation, *seen).await?;
+        }
+        // The hooks ran in between: the work is checked again right before the copies go.
+        if let Discard::Seen(_) = discard {
+            confirm_losses(&self.inner, thread, &copies, discard).await?;
         }
         for (isolation, seen) in &family.checkouts {
             remove_checked(&self.inner, isolation, (true, *seen)).await?;

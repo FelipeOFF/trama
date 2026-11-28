@@ -397,7 +397,7 @@ fn delete_asks_first_and_cancel_keeps_the_thread(cx: &mut gpui::TestAppContext) 
         Some(Dialog::Delete {
             thread,
             message: DELETE_MESSAGE.to_owned(),
-            discard: false,
+            seal: None,
         })
     );
     click(cx, "dialog-cancel");
@@ -425,7 +425,7 @@ fn deleting_a_thread_without_a_project_warns_its_files_go_too(cx: &mut gpui::Tes
         Some(Dialog::Delete {
             thread,
             message: DELETE_WITH_FOLDER_MESSAGE.to_owned(),
-            discard: false,
+            seal: None,
         })
     );
     click(cx, "dialog-delete");
@@ -464,7 +464,7 @@ fn deleting_a_thread_with_unmerged_work_says_what_is_lost_and_discards_once_conf
     until(cx, |cx| {
         matches!(
             dialog(&window, cx),
-            Some(Dialog::Delete { discard: true, .. })
+            Some(Dialog::Delete { seal: Some(_), .. })
         )
     });
     let Some(Dialog::Delete { message, .. }) = dialog(&window, cx) else {
@@ -483,6 +483,66 @@ fn deleting_a_thread_with_unmerged_work_says_what_is_lost_and_discards_once_conf
     click(cx, "dialog-discard-and-delete");
     until(cx, |cx| !shows(cx, row(thread)));
     assert!(db(&env).thread(thread).is_err());
+    assert!(!copy.exists());
+}
+
+#[gpui::test]
+fn work_that_changes_after_the_list_is_not_discarded_and_the_new_list_shows(
+    cx: &mut gpui::TestAppContext,
+) {
+    let env = Env::new();
+    std::fs::write(
+        env.settings_file(),
+        r#"{ "workspace": { "new_thread_checkout": "isolated" } }"#,
+    )
+    .unwrap();
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Start");
+    let runtime = env.runtime().clone();
+    let copy = env
+        .tokio
+        .block_on(
+            env.host
+                .spawn(async move { runtime.thread_isolation(thread).await.unwrap() }),
+        )
+        .unwrap()
+        .expect("the thread works in an isolated copy")
+        .root;
+    std::fs::write(copy.join("notes.md"), "unmerged\n").unwrap();
+    let (window, cx) = env.open(cx);
+    choose(cx, thread, MenuItem::Delete);
+    click(cx, "dialog-delete");
+    until(cx, |cx| {
+        matches!(
+            dialog(&window, cx),
+            Some(Dialog::Delete { seal: Some(_), .. })
+        )
+    });
+    let Some(Dialog::Delete {
+        seal: Some(seen), ..
+    }) = dialog(&window, cx)
+    else {
+        unreachable!()
+    };
+
+    std::fs::write(copy.join("draft.md"), "written after the list\n").unwrap();
+    click(cx, "dialog-discard-and-delete");
+
+    until(cx, |cx| {
+        matches!(
+            dialog(&window, cx),
+            Some(Dialog::Delete { seal: Some(seal), .. }) if seal != seen
+        )
+    });
+    let Some(Dialog::Delete { message, .. }) = dialog(&window, cx) else {
+        unreachable!()
+    };
+    assert!(message.starts_with(UNMERGED_DELETE_MESSAGE), "{message}");
+    assert!(shows(cx, row(thread)));
+    assert!(copy.join("draft.md").exists());
+
+    click(cx, "dialog-discard-and-delete");
+    until(cx, |cx| !shows(cx, row(thread)));
     assert!(!copy.exists());
 }
 
