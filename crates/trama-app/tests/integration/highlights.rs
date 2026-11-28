@@ -136,6 +136,8 @@ fn a_highlight_with_a_note_keeps_the_note_typed_for_it(cx: &mut TestAppContext) 
     select_and_open_menu(&view, "The parser", cx);
     click(cx, "thread-menu-highlight-selection-with-note");
     until(cx, |cx| shows(cx, "highlight-note-editor".to_owned()));
+    cx.simulate_input("Replace this provisional note");
+    cx.simulate_keystrokes("cmd-a");
     cx.simulate_input("Check the lexer too");
     cx.simulate_keystrokes("enter");
 

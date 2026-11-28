@@ -17,13 +17,15 @@ use trama_runtime::TerminalId;
 /// Rows of the transcript an inline terminal takes: its screen, its header and the padding.
 pub(super) const TERMINAL_BLOCK_ROWS: u32 = TERMINAL_ROWS as u32 + 1;
 
+pub(super) type TerminalBlocks = HashMap<TerminalId, (CustomBlockId, u32)>;
+
 /// The view's side of the thread's terminals.
 pub(super) struct TranscriptTerminals {
     entity: Entity<ThreadTerminals>,
     /// The terminals the transcript shows, in order.
     inline: Vec<TerminalId>,
-    /// The transcript's block of each terminal it shows.
-    blocks: HashMap<TerminalId, CustomBlockId>,
+    /// The transcript's block and row offset of each terminal it shows.
+    blocks: TerminalBlocks,
     /// The view's subscription to the events of each open terminal.
     events: HashMap<TerminalId, Subscription>,
     /// The composer bar's menu of the running terminals.
@@ -73,12 +75,12 @@ impl TranscriptTerminals {
         self.events.retain(|id, _| open.contains(id));
     }
 
-    /// The transcript's block of the terminal, while it shows the terminal.
-    pub(super) fn block(&self, id: TerminalId) -> Option<CustomBlockId> {
+    /// The transcript's block and the terminal's row within it.
+    pub(super) fn block(&self, id: TerminalId) -> Option<(CustomBlockId, u32)> {
         self.blocks.get(&id).copied()
     }
 
-    pub(super) fn set_blocks(&mut self, blocks: HashMap<TerminalId, CustomBlockId>) {
+    pub(super) fn set_blocks(&mut self, blocks: TerminalBlocks) {
         self.blocks = blocks;
     }
 }
@@ -171,13 +173,13 @@ impl ThreadView {
 
     /// "Scroll to Terminal": the transcript shows the terminal, which takes the focus.
     pub fn focus_terminal(&mut self, id: TerminalId, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(block) = self.terminals.block(id)
+        if let Some((block, offset)) = self.terminals.block(id)
             && let Some(terminal) = self.terminals.entity.read(cx).terminal(id, cx)
         {
             self.editor.update(cx, |editor, cx| {
                 if let Some(row) = editor.row_for_block(block, cx) {
                     let mut position = editor.scroll_position(cx);
-                    position.y = f64::from(row.0);
+                    position.y = f64::from(row.0 + offset);
                     editor.set_scroll_position(position, window, cx);
                 }
             });

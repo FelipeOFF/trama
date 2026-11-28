@@ -259,6 +259,28 @@ fn the_terminal_takes_the_width_of_the_transcript(cx: &mut gpui::TestAppContext)
     });
 }
 
+#[gpui::test]
+fn a_terminal_and_avatar_stay_visible_above_a_draft_starting_with_an_attachment(
+    cx: &mut gpui::TestAppContext,
+) {
+    let env = env();
+    let (_window, view, _thread, cx) = opened(&env, cx);
+    cx.simulate_input("!");
+    let terminal = first_terminal(&view, cx);
+    let id = terminal.read_with(cx, |terminal, _| terminal.id());
+
+    view.update_in(cx, |view, window, cx| {
+        view.set_draft("[Log](attachment://log)\nRead the log", window, cx);
+    });
+    until(cx, |cx| shows(cx, "attachment".to_owned()));
+
+    let attachment = bounds(cx, "attachment".to_owned());
+    let avatar = bounds(cx, "composer-avatar".to_owned());
+    assert!(avatar.right() <= attachment.left());
+    assert!((avatar.center().y - attachment.center().y).abs() <= gpui::px(1.));
+    assert!(bounds(cx, format!("inline-terminal-{id}")).bottom() <= avatar.top());
+}
+
 #[test]
 fn keystrokes_become_the_bytes_a_terminal_sends() {
     let bytes = |source: &str, app_cursor: bool| {

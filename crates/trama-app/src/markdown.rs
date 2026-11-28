@@ -482,6 +482,7 @@ pub(crate) fn code_block_around(
 ) -> Option<Range<usize>> {
     sections
         .into_iter()
+        .filter(|section| section.start <= range.start && range.end <= section.end)
         .flat_map(|section| decorations_in(text, section))
         .find_map(|decoration| match decoration {
             Decoration::CodeBlock { code, .. }

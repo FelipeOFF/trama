@@ -11,8 +11,6 @@ use ui::prelude::*;
 use super::ThreadView;
 use crate::style::color;
 
-/// The rows of the avatar above the first line of a message.
-const AVATAR_ROWS: f64 = 2.0;
 /// The colors of the reference's dashes: the current one, and the others.
 const CURRENT: u32 = 0x0098_9a9d;
 const MARKER: u32 = 0x004b_4e54;
@@ -50,18 +48,14 @@ impl ThreadView {
                 .map_or(top, |visible| top + visible - 1.0);
             let snapshot = editor.display_snapshot(cx);
             let end = f64::from(snapshot.max_point().row().0);
-            let line = if bottom >= end {
-                bottom
-            } else {
-                top + AVATAR_ROWS
-            };
+            let line = if bottom >= end { bottom } else { top };
             messages
                 .partition_point(|message| message_row(&snapshot, message.start) <= line + 0.5)
                 .saturating_sub(1)
         }))
     }
 
-    /// Scrolls the transcript so the message starts at the top, its avatar above it.
+    /// Scrolls the transcript so the message starts at the top.
     pub fn jump_to_message(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(message) = self
             .document
@@ -73,8 +67,7 @@ impl ThreadView {
         };
         self.editor.update(cx, |editor, cx| {
             let mut position = editor.scroll_position(cx);
-            let row = message_row(&editor.display_snapshot(cx), message.start);
-            position.y = (row - AVATAR_ROWS).max(0.0);
+            position.y = message_row(&editor.display_snapshot(cx), message.start);
             editor.set_scroll_position(position, window, cx);
         });
         cx.notify();

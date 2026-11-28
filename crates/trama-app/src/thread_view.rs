@@ -77,7 +77,7 @@ pub use land_menu::{
     SUBMIT_DRAFT_FIRST, WAIT_FOR_RESPONSE, merge_button,
 };
 use prefixes::PickerState;
-use terminals::{TERMINAL_BLOCK_ROWS, TranscriptTerminals, render_terminal};
+use terminals::{TERMINAL_BLOCK_ROWS, TerminalBlocks, TranscriptTerminals, render_terminal};
 pub use thread_menu::{HIGHLIGHT_NOTE_CONTEXT, START_REVIEW_DESCRIPTION};
 use thread_menu::{PendingNote, ThreadMenu};
 
@@ -634,7 +634,7 @@ impl ThreadView {
                     .or_insert_with(|| cx.new(|cx| RequestForm::new(fields, window, cx)));
             }
         }
-        let in_draft = self.caret_in_draft(cx);
+        let in_draft = self.selection_in_draft(cx);
         let shown = if self.editing.is_some() {
             &self.tail
         } else {
@@ -655,8 +655,8 @@ impl ThreadView {
         });
         self.document = document;
         self.set_excerpts(cx);
-        if let Some(offset) = in_draft {
-            self.put_caret_in_draft(offset, window, cx);
+        if let Some(range) = in_draft {
+            self.select_in_draft(range, window, cx);
         }
         self.rendered = None;
         self.render_markdown(window, cx);
@@ -682,14 +682,37 @@ impl ThreadView {
         caret.checked_sub(draft_start)
     }
 
-    /// Puts the caret back in the draft, at the offset, after the transcript above it changed.
+    /// The selection's endpoints relative to the draft, in the order it was made.
+    fn selection_in_draft(&self, cx: &App) -> Option<Range<usize>> {
+        let editor = self.editor.read(cx);
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let draft_start = snapshot.len().0 - self.draft.read(cx).len();
+        let selection = editor.selections.newest_anchor();
+        let start = selection
+            .tail()
+            .to_offset(&snapshot)
+            .0
+            .checked_sub(draft_start)?;
+        let end = selection
+            .head()
+            .to_offset(&snapshot)
+            .0
+            .checked_sub(draft_start)?;
+        Some(start..end)
+    }
+
     fn put_caret_in_draft(&self, offset: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_in_draft(offset..offset, window, cx);
+    }
+
+    /// Restores the selection after the transcript above the draft changes.
+    fn select_in_draft(&self, range: Range<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let draft = self.draft.read(cx).len();
         self.editor.update(cx, |editor, cx| {
-            let end = editor.buffer().read(cx).snapshot(cx).len().0;
-            let at = MultiBufferOffset(end - draft + offset.min(draft));
+            let start = editor.buffer().read(cx).snapshot(cx).len().0 - draft;
+            let at = |offset: usize| MultiBufferOffset(start + offset.min(draft));
             editor.change_selections(SelectionEffects::default(), window, cx, |selections| {
-                selections.select_ranges([at..at]);
+                selections.select_ranges([at(range.start)..at(range.end)]);
             });
         });
     }
@@ -751,22 +774,13 @@ impl ThreadView {
         self.load_images(missing, window, cx);
         self.draw(drawing_keys(&text, &plan), window, cx);
         let blocks = self.blocks(&document, &text, &plan, draft_start, cx);
-        let mut terminals = Vec::new();
-        for (index, (_, kind)) in blocks.iter().enumerate() {
-            if let BlockKind::Terminal(terminal) = kind {
-                terminals.push((index, terminal.read(cx).id()));
-            }
-        }
         let old_blocks = std::mem::take(&mut self.blocks);
         let muted = document.muted;
-        self.blocks = self.editor.update(cx, |editor, cx| {
+        let (blocks, terminals) = self.editor.update(cx, |editor, cx| {
             apply_preview(editor, &plan, &muted, old_blocks, blocks, window, cx)
         });
-        let terminal_blocks = terminals
-            .into_iter()
-            .filter_map(|(index, id)| self.blocks.get(index).map(|&block| (id, block)))
-            .collect();
-        self.terminals.set_blocks(terminal_blocks);
+        self.blocks = blocks;
+        self.terminals.set_blocks(terminals);
         self.rendered = Some((text, line));
     }
 
@@ -1154,7 +1168,7 @@ fn apply_preview(
     blocks: Vec<(Range<usize>, BlockKind)>,
     window: &mut Window,
     cx: &mut Context<Editor>,
-) -> Vec<CustomBlockId> {
+) -> (Vec<CustomBlockId>, TerminalBlocks) {
     let snapshot = editor.buffer().read(cx).snapshot(cx);
     let anchors = |range: &Range<usize>| {
         snapshot.anchor_after(MultiBufferOffset(range.start))
@@ -1197,11 +1211,86 @@ fn apply_preview(
         })
         .collect();
     editor.fold_creases(creases, false, window, cx);
-    let properties = blocks
-        .into_iter()
-        .map(|(range, kind)| block_properties(anchors(&range), kind))
-        .collect::<Vec<_>>();
-    editor.insert_blocks(properties, None, cx)
+    let (properties, terminals): (Vec<_>, Vec<_>) = layout_blocks(blocks, anchors, cx).unzip();
+    let ids = editor.insert_blocks(properties, None, cx);
+    let terminals = ids
+        .iter()
+        .copied()
+        .zip(terminals)
+        .flat_map(|(block, terminals)| {
+            terminals
+                .into_iter()
+                .map(move |(id, row)| (id, (block, row)))
+        })
+        .collect();
+    (ids, terminals)
+}
+
+type AnchoredBlock = BlockProperties<editor::Anchor>;
+type TerminalId = trama_runtime::TerminalId;
+
+fn layout_blocks(
+    blocks: Vec<(Range<usize>, BlockKind)>,
+    anchors: impl Fn(&Range<usize>) -> Range<editor::Anchor>,
+    cx: &App,
+) -> impl Iterator<Item = (AnchoredBlock, Vec<(TerminalId, u32)>)> {
+    let mut above: HashMap<_, Vec<_>> = HashMap::new();
+    let mut layout = Vec::new();
+    // The callers emit the blocks above each line before the one that replaces it.
+    for (range, kind) in blocks {
+        let terminal = match &kind {
+            BlockKind::Terminal(terminal) => Some(terminal.read(cx).id()),
+            _ => None,
+        };
+        let block = block_properties(anchors(&range), kind);
+        if range.is_empty() {
+            above
+                .entry(range.start)
+                .or_default()
+                .push((block, terminal));
+        } else if let Some(prefix) = above.remove(&range.start) {
+            layout.push(stack_with_replacement(block, prefix));
+        } else {
+            layout.push((block, Vec::new()));
+        }
+    }
+    layout.into_iter().chain(
+        above
+            .into_values()
+            .flatten()
+            .map(|(block, terminal)| (block, terminal.map(|id| (id, 0)).into_iter().collect())),
+    )
+}
+
+/// The editor discards `Above` blocks on replaced rows. Draw them with the replacement instead.
+fn stack_with_replacement(
+    mut body: AnchoredBlock,
+    prefix: Vec<(AnchoredBlock, Option<TerminalId>)>,
+) -> (AnchoredBlock, Vec<(TerminalId, u32)>) {
+    let mut renderers = Vec::new();
+    let mut terminals = Vec::new();
+    let mut rows = 0;
+    for (block, terminal) in prefix {
+        let height = block.height.unwrap_or_default();
+        if let Some(id) = terminal {
+            terminals.push((id, rows));
+        }
+        renderers.push((height, block.render));
+        rows += height;
+    }
+    let body_rows = body.height.unwrap_or_default();
+    renderers.push((body_rows, body.render));
+    body.height = Some(rows + body_rows);
+    body.render = Arc::new(move |cx: &mut BlockContext| {
+        v_flex()
+            .w_full()
+            .children(renderers.iter().map(|(height, render)| {
+                let height = Pixels::from(f64::from(cx.line_height) * f64::from(*height));
+                div().w_full().h(height).flex_none().child(render(cx))
+            }))
+            .into_any_element()
+    });
+    (body, terminals)
 }
 
 fn block_properties(

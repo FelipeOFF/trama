@@ -714,6 +714,15 @@ impl Document {
             .and_then(|(_, message)| *message)
     }
 
+    /// The displayed content of the message under the caret, excluding its leading separator.
+    pub(crate) fn message_content_at(&self, caret: usize) -> Option<Range<usize>> {
+        let mut range = self.message_range(self.message_at(caret)?)?;
+        if range.start > 0 {
+            range.start += "\n\n".len();
+        }
+        (range.start <= caret && caret <= range.end).then_some(range)
+    }
+
     /// Anchors a selection wholly inside one recorded message, in its fully expanded text.
     pub(crate) fn highlight_anchor(&self, selection: Range<usize>) -> Option<(MessageId, usize)> {
         let message = self.message_at(selection.start)?;
@@ -922,7 +931,7 @@ impl Document {
         }
     }
 
-    /// A message of the person, with her avatar above it.
+    /// A message of the person, with her avatar beside its first line.
     fn user_line(&mut self, text: &str) -> usize {
         let start = self.markdown_line(text);
         self.person.push(start..self.text.len());
