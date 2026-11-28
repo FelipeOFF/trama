@@ -12,7 +12,7 @@ use std::fs;
 use common::agent::{FakeAgent, Script, model_option};
 use common::anthropic::{message_end, message_start, text_block};
 use common::mcp::{FakeServer, instance_settings};
-use common::{Env, Reply, TestServer, heard, next, tool_use_block, wait_until};
+use common::{Env, PATIENCE, Reply, TestServer, heard, next, tool_use_block, wait_until};
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 use trama_core::ThreadId;
@@ -184,10 +184,8 @@ fn agent_turn() -> Script {
         .accept_prompt()
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn the_agents_permission_request_and_question_take_the_apps_answers() {
-    let server = TestServer::start().await;
-    let fake = FakeAgent::new([agent_turn()
+fn agent_asking() -> Script {
+    agent_turn()
         .request(
             json!(7),
             "session/request_permission",
@@ -213,7 +211,42 @@ async fn the_agents_permission_request_and_question_take_the_apps_answers() {
             }),
         )
         .response(json!(8))
-        .idle("sess-1", "end_turn")]);
+        .request(
+            json!(9),
+            "elicitation/create",
+            json!({
+                "sessionId": "sess-1", "mode": "url", "message": "Open the page?",
+                "url": "https://example.test/", "elicitationId": "page",
+            }),
+        )
+        .response(json!(9))
+        .idle("sess-1", "end_turn")
+}
+
+fn answer_permission(prompt: &trama_runtime::PermissionPrompt) {
+    assert_eq!(prompt.request().title, "Run cargo test?");
+    assert!(matches!(
+        prompt.answer(PermissionAnswer::Selected("unknown".to_owned())),
+        Err(trama_runtime::ReplyError::UnknownOption { .. })
+    ));
+    assert!(prompt.is_pending());
+    let ready = std::sync::Barrier::new(2);
+    let answers = std::thread::scope(|scope| {
+        let submit = || {
+            ready.wait();
+            prompt.answer(PermissionAnswer::Selected("allow-once".to_owned()))
+        };
+        let first = scope.spawn(submit);
+        let second = scope.spawn(submit);
+        [first.join().unwrap(), second.join().unwrap()]
+    });
+    assert_eq!(answers.iter().filter(|answer| answer.is_ok()).count(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_agents_permission_request_and_question_take_the_apps_answers() {
+    let server = TestServer::start().await;
+    let fake = FakeAgent::new([agent_asking()]);
     let env =
         Env::with_agent_and(&server, &fake, |options| options.with_requests_to_app(true)).await;
     let (app, _socket) = app(&env, &server).await;
@@ -230,7 +263,7 @@ async fn the_agents_permission_request_and_question_take_the_apps_answers() {
     let thread = handle.thread();
     let mut held = Vec::new();
 
-    for _ in 0..2 {
+    for _ in 0..3 {
         loop {
             let event = next(&mut handle)
                 .await
@@ -246,19 +279,33 @@ async fn the_agents_permission_request_and_question_take_the_apps_answers() {
             panic!("one request waits in the app: {open:?}");
         };
         match &open.request {
-            PersonRequest::Permission(prompt) => {
-                assert_eq!(prompt.request().title, "Run cargo test?");
-                prompt
-                    .answer(PermissionAnswer::Selected("allow-once".to_owned()))
-                    .unwrap();
-            }
-            PersonRequest::Elicitation(prompt) => {
-                assert_eq!(prompt.request().message, "Which branch?");
+            PersonRequest::Permission(prompt) => answer_permission(prompt),
+            PersonRequest::Elicitation(prompt) if prompt.request().message == "Which branch?" => {
+                let receipt = prompt.answer_receipt().unwrap();
                 prompt
                     .answer(ElicitationAnswer::Accept(Some(
                         json!({"branch": "main"}).as_object().unwrap().clone(),
                     )))
                     .unwrap();
+                assert!(
+                    tokio::time::timeout(PATIENCE, receipt.accepted())
+                        .await
+                        .unwrap()
+                );
+            }
+            PersonRequest::Elicitation(prompt) => {
+                assert_eq!(prompt.request().message, "Open the page?");
+                let receipt = prompt.answer_receipt().unwrap();
+                let Some(TurnEvent::Elicitation(terminal)) = held.last() else {
+                    panic!("the terminal should have the same question");
+                };
+                terminal.answer(ElicitationAnswer::Decline).unwrap();
+                let _ = prompt.answer(ElicitationAnswer::Accept(None));
+                assert!(
+                    !tokio::time::timeout(PATIENCE, receipt.accepted())
+                        .await
+                        .unwrap()
+                );
             }
             other => panic!("expected the agent's request: {other:?}"),
         }
@@ -274,6 +321,7 @@ async fn the_agents_permission_request_and_question_take_the_apps_answers() {
     let question = fake.answers(&json!(8));
     assert_eq!(question.len(), 1, "{question:?}");
     assert_eq!(question[0]["action"], "accept", "{question:?}");
+    assert_eq!(fake.answers(&json!(9)), [json!({"action": "decline"})]);
     drop(held);
 }
 

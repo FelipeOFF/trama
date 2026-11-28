@@ -26,6 +26,7 @@ use std::path::PathBuf;
 
 pub use client::Client;
 pub(crate) use publish::Published;
+pub use remote::AnswerReceipt;
 pub(crate) use remote::{Remote, Waiting};
 pub use server::{Server, Watch};
 pub(crate) use wire::Answer;

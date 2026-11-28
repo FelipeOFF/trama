@@ -6,7 +6,7 @@
 
 use std::sync::{Mutex, PoisonError};
 
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use trama_llm::CancellationToken;
 
 use super::wire::Answer;
@@ -17,6 +17,26 @@ pub struct Remote {
     key: u64,
     answers: mpsc::UnboundedSender<(u64, Answer)>,
     closed: CancellationToken,
+    receipt: Option<AnswerReceipt>,
+}
+
+/// The result of a reply to a request owned by the standalone CLI.
+#[derive(Debug, Clone)]
+pub struct AnswerReceipt(watch::Receiver<Option<bool>>);
+
+impl AnswerReceipt {
+    pub(crate) const fn new(receiver: watch::Receiver<Option<bool>>) -> Self {
+        Self(receiver)
+    }
+
+    /// Whether the CLI took the app's reply. Closing the connection without a result is a
+    /// rejection.
+    pub async fn accepted(mut self) -> bool {
+        self.0
+            .wait_for(Option::is_some)
+            .await
+            .is_ok_and(|result| *result == Some(true))
+    }
 }
 
 impl Remote {
@@ -29,7 +49,17 @@ impl Remote {
             key,
             answers,
             closed,
+            receipt: None,
         }
+    }
+
+    pub(crate) fn with_receipt(mut self, receipt: AnswerReceipt) -> Self {
+        self.receipt = Some(receipt);
+        self
+    }
+
+    pub(crate) fn receipt(&self) -> Option<AnswerReceipt> {
+        self.receipt.clone()
     }
 
     pub(crate) fn is_pending(&self) -> bool {
@@ -111,6 +141,13 @@ impl<T> Waiting<T> {
     /// What fires when the prompt gets its answer, or no clone of it is left.
     pub(crate) fn settled(&self) -> CancellationToken {
         self.settled.clone()
+    }
+
+    pub(crate) fn receipt(&self) -> Option<AnswerReceipt> {
+        match self.lock().as_ref()? {
+            Reply::Here(_) => None,
+            Reply::App(remote, _) => remote.receipt(),
+        }
     }
 }
 

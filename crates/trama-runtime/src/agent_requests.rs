@@ -13,7 +13,7 @@ use trama_acp::{
 };
 use trama_llm::CancellationToken;
 
-use crate::ipc::{Answer, Remote};
+use crate::ipc::{Answer, AnswerReceipt, Remote};
 
 /// Um pedido de permissão do agente, à espera da escolha de quem lê o turno.
 #[derive(Debug, Clone)]
@@ -66,9 +66,25 @@ impl PermissionPrompt {
     pub fn answer(&self, answer: PermissionAnswer) -> Result<(), ReplyError> {
         let reply = match &self.pending.responder {
             Responder::Agent(replies) => replies.permission(&self.request.id, answer),
-            Responder::App(remote) => self.pending.to_app(remote, Answer::Permission { answer }),
+            Responder::App(remote) => self.answer_remote(remote, answer),
         };
         self.pending.answered(reply)
+    }
+
+    fn answer_remote(&self, remote: &Remote, answer: PermissionAnswer) -> Result<(), ReplyError> {
+        if let PermissionAnswer::Selected(option_id) = &answer
+            && !self
+                .request
+                .options
+                .iter()
+                .any(|option| &option.option_id == option_id)
+        {
+            return Err(ReplyError::UnknownOption {
+                id: self.request.id.clone(),
+                option_id: option_id.clone(),
+            });
+        }
+        self.pending.to_app(remote, Answer::Permission { answer })
     }
 }
 
@@ -138,6 +154,14 @@ impl ElicitationPrompt {
             Responder::App(remote) => self.pending.to_app(remote, Answer::Elicitation { answer }),
         };
         self.pending.answered(reply)
+    }
+
+    /// Before replying, get the CLI's receipt if it owns the request.
+    pub fn answer_receipt(&self) -> Option<AnswerReceipt> {
+        match &self.pending.responder {
+            Responder::Agent(_) => None,
+            Responder::App(remote) => remote.receipt(),
+        }
     }
 }
 
@@ -231,7 +255,7 @@ impl Pending {
     /// Sends the answer to the app, unless the request has one already or the connection fell.
     fn to_app(&self, remote: &Remote, answer: Answer) -> Result<(), ReplyError> {
         let id = self.id.clone();
-        if self.answered.load(Ordering::Acquire) || !remote.is_pending() {
+        if !remote.is_pending() || self.answered.swap(true, Ordering::AcqRel) {
             return Err(ReplyError::NotPending { id });
         }
         if remote.send(answer) {

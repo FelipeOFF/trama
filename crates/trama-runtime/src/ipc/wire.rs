@@ -62,6 +62,8 @@ pub mod method {
     /// A notification from the app with the person's answer to a published request:
     /// [`super::Answered`].
     pub const PUBLISHED_ANSWER: &str = "request/published-answer";
+    /// The runtime that owns a published request rules on the app's answer.
+    pub const PUBLISHED_ANSWER_RESULT: &str = "request/published-answer-result";
 }
 
 /// The JSON-RPC error codes of the socket, besides the standard ones.
@@ -202,6 +204,12 @@ pub struct PublishedNote {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnpublishedNote {
     pub key: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnswerResult {
+    pub key: u64,
+    pub accepted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -489,7 +497,13 @@ impl WireEvent {
             Err(request) => request,
         };
         let key = key();
-        let wire = match request.as_ref() {
+        let wire = Self::for_request(&request, key);
+        keep(key, *request);
+        Some(wire)
+    }
+
+    pub(crate) fn for_request(request: &crate::PersonRequest, key: u64) -> Self {
+        match request {
             crate::PersonRequest::Permission(prompt) => Self::Permission {
                 key,
                 request: prompt.request().clone(),
@@ -510,9 +524,7 @@ impl WireEvent {
                 question: prompt.question().to_owned(),
                 english_question: prompt.question_in_english().to_owned(),
             },
-        };
-        keep(key, *request);
-        Some(wire)
+        }
     }
 
     /// The event, with each request's prompt answering to the app through `answers`.

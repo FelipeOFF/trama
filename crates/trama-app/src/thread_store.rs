@@ -20,7 +20,7 @@ use trama_core::{
     Attachment, ContentBlock, Highlight, HighlightId, ImageBlock, MessageId, QueuedMessage, Role,
     ThreadId, Timestamp, TurnId, TurnState, external,
 };
-use trama_runtime::ipc::Watch;
+use trama_runtime::ipc::{AnswerReceipt, Watch};
 use trama_runtime::{
     ContextUsage, DbError, ElicitationAnswer, ElicitationMode, InstanceEvent, ModelCatalog,
     ModelSpec, NewHighlight, OpenRequest, PermissionAnswer, PersonRequest, Prompt, RuntimeError,
@@ -37,6 +37,13 @@ use crate::transcript::{Piece, content_pieces, pieces, recorded_pieces, with_dur
 #[path = "thread_store_land.rs"]
 mod land;
 pub use land::MergeSkills;
+
+/// A page an elicitation asks to open, once the runtime that owns the question takes the reply.
+#[derive(Debug)]
+pub struct RequestPage {
+    pub url: String,
+    pub receipt: Option<AnswerReceipt>,
+}
 
 /// Where the thread works: the project and the branch of its checkout.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -746,7 +753,7 @@ impl ThreadStore {
         choice: &str,
         content: Option<Map<String, Value>>,
         cx: &mut Context<Self>,
-    ) -> Option<String> {
+    ) -> Option<RequestPage> {
         let open = self.requests.iter().find(|open| open.key.get() == key)?;
         let page = answer(&open.request, choice, content);
         self.reload_requests();
@@ -1589,7 +1596,7 @@ fn answer(
     request: &PersonRequest,
     choice: &str,
     content: Option<Map<String, Value>>,
-) -> Option<String> {
+) -> Option<RequestPage> {
     let question = |mode: &ElicitationMode| match (choice, mode) {
         ("open", ElicitationMode::Url { .. }) => Some((
             ElicitationAnswer::Accept(None),
@@ -1616,15 +1623,21 @@ fn answer(
         }
         PersonRequest::Elicitation(prompt) => {
             let (answer, page) = question(&prompt.request().mode)?;
+            let receipt = prompt.answer_receipt();
             if let Err(error) = prompt.answer(answer) {
                 tracing::info!(%error, "the question took no answer");
                 return None;
             }
-            page
+            page.map(|url| RequestPage { url, receipt })
         }
         PersonRequest::McpElicitation(prompt) => {
             let (answer, page) = question(prompt.mode())?;
-            prompt.answer(answer).then_some(page).flatten()
+            let receipt = prompt.answer_receipt();
+            if prompt.answer(answer) {
+                page.map(|url| RequestPage { url, receipt })
+            } else {
+                None
+            }
         }
         _ => None,
     }

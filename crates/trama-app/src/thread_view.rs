@@ -504,7 +504,16 @@ impl ThreadView {
             .store
             .update(cx, |store, cx| store.answer(key, choice, None, cx));
         if let Some(page) = page {
-            cx.open_url(&page);
+            if let Some(receipt) = page.receipt {
+                cx.spawn(async move |_, cx| {
+                    if receipt.accepted().await {
+                        cx.update(|cx| cx.open_url(&page.url));
+                    }
+                })
+                .detach();
+            } else {
+                cx.open_url(&page.url);
+            }
         }
     }
 

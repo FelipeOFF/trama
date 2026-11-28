@@ -129,6 +129,11 @@ impl McpElicitationPrompt {
     pub fn answer(&self, answer: ElicitationAnswer) -> bool {
         self.reply.send(answer)
     }
+
+    /// Before replying, get the CLI's receipt if it owns the request.
+    pub fn answer_receipt(&self) -> Option<crate::ipc::AnswerReceipt> {
+        self.reply.receipt()
+    }
 }
 
 impl PartialEq for McpElicitationPrompt {

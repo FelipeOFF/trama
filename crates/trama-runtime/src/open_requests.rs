@@ -61,16 +61,6 @@ impl PersonRequest {
         })
     }
 
-    /// The turn's event that carries the request.
-    pub(crate) fn into_event(self) -> TurnEvent {
-        match self {
-            Self::Permission(prompt) => TurnEvent::Permission(*prompt),
-            Self::Elicitation(prompt) => TurnEvent::Elicitation(*prompt),
-            Self::McpElicitation(prompt) => TurnEvent::McpElicitation(prompt),
-            Self::Confirmation(prompt) => TurnEvent::Confirmation(prompt),
-        }
-    }
-
     /// A handle that answers the request while its turn's reader still holds it, and does not
     /// keep it open after (#138).
     pub(crate) fn downgrade(&self) -> WeakRequest {

@@ -24,7 +24,7 @@ use trama_llm::CancellationToken;
 
 use super::Client;
 use super::server::redact_event;
-use super::wire::{self, Answered, PublishedNote, WireEvent};
+use super::wire::{self, AnswerResult, Answered, PublishedNote, WireEvent};
 use crate::Instance;
 use crate::open_requests::{PersonRequest, WeakRequest};
 
@@ -45,7 +45,7 @@ pub struct Published {
 /// An open request, in the form the app gets, and the handle that answers it.
 #[derive(Debug)]
 struct Entry {
-    note: PublishedNote,
+    note: Arc<PublishedNote>,
     request: WeakRequest,
     agent_id: Option<RequestId>,
     closed: CancellationToken,
@@ -85,20 +85,18 @@ impl Published {
         let settled = request.answered();
         let agent_id = request.agent_id().cloned();
         let weak = request.downgrade();
-        let Some(mut event) = WireEvent::of(request.clone().into_event(), || key, |_, _| {}) else {
-            return;
-        };
+        let mut event = WireEvent::for_request(request, key);
         redact_event(&mut event, redactions);
         let closed = CancellationToken::new();
         self.lock().insert(
             key,
             Entry {
-                note: PublishedNote {
+                note: Arc::new(PublishedNote {
                     key,
                     thread,
                     turn,
                     event,
-                },
+                }),
                 request: weak,
                 agent_id,
                 closed: closed.clone(),
@@ -150,10 +148,10 @@ impl Published {
     }
 
     /// The requests still open, as the app gets them.
-    fn notes(&self) -> Vec<PublishedNote> {
+    fn notes(&self) -> Vec<Arc<PublishedNote>> {
         self.lock()
             .values()
-            .map(|entry| entry.note.clone())
+            .map(|entry| Arc::clone(&entry.note))
             .collect()
     }
 
@@ -163,7 +161,7 @@ impl Published {
 
     /// Answers the request with the answer the person gave in the app. A request answered here
     /// first, or gone, takes nothing.
-    fn answer(&self, answered: Answered) {
+    fn answer(&self, answered: Answered) -> bool {
         let request = self
             .lock()
             .get(&answered.key)
@@ -173,14 +171,16 @@ impl Published {
                 key = answered.key,
                 "the app answered a request that is no longer open"
             );
-            return;
+            return false;
         };
-        if !wire::answer(&request, answered.answer) {
+        let accepted = wire::answer(&request, answered.answer);
+        if !accepted {
             tracing::debug!(
                 key = answered.key,
                 "the request did not take the app's answer"
             );
         }
+        accepted
     }
 }
 
@@ -270,7 +270,9 @@ async fn tell(
             answered = answers.recv() => match answered {
                 Some(answered) => {
                     if let Some(current) = published.upgrade() {
-                        current.answer(answered);
+                        let key = answered.key;
+                        let accepted = current.answer(answered);
+                        client.published_result(&AnswerResult { key, accepted });
                     }
                 }
                 None => return true,

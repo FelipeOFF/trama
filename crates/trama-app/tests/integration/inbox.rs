@@ -243,6 +243,45 @@ fn a_request_of_a_cli_running_alone_shows_in_the_inbox_and_its_thread_answers_it
 }
 
 #[gpui::test]
+fn a_page_opens_when_the_cli_takes_the_apps_answer(cx: &mut TestAppContext) {
+    let url = "https://example.test/";
+    let question = json!(7);
+    let mut steps = turn_steps();
+    steps.push(request(
+        &question,
+        "elicitation/create",
+        json!({
+            "sessionId": "sess-1", "mode": "url", "message": "Open the page?",
+            "url": url, "elicitationId": "page",
+        }),
+    ));
+    steps.extend(answered_then_idle(&question));
+    let agent = FakeAgent::new(steps);
+    let env = Env::with_agent(&agent);
+    let (window, cx) = env.open(cx);
+    let cli = env.other_runtime_with(|options| options.with_requests_to_app(true));
+    let handle = env.tokio.block_on(async {
+        let opened = cli.open_workspace(env.project()).await.unwrap();
+        cli.start_thread(
+            opened.opened.checkout.id,
+            Prompt::text("Ask first").with_model(ModelSpec::new("claude-agent", "default")),
+        )
+        .await
+        .unwrap()
+    });
+    let thread = handle.thread();
+
+    open_inbox(&window, cx);
+    until(cx, |cx| shows(cx, item("request", thread)));
+    click(cx, &item("request", thread));
+    assert_eq!(cx.opened_url(), None);
+    answer_request(&window, thread, "open", cx);
+    until(cx, |cx| cx.opened_url().as_deref() == Some(url));
+    env.finish(handle);
+    assert_eq!(agent.answers(&question), [json!({"action": "accept"})]);
+}
+
+#[gpui::test]
 fn the_inbox_shows_a_question_already_open_when_the_window_starts(cx: &mut TestAppContext) {
     let mut steps = turn_steps();
     let question = json!(7);

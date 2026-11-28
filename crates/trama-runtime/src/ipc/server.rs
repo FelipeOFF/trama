@@ -15,18 +15,18 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinHandle, JoinSet};
 use trama_core::{Message, Redactions, ThreadId, TurnId, TurnState};
 use trama_llm::CancellationToken;
 use trama_remote_protocol::{Error, JSONRPC, Request, Response, code as rpc};
 
-use super::Remote;
 use super::wire::{
-    self, Answer, Answered, Cancel, ClosedNote, EndedNote, EventNote, Initialize, Last,
-    PublishedNote, Send, SentWire, Start, Started, ThreadStarted, UnpublishedNote, WireError,
+    self, Answer, AnswerResult, Answered, Cancel, ClosedNote, EndedNote, EventNote, Initialize,
+    Last, PublishedNote, Send, SentWire, Start, Started, ThreadStarted, UnpublishedNote, WireError,
     WireEvent, WorkspaceNotes, method,
 };
+use super::{AnswerReceipt, Remote};
 use crate::instance_events::InstanceEvent;
 use crate::open_requests::{OpenRequests, RequestKey};
 use crate::{PersonRequest, Runtime, RuntimeError, Sent, TurnCancellation, TurnEvent, TurnHandle};
@@ -283,6 +283,8 @@ struct Mirrored {
     request: RequestKey,
     /// Stops the app's prompt of the request from waiting.
     closed: CancellationToken,
+    /// Lets the app wait for the CLI's ruling before acting on a reply.
+    result: watch::Sender<Option<bool>>,
 }
 
 /// A request the server sent to a client, under its key, until the client answers it or the turn
@@ -385,6 +387,13 @@ impl Connection {
                 self.unmirror(|client| client == key);
                 plain(&Value::Null)
             }
+            method::PUBLISHED_ANSWER_RESULT => {
+                let AnswerResult { key, accepted } = parse(params)?;
+                if let Some(mirrored) = self.mirrored.get(&key) {
+                    mirrored.result.send_replace(Some(accepted));
+                }
+                plain(&Value::Null)
+            }
             method::TURN_CANCEL => {
                 self.cancel(&parse(params)?);
                 plain(&Value::Null)
@@ -443,16 +452,25 @@ impl Connection {
             return;
         }
         let closed = CancellationToken::new();
-        let event = note
-            .event
-            .into_event(|key| Remote::new(key, self.mirror_answers.clone(), closed.clone()));
+        let (result, receipt) = watch::channel(None);
+        let event = note.event.into_event(|_| {
+            Remote::new(note.key, self.mirror_answers.clone(), closed.clone())
+                .with_receipt(AnswerReceipt::new(receipt))
+        });
         let Some(request) = PersonRequest::of(&event) else {
             tracing::info!("the client published an event that is not a request");
             return;
         };
         let runtime = &self.shared.runtime;
         if let Some(request) = OpenRequests::open(&runtime.inner, note.thread, note.turn, request) {
-            self.mirrored.insert(note.key, Mirrored { request, closed });
+            self.mirrored.insert(
+                note.key,
+                Mirrored {
+                    request,
+                    closed,
+                    result,
+                },
+            );
         }
     }
 
