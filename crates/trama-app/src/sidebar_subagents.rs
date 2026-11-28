@@ -3,6 +3,7 @@
 //! the line that guides the group down from the parent's chevron, and the status, "Queued" or
 //! stopped before it returned. Its menu is the reference's `attached-subagent-context-menu`.
 
+use trama_core::ThreadStatus;
 use trama_runtime::{ChildKind, Progress};
 use ui::prelude::*;
 
@@ -84,7 +85,8 @@ fn icon(row: &ThreadRow) -> AnyElement {
         .into_any_element()
 }
 
-/// The status at the end of the row: "Queued" before it starts, and the stop before it returned.
+/// The status at the end of the row: "Queued" before it starts, and the stop or the failure
+/// before it returned, with the reference's reason on hover.
 fn status(row: &ThreadRow) -> Option<AnyElement> {
     let id = row.id;
     match row.progress {
@@ -108,6 +110,19 @@ fn status(row: &ThreadRow) -> Option<AnyElement> {
                     Icon::new(IconName::Stop)
                         .size(IconSize::XSmall)
                         .color(Color::Muted),
+                )
+                .tooltip(ui::Tooltip::text(STOPPED_BEFORE_RESULT))
+                .into_any_element(),
+        ),
+        Progress::Started if row.status == ThreadStatus::Failed => Some(
+            div()
+                .id(SharedString::from(format!("subagent-failed-{id}")))
+                .debug_selector(move || format!("subagent-status-failed-{id}"))
+                .flex_none()
+                .child(
+                    Icon::new(IconName::XCircle)
+                        .size(IconSize::XSmall)
+                        .color(Color::Error),
                 )
                 .tooltip(ui::Tooltip::text(STOPPED_BEFORE_RESULT))
                 .into_any_element(),

@@ -37,6 +37,7 @@ struct Family {
     queued: ThreadId,
     stopped: ThreadId,
     done: ThreadId,
+    failed: ThreadId,
 }
 
 fn text(text: &str) -> ExternalContent {
@@ -67,45 +68,9 @@ fn child_turn(db: &mut Db, thread: ThreadId, content: Vec<ContentBlock>, end: Tu
     db.close_turn(turn.id, None, end, None, version).unwrap();
 }
 
-fn family(env: &Env) -> Family {
-    env.server.reply(answer("Ranking the tests."));
-    let parent = env.answered("Rank the tests of PR 160");
-    let mut db = db(env);
+/// The parent's last turn, which started the subagents: their cards, and what it sent one.
+fn parent_turn(db: &mut Db, parent: ThreadId) {
     let model = ModelRef::new("claude-agent", "default");
-    let mut child = |session: &str, title: &str| {
-        let version = db.thread(parent).unwrap().mutation_version;
-        let child = db
-            .child_thread(parent, &SessionId::new(session), version)
-            .unwrap()
-            .id;
-        let version = db.thread(child).unwrap().mutation_version;
-        db.rename_thread(child, Some(title), version).unwrap();
-        child
-    };
-    let queued = child("queued-1", "Rank tests ranker A");
-    let stopped = child("stopped-1", "Rank tests ranker B");
-    let done = child("done-1", "Consolidate test ranks");
-    child_turn(&mut db, stopped, Vec::new(), TurnState::Cancelled);
-    child_turn(
-        &mut db,
-        done,
-        vec![
-            ContentBlock::External(ExternalBlock::SessionMessage(SessionMessage {
-                sender_session_id: Some(SessionId::new("sess-1")),
-                recipient_session_id: Some(SessionId::new("done-1")),
-                content: vec![text(DELEGATED)],
-                ..SessionMessage::new("delegated-1")
-            })),
-            ContentBlock::External(ExternalBlock::Message(ExternalMessage {
-                kind: MessageKind::Agent,
-                message_id: "agent-1".to_owned(),
-                content: vec![text("Both rankers agree.")],
-            })),
-        ],
-        TurnState::Completed {
-            stop: StopReason::EndTurn,
-        },
-    );
     let version = db.thread(parent).unwrap().mutation_version;
     let (turn, _) = db
         .submit_prompt(
@@ -156,11 +121,64 @@ fn family(env: &Env) -> Family {
         version,
     )
     .unwrap();
+}
+
+fn family(env: &Env) -> Family {
+    env.server.reply(answer("Ranking the tests."));
+    let parent = env.answered("Rank the tests of PR 160");
+    let mut db = db(env);
+    let mut child = |session: &str, title: &str| {
+        let version = db.thread(parent).unwrap().mutation_version;
+        let child = db
+            .child_thread(parent, &SessionId::new(session), version)
+            .unwrap()
+            .id;
+        let version = db.thread(child).unwrap().mutation_version;
+        db.rename_thread(child, Some(title), version).unwrap();
+        child
+    };
+    let queued = child("queued-1", "Rank tests ranker A");
+    let stopped = child("stopped-1", "Rank tests ranker B");
+    let done = child("done-1", "Consolidate test ranks");
+    let failed = child("failed-1", "Review code track cortex PR 1");
+    child_turn(&mut db, stopped, Vec::new(), TurnState::Cancelled);
+    child_turn(
+        &mut db,
+        failed,
+        Vec::new(),
+        TurnState::Failed {
+            category: trama_core::FailureCategory::ServerError,
+            message: "down".to_owned(),
+            resume_at: None,
+        },
+    );
+    child_turn(
+        &mut db,
+        done,
+        vec![
+            ContentBlock::External(ExternalBlock::SessionMessage(SessionMessage {
+                sender_session_id: Some(SessionId::new("sess-1")),
+                recipient_session_id: Some(SessionId::new("done-1")),
+                content: vec![text(DELEGATED)],
+                ..SessionMessage::new("delegated-1")
+            })),
+            ContentBlock::External(ExternalBlock::Message(ExternalMessage {
+                kind: MessageKind::Agent,
+                message_id: "agent-1".to_owned(),
+                content: vec![text("Both rankers agree.")],
+            })),
+        ],
+        TurnState::Completed {
+            stop: StopReason::EndTurn,
+        },
+    );
+    parent_turn(&mut db, parent);
     Family {
         parent,
         queued,
         stopped,
         done,
+        failed,
     }
 }
 
@@ -220,6 +238,18 @@ fn the_row_of_a_subagent_has_the_robot_the_guide_and_its_status_below_its_parent
     assert!(shows(
         cx,
         format!("subagent-status-stopped-{}", family.stopped)
+    ));
+    assert!(shows(
+        cx,
+        format!("subagent-status-failed-{}", family.failed)
+    ));
+    assert!(!shows(
+        cx,
+        format!("thread-status-{}-failed", family.failed)
+    ));
+    assert!(!shows(
+        cx,
+        format!("subagent-status-failed-{}", family.done)
     ));
     assert!(!shows(
         cx,
@@ -331,7 +361,7 @@ fn a_subagent_thread_cannot_be_continued_reverted_or_forked(cx: &mut TestAppCont
     cx.run_until_parked();
     assert_eq!(turns(cx), before);
     let (_, threads, _) = db(&env).instance_threads_with_archive().unwrap();
-    assert_eq!(threads.len(), 4, "no fork was made");
+    assert_eq!(threads.len(), 5, "no fork was made");
 }
 
 fn db(env: &Env) -> Db {
