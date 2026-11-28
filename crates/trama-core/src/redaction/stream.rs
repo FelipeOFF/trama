@@ -17,12 +17,14 @@ use std::sync::Arc;
 use regex::Regex;
 use regex_automata::hybrid::dfa::Cache;
 
-use super::{Found, Snapshot, selected, write};
+use super::{Found, Redactions, Snapshot, selected, write};
 
-/// O redator de um texto que chega aos pedaços. Ele usa os valores e as regras do conjunto no
-/// instante em que foi criado.
+/// O redator de um texto que chega aos pedaços.
+///
+/// It keeps its initial rules and incorporates checkout values learned as the turn runs.
 pub struct Stream {
     snapshot: Arc<Snapshot>,
+    scope: Option<Redactions>,
     /// O que chegou e ainda não saiu.
     held: String,
     /// O último caractere que saiu, para as asserções dos padrões, como o `\b`, verem o que vinha
@@ -60,15 +62,27 @@ impl std::fmt::Debug for Stream {
 }
 
 impl Stream {
-    pub(super) fn new(snapshot: Snapshot) -> Self {
+    pub(super) fn new(snapshot: Snapshot, scope: Option<Redactions>) -> Self {
         let caches = snapshot.rules.active().map(|_| None).collect();
         Self {
             snapshot: Arc::new(snapshot),
+            scope,
             held: String::new(),
             before: None,
             caches,
             discarding: None,
         }
+    }
+
+    fn current_snapshot(&mut self) -> Arc<Snapshot> {
+        if let Some(updated) = self
+            .scope
+            .as_ref()
+            .and_then(|scope| scope.updated_checkout(&self.snapshot))
+        {
+            self.snapshot = Arc::new(updated);
+        }
+        Arc::clone(&self.snapshot)
     }
 
     /// Quantos bytes o redator segura agora.
@@ -83,7 +97,7 @@ impl Stream {
             return String::new();
         };
         self.held.push_str(&piece);
-        let snapshot = Arc::clone(&self.snapshot);
+        let snapshot = self.current_snapshot();
         let found = self.found(&snapshot);
         if let Some(out) = self.past_ceiling(&found) {
             return out;
@@ -98,7 +112,7 @@ impl Stream {
         if self.discarding.take().is_some() {
             return String::new();
         }
-        let snapshot = Arc::clone(&self.snapshot);
+        let snapshot = self.current_snapshot();
         let found = self.found(&snapshot);
         match self.open_block(&found, 0..self.held.len()) {
             Some((at, label)) => self.marked(at, &label, &found),
@@ -239,7 +253,7 @@ impl Stream {
         if self.discarding.take().is_some() {
             return String::new();
         }
-        let snapshot = Arc::clone(&self.snapshot);
+        let snapshot = self.current_snapshot();
         let found = self.found(&snapshot);
         let held = std::mem::take(&mut self.held);
         let start = (0..held.len())

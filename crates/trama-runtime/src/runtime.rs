@@ -1374,7 +1374,6 @@ pub async fn refresh_redaction(
         tracing::warn!(%error, "the secret vault could not be read for redaction");
     }
     let live = inner.secrets.redactions();
-    let redactions = live.scoped();
     let (dirs, workspace_root) = inner.db.run(move |db| checkout_place(db, checkout)).await?;
     let rules = crate::redaction::rules(&inner.live_settings(workspace_root.as_deref())?)?;
     let sources = Arc::clone(&inner.disk_sources);
@@ -1404,9 +1403,10 @@ pub async fn refresh_redaction(
         Vec::new()
     };
     live.replace_source(Source::Provider, provider);
-    live.replace_source_files(Source::Checkout, checkout_values);
-    live.replace_source(Source::Process, process);
-    live.replace_source_files(Source::CredentialFiles, credentials);
+    live.update_scoped_checkout_files(checkout_values);
+    let redactions = live.scoped();
+    redactions.replace_source(Source::Process, process);
+    redactions.replace_source_files(Source::CredentialFiles, credentials);
     redactions.set_rules(rules);
     Ok(redactions)
 }

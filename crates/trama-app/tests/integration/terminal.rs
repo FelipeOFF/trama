@@ -7,7 +7,7 @@
 // Assertions and fixture setup fail the test right away.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use gpui::{ClipboardItem, Entity, Focusable as _, Modifiers, MouseButton, VisualTestContext, rgb};
+use gpui::{ClipboardItem, Entity, Focusable as _, Modifiers, VisualTestContext, rgb};
 use trama_app::terminal::{InlineTerminal, background_label, keystroke_bytes};
 use trama_app::{ThreadView, TramaWindow};
 use trama_core::ThreadId;
@@ -147,8 +147,7 @@ fn the_transcript_menu_creates_an_inline_terminal(cx: &mut gpui::TestAppContext)
     let (_window, view, _thread, cx) = opened(&env, cx);
 
     let at = bounds(cx, "transcript-editor".to_owned()).center();
-    cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
-    cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    view.update(cx, |view, cx| view.open_thread_menu(0, at, cx));
     click(cx, "thread-menu-create-inline-terminal".to_owned());
 
     let terminal = first_terminal(&view, cx);

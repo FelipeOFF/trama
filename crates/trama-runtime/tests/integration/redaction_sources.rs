@@ -128,8 +128,8 @@ async fn a_checkout_secret_never_reaches_the_model_through_a_turn_that_runs_besi
     }
     let first_checkout = env.runtime.open_workspace(first).await.unwrap();
     let second_checkout = env.runtime.open_workspace(second).await.unwrap();
-    // Each turn prints both `.env` values and both patterns. The first turn starts before the
-    // runtime saw the second checkout, and prints only after the second turn ended.
+    // Each turn prints both `.env` values and both patterns. The first starts before the
+    // runtime sees the second checkout and prints while the second turn is running.
     let printing = |other: &str| {
         terminal(&format!(
             "cut -d= -f2 .env ../{other}/.env; echo first-pattern second-pattern"
@@ -151,8 +151,11 @@ async fn a_checkout_secret_never_reaches_the_model_through_a_turn_that_runs_besi
         (!requests_of(&server, "First checkout turn").is_empty()).then_some(())
     })
     .await;
-    server.reply(printing("projeto"));
-    server.reply(answer("Second done."));
+    let release_second = std::sync::Arc::new(tokio::sync::Notify::new());
+    let mut held = printing("projeto");
+    held.body
+        .insert(0, common::Piece::Wait(release_second.clone()));
+    server.reply(held);
     let second = env
         .runtime
         .start_thread(
@@ -161,10 +164,16 @@ async fn a_checkout_secret_never_reaches_the_model_through_a_turn_that_runs_besi
         )
         .await
         .unwrap();
-    finish(second).await;
+    common::wait_until("the second request", async || {
+        (!requests_of(&server, "Second checkout turn").is_empty()).then_some(())
+    })
+    .await;
     server.reply(answer("First done."));
     release.notify_one();
     finish(first).await;
+    server.reply(answer("Second done."));
+    release_second.notify_one();
+    finish(second).await;
 
     for (prompt, own, other) in [
         ("First checkout turn", "first-pattern", "second-pattern"),
@@ -175,6 +184,7 @@ async fn a_checkout_secret_never_reaches_the_model_through_a_turn_that_runs_besi
         // The second request carries what the command printed: no `.env` value of either
         // checkout, and only the patterns of the turn's own checkout.
         let printed = &requests[1];
+        assert!(printed.matches("[redacted:API_TOKEN]").count() >= 2);
         assert_redacted(
             printed,
             &[

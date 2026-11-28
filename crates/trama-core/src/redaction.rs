@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, PoisonError, RwLock, Weak};
 
 use serde_json::Value;
 
@@ -80,9 +80,13 @@ struct State {
     /// cliente remoto não recebe: não redigem nada, e só dizem de onde vem um marcador.
     names: BTreeMap<Source, BTreeSet<String>>,
     rules: Arc<Rules>,
+    checkout: BTreeMap<String, Named>,
+    scopes: Vec<Weak<RwLock<Self>>>,
+    checkout_revision: u64,
 }
 
 /// O nome de um valor e o arquivo de onde ele veio, quando veio de um.
+#[derive(Clone, PartialEq, Eq)]
 struct Named {
     name: String,
     file: Option<PathBuf>,
@@ -142,15 +146,50 @@ impl Redactions {
         Self::default()
     }
 
-    /// A set with rules of its own that keeps reading the values of this one, the live set, as
-    /// they change: a turn redacts with the patterns of its checkout and with every value the
-    /// runtime knows, also the ones it reads after the turn started (#161). The values put in
-    /// the scoped set add to the live ones.
+    /// Creates a scope with its own rules, the live vault, and the checkout values seen
+    /// from this point through the life of the scope.
     #[must_use]
     pub fn scoped(&self) -> Self {
+        let live = self.live.clone().unwrap_or_else(|| Arc::clone(&self.state));
+        let mut root = live.write().unwrap_or_else(PoisonError::into_inner);
+        let mut state = State::default();
+        state
+            .sources
+            .insert(Source::Checkout, root.checkout.clone());
+        let state = Arc::new(RwLock::new(state));
+        root.scopes.retain(|scope| scope.strong_count() != 0);
+        root.scopes.push(Arc::downgrade(&state));
+        drop(root);
         Self {
-            state: Arc::default(),
-            live: Some(self.live.clone().unwrap_or_else(|| Arc::clone(&self.state))),
+            state,
+            live: Some(live),
+        }
+    }
+
+    /// Updates the checkout values for new scopes and adds them to scopes already in use.
+    /// An active turn can still encounter a value it read before the file changed.
+    pub fn update_scoped_checkout_files(
+        &self,
+        files: impl IntoIterator<Item = (PathBuf, Vec<(String, String)>)>,
+    ) {
+        let values = named_files(files);
+        let scopes = {
+            let mut state = self.write();
+            if state.checkout == values {
+                return;
+            }
+            state.checkout = values.clone();
+            state.scopes.retain(|scope| scope.strong_count() != 0);
+            state.scopes.clone()
+        };
+        for scope in scopes.into_iter().filter_map(|scope| scope.upgrade()) {
+            let mut state = scope.write().unwrap_or_else(PoisonError::into_inner);
+            state
+                .sources
+                .entry(Source::Checkout)
+                .or_default()
+                .extend(values.clone());
+            state.checkout_revision = state.checkout_revision.wrapping_add(1);
         }
     }
 
@@ -190,17 +229,7 @@ impl Redactions {
         source: Source,
         files: impl IntoIterator<Item = (PathBuf, Vec<(String, String)>)>,
     ) {
-        let values = files
-            .into_iter()
-            .flat_map(|(file, values)| {
-                values.into_iter().map(move |(name, value)| {
-                    let (name, file) = (labeled(name), Some(file.clone()));
-                    (value, Named { name, file })
-                })
-            })
-            .filter(|(value, _)| long_enough(value))
-            .collect();
-        self.write().sources.insert(source, values);
+        self.write().sources.insert(source, named_files(files));
     }
 
     /// Troca os nomes sem valor da fonte pelos dados: o conjunto não redige nada com eles, mas
@@ -265,7 +294,7 @@ impl Redactions {
     /// Um redator incremental com os valores e as regras de agora, para um texto que chega aos
     /// pedaços.
     pub fn stream(&self) -> Stream {
-        Stream::new(self.snapshot())
+        Stream::new(self.snapshot(), self.live.as_ref().map(|_| self.clone()))
     }
 
     /// Como [`Redactions::stream`], para bytes que chegam aos pedaços, como a saída de um
@@ -402,7 +431,16 @@ impl Redactions {
     /// liberado, fica de fora.
     fn snapshot(&self) -> Snapshot {
         let state = self.read();
-        let rules = Arc::clone(&state.rules);
+        self.snapshot_with(&state, Arc::clone(&state.rules))
+    }
+
+    fn updated_checkout(&self, snapshot: &Snapshot) -> Option<Snapshot> {
+        let state = self.read();
+        (state.checkout_revision != snapshot.checkout_revision)
+            .then(|| self.snapshot_with(&state, Arc::clone(&snapshot.rules)))
+    }
+
+    fn snapshot_with(&self, state: &State, rules: Arc<Rules>) -> Snapshot {
         let live = self.live();
         let mut entries: Vec<(Source, (&String, &Named))> = live
             .iter()
@@ -418,10 +456,27 @@ impl Redactions {
             .into_iter()
             .map(|(_, (value, named))| (value.clone(), named.name.clone()))
             .collect();
-        drop(live);
-        drop(state);
-        Snapshot { values, rules }
+        Snapshot {
+            values,
+            rules,
+            checkout_revision: state.checkout_revision,
+        }
     }
+}
+
+fn named_files(
+    files: impl IntoIterator<Item = (PathBuf, Vec<(String, String)>)>,
+) -> BTreeMap<String, Named> {
+    files
+        .into_iter()
+        .flat_map(|(file, values)| {
+            values.into_iter().map(move |(name, value)| {
+                let (name, file) = (labeled(name), Some(file.clone()));
+                (value, Named { name, file })
+            })
+        })
+        .filter(|(value, _)| long_enough(value))
+        .collect()
 }
 
 /// O nome como rótulo de um marcador, que não tem espaço nem colchete: uma chave como `"API KEY"`
@@ -578,6 +633,7 @@ fn write<'t>(text: &'t str, found: &[Found<'_>]) -> (Cow<'t, str>, Vec<Span>) {
 struct Snapshot {
     values: Vec<(String, String)>,
     rules: Arc<Rules>,
+    checkout_revision: u64,
 }
 
 impl Snapshot {
