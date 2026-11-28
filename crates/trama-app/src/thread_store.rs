@@ -249,7 +249,6 @@ struct Catalog {
     read: Option<ModelCatalog>,
     loads: u64,
     loading: Option<Task<()>>,
-    shown: bool,
 }
 
 struct ContextRead {
@@ -508,17 +507,10 @@ impl ThreadStore {
         self.catalog.loads
     }
 
-    /// The selector opens: it reads the catalog again, unless it opens again only to show the
-    /// catalog just read.
+    /// The selector opens: it reads the catalog again, and the open selector lists the new one
+    /// when it arrives.
     pub fn open_catalog(&mut self, cx: &mut Context<Self>) {
-        if !std::mem::take(&mut self.catalog.shown) {
-            self.load_catalog(cx);
-        }
-    }
-
-    /// The selector opens again to show the catalog just read, without reading it once more.
-    pub const fn show_catalog(&mut self) {
-        self.catalog.shown = true;
+        self.load_catalog(cx);
     }
 
     /// Reads the catalog of the model selector again: the providers' models and the agents'.

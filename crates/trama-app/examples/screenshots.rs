@@ -72,7 +72,7 @@ use trama_db::Db;
 use trama_runtime::{Instance, Options, Prompt};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 64] = [
+const SCREENS: [&str; 69] = [
     "empty-state",
     "thread",
     "composer",
@@ -109,9 +109,11 @@ const SCREENS: [&str; 64] = [
     "sidebar-group-tag",
     "inbox",
     "inbox-unread",
+    "inbox-mark-read",
     "new-thread-in-menu",
     "project-menu",
     "new-thread-in-project",
+    "work-in-menu",
     "empty-thread-draft",
     "empty-thread-select-all",
     "inline-terminal",
@@ -127,15 +129,18 @@ const SCREENS: [&str; 64] = [
     "highlights-panel",
     "highlight-reveal",
     "add-project-menu",
+    "add-project-search",
     "attached-project",
     "context-menu",
     "model-selector",
+    "model-selector-search",
     "land-menu",
     "land-thread",
     "land-result",
     "composer-vim-normal",
     "composer-vim-visual",
     "composer-vim-insert",
+    "composer-vim-search",
     "transcript-rail",
 ];
 
@@ -966,6 +971,23 @@ fn new_thread_in_screens(
             })
     })?;
     save(cx, window, &out.join("new-thread-in-project.png"))?;
+    // The "Work In" menu of the empty thread's checkout chip (#160).
+    window.update(cx, |window, native, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| view.toggle_work_in_menu(native, cx));
+        }
+    })?;
+    wait(cx, window, |window, cx| {
+        window
+            .thread_view()
+            .is_some_and(|view| view.read(cx).work_in_menu_open())
+    })?;
+    save(cx, window, &out.join("work-in-menu.png"))?;
+    window.update(cx, |window, native, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| view.toggle_work_in_menu(native, cx));
+        }
+    })?;
     Ok(())
 }
 
@@ -1356,6 +1378,10 @@ fn attached_project_screens(
             .is_some_and(|view| view.read(cx).add_project_menu_open())
     })?;
     save(cx, window, &out.join("add-project-menu.png"))?;
+    // "Search projects…" with a query (#160).
+    cx.simulate_input(window.into(), "bill");
+    wait(cx, window, |_, _| true)?;
+    save(cx, window, &out.join("add-project-search.png"))?;
     window.update(cx, |window, native, cx| {
         if let Some(view) = window.thread_view() {
             view.update(cx, |view, cx| view.toggle_add_project_menu(native, cx));
@@ -1445,6 +1471,10 @@ fn composer_bar_screens(
             .is_some_and(|view| view.read(cx).store().read(cx).catalog().is_some())
     })?;
     save(cx, window, &out.join("model-selector.png"))?;
+    // The selector's search with a query (#160).
+    cx.simulate_input(window.into(), "opus");
+    wait(cx, window, |_, _| true)?;
+    save(cx, window, &out.join("model-selector-search.png"))?;
     window.update(cx, |window, native, cx| {
         if let Some(view) = view(window) {
             view.update(cx, |view, cx| view.toggle_model_menu(native, cx));
@@ -1607,6 +1637,16 @@ fn vim_screens(
         })
     })?;
     save(cx, window, &out.join("composer-vim-insert.png"))?;
+    // The search of Vim mode with `/` (#160).
+    cx.simulate_keystrokes(window.into(), "escape /");
+    cx.simulate_input(window.into(), "parser");
+    wait(cx, window, |window, cx| {
+        window
+            .thread_view()
+            .is_some_and(|view| view.read(cx).vim_search_open() == Some(false))
+    })?;
+    save(cx, window, &out.join("composer-vim-search.png"))?;
+    cx.simulate_keystrokes(window.into(), "enter");
     cx.update(|cx| trama_app::set_vim_mode(false, cx))?;
     Ok(())
 }
@@ -1689,6 +1729,21 @@ fn inbox_screens(
     })?;
     wait(cx, window, |window, _| window.inbox_open())?;
     save(cx, window, &out.join("inbox.png"))?;
+    // The second notification selected and marked read alone (#160).
+    window.update(cx, |window, _, cx| {
+        window.inbox().update(cx, |inbox, cx| {
+            inbox.select_next(true, cx);
+            inbox.mark_selected_read(cx);
+        });
+    })?;
+    wait(cx, window, |window, cx| {
+        window
+            .inbox()
+            .read(cx)
+            .selected()
+            .is_some_and(trama_app::inbox::InboxItem::read)
+    })?;
+    save(cx, window, &out.join("inbox-mark-read.png"))?;
     window.update(cx, |window, _, cx| {
         window.inbox().update(cx, |inbox, _| {
             if let Some(id) = inbox.items().last().map(trama_app::inbox::InboxItem::id) {

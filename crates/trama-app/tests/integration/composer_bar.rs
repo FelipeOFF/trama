@@ -4,7 +4,7 @@
 // Assertions and fixture setup fail the test right away.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use gpui::{Entity, Modifiers, VisualTestContext};
+use gpui::{Entity, Focusable as _, Modifiers, VisualTestContext};
 use trama_app::{ThreadView, TramaWindow};
 use trama_core::ThreadId;
 
@@ -253,4 +253,52 @@ fn the_bar_has_no_runner_selector_until_the_remote_runner(cx: &mut gpui::TestApp
 
     assert!(!shows(cx, "thread-runner-selector".to_owned()), "L64");
     assert!(!shows(cx, "runner-current-machine".to_owned()));
+}
+
+#[gpui::test]
+fn typing_in_the_selector_filters_the_models_and_enter_chooses_the_first(
+    cx: &mut gpui::TestAppContext,
+) {
+    let env = Env::new();
+    two_models(&env);
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Check the build");
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, thread, cx);
+    until(cx, |cx| {
+        shows(cx, "model-selector-claude-opus-5-5".to_owned())
+    });
+
+    cx.simulate_keystrokes("cmd-alt-/");
+    until(cx, |cx| {
+        shows(cx, "model-anthropic/claude-opus-5-5".to_owned())
+            && shows(cx, "model-anthropic/claude-haiku-4-5".to_owned())
+    });
+    assert!(shows(cx, "model-source-anthropic".to_owned()));
+    cx.simulate_input("HAIKU");
+    until(cx, |cx| {
+        !shows(cx, "model-anthropic/claude-opus-5-5".to_owned())
+    });
+    assert!(shows(cx, "model-anthropic/claude-haiku-4-5".to_owned()));
+    assert!(shows(cx, "model-source-anthropic".to_owned()));
+    // A source without a match has no header.
+    assert!(!shows(cx, "model-source-claude-agent".to_owned()));
+
+    cx.simulate_keystrokes("enter");
+    until(cx, |cx| {
+        shows(cx, "model-selector-claude-haiku-4-5".to_owned())
+    });
+    assert!(!view.read_with(cx, |view, _| view.model_menu_open()));
+    // The focus goes back to the composer.
+    assert!(view.update_in(cx, |view, window, cx| {
+        view.editor().focus_handle(cx).is_focused(window)
+    }));
+
+    cx.simulate_keystrokes("cmd-alt-/");
+    until(cx, |cx| {
+        shows(cx, "model-anthropic/claude-opus-5-5".to_owned())
+    });
+    cx.simulate_input("nothing like it");
+    until(cx, |cx| shows(cx, "model-no-matches".to_owned()));
+    assert!(!shows(cx, "model-source-anthropic".to_owned()));
 }

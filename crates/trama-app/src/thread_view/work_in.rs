@@ -46,6 +46,11 @@ impl ThreadView {
         self.work_in_menu.is_deployed()
     }
 
+    /// Opens or closes the "Work In" menu, as a click on the checkout chip does.
+    pub fn toggle_work_in_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.work_in_menu.toggle(window, cx);
+    }
+
     /// The checkout chip, which opens the "Work In" menu.
     pub(super) fn render_checkout_chip(
         &self,

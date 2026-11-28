@@ -2,7 +2,8 @@
 //! runtime inside the app: ⌘⇧A opens the menu of the other projects, choosing one attaches it and
 //! the bar shows it, "Open Git Project…" attaches the folder the system dialog picks, a project the
 //! thread already has is refused with the reference's message, a project attached by the runtime
-//! shows too, and the chip's button takes the project out of the thread.
+//! shows too, and the chip's button takes the project out of the thread. "Search projects…"
+//! filters the menu, and ↩ attaches the first project that matches (#160).
 
 // Assertions and fixture setup fail the test right away.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -160,4 +161,66 @@ fn open_git_project_attaches_the_picked_folder_and_refuses_the_thread_own(
         })
     });
     assert_eq!(attached(&env, thread).len(), 1);
+}
+
+#[gpui::test]
+fn search_projects_filters_the_menu_and_enter_attaches_the_first_match(
+    cx: &mut gpui::TestAppContext,
+) {
+    let env = Env::new();
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Look at both");
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, thread, cx);
+    other_project(&env, "api");
+    let web = other_project(&env, "web-app");
+
+    cx.simulate_keystrokes("cmd-shift-a");
+    until(cx, |cx| {
+        shows(cx, "add-project-api".to_owned()) && shows(cx, "add-project-web-app".to_owned())
+    });
+    assert!(shows(cx, "add-project-header".to_owned()));
+    assert_eq!(trama_app::thread_view::SEARCH_PROJECTS, "Search projects…");
+    cx.simulate_input("web");
+    until(cx, |cx| !shows(cx, "add-project-api".to_owned()));
+    assert!(shows(cx, "add-project-web-app".to_owned()));
+    assert!(shows(cx, "add-project-open-folder".to_owned()));
+
+    cx.simulate_keystrokes("enter");
+    until(cx, |cx| shows(cx, "bar-attached-web-app".to_owned()));
+    assert_eq!(attached(&env, thread), [web]);
+    assert!(!view.read_with(cx, |view, _| view.add_project_menu_open()));
+
+    // Nothing matches: no project is listed, and the folder picker stays.
+    cx.simulate_keystrokes("cmd-shift-a");
+    until(cx, |cx| shows(cx, "add-project-api".to_owned()));
+    cx.simulate_input("zzz");
+    until(cx, |cx| shows(cx, "add-project-no-matches".to_owned()));
+    assert!(!shows(cx, "add-project-api".to_owned()));
+    assert!(shows(cx, "add-project-open-folder".to_owned()));
+    cx.simulate_keystrokes("escape");
+    until(cx, |cx| {
+        !view.read_with(cx, |view, _| view.add_project_menu_open())
+    });
+    assert_eq!(attached(&env, thread).len(), 1);
+}
+
+#[gpui::test]
+fn the_arrows_move_over_the_projects_of_the_menu(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Look at both");
+    let (window, cx) = env.open(cx);
+    open_thread(&window, thread, cx);
+    let api = other_project(&env, "api");
+    other_project(&env, "web-app");
+
+    cx.simulate_keystrokes("cmd-shift-a");
+    until(cx, |cx| {
+        shows(cx, "add-project-api".to_owned()) && shows(cx, "add-project-web-app".to_owned())
+    });
+    // The most recently opened first: "web-app", then "api", the last row.
+    cx.simulate_keystrokes("down down up down enter");
+    until(cx, |cx| shows(cx, "bar-attached-api".to_owned()));
+    assert_eq!(attached(&env, thread), [api]);
 }

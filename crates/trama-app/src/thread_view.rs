@@ -55,6 +55,7 @@ mod drawings;
 mod edit_prompt;
 mod images;
 mod land_menu;
+mod model_menu;
 mod prefixes;
 mod rail;
 mod select_all;
@@ -63,7 +64,10 @@ mod terminals;
 mod thread_menu;
 mod vim_search;
 mod work_in;
-pub use attached_projects::{ADD_PROJECT_TO_THREAD, OPEN_GIT_PROJECT, REMOVE_PROJECT};
+pub use attached_projects::{
+    ADD_PROJECT_TO_THREAD, NO_PROJECTS_FOUND, OPEN_GIT_PROJECT, REMOVE_PROJECT, SEARCH_PROJECTS,
+    matches_query,
+};
 pub use composer_bar::{
     COMPACT_NOW, COMPACTING, CONTEXT_UNAVAILABLE, HIDE_CONTEXT_BREAKDOWN, VIEW_CONTEXT_BREAKDOWN,
     breakdown_rows, tokens, usage_description, used_share,
@@ -77,6 +81,9 @@ pub use land_menu::{
     CREATE_MERGE_SKILL, CREATE_MERGE_SKILL_DESCRIPTION, FINDING_MERGE_SKILLS, MERGE, MERGE_CHANGES,
     MERGE_DESCRIPTION, RETRY_FINDING_MERGE_SKILLS, RUNS_MERGE_SKILL, SKILL_DISCOVERY_FAILED,
     SUBMIT_DRAFT_FIRST, WAIT_FOR_RESPONSE, merge_button,
+};
+pub use model_menu::{
+    MODELS_LOADING, NO_MATCHING_MODELS, NO_MODELS, SELECT_MODEL, SELECT_MODEL_OR_AGENT,
 };
 use prefixes::PickerState;
 use terminals::{TERMINAL_BLOCK_ROWS, TerminalBlocks, TranscriptTerminals, render_terminal};
@@ -187,7 +194,8 @@ pub struct ThreadView {
     /// menu of them.
     terminals: TranscriptTerminals,
     /// The menu of "Add Project to Thread" (#150).
-    add_project_menu: PopoverMenuHandle<ContextMenu>,
+    add_project_menu:
+        PopoverMenuHandle<crate::search_menu::SearchMenu<attached_projects::AddProjectDelegate>>,
     /// The menu of the Merge button in the title strip (#153).
     merge_menu: PopoverMenuHandle<ContextMenu>,
     /// The "Work In" menu of the checkout chip (#160).
@@ -264,7 +272,6 @@ impl ThreadView {
             cx.subscribe_in(&editor, window, Self::on_editor_event),
             cx.observe_in(&store, window, |this, _, window, cx| {
                 this.sync_history(window, cx);
-                this.refresh_model_menu(window, cx);
                 cx.notify();
             }),
             cx.on_release_in(window, |this, window, cx| {

@@ -816,7 +816,7 @@
       "type": ["boolean", "null"],
       "x-scope": "instance",
       "default": false,
-      "description": "Liga o modo Vim no compositor do app desktop: o compositor abre em modo normal e aceita os motions, os operadores e o `i`, o `a` e o `o` do Vim, com o keymap Vim do Zed. Com o atalho de envio padrão, ⌘↩ (Ctrl+↩ fora do macOS) envia nos modos normal e insert. Se ↩ estiver configurado para enviar, ⌘↩ (Ctrl+↩ fora do macOS) envia para um fork. ⎋ volta ao modo normal e, no modo normal, cancela a geração. A referência não tem modo Vim: é um acréscimo do Trama. Com `false`, o compositor é o de sempre. Vale na próxima abertura do app."
+      "description": "Liga o modo Vim no compositor do app desktop: o compositor abre em modo normal e aceita os motions, os operadores e o `i`, o `a` e o `o` do Vim, com o keymap Vim do Zed. Com o atalho de envio padrão, ⌘↩ (Ctrl+↩ fora do macOS) envia nos modos normal e insert. Se ↩ estiver configurado para enviar, ⌘↩ (Ctrl+↩ fora do macOS) envia para um fork. ⎋ volta ao modo normal e, no modo normal, cancela a geração. `/` e `?` buscam no documento, para a frente e para trás a partir do cursor, e `n` e `N` repetem a busca. A referência não tem modo Vim: é um acréscimo do Trama. Com `false`, o compositor é o de sempre. Vale na próxima abertura do app."
     }
   },
   "$defs": {

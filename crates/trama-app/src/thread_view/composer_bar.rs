@@ -4,18 +4,20 @@
 //! - The ring is the use of the model's context window, from the usage of the thread's last
 //!   request; its menu has "Compact Now" and "View Context Breakdown".
 //! - The model selector lists the models of the providers and of the external agents in one
-//!   menu; the one chosen runs the next turn.
+//!   menu, with a search (#160); the one chosen runs the next turn.
 //!
 //! The runner selector stays out until the remote runner of the account and server milestone
 //! (L64).
 
-use gpui::{AnyElement, Entity, PathBuilder, WeakEntity, anchored, canvas, deferred, point};
+use gpui::{AnyElement, PathBuilder, anchored, canvas, deferred, point};
 use trama_runtime::{CLAUDE_AGENT, ContextUsage};
 use ui::prelude::*;
-use ui::{ButtonLike, ContextMenu, PopoverMenu, PopoverMenuHandle, Tooltip};
+use ui::{ButtonLike, PopoverMenu, PopoverMenuHandle, Tooltip};
 
 use super::ThreadView;
+use super::model_menu::{ModelMenuDelegate, SELECT_MODEL, build_model_menu};
 use crate::ToggleModelSelector;
+use crate::search_menu::SearchMenu;
 use crate::style::{self, color};
 use crate::thread_store::ThreadStore;
 
@@ -26,11 +28,6 @@ pub const COMPACT_NOW: &str = "Compact Now";
 pub const COMPACTING: &str = "Compacting";
 pub const VIEW_CONTEXT_BREAKDOWN: &str = "View Context Breakdown";
 pub const HIDE_CONTEXT_BREAKDOWN: &str = "Hide Context Breakdown";
-
-/// The reference's texts of the model selector.
-pub const SELECT_MODEL: &str = "Select Model";
-pub const NO_MODELS: &str = "No models available.";
-pub const MODELS_LOADING: &str = "Models are still loading. Try again in a moment.";
 
 /// The size of the ring, in pixels, as the bar's icons.
 const RING: f32 = 14.;
@@ -140,13 +137,12 @@ fn ring(share: Option<f32>) -> impl IntoElement {
 }
 
 /// The menus of the composer bar: the ring's, open with or without the breakdown, and the
-/// model selector, with the catalog reads it has shown.
+/// model selector.
 #[derive(Default)]
 pub struct BarMenus {
     /// `Some` while the ring's menu is open, with whether it shows the breakdown.
     context: Option<bool>,
-    model: PopoverMenuHandle<ContextMenu>,
-    model_loads: u64,
+    model: PopoverMenuHandle<SearchMenu<ModelMenuDelegate>>,
 }
 
 impl ThreadView {
@@ -344,116 +340,9 @@ impl ThreadView {
                     .anchor(gpui::Anchor::BottomRight)
                     .attach(gpui::Anchor::TopRight)
                     .with_handle(self.bar.model.clone())
-                    .menu(move |window, cx| Some(Self::build_model_menu(&store, window, cx)))
+                    .menu(move |window, cx| Some(build_model_menu(&store, window, cx)))
                     .trigger_with_tooltip(trigger, Tooltip::text(SELECT_MODEL)),
             )
             .into_any_element()
     }
-
-    fn build_model_menu(
-        store: &WeakEntity<ThreadStore>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Entity<ContextMenu> {
-        store.update(cx, ThreadStore::open_catalog).ok();
-        let store = store.clone();
-        ContextMenu::build_persistent(window, cx, move |menu, _, cx| {
-            let Some(store_entity) = store.upgrade() else {
-                return menu;
-            };
-            let read = store_entity.read(cx);
-            let current = read.next_model().cloned();
-            let Some(catalog) = read.catalog().cloned() else {
-                return menu
-                    .header(SELECT_MODEL)
-                    .custom_row(|_, _| menu_note("model-catalog-loading", MODELS_LOADING));
-            };
-            let mut menu = menu.keep_open_on_confirm(false);
-            if catalog
-                .sources
-                .iter()
-                .all(|source| source.models.is_empty())
-            {
-                menu = menu.custom_row(|_, _| menu_note("model-catalog-empty", NO_MODELS));
-            }
-            for source in catalog.sources {
-                menu = menu.header(source_title(&source.id, source.agent));
-                if let Some(failure) = source.failure.clone() {
-                    let id = source.id.clone();
-                    menu = menu.custom_row(move |_, _| {
-                        div()
-                            .debug_selector({
-                                let id = id.clone();
-                                move || format!("model-source-failure-{id}")
-                            })
-                            .max_w(px(320.))
-                            .child(
-                                Label::new(failure.clone())
-                                    .size(LabelSize::XSmall)
-                                    .color(Color::Muted),
-                            )
-                            .into_any_element()
-                    });
-                }
-                for model in source.models {
-                    let spec = model.spec.clone();
-                    let selected = current.as_ref() == Some(&spec);
-                    let selector = format!("model-{spec}");
-                    let name = model.name.clone();
-                    let store = store.clone();
-                    menu = menu.custom_entry(
-                        move |_, _| model_row(selector.clone(), name.clone(), selected),
-                        move |_, cx| {
-                            let spec = spec.clone();
-                            store
-                                .update(cx, |store, cx| store.choose_model(spec, cx))
-                                .ok();
-                        },
-                    );
-                }
-            }
-            menu
-        })
-    }
-
-    /// Opens the model selector again when the catalog it waited for arrives, so it lists it.
-    pub(super) fn refresh_model_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let loaded = self.store.read(cx).catalog_loads();
-        if loaded == self.bar.model_loads {
-            return;
-        }
-        self.bar.model_loads = loaded;
-        if self.bar.model.is_deployed() {
-            self.store.update(cx, |store, _| store.show_catalog());
-            self.bar.model.hide(cx);
-            self.bar.model.show(window, cx);
-        }
-    }
-}
-
-/// The header of a source: the provider's id, or the agent's name as the reference groups it.
-fn source_title(id: &str, agent: bool) -> String {
-    match (id, agent) {
-        (CLAUDE_AGENT, _) => "Claude Agent (ACP)".to_owned(),
-        (id, true) => format!("{id} (ACP)"),
-        (id, false) => id.to_owned(),
-    }
-}
-
-fn model_row(selector: String, name: String, selected: bool) -> AnyElement {
-    h_flex()
-        .debug_selector(move || selector)
-        .gap_1p5()
-        .child(div().w(px(14.)).when(selected, |this| {
-            this.child(Icon::new(IconName::Check).size(IconSize::XSmall))
-        }))
-        .child(Label::new(name).size(LabelSize::Small))
-        .into_any_element()
-}
-
-fn menu_note(selector: &'static str, text: &'static str) -> AnyElement {
-    div()
-        .debug_selector(move || selector.to_owned())
-        .child(Label::new(text).size(LabelSize::Small).color(Color::Muted))
-        .into_any_element()
 }

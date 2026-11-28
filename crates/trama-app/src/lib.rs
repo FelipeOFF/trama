@@ -16,6 +16,7 @@ pub mod login_path;
 pub mod markdown;
 pub mod mention_picker;
 mod request_form;
+pub mod search_menu;
 pub mod sidebar;
 pub mod sidebar_data;
 pub mod sidebar_settings;
@@ -203,10 +204,15 @@ pub(crate) fn bind_keys(vim: bool, cx: &mut App) {
     }
     bindings.extend(app_bindings());
     bindings.extend(composer_selector_bindings());
-    // Last, so ↩ in the field searches whatever key sends the draft.
+    // Last, so ↩ in these fields does not send the draft, whatever key sends it.
     bindings.extend([
         KeyBinding::new("enter", menu::Confirm, Some("VimSearch > Editor")),
         KeyBinding::new("escape", menu::Cancel, Some("VimSearch > Editor")),
+        // The menus with a search field (#160): the keys move over their rows.
+        KeyBinding::new("up", menu::SelectPrevious, Some("SearchMenu > Editor")),
+        KeyBinding::new("down", menu::SelectNext, Some("SearchMenu > Editor")),
+        KeyBinding::new("enter", menu::Confirm, Some("SearchMenu > Editor")),
+        KeyBinding::new("escape", menu::Cancel, Some("SearchMenu > Editor")),
     ]);
     cx.clear_key_bindings();
     cx.bind_keys(bindings);

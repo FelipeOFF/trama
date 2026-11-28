@@ -40,7 +40,10 @@
 # /change-model, and the bar without the runner selector, and the pending items after the alpha
 # (#162): the "18ms" of the command's card in the thread above, and the rail of the person's
 # messages in a thread of three questions scrolled to the second, and the draft of the empty
-# thread (#166): the avatar beside its first line and ⌘A selecting only the draft, from
+# thread (#166): the avatar beside its first line and ⌘A selecting only the draft, and the
+# parity after the alpha (#160): the Inbox under the header of each day, with a notification
+# selected and marked read alone, the "Work In" menu of the empty thread, "Search projects…" and
+# the model selector's search with a query, and the search of Vim mode with `/`, from
 # sample data in a temporary instance (never
 # ~/.trama). The request comes from a turn on a local
 # fake provider, with no network.
