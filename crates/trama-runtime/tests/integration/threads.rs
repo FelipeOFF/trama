@@ -179,3 +179,17 @@ async fn the_transcript_of_a_thread_has_its_turns_in_order() {
         ]
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_checkout_of_a_thread_is_the_one_it_works_in() {
+    let server = TestServer::start().await;
+    server.reply(answer("Feito"));
+    let env = Env::new(&server).await;
+    let opened = env.runtime.open_workspace(env.project()).await.unwrap();
+    let thread = answered(&env, "Oi").await;
+
+    let checkout = env.runtime.thread_checkout(thread).await.unwrap();
+
+    assert_eq!(checkout.id, opened.opened.checkout.id);
+    assert_eq!(checkout.root, opened.opened.checkout.root);
+}

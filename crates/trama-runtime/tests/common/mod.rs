@@ -258,15 +258,26 @@ impl Env {
 
     /// Como [`Env::new`], com as opções ajustadas por `adjust`.
     pub async fn with(server: &TestServer, adjust: impl FnOnce(Options) -> Options) -> Self {
+        server.always("GET", "/v1/models", default_catalog());
+        Self::fixture(|dir, clock, keys| adjust(options(server, dir, clock, keys))).await
+    }
+
+    pub async fn without_provider(adjust: impl FnOnce(Options) -> Options) -> Self {
+        Self::fixture(|dir, clock, keys| {
+            adjust(isolated_options(dir, clock, keys).with_env(|_| None))
+        })
+        .await
+    }
+
+    async fn fixture(options: impl FnOnce(&Path, &Arc<FixedClock>, &MemoryKey) -> Options) -> Self {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir(dir.path().join("projeto")).unwrap();
-        server.always("GET", "/v1/models", default_catalog());
         fs::create_dir(dir.path().join("home")).unwrap();
         let clock = Arc::new(FixedClock::at(START));
         let keys = MemoryKey::empty();
-        let options = options(server, dir.path(), &clock, &keys);
+        let options = options(dir.path(), &clock, &keys);
         let instance = Instance::at(dir.path().join("instancia"));
-        let runtime = Runtime::open_with(instance, adjust(options)).await.unwrap();
+        let runtime = Runtime::open_with(instance, options).await.unwrap();
         Self {
             dir,
             clock,
@@ -326,6 +337,14 @@ impl Env {
 /// servidor local.
 fn options(server: &TestServer, dir: &Path, clock: &Arc<FixedClock>, keys: &MemoryKey) -> Options {
     let base_url = server.base_url();
+    isolated_options(dir, clock, keys).with_env(without_agent(move |name| match name {
+        "ANTHROPIC_API_KEY" => Some(KEY.to_owned()),
+        "ANTHROPIC_BASE_URL" => Some(base_url.clone()),
+        _ => None,
+    }))
+}
+
+fn isolated_options(dir: &Path, clock: &Arc<FixedClock>, keys: &MemoryKey) -> Options {
     Options::default()
         .with_clock(Arc::clone(clock))
         .with_home(dir.join("home"))
@@ -337,11 +356,6 @@ fn options(server: &TestServer, dir: &Path, clock: &Arc<FixedClock>, keys: &Memo
             ("PATH", std::ffi::OsString::from("/usr/bin:/bin")),
             ("HOME", dir.join("home").into_os_string()),
         ])
-        .with_env(without_agent(move |name| match name {
-            "ANTHROPIC_API_KEY" => Some(KEY.to_owned()),
-            "ANTHROPIC_BASE_URL" => Some(base_url.clone()),
-            _ => None,
-        }))
 }
 
 /// O próximo evento do turno, sem esperar além da paciência.
@@ -349,6 +363,38 @@ pub async fn next(handle: &mut TurnHandle) -> Option<TurnEvent> {
     tokio::time::timeout(PATIENCE, handle.next_event())
         .await
         .expect("o turno não mandou evento a tempo")
+}
+
+/// Asks `check` again, a moment apart, until it gives a value, and returns the value; after the
+/// patience, the test fails with `what`. The patience is only the bound to call a failure.
+pub async fn wait_until<T>(what: &str, mut check: impl AsyncFnMut() -> Option<T>) -> T {
+    tokio::time::timeout(PATIENCE, async {
+        loop {
+            if let Some(found) = check().await {
+                return found;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{what} did not happen in time"))
+}
+
+/// Reads the instance events of the subscriber until one matches, and returns it.
+pub async fn heard(
+    events: &mut tokio::sync::broadcast::Receiver<trama_runtime::InstanceEvent>,
+    matches: impl Fn(&trama_runtime::InstanceEvent) -> bool + Send + Sync,
+) -> trama_runtime::InstanceEvent {
+    tokio::time::timeout(PATIENCE, async {
+        loop {
+            let event = events.recv().await.expect("the channel stays open");
+            if matches(&event) {
+                return event;
+            }
+        }
+    })
+    .await
+    .expect("the expected event did not come in time")
 }
 
 /// Lê os eventos do turno até o fim e devolve os eventos e o desfecho.

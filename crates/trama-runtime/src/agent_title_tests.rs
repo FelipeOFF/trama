@@ -63,7 +63,8 @@ async fn dropping_a_monitor_invalidates_its_title_write_already_queued_in_the_da
         cancel: cancel.clone(),
     };
     let (release, blocked) = block_database(&db).await;
-    let save = persist(&db, thread, &binding, &titles, cancel);
+    let events = InstanceEvents::default();
+    let save = persist(&db, &events, thread, &binding, &titles, cancel);
     tokio::pin!(save);
     assert!(futures_util::poll!(save.as_mut()).is_pending());
     drop(monitor);
@@ -81,7 +82,16 @@ async fn a_queued_write_reads_the_latest_title_and_ignores_a_replaced_binding() 
     let (_dir, db, thread, binding) = setup().await;
     let (sender, titles) = watch::channel(Patch::Set("Antigo".to_owned()));
     let (release, blocked) = block_database(&db).await;
-    let save = persist(&db, thread, &binding, &titles, CancellationToken::new());
+    let events = InstanceEvents::default();
+    let mut subscriber = events.subscribe();
+    let save = persist(
+        &db,
+        &events,
+        thread,
+        &binding,
+        &titles,
+        CancellationToken::new(),
+    );
     tokio::pin!(save);
     assert!(futures_util::poll!(save.as_mut()).is_pending());
     sender.send_replace(Patch::Set("Mais recente".to_owned()));
@@ -90,6 +100,10 @@ async fn a_queued_write_reads_the_latest_title_and_ignores_a_replaced_binding() 
     save.await.unwrap();
     let stored = db.run(move |db| db.thread(thread)).await.unwrap();
     assert_eq!(stored.title.as_deref(), Some("Mais recente"));
+    assert_eq!(
+        subscriber.try_recv().unwrap(),
+        InstanceEvent::ThreadChanged { thread }
+    );
 
     let changed = SessionBinding {
         session_id: "sess-2".into(),
@@ -101,9 +115,16 @@ async fn a_queued_write_reads_the_latest_title_and_ignores_a_replaced_binding() 
     .await
     .unwrap();
     sender.send_replace(Patch::Set("Da sessão antiga".to_owned()));
-    persist(&db, thread, &binding, &titles, CancellationToken::new())
-        .await
-        .unwrap();
+    persist(
+        &db,
+        &events,
+        thread,
+        &binding,
+        &titles,
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
     assert_eq!(
         db.run(move |db| db.thread(thread)).await.unwrap().title,
         stored.title

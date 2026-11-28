@@ -14,8 +14,10 @@
 //! antes do request que passaria do limiar de contexto longo do preço do modelo (J42); nos de
 //! compactação nativa, pelo resumo, para que esse request não saia.
 
+mod context;
 mod hooks;
 mod jev;
+mod manual;
 mod settings;
 mod summary;
 mod trigger;
@@ -26,7 +28,7 @@ use std::pin::Pin;
 
 use trama_core::{
     CacheHistory, CacheRelationship, CacheRequest, Compaction, CompactionContent, CompactionMethod,
-    Message, MessageId, Purpose, Role, TokenUsage, Turn, TurnState,
+    ContentBlock, Message, MessageId, Purpose, Role, TokenUsage, Turn, TurnState,
 };
 use trama_db::Transcript;
 use trama_llm::{CancellationToken, Model, Request};
@@ -39,7 +41,9 @@ use crate::session;
 use crate::usage::{self, Requested};
 use crate::{RuntimeError, TurnEvent};
 
+pub use context::{ContextBreakdown, ContextUsage};
 pub use jev::{JEV_SETTING, Jev};
+pub use manual::CompactNowRefusal;
 pub use settings::{CompactionSettings, METHOD_SETTING, SummaryRequest};
 pub use summary::{Summary, fitted};
 pub use view::View;
@@ -600,9 +604,19 @@ impl Size {
 
     fn of(request: &Request) -> Self {
         let bytes = serde_json::to_vec(request).map_or(0, |json| json.len());
+        let image_bytes: usize = request
+            .messages
+            .iter()
+            .flat_map(|message| &message.content)
+            .filter_map(|block| match block {
+                ContentBlock::Image(image) => image.data.as_ref(),
+                _ => None,
+            })
+            .map(String::len)
+            .sum();
         Self {
             tokens: (bytes as u64).div_ceil(4),
-            oversized: bytes > trigger::REQUEST_LIMIT_BYTES,
+            oversized: bytes.saturating_add(image_bytes) > trigger::REQUEST_LIMIT_BYTES,
         }
     }
 }

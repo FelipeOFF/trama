@@ -50,7 +50,7 @@ pub const REGISTRY_URL: &str =
 pub const RELEASES_URL: &str =
     "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/";
 /// De quanto em quanto tempo [`Installer::update`] pergunta ao registry.
-pub const CHECK_EVERY: Duration = Duration::from_secs(60 * 60);
+pub const CHECK_EVERY: Duration = Duration::from_hours(1);
 
 const POINTER: &str = "cached-installation";
 const UPDATE_CHECK: &str = "update-check.json";

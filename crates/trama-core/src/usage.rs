@@ -9,7 +9,7 @@ use crate::external::Cost;
 use crate::names::{self, UnknownName};
 
 /// O uso de tokens de um request ou de um turno.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct TokenUsage {
     /// Tokens de entrada.
     pub input: u64,
@@ -25,7 +25,7 @@ pub struct TokenUsage {
 }
 
 /// A gravação de cache dividida pelo TTL de cada parcela (J41).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct CacheWriteSplit {
     /// Tokens gravados com o TTL de 5 minutos.
     pub five_minutes: u64,

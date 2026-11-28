@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use crate::api_request::{ApiBlock as ContentBlock, ApiRequest};
+use crate::api_request::{ApiBlock as ContentBlock, ApiRequest, data_url};
 use serde_json::{Value, json};
 use trama_core::{NativeCompaction, Reasoning, Role};
 
@@ -240,6 +240,11 @@ fn item(role: &str, block: &ContentBlock, custom: &HashSet<&str>) -> Option<Valu
             };
             json!({ "type": kind, "call_id": tool_use_id, "output": content })
         }
+        ContentBlock::Image { media_type, data } => json!({
+            "type": "message",
+            "role": role,
+            "content": [{ "type": "input_image", "image_url": data_url(media_type, data) }],
+        }),
     };
     Some(item)
 }

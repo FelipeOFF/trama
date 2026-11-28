@@ -67,7 +67,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
 
 /// O padrão de `file_index_refresh`.
-const FILE_INDEX_REFRESH: Duration = Duration::from_secs(5 * 60);
+const FILE_INDEX_REFRESH: Duration = Duration::from_mins(5);
 
 /// O padrão de `docker_command`.
 const DOCKER_COMMAND: &str = "docker";
@@ -576,7 +576,7 @@ mod duration_tests {
         assert_eq!(duration(Some("1m30s"), default), Duration::from_secs(90));
         assert_eq!(
             duration(Some("1w1d1h"), default),
-            Duration::from_secs(604_800 + 86_400 + 3_600)
+            Duration::from_hours(7 * 24 + 24 + 1)
         );
         for broken in ["30", "s", "0s", "10x", "1m30"] {
             assert_eq!(duration(Some(broken), default), default, "{broken}");

@@ -5,12 +5,15 @@
 
 use std::str::FromStr;
 
+use serde::{Deserialize, Serialize};
+
 pub use crate::model::ModelRef;
 use crate::names::{self, UnknownName};
 use crate::{LeaseOwnerId, RunnerId, ThreadId, Timestamp, TokenUsage, TurnId};
 
 /// Por que o modelo parou num turno concluído.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum StopReason {
     /// O modelo terminou a resposta.
     EndTurn,
@@ -28,7 +31,8 @@ pub enum StopReason {
 ///
 /// As 14 primeiras são as categorias de erro do provider na referência (F08). `Network` e
 /// `Internal` são as falhas de fora do provider.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum FailureCategory {
     /// O prompt passou da janela de contexto.
     PromptTooLong {
@@ -157,7 +161,8 @@ impl FromStr for FailureCategory {
 }
 
 /// O estado de um turno.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TurnState {
     /// Criado, esperando o runner começar.
     Pending,
@@ -278,7 +283,7 @@ pub struct TurnLease {
 }
 
 /// Um ciclo de prompt e resposta de uma thread.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Turn {
     pub id: TurnId,
     pub thread_id: ThreadId,

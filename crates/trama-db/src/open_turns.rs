@@ -42,7 +42,7 @@ pub struct LiveTurn {
 }
 
 /// Outra família de threads com turno aberto no mesmo checkout de um turno (K05), pela raiz.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CheckoutThread {
     /// A raiz da família.
     pub thread: ThreadId,
@@ -226,7 +226,7 @@ pub fn family_working(
     thread: ThreadId,
     now: Timestamp,
 ) -> Result<bool, DbError> {
-    let threads = crate::threads::family(tx, thread)?;
+    let threads = crate::threads::attached_family(tx, thread)?;
     let ids: Vec<&[u8; 16]> = threads.iter().map(ThreadId::as_bytes).collect();
     let values: Vec<&dyn ToSql> = ids.iter().map(|id| id as &dyn ToSql).collect();
     let unclaimed = i64::try_from(UNCLAIMED_LEASE.as_millis()).unwrap_or(i64::MAX);

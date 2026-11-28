@@ -53,6 +53,35 @@ fn a_thread_needs_a_registered_checkout() {
 }
 
 #[test]
+fn a_failed_thread_insert_rolls_back_its_private_checkout_and_folder() {
+    let (dir, _, mut db) = common::temp_db();
+    let managed = dir.path().join("threads");
+    let conn = rusqlite::Connection::open(dir.path().join("trama.db")).unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER reject_thread BEFORE INSERT ON threads
+         BEGIN SELECT RAISE(ABORT, 'thread insertion refused'); END;",
+    )
+    .unwrap();
+
+    assert!(db.create_thread_without_project(&managed).is_err());
+
+    let counts: (i64, i64, i64, i64) = conn
+        .query_row(
+            "SELECT (SELECT count(*) FROM workspaces), (SELECT count(*) FROM checkouts),
+                    (SELECT count(*) FROM no_project_workspaces), (SELECT count(*) FROM threads)",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(counts, (0, 0, 0, 0));
+    assert_eq!(std::fs::read_dir(&managed).unwrap().count(), 0);
+
+    conn.execute_batch("DROP TRIGGER reject_thread").unwrap();
+    let thread = db.create_thread_without_project(&managed).unwrap();
+    assert!(managed.join(thread.id.to_string()).is_dir());
+}
+
+#[test]
 fn rename_archive_and_unarchive_persist_after_reopening_the_database() {
     let mut env = env();
     let thread = env

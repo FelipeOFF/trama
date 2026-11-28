@@ -59,7 +59,8 @@ async fn the_system_prompt_has_the_base_the_model_the_checkout_the_settings_and_
              You work in a checkout. Relative paths are relative to its root, where the \
              terminal starts. The absolute path comes in a `<checkout-path>` notice at the end of the \
              context: first in the thread, again when it changes, as when the thread \
-             moves to an isolated checkout, and after a compaction.\n\n\
+             moves to an isolated checkout, and after a compaction. The notice also lists the \
+             projects the person attached to the thread, by alias.\n\n\
              There is no git repository in the checkout.\n\n\
              ## Settings\n\n\
              The person's Trama settings are in these JSON files:\n\
@@ -223,7 +224,8 @@ async fn project_rules_are_the_first_nonempty_file_of_each_repository_after_the_
              You work in a checkout. Relative paths are relative to its root, where the \
              terminal starts. The absolute path comes in a `<checkout-path>` notice at the end of the \
              context: first in the thread, again when it changes, as when the thread \
-             moves to an isolated checkout, and after a compaction.\n\n\
+             moves to an isolated checkout, and after a compaction. The notice also lists the \
+             projects the person attached to the thread, by alias.\n\n\
              The git repositories in the checkout are:\n\
              - `api`\n\
              - `web`"
@@ -269,7 +271,8 @@ async fn a_thread_in_a_repository_checkout_reads_the_rules_of_that_repository_on
              You work in a checkout. Relative paths are relative to its root, where the \
              terminal starts. The absolute path comes in a `<checkout-path>` notice at the end of the \
              context: first in the thread, again when it changes, as when the thread \
-             moves to an isolated checkout, and after a compaction.\n\n\
+             moves to an isolated checkout, and after a compaction. The notice also lists the \
+             projects the person attached to the thread, by alias.\n\n\
              The git repositories in the checkout are:\n\
              - `.`"
         )
@@ -372,7 +375,8 @@ async fn a_repository_whose_folder_is_gone_is_left_out() {
              You work in a checkout. Relative paths are relative to its root, where the \
              terminal starts. The absolute path comes in a `<checkout-path>` notice at the end of the \
              context: first in the thread, again when it changes, as when the thread \
-             moves to an isolated checkout, and after a compaction.\n\n\
+             moves to an isolated checkout, and after a compaction. The notice also lists the \
+             projects the person attached to the thread, by alias.\n\n\
              The git repositories in the checkout are:\n\
              - `api`"
         )

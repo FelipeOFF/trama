@@ -30,6 +30,7 @@ mod agent;
 mod auth;
 mod command;
 mod config;
+pub mod elicitation_form;
 mod error;
 mod gemini;
 pub mod install;

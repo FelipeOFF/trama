@@ -116,6 +116,8 @@ async fn the_catalog_tells_the_api_of_each_listed_model() {
         context_window: Some(200_000),
         max_output_tokens: Some(32_000),
         api: Some(api),
+        // The catalog lists only text as their input.
+        images: false,
         ..Model::new(id)
     };
     assert_eq!(

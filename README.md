@@ -12,6 +12,29 @@ Harness desktop local-first de agentes de codificação, em Rust. Threads persis
 | `trama-acp` | Agentes externos pelo ACP v2, assíncrono sobre tokio: sobe o processo do agente, abre uma sessão por thread no checkout montado e entrega o turno aos pedaços, em eventos externos do `trama-core`, até o fim concluído, cancelado ou com falha. |
 | `trama-jev` | Porte do [fast-jev-compaction](https://github.com/tamaratran/fast-jev-compaction): o Jev, da TypeSafe, decide quais tool calls antigas e quais resultados saem da thread ou ficam truncados, e o resto fica literal. Fala com o System One por um transporte injetável e não conhece o runtime. |
 
+## Instalar o app no macOS
+
+O `scripts/install_app.sh` usa Cargo e Python 3 para compilar o `trama-app` em release, montar o `Trama.app` (o `Info.plist` com a versão do workspace, o ícone e o binário com os assets embutidos), assinar o pacote ad hoc e instalá-lo em `~/Applications`. Depois disso, o Trama abre pelo Dock, pelo Finder ou pelo Spotlight. Para atualizar, rode o script de novo: o pacote novo só substitui o antigo depois de a assinatura ser verificada. Se o app estiver aberto, feche e abra de novo para usar a versão nova.
+
+```sh
+scripts/install_app.sh
+```
+
+O script não abre o app nem mexe na instância (`~/.trama`). Antes do build de release, ele confere o disco no diretório de build informado pelo Cargo e para com menos de 20 GiB livres; `TRAMA_APP_MIN_FREE_GIB=<n>` muda esse limite. O build limpo leva cerca de 10 minutos nesta máquina.
+
+A assinatura ad hoc (`codesign -s -`) vale para abrir o app no Mac que o compilou, sem o aviso de app danificado; `codesign --verify --strict ~/Applications/Trama.app` a confere. A assinatura com conta de desenvolvedor e a notarização ficam para quando o app for distribuído.
+
+O `Info.plist` e o ícone ficam em `scripts/macos/`. O `AppIcon.icns` sai do `AppIcon.svg`, com o [librsvg](https://gitlab.gnome.org/GNOME/librsvg) e o `iconutil`:
+
+```sh
+cd scripts/macos && mkdir AppIcon.iconset
+for n in 16 32 128 256 512; do
+  rsvg-convert -w $n -h $n AppIcon.svg -o AppIcon.iconset/icon_${n}x${n}.png
+  rsvg-convert -w $((n * 2)) -h $((n * 2)) AppIcon.svg -o AppIcon.iconset/icon_${n}x${n}@2x.png
+done
+iconutil -c icns AppIcon.iconset -o AppIcon.icns && rm -r AppIcon.iconset
+```
+
 ## Desenvolvimento
 
 O portão local usa Rust estável, Python 3.9+ (somente biblioteca padrão) e estas ferramentas de desenvolvimento:
@@ -101,7 +124,7 @@ Para inventariar todos os lints mesmo quando um crate dependente falha, o `full`
 
 `unsafe_code` é proibido; os lints verificam guards de lock/RefCell atravessando `await`, escopos de drops e sincronização inadequada. Miri roda os testes de `trama-core`, sem SQLite, rede nem keychain; nightly é ferramenta opcional, não muda o compilador do projeto. Para habilitá-lo, instale separadamente `rustup toolchain install nightly --component miri`. Sem nightly, o relatório registra a etapa não executada. Rust seguro impede data races; nenhum destes checks prova ausência de race lógica como check-then-act, deadlocks ou erros em caminhos não executados. O restante do workspace ainda requer uma campanha com TSan em ambiente compatível.
 
-Antes de compilações e mutações, o script mostra `df -h` e exige 20 GiB livres. A mutação usa cópias temporárias próprias, apagadas também em interrupções; logs e resultados permanecem no diretório do relatório. Nunca use `--ignored` nesta rotina: os testes reais consomem contas e assinaturas.
+Antes de compilações e mutações, o script mostra `df -h` e exige 10 GiB livres. Com menos de 15 GiB livres, ele apaga o `target/llvm-cov-target` da worktree antes da primeira compilação. Uma worktree compila por vez. A mutação usa cópias temporárias próprias, apagadas também em interrupções; logs e resultados permanecem no diretório do relatório. Nunca use `--ignored` nesta rotina: os testes reais consomem contas e assinaturas.
 
 As regressões do próprio portão podem ser executadas com `python3 -m unittest discover -s scripts -p 'test_*.py'`.
 
@@ -112,8 +135,17 @@ python3 scripts/build_remote.py                # target/release/
 python3 scripts/build_remote.py --profile dev  # target/debug/, ao lado do trama do cargo build
 ```
 
+Com o app desktop aberto, o `trama run` passa por ele (L02): o app é dono do socket `app.sock` no diretório da instância, roda o turno no runtime dele e o mostra ao vivo na janela, e o CLI mostra o andamento como quando roda sozinho. Com o app fechado, com um socket que um app morto deixou para trás, com um app que não responde ou com `--sandbox`, o CLI abre o próprio runtime, como antes. O protocolo é o JSON-RPC por linha do protocolo remoto, e os tipos ficam em `trama_runtime::ipc`.
+
+As telas do app desktop saem do `scripts/app_screenshots.sh`, que abre uma instância temporária com dados de exemplo (nunca o `~/.trama`) e grava, fora da tela, o estado vazio (`empty-state.png`), a sidebar com uma thread aberta no transcript e nas ações agrupadas (`thread.png`) o compositor com um rascunho (`composer.png`), um pedido de permissão como card no transcript (`request.png`) e a espera pelo limite de uso com o horário da retomada (`usage-limit.png`), para a revisão comparar com as telas da referência (L21). O renderizador é o do GPUI, então as imagens saem sem a moldura da janela e sem o semáforo.
+
+```sh
+scripts/app_screenshots.sh                     # target/screenshots/
+scripts/app_screenshots.sh /tmp/telas          # outra pasta
+```
+
 O desenho do M1 está em `docs/plan-m1.md`, o vocabulário em `CONTEXT.md` e as decisões difíceis de reverter em `docs/adr/`.
 
 ## Licença
 
-Código original sob `MIT OR Apache-2.0`, à sua escolha: veja `LICENSE-MIT` e `LICENSE-APACHE`. O `trama-jev` deriva do fast-jev-compaction e fica sob MIT, com a licença original em `crates/trama-jev/LICENSE-fast-jev-compaction`.
+O Trama inteiro sai sob a GPL-3.0-or-later, a licença dos crates de UI do Zed que a interface usa (ADR 0009): veja `LICENSE`. O `trama-jev` deriva do fast-jev-compaction, publicado sob MIT, e também sai sob a GPL-3.0-or-later; o aviso de copyright e a licença originais ficam em `crates/trama-jev/LICENSE-fast-jev-compaction`, como a MIT exige.

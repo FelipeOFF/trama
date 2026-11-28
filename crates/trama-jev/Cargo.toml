@@ -4,8 +4,8 @@ description = "Porte em Rust do fast-jev-compaction: o Jev decide quais tool cal
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-# Derivado do fast-jev-compaction (MIT); a licença original está em LICENSE-fast-jev-compaction.
-license = "MIT"
+# Derived from fast-jev-compaction (MIT); its original notice stays in LICENSE-fast-jev-compaction.
+license.workspace = true
 repository.workspace = true
 publish.workspace = true
 

@@ -3,10 +3,12 @@
 //! Um prompt enviado com turno aberto vai para a fila. O runtime entrega a fila nas pausas do
 //! turno, e a pessoa pode retirar uma mensagem antes de ela ser lida.
 
+use serde::{Deserialize, Serialize};
+
 use crate::{ContentBlock, QueuedId, ThreadId, Timestamp};
 
 /// Uma mensagem esperando na fila da thread.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueuedMessage {
     pub id: QueuedId,
     pub thread_id: ThreadId,

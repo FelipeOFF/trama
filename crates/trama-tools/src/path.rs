@@ -314,30 +314,33 @@ enum Located<'c> {
 }
 
 /// Acha o membro de `path`: pelo apelido no primeiro trecho ou pelo caminho absoluto dentro da
-/// raiz de um membro (K33).
+/// raiz de um membro (K33). A project attached to the thread (#150) is reached the same way; in a
+/// plain checkout, any other path stays in the checkout.
 fn locate<'c>(context: &'c Context, path: &str) -> Result<Located<'c>, String> {
-    let trama_core::Folders::Members(members) =
-        trama_core::Folders::of(&context.root, &context.members)
-    else {
+    let virtual_root = trama_core::Folders::of(&context.root, &context.members).is_virtual();
+    if !virtual_root && context.attached.is_empty() {
         return Ok(Located::Plain);
-    };
+    }
     let asked = Path::new(path);
     if asked.is_absolute() {
-        let lexical = normalized(asked);
-        for member in members {
-            let canonical = member
-                .root
-                .canonicalize()
-                .unwrap_or_else(|_| member.root.clone());
-            for base in [&member.root, &canonical] {
-                if let Ok(rest) = lexical.strip_prefix(base) {
-                    return Ok(Located::Member(member, relative_text(rest)));
-                }
-            }
-        }
-        return Err(outside_members(context, path));
+        return match in_member_root(context, asked) {
+            Some(located) => Ok(located),
+            None if !virtual_root => Ok(Located::Plain),
+            None => Err(outside_members(context, path)),
+        };
     }
+    if virtual_root {
+        in_virtual_root(context, path)
+    } else {
+        Ok(in_attached(context, asked))
+    }
+}
+
+/// Where a relative path falls at the root of a virtual workspace: in the member or attachment its
+/// first part names, or at the root, which only holds them.
+fn in_virtual_root<'c>(context: &'c Context, path: &str) -> Result<Located<'c>, String> {
     let mut parts: Vec<&OsStr> = Vec::new();
+    let asked = Path::new(path);
     for component in asked.components() {
         match component {
             Component::CurDir => {}
@@ -355,13 +358,49 @@ fn locate<'c>(context: &'c Context, path: &str) -> Result<Located<'c>, String> {
     let Some((first, rest)) = parts.split_first() else {
         return Ok(Located::Virtual);
     };
-    let member = context
+    if let Some(member) = context
         .members
         .iter()
         .find(|member| OsStr::new(&member.alias) == *first)
-        .ok_or_else(|| outside_members(context, path))?;
-    let rest: PathBuf = rest.iter().collect();
-    Ok(Located::Member(member, relative_text(&rest)))
+    {
+        let rest: PathBuf = rest.iter().collect();
+        return Ok(Located::Member(member, relative_text(&rest)));
+    }
+    let normalized: PathBuf = parts.iter().collect();
+    attached_at(context, &normalized).ok_or_else(|| outside_members(context, path))
+}
+
+/// The member or attachment whose root holds the absolute path, if one does.
+fn in_member_root<'c>(context: &'c Context, asked: &Path) -> Option<Located<'c>> {
+    let lexical = normalized(asked);
+    for member in context.members.iter().chain(&context.attached) {
+        let canonical = member
+            .root
+            .canonicalize()
+            .unwrap_or_else(|_| member.root.clone());
+        for base in [&member.root, &canonical] {
+            if let Ok(rest) = lexical.strip_prefix(base) {
+                return Some(Located::Member(member, relative_text(rest)));
+            }
+        }
+    }
+    None
+}
+
+/// Where a relative path falls in a plain checkout with attached projects: in the attachment its
+/// first part names, or in the checkout.
+fn in_attached<'c>(context: &'c Context, asked: &Path) -> Located<'c> {
+    attached_at(context, asked.strip_prefix(".").unwrap_or(asked)).unwrap_or(Located::Plain)
+}
+
+/// The matching attachment. Members of attached virtual workspaces precede their parent alias.
+fn attached_at<'c>(context: &'c Context, asked: &Path) -> Option<Located<'c>> {
+    context.attached.iter().find_map(|member| {
+        asked
+            .strip_prefix(&member.alias)
+            .ok()
+            .map(|rest| Located::Member(member, relative_text(rest)))
+    })
 }
 
 fn relative_text(rest: &Path) -> String {
@@ -377,6 +416,7 @@ fn aliases(context: &Context) -> String {
     context
         .members
         .iter()
+        .chain(&context.attached)
         .map(|member| format!("`{}/`", member.alias))
         .collect::<Vec<_>>()
         .join(", ")
@@ -431,6 +471,8 @@ pub fn members_at(context: &Context, path: &str) -> Result<Option<Vec<Resolved>>
     context
         .members
         .iter()
+        .chain(&context.attached)
+        .filter(|member| !member.alias.contains('/'))
         .map(|member| resolve(&member.root, ".").map(|resolved| resolved.aliased(&member.alias)))
         .collect::<Result<Vec<_>, _>>()
         .map(Some)

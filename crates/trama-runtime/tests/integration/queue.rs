@@ -122,7 +122,8 @@ async fn a_prompt_to_a_thread_with_an_open_turn_enters_its_queue_without_opening
     assert_eq!(queued.thread_id, thread);
     assert_eq!(queued.content, text_blocks("Mais uma coisa"));
     let db = env.other_connection();
-    assert_eq!(db.queue(thread).unwrap(), [queued]);
+    assert_eq!(db.queue(thread).unwrap(), std::slice::from_ref(&queued));
+    assert_eq!(env.runtime.queue(thread).await.unwrap(), [queued]);
     let transcript = db.load_transcript(thread).unwrap();
     assert_eq!(transcript.turns.len(), 1);
     assert_eq!(transcript.turns[0].turn.state, TurnState::Streaming);

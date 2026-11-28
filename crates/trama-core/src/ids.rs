@@ -71,6 +71,19 @@ macro_rules! define_id {
             }
         }
 
+        impl serde::Serialize for $name {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.collect_str(self)
+            }
+        }
+
+        impl<'de> serde::Deserialize<'de> for $name {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                let text = <std::borrow::Cow<'de, str>>::deserialize(deserializer)?;
+                text.parse().map_err(serde::de::Error::custom)
+            }
+        }
+
         impl FromStr for $name {
             type Err = IdError;
 
@@ -150,6 +163,16 @@ define_id!(
 define_id!(
     /// Identidade de um arquivo da árvore, que fica a mesma quando o arquivo é renomeado.
     FileId
+);
+
+define_id!(
+    /// The identity of a tag of the instance (#145).
+    TagId
+);
+
+define_id!(
+    /// The identity of a Destaque of a thread (#149).
+    HighlightId
 );
 
 #[cfg(test)]

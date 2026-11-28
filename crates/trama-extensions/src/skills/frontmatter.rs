@@ -8,6 +8,11 @@
 
 use serde_json::{Map, Value};
 
+use super::SkillAction;
+
+/// The key under `metadata` that gives a skill a role in the app (#153, L23).
+const ACTION_KEY: &str = "trama-action";
+
 /// A linha que abre e fecha o frontmatter.
 const DELIMITER: &str = "---";
 
@@ -23,6 +28,8 @@ pub struct Fields {
     pub argument_hint: Option<String>,
     /// O mapa de eventos de hook, como veio, para o motor de hooks ler na invocação.
     pub hooks: Option<Value>,
+    /// The role `metadata.trama-action` gives the skill, such as the Merge button's.
+    pub action: Option<SkillAction>,
 }
 
 /// Um `SKILL.md` lido: os campos, o corpo sem as linhas em branco das pontas e o que estava
@@ -130,6 +137,7 @@ fn fields(map: &Map<String, Value>, problems: &mut Vec<String>) -> Fields {
         arguments: field.arguments(),
         argument_hint: field.hint(),
         hooks: field.hooks(),
+        action: field.action(),
     }
 }
 
@@ -197,6 +205,23 @@ impl Field<'_> {
         self.read("hooks", "um mapa de eventos", |value| {
             value.is_object().then(|| value.clone())
         })
+    }
+}
+
+impl Field<'_> {
+    /// The role of `metadata.trama-action`. An unknown role, or `metadata` that is not a map, is
+    /// ignored with a problem; other keys of `metadata` are the person's own and stay unread.
+    fn action(&mut self) -> Option<SkillAction> {
+        let metadata = self.read("metadata", "um mapa", |value| value.as_object().cloned())?;
+        let action = metadata.get(ACTION_KEY).filter(|value| !value.is_null())?;
+        let known = action.as_str().and_then(SkillAction::parse);
+        if known.is_none() {
+            self.problems.push(format!(
+                "the `metadata.{ACTION_KEY}` value {action} is unknown and was ignored; the known \
+                 value is `land`"
+            ));
+        }
+        known
     }
 }
 

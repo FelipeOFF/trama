@@ -108,6 +108,7 @@ fn todos_os_campos_que_o_trama_usa_sao_lidos() {
                     "hooks": [{ "type": "command", "command": "./checa.sh", "once": true }]
                 }]
             })),
+            action: None,
         }
     );
     assert!(parsed.problems.is_empty(), "{:?}", parsed.problems);
@@ -180,5 +181,43 @@ fn um_campo_conhecido_com_o_tipo_errado_e_ignorado_com_um_problema() {
             "argument-hint",
             "hooks"
         ]
+    );
+}
+
+#[test]
+fn the_trama_action_metadata_marks_a_land_skill() {
+    let parsed =
+        parse("---\nname: ship\nmetadata:\n  trama-action: land\n  owner: me\n---\nShip it.");
+
+    assert_eq!(parsed.fields.action, Some(SkillAction::Land));
+    assert!(parsed.problems.is_empty(), "{:?}", parsed.problems);
+}
+
+#[test]
+fn metadata_without_an_action_marks_nothing() {
+    let parsed = parse("---\nmetadata:\n  owner: me\n---\ncorpo");
+
+    assert_eq!(parsed.fields.action, None);
+    assert!(parsed.problems.is_empty(), "{:?}", parsed.problems);
+}
+
+#[test]
+fn an_unknown_action_or_metadata_that_is_not_a_map_is_ignored_with_a_problem() {
+    let unknown = parse("---\nmetadata:\n  trama-action: deploy\n---\ncorpo");
+    let not_a_map = parse("---\nmetadata: land\n---\ncorpo");
+
+    assert_eq!(unknown.fields.action, None);
+    assert_eq!(unknown.problems.len(), 1);
+    assert!(
+        unknown.problems[0].contains("deploy"),
+        "{:?}",
+        unknown.problems
+    );
+    assert_eq!(not_a_map.fields.action, None);
+    assert_eq!(not_a_map.problems.len(), 1);
+    assert!(
+        not_a_map.problems[0].contains("`metadata`"),
+        "{:?}",
+        not_a_map.problems
     );
 }

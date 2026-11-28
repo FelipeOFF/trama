@@ -23,13 +23,13 @@ use trama_runtime::{
     CheckoutMode, GitMerge, MachineSample, PieceOutcome, Prompt, RuntimeError, TurnEvent,
 };
 
-fn done() -> Reply {
+pub fn done() -> Reply {
     Reply::sse(
         message_start("msg_2", 10) + &text_block(0, &["Pronto."]) + &message_end("end_turn", 1),
     )
 }
 
-fn tool_call(name: &str, input: &Value) -> Reply {
+pub fn tool_call(name: &str, input: &Value) -> Reply {
     Reply::sse(
         message_start("msg_1", 10)
             + &tool_use_block(0, "toolu_1", name, input)
@@ -38,7 +38,7 @@ fn tool_call(name: &str, input: &Value) -> Reply {
 }
 
 /// A rodada que troca `old` por `new` no arquivo `path` pelo `edit_file`.
-fn editing(path: &str, old: &str, new: &str) -> Reply {
+pub fn editing(path: &str, old: &str, new: &str) -> Reply {
     tool_call(
         "edit_file",
         &json!({ "path": path, "edits": [{ "old_string": old, "new_string": new }] }),
@@ -46,7 +46,7 @@ fn editing(path: &str, old: &str, new: &str) -> Reply {
 }
 
 /// Roda o git dos testes, sem a config da pessoa nem as variáveis de um hook do git em volta.
-fn git(dir: &Path, args: &[&str]) -> String {
+pub fn git(dir: &Path, args: &[&str]) -> String {
     let mut command = Command::new("git");
     for (name, _) in std::env::vars_os() {
         if name.to_string_lossy().starts_with("GIT_") {
@@ -73,7 +73,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 /// Um repositório git em `dir` com o `a.txt` commitado.
-fn repository(dir: &Path) {
+pub fn repository(dir: &Path) {
     fs::create_dir_all(dir).unwrap();
     git(dir, &["init", "-q"]);
     fs::write(dir.join("a.txt"), "um\n").unwrap();
@@ -83,17 +83,17 @@ fn repository(dir: &Path) {
 
 /// O runtime de teste, com a identidade do git na pasta home que o runtime enxerga e as settings
 /// da instância dadas.
-struct Scene {
-    server: TestServer,
-    env: Env,
+pub struct Scene {
+    pub server: TestServer,
+    pub env: Env,
 }
 
 impl Scene {
-    async fn new(settings: Value) -> Self {
+    pub async fn new(settings: Value) -> Self {
         Self::with(settings, FakeMachine::default()).await
     }
 
-    async fn with(settings: Value, machine: FakeMachine) -> Self {
+    pub async fn with(settings: Value, machine: FakeMachine) -> Self {
         let server = TestServer::start().await;
         let env = Env::with(&server, |options| options.with_machine_sampler(machine)).await;
         fs::write(
@@ -109,19 +109,19 @@ impl Scene {
         Self { server, env }
     }
 
-    fn project(&self) -> PathBuf {
+    pub fn project(&self) -> PathBuf {
         fs::canonicalize(self.env.project()).unwrap()
     }
 
     /// A pasta dos checkouts isolados de uma thread na instância, pelo caminho canônico.
-    fn own(&self, thread: ThreadId) -> PathBuf {
+    pub fn own(&self, thread: ThreadId) -> PathBuf {
         fs::canonicalize(self.env.instance())
             .unwrap()
             .join("checkouts")
             .join(thread.to_string())
     }
 
-    async fn checkout(&self) -> CheckoutId {
+    pub async fn checkout(&self) -> CheckoutId {
         self.env
             .runtime
             .open_workspace(self.project())
@@ -133,7 +133,7 @@ impl Scene {
     }
 
     /// Começa uma thread nova no projeto e a leva até o fim; devolve a thread e os eventos.
-    async fn run(&self, prompt: Prompt) -> (ThreadId, Vec<TurnEvent>) {
+    pub async fn run(&self, prompt: Prompt) -> (ThreadId, Vec<TurnEvent>) {
         let checkout = self.checkout().await;
         let handle = self
             .env
@@ -146,7 +146,7 @@ impl Scene {
         (thread, events)
     }
 
-    async fn copy(&self, thread: ThreadId) -> PathBuf {
+    pub async fn copy(&self, thread: ThreadId) -> PathBuf {
         self.env
             .runtime
             .thread_isolation(thread)
@@ -178,7 +178,7 @@ fn notices(events: &[TurnEvent]) -> Vec<String> {
         .collect()
 }
 
-fn isolated() -> Value {
+pub fn isolated() -> Value {
     json!({ "workspace": { "new_thread_checkout": "isolated" } })
 }
 
@@ -388,7 +388,9 @@ async fn the_merge_tool_asks_the_person_and_runs_alone_when_the_settings_allow_i
     while let Some(event) = common::next(&mut handle).await {
         if let TurnEvent::Confirmation(prompt) = event {
             assert!(
-                prompt.question().contains("mesclar"),
+                prompt
+                    .question()
+                    .starts_with("The agent wants to merge this thread's isolated checkout into "),
                 "{}",
                 prompt.question()
             );
@@ -498,6 +500,8 @@ async fn the_timeline_merge_lists_the_files_both_sides_changed() {
     scene.server.reply(done());
     let (thread, _) = scene.run(Prompt::text("mude")).await;
     fs::write(scene.project().join("a.txt"), "um\nDOIS\n").unwrap();
+    scene.env.runtime.archive_thread(thread).await.unwrap();
+    scene.env.runtime.unarchive_thread(thread).await.unwrap();
 
     let report = scene.env.runtime.merge_thread(thread).await.unwrap();
 
@@ -642,6 +646,46 @@ async fn archiving_keeps_the_unmerged_work_and_deleting_it_asks_for_discard() {
     assert_eq!(
         fs::read_to_string(scene.project().join("a.txt")).unwrap(),
         "um\n"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_prune_leaves_the_copy_of_a_live_fork_even_when_it_is_idle() {
+    let scene = Scene::new(isolated()).await;
+    fs::write(scene.project().join("a.txt"), "um\n").unwrap();
+    scene.server.reply(done());
+    let (origin, _) = scene.run(Prompt::text("oi")).await;
+    let fork = scene
+        .env
+        .runtime
+        .fork_thread(origin, None)
+        .await
+        .unwrap()
+        .id;
+    let copy = scene.copy(fork).await;
+    assert!(copy.exists());
+    scene.env.clock.advance(15 * 24 * 60 * 60 * 1000);
+
+    let pruned = scene.env.runtime.prune_checkouts(true).await.unwrap();
+
+    assert!(
+        pruned.iter().all(|pruned| pruned.thread != fork),
+        "the fork stays isolated: {pruned:?}"
+    );
+    assert!(
+        pruned
+            .iter()
+            .any(|pruned| pruned.thread == origin && pruned.removed)
+    );
+    assert!(copy.exists());
+    assert!(
+        scene
+            .env
+            .runtime
+            .thread_isolation(fork)
+            .await
+            .unwrap()
+            .is_some()
     );
 }
 
@@ -1120,6 +1164,135 @@ async fn uncommitted_changes_count_as_unmerged_and_a_remove_hook_can_stop_the_ar
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_delete_confirmed_for_a_list_that_changed_deletes_nothing_and_shows_the_new_list() {
+    let scene = Scene::new(isolated()).await;
+    repository(&scene.project());
+    scene.server.reply(editing("a.txt", "um\n", "dois\n"));
+    scene.server.reply(done());
+    let (thread, _) = scene.run(Prompt::text("mude")).await;
+    let copy = scene.copy(thread).await;
+    let Err(RuntimeError::UnmergedWork { lost, seal, .. }) =
+        scene.env.runtime.delete_thread(thread).await
+    else {
+        panic!("the copy has unmerged work");
+    };
+
+    // The same count of changed files, with other content: the list reads the same, but the
+    // person did not see this work.
+    let path = copy.join("a.txt");
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    fs::write(&path, "tres\n").unwrap();
+    fs::File::open(&path)
+        .unwrap()
+        .set_times(fs::FileTimes::new().set_modified(modified))
+        .unwrap();
+    let changed = scene.env.runtime.delete_thread_seen(thread, seal).await;
+
+    let Err(RuntimeError::UnmergedWork {
+        lost: again,
+        seal: shown,
+        ..
+    }) = changed
+    else {
+        panic!("a changed list deletes nothing: {changed:?}");
+    };
+    assert_eq!(again, lost);
+    assert_ne!(shown, seal);
+    assert!(copy.exists());
+    assert!(scene.env.other_connection().thread(thread).is_ok());
+
+    fs::write(&path, "oito\n").unwrap();
+    git(&copy, &["add", "a.txt"]);
+    fs::write(&path, "tres\n").unwrap();
+    let status = git(&copy, &["status", "--porcelain"]);
+    let Err(RuntimeError::UnmergedWork { seal: staged, .. }) =
+        scene.env.runtime.delete_thread_seen(thread, shown).await
+    else {
+        panic!("staging an edit changes the work being discarded");
+    };
+    fs::write(&path, "seis\n").unwrap();
+    git(&copy, &["add", "a.txt"]);
+    fs::write(&path, "tres\n").unwrap();
+    assert_eq!(git(&copy, &["status", "--porcelain"]), status);
+    let Err(RuntimeError::UnmergedWork { seal: shown, .. }) =
+        scene.env.runtime.delete_thread_seen(thread, staged).await
+    else {
+        panic!("an edit to the index alone changes the work being discarded");
+    };
+
+    fs::write(copy.join("b.txt"), "novo\n").unwrap();
+    let grown = scene.env.runtime.delete_thread_seen(thread, shown).await;
+
+    let Err(RuntimeError::UnmergedWork {
+        lost: listed,
+        seal: last,
+        ..
+    }) = grown
+    else {
+        panic!("{grown:?}");
+    };
+    assert!(listed[0].contains("2 arquivo(s)"), "{listed:?}");
+    assert!(copy.exists());
+
+    scene
+        .env
+        .runtime
+        .delete_thread_seen(thread, last)
+        .await
+        .unwrap();
+    assert!(!copy.exists());
+    assert!(scene.env.other_connection().thread(thread).is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_remove_hook_that_creates_work_requires_a_new_confirmation() {
+    let mut settings = isolated();
+    settings["hooks"] = json!({
+        "WorktreeRemove": [{ "hooks": [{ "type": "command", "command": "echo hook > hook.txt" }] }],
+    });
+    let scene = Scene::new(settings).await;
+    repository(&scene.project());
+    scene.server.reply(done());
+    let (thread, _) = scene.run(Prompt::text("oi")).await;
+    let copy = scene.copy(thread).await;
+
+    let deletion = scene.env.runtime.delete_thread(thread).await;
+    let Err(RuntimeError::UnmergedWork { lost, seal, .. }) = deletion else {
+        panic!("{deletion:?}");
+    };
+    assert!(lost[0].contains("1 arquivo(s)"));
+    assert_eq!(fs::read_to_string(copy.join("hook.txt")).unwrap(), "hook\n");
+    scene
+        .env
+        .runtime
+        .delete_thread_seen(thread, seal)
+        .await
+        .unwrap();
+    assert!(!copy.exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn work_merged_after_the_confirmation_requires_a_new_delete() {
+    let scene = Scene::new(isolated()).await;
+    repository(&scene.project());
+    scene.server.reply(editing("a.txt", "um\n", "dois\n"));
+    scene.server.reply(done());
+    let (thread, _) = scene.run(Prompt::text("mude")).await;
+    let copy = scene.copy(thread).await;
+    let Err(RuntimeError::UnmergedWork { seal, .. }) =
+        scene.env.runtime.delete_thread(thread).await
+    else {
+        panic!("the copy has unmerged work");
+    };
+
+    fs::write(copy.join("a.txt"), "um\n").unwrap();
+    let result = scene.env.runtime.delete_thread_seen(thread, seal).await;
+    assert!(matches!(result, Err(RuntimeError::UnmergedWork { lost, .. }) if lost.is_empty()));
+    assert!(copy.exists());
+    scene.env.runtime.delete_thread(thread).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_merge_tool_reports_an_incomplete_merge_as_an_error_to_the_agent() {
     let mut settings = isolated();
     settings["permissions"] = json!({ "allow": ["merge_checkout"] });
@@ -1313,7 +1486,8 @@ async fn the_prune_and_the_delete_leave_the_copy_of_a_thread_with_a_turn_working
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_prepare_past_its_timeout_is_killed_with_a_notice_and_the_copy_stays() {
-    let scene = Scene::new(json!({ "workspace": { "prepare_timeout_secs": 1 } })).await;
+    // Loose enough for the shell to fork the grandchild on a loaded machine before the kill.
+    let scene = Scene::new(json!({ "workspace": { "prepare_timeout_secs": 5 } })).await;
     repository(&scene.project());
     let prepare = scene.project().join(".trama/prepare");
     fs::create_dir_all(prepare.parent().unwrap()).unwrap();
@@ -1339,7 +1513,7 @@ async fn a_prepare_past_its_timeout_is_killed_with_a_notice_and_the_copy_stays()
         isolated
             .notices
             .iter()
-            .any(|notice| notice.contains("passou de 1 s e foi interrompido")),
+            .any(|notice| notice.contains("passou de 5 s e foi interrompido")),
         "{:?}",
         isolated.notices
     );
@@ -1499,5 +1673,235 @@ async fn archiving_a_thread_with_a_turn_working_in_its_copy_is_refused_and_keeps
             .thread(thread)
             .unwrap()
             .archived
+    );
+}
+
+/// Whether the runtime lists the thread among the archived ones.
+async fn archived(scene: &Scene, thread: ThreadId) -> bool {
+    let (_, archived) = scene
+        .env
+        .runtime
+        .instance_threads_with_archive()
+        .await
+        .unwrap();
+    archived
+        .projects
+        .iter()
+        .flat_map(|project| &project.threads)
+        .chain(&archived.threads)
+        .any(|summary| summary.thread.id == thread)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unarchiving_mounts_the_worktree_again_on_the_branch_that_kept_the_work() {
+    let scene = Scene::new(isolated()).await;
+    repository(&scene.project());
+    scene.server.reply(editing("a.txt", "um\n", "dois\n"));
+    scene.server.reply(done());
+    let (thread, _) = scene.run(Prompt::text("mude")).await;
+    let copy = scene.copy(thread).await;
+    let before = scene.env.runtime.thread_isolation(thread).await.unwrap();
+    let branch = before.unwrap().pieces[0].branch.clone().unwrap();
+    scene.env.runtime.archive_thread(thread).await.unwrap();
+    assert!(!copy.exists());
+    let mut events = scene.env.runtime.subscribe();
+
+    let notices = scene.env.runtime.unarchive_thread(thread).await.unwrap();
+
+    assert!(
+        notices
+            .iter()
+            .any(|notice| notice.contains("checkout isolado em")),
+        "{notices:?}"
+    );
+    assert!(!archived(&scene, thread).await);
+    let again = scene
+        .env
+        .runtime
+        .thread_isolation(thread)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(again.is_live());
+    assert_eq!(again.root, copy);
+    assert_eq!(again.pieces[0].branch.as_deref(), Some(branch.as_str()));
+    assert_eq!(fs::read_to_string(copy.join("a.txt")).unwrap(), "dois\n");
+    assert_eq!(
+        git(&copy, &["rev-parse", "--abbrev-ref", "HEAD"]).trim(),
+        branch
+    );
+    let unarchived = trama_runtime::InstanceEvent::ThreadUnarchived { thread };
+    while events.recv().await.unwrap() != unarchived {}
+
+    let report = scene.env.runtime.merge_thread(thread).await.unwrap();
+
+    assert!(!report.incomplete(), "{report:?}");
+    assert_eq!(
+        fs::read_to_string(scene.project().join("a.txt")).unwrap(),
+        "dois\n"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_git_unarchiving_mounts_the_timeline_that_kept_the_edits() {
+    let scene = Scene::new(isolated()).await;
+    fs::write(scene.project().join("a.txt"), "um\n").unwrap();
+    scene.server.reply(editing("a.txt", "um\n", "dois\n"));
+    scene.server.reply(done());
+    let (thread, _) = scene.run(Prompt::text("mude")).await;
+    let copy = scene.copy(thread).await;
+    scene.env.runtime.archive_thread(thread).await.unwrap();
+    assert!(!copy.exists());
+
+    scene.env.runtime.unarchive_thread(thread).await.unwrap();
+
+    assert_eq!(scene.copy(thread).await, copy);
+    assert_eq!(fs::read_to_string(copy.join("a.txt")).unwrap(), "dois\n");
+    let report = scene.env.runtime.merge_thread(thread).await.unwrap();
+    assert!(!report.incomplete(), "{report:?}");
+    assert_eq!(
+        fs::read_to_string(scene.project().join("a.txt")).unwrap(),
+        "dois\n"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn work_already_merged_comes_back_in_a_new_copy_of_the_original_folder() {
+    let scene = Scene::new(isolated()).await;
+    repository(&scene.project());
+    scene.server.reply(editing("a.txt", "um\n", "dois\n"));
+    scene.server.reply(done());
+    let (thread, _) = scene.run(Prompt::text("mude")).await;
+    let copy = scene.copy(thread).await;
+    git(&copy, &["commit", "-qam", "dois"]);
+    scene.env.runtime.merge_thread(thread).await.unwrap();
+    scene.env.runtime.archive_thread(thread).await.unwrap();
+    let left = git(&scene.project(), &["branch", "--list", "trama/*"]);
+    assert!(left.trim().is_empty(), "the merged branch went: {left}");
+
+    scene.env.runtime.unarchive_thread(thread).await.unwrap();
+
+    let again = scene
+        .env
+        .runtime
+        .thread_isolation(thread)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(again.is_live());
+    assert_eq!(
+        fs::read_to_string(again.root.join("a.txt")).unwrap(),
+        "dois\n"
+    );
+    assert!(again.pieces[0].branch.is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_remount_that_fails_leaves_the_thread_local_and_keeps_the_branch() {
+    let scene = Scene::new(isolated()).await;
+    repository(&scene.project());
+    scene.server.reply(editing("a.txt", "um\n", "dois\n"));
+    scene.server.reply(done());
+    let (thread, _) = scene.run(Prompt::text("mude")).await;
+    let copy = scene.copy(thread).await;
+    scene.env.runtime.archive_thread(thread).await.unwrap();
+    fs::create_dir_all(&copy).unwrap();
+    fs::write(copy.join("in-the-way.txt"), "x\n").unwrap();
+
+    let notices = scene.env.runtime.unarchive_thread(thread).await.unwrap();
+
+    assert!(
+        notices
+            .iter()
+            .any(|notice| notice.contains("The thread stays in local.")),
+        "{notices:?}"
+    );
+    assert!(!archived(&scene, thread).await);
+    assert_eq!(
+        fs::read_to_string(copy.join("in-the-way.txt")).unwrap(),
+        "x\n"
+    );
+    let isolation = scene.env.runtime.thread_isolation(thread).await.unwrap();
+    assert!(!isolation.unwrap().is_live());
+    let branch = git(&scene.project(), &["branch", "--list", "trama/*"]);
+    assert!(!branch.trim().is_empty(), "the branch keeps the work");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_runtime_cannot_unarchive_while_the_first_mounts_the_copy() {
+    let scene = Scene::new(isolated()).await;
+    repository(&scene.project());
+    scene.server.reply(editing("a.txt", "um\n", "dois\n"));
+    scene.server.reply(done());
+    let (thread, _) = scene.run(Prompt::text("mude")).await;
+    let copy = scene.copy(thread).await;
+    scene.env.runtime.archive_thread(thread).await.unwrap();
+
+    let ready = scene.env.dir.path().join("remount-ready");
+    let release = scene.env.dir.path().join("remount-release");
+    let mut settings = isolated();
+    settings["hooks"] = json!({
+        "WorktreeCreate": [{ "hooks": [{ "type": "command", "command": format!(
+            "touch '{}'; while [ ! -f '{}' ]; do sleep 0.05; done",
+            ready.display(), release.display()
+        ) }] }],
+    });
+    fs::write(
+        scene.env.runtime.instance().settings(),
+        settings.to_string(),
+    )
+    .unwrap();
+    let other = scene
+        .env
+        .other_runtime(&scene.server, |options| {
+            options.with_machine_sampler(FakeMachine::default())
+        })
+        .await;
+    let runtime = scene.env.runtime.clone();
+    let first = tokio::spawn(async move { runtime.unarchive_thread(thread).await });
+    let ready = tokio::time::timeout(common::PATIENCE, async {
+        while !ready.is_file() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    let second = other.unarchive_thread(thread).await;
+    let still_archived = archived(&scene, thread).await;
+    fs::write(release, "continue").unwrap();
+
+    ready.expect("the first remount did not reach its hook");
+    assert!(
+        matches!(second, Err(RuntimeError::IsolationRefused { .. })),
+        "{second:?}"
+    );
+    assert!(still_archived);
+    first.await.unwrap().unwrap();
+    assert!(!archived(&scene, thread).await);
+    assert_eq!(fs::read_to_string(copy.join("a.txt")).unwrap(), "dois\n");
+    assert!(other.unarchive_thread(thread).await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unarchiving_a_local_thread_only_brings_it_back() {
+    let scene = Scene::new(json!({})).await;
+    scene.server.reply(done());
+    let (thread, _) = scene.run(Prompt::text("oi")).await;
+    scene.env.runtime.archive_thread(thread).await.unwrap();
+    assert!(archived(&scene, thread).await);
+
+    let notices = scene.env.runtime.unarchive_thread(thread).await.unwrap();
+    let again = scene.env.runtime.unarchive_thread(thread).await.unwrap();
+
+    assert!(notices.is_empty(), "{notices:?}");
+    assert!(again.is_empty(), "{again:?}");
+    assert!(!archived(&scene, thread).await);
+    assert!(
+        scene
+            .env
+            .runtime
+            .thread_isolation(thread)
+            .await
+            .unwrap()
+            .is_none()
     );
 }

@@ -8,11 +8,12 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 use trama_core::redaction::Source;
 use trama_core::{
-    Availability, CheckoutId, Clock, ContentBlock, LeaseOwnerId, ModelRef, ThreadId, Turn, TurnId,
-    WorkspaceId, WorkspaceKind,
+    Availability, Checkout, CheckoutId, Clock, ContentBlock, LeaseOwnerId, MessageId, ModelRef,
+    ThreadId, Turn, TurnId, WorkspaceId, WorkspaceKind,
 };
 use trama_db::{Db, DbError, Opened, SendNowRequest, Submitted, WorkspaceAvailability};
 
+use crate::TurnCancellation;
 use crate::agents::Agents;
 use crate::bridge::Bridge;
 use crate::claude_agent;
@@ -28,7 +29,7 @@ use crate::owner::{self, Prepared};
 use crate::prompt_submit;
 use crate::provider_turn::TurnSettings;
 use crate::providers::Providers;
-use crate::redaction::{DiskSources, WorkspacePatterns};
+use crate::redaction::DiskSources;
 use crate::references;
 use crate::secrets::Secrets;
 use crate::session::Sessions;
@@ -38,7 +39,6 @@ use crate::thread_settings::{Barred, Checks};
 use crate::thread_title::{SentModel, Titles};
 use crate::tools::ToolSet;
 use crate::transcript::Transcripts;
-use crate::turn::Cancel;
 use crate::turn_end;
 use crate::{
     CancellationToken, ChosenModel, Instance, ModelSpec, Options, Prompt, RuntimeError, Sent,
@@ -95,10 +95,11 @@ pub struct Inner {
     pub hooks: Arc<trama_hooks::Engine>,
     /// O cofre de segredos e o conjunto de redação que o banco aplica.
     pub secrets: Secrets,
-    /// Os padrões de redação do workspace de cada raiz cujos turnos o processo rodou.
-    pub redaction: WorkspacePatterns,
     /// Os valores com nome que a redação lê do disco, como os `.env*` do checkout.
     pub disk_sources: Arc<DiskSources>,
+    /// One redaction refresh at a time, so the live values only grow with the checkouts read
+    /// (#161).
+    pub redaction_refresh: tokio::sync::Mutex<()>,
     /// As variáveis do ambiente do processo, pelo seam de ambiente, para a redação (J16 d).
     pub env_vars: EnvVars,
     /// O que o JSONL de cada thread já tem (I20).
@@ -111,6 +112,16 @@ pub struct Inner {
     pub remotes: crate::environments::Remotes,
     /// O monitor do uso da máquina do processo (K26).
     pub machine: crate::machine::Machine,
+    /// The instance event channel, for every subscriber (#136).
+    pub events: crate::instance_events::InstanceEvents,
+    /// Whether the runtime keeps the requests that wait for the person open for every view (#138).
+    pub open_requests: bool,
+    /// The requests open in this runtime, when it keeps them.
+    pub requests: crate::open_requests::OpenRequests,
+    /// How many notifications a page of the Inbox brings.
+    pub inbox_page: usize,
+    /// The interactive terminals of the threads (#146).
+    pub terminals: Arc<crate::terminals::Terminals>,
 }
 
 /// O workspace aberto num diretório.
@@ -129,6 +140,10 @@ pub struct WorkspaceOpened {
 }
 
 impl Inner {
+    pub(crate) fn redactions(&self) -> trama_core::Redactions {
+        crate::redaction::current().unwrap_or_else(|| self.secrets.redactions().clone())
+    }
+
     /// O modelo do último turno da thread.
     pub async fn thread_model(&self, thread: ThreadId) -> Result<Option<ModelRef>, RuntimeError> {
         self.db
@@ -207,6 +222,8 @@ impl Runtime {
             options.keys,
             options.home.as_deref(),
         );
+        let events = crate::instance_events::InstanceEvents::default();
+        let terminals = crate::terminals::Terminals::new(options.pty_host, events.clone());
         Ok(Self {
             titles: Arc::default(),
             inner: Arc::new(Inner {
@@ -231,14 +248,19 @@ impl Runtime {
                 mcp: McpThreads::default(),
                 hooks,
                 secrets,
-                redaction: WorkspacePatterns::default(),
                 disk_sources: Arc::default(),
+                redaction_refresh: tokio::sync::Mutex::new(()),
                 env_vars: options.env_vars,
                 transcripts: Transcripts::default(),
                 sessions: Sessions::default(),
                 files: FileIndexes::new(options.file_index),
                 remotes,
                 machine: crate::machine::Machine::new(options.machine_sampler),
+                events,
+                open_requests: options.open_requests,
+                requests: crate::open_requests::OpenRequests::default(),
+                inbox_page: options.inbox_page,
+                terminals,
             }),
         })
     }
@@ -252,6 +274,24 @@ impl Runtime {
     /// A instância do runtime.
     pub fn instance(&self) -> &Instance {
         &self.inner.instance
+    }
+
+    /// The current time in the instance's local time zone.
+    pub fn local_now(&self) -> jiff::Zoned {
+        jiff::Timestamp::from_millisecond(self.inner.clock.now().as_millis())
+            .unwrap_or_else(|_| jiff::Timestamp::now())
+            .to_zoned(self.inner.time_zone.clone())
+    }
+
+    /// A new reader of the instance event channel (#136): it hears what this runtime does to the
+    /// threads from now on, beside every other reader.
+    pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<crate::InstanceEvent> {
+        self.inner.events.subscribe()
+    }
+
+    /// Every workspace of the instance, the one opened most recently first.
+    pub async fn workspaces(&self) -> Result<Vec<trama_core::Workspace>, RuntimeError> {
+        self.inner.db.run(|db| db.list_workspaces()).await
     }
 
     /// O dono com que este runtime reserva os turnos que executa (H10); cada runtime aberto tem o
@@ -377,25 +417,44 @@ impl Runtime {
         primary: Option<CheckoutId>,
         prompt: Prompt,
     ) -> Result<TurnHandle, RuntimeError> {
-        let requested = prompt.model().cloned();
-        let mode = prompt.checkout();
-        let content = prompt.into_content();
         let place = self
             .inner
             .db
             .run(move |db| {
                 let checkout = db.checkout(checkout)?;
+                if db.is_without_project(checkout.workspace_id)? {
+                    return Err(DbError::PrivateThreadCheckout {
+                        checkout: checkout.id.to_string(),
+                    });
+                }
                 let root = db.workspace_root(checkout.workspace_id)?;
                 Ok((checkout.root, root))
             })
             .await?;
-        refresh_redaction(&self.inner, checkout).await;
+        let redactions = refresh_redaction(&self.inner, checkout).await?;
+        crate::redaction::CURRENT
+            .scope(
+                redactions,
+                Box::pin(self.start_in_checkout(checkout, primary, prompt, place)),
+            )
+            .await
+    }
+
+    async fn start_in_checkout(
+        &self,
+        checkout: CheckoutId,
+        primary: Option<CheckoutId>,
+        prompt: Prompt,
+        place: (PathBuf, Option<PathBuf>),
+    ) -> Result<TurnHandle, RuntimeError> {
+        let requested = prompt.model().cloned();
+        let mode = prompt.checkout();
+        let content = prompt.into_content();
         // A thread nova ainda não tem título: o nome da cópia sai do começo do prompt (K16),
         // redigido com os segredos do checkout já lidos, para um valor do `.env` não virar nome de
         // branch nem de pasta.
         let named = self
             .inner
-            .secrets
             .redactions()
             .text(&crate::turn_end::text(&content))
             .into_owned();
@@ -420,11 +479,16 @@ impl Runtime {
             .incoming(target, &place, provider, attached, &events.0, &hook_model)
             .await?;
         let content = expanded.content;
+        let instance = Arc::clone(&self.inner);
         let turn = self
             .inner
             .db
             .run(move |db| {
                 let thread = db.create_thread_in(thread, checkout, primary, None)?;
+                instance.events.send(crate::InstanceEvent::ThreadCreated {
+                    thread: thread.id,
+                    workspace: thread.workspace_id,
+                });
                 let submitted =
                     db.submit_prompt(thread.id, content, model, thread.mutation_version)?;
                 let turn = submitted.turn();
@@ -473,6 +537,62 @@ impl Runtime {
             crate::isolation::create(&self.inner, thread, Some(named), checkout, events).await?;
         }
         Ok(())
+    }
+
+    /// The name of the copy of an empty thread of a project (#156), from the start of its first
+    /// prompt, redacted as a new thread's (K16); `None` for a thread that already has its place.
+    fn first_name(&self, found: &Found, content: &[ContentBlock]) -> Option<String> {
+        found.first.then(|| {
+            self.inner
+                .redactions()
+                .text(&crate::turn_end::text(content))
+                .into_owned()
+        })
+    }
+
+    /// Gives the empty thread of a project its isolated checkout with its first turn (#156), as
+    /// a new thread's: as the prompt asks, or as `workspace.new_thread_checkout` says.
+    async fn first_isolation(
+        &self,
+        turn: &Turn,
+        (checkout, workspace_root): (CheckoutId, Option<&Path>),
+        named: Option<&str>,
+        mode: Option<crate::CheckoutMode>,
+        events: &mpsc::UnboundedSender<crate::TurnEvent>,
+    ) -> Result<(), RuntimeError> {
+        let Some(named) = named.filter(|_| turn.index == 0) else {
+            return Ok(());
+        };
+        let isolated = async {
+            if self.checkout_mode(workspace_root, mode)? == crate::CheckoutMode::Isolated {
+                let _lease = Lease::hold(&self.inner, turn.id, CancellationToken::new()).await?;
+                Box::pin(crate::isolation::create_for_first_turn(
+                    &self.inner,
+                    (turn.thread_id, turn.id),
+                    named,
+                    checkout,
+                    events,
+                ))
+                .await?;
+            }
+            Ok(())
+        }
+        .await;
+        match isolated {
+            Err(
+                error @ RuntimeError::Db(
+                    DbError::TurnClosed { .. }
+                    | DbError::TurnLeased { .. }
+                    | DbError::LeaseLost { .. },
+                ),
+            ) => Err(error),
+            Err(error) => {
+                let notice = crate::isolation::not_isolated_notice(error);
+                let _ = events.send(crate::TurnEvent::IsolationNotice { notice });
+                Ok(())
+            }
+            Ok(()) => Ok(()),
+        }
     }
 
     /// O modo de checkout de uma thread nova no checkout: o pedido no prompt ou o da setting
@@ -560,7 +680,21 @@ impl Runtime {
         } else {
             prompt.content
         };
-        skill_command::expand(&self.inner, target, provider, content, events, model).await
+        let mut expanded =
+            skill_command::expand(&self.inner, target, provider, content, events, model).await?;
+        // The texts attached to the prompt are kept among the thread's files, and the model reads
+        // them on demand by their URI (L46).
+        let instance = self.inner.instance.clone();
+        let redactions = self.inner.redactions();
+        let content = std::mem::take(&mut expanded.content);
+        expanded.content = tokio::task::spawn_blocking(move || {
+            let mut content = content;
+            crate::attachments::keep(&instance, target.thread, &mut content, &redactions);
+            content
+        })
+        .await
+        .map_err(|_| RuntimeError::Stopped)?;
+        Ok(expanded)
     }
 
     /// O modelo que responde aos hooks `prompt` do envio à thread no modelo `model` (I16): o que o
@@ -627,7 +761,19 @@ impl Runtime {
     /// inclusive os que começarem durante a espera. Um pedido que falha não grava nada e não
     /// muda o turno. Quando o último clone do runtime sai, os pedidos em andamento param.
     pub async fn wait_titles(&self) {
-        self.titles.wait().await;
+        self.titles.wait(None).await;
+    }
+
+    /// Asks the model for a new title of the thread now ("Regenerate Title", #143), with the
+    /// model of its last turn, and keeps it with the summary, keywords and intents; returns the
+    /// title. A thread with no turn yet, or one whose agent gives its title, is refused with
+    /// [`RuntimeError::TitleNotGenerated`].
+    pub async fn regenerate_thread_title(&self, thread: ThreadId) -> Result<String, RuntimeError> {
+        crate::thread_title::regenerate(&self.inner, thread).await
+    }
+
+    pub(crate) async fn wait_title(&self, thread: ThreadId) {
+        self.titles.wait(Some(thread)).await;
     }
 
     /// Escolhe o modelo do turno e o prepara: o provider com o modelo do catálogo, ou o agente
@@ -681,7 +827,7 @@ impl Runtime {
         prepared: Prepared,
         (events, receiver): Channel,
     ) -> TurnHandle {
-        let cancel = Cancel::default();
+        let cancel = TurnCancellation::new(turn.id);
         let (thread, id) = (turn.thread_id, turn.id);
         let task = tokio::spawn(owner::run(
             self.clone(),
@@ -690,6 +836,7 @@ impl Runtime {
             cancel.clone(),
             events,
         ));
+        let receiver = crate::open_requests::between(&self.inner, thread, id, receiver);
         TurnHandle::new(thread, id, receiver, cancel, task)
     }
 
@@ -711,10 +858,26 @@ impl Runtime {
         thread: ThreadId,
         prompt: Prompt,
     ) -> Result<Sent, RuntimeError> {
-        let requested = prompt.model().cloned();
-        let content = prompt.into_content();
         let found = self.find(thread, true).await?;
-        refresh_redaction(&self.inner, found.checkout).await;
+        let redactions = refresh_redaction(&self.inner, found.checkout).await?;
+        crate::redaction::CURRENT
+            .scope(
+                redactions,
+                Box::pin(self.submit_in_checkout(thread, prompt, found)),
+            )
+            .await
+    }
+
+    async fn submit_in_checkout(
+        &self,
+        thread: ThreadId,
+        prompt: Prompt,
+        found: Found,
+    ) -> Result<Sent, RuntimeError> {
+        let requested = prompt.model().cloned();
+        let mode = prompt.checkout();
+        let content = prompt.into_content();
+        let named = self.first_name(&found, &content);
         let events = mpsc::unbounded_channel();
         self.recovered(&found, &events.0).await;
         let (attached, _) = Box::pin(references::attached(
@@ -751,12 +914,23 @@ impl Runtime {
             .await?;
         let content = with_notices(expanded.content, switched);
         let submitted = self
-            .submit(thread, content, model.clone(), (cited, checked.divergences))
+            .submit(
+                thread,
+                content,
+                model.clone(),
+                (cited, checked.divergences),
+                found.first,
+            )
             .await?;
         expanded.invocation.record(&self.inner, thread).await?;
+        let mut named = named;
         let turn = match (submitted, found.adopted) {
             (Submitted::Started { turn, .. }, _) => *turn,
-            (Submitted::Queued(_), Some(adopted)) => adopted,
+            (Submitted::Queued(_), Some(adopted)) => {
+                // Only the turn this prompt opens is the thread's first.
+                named = None;
+                adopted
+            }
             (Submitted::Queued(queued), None) => {
                 // A mensagem na fila também é um envio. O modelo só está pronto quando o turno
                 // aberto apareceu enquanto este runtime preparava o seu.
@@ -764,14 +938,32 @@ impl Runtime {
                 return Ok(Sent::Queued(queued));
             }
         };
-        // Sem o modelo pronto, o turno é o que este runtime assumiu, ou o que o prompt abriu porque
-        // o turno aberto terminou entre a leitura e o envio.
-        let prepared = match prepared {
-            Some(prepared) => prepared,
-            None => self.prepare_adopted(&turn, found.place).await?,
-        };
+        self.first_isolation(
+            &turn,
+            (found.checkout, found.place.1.as_deref()),
+            named.as_deref(),
+            mode,
+            &events.0,
+        )
+        .await?;
+        let prepared = self.ready(&turn, prepared, found.place).await?;
         self.sent(thread, turn.model.clone(), Some(&prepared));
         Ok(Sent::Started(self.spawn_with(turn, prepared, events)))
+    }
+
+    /// The model of the turn a prompt opened, prepared already, or of the turn it adopted.
+    async fn ready(
+        &self,
+        turn: &Turn,
+        prepared: Option<Prepared>,
+        place: (PathBuf, Option<PathBuf>),
+    ) -> Result<Prepared, RuntimeError> {
+        // Sem o modelo pronto, o turno é o que este runtime assumiu, ou o que o prompt abriu porque
+        // o turno aberto terminou entre a leitura e o envio.
+        match prepared {
+            Some(prepared) => Ok(prepared),
+            None => self.prepare_adopted(turn, place).await,
+        }
     }
 
     /// Envia agora (D16): cancela o turno aberto da thread, mantendo o parcial, e abre
@@ -789,10 +981,26 @@ impl Runtime {
         thread: ThreadId,
         prompt: Prompt,
     ) -> Result<TurnHandle, RuntimeError> {
-        let requested = prompt.model().cloned();
-        let content = prompt.into_content();
         let found = self.find(thread, false).await?;
-        refresh_redaction(&self.inner, found.checkout).await;
+        let redactions = refresh_redaction(&self.inner, found.checkout).await?;
+        crate::redaction::CURRENT
+            .scope(
+                redactions,
+                Box::pin(self.send_now_in_checkout(thread, prompt, found)),
+            )
+            .await
+    }
+
+    async fn send_now_in_checkout(
+        &self,
+        thread: ThreadId,
+        prompt: Prompt,
+        found: Found,
+    ) -> Result<TurnHandle, RuntimeError> {
+        let requested = prompt.model().cloned();
+        let mode = prompt.checkout();
+        let content = prompt.into_content();
+        let named = self.first_name(&found, &content);
         let (attached, _) = Box::pin(references::attached(
             &self.inner,
             Some(thread),
@@ -858,6 +1066,118 @@ impl Runtime {
         };
         self.record_cited(turn.id, cited, checked).await?;
         expanded.invocation.record(&self.inner, thread).await?;
+        self.first_isolation(
+            &turn,
+            (found.checkout, found.place.1.as_deref()),
+            named.as_deref(),
+            mode,
+            &events.0,
+        )
+        .await?;
+        self.sent(thread, turn.model.clone(), Some(&prepared));
+        Ok(self.spawn_with(turn, prepared, events))
+    }
+
+    /// Edits the person's message `message`, a prompt that opened a turn of the thread (L17): the
+    /// message and everything after it make way for a turn with the edited prompt, which this
+    /// runtime runs, as the reference's "Sending this edit will remove later messages…".
+    ///
+    /// The prompt goes through the same steps as one sent to the thread, with the model of the
+    /// thread or the one it asks for. The removal and the new turn are one write, so a refusal
+    /// leaves the thread as it was: a thread with an open turn refuses with
+    /// [`DbError::EditWhileRunning`] (the app stops the turn first), a message that did not open a
+    /// turn of the person with [`DbError::MessageNotEditable`], and a message that is gone with
+    /// [`DbError::NotFound`]. The external agent's session, which saw the removed messages, gives
+    /// way to a new one.
+    pub async fn edit_message(
+        &self,
+        thread: ThreadId,
+        message: MessageId,
+        prompt: Prompt,
+    ) -> Result<TurnHandle, RuntimeError> {
+        let found = self.find(thread, false).await?;
+        if found.open.is_some() {
+            return Err(DbError::EditWhileRunning {
+                thread: thread.to_string(),
+            }
+            .into());
+        }
+        let redactions = refresh_redaction(&self.inner, found.checkout).await?;
+        crate::redaction::CURRENT
+            .scope(
+                redactions,
+                Box::pin(self.edit_in_checkout(thread, message, prompt, found)),
+            )
+            .await
+    }
+
+    async fn edit_in_checkout(
+        &self,
+        thread: ThreadId,
+        message: MessageId,
+        prompt: Prompt,
+        found: Found,
+    ) -> Result<TurnHandle, RuntimeError> {
+        let requested = prompt.model().cloned();
+        let content = prompt.into_content();
+        let events = mpsc::unbounded_channel();
+        let (attached, _) = Box::pin(references::attached(
+            &self.inner,
+            Some(thread),
+            found.checkout,
+            &found.place,
+            content,
+        ))
+        .await?;
+        let checked =
+            Box::pin(self.preflight(found.checkout, &found.place.0, &attached.environments))
+                .await?;
+        notify(&events.0, &checked);
+        let thread_model = self.inner.thread_model(thread).await?;
+        let switch = self
+            .switching(
+                thread,
+                &found.place,
+                thread_model.as_ref(),
+                requested,
+                &events.0,
+            )
+            .await?;
+        let (model, prepared) = self
+            .prepare(found.place.clone(), thread_model, switch.requested)
+            .await?;
+        let provider = matches!(prepared, Prepared::Provider(..));
+        let target = Target {
+            thread,
+            checkout: found.checkout,
+        };
+        let hook_model = self.hook_model(thread, &found.place, &model, Some(&prepared));
+        let cited = attached.environments.clone();
+        let expanded = self
+            .incoming(
+                target,
+                &found.place,
+                provider,
+                attached,
+                &events.0,
+                &hook_model,
+            )
+            .await?;
+        let content = with_notices(expanded.content, switch.notices);
+        let edited = model.clone();
+        let (turn, _) = self
+            .inner
+            .db
+            .write(thread, move |db, version| {
+                db.edit_message(thread, message, content.clone(), edited.clone(), version)
+            })
+            .await?;
+        self.inner.agents.forget_session(thread);
+        self.inner
+            .events
+            .send(crate::InstanceEvent::ThreadChanged { thread });
+        self.record_cited(turn.id, cited, checked).await?;
+        expanded.invocation.record(&self.inner, thread).await?;
         self.sent(thread, turn.model.clone(), Some(&prepared));
         Ok(self.spawn_with(turn, prepared, events))
     }
@@ -883,9 +1203,7 @@ impl Runtime {
                     Some(turn) => !db.turn_cancel_requested(turn.id)?,
                     None => false,
                 };
-                let record = db.thread(thread)?;
-                let checkout = db.checkout(record.checkout_id)?;
-                let root = db.workspace_root(record.workspace_id)?;
+                let (checkout, root, first) = place_of(db, thread)?;
                 let open = db.open_turn(thread)?;
                 let adopted = match &open {
                     Some(turn) if took_over => db
@@ -896,6 +1214,7 @@ impl Runtime {
                 };
                 let found = Found {
                     checkout: checkout.id,
+                    first,
                     place: (checkout.root, root),
                     open,
                     adopted,
@@ -921,15 +1240,22 @@ impl Runtime {
         content: Vec<ContentBlock>,
         model: ModelRef,
         (cited, divergences): (Vec<environments::TurnEnvironment>, Vec<String>),
+        first: bool,
     ) -> Result<Submitted, RuntimeError> {
+        let owner = first.then_some(self.inner.owner);
         self.inner
             .db
             .write(thread, move |db, version| {
                 if let Some(refusal) = refusal(db, thread)? {
                     return Ok(Err(refusal));
                 }
-                let submitted =
-                    db.submit_prompt(thread, content.clone(), model.clone(), version)?;
+                let submitted = db.submit_prompt_with_owner(
+                    thread,
+                    content.clone(),
+                    model.clone(),
+                    version,
+                    owner,
+                )?;
                 match &submitted {
                     Submitted::Started { turn, .. } => {
                         environments::record(db, turn.id, &cited, &divergences)?;
@@ -1004,10 +1330,21 @@ type Channel = (
 struct Found {
     /// O checkout da thread.
     checkout: CheckoutId,
+    /// Whether it is an empty thread of a project whose first turn picks its checkout (#156).
+    first: bool,
     place: (PathBuf, Option<PathBuf>),
     open: Option<Turn>,
     adopted: Option<Turn>,
     recovered: Option<Turn>,
+}
+
+/// Where the thread works: its checkout, the root of its workspace and whether its first turn
+/// picks the checkout, as an empty thread of a project's (#156).
+fn place_of(db: &Db, thread: ThreadId) -> Result<(Checkout, Option<PathBuf>, bool), DbError> {
+    let record = db.thread(thread)?;
+    let checkout = db.checkout(record.checkout_id)?;
+    let root = db.workspace_root(record.workspace_id)?;
+    Ok((checkout, root, db.awaits_first_turn(thread)?))
 }
 
 /// Por que a thread recusa o prompt agora, se recusa: arquivada ou com o checkout indisponível,
@@ -1024,35 +1361,21 @@ fn refusal(db: &Db, id: ThreadId) -> Result<Option<RuntimeError>, DbError> {
     Ok(None)
 }
 
-/// Refaz o conjunto de redação antes de um envio ou de um turno gravar conteúdo na thread: os
-/// valores do cofre, os dos `.env*` e do `mise.toml` do checkout e dos repositórios dele, as
-/// variáveis do processo com nome de segredo, os campos de segredo dos arquivos de credencial da
-/// pasta home, e as
-/// regras das settings da instância e do workspace do checkout (J16, J18, J39). Um cofre ou
-/// settings que não se leem deixam o que não se leu como estava: o envio segue, e os segredos que
-/// não se leem também não se expandem.
-pub async fn refresh_redaction(inner: &Inner, checkout: CheckoutId) {
+/// The redaction of one checkout's turns and prompts (#161): the rules of its checkout, and the
+/// values of the runtime's live set, which this refresh brings up to date with the files of the
+/// checkout and every checkout the process read before. A turn of another checkout that runs at
+/// the same time keeps its own rules and sees the new values, so a secret of one checkout never
+/// reaches the model through the turn of the other.
+pub async fn refresh_redaction(
+    inner: &Inner,
+    checkout: CheckoutId,
+) -> Result<trama_core::Redactions, RuntimeError> {
     if let Err(error) = inner.secrets.refresh().await {
         tracing::warn!(%error, "the secret vault could not be read for redaction");
     }
-    let (dirs, workspace_root) = match inner.db.run(move |db| checkout_place(db, checkout)).await {
-        Ok(place) => place,
-        Err(error) => {
-            tracing::warn!(%error, "the checkout could not be read for redaction");
-            (Vec::new(), None)
-        }
-    };
-    let workspace_root = workspace_root.as_deref();
-    let rules = inner
-        .live_settings(workspace_root)
-        .and_then(|settings| Ok(inner.redaction.rules(&settings, workspace_root)?));
-    let rules = match rules {
-        Ok(rules) => rules,
-        Err(error) => {
-            tracing::warn!(%error, "the redaction settings could not be read");
-            return;
-        }
-    };
+    let live = inner.secrets.redactions();
+    let (dirs, workspace_root) = inner.db.run(move |db| checkout_place(db, checkout)).await?;
+    let rules = crate::redaction::rules(&inner.live_settings(workspace_root.as_deref())?)?;
     let sources = Arc::clone(&inner.disk_sources);
     let read_checkout = rules.covers(Source::Checkout);
     let home = inner
@@ -1060,6 +1383,9 @@ pub async fn refresh_redaction(inner: &Inner, checkout: CheckoutId) {
         .clone()
         .filter(|_| rules.covers(Source::CredentialFiles));
     let read_providers = inner.providers.credential_values();
+    // The values read last are written last: a refresh that read fewer checkouts does not undo
+    // one that read more.
+    let _refreshing = inner.redaction_refresh.lock().await;
     let (checkout_values, credentials, provider) = tokio::task::spawn_blocking(move || {
         let checkout = if read_checkout {
             sources.checkout(&dirs)
@@ -1070,18 +1396,19 @@ pub async fn refresh_redaction(inner: &Inner, checkout: CheckoutId) {
         (checkout, credentials, read_providers())
     })
     .await
-    .unwrap_or_default();
+    .map_err(|_| RuntimeError::Stopped)?;
     let process = if rules.covers(Source::Process) {
         crate::redaction::secret_vars(inner.env_vars.list())
     } else {
         Vec::new()
     };
-    let redactions = inner.secrets.redactions();
-    redactions.replace_source(Source::Provider, provider);
-    redactions.replace_source_files(Source::Checkout, checkout_values);
+    live.replace_source(Source::Provider, provider);
+    live.update_scoped_checkout_files(checkout_values);
+    let redactions = live.scoped();
     redactions.replace_source(Source::Process, process);
     redactions.replace_source_files(Source::CredentialFiles, credentials);
     redactions.set_rules(rules);
+    Ok(redactions)
 }
 
 /// As pastas do checkout cujos arquivos a redação lê, a raiz e a de cada repositório que uma

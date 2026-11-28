@@ -1,0 +1,82 @@
+[package]
+name = "trama-app"
+description = "The Trama desktop app, on GPUI and the Zed UI crates."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The emulator of the inline terminals (#146).
+alacritty_terminal.workspace = true
+# The fonts (IBM Plex Sans and Lilex) and icons the Zed crates look up by path.
+assets.workspace = true
+# The palette filter the `vim` crate expects to find set up.
+command_palette_hooks.workspace = true
+component.workspace = true
+# The spike's editor (#135, L24) and what it needs set up: settings, theme settings, release
+# channel, buffers and its actions.
+editor.workspace = true
+gpui.workspace = true
+# Debug builds of the Zed crates read their assets (default settings, fonts, icons) from a Zed
+# checkout at runtime; `debug-embed` embeds them, as release builds do.
+util = { workspace = true, features = ["debug-embed"] }
+# `runtime_shaders` compiles the Metal shaders when the app starts, so the build does not need
+# Xcode's Metal Toolchain, which this machine does not have.
+gpui_platform = { workspace = true, features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
+icons.workspace = true
+# The time of day a turn that waits for the usage limit resumes, in the person's zone.
+jiff.workspace = true
+language.workspace = true
+menu.workspace = true
+# The Mermaid diagrams and the formulas of the transcript (#148).
+mermaid_render.workspace = true
+quick-xml = "0.41"
+ratex-layout.workspace = true
+ratex-parser.workspace = true
+ratex-svg.workspace = true
+ratex-types.workspace = true
+release_channel.workspace = true
+semver.workspace = true
+settings.workspace = true
+syntax_theme.workspace = true
+theme.workspace = true
+theme_settings.workspace = true
+ui.workspace = true
+zed_actions.workspace = true
+# The settings file of the instance, where the sidebar keeps its width and folded groups.
+serde.workspace = true
+serde_json.workspace = true
+# The runtime runs inside the app (L02), on a tokio runtime beside GPUI's executor.
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync"] }
+tracing.workspace = true
+tree-sitter-bash.workspace = true
+tree-sitter-json.workspace = true
+tree-sitter-python.workspace = true
+tree-sitter-rust.workspace = true
+trama-core.workspace = true
+trama-runtime.workspace = true
+url.workspace = true
+# The composer's Vim mode (#154, L38), with Zed's Vim keymap.
+vim.workspace = true
+
+[dev-dependencies]
+# The provider's fake server and scripts come from the tests of trama-llm, included by path, with
+# what they need; the machine sampler comes from the tests of trama-runtime.
+base64.workspace = true
+futures-util.workspace = true
+gpui = { workspace = true, features = ["test-support"] }
+# `render_to_image` for the screenshots example.
+gpui_platform = { workspace = true, features = ["font-kit", "runtime_shaders", "test-support"] }
+image.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "rt-multi-thread", "sync", "time"] }
+tokio-tungstenite.workspace = true
+trama-core = { workspace = true, features = ["test-support"] }
+trama-db.workspace = true
+trama-llm.workspace = true
+
+[lints]
+workspace = true

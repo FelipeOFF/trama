@@ -28,7 +28,7 @@ use trama_llm::CancellationToken;
 
 use crate::agents::{self, Kind};
 use crate::children::Children;
-use crate::claude_agent::model_option;
+use crate::claude_agent::{model_option, offers};
 use crate::external_redaction::ExternalRedaction;
 use crate::lease;
 use crate::machine::MachineNotices;
@@ -52,7 +52,7 @@ pub async fn run(
     let inner = Arc::clone(&runtime.inner);
     let reply = Reply::new(inner.db.clone(), &turn);
     let children = Children::new(runtime.clone(), &turn, events.clone());
-    let redaction = ExternalRedaction::new(inner.secrets.redactions().clone());
+    let redaction = ExternalRedaction::new(inner.redactions());
     Box::pin(
         AcpTurn {
             runtime,
@@ -77,8 +77,10 @@ struct Place {
     checkout_id: CheckoutId,
     /// A pasta da sessão: a do checkout ou, num workspace virtual, a do membro principal (K34).
     checkout_root: PathBuf,
-    /// Os outros membros do workspace virtual, que vão como `additional_directories`.
+    /// Os outros membros do workspace virtual, que vão como `additional_directories`. The
+    /// projects attached to the thread (#150) go there too.
     additional: Vec<PathBuf>,
+    path_notice: String,
     setup: SessionSetup,
     binding: Option<SessionBinding>,
 }
@@ -210,7 +212,8 @@ impl AcpTurn {
             .any(|name| name == crate::environments::SERVER_NAME);
         let reached =
             crate::environments::acp_prompt(&self.inner, &self.turn, environments, carried).await?;
-        let path = crate::checkout_path::opened(&self.inner, &self.turn).await?;
+        let path = crate::checkout_path::opened(&self.inner, &self.turn, place.path_notice.clone())
+            .await?;
         let checkout =
             crate::checkout_threads::acp_opened(&self.inner, &self.turn, &self.events).await?;
         let isolated = crate::isolation::opened(&self.inner, &self.turn).await?;
@@ -274,7 +277,7 @@ impl AcpTurn {
             .cancel
             .run_until_cancelled(apply_model(&session, &self.turn.model))
             .await;
-        crate::agent_title::sync(&self.inner.db, thread, &session).await?;
+        crate::agent_title::sync(&self.inner, thread, &session).await?;
         Ok(match configured {
             Some(Ok(())) => Ok(session),
             Some(Err(failure)) => {
@@ -315,7 +318,7 @@ impl AcpTurn {
                 }
             }
             let binding = self.bind(&session).await?;
-            crate::agent_title::sync(&self.inner.db, self.turn.thread_id, &session).await?;
+            crate::agent_title::sync(&self.inner, self.turn.thread_id, &session).await?;
             self.inner
                 .agents
                 .keep_session(self.turn.thread_id, self.provider(), session);
@@ -451,7 +454,8 @@ impl AcpTurn {
                 .mcp_servers()
                 .iter()
                 .any(|name| name == crate::environments::SERVER_NAME);
-            if !(wants_server && lacks_server && agent.resumes_sessions()) {
+            let update_server = wants_server && lacks_server && agent.resumes_sessions();
+            if !update_server && session.works_in(&place.additional) {
                 return Ok(session);
             }
             // Um `session/resume` que falha, como numa falha passageira do agente, recusa o turno,
@@ -502,7 +506,8 @@ impl AcpTurn {
         if let Some(environments) = environments {
             text = format!("{text}\n\n{environments}");
         }
-        let links = references::resource_links(&text, place.checkout_id, &place.checkout_root);
+        let mut links = references::resource_links(&text, place.checkout_id, &place.checkout_root);
+        links.extend(self.image_links(transcript));
         let prompt = || {
             Prompt::new(text.clone())
                 .in_turn(self.turn.id, &earlier)
@@ -583,9 +588,7 @@ impl AcpTurn {
                 let redaction = self
                     .child_redactions
                     .entry(session_id.clone())
-                    .or_insert_with(|| {
-                        ExternalRedaction::new(self.inner.secrets.redactions().clone())
-                    });
+                    .or_insert_with(|| ExternalRedaction::new(self.inner.redactions()));
                 let mut events = redaction.apply(event);
                 // O subagente que ficou ocioso fecha o turno da filha: o que o redator dela
                 // segurava sai antes do patch que a fecha, e o redator sai de cena.
@@ -652,7 +655,7 @@ impl AcpTurn {
     fn watch_title(&self, session: &Session) {
         self.inner
             .agents
-            .watch_title(self.inner.db.clone(), self.turn.thread_id, session);
+            .watch_title(&self.inner, self.turn.thread_id, session);
     }
 
     /// Leva as mudanças que o agente fez no disco à linha do tempo montada (G04).
@@ -683,10 +686,18 @@ fn place(db: &Db, thread: ThreadId, home: Option<&Path>) -> Result<Place, DbErro
         .unwrap_or_else(|| checkout.root.clone());
     let scope = crate::virtual_workspace::thread_scope(db, thread)?;
     let start = scope.start();
+    // The projects attached to the thread (#150) join the members as additional directories.
     let additional: Vec<PathBuf> = scope
         .roots()
         .into_iter()
         .filter(|root| *root != start && scope.folders().is_virtual())
+        .chain(
+            scope
+                .attachments
+                .iter()
+                .chain(&scope.attached_members)
+                .map(|member| member.root.clone()),
+        )
         .collect();
     let mut setup = SessionSetup::new(thread, &start)
         .workspace(workspace)
@@ -698,6 +709,7 @@ fn place(db: &Db, thread: ThreadId, home: Option<&Path>) -> Result<Place, DbErro
         checkout_id: checkout.id,
         checkout_root: start,
         additional,
+        path_notice: crate::checkout_path::block(&scope),
         setup,
         binding: db.session_binding(thread)?,
     })
@@ -710,6 +722,9 @@ async fn apply_model(session: &Session, model: &ModelRef) -> Result<(), Failure>
     let Some(option) = model_option(&session.config_options()).cloned() else {
         return Ok(());
     };
+    if model == agents::CONFIGURED_MODEL && !offers(&option, model) {
+        return Ok(());
+    }
     if let ConfigValue::Select { current_value, .. } = &option.value
         && current_value == model
     {
@@ -727,6 +742,34 @@ async fn apply_model(session: &Session, model: &ModelRef) -> Result<(), Failure>
         })
 }
 
+impl AcpTurn {
+    /// The images the person sent in the turn, as `resource_link`s to their assets: the agent
+    /// reads them with its own tools (L40).
+    fn image_links(&self, transcript: &Transcript) -> Vec<trama_acp::ResourceLink> {
+        let instance = &self.inner.instance;
+        let thread = self.turn.thread_id;
+        transcript
+            .turns
+            .iter()
+            .filter(|record| record.turn.id == self.turn.id)
+            .flat_map(|record| &record.messages)
+            .filter(|message| message.role == Role::User)
+            .flat_map(|message| &message.content)
+            .filter_map(|block| match block {
+                ContentBlock::Image(image) => {
+                    let path = crate::assets::file(instance, thread, &image.asset).ok()?;
+                    let uri = url::Url::from_file_path(path).ok()?;
+                    Some(trama_acp::ResourceLink {
+                        name: image.asset.clone(),
+                        uri: uri.to_string(),
+                    })
+                }
+                _ => None,
+            })
+            .collect()
+    }
+}
+
 /// O transcript antes do turno e o texto do turno: as mensagens da pessoa nele, em ordem.
 fn split(transcript: &Transcript, turn: TurnId) -> (Vec<Message>, String) {
     let mut earlier = Vec::new();
@@ -739,6 +782,7 @@ fn split(transcript: &Transcript, turn: TurnId) -> (Vec<Message>, String) {
         for message in record.messages.iter().filter(|m| m.role == Role::User) {
             text.extend(message.content.iter().filter_map(|block| match block {
                 ContentBlock::Text { text } => Some(text.clone()),
+                ContentBlock::Attachment(attachment) => Some(attachment.as_inline_text()),
                 _ => None,
             }));
         }

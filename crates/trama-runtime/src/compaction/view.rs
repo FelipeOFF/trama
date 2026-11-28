@@ -12,7 +12,7 @@ use super::NativeApi;
 use crate::projection;
 
 /// O que abre a conversa do request no lugar das mensagens que um resumo troca.
-const SUMMARY_INTRO: &str = "This conversation was compacted to fit the context window. The \
+pub(super) const SUMMARY_INTRO: &str = "This conversation was compacted to fit the context window. The \
 summary below replaces its earlier part; continue the work from where it stopped.";
 
 /// As mensagens que o request leva e o começo compactado que vem antes delas.

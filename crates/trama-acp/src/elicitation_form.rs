@@ -1,12 +1,9 @@
-//! Os campos de uma elicitation de form (H23): o JSON Schema que o agente manda vira uma pergunta
-//! por campo, e cada resposta vira um valor do tipo do campo. Um texto com um dos `format` do
-//! schema de elicitation do MCP (`email`, `uri`, `date` e `date-time`) é conferido contra ele
-//! (I37).
+//! Fields and typed answers for ACP and MCP elicitation forms (H23, I37).
 
 use serde_json::{Number, Value};
 
 /// Um campo do formulário.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Field {
     /// O nome do campo, que volta ao agente com o valor.
     pub name: String,
@@ -17,7 +14,7 @@ pub struct Field {
     kind: Kind,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Kind {
     Text {
         min: Option<u64>,
@@ -90,6 +87,48 @@ impl Field {
                 .filter(|value| !value.is_null())
                 .cloned(),
             kind: kind(property),
+        }
+    }
+
+    /// The name shown to the person.
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    /// A field label including whether it is required and what will be used if left blank.
+    pub fn caption(&self) -> String {
+        match (&self.default, self.required) {
+            (Some(default), _) => format!("{} (default: {default})", self.title),
+            (None, true) => format!("{} (required)", self.title),
+            (None, false) => self.title.clone(),
+        }
+    }
+
+    /// The input format when the field is displayed as a text box.
+    pub const fn input_hint(&self) -> &'static str {
+        match &self.kind {
+            Kind::Text {
+                format: Some(Format::Email),
+                ..
+            } => "name@example.com",
+            Kind::Text {
+                format: Some(Format::Uri),
+                ..
+            } => "https://example.com",
+            Kind::Text {
+                format: Some(Format::Date),
+                ..
+            } => "YYYY-MM-DD",
+            Kind::Text {
+                format: Some(Format::DateTime),
+                ..
+            } => "YYYY-MM-DDThh:mm:ss±hh:mm",
+            Kind::Text { format: None, .. } => "",
+            Kind::Number { integer: true, .. } => "Enter a whole number",
+            Kind::Number { .. } => "Enter a number",
+            Kind::Boolean => "Enter yes or no",
+            Kind::Choice(_) => "Enter an option number",
+            Kind::Choices { .. } => "Enter option numbers separated by commas",
         }
     }
 
@@ -401,5 +440,5 @@ fn shown(value: &Value) -> String {
 }
 
 #[cfg(test)]
-#[path = "form_tests.rs"]
+#[path = "elicitation_form_tests.rs"]
 mod tests;

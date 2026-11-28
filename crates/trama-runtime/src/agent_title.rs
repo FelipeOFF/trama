@@ -9,6 +9,8 @@ use trama_core::external::{Patch, SessionBinding};
 use crate::CancellationToken;
 use crate::RuntimeError;
 use crate::bridge::Bridge;
+use crate::instance_events::InstanceEvents;
+use crate::{InstanceEvent, runtime::Inner};
 
 #[derive(Debug)]
 pub struct TitleTask {
@@ -17,7 +19,7 @@ pub struct TitleTask {
 }
 
 impl TitleTask {
-    pub fn watch(db: Bridge, thread: ThreadId, session: &Session) -> Self {
+    pub fn watch(db: Bridge, events: InstanceEvents, thread: ThreadId, session: &Session) -> Self {
         let binding = session.binding();
         let mut titles = session.titles();
         let cancel = CancellationToken::new();
@@ -26,7 +28,9 @@ impl TitleTask {
             loop {
                 // Marca antes de gravar: uma mudança durante a escrita exige outra passagem.
                 titles.borrow_and_update();
-                if let Err(error) = persist(&db, thread, &binding, &titles, current.clone()).await {
+                if let Err(error) =
+                    persist(&db, &events, thread, &binding, &titles, current.clone()).await
+                {
                     tracing::warn!(%thread, %error, "failed to persist the ACP session title");
                 }
                 if titles.changed().await.is_err() {
@@ -46,9 +50,10 @@ impl Drop for TitleTask {
 }
 
 /// Garante que o título já recebido está gravado antes de devolver o fim do turno.
-pub async fn sync(db: &Bridge, thread: ThreadId, session: &Session) -> Result<(), RuntimeError> {
+pub async fn sync(inner: &Inner, thread: ThreadId, session: &Session) -> Result<(), RuntimeError> {
     persist(
-        db,
+        &inner.db,
+        &inner.events,
         thread,
         &session.binding(),
         &session.titles(),
@@ -59,6 +64,7 @@ pub async fn sync(db: &Bridge, thread: ThreadId, session: &Session) -> Result<()
 
 async fn persist(
     db: &Bridge,
+    events: &InstanceEvents,
     thread: ThreadId,
     binding: &SessionBinding,
     titles: &watch::Receiver<Patch<String>>,
@@ -66,6 +72,7 @@ async fn persist(
 ) -> Result<(), RuntimeError> {
     let binding = binding.clone();
     let titles = titles.clone();
+    let events = events.clone();
     db.write(thread, move |db, version| {
         if cancel.is_cancelled() {
             return Ok(());
@@ -84,6 +91,7 @@ async fn persist(
         };
         if db.thread(thread)?.title != title {
             db.rename_thread(thread, title.as_deref(), version)?;
+            events.send(InstanceEvent::ThreadChanged { thread });
         }
         Ok(())
     })

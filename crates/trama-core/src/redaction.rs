@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, PoisonError, RwLock, Weak};
 
 use serde_json::Value;
 
@@ -28,7 +28,7 @@ pub use restore::{MAX_PLACEMENTS, Placement, Reading, Restorer, Unmatched, Unpla
 pub use stream::{ByteStream, Stream};
 
 use crate::external::ExternalBlock;
-use crate::{ChangedSetting, ContentBlock, HookNotice, Reasoning, SettingsChange};
+use crate::{Attachment, ChangedSetting, ContentBlock, HookNotice, Reasoning, SettingsChange};
 
 /// O menor valor com nome, em caracteres, que a redação troca.
 pub const MIN_LENGTH: usize = 8;
@@ -68,6 +68,8 @@ pub enum Source {
 #[derive(Clone, Default)]
 pub struct Redactions {
     state: Arc<RwLock<State>>,
+    /// The live set a scoped set reads its values from; its rules stay out.
+    live: Option<Arc<RwLock<State>>>,
 }
 
 #[derive(Default)]
@@ -78,9 +80,13 @@ struct State {
     /// cliente remoto não recebe: não redigem nada, e só dizem de onde vem um marcador.
     names: BTreeMap<Source, BTreeSet<String>>,
     rules: Arc<Rules>,
+    checkout: BTreeMap<String, Named>,
+    scopes: Vec<Weak<RwLock<Self>>>,
+    checkout_revision: u64,
 }
 
 /// O nome de um valor e o arquivo de onde ele veio, quando veio de um.
+#[derive(Clone, PartialEq, Eq)]
 struct Named {
     name: String,
     file: Option<PathBuf>,
@@ -140,6 +146,60 @@ impl Redactions {
         Self::default()
     }
 
+    /// Creates a scope with its own rules, the live vault, and the checkout values seen
+    /// from this point through the life of the scope.
+    #[must_use]
+    pub fn scoped(&self) -> Self {
+        let live = self.live.clone().unwrap_or_else(|| Arc::clone(&self.state));
+        let mut root = live.write().unwrap_or_else(PoisonError::into_inner);
+        let mut state = State::default();
+        state
+            .sources
+            .insert(Source::Checkout, root.checkout.clone());
+        let state = Arc::new(RwLock::new(state));
+        root.scopes.retain(|scope| scope.strong_count() != 0);
+        root.scopes.push(Arc::downgrade(&state));
+        drop(root);
+        Self {
+            state,
+            live: Some(live),
+        }
+    }
+
+    /// Updates the checkout values for new scopes and adds them to scopes already in use.
+    /// An active turn can still encounter a value it read before the file changed.
+    pub fn update_scoped_checkout_files(
+        &self,
+        files: impl IntoIterator<Item = (PathBuf, Vec<(String, String)>)>,
+    ) {
+        let values = named_files(files);
+        let scopes = {
+            let mut state = self.write();
+            if state.checkout == values {
+                return;
+            }
+            state.checkout = values.clone();
+            state.scopes.retain(|scope| scope.strong_count() != 0);
+            state.scopes.clone()
+        };
+        for scope in scopes.into_iter().filter_map(|scope| scope.upgrade()) {
+            let mut state = scope.write().unwrap_or_else(PoisonError::into_inner);
+            state
+                .sources
+                .entry(Source::Checkout)
+                .or_default()
+                .extend(values.clone());
+            state.checkout_revision = state.checkout_revision.wrapping_add(1);
+        }
+    }
+
+    /// The guard of the live set, for a scoped set.
+    fn live(&self) -> Option<std::sync::RwLockReadGuard<'_, State>> {
+        self.live
+            .as_ref()
+            .map(|live| live.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
     /// Troca os valores do cofre pelos segredos dados, cada um como `(nome, valor)`.
     pub fn replace_vault(&self, secrets: impl IntoIterator<Item = (String, String)>) {
         self.replace_source(Source::Vault, secrets);
@@ -169,17 +229,7 @@ impl Redactions {
         source: Source,
         files: impl IntoIterator<Item = (PathBuf, Vec<(String, String)>)>,
     ) {
-        let values = files
-            .into_iter()
-            .flat_map(|(file, values)| {
-                values.into_iter().map(move |(name, value)| {
-                    let (name, file) = (labeled(name), Some(file.clone()));
-                    (value, Named { name, file })
-                })
-            })
-            .filter(|(value, _)| long_enough(value))
-            .collect();
-        self.write().sources.insert(source, values);
+        self.write().sources.insert(source, named_files(files));
     }
 
     /// Troca os nomes sem valor da fonte pelos dados: o conjunto não redige nada com eles, mas
@@ -216,7 +266,8 @@ impl Redactions {
 
     /// Quantos valores com nome o conjunto tem, somadas as fontes.
     pub fn len(&self) -> usize {
-        self.read().sources.values().map(BTreeMap::len).sum()
+        let count = |state: &State| state.sources.values().map(BTreeMap::len).sum::<usize>();
+        count(&self.read()) + self.live().as_deref().map_or(0, count)
     }
 
     /// Se o conjunto não tem valor com nome.
@@ -243,7 +294,7 @@ impl Redactions {
     /// Um redator incremental com os valores e as regras de agora, para um texto que chega aos
     /// pedaços.
     pub fn stream(&self) -> Stream {
-        Stream::new(self.snapshot())
+        Stream::new(self.snapshot(), self.live.as_ref().map(|_| self.clone()))
     }
 
     /// Como [`Redactions::stream`], para bytes que chegam aos pedaços, como a saída de um
@@ -279,17 +330,22 @@ impl Redactions {
                     .is_some_and(|root| file.starts_with(root))
         };
         let state = self.read();
-        let near = state.sources.iter().find_map(|(source, values)| {
-            values.values().find_map(|named| {
-                let file = named.file.as_deref()?;
-                (named.name == label && !state.rules.frees(*source, label) && inside(file)).then(
-                    || Origin::Named {
-                        source: *source,
-                        file: Some(file.to_path_buf()),
-                    },
-                )
-            })
-        });
+        let live = self.live();
+        let near = state
+            .sources
+            .iter()
+            .chain(live.iter().flat_map(|live| &live.sources))
+            .find_map(|(source, values)| {
+                values.values().find_map(|named| {
+                    let file = named.file.as_deref()?;
+                    (named.name == label && !state.rules.frees(*source, label) && inside(file))
+                        .then(|| Origin::Named {
+                            source: *source,
+                            file: Some(file.to_path_buf()),
+                        })
+                })
+            });
+        drop(live);
         drop(state);
         near.or_else(|| self.origin(label))
     }
@@ -299,20 +355,26 @@ impl Redactions {
     /// conjunto não conhece.
     pub fn origin(&self, label: &str) -> Option<Origin> {
         let state = self.read();
-        let named = state
+        let live = self.live();
+        let mut named: Vec<(Source, &Named)> = state
             .sources
             .iter()
+            .chain(live.iter().flat_map(|live| &live.sources))
             .flat_map(|(source, values)| values.values().map(move |named| (*source, named)))
-            .find(|(source, named)| named.name == label && !state.rules.frees(*source, label));
-        if let Some((source, named)) = named {
+            .filter(|(source, named)| named.name == label && !state.rules.frees(*source, label))
+            .collect();
+        // By the order of the sources, the live set's and this set's together.
+        named.sort_by_key(|(source, _)| *source);
+        if let Some((source, named)) = named.first() {
             return Some(Origin::Named {
-                source,
+                source: *source,
                 file: named.file.clone(),
             });
         }
         let unvalued = state
             .names
             .iter()
+            .chain(live.iter().flat_map(|live| &live.names))
             .find(|(source, names)| names.contains(label) && !state.rules.frees(**source, label));
         if let Some((source, _)) = unvalued {
             return Some(Origin::Named {
@@ -369,17 +431,52 @@ impl Redactions {
     /// liberado, fica de fora.
     fn snapshot(&self) -> Snapshot {
         let state = self.read();
-        let rules = Arc::clone(&state.rules);
-        let values: Vec<(String, String)> = state
-            .sources
+        self.snapshot_with(&state, Arc::clone(&state.rules))
+    }
+
+    fn updated_checkout(&self, snapshot: &Snapshot) -> Option<Snapshot> {
+        let state = self.read();
+        (state.checkout_revision != snapshot.checkout_revision)
+            .then(|| self.snapshot_with(&state, Arc::clone(&snapshot.rules)))
+    }
+
+    fn snapshot_with(&self, state: &State, rules: Arc<Rules>) -> Snapshot {
+        let live = self.live();
+        let mut entries: Vec<(Source, (&String, &Named))> = live
             .iter()
+            .flat_map(|live| &live.sources)
+            .chain(&state.sources)
             .flat_map(|(source, values)| values.iter().map(move |entry| (*source, entry)))
             .filter(|(source, (_, named))| !rules.frees(*source, &named.name))
+            .collect();
+        // By the order of the sources, so a value in more than one names the same marker however
+        // the sets split them.
+        entries.sort_by_key(|(source, _)| *source);
+        let values: Vec<(String, String)> = entries
+            .into_iter()
             .map(|(_, (value, named))| (value.clone(), named.name.clone()))
             .collect();
-        drop(state);
-        Snapshot { values, rules }
+        Snapshot {
+            values,
+            rules,
+            checkout_revision: state.checkout_revision,
+        }
     }
+}
+
+fn named_files(
+    files: impl IntoIterator<Item = (PathBuf, Vec<(String, String)>)>,
+) -> BTreeMap<String, Named> {
+    files
+        .into_iter()
+        .flat_map(|(file, values)| {
+            values.into_iter().map(move |(name, value)| {
+                let (name, file) = (labeled(name), Some(file.clone()));
+                (value, Named { name, file })
+            })
+        })
+        .filter(|(value, _)| long_enough(value))
+        .collect()
 }
 
 /// O nome como rótulo de um marcador, que não tem espaço nem colchete: uma chave como `"API KEY"`
@@ -536,6 +633,7 @@ fn write<'t>(text: &'t str, found: &[Found<'_>]) -> (Cow<'t, str>, Vec<Span>) {
 struct Snapshot {
     values: Vec<(String, String)>,
     rules: Arc<Rules>,
+    checkout_revision: u64,
 }
 
 impl Snapshot {
@@ -604,10 +702,16 @@ impl Snapshot {
             ContentBlock::External(external) => self.external(external),
             ContentBlock::Hook(notice) => ContentBlock::Hook(self.hook_notice(notice)),
             ContentBlock::Settings(change) => ContentBlock::Settings(self.settings_change(change)),
+            ContentBlock::Attachment(attachment) => ContentBlock::Attachment(Attachment {
+                text: self.owned(attachment.text),
+                name: self.owned(attachment.name),
+                id: attachment.id,
+            }),
             // O evento de cache só tem nomes de tools e de seções, hashes e contagens.
             kept @ (ContentBlock::Thinking(_)
             | ContentBlock::Cache(_)
-            | ContentBlock::Machine(_)) => kept,
+            | ContentBlock::Machine(_)
+            | ContentBlock::Image(_)) => kept,
         }
     }
 

@@ -1,5 +1,5 @@
 //! O checkout isolado pelo CLI (#129, K11, K13, K14 e K19): `trama thread isolate`, `merge`,
-//! `archive` e `delete`, e `trama checkout list` e `prune`.
+//! `archive`, `unarchive` (L53) e `delete`, e `trama checkout list` e `prune`.
 //!
 //! O resultado vai ao stdout, e os avisos, ao stderr, numa linha cada, como os do `trama run`.
 
@@ -9,6 +9,10 @@ use std::io::{self, Write};
 use jiff::tz::TimeZone;
 use serde_json::{Value, json};
 use trama_core::Timestamp;
+use trama_runtime::ipc::{
+    Client,
+    wire::{ThreadOperation, ThreadOperationResult},
+};
 use trama_runtime::{CheckoutListing, Instance, PieceLabel, Pruned, Runtime, RuntimeError};
 
 use crate::args::{CheckoutArgs, CheckoutCommand, ThreadCommand};
@@ -24,11 +28,14 @@ pub async fn thread(command: ThreadCommand) -> u8 {
         }
         Err(error) => {
             let _ = writeln!(err, "erro: {error}");
-            match error {
-                RuntimeError::UnmergedWork { .. } | RuntimeError::IsolationRefused { .. } => {
-                    output::USAGE
-                }
-                _ => output::FAILED,
+            if matches!(
+                error,
+                RuntimeError::UnmergedWork { .. } | RuntimeError::IsolationRefused { .. }
+            ) || error.is_usage()
+            {
+                output::USAGE
+            } else {
+                output::FAILED
             }
         }
     }
@@ -38,10 +45,10 @@ async fn thread_execute(
     command: ThreadCommand,
     err: &mut impl Write,
 ) -> Result<(String, u8), RuntimeError> {
-    let runtime = Runtime::open(Instance::from_env()?).await?;
     let mut shown = String::new();
     let status = match command {
         ThreadCommand::Isolate { thread } => {
+            let runtime = Runtime::open(Instance::from_env()?).await?;
             let isolated = runtime.isolate_thread(thread).await?;
             notices(err, &isolated.notices);
             isolated.isolation.map_or(output::FAILED, |isolation| {
@@ -50,6 +57,7 @@ async fn thread_execute(
             })
         }
         ThreadCommand::Merge { thread } => {
+            let runtime = Runtime::open(Instance::from_env()?).await?;
             let report = runtime.merge_thread(thread).await?;
             for line in report.lines() {
                 let _ = writeln!(shown, "{line}");
@@ -60,19 +68,76 @@ async fn thread_execute(
                 output::COMPLETED
             }
         }
-        ThreadCommand::Archive { thread } => {
-            notices(err, &runtime.archive_thread(thread).await?);
-            let _ = writeln!(shown, "thread arquivada: {thread}");
-            output::COMPLETED
-        }
-        ThreadCommand::Delete { thread, discard } => {
-            runtime.delete_thread_with(thread, discard).await?;
-            let _ = writeln!(shown, "thread apagada: {thread}");
-            output::COMPLETED
-        }
         ThreadCommand::List { .. } | ThreadCommand::Show { .. } => output::USAGE,
+        other => lifecycle(other, err, &mut shown).await?,
     };
     Ok((shown, status))
+}
+
+/// Runs the command on the open app or a local runtime and formats its result.
+async fn lifecycle(
+    command: ThreadCommand,
+    err: &mut impl Write,
+    shown: &mut String,
+) -> Result<u8, RuntimeError> {
+    let (thread, operation) = match command {
+        ThreadCommand::Archive { thread } => (thread, ThreadOperation::Archive { thread }),
+        ThreadCommand::Unarchive { thread } => (thread, ThreadOperation::Unarchive { thread }),
+        ThreadCommand::Delete { thread, discard } => {
+            (thread, ThreadOperation::Delete { thread, discard })
+        }
+        ThreadCommand::Rename { thread, title } => {
+            (thread, ThreadOperation::Rename { thread, title })
+        }
+        ThreadCommand::Tags { thread } => (thread, ThreadOperation::Tags { thread }),
+        ThreadCommand::Fork { thread, through } => {
+            (thread, ThreadOperation::Fork { thread, through })
+        }
+        _ => return Ok(output::USAGE),
+    };
+    let instance = Instance::from_env()?;
+    let result = if let Some(client) = Client::connect(&instance).await {
+        client.thread_operation(operation).await?
+    } else {
+        Runtime::open(instance)
+            .await?
+            .thread_operation(operation)
+            .await?
+    };
+    show_operation(result, thread, err, shown);
+    Ok(output::COMPLETED)
+}
+
+fn show_operation(
+    result: ThreadOperationResult,
+    thread: trama_core::ThreadId,
+    err: &mut impl Write,
+    shown: &mut String,
+) {
+    match result {
+        ThreadOperationResult::Archived(warnings) => {
+            notices(err, &warnings);
+            let _ = writeln!(shown, "thread arquivada: {thread}");
+        }
+        ThreadOperationResult::Unarchived(warnings) => {
+            notices(err, &warnings);
+            let _ = writeln!(shown, "thread unarchived: {thread}");
+        }
+        ThreadOperationResult::Deleted => {
+            let _ = writeln!(shown, "thread apagada: {thread}");
+        }
+        ThreadOperationResult::Renamed => {
+            let _ = writeln!(shown, "thread renomeada: {thread}");
+        }
+        ThreadOperationResult::Tags(tags) => {
+            for tag in tags {
+                let _ = writeln!(shown, "{}  {}", tag.id, tag.name);
+            }
+        }
+        ThreadOperationResult::Forked(fork) => {
+            let _ = writeln!(shown, "{fork}");
+        }
+    }
 }
 
 fn notices(err: &mut impl Write, notices: &[String]) {

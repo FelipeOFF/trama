@@ -32,7 +32,7 @@ use crate::stream::{self, Attempt, Step};
 type Socket = WebSocketStream<reqwest::Upgraded>;
 
 /// Quanto uma conexão guardada vale sem uso, como na referência.
-const IDLE_TTL: Duration = Duration::from_secs(900);
+const IDLE_TTL: Duration = Duration::from_mins(15);
 
 /// Quanto a leitura espera sem tráfego antes de mandar um heartbeat.
 const QUIET_BEFORE_HEARTBEAT: Duration = Duration::from_secs(180);

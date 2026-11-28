@@ -29,6 +29,50 @@ pub enum RuntimeError {
     /// O checkout isolado da thread não pôde ser criado, recolhido ou mexido (#129).
     #[error("o checkout isolado da thread {thread} não mudou: {reason}")]
     IsolationRefused { thread: ThreadId, reason: String },
+    /// The thread has no project (#155): it works in a folder of the instance, with nothing to
+    /// isolate or merge.
+    #[error("thread {thread} has no project, so it has no checkout to isolate or merge")]
+    WithoutProject { thread: ThreadId },
+    /// Review forks can start from a top-level thread or a plain fork.
+    #[error("thread {thread} cannot start a review")]
+    ReviewUnavailable { thread: ThreadId },
+    /// The fork was not made (L43): its own copy of the checkout could not be created, and a fork
+    /// never shares the checkout of the thread it came from.
+    #[error(
+        "thread {thread} was not forked: the fork's isolated checkout was not created ({reason})"
+    )]
+    ForkNotIsolated { thread: ThreadId, reason: String },
+    /// The Merge button asked for a skill that is not a land skill of the thread's checkout.
+    #[error(
+        "`{name}` is not a merge skill of this thread: its frontmatter needs `metadata: {{ trama-action: land }}`"
+    )]
+    MergeSkillNotFound { name: String },
+    /// Project skill discovery was incomplete, so the built-in skill cannot be chosen yet.
+    #[error("Could not finish checking the project's merge skills. Try again.")]
+    MergeSkillDiscovery,
+    /// A land skill appeared after the Merge menu offered the built-in one.
+    #[error("The available merge skills changed. Choose Merge again to select a skill.")]
+    MergeSkillsChanged,
+    /// The fork is ready, but its first prompt was refused.
+    #[error("the fork {fork} was created, but its first prompt failed: {source}")]
+    ForkPrompt {
+        fork: ThreadId,
+        source: Box<Self>,
+        retry_text: Option<String>,
+    },
+    /// An asset of the thread, such as an image the person sent (L40), was not saved or read.
+    #[error("the asset {asset:?} of thread {thread} was not saved or read: {reason}")]
+    Asset {
+        thread: ThreadId,
+        asset: String,
+        reason: String,
+    },
+    /// The thread's title was not generated again ("Regenerate Title", #143).
+    #[error("the title of thread {thread} was not generated: {reason}")]
+    TitleNotGenerated { thread: ThreadId, reason: String },
+    /// The model did not tag the thread ("Auto-tag Thread", #145).
+    #[error("Could not auto-tag this thread: {reason}.")]
+    TagsNotApplied { thread: ThreadId, reason: String },
     /// A thread não trabalha num checkout isolado.
     #[error("a thread {thread} não tem checkout isolado")]
     NotIsolated { thread: ThreadId },
@@ -38,7 +82,13 @@ pub enum RuntimeError {
          descartaria:{}\nmescle com `trama thread merge` ou apague com --discard",
         listed(lost)
     )]
-    UnmergedWork { thread: ThreadId, lost: Vec<String> },
+    UnmergedWork {
+        thread: ThreadId,
+        lost: Vec<String>,
+        /// The fingerprint of the work listed, which [`crate::Runtime::delete_thread_seen`] takes
+        /// as the confirmation.
+        seal: crate::isolation::UnmergedSeal,
+    },
     /// A thread está arquivada e não aceita prompt até ser desarquivada (D10).
     #[error("a thread {thread} está arquivada e não aceita prompt até ser desarquivada")]
     ThreadArchived { thread: ThreadId },
@@ -59,8 +109,19 @@ pub enum RuntimeError {
     #[error(transparent)]
     AgentExecutable(#[from] RelativeExecutable),
     /// O runtime parou antes de terminar a operação, como a thread do banco que caiu.
+    /// The shell of an interactive terminal did not start (#146).
+    #[error("the terminal of thread {thread} could not start: {reason}")]
+    TerminalNotStarted { thread: ThreadId, reason: String },
+
     #[error("o runtime parou antes de terminar a operação")]
     Stopped,
+    /// The Trama app refused or failed what it was asked over its socket (#139), or went away
+    /// before the end; the text is the app's.
+    #[error("{message}")]
+    App {
+        message: String,
+        kind: crate::ipc::ErrorKind,
+    },
     /// As settings da instância ou do workspace não puderam ser lidas.
     #[error(transparent)]
     Settings(#[from] SettingsError),
@@ -79,6 +140,9 @@ pub enum RuntimeError {
         /// O motivo dos hooks que recusaram, um por linha; vazio quando nenhum disse por quê.
         reason: String,
     },
+    /// "Compact Now" did not compact the thread (#151).
+    #[error(transparent)]
+    CompactNow(#[from] crate::compaction::CompactNowRefusal),
     /// O modelo não está no catálogo do provider.
     #[error("o modelo `{model}` não está no catálogo do provider `{provider}`")]
     UnknownModel { provider: String, model: String },
@@ -212,6 +276,10 @@ impl RuntimeError {
                 | Self::Environments(_)
                 | Self::UnknownEnvironment { .. }
                 | Self::Settings(SettingsError::Malformed { .. } | SettingsError::Invalid { .. })
+                | Self::App {
+                    kind: crate::ipc::ErrorKind::Usage,
+                    ..
+                }
         )
     }
 }

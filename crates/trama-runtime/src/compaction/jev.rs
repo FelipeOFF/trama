@@ -301,6 +301,13 @@ fn to_jev(message: &Message) -> trama_jev::Message {
     let mut text = Vec::new();
     let mut tool_uses = Vec::new();
     let mut tool_results = Vec::new();
+    let attached: Vec<String> = blocks
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Attachment(attachment) => Some(attachment.as_inline_text()),
+            _ => None,
+        })
+        .collect();
     for block in blocks.iter() {
         match block {
             ContentBlock::Text { text: said } => text.push(said.as_str()),
@@ -325,9 +332,12 @@ fn to_jev(message: &Message) -> trama_jev::Message {
             | ContentBlock::Hook(_)
             | ContentBlock::Settings(_)
             | ContentBlock::Cache(_)
-            | ContentBlock::Machine(_) => {}
+            | ContentBlock::Machine(_)
+            | ContentBlock::Attachment(_)
+            | ContentBlock::Image(_) => {}
         }
     }
+    text.extend(attached.iter().map(String::as_str));
     let role = if message.role == Role::Assistant {
         trama_jev::Role::Assistant
     } else {

@@ -7,23 +7,29 @@
 //! camadas em vez de mesclá-las: os padrões do workspace se acrescentam aos da instância, e um `[]`
 //! ou um `null` no workspace não apaga os da instância.
 //!
-//! O conjunto de redação é um só no processo, e o banco o aplica a toda gravação. Num processo
-//! que roda turnos de mais de um workspace, os padrões do workspace de cada um ficam guardados e
-//! valem para todos: um trecho a mais redigido, nunca um a menos.
+//! Prompts and turns each use the redaction rules and files of their own checkout.
 
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::path::Path;
 
 use serde::Deserialize;
 use serde_json::Value;
+use trama_core::Redactions;
 use trama_core::redaction::{Allowed, Pattern, Rules, Source};
+
 use trama_remote_protocol::{PatternConfig, RedactionConfig, RedactionSources};
 
 pub use trama_tools::sources::DiskSources;
 use trama_tools::sources::is_secret_name;
 
-use crate::{Settings, SettingsError, SettingsScope};
+use crate::{Settings, SettingsError};
+
+tokio::task_local! {
+    pub(crate) static CURRENT: Redactions;
+}
+
+pub fn current() -> Option<Redactions> {
+    CURRENT.try_with(Clone::clone).ok()
+}
 
 /// Os padrões da pessoa (`redaction.patterns`).
 pub const PATTERNS_SETTING: &str = "redaction.patterns";
@@ -59,57 +65,36 @@ struct PatternSetting {
     regex: String,
 }
 
-/// Os padrões do workspace de cada raiz cujos turnos o processo rodou.
-#[derive(Debug, Default)]
-pub struct WorkspacePatterns {
-    by_root: Mutex<BTreeMap<PathBuf, Vec<Pattern>>>,
-}
-
-impl WorkspacePatterns {
-    /// As regras das settings, com os padrões do workspace desta raiz no lugar dos que ela tinha e
-    /// os das outras raízes que o processo já viu.
-    pub fn rules(&self, settings: &Settings, root: Option<&Path>) -> Result<Rules, SettingsError> {
-        let allowed = settings
-            .get::<Vec<String>>(ALLOW_SETTING)?
-            .unwrap_or_default()
-            .iter()
-            .map(|entry| {
-                entry
-                    .parse::<Allowed>()
-                    .map_err(|error| SettingsError::invalid(ALLOW_SETTING, None, error.to_string()))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let builtin = settings
-            .get::<bool>(BUILTIN_PATTERNS_SETTING)?
-            .unwrap_or(true);
-        let mut off = Vec::new();
-        for (key, source) in SOURCE_SETTINGS {
-            if !settings.get::<bool>(key)?.unwrap_or(true) {
-                off.push(source);
-            }
+/// Combines instance patterns with those of the current workspace.
+pub fn rules(settings: &Settings) -> Result<Rules, SettingsError> {
+    let allowed = settings
+        .get::<Vec<String>>(ALLOW_SETTING)?
+        .unwrap_or_default()
+        .iter()
+        .map(|entry| {
+            entry
+                .parse::<Allowed>()
+                .map_err(|error| SettingsError::invalid(ALLOW_SETTING, None, error.to_string()))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let builtin = settings
+        .get::<bool>(BUILTIN_PATTERNS_SETTING)?
+        .unwrap_or(true);
+    let mut off = Vec::new();
+    for (key, source) in SOURCE_SETTINGS {
+        if !settings.get::<bool>(key)?.unwrap_or(true) {
+            off.push(source);
         }
-        let mut instance = Vec::new();
-        let mut workspace = Vec::new();
-        for (scope, file, value) in settings.each_file(PATTERNS_SETTING) {
-            let patterns = patterns(file, value)?;
-            match scope {
-                SettingsScope::Instance => instance.extend(patterns),
-                SettingsScope::Workspace => workspace.extend(patterns),
-            }
-        }
-        let mut by_root = self.by_root.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(root) = root {
-            by_root.insert(root.to_path_buf(), workspace);
-        }
-        let workspaces: Vec<Pattern> = by_root.values().flatten().cloned().collect();
-        drop(by_root);
-        Ok(Rules::new()
-            .with_builtin(builtin)
-            .with_patterns(instance)
-            .with_patterns(workspaces)
-            .allowing(allowed)
-            .without_sources(off))
     }
+    let mut local = Vec::new();
+    for (_, file, value) in settings.each_file(PATTERNS_SETTING) {
+        local.extend(patterns(file, value)?);
+    }
+    Ok(Rules::new()
+        .with_builtin(builtin)
+        .with_patterns(local)
+        .allowing(allowed)
+        .without_sources(off))
 }
 
 /// A redação que o Trama manda ao cliente remoto no `initialize` (J28): o liga e desliga das

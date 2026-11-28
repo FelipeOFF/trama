@@ -92,6 +92,7 @@ fn uma_skill_pessoal_entra_com_o_frontmatter_e_o_corpo() {
             user_invocable: true,
             model_invocable: true,
             hooks: None,
+            action: None,
             body: "O corpo de pdf.".to_owned(),
             file: file.clone(),
             source: SkillSource::Personal,
@@ -561,4 +562,64 @@ fn uma_pasta_de_skills_que_nao_existe_nao_tem_skills_nem_problema() {
 fn as_origens_tem_o_nome_que_o_modelo_le() {
     assert_eq!(SkillSource::Personal.as_str(), "personal");
     assert_eq!(SkillSource::Project.as_str(), "project");
+}
+
+#[test]
+fn the_land_skills_are_the_ones_marked_with_trama_action_land() {
+    let fixture = Fixture::new();
+    let marked = "---\nname: ship\ndescription: Ships the changes\nmetadata:\n  trama-action: land\n---\nShip.\n";
+    Fixture::skill(&fixture.project().join(".trama/skills"), "ship", marked);
+    Fixture::skill(&fixture.agents(), "pdf", &frontmatter("pdf", "Lê PDFs"));
+
+    let catalog = fixture.catalog();
+
+    let land: Vec<&str> = catalog
+        .land_skills()
+        .map(|skill| skill.name.as_str())
+        .collect();
+    assert_eq!(land, ["ship"]);
+    assert_eq!(catalog.get("ship").unwrap().action, Some(SkillAction::Land));
+}
+
+#[test]
+fn trama_ships_its_own_land_skill() {
+    let skill = builtin_land_skill();
+
+    assert_eq!(skill.name, BUILTIN_LAND_SKILL);
+    assert_eq!(skill.source, SkillSource::Builtin);
+    assert_eq!(skill.action, Some(SkillAction::Land));
+    assert_eq!(SkillSource::Builtin.as_str(), "builtin");
+    for step in [
+        "commit",
+        "push",
+        "pull request",
+        "CI",
+        "merge_checkout",
+        "<land-result",
+    ] {
+        assert!(
+            skill.body.contains(step),
+            "the built-in skill misses {step}"
+        );
+    }
+}
+
+#[test]
+fn the_built_in_skill_lands_only_once_the_pull_request_is_merged_into_the_target() {
+    let body = builtin_land_skill().body;
+
+    for step in [
+        "gh pr merge",
+        "`landed` only when the change is on the target",
+        "the commit of the target",
+        "CI failed",
+        "conflict",
+        "the pull request was refused",
+    ] {
+        assert!(body.contains(step), "the built-in skill misses {step:?}");
+    }
+    assert!(
+        !body.contains("Do not merge the pull request yourself"),
+        "the skill merges the pull request itself (L60)"
+    );
 }

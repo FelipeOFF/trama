@@ -191,7 +191,7 @@ impl Call {
         if environments.remotes().next().is_none() {
             return Ok(ToolOutput::error(uncited()));
         }
-        crate::runtime::refresh_redaction(inner, checkout).await;
+        let redactions = crate::runtime::refresh_redaction(inner, checkout).await?;
         let settings = inner.live_settings(place.workspace_root.as_deref())?;
         let terminal = TerminalSettings::read(&settings)?;
         let context = ToolContext {
@@ -201,6 +201,8 @@ impl Call {
                 .unwrap_or_else(|| place.root.clone()),
             root: place.root.clone(),
             members: Vec::new(),
+            attached: Vec::new(),
+            attachment_files: None,
             start: None,
             external_edits: None,
             instructions: NestedInstructions::default(),
@@ -214,13 +216,18 @@ impl Call {
             settings: None,
             skills: None,
             hooks: hooks(inner, &settings, thread, &place.root),
-            redactions: inner.secrets.redactions().clone(),
+            redactions: redactions.clone(),
             environments: Arc::new(environments),
             machine: None,
             isolation: None,
         };
         let id = format!("{SERVER_NAME}-{}", id_text(id));
-        Ok(crate::tools::call_alone(tool, name, &id, input, context).await)
+        Ok(crate::redaction::CURRENT
+            .scope(
+                redactions,
+                crate::tools::call_alone(tool, name, &id, input, context),
+            )
+            .await)
     }
 }
 

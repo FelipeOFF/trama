@@ -30,7 +30,8 @@ impl Db {
 
     /// Grava o título e o que o pedido `request` gerou, se nenhum pedido mais novo da thread já
     /// gravou, e devolve a thread com o título novo. Um pedido mais antigo que o último gravado,
-    /// ou um número que nunca foi entregue, não grava nada e devolve `None`.
+    /// invalidado por um título manual, ou um número que nunca foi entregue, não grava nada
+    /// e devolve `None`.
     ///
     /// Como em [`Db::rename_thread`], um título vazio tira o título da thread.
     pub fn save_thread_metadata(
@@ -49,7 +50,8 @@ impl Db {
             let newest = tx.execute(
                 "UPDATE thread_metadata SET generated = ?2, summary = ?3, keywords_json = ?4,
                  intents_json = ?5, updated_at = ?6
-                 WHERE thread_id = ?1 AND generated < ?2 AND requested >= ?2",
+                 WHERE thread_id = ?1 AND generated < ?2 AND requested >= ?2
+                   AND title_invalidated_through < ?2",
                 params![
                     thread.as_bytes(),
                     saturated(request),

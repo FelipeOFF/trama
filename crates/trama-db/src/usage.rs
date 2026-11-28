@@ -47,6 +47,24 @@ pub struct RequestRound {
     pub index: u32,
 }
 
+pub fn latest_conversation(
+    conn: &Connection,
+    thread: ThreadId,
+) -> Result<Option<RequestUsage>, DbError> {
+    conn.query_row(
+        "SELECT thread_id, turn_id, round, attempt, purpose, access_provider, model_provider,
+         model, input_tokens, output_tokens, cache_read_tokens, cache_write_5m_tokens,
+         cache_write_1h_tokens, pricing_tier, requested_ttl, requested_at, local_day
+         FROM request_usage WHERE thread_id = ?1 AND purpose = 'conversation'
+         ORDER BY requested_at DESC, id DESC LIMIT 1",
+        [thread.as_bytes()],
+        read_request,
+    )
+    .optional()?
+    .map(RawRequest::into_request)
+    .transpose()
+}
+
 /// Uma linha da tabela diária: o uso somado de um dia, provider de acesso, provider do modelo,
 /// modelo, propósito, faixa e moeda.
 #[derive(Debug, Clone, PartialEq)]

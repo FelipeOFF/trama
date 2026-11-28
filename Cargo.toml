@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/trama-acp",
+    "crates/trama-app",
     "crates/trama-cli",
     "crates/trama-core",
     "crates/trama-db",
@@ -22,12 +23,42 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.90"
-license = "MIT OR Apache-2.0"
+rust-version = "1.98.1"
+license = "GPL-3.0-or-later"
 repository = "https://github.com/FelipeOFF/trama"
 publish = false
 
 [workspace.dependencies]
+# The emulator of the app's inline terminals (#146), the revision of Zed's fork that Zed v1.29.3
+# pins, already in the graph through Zed's `terminal`.
+alacritty_terminal = { git = "https://github.com/zed-industries/alacritty", rev = "4c129667ce56611becdc82de6e28218c80e2e88f" }
+# Zed v1.29.3 (L01, L33): GPUI and the Zed UI crates come from the Zed repository, pinned to the
+# full commit of the tag. They are not published on crates.io at this version.
+assets = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
+# The palette filter the `vim` crate updates when Vim mode turns on or off (#154).
+command_palette_hooks = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
+component = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
+editor = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
+# As in the Zed workspace: the platform features come through `gpui_platform`.
+gpui = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7", default-features = false }
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
+icons = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
+language = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
+menu = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
+# The transcript's Mermaid diagrams (#148, L36): Zed's crate over `merman` (MIT OR Apache-2.0),
+# which draws them to SVG in the theme's colors, as the reference does. It enables merman's
+# Cytoscape layout only, not the EPL-2.0 ELK one.
+mermaid_render = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
+release_channel = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
+settings = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
+syntax_theme = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
+theme = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
+theme_settings = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
+ui = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
+util = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
+# The composer's Vim mode (#154, L38): Zed's Vim over Zed's editor.
+vim = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
+zed_actions = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
 trama-acp = { path = "crates/trama-acp" }
 trama-core = { path = "crates/trama-core" }
 trama-db = { path = "crates/trama-db" }
@@ -61,8 +92,16 @@ http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 ignore = "0.4"
+# The PNG files of the app's screenshots script.
+image = { version = "0.25", default-features = false, features = ["png"] }
 indexmap = { version = "2", features = ["serde"] }
 jiff = "0.2"
+# The transcript's formulas (#148, L36), as the reference: RaTeX (MIT) parses and lays out the
+# LaTeX, and draws it to SVG with the embedded KaTeX fonts.
+ratex-layout = "0.1.16"
+ratex-parser = "0.1.16"
+ratex-svg = { version = "0.1.16", features = ["embed-fonts"] }
+ratex-types = "0.1.16"
 # Confere os argumentos de uma tool MCP contra o schema dela (I33), sem buscar `$ref` fora dele.
 jsonschema = { version = "0.61", default-features = false }
 # A chave de cifra das credenciais fora do macOS: a API dos stores do sistema e os stores do
@@ -76,7 +115,7 @@ regex = "1"
 regex-automata = { version = "0.4", default-features = false, features = ["std", "syntax", "hybrid", "nfa-thompson"] }
 regex-syntax = "0.8"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "system-proxy"] }
-rusqlite = { version = "0.43", features = ["bundled"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
 rustix = { version = "1", features = ["process"] }
 # O SDK oficial do MCP (I30), fixado como o `agent-client-protocol`: a troca de versão é uma tarefa
 # própria, com os testes de contrato. O cliente fala stdio e Streamable HTTP pelo `reqwest` com o
@@ -98,6 +137,12 @@ tar = { version = "0.4", default-features = false }
 tempfile = "3"
 thiserror = "2"
 tokio = "1"
+# The grammars that color the code blocks of the transcript (#137), at the versions of Zed v1.29.3,
+# with the highlight queries each one ships.
+tree-sitter-bash = "0.25.1"
+tree-sitter-json = "0.24.8"
+tree-sitter-python = "0.25.0"
+tree-sitter-rust = "0.24.2"
 # A tabela `[env]` do `mise.toml` do checkout, que a redação lê (J16 c).
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
@@ -157,3 +202,11 @@ literal_string_with_formatting_args = "allow"
 [profile.dev.package."*"]
 opt-level = 3
 debug = false
+
+# The `[patch]` entries of the Zed workspace at v1.29.3 for crates that the Zed crates above pull
+# in. Cargo ignores the patches of a git dependency's own workspace, so they are repeated here.
+[patch.crates-io]
+# One `tree_sitter_language::LanguageFn` for the crates.io grammars and the git tree-sitter.
+tree-sitter-language = { git = "https://github.com/tree-sitter/tree-sitter", rev = "803c6ebaac27d69e1808b45058482e868d073ceb" }
+async-process = { git = "https://github.com/zed-industries/async-process.git", rev = "0b6d6713570af61806e1e5cb40e0f757cb93fd9d" }
+async-task = { git = "https://github.com/zed-industries/async-task.git", rev = "015845a19fc31752c02367567d3b8900a406f9da" }

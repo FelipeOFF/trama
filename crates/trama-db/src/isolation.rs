@@ -9,7 +9,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, ToSql, Transaction, params};
-use trama_core::{CheckoutId, FileId, ThreadId, TimelineId, Timestamp};
+use trama_core::{CheckoutId, FileId, LeaseOwnerId, ThreadId, TimelineId, Timestamp, TurnId};
 use trama_sync::{Content, Heads};
 
 use crate::stored::unknown;
@@ -84,6 +84,20 @@ impl Isolation {
     pub const fn is_live(&self) -> bool {
         self.removed_at.is_none()
     }
+}
+
+/// The family being deleted and the isolated checkouts to inspect before deleting it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct FamilyIsolations {
+    pub threads: Vec<ThreadId>,
+    pub checkouts: Vec<(Isolation, Option<Timestamp>)>,
+}
+
+/// Unmerged timeline pieces and the heads of both sides in the same read snapshot.
+#[derive(Debug)]
+pub struct UnmergedTimelines {
+    pub pending: HashMap<ThreadId, BTreeSet<String>>,
+    pub heads: HashMap<TimelineId, Vec<u8>>,
 }
 
 /// Uma peça a gravar.
@@ -242,6 +256,122 @@ fn drop_checkouts_in(tx: &Transaction<'_>, checkouts: &[CheckoutId]) -> Result<(
     Ok(())
 }
 
+pub fn timeline_heads_in(
+    tx: &Transaction<'_>,
+    timelines: &[TimelineId],
+) -> Result<HashMap<TimelineId, Vec<u8>>, DbError> {
+    let ids: Vec<&[u8; 16]> = timelines.iter().map(TimelineId::as_bytes).collect();
+    let values: Vec<&dyn ToSql> = ids.iter().map(|id| id as &dyn ToSql).collect();
+    batch::select(
+        tx,
+        "SELECT id, heads FROM timelines WHERE id IN ({list})",
+        &[],
+        &values,
+        |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?)),
+    )?
+    .into_iter()
+    .map(|(id, heads)| Ok((TimelineId::from_bytes(&id)?, heads)))
+    .collect()
+}
+
+pub fn family_isolations_in(
+    tx: &Transaction<'_>,
+    thread: ThreadId,
+) -> Result<FamilyIsolations, DbError> {
+    load_thread(tx, thread)?;
+    let threads = crate::threads::family(tx, thread)?;
+    let ids: Vec<&[u8; 16]> = threads.iter().map(ThreadId::as_bytes).collect();
+    let values: Vec<&dyn ToSql> = ids.iter().map(|id| id as &dyn ToSql).collect();
+    crate::threads::check_family_idle(tx, &values)?;
+    let rows = batch::select(
+        tx,
+        "SELECT thread_id, origin_checkout_id, root_path, thread_isolations.created_at,
+                removed_at, last_prompted_at
+         FROM thread_isolations JOIN threads ON threads.id = thread_id
+         WHERE thread_id IN ({list})",
+        &[],
+        &values,
+        |row| {
+            Ok((
+                row.get::<_, Vec<u8>>(0)?,
+                row.get::<_, Vec<u8>>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, Option<i64>>(4)?,
+                row.get::<_, Option<i64>>(5)?,
+            ))
+        },
+    )?;
+    let mut pieces = pieces_of(tx, &threads)?;
+    let mut by_thread = HashMap::new();
+    for (id, origin, root, created_at, removed_at, prompted) in rows {
+        let id = ThreadId::from_bytes(&id)?;
+        let isolation = Isolation {
+            thread: id,
+            origin: CheckoutId::from_bytes(&origin)?,
+            root: PathBuf::from(root),
+            pieces: pieces.remove(&id).unwrap_or_default(),
+            created_at: Timestamp::from_millis(created_at),
+            removed_at: removed_at.map(Timestamp::from_millis),
+        };
+        by_thread.insert(id, (isolation, prompted.map(Timestamp::from_millis)));
+    }
+    let checkouts = threads
+        .iter()
+        .filter_map(|id| by_thread.remove(id))
+        .collect();
+    Ok(FamilyIsolations { threads, checkouts })
+}
+
+pub fn discard_family_checkouts(
+    tx: &Transaction<'_>,
+    family: &FamilyIsolations,
+) -> Result<(), DbError> {
+    let pieces = || family.checkouts.iter().flat_map(|(copy, _)| &copy.pieces);
+    let checkouts: Vec<_> = pieces().filter_map(|piece| piece.checkout).collect();
+    drop_checkouts_in(tx, &checkouts)?;
+
+    let timelines: Vec<_> = pieces()
+        .filter_map(|piece| piece.timeline.as_ref())
+        .collect();
+    let values: Vec<&dyn ToSql> = timelines
+        .iter()
+        .map(|id| id.as_bytes() as &dyn ToSql)
+        .collect();
+    batch::execute(
+        tx,
+        "UPDATE timelines SET archived = 1 WHERE id IN ({list})
+         AND NOT EXISTS (SELECT 1 FROM mounts WHERE mounts.timeline_id = timelines.id)",
+        &[],
+        &values,
+    )?;
+    Ok(())
+}
+
+enum CopyTarget {
+    Existing,
+    Remount,
+    FirstTurn(TurnId, LeaseOwnerId),
+}
+
+fn check_turn_lease(
+    tx: &Transaction<'_>,
+    turn: TurnId,
+    owner: LeaseOwnerId,
+    now: Timestamp,
+) -> Result<(), DbError> {
+    let open = crate::turns::load_turn(tx, turn)?.state.is_open();
+    let leased = crate::leases::lease_of(tx, turn)?
+        .is_some_and(|lease| lease.owner == owner && lease.expires_at >= now);
+    if open && leased {
+        Ok(())
+    } else {
+        Err(DbError::LeaseLost {
+            turn: turn.to_string(),
+        })
+    }
+}
+
 impl Db {
     /// Grava o checkout isolado da thread: o checkout de origem, a pasta da cópia e as peças. Com
     /// `works_in`, a thread passa a trabalhar nesse checkout, a raiz da cópia; sem ele, como na
@@ -257,10 +387,65 @@ impl Db {
         works_in: Option<CheckoutId>,
         new: &[NewPiece],
     ) -> Result<Isolation, DbError> {
+        self.record_copy(thread, origin, root, works_in, new, CopyTarget::Existing)
+    }
+
+    /// Records a remounted checkout and makes its thread visible in the same write.
+    pub fn record_remounted_isolation(
+        &mut self,
+        thread: ThreadId,
+        origin: CheckoutId,
+        root: &Path,
+        works_in: Option<CheckoutId>,
+        new: &[NewPiece],
+    ) -> Result<Isolation, DbError> {
+        self.record_copy(thread, origin, root, works_in, new, CopyTarget::Remount)
+    }
+
+    /// Publishes the first turn's copy while the turn still belongs to its executor.
+    pub fn record_first_turn_isolation(
+        &mut self,
+        (turn, owner): (TurnId, LeaseOwnerId),
+        origin: CheckoutId,
+        root: &Path,
+        works_in: Option<CheckoutId>,
+        new: &[NewPiece],
+    ) -> Result<Isolation, DbError> {
+        let thread = self.turn(turn)?.thread_id;
+        self.record_copy(
+            thread,
+            origin,
+            root,
+            works_in,
+            new,
+            CopyTarget::FirstTurn(turn, owner),
+        )
+    }
+
+    fn record_copy(
+        &mut self,
+        thread: ThreadId,
+        origin: CheckoutId,
+        root: &Path,
+        works_in: Option<CheckoutId>,
+        new: &[NewPiece],
+        target: CopyTarget,
+    ) -> Result<Isolation, DbError> {
         let root = crate::workspaces::path_text(root)?.to_owned();
         self.write(|tx, clock| {
-            load_thread(tx, thread)?;
-            let now = clock.now().as_millis();
+            let found = load_thread(tx, thread)?;
+            let now = clock.now();
+            if let CopyTarget::FirstTurn(turn, owner) = target {
+                check_turn_lease(tx, turn, owner, now)?;
+            }
+            if matches!(target, CopyTarget::Remount) {
+                crate::threads::claim_version(tx, thread, found.mutation_version, now)?;
+                tx.execute(
+                    "UPDATE threads SET archived = 0 WHERE id = ?1",
+                    [thread.as_bytes()],
+                )?;
+            }
+            let now = now.as_millis();
             if let Some(checkout) = works_in {
                 tx.execute(
                     "UPDATE threads SET checkout_id = ?2 WHERE id = ?1",
@@ -279,6 +464,7 @@ impl Db {
                 params![thread.as_bytes(), origin.as_bytes(), root, now],
             )?;
             insert_pieces(tx, thread, new, now)?;
+            crate::fork::publish(tx, thread)?;
             isolation_of(tx, thread)?.ok_or_else(|| DbError::NotFound {
                 entity: "checkout isolado",
                 id: thread.to_string(),
@@ -338,6 +524,13 @@ impl Db {
     /// O checkout isolado da thread, vivo ou recolhido, se ela já teve um.
     pub fn isolation(&self, thread: ThreadId) -> Result<Option<Isolation>, DbError> {
         self.read(|tx| isolation_of(tx, thread))
+    }
+
+    /// The isolated checkouts, live or removed, of the thread and of the threads deleting it
+    /// takes along, such as its forks (#142), each with the last prompt of its thread; the
+    /// thread's own first.
+    pub fn family_isolations(&self, thread: ThreadId) -> Result<FamilyIsolations, DbError> {
+        self.read(|tx| family_isolations_in(tx, thread))
     }
 
     /// Os checkouts isolados vivos de todas as threads da instância, do mais antigo para o mais
@@ -482,18 +675,27 @@ impl Db {
         })
     }
 
-    /// Os rótulos das peças sem git de cada thread cuja linha do tempo tem edições que a origem
-    /// ainda não tem, pela thread, numa leitura só das linhas do tempo e dos heads.
+    /// Os rótulos das peças sem git que têm trabalho fora da origem, por thread.
     pub fn timelines_unmerged(
         &self,
         threads: &[ThreadId],
     ) -> Result<HashMap<ThreadId, BTreeSet<String>>, DbError> {
+        self.inspect_unmerged_timelines(threads)
+            .map(|state| state.pending)
+    }
+
+    /// Reads the losses and the heads together so deletion can recheck the same state.
+    pub fn inspect_unmerged_timelines(
+        &self,
+        threads: &[ThreadId],
+    ) -> Result<UnmergedTimelines, DbError> {
         let ids: Vec<&[u8; 16]> = threads.iter().map(ThreadId::as_bytes).collect();
         let values: Vec<&dyn ToSql> = ids.iter().map(|id| id as &dyn ToSql).collect();
         self.read(|tx| {
             let rows = batch::select(
                 tx,
-                "SELECT ic.thread_id, ic.label, fork.tree_id, fork.heads, origin.heads
+                "SELECT ic.thread_id, ic.label, fork.tree_id, fork.heads, origin.heads,
+                        fork.id, origin.id
                  FROM isolated_checkouts ic
                  JOIN timelines fork ON fork.id = ic.timeline_id
                  JOIN mounts m ON m.checkout_id = ic.origin_checkout_id
@@ -508,28 +710,33 @@ impl Db {
                         row.get::<_, Vec<u8>>(2)?,
                         row.get::<_, Vec<u8>>(3)?,
                         row.get::<_, Vec<u8>>(4)?,
+                        row.get::<_, Vec<u8>>(5)?,
+                        row.get::<_, Vec<u8>>(6)?,
                     ))
                 },
             )?;
             let actor = trees::actor(tx)?;
             let mut documents: HashMap<Vec<u8>, trama_sync::Tree> = HashMap::new();
             let mut pending: HashMap<ThreadId, BTreeSet<String>> = HashMap::new();
-            for (thread, label, tree, fork, origin) in rows {
+            let mut heads = HashMap::new();
+            for (thread, label, tree, fork, origin, fork_id, origin_id) in rows {
                 if !documents.contains_key(&tree) {
                     let id = trama_core::TreeId::from_bytes(&tree)?;
                     documents.insert(tree.clone(), trees::load(tx, id, actor)?);
                 }
                 let document = &documents[&tree];
-                let (fork, origin) = (Heads::from_bytes(&fork)?, Heads::from_bytes(&origin)?);
-                let union = document.union(&origin, &fork)?;
-                if !document.same_state(&union, &origin)? {
+                let origin_state = Heads::from_bytes(&origin)?;
+                let union = document.union(&origin_state, &Heads::from_bytes(&fork)?)?;
+                heads.insert(TimelineId::from_bytes(&fork_id)?, fork);
+                heads.insert(TimelineId::from_bytes(&origin_id)?, origin);
+                if !document.same_state(&union, &origin_state)? {
                     pending
                         .entry(ThreadId::from_bytes(&thread)?)
                         .or_default()
                         .insert(label);
                 }
             }
-            Ok(pending)
+            Ok(UnmergedTimelines { pending, heads })
         })
     }
 
@@ -732,10 +939,23 @@ fn insert_pieces(
         .collect();
     batch::rows(
         tx,
-        "INSERT OR REPLACE INTO isolated_checkouts
+        "INSERT INTO isolated_checkouts
              (thread_id, origin_checkout_id, checkout_id, label, root_path, kind, branch,
               timeline_id, fork_mark, origin_mark, created_at, removed_at)
-         VALUES {rows}",
+         VALUES {rows}
+         ON CONFLICT (thread_id, label) DO UPDATE SET
+             origin_checkout_id = excluded.origin_checkout_id,
+             checkout_id = excluded.checkout_id,
+             root_path = excluded.root_path,
+             kind = excluded.kind,
+             branch = excluded.branch,
+             timeline_id = excluded.timeline_id,
+             fork_mark = CASE WHEN isolated_checkouts.timeline_id = excluded.timeline_id
+                 THEN isolated_checkouts.fork_mark ELSE excluded.fork_mark END,
+             origin_mark = CASE WHEN isolated_checkouts.timeline_id = excluded.timeline_id
+                 THEN isolated_checkouts.origin_mark ELSE excluded.origin_mark END,
+             created_at = excluded.created_at,
+             removed_at = excluded.removed_at",
         &rows,
     )
 }

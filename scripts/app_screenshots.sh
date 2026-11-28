@@ -1,0 +1,57 @@
+#!/bin/sh
+# Takes the screenshots of the desktop app for the review (L21): the empty center with the τ, the
+# sidebar with a thread open on its transcript and grouped actions (image 3), the composer with a
+# draft (image 8), its pasted image folded under "image ⌄" and a large paste kept as an
+# attachment (#140), a permission request as a card in the transcript, a turn waiting for the
+# usage limit (#138), the thread without a project (#155): the "New Thread in" menu with
+# "No Project" and the open thread, whose bar shows no checkout, and an earlier prompt edited in
+# place, with the warning that sending removes the later messages (#141), and the fork (#142): the
+# send menu with "Send to Fork", the transcript's menu with "Fork Thread" and "Start Review", and
+# the fork open below the thread it came from, in its own copy of the checkout and with the
+# introduction "This fork is isolated from its parent thread" (L43), and the thread's context menu
+# in the sidebar (#143): its items, "Copy Options", a thread renamed in its row, the "Pinned" and
+# "Bookmarks" sections with a merge indicator, "Thread Details" and the confirmation of "Delete",
+# and the sidebar's groupings (#144): the filter menu, the "Unread" section, the grouping by time
+# and by state, the limit per project with "Show more" and a thread dragged to a new place, and the
+# child threads (L53): the limit of children under a parent with its own "Show more", and the menu
+# of an archived thread with "Unarchive", and the tags (#145): the dots in the rows, the thread's
+# menu with the color shortcuts and "More Tags…", the menu with the favorite tags (#158), the tag
+# manager and its editor, "Show Tag Names" and the grouping by tag, and the local Inbox (#152): the
+# open request, a turn that finished and
+# one that failed and the fork (L59), under "All" and under "Unread", and "New Thread in" (#156):
+# the menu with the projects and "No Project", the project's menu with "New Thread in…" and the
+# empty thread it opens in the project, and the inline terminal (#146): a shell in the
+# transcript, then in the background with the composer bar's "Running Terminals" menu and the
+# count in the sidebar, and the composer's prefixes (#147): the `@` picker with the checkout's
+# files, the terminals and the skills, and the `/` picker with the commands and the skills, and
+# the drawn blocks of the transcript (#148): a Mermaid diagram and a display formula, the diagram
+# under its "Source" tab, and a diagram and a formula that do not draw, shown as code, and the
+# Destaques (#149): the right-side drawer with the empty Highlights panel, the transcript's menu
+# with "Highlight Selection", the note of a new highlight, the panel with the thread's highlights
+# tinted in the transcript, and a highlight the panel jumped to, and "Add Project to Thread"
+# (#150): the menu of the bar's folder button and the bar with the project attached, and the
+# composer bar's controls (#151): the ring's menu with the context breakdown and the model
+# selector with the catalog, without the runner selector (L64), and the Merge button
+# (#153): its menu with the built-in skill and "Create Merge Skill", the land thread that ran it and
+# the thread it came from with the `<land-result>` in its transcript and its row, and the
+# composer's Vim mode (#154): a draft in normal mode, a word selected in visual mode and a line
+# opened with `o` in insert mode, and the final fixes of the M6a (#159) in the screens above:
+# the filter menu with a row per limit, the `/` picker with /compact, /add-project and
+# /change-model, and the bar without the runner selector, from
+# sample data in a temporary instance (never
+# ~/.trama). The request comes from a turn on a local
+# fake provider, with no network.
+#
+# Usage: scripts/app_screenshots.sh [output directory]
+# The default directory is target/screenshots. The renderer is GPUI's, off screen, so the
+# screenshots have no window chrome (traffic lights and shadow) and need no screen recording
+# permission.
+set -eu
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+out=${1:-"$root/target/screenshots"}
+mkdir -p "$out"
+out=$(cd "$out" && pwd)
+
+cd "$root"
+cargo run --quiet -p trama-app --example screenshots -- "$out"

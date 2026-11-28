@@ -65,6 +65,48 @@ const fn completed(state: &TurnState) -> bool {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_live_acp_session_is_resumed_when_its_attached_directories_change() {
+    let server = TestServer::start().await;
+    let resume = |script: Script| {
+        script
+            .expect("session/resume")
+            .reply(json!({"configOptions": [model_option("default")]}))
+            .accept_prompt()
+            .idle("sess-1", "end_turn")
+    };
+    let fake = FakeAgent::new([resume(resume(first_turn()))]);
+    let env = Env::with_agent(&server, &fake).await;
+    let handle = start(&env, claude("Oi")).await;
+    let thread = handle.thread();
+    finish(handle).await;
+    let extra = std::fs::canonicalize(env.dir.path()).unwrap().join("docs");
+    std::fs::create_dir(&extra).unwrap();
+    env.runtime
+        .attach_project(thread, &extra, None)
+        .await
+        .unwrap();
+    let (_, attached) = finish(prompt(&env.runtime, thread, "Leia docs").await).await;
+    assert!(completed(&attached.turn.state));
+    assert!(env.runtime.detach_project(thread, "docs").await.unwrap());
+    let (_, detached) = finish(prompt(&env.runtime, thread, "Continue").await).await;
+    assert!(completed(&detached.turn.state));
+
+    let resumed = fake.params("session/resume");
+    assert_eq!(resumed.len(), 2);
+    assert_eq!(resumed[0]["additionalDirectories"], json!([extra]));
+    assert!(
+        resumed[1]["additionalDirectories"]
+            .as_array()
+            .is_none_or(Vec::is_empty)
+    );
+    assert_eq!(
+        resumed[0]["cwd"],
+        json!(std::fs::canonicalize(env.project()).unwrap())
+    );
+    assert_eq!(resumed[1]["cwd"], resumed[0]["cwd"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_next_turn_of_the_thread_goes_to_its_open_session() {
     let server = TestServer::start().await;
     let fake = FakeAgent::new([first_turn().accept_prompt().idle("sess-1", "end_turn")]);

@@ -1,6 +1,7 @@
 //! Os eventos externos e como cada um muda os blocos do turno.
 
 use super::{SessionId, TerminalId, ToolCallId};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
 
@@ -13,7 +14,7 @@ use super::{
 use crate::ContentBlock;
 
 /// Uma atualização de um agente externo, já no formato do Trama.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ExternalEvent {
     /// Um pedaço de mensagem, que se junta à mensagem do mesmo id.
     MessageChunk {
@@ -80,7 +81,7 @@ pub enum ExternalEvent {
 }
 
 /// A mudança de um campo num patch do agente.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Patch<T> {
     /// O campo não veio: fica como está.
     #[default]
@@ -102,7 +103,7 @@ impl<T> Patch<T> {
 }
 
 /// O patch de um card de tool call. Card novo começa nos valores padrão do protocolo.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolCallPatch {
     pub tool_call_id: ToolCallId,
     pub name: Patch<String>,
@@ -134,7 +135,7 @@ impl ToolCallPatch {
 }
 
 /// O patch de um terminal do agente.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalPatch {
     pub terminal_id: TerminalId,
     pub command: Patch<String>,
@@ -160,7 +161,7 @@ impl TerminalPatch {
 }
 
 /// O patch de uma compactação. O status vem sempre.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CompactionPatch {
     pub compaction_id: String,
     pub status: CompactionStatus,
@@ -170,7 +171,7 @@ pub struct CompactionPatch {
 }
 
 /// O patch de um subagente.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubagentPatch {
     pub session_id: SessionId,
     pub title: Patch<String>,
@@ -195,7 +196,7 @@ impl SubagentPatch {
 }
 
 /// O patch de uma mensagem entre sessões.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionMessagePatch {
     pub message_id: String,
     pub sender_session_id: Patch<SessionId>,

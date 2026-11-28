@@ -11,6 +11,7 @@
 pub mod agent;
 #[path = "../../../trama-llm/tests/common/anthropic.rs"]
 pub mod anthropic;
+pub mod app;
 #[path = "../../../trama-llm/tests/common/copilot.rs"]
 pub mod copilot;
 #[path = "../../../trama-environments/tests/common/fakes.rs"]

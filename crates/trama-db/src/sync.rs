@@ -25,7 +25,8 @@ pub struct Synced {
 }
 
 /// Um aviso do sync do checkout.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SyncWarning {
     /// O checkout não aceita escrita: o sync só importou do disco, e o que mudar na linha do
     /// tempo espera até o diretório aceitar escrita de novo.
@@ -48,6 +49,7 @@ pub enum SyncWarning {
         checkout: CheckoutId,
         /// O caminho relativo à raiz do checkout.
         path: PathBuf,
+        #[serde(with = "postpone_reason")]
         reason: PostponeReason,
     },
     /// O sync do checkout de um repositório interno, ou de outro checkout dentro da raiz, que o sync
@@ -621,4 +623,24 @@ fn apply_import(
         changes.push(commit.change);
     }
     Ok((disk_after, changes))
+}
+
+/// The reason a path waits for the next sync, as its text: the serializable form of a sync
+/// warning keeps what the person reads, and comes back as [`PostponeReason::Failed`].
+mod postpone_reason {
+    use serde::{Deserialize, Deserializer, Serializer};
+    use trama_sync::PostponeReason;
+
+    pub fn serialize<S: Serializer>(
+        reason: &PostponeReason,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(reason)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<PostponeReason, D::Error> {
+        String::deserialize(deserializer).map(PostponeReason::Failed)
+    }
 }

@@ -31,13 +31,15 @@ use trama_acp::{
 use trama_core::{FailureCategory, ThreadId};
 
 use crate::agent_title::TitleTask;
-use crate::bridge::Bridge;
 use crate::claude_agent::{self, model_option, offers};
 use crate::options::EnvLookup;
 use crate::{Instance, ModelSpec, Options, RuntimeError, Settings, SettingsError, auth, providers};
 
 /// A seção das settings com os agentes declarados.
 pub const SECTION: &str = "agents";
+
+/// The configured model when the picker cannot discover model choices before a session opens.
+pub const CONFIGURED_MODEL: &str = "default";
 
 /// Um agente ACP declarado nas settings: o comando que o sobe, os argumentos e o ambiente extra.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -268,6 +270,7 @@ impl Agents {
             Err(error) => return Ok(Some(Err(failure(&spec.provider, &error)))),
         };
         if let Some(option) = options.as_deref().and_then(model_option)
+            && spec.model != CONFIGURED_MODEL
             && !offers(option, &spec.model)
         {
             return Err(RuntimeError::UnknownModel {
@@ -276,6 +279,61 @@ impl Agents {
             });
         }
         Ok(Some(Ok(agent)))
+    }
+
+    /// The models the external agent `provider` offers a new session in `checkout` (#151): the
+    /// choices of its model option. It starts the agent as a turn would, except the Claude Agent
+    /// when it is not installed, which is never installed here; `None` when the agent has no
+    /// model option or the Claude Agent is not installed.
+    pub async fn offered_models(
+        &self,
+        thread: ThreadId,
+        provider: &str,
+        checkout: &Path,
+        settings: &Settings,
+    ) -> Result<Option<Vec<trama_core::external::ConfigChoice>>, Failure> {
+        let started = if provider == claude_agent::PROVIDER {
+            let overridden =
+                (self.env)(trama_acp::EXECUTABLE_ENV).is_some_and(|path| !path.is_empty());
+            let installed = trama_acp::install::Installer::new(&self.installs)
+                .current()
+                .is_some();
+            if !overridden && !installed && self.claude.lock().await.is_none() {
+                return Ok(None);
+            }
+            self.claude().await
+        } else {
+            match declared(settings, provider) {
+                Ok(Some(declaration)) => {
+                    self.declared(provider, declaration, (settings, checkout))
+                        .await
+                }
+                _ => return Ok(None),
+            }
+        }?;
+        let options = started
+            .session_options(checkout)
+            .await
+            .map_err(|error| failure(provider, &error))?;
+        let options = options.or_else(|| {
+            self.sessions()
+                .get(&thread)
+                .filter(|(owner, _)| owner == provider)
+                .map(|(_, session)| session.config_options())
+        });
+        let Some(option) = options.as_deref().and_then(model_option) else {
+            return Ok(None);
+        };
+        let trama_core::external::ConfigValue::Select { choices, .. } = &option.value else {
+            return Ok(None);
+        };
+        Ok(Some(match choices {
+            trama_core::external::ConfigChoices::Ungrouped(choices) => choices.clone(),
+            trama_core::external::ConfigChoices::Grouped(groups) => groups
+                .iter()
+                .flat_map(|group| group.choices.iter().cloned())
+                .collect(),
+        }))
     }
 
     /// O agente do turno que a fila abre depois de um turno do `provider` (H53): o declarado sobe
@@ -437,16 +495,25 @@ impl Agents {
         kept.and_then(|(owner, session)| (owner == provider).then_some(session))
     }
 
+    /// Drops the open session of the thread, whatever its agent: the thread's messages it saw
+    /// changed, and the next turn opens a new one.
+    pub fn forget_session(&self, thread: ThreadId) {
+        self.sessions().remove(&thread);
+    }
+
     /// Guarda a sessão da thread no agente `provider` aberta para o próximo turno.
     pub fn keep_session(&self, thread: ThreadId, provider: &str, session: Session) {
         self.sessions()
             .insert(thread, (provider.to_owned(), session));
     }
 
-    pub fn watch_title(&self, db: Bridge, thread: ThreadId, session: &Session) {
+    pub fn watch_title(&self, inner: &crate::runtime::Inner, thread: ThreadId, session: &Session) {
         let mut titles = self.titles.lock().unwrap_or_else(PoisonError::into_inner);
         titles.remove(&thread);
-        titles.insert(thread, TitleTask::watch(db, thread, session));
+        titles.insert(
+            thread,
+            TitleTask::watch(inner.db.clone(), inner.events.clone(), thread, session),
+        );
     }
 
     fn sessions(&self) -> MutexGuard<'_, HashMap<ThreadId, (String, Session)>> {

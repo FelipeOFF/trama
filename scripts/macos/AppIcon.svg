@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- The Trama app icon: the empty state's tau (IBM Plex Sans) on the Trama One Dark sidebar
+       color, on the macOS icon grid (an 824 px rounded square in a 1024 px canvas). AppIcon.icns
+       is rendered from this file; the README says how. -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#191c20"/>
+  <rect x="104" y="104" width="816" height="816" rx="181" fill="none" stroke="#282c31" stroke-width="8"/>
+  <path transform="translate(313.74 732.00) scale(0.8527 -0.8527)" fill="#dee0e2"
+        d="M273 0Q231 0 209.5 23.5Q188 47 188 85V446H20V516H445V446H268V70H383V0Z"/>
+</svg>

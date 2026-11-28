@@ -16,10 +16,14 @@ path = "tests/support/env_server.rs"
 test = false
 
 [dependencies]
+# The images of a thread go to the model in base64 (L40).
+base64.workspace = true
 jiff.workspace = true
 regex.workspace = true
+# The pty of the interactive terminals of the threads (#146).
+pty-process.workspace = true
 reqwest.workspace = true
-rustix = { workspace = true, features = ["fs"] }
+rustix = { workspace = true, features = ["fs", "process", "termios"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -28,7 +32,8 @@ sysinfo.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 # O `io-std` é o stdio do servidor MCP `trama-env` (J37).
-tokio = { workspace = true, features = ["io-std", "io-util", "macros", "process", "rt", "sync", "time"] }
+# The `net` is the app's socket (#139).
+tokio = { workspace = true, features = ["io-std", "io-util", "macros", "net", "process", "rt", "sync", "time"] }
 tracing.workspace = true
 trama-acp.workspace = true
 trama-core.workspace = true

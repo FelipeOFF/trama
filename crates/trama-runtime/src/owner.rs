@@ -19,8 +19,9 @@ use trama_llm::Failure;
 use crate::model::TurnModel;
 use crate::provider_turn::TurnSettings;
 use crate::runtime::{Inner, Runtime};
-use crate::turn::Cancel;
-use crate::{RuntimeError, TurnEvent, TurnOutcome, acp_turn, provider_turn, transcript};
+use crate::{
+    RuntimeError, TurnCancellation, TurnEvent, TurnOutcome, acp_turn, provider_turn, transcript,
+};
 
 /// O que os turnos precisam para começar, ou a falha com que eles terminam. Os turnos que a fila
 /// abre usam o modelo do turno anterior, então servem os mesmos.
@@ -62,55 +63,87 @@ impl Prepared {
 /// turno, avisa as versões de arquivos de settings que não valem (H53).
 pub async fn run(
     runtime: Runtime,
+    turn: Turn,
+    prepared: Prepared,
+    cancel: TurnCancellation,
+    events: mpsc::UnboundedSender<TurnEvent>,
+) -> Result<TurnOutcome, RuntimeError> {
+    let inner = Arc::clone(&runtime.inner);
+    let mut current = (turn.thread_id, turn.id);
+    let outcome = turns(runtime, turn, prepared, cancel, events, &mut current).await;
+    // The last turn ends here, with its outcome or with the error that stopped it.
+    crate::instance_events::turn_ended(&inner, current.0, current.1).await;
+    outcome
+}
+
+/// The loop of [`run`]: `current` follows the turn that runs, for the channel of the instance.
+async fn turns(
+    runtime: Runtime,
     mut turn: Turn,
     mut prepared: Prepared,
-    cancel: Cancel,
+    cancel: TurnCancellation,
     events: mpsc::UnboundedSender<TurnEvent>,
+    current: &mut (trama_core::ThreadId, trama_core::TurnId),
 ) -> Result<TurnOutcome, RuntimeError> {
     let inner = Arc::clone(&runtime.inner);
     let mut stop = cancel.current();
     loop {
         let thread = turn.thread_id;
+        *current = (thread, turn.id);
+        crate::instance_events::turn_started(&inner, thread, turn.id);
         let checkout = inner
             .db
             .run(move |db| Ok(db.thread(thread)?.checkout_id))
             .await?;
-        crate::runtime::refresh_redaction(&inner, checkout).await;
+        let redactions = crate::runtime::refresh_redaction(&inner, checkout).await?;
         for rejected in inner.live.take_rejected() {
             let _ = events.send(rejected.into());
         }
-        let outcome = match &prepared {
-            Prepared::Provider(model, settings) => {
-                let model = model.as_ref().clone();
-                let environments = runtime.turn_environments(&turn).await?;
-                Box::pin(provider_turn::run(
-                    Arc::clone(&inner),
-                    turn,
-                    model,
-                    provider_turn::TurnStart {
-                        settings: settings.clone(),
-                        environments,
-                    },
-                    stop,
-                    events.clone(),
-                ))
-                .await?
-            }
-            Prepared::Agent(agent) => {
-                let thread = turn.thread_id;
-                let outcome =
-                    acp_turn::run(runtime.clone(), turn, agent.clone(), stop, events.clone())
-                        .await?;
-                transcript::sync(&inner, thread).await;
-                outcome
-            }
-        };
+        let outcome = crate::redaction::CURRENT
+            .scope(
+                redactions,
+                Box::pin(async {
+                    Ok::<_, RuntimeError>(match &prepared {
+                        Prepared::Provider(model, settings) => {
+                            let model = model.as_ref().clone();
+                            let environments = runtime.turn_environments(&turn).await?;
+                            Box::pin(provider_turn::run(
+                                Arc::clone(&inner),
+                                turn,
+                                model,
+                                provider_turn::TurnStart {
+                                    settings: settings.clone(),
+                                    environments,
+                                },
+                                stop,
+                                events.clone(),
+                            ))
+                            .await?
+                        }
+                        Prepared::Agent(agent) => {
+                            let thread = turn.thread_id;
+                            let outcome = acp_turn::run(
+                                runtime.clone(),
+                                turn,
+                                agent.clone(),
+                                stop,
+                                events.clone(),
+                            )
+                            .await?;
+                            transcript::sync(&inner, thread).await;
+                            outcome
+                        }
+                    })
+                }),
+            )
+            .await?;
         let Some(next) = queued_turn(&inner, &outcome.turn).await? else {
             return Ok(outcome);
         };
         turn = next.turn.clone();
         prepared = prepared.reload(&inner, &turn).await?;
-        stop = cancel.renew();
+        crate::instance_events::turn_ended(&inner, outcome.turn.thread_id, outcome.turn.id).await;
+        stop = cancel.renew(turn.id);
         let _ = events.send(TurnEvent::NextTurn {
             ended: outcome.turn,
             next,

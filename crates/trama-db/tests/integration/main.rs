@@ -7,9 +7,11 @@
 mod common;
 
 mod archive_compact;
+mod edit_message;
 mod environments;
 mod evolution;
 mod external_edits;
+mod fork;
 mod git_revision;
 mod instances;
 mod leases;
@@ -30,6 +32,7 @@ mod skill_invocations;
 mod sync;
 mod thread_compactions;
 mod thread_metadata;
+mod thread_reads;
 mod thread_settings;
 mod threads;
 mod tool_outputs;

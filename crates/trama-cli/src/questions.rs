@@ -9,8 +9,8 @@ use trama_runtime::{
     PermissionRequest, PermissionSubject,
 };
 
-use crate::form::{self, Field, choice};
 use crate::keys::Key;
+use trama_runtime::elicitation_form::{self as form, Field, choice};
 
 /// De onde vêm as teclas da pessoa.
 pub trait Keyboard {

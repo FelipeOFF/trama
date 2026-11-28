@@ -129,6 +129,9 @@ mod agent_overlay;
 mod agent_requests;
 mod agent_title;
 mod agents;
+mod assets;
+mod attached_projects;
+mod attachments;
 pub mod auth;
 mod auxiliary;
 mod bridge;
@@ -148,16 +151,22 @@ mod error;
 mod external_edits;
 mod external_redaction;
 mod file_index;
+mod fork;
 mod gemini;
 mod git;
+mod highlights;
 mod hook_mcp;
 mod hook_model;
 mod hook_secrets;
 mod hooks;
+mod inbox;
 mod instance;
+mod instance_events;
 mod instruction_hooks;
 mod instructions;
+pub mod ipc;
 mod isolation;
+mod land;
 mod lease;
 mod machine;
 mod machine_sampler;
@@ -166,8 +175,10 @@ mod mcp_elicitation;
 mod mcp_prompt;
 mod mcp_servers;
 mod model;
+mod model_catalog;
 mod model_switch;
 mod nested;
+mod open_requests;
 mod options;
 mod owner;
 mod plugins;
@@ -194,7 +205,9 @@ mod state_block;
 mod stop_hook;
 mod stream_redaction;
 mod system_prompt;
+mod terminals;
 mod thread_settings;
+mod thread_tags;
 mod thread_title;
 mod threads;
 mod tool_batch;
@@ -216,22 +229,32 @@ pub(crate) use trama_tools::regular_file;
 
 pub use agent_requests::{ElicitationPrompt, PermissionPrompt};
 pub use agents::SECTION as AGENTS_SETTING;
+pub use assets::IMAGE_UNREADABLE;
+pub use attached_projects::AttachableProject;
 pub use claude_agent::PROVIDER as CLAUDE_AGENT;
-pub use compaction::{JEV_SETTING, METHOD_SETTING as COMPACTION_METHOD_SETTING};
+pub use compaction::{
+    CompactNowRefusal, ContextBreakdown, ContextUsage, JEV_SETTING,
+    METHOD_SETTING as COMPACTION_METHOD_SETTING,
+};
 pub use credentials::{KEY_FILE_VAR, KeyFile};
 pub use error::RuntimeError;
+pub use fork::REVIEW_PROMPT;
+pub use highlights::NewHighlight;
 pub use hooks::{
     ALLOWED_HTTP_HOOK_URLS_SETTING, CLAUDE_CODE_SETTING, DISABLE_ALL_HOOKS_SETTING, HOOKS_SETTING,
     HTTP_HOOK_ALLOWED_ENV_VARS_SETTING, HookList,
 };
+pub use inbox::{INBOX_PAGE, InboxId, InboxNotification, InboxPage, InboxSubject};
 pub use instance::Instance;
+pub use instance_events::InstanceEvent;
 pub use isolation::tool::{ConfirmationPrompt, NAME as MERGE_CHECKOUT_TOOL};
 pub use isolation::{
     Ahead, CheckoutListing, CheckoutMode, GitMerge, ISOLATED_CHECKOUT_DIR_SETTING,
     ISOLATED_IDLE_DAYS_SETTING, Isolated, Left, MergeReport, NEW_THREAD_CHECKOUT_SETTING,
     PERMISSIONS_ALLOW_SETTING, PieceLabel, PieceLeft, PieceMerge, PieceOutcome, Pruned,
-    STARTING_BRANCH_SETTING, Unmerged,
+    STARTING_BRANCH_SETTING, Unmerged, UnmergedSeal,
 };
+pub use land::{BUILTIN_LAND_SKILL, CREATE_MERGE_SKILL_PROMPT, LandFork, MergeSkill};
 pub use machine_sampler::{
     FileSampler, MACHINE_SAMPLE_FILE_VAR, MachineSample, MachineSampler, SystemSampler,
 };
@@ -242,11 +265,13 @@ pub use model::{
     ChosenModel, DEFAULT_MODEL, DEFAULT_PROVIDER, MODEL_SETTING, ModelSource, ModelSpec,
     ModelSpecError,
 };
+pub use model_catalog::{AGENT_CONFIGURED_MODEL, CatalogModel, CatalogSource, ModelCatalog};
+pub use open_requests::{OpenRequest, PersonRequest, RequestKey};
 pub use options::Options;
 pub use plugins::ENABLED_PLUGINS_SETTING;
 pub use pricing::{ModelPrice, PriceOrigin};
 pub use provider_turn::AUTO_RESUME_SETTING;
-pub use references::References;
+pub use references::{References, exact_file_mention};
 pub use runtime::{Runtime, WorkspaceOpened};
 pub use settings::{
     SCHEMA as SETTINGS_SCHEMA, Scope as SettingsScope, Settings, SettingsError, SettingsSchema,
@@ -257,17 +282,26 @@ pub use skills::{
     LISTING_BUDGET_SETTING as SKILL_LISTING_BUDGET_SETTING,
 };
 pub use stop_hook::MAX_STOP_CONTINUATIONS_SETTING;
-pub use threads::{ThreadSummary, ThreadTree};
+pub use terminals::{
+    LocalPty, PtyChannels, PtyCommand, PtyHost, PtyInput, SHELL_SETTING as TERMINAL_SHELL_SETTING,
+    TerminalId, TerminalInfo, TerminalOutput, TerminalSize,
+};
+pub use threads::{InstanceThreads, ThreadSummary, ThreadTree, WaitingOn, WorkspaceThreads};
+pub use tools::settings_file::edit as edit_settings_file;
 pub use tools::{MAX_TERMINAL_TIMEOUT_SETTING, SANDBOX_SETTING};
 pub use trama_acp::{
     ElicitationAnswer, ElicitationMode, ElicitationRequest, PermissionAnswer, PermissionKind,
     PermissionOption, PermissionRequest, PermissionSubject, ReplyError, RequestId,
+    elicitation_form, login_shell_environment, user_shell,
 };
 pub use trama_core::{CompactionMethod, ThreadMetadata};
+pub use trama_db::NotificationId;
+pub use trama_db::ThreadOrder;
 pub use trama_db::{
-    CheckoutThread, Member, MemberRefusal, MemberWarning, OpenWarning, Opened, SyncWarning,
-    Transcript, TurnRecord,
+    CheckoutThread, ChildKind, DbError, ForkKind, Member, MemberRefusal, MemberWarning,
+    OpenWarning, Opened, SyncWarning, Transcript, TurnRecord,
 };
+pub use trama_db::{TagNameRefusal, ThreadTags};
 pub use trama_extensions::{Catalog as SkillCatalog, Skill, SkillProblem, SkillSource};
 pub use trama_extensions::{
     Headers as McpHeaders, HookCatalog, HookOrigin, McpEndpoint, McpOrigin, McpServer, Plugin,
@@ -276,7 +310,7 @@ pub use trama_extensions::{
 pub use trama_fuzzy::{Match as FileMatch, PathIndex};
 pub use trama_llm::pricing::Rates as PriceRates;
 pub use trama_llm::{CancellationToken, Effort};
-pub use turn::{Prompt, Sent, TurnEvent, TurnHandle, TurnOutcome};
+pub use turn::{Prompt, Sent, TurnCancellation, TurnEvent, TurnHandle, TurnOutcome};
 pub use usage::UsageGaps;
 pub use usage_report::{
     CostQuality, PeriodCost, UsageGroup, UsageGrouping, UsageReport, UsageTotals,

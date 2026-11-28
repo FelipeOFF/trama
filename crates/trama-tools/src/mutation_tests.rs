@@ -16,6 +16,7 @@ fn context(root: &Path) -> Context {
         workspace_root: root.to_path_buf(),
         root: root.to_path_buf(),
         members: Vec::new(),
+        attached: Vec::new(),
         start: None,
         redactions: Redactions::new(),
         cancel: CancellationToken::new(),

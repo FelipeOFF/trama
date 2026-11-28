@@ -196,6 +196,96 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "thread_state_blocks",
         sql: include_str!("../migrations/0035_thread_state_blocks.sql"),
     },
+    Migration {
+        version: 36,
+        name: "thread_reads",
+        sql: include_str!("../migrations/0036_thread_reads.sql"),
+    },
+    Migration {
+        version: 37,
+        name: "no_project_workspaces",
+        sql: include_str!("../migrations/0037_no_project_workspaces.sql"),
+    },
+    Migration {
+        version: 38,
+        name: "thread_forks",
+        sql: include_str!("../migrations/0038_thread_forks.sql"),
+    },
+    Migration {
+        version: 39,
+        name: "tool_outputs_per_thread",
+        sql: include_str!("../migrations/0039_tool_outputs_per_thread.sql"),
+    },
+    Migration {
+        version: 40,
+        name: "pending_forks",
+        sql: include_str!("../migrations/0040_pending_forks.sql"),
+    },
+    Migration {
+        version: 41,
+        name: "thread_marks",
+        sql: include_str!("../migrations/0041_thread_marks.sql"),
+    },
+    Migration {
+        version: 42,
+        name: "thread_title_override",
+        sql: include_str!("../migrations/0042_thread_title_override.sql"),
+    },
+    Migration {
+        version: 43,
+        name: "thread_order",
+        sql: include_str!("../migrations/0043_thread_order.sql"),
+    },
+    Migration {
+        version: 44,
+        name: "sidebar_order",
+        sql: include_str!("../migrations/0044_sidebar_order.sql"),
+    },
+    Migration {
+        version: 45,
+        name: "tags",
+        sql: include_str!("../migrations/0045_tags.sql"),
+    },
+    Migration {
+        version: 46,
+        name: "inbox_notifications",
+        sql: include_str!("../migrations/0046_inbox_notifications.sql"),
+    },
+    Migration {
+        version: 47,
+        name: "thread_highlights",
+        sql: include_str!("../migrations/0047_thread_highlights.sql"),
+    },
+    Migration {
+        version: 48,
+        name: "thread_attachments",
+        sql: include_str!("../migrations/0048_thread_attachments.sql"),
+    },
+    Migration {
+        version: 49,
+        name: "manual_compactions",
+        sql: include_str!("../migrations/0049_manual_compactions.sql"),
+    },
+    Migration {
+        version: 50,
+        name: "land_threads",
+        sql: include_str!("../migrations/0050_land_threads.sql"),
+    },
+    Migration {
+        version: 51,
+        name: "land_consistency",
+        sql: include_str!("../migrations/0051_land_consistency.sql"),
+    },
+    Migration {
+        version: 52,
+        name: "merge_skill_threads",
+        sql: include_str!("../migrations/0052_merge_skill_threads.sql"),
+    },
+    Migration {
+        version: 53,
+        name: "turn_image_warning",
+        sql: include_str!("../migrations/0053_turn_image_warning.sql"),
+    },
 ];
 
 /// A versão de schema mais nova que este binário conhece.

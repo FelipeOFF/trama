@@ -1,0 +1,35 @@
+//! The integration tests of `trama-app`, in one binary.
+
+// The support modules fail right away, as the tests that use them.
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "../common/mod.rs"]
+mod common;
+
+mod account;
+mod attached_projects;
+mod attention;
+mod composer_bar;
+mod drawing;
+mod edit_message;
+mod fork;
+mod highlight;
+mod highlights;
+mod images;
+mod inbox;
+mod land;
+mod login_path;
+mod markdown;
+mod new_thread_in;
+mod prefixes;
+mod sidebar;
+mod sidebar_groupings;
+mod sidebar_settings;
+mod sidebar_subthreads;
+mod socket;
+mod tags;
+mod terminal;
+mod thread_menu;
+mod thread_view;
+mod transcript;
+mod vim;
+mod window;

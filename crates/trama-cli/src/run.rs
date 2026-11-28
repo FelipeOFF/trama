@@ -18,15 +18,23 @@
 //! Ao sair, inclusive depois do Ctrl-C, o processo fecha o runtime, e o `SessionEnd` dispara para
 //! a thread que ele executou (I08), com os avisos dos hooks no stderr. Um Ctrl-C durante o
 //! fechamento sai sem esperar os hooks.
+//!
+//! With the desktop app open, the run goes through the app's socket (L02, #139): the app runs the
+//! turn in its runtime, shows it live in its window, and the CLI shows it as it would its own. The
+//! CLI still waits for the thread's title. A request the
+//! CLI does not answer stays open in the app. With no app, or one that does not answer, and with
+//! `--sandbox`, which changes the settings of the process that runs the turn, the CLI opens its
+//! own runtime, as before.
 
 use std::future::Future;
 use std::io;
 use std::path::PathBuf;
 
 use trama_core::{QueuedMessage, ThreadId};
+use trama_runtime::ipc::{Client, ErrorKind, WorkspaceNotes};
 use trama_runtime::{
     Instance, Options, Prompt, Runtime, RuntimeError, SANDBOX_SETTING, Sent, TurnEvent, TurnHandle,
-    TurnOutcome, WorkspaceOpened,
+    TurnOutcome,
 };
 
 use crate::args::RunArgs;
@@ -66,7 +74,12 @@ impl RunError {
         match self {
             Self::EmptyPrompt => output::USAGE,
             Self::Runtime(
-                RuntimeError::PromptBlocked { .. } | RuntimeError::ExpansionRefused { .. },
+                RuntimeError::PromptBlocked { .. }
+                | RuntimeError::ExpansionRefused { .. }
+                | RuntimeError::App {
+                    kind: ErrorKind::Blocked,
+                    ..
+                },
             ) => output::BLOCKED,
             Self::Runtime(error) if error.is_usage() => output::USAGE,
             Self::Abandoned => output::CANCELLED,
@@ -92,6 +105,12 @@ enum Ran {
 
 /// O que o `trama run` mostra, com o stdout e o stderr redigidos.
 type Shown = Output<Redacting<io::Stdout>, Redacting<io::Stderr>>;
+
+/// Who runs the turn: a runtime of this process, or the open app over its socket (#139).
+enum Engine {
+    Own(Runtime),
+    App(Client),
+}
 
 /// Roda o turno e devolve o código de saída do processo.
 pub async fn run(args: RunArgs) -> u8 {
@@ -136,19 +155,41 @@ async fn execute(
     if args.sandbox {
         options = options.with_setting(SANDBOX_SETTING, true);
     }
-    let runtime = Runtime::open_with(Instance::from_env()?, options).await?;
-    redactions.set(runtime.secrets().redactions().clone());
+    let instance = Instance::from_env()?;
+    let engine = if let Some(client) = app(&instance, &args).await {
+        output.through_app();
+        Engine::App(client)
+    } else {
+        let runtime = Runtime::open_with(instance, options).await?;
+        redactions.set(runtime.secrets().redactions().clone());
+        Engine::Own(runtime)
+    };
     let mut interrupts = Interrupts::listen().map_err(RunError::Interrupts)?;
-    let status = match drive(&runtime, &args, prompt, &mut interrupts, output).await {
+    let status = match drive(&engine, &args, prompt, &mut interrupts, output).await {
         Ok(ran) => {
+            let thread = match &ran {
+                Ran::Turn(outcome) => outcome.turn.thread_id,
+                Ran::Queued { message, .. } => message.thread_id,
+            };
             let status = shown(output, ran, flags);
-            wait_titles(&runtime, &mut interrupts).await;
+            wait_titles(&engine, thread, &mut interrupts).await;
             Ok(status)
         }
         Err(error) => Err(error),
     };
-    close(&runtime, &mut interrupts, output).await;
+    if let Engine::Own(runtime) = &engine {
+        close(runtime, &mut interrupts, output).await;
+    }
     status
+}
+
+/// The open app of the instance, unless the run needs a runtime of its own: `--sandbox` changes
+/// the settings of the process that runs the turn.
+async fn app(instance: &Instance, args: &RunArgs) -> Option<Client> {
+    if args.sandbox {
+        return None;
+    }
+    Client::connect(instance).await
 }
 
 /// Fecha o runtime, com o `SessionEnd` da thread que o processo executou (I08), e mostra os avisos
@@ -187,22 +228,28 @@ fn shown(output: &mut Shown, ran: Ran, flags: QueuedFlags) -> u8 {
 
 /// Espera o pedido do título da thread, que corre em paralelo com o turno (H19). Um Ctrl-C para a
 /// espera, e o processo sai com o código que já tem.
-async fn wait_titles(runtime: &Runtime, interrupts: &mut Interrupts) {
+async fn wait_titles(engine: &Engine, thread: ThreadId, interrupts: &mut Interrupts) {
+    let title = async {
+        match engine {
+            Engine::Own(runtime) => runtime.wait_titles().await,
+            Engine::App(client) => client.wait_title(thread).await,
+        }
+    };
     tokio::select! {
-        () = runtime.wait_titles() => {}
+        () = title => {}
         () = interrupts.next() => {}
     }
 }
 
 /// Manda o prompt e acompanha o turno até o fim, ou até o prompt entrar na fila.
 async fn drive(
-    runtime: &Runtime,
+    engine: &Engine,
     args: &RunArgs,
     prompt: Prompt,
     interrupts: &mut Interrupts,
     output: &mut Shown,
 ) -> Result<Ran, RunError> {
-    let starting = start(runtime, args, prompt);
+    let starting = start(engine, args, prompt);
     let mut cancelled = false;
     let (sent, opened) = wait_with_interrupts(starting, interrupts, output, &mut cancelled).await?;
     if let Some(opened) = opened {
@@ -256,51 +303,51 @@ async fn wait_with_interrupts<T>(
 }
 
 async fn start(
-    runtime: &Runtime,
+    engine: &Engine,
     args: &RunArgs,
     prompt: Prompt,
-) -> Result<(Sent, Option<WorkspaceOpened>), RunError> {
+) -> Result<(Sent, Option<WorkspaceNotes>), RunError> {
     let thread = match (args.thread, args.resume) {
         (Some(thread), _) => thread,
-        (None, true) => last_thread(runtime, args.only_here).await?,
+        (None, true) => last_thread(engine, args.only_here).await?,
         (None, false) => {
             let dir = extensions::current_dir()?;
-            let opened = runtime.open_workspace(dir).await?;
-            let member = opened.opened.checkout.id;
-            let turn = match opened.virtual_root.filter(|_| !args.only_here) {
-                Some(root) => {
-                    runtime
-                        .start_thread_with_primary(root, Some(member), prompt)
-                        .await?
+            let (turn, notes) = match engine {
+                Engine::Own(runtime) => {
+                    runtime.start_thread_in(dir, args.only_here, prompt).await?
                 }
-                None => runtime.start_thread(member, prompt).await?,
+                Engine::App(client) => client.start_thread(dir, args.only_here, prompt).await?,
             };
-            return Ok((Sent::Started(turn), Some(opened)));
+            return Ok((Sent::Started(turn), Some(notes)));
         }
     };
-    let sent = if args.now {
-        Sent::Started(runtime.send_now(thread, prompt).await?)
-    } else {
-        runtime.prompt_thread(thread, prompt).await?
-    };
-    Ok((sent, None))
+    Ok((send(engine, thread, prompt, args.now).await?, None))
+}
+
+/// Manda o prompt a uma thread que já existe; com `now`, pelo enviar agora (D16).
+async fn send(
+    engine: &Engine,
+    thread: ThreadId,
+    prompt: Prompt,
+    now: bool,
+) -> Result<Sent, RuntimeError> {
+    match engine {
+        Engine::Own(runtime) if now => runtime.send_now(thread, prompt).await.map(Sent::Started),
+        Engine::Own(runtime) => runtime.prompt_thread(thread, prompt).await,
+        Engine::App(client) if now => client.send_now(thread, prompt).await.map(Sent::Started),
+        Engine::App(client) => client.prompt_thread(thread, prompt).await,
+    }
 }
 
 /// A última thread do checkout do diretório atual, sem abrir workspace; num membro de um
 /// workspace virtual, a da raiz dele, salvo com `only_here`.
-async fn last_thread(runtime: &Runtime, only_here: bool) -> Result<ThreadId, RunError> {
+async fn last_thread(engine: &Engine, only_here: bool) -> Result<ThreadId, RunError> {
     let dir = extensions::current_dir()?;
-    let Some(opened) = runtime.existing_workspace(&dir).await? else {
-        return Err(RunError::NothingToContinue(dir));
+    let thread = match engine {
+        Engine::Own(runtime) => runtime.last_thread_in(&dir, only_here).await?,
+        Engine::App(client) => client.last_thread(dir.clone(), only_here).await?,
     };
-    let checkout = match runtime.virtual_root(&opened).await? {
-        Some(root) if !only_here => root,
-        _ => opened.checkout,
-    };
-    let Some(thread) = runtime.last_thread(&checkout).await? else {
-        return Err(RunError::NothingToContinue(dir));
-    };
-    Ok(thread.id)
+    thread.ok_or(RunError::NothingToContinue(dir))
 }
 
 /// Mostra os eventos do turno, e dos que a fila abrir depois dele, até o último terminar, com os

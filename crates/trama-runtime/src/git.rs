@@ -6,6 +6,7 @@
 //! repositório), com a pasta home dada, sem pedir senha e sem pegar locks opcionais do índice.
 
 use std::ffi::OsString;
+use std::io::Write as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -74,5 +75,66 @@ pub fn run(env: &[(OsString, OsString)], dir: &Path, args: &[&str]) -> Ran {
             stdout: String::new(),
             stderr: format!("o git não rodou: {error}"),
         },
+    }
+}
+
+/// What a git command gave back, with its output as bytes, for the output that is not text, such
+/// as a patch of files in any encoding.
+#[derive(Debug, Clone)]
+pub struct RawRan {
+    pub success: bool,
+    pub stdout: Vec<u8>,
+    pub stderr: String,
+}
+
+/// Runs git in `dir` as [`run`] does, with `input` on its standard input, and keeps the output as
+/// bytes.
+pub fn run_raw(
+    env: &[(OsString, OsString)],
+    dir: &Path,
+    args: &[&str],
+    input: Option<&[u8]>,
+) -> RawRan {
+    let spawned = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env_clear()
+        .envs(env.iter().map(|(name, value)| (name, value)))
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn();
+    let failed = |error: std::io::Error| RawRan {
+        success: false,
+        stdout: Vec::new(),
+        stderr: format!("git did not run: {error}"),
+    };
+    let mut child = match spawned {
+        Ok(child) => child,
+        Err(error) => return failed(error),
+    };
+    // The input goes in from another thread, so a large one never waits on output nobody reads.
+    let writer = input.zip(child.stdin.take()).map(|(input, mut stdin)| {
+        let input = input.to_vec();
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(&input);
+        })
+    });
+    let output = child.wait_with_output();
+    if let Some(writer) = writer {
+        let _ = writer.join();
+    }
+    match output {
+        Ok(output) => RawRan {
+            success: output.status.success(),
+            stdout: output.stdout,
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        },
+        Err(error) => failed(error),
     }
 }

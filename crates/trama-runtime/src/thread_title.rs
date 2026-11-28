@@ -6,12 +6,14 @@
 //! turno não depende dele. A thread de um agente externo, o Claude Agent ou um declarado nas
 //! settings, não pede: o título vem do agente.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Deserialize;
-use tokio::task::JoinSet;
+use tokio::sync::watch;
+use tokio::task::{Id, JoinSet};
 use trama_core::external::{ExternalBlock, ExternalContent, MessageKind};
 use trama_core::{
     ContentBlock, Message, MessageId, ModelRef, Purpose, QueuedMessage, Role, ThreadId,
@@ -57,33 +59,58 @@ pub enum SentModel {
 /// Os pedidos de título em andamento no runtime.
 #[derive(Debug, Default)]
 pub struct Titles {
-    tasks: Mutex<JoinSet<()>>,
+    tasks: Mutex<TitleTasks>,
+}
+
+#[derive(Debug, Default)]
+struct TitleTasks {
+    running: JoinSet<()>,
+    pending: HashMap<Id, (ThreadId, watch::Receiver<()>)>,
 }
 
 impl Titles {
     /// Começa o pedido de título da thread que acabou de receber um envio no modelo `model`.
     pub fn start(&self, inner: Arc<Inner>, thread: ThreadId, model: ModelRef, sent: SentModel) {
         let mut tasks = self.lock();
-        while tasks.try_join_next().is_some() {}
-        tasks.spawn(async move {
-            if let Err(error) = generate(&inner, thread, model, sent).await {
-                tracing::warn!(%thread, %error, "failed to generate the thread title");
-            }
-        });
+        while let Some(result) = tasks.running.try_join_next_with_id() {
+            let id = result.map_or_else(|error| error.id(), |(id, ())| id);
+            tasks.pending.remove(&id);
+        }
+        let (done, finished) = watch::channel(());
+        let redactions = inner.redactions();
+        let task = tasks
+            .running
+            .spawn(crate::redaction::CURRENT.scope(redactions, async move {
+                if let Err(error) = generate(&inner, thread, model, sent).await {
+                    tracing::warn!(%thread, %error, "failed to generate the thread title");
+                }
+                drop(done);
+            }));
+        tasks.pending.insert(task.id(), (thread, finished));
     }
 
     /// Espera os pedidos em andamento, inclusive os que começarem durante a espera.
-    pub async fn wait(&self) {
+    pub async fn wait(&self, thread: Option<ThreadId>) {
         loop {
-            let mut tasks = std::mem::take(&mut *self.lock());
-            if tasks.is_empty() {
+            let pending: Vec<_> = self
+                .lock()
+                .pending
+                .values()
+                .filter(|(owner, done)| {
+                    thread.is_none_or(|thread| thread == *owner) && done.has_changed().is_ok()
+                })
+                .map(|(_, done)| done.clone())
+                .collect();
+            if pending.is_empty() {
                 return;
             }
-            while tasks.join_next().await.is_some() {}
+            for mut done in pending {
+                let _ = done.changed().await;
+            }
         }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, JoinSet<()>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, TitleTasks> {
         self.tasks.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -125,14 +152,67 @@ async fn generate(
         .await?;
     if saved.is_none() {
         tracing::debug!(%thread, request, "a newer thread title request already saved");
+    } else {
+        inner
+            .events
+            .send(crate::InstanceEvent::ThreadChanged { thread });
     }
     Ok(())
+}
+
+/// Generates the thread's title, summary, keywords and intents again, on demand ("Regenerate
+/// Title", #143), with the model of the thread's last turn, and returns the new title. A thread
+/// with no turn yet, or one whose title comes from its agent, is refused.
+pub async fn regenerate(inner: &Inner, thread: ThreadId) -> Result<String, RuntimeError> {
+    let refused = |reason: &str| RuntimeError::TitleNotGenerated {
+        thread,
+        reason: reason.to_owned(),
+    };
+    let material = inner.db.run(move |db| gather(db, thread)).await?;
+    let Some(sent) = &material.last_model else {
+        return Err(refused("the thread has no conversation yet"));
+    };
+    let settings = inner.live_settings(material.workspace_root.as_deref())?;
+    if sent.provider_id == crate::claude_agent::PROVIDER
+        || agents::external(&settings, &sent.provider_id)?
+    {
+        return Err(refused("the agent of the thread gives its title"));
+    }
+    let failed = |error: Failed| match error {
+        Failed::Runtime(error) => error,
+        other => refused(&other.to_string()),
+    };
+    let model = choose(inner, &settings, sent, SentModel::Unprepared)
+        .await
+        .map_err(failed)?
+        .ok_or_else(|| refused("no model accepts the title request"))?;
+    let (title, metadata) = ask(inner, thread, &model, &material)
+        .await
+        .map_err(failed)?;
+    let request = material.request;
+    let kept = title.clone();
+    let saved = inner
+        .db
+        .write(thread, move |db, version| {
+            db.save_thread_metadata(thread, request, &kept, &metadata, version)
+        })
+        .await?;
+    if saved.is_none() {
+        return Err(refused(
+            "the title was updated while the model was generating it",
+        ));
+    }
+    inner
+        .events
+        .send(crate::InstanceEvent::ThreadChanged { thread });
+    Ok(title)
 }
 
 /// O que o pedido leva da thread.
 struct Material {
     /// O número do pedido, que decide quem grava quando dois terminam fora de ordem.
     request: u64,
+    last_model: Option<ModelRef>,
     workspace_root: Option<PathBuf>,
     conversation: String,
     repositories: Vec<String>,
@@ -146,8 +226,13 @@ struct Material {
 /// de um pedido menor.
 fn gather(db: &mut Db, thread: ThreadId) -> Result<Material, DbError> {
     let request = db.request_thread_metadata(thread)?;
-    let record = db.thread(thread)?;
-    let conversation = conversation(&db.load_transcript(thread)?, &db.queue(thread)?);
+    let transcript = db.load_transcript(thread)?;
+    let workspace = transcript.thread.workspace_id;
+    let last_model = transcript
+        .turns
+        .last()
+        .map(|record| record.turn.model.clone());
+    let conversation = conversation(&transcript, &db.queue(thread)?);
     let scope = db.thread_scope(thread)?;
     let repositories = scope
         .repositories
@@ -155,7 +240,7 @@ fn gather(db: &mut Db, thread: ThreadId) -> Result<Material, DbError> {
         .filter_map(|listed| name(&scope.root, &listed.repository.path))
         .collect();
     let siblings = db
-        .list_threads(record.workspace_id, false)?
+        .list_threads(workspace, false)?
         .into_iter()
         .filter(|sibling| sibling.id != thread)
         .filter_map(|sibling| sibling.title)
@@ -163,7 +248,8 @@ fn gather(db: &mut Db, thread: ThreadId) -> Result<Material, DbError> {
         .collect();
     Ok(Material {
         request,
-        workspace_root: db.workspace_root(record.workspace_id)?,
+        last_model,
+        workspace_root: db.workspace_root(workspace)?,
         conversation,
         repositories,
         siblings,
@@ -183,7 +269,7 @@ fn name(root: &Path, path: &Path) -> Option<String> {
 
 /// A conversa em texto, com quem disse cada trecho: o texto da pessoa e do agente e as tools que
 /// o agente chamou, sem as saídas delas nem o raciocínio. As mensagens da fila vêm no fim.
-fn conversation(transcript: &Transcript, queued: &[QueuedMessage]) -> String {
+pub fn conversation(transcript: &Transcript, queued: &[QueuedMessage]) -> String {
     let mut text = String::new();
     let messages = transcript.turns.iter().flat_map(|record| &record.messages);
     for message in messages.filter(|message| !crate::checkout_path::is_block(&message.content)) {
@@ -208,6 +294,12 @@ fn said(text: &mut String, speaker: &str, content: &[ContentBlock]) {
             }
             ContentBlock::ToolUse { name, .. } => {
                 let _ = write!(text, "{speaker}: [called the tool {name}]\n\n");
+            }
+            ContentBlock::Attachment(attachment) => {
+                let _ = write!(text, "{speaker}: [attached {}]\n\n", attachment.name);
+            }
+            ContentBlock::Image(_) => {
+                let _ = write!(text, "{speaker}: [an image]\n\n");
             }
             ContentBlock::External(external) => external_said(text, speaker, external),
             ContentBlock::ToolResult { .. }
@@ -302,7 +394,7 @@ fn prompt(material: &Material) -> String {
     )
 }
 
-fn listing(items: &[String]) -> String {
+pub fn listing(items: &[String]) -> String {
     if items.is_empty() {
         return "(none)".to_owned();
     }
@@ -314,7 +406,7 @@ fn listing(items: &[String]) -> String {
 }
 
 /// O dado entre as marcas `tag`, sem como fechar a marca por dentro.
-fn untrusted(tag: &str, data: &str) -> String {
+pub fn untrusted(tag: &str, data: &str) -> String {
     format!(
         "<{tag} trust=\"untrusted\">\n{}\n</{tag}>",
         data.replace("</", "<\\/")

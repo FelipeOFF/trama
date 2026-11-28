@@ -576,6 +576,10 @@ fn block(block: &ContentBlock) -> Option<Value> {
         } => json!({
             "type": "tool_result", "tool_use_id": tool_use_id, "content": content, "is_error": is_error
         }),
+        ContentBlock::Image { media_type, data } => json!({
+            "type": "image",
+            "source": { "type": "base64", "media_type": media_type, "data": data },
+        }),
     };
     Some(value)
 }

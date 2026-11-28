@@ -1,7 +1,7 @@
 //! A projeção do transcript para APIs de modelo, antes da serialização de cada adapter.
 
 use serde_json::Value;
-use trama_core::{ContentBlock, NativeCompaction, Reasoning, Role, ThreadId};
+use trama_core::{ContentBlock, ImageBlock, NativeCompaction, Reasoning, Role, ThreadId};
 
 use crate::{Intent, PromptCache, Request, Thinking, ToolChoice, ToolDefinition};
 
@@ -45,6 +45,21 @@ pub enum ApiBlock {
         content: String,
         is_error: bool,
     },
+    /// An image inline: its media type and its bytes in base64.
+    Image {
+        media_type: String,
+        data: String,
+    },
+}
+
+/// What the model reads in place of an image whose bytes did not come with the request, such as
+/// one of a model that does not read images.
+pub const IMAGE_NOT_SENT: &str = "[An image was attached here, but it was not sent: this model \
+does not accept images.]";
+
+/// The image as a `data:` URL, as the `OpenAI` APIs take an inline image.
+pub fn data_url(media_type: &str, data: &str) -> String {
+    format!("data:{media_type};base64,{data}")
 }
 
 impl From<Request> for ApiRequest {
@@ -79,11 +94,22 @@ impl From<Request> for ApiRequest {
 
 /// Os blocos de uma mensagem como o provider os lê: o conteúdo externo como texto e sem os avisos,
 /// que são só para a pessoa. A impressão de cache faz o hash desta mesma projeção.
+///
+/// An attachment goes as its text, and an image without its bytes as [`IMAGE_NOT_SENT`].
 pub fn model_blocks(content: &[ContentBlock]) -> Vec<ContentBlock> {
     trama_core::external::as_text(content)
         .into_owned()
         .into_iter()
         .filter(ContentBlock::reaches_model)
+        .map(|block| match block {
+            ContentBlock::Attachment(attachment) => ContentBlock::Text {
+                text: attachment.as_model_text(),
+            },
+            ContentBlock::Image(ImageBlock { data: None, .. }) => ContentBlock::Text {
+                text: IMAGE_NOT_SENT.to_owned(),
+            },
+            block => block,
+        })
         .collect()
 }
 
@@ -91,7 +117,15 @@ impl From<ContentBlock> for ApiBlock {
     fn from(block: ContentBlock) -> Self {
         match block {
             ContentBlock::Text { text } => Self::Text { text },
-            ContentBlock::External(_) => unreachable!("a projeção já converteu o conteúdo externo"),
+            ContentBlock::External(_) | ContentBlock::Attachment(_) => {
+                unreachable!("a projeção já converteu o conteúdo externo e os anexos")
+            }
+            ContentBlock::Image(ImageBlock {
+                media_type, data, ..
+            }) => Self::Image {
+                media_type,
+                data: data.unwrap_or_default(),
+            },
             ContentBlock::Hook(_)
             | ContentBlock::Settings(_)
             | ContentBlock::Cache(_)

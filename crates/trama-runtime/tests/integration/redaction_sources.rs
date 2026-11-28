@@ -28,6 +28,176 @@ fn answer(text: &str) -> Reply {
     Reply::sse(message_start("msg_1", 10) + &text_block(0, &[text]) + &message_end("end_turn", 1))
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn simultaneous_turns_keep_their_checkout_values_and_patterns_separate() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let first = env.project();
+    let second = env.dir.path().join("another-project");
+    write(&first.join(".env"), "API_TOKEN=fixture-value-from-first");
+    write(&second.join(".env"), "API_TOKEN=fixture-value-from-second");
+    for (directory, name) in [(&first, "first-pattern"), (&second, "second-pattern")] {
+        let settings = json!({ "redaction": { "patterns": [{ "type": name, "regex": name }] } });
+        write(
+            &directory.join(".trama/settings.json"),
+            &settings.to_string(),
+        );
+    }
+    let first_checkout = env.runtime.open_workspace(first).await.unwrap();
+    let second_checkout = env.runtime.open_workspace(second).await.unwrap();
+    let release = std::sync::Arc::new(tokio::sync::Notify::new());
+    let mut reply = answer("fixture-value-from-first first-pattern second-pattern");
+    reply.body.insert(0, common::Piece::Wait(release.clone()));
+    server.reply(reply);
+    let first = env
+        .runtime
+        .start_thread(
+            first_checkout.opened.checkout.id,
+            Prompt::text("First turn"),
+        )
+        .await
+        .unwrap();
+    common::wait_until("the first request", async || {
+        server
+            .requests()
+            .iter()
+            .any(|request| request.path == "/v1/messages")
+            .then_some(())
+    })
+    .await;
+    server.reply(answer(
+        "fixture-value-from-second first-pattern second-pattern",
+    ));
+    let second = env
+        .runtime
+        .start_thread(
+            second_checkout.opened.checkout.id,
+            Prompt::text("Second turn"),
+        )
+        .await
+        .unwrap();
+    let (second_events, second) = finish(second).await;
+    release.notify_one();
+    let (first_events, first) = finish(first).await;
+
+    for (events, thread, expected) in [
+        (
+            first_events,
+            first.turn.thread_id,
+            "[redacted:API_TOKEN] [redacted:first-pattern] second-pattern",
+        ),
+        (
+            second_events,
+            second.turn.thread_id,
+            "[redacted:API_TOKEN] first-pattern [redacted:second-pattern]",
+        ),
+    ] {
+        assert_eq!(common::streamed_text(&events), expected);
+        assert!(transcript(&env, thread).contains(expected));
+    }
+}
+
+/// The bodies of the requests to the model whose text has `prompt`, in the order they came.
+fn requests_of(server: &TestServer, prompt: &str) -> Vec<String> {
+    server
+        .requests()
+        .iter()
+        .filter(|request| request.path == "/v1/messages")
+        .map(|request| String::from_utf8_lossy(&request.body).into_owned())
+        .filter(|body| body.contains(prompt))
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_checkout_secret_never_reaches_the_model_through_a_turn_that_runs_beside_another() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let first = env.project();
+    let second = env.dir.path().join("another-project");
+    write(&first.join(".env"), "API_TOKEN=fixture-model-value-first\n");
+    write(
+        &second.join(".env"),
+        "API_TOKEN=fixture-model-value-second\n",
+    );
+    for (directory, name) in [(&first, "first-pattern"), (&second, "second-pattern")] {
+        let settings = json!({ "redaction": { "patterns": [{ "type": name, "regex": name }] } });
+        write(
+            &directory.join(".trama/settings.json"),
+            &settings.to_string(),
+        );
+    }
+    let first_checkout = env.runtime.open_workspace(first).await.unwrap();
+    let second_checkout = env.runtime.open_workspace(second).await.unwrap();
+    // Each turn prints both `.env` values and both patterns. The first starts before the
+    // runtime sees the second checkout and prints while the second turn is running.
+    let printing = |other: &str| {
+        terminal(&format!(
+            "cut -d= -f2 .env ../{other}/.env; echo first-pattern second-pattern"
+        ))
+    };
+    let release = std::sync::Arc::new(tokio::sync::Notify::new());
+    let mut held = printing("another-project");
+    held.body.insert(0, common::Piece::Wait(release.clone()));
+    server.reply(held);
+    let first = env
+        .runtime
+        .start_thread(
+            first_checkout.opened.checkout.id,
+            Prompt::text("First checkout turn"),
+        )
+        .await
+        .unwrap();
+    common::wait_until("the first request", async || {
+        (!requests_of(&server, "First checkout turn").is_empty()).then_some(())
+    })
+    .await;
+    let release_second = std::sync::Arc::new(tokio::sync::Notify::new());
+    let mut held = printing("projeto");
+    held.body
+        .insert(0, common::Piece::Wait(release_second.clone()));
+    server.reply(held);
+    let second = env
+        .runtime
+        .start_thread(
+            second_checkout.opened.checkout.id,
+            Prompt::text("Second checkout turn"),
+        )
+        .await
+        .unwrap();
+    common::wait_until("the second request", async || {
+        (!requests_of(&server, "Second checkout turn").is_empty()).then_some(())
+    })
+    .await;
+    server.reply(answer("First done."));
+    release.notify_one();
+    finish(first).await;
+    server.reply(answer("Second done."));
+    release_second.notify_one();
+    finish(second).await;
+
+    for (prompt, own, other) in [
+        ("First checkout turn", "first-pattern", "second-pattern"),
+        ("Second checkout turn", "second-pattern", "first-pattern"),
+    ] {
+        let requests = requests_of(&server, prompt);
+        assert_eq!(requests.len(), 2, "{prompt}: {requests:?}");
+        // The second request carries what the command printed: no `.env` value of either
+        // checkout, and only the patterns of the turn's own checkout.
+        let printed = &requests[1];
+        assert!(printed.matches("[redacted:API_TOKEN]").count() >= 2);
+        assert_redacted(
+            printed,
+            &[
+                "fixture-model-value-first",
+                "fixture-model-value-second",
+                &format!("[redacted:{other}]"),
+            ],
+            &["[redacted:API_TOKEN]", &format!("[redacted:{own}]")],
+            &[other],
+        );
+    }
+}
+
 fn tool_call(name: &str, input: &Value) -> Reply {
     Reply::sse(
         message_start("msg_1", 10)

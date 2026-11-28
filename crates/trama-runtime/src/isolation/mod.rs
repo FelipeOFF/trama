@@ -22,20 +22,22 @@ mod teardown;
 pub mod tool;
 
 use std::collections::BTreeMap;
+use std::fs::{self, File, TryLockError};
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use trama_core::ThreadId;
 use trama_db::Isolation;
 
+use crate::runtime::Inner;
 use crate::settings::Settings;
 use crate::{Runtime, RuntimeError, SettingsError};
 
 pub use block::{opened, round};
 pub use merge::{GitMerge, MergeReport, PieceMerge, PieceOutcome};
-pub use teardown::{Ahead, CheckoutListing, Left, PieceLeft, Pruned, Unmerged};
+pub use teardown::{Ahead, CheckoutListing, Left, PieceLeft, Pruned, Unmerged, UnmergedSeal};
 
-pub use create::create;
+pub use create::{create, create_for_first_turn, fork_copy, remount};
 pub use teardown::sync_copies;
 
 /// A setting do checkout das threads novas.
@@ -54,7 +56,7 @@ pub const PERMISSIONS_ALLOW_SETTING: &str = "permissions.allow";
 const DISK_MIN_SETTING: &str = "machine.disk_min_free_gib";
 
 /// Onde uma thread nova trabalha.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CheckoutMode {
     /// Direto na pasta do checkout.
@@ -211,6 +213,7 @@ impl Runtime {
     /// Uma thread com turno aberto, ou já isolada, é recusada. Com pouco disco, ou quando a cópia
     /// não pôde nascer, a thread fica em `local`, e o motivo vem nos avisos.
     pub async fn isolate_thread(&self, thread: ThreadId) -> Result<Isolated, RuntimeError> {
+        let _lock = lock_checkout(&self.inner, thread)?;
         let (found, open, isolation) = self
             .inner
             .db
@@ -244,19 +247,102 @@ impl Runtime {
         )
         .await?;
         drop(events);
-        let mut shown = Vec::new();
-        while let Some(event) = notices.recv().await {
-            if let crate::TurnEvent::IsolationNotice { notice } = event {
-                shown.push(notice);
-            } else if let crate::TurnEvent::Hook(notice) = event {
-                shown.push(notice.text);
-            }
-        }
         Ok(Isolated {
             isolation,
-            notices: shown,
+            notices: notices_of(&mut notices).await,
         })
     }
+
+    /// Brings the thread back from the archive (L53), with its isolated checkout mounted again as
+    /// K13 allows: a piece with git goes back as a worktree on the branch that kept its work, and
+    /// a piece without git with its timeline. A piece whose work was merged and let go gets a new
+    /// copy, as a new thread's. When the copy cannot be made, as with too little disk, the thread
+    /// comes back in `local`, with the reason in the notices. A thread that is not archived stays
+    /// as it is. Returns the notices for the person.
+    pub async fn unarchive_thread(&self, thread: ThreadId) -> Result<Vec<String>, RuntimeError> {
+        let _lock = lock_checkout(&self.inner, thread)?;
+        let (found, isolation) = self
+            .inner
+            .db
+            .run(move |db| Ok((db.thread(thread)?, db.isolation(thread)?)))
+            .await?;
+        if !found.archived {
+            return Ok(Vec::new());
+        }
+        // The copy is made while the thread is still archived, so no turn starts in the original
+        // folder in between.
+        let (remounted, shown) =
+            if let Some(previous) = isolation.filter(|isolation| !isolation.is_live()) {
+                let (events, mut notices) = tokio::sync::mpsc::unbounded_channel();
+                let remounted = remount(&self.inner, &found, previous, &events).await?;
+                drop(events);
+                (remounted.is_some(), notices_of(&mut notices).await)
+            } else {
+                (false, Vec::new())
+            };
+        if !remounted {
+            self.inner
+                .db
+                .write(thread, move |db, version| {
+                    db.set_archived(thread, false, version)
+                })
+                .await?;
+        }
+        self.inner
+            .events
+            .send(crate::InstanceEvent::ThreadUnarchived { thread });
+        Ok(shown)
+    }
+}
+
+/// Serializes checkout changes across runtimes without holding a database transaction over I/O.
+/// Keep the file in place so concurrent callers always try to lock the same inode.
+fn try_checkout_lock(inner: &Inner, thread: ThreadId) -> Result<Option<File>, RuntimeError> {
+    let lock = || {
+        let directory = inner.instance.dir().join("checkout-locks");
+        fs::create_dir_all(&directory)?;
+        let file = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(directory.join(thread.to_string()))?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(file)),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(error)) => Err(error),
+        }
+    };
+    lock().map_err(|error| RuntimeError::IsolationRefused {
+        thread,
+        reason: error.to_string(),
+    })
+}
+
+pub fn lock_checkout(inner: &Inner, thread: ThreadId) -> Result<File, RuntimeError> {
+    try_checkout_lock(inner, thread)?.ok_or_else(|| RuntimeError::IsolationRefused {
+        thread,
+        reason: "the checkout is busy with another operation".to_owned(),
+    })
+}
+
+/// The notice of a thread whose isolated checkout was not made, which works in `local`.
+pub fn not_isolated_notice(reason: impl std::fmt::Display) -> String {
+    format!("The isolated checkout was not created: {reason}. The thread stays in local.")
+}
+
+/// The notices a copy's creation sent, for the person: the isolation's and the hooks'.
+async fn notices_of(
+    events: &mut tokio::sync::mpsc::UnboundedReceiver<crate::TurnEvent>,
+) -> Vec<String> {
+    let mut shown = Vec::new();
+    while let Some(event) = events.recv().await {
+        if let crate::TurnEvent::IsolationNotice { notice } = event {
+            shown.push(notice);
+        } else if let crate::TurnEvent::Hook(notice) = event {
+            shown.push(notice.text);
+        }
+    }
+    shown
 }
 
 #[cfg(test)]

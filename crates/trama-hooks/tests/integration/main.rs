@@ -1,11 +1,9 @@
 //! Os testes de integração do `trama-hooks` num binário só: um módulo por arquivo desta
 //! pasta. Os módulos de apoio ficam em `tests/<nome>/` e entram uma vez, aqui.
 
-// Os módulos de apoio falham na hora, como os testes que os usam.
-#[allow(clippy::unwrap_used, clippy::expect_used)]
+// Os módulos de apoio falham na hora: o `allow` de `unwrap` e `expect` fica dentro de cada um.
 #[path = "../common/mod.rs"]
 mod common;
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 #[path = "../server/mod.rs"]
 mod server;
 

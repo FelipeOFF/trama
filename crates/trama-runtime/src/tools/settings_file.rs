@@ -63,6 +63,25 @@ pub fn read(path: &Path) -> Result<Snapshot, String> {
     })
 }
 
+/// Applies a synchronous edit to the latest settings using the same writer as the settings tool.
+pub fn edit(
+    path: &Path,
+    change: impl Fn(&mut Map<String, Value>),
+) -> Result<Map<String, Value>, String> {
+    for _ in 0..ATTEMPTS {
+        let snapshot = read(path)?;
+        let mut values = snapshot.values.clone();
+        change(&mut values);
+        if values == snapshot.values || replace(&snapshot, &values)? {
+            return Ok(values);
+        }
+    }
+    Err(format!(
+        "The settings file {} kept changing while it was being saved.",
+        path.display()
+    ))
+}
+
 /// Muda o arquivo: `change` recebe as settings lidas e devolve as novas, ou o motivo da recusa,
 /// e o arquivo só é gravado se ainda tem o que foi lido. Se outro processo o gravou no meio, ele
 /// é relido e `change` roda de novo. Devolve as settings gravadas.

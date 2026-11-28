@@ -74,10 +74,48 @@ pub enum DbError {
     /// A thread, ou uma filha dela, tem um turno aberto e não pode ser apagada; nada foi apagado.
     #[error("a thread {thread} tem um turno aberto e não pode ser apagada")]
     ThreadRunning { thread: String },
+    /// The family or its checkouts changed after the runtime checked for unmerged work.
+    #[error("the family of thread {thread} changed while it was being deleted. Try again")]
+    ThreadFamilyChanged { thread: String },
+    /// The message belongs to the turn under way, which is not part of the submitted
+    /// conversation yet, so the thread cannot be forked through it; nothing was written.
+    #[error(
+        "message {message} belongs to the turn under way, so the thread cannot be forked there"
+    )]
+    MessageNotForkable { message: String },
+    /// The thread has an open turn, so its messages cannot be edited; nothing was written.
+    #[error("thread {thread} has an open turn, so its messages cannot be edited")]
+    EditWhileRunning { thread: String },
+    /// Merge cannot fork a thread while it has an open turn.
+    #[error("Wait for the current response to finish before running Merge.")]
+    LandWhileRunning,
+    /// The parent thread changed while Merge copied its checkout.
+    #[error("The source thread changed while Merge was preparing its checkout. Try again.")]
+    LandSourceChanged,
+    /// The message is not a prompt of the person that opened a turn of the thread, so it cannot
+    /// be edited; nothing was written.
+    #[error("message {message} did not open a turn of the person, so it cannot be edited")]
+    MessageNotEditable { message: String },
+    /// The tag cannot have the name; nothing was written.
+    #[error(transparent)]
+    TagName(#[from] crate::TagNameRefusal),
+    /// A highlight needs some text of the conversation; nothing was written.
+    #[error("Select some text of the conversation to highlight.")]
+    EmptyHighlight,
+    /// The alias can't name a project attached to the thread; nothing was written.
+    #[error("The alias `{alias}` can't name a project of the thread: {reason}.")]
+    AttachmentAlias { alias: String, reason: String },
+    /// The project is already part of the thread, as its own checkout, a member of its virtual
+    /// workspace or another attachment; nothing was written.
+    #[error("This project is already part of thread {thread}.")]
+    AlreadyAttached { thread: String },
     /// O caminho registrado do checkout não existe mais. As threads dele voltam a aceitar prompt,
     /// e ele volta a sincronizar, quando a pessoa abre o checkout no caminho novo.
     #[error("o checkout {checkout} está indisponível")]
     CheckoutUnavailable { checkout: String },
+    /// A checkout owned by an existing thread without a project cannot host a new thread.
+    #[error("checkout {checkout} belongs to a thread without a project")]
+    PrivateThreadCheckout { checkout: String },
     /// O diretório do checkout não é um repositório git; nada foi gravado.
     #[error("o checkout {checkout} não é um repositório git")]
     NotARepository { checkout: String },

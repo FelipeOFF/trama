@@ -2,7 +2,7 @@
   {
     "type": "function",
     "name": "read_file",
-    "description": "Reads a text file from the checkout. Each line comes prefixed with its number, so later calls can ask for a line range.\n\nFor large files, this tool returns a file outline with symbol names and line numbers instead of the full content. This outline IS a successful response: use the line numbers to read specific sections with start_line and end_line. Do NOT retry reading the same file without line numbers if you receive an outline.",
+    "description": "Reads a text file from the checkout. Each line comes prefixed with its number, so later calls can ask for a line range.\n\nFor large files, this tool returns a file outline with symbol names and line numbers instead of the full content. This outline IS a successful response: use the line numbers to read specific sections with start_line and end_line. Do NOT retry reading the same file without line numbers if you receive an outline.\n\nTo read a text attached to the conversation, such as a large paste, use its exact `attachment://<id>/<filename>` URI as the path. `environment` is ignored for attachments. Attachments do not change and stay readable in later turns; prefer line ranges for a large one.",
     "parameters": {
       "type": "object",
       "properties": {

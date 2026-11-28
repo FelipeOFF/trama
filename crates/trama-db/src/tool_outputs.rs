@@ -3,6 +3,9 @@
 //! O runtime decide o tamanho da página e corta a saída; o banco guarda as páginas de uma tool
 //! call do turno sob um handle `out_…` sorteado e devolve cada página só para a thread do turno.
 //! A retenção exige um turno aberto e avança a `mutation_version` da thread na mesma transação.
+//!
+//! A fork keeps its own copy of the outputs of the turns it copied, under the same handles (#142),
+//! so a handle is unique per thread, and a new one is drawn unused by any thread.
 
 use rusqlite::{OptionalExtension, Transaction, params};
 use trama_core::{MutationVersion, ThreadId, Timestamp, TurnId};
@@ -41,10 +44,11 @@ impl Db {
             claim_version(tx, thread, expected, now)?;
             let handle = insert_output(tx, thread, turn, tool_use_id, count, now)?;
             let mut insert = tx.prepare(
-                "INSERT INTO tool_output_pages (handle, page, content) VALUES (?1, ?2, ?3)",
+                "INSERT INTO tool_output_pages (thread_id, handle, page, content)
+                 VALUES (?1, ?2, ?3, ?4)",
             )?;
             for (page, content) in (1..).zip(&pages) {
-                insert.execute(params![handle, page, content])?;
+                insert.execute(params![thread.as_bytes(), handle, page, content])?;
             }
             Ok(RetainedOutput {
                 handle,
@@ -85,7 +89,6 @@ impl Db {
             .conn
             .query_row(
                 "SELECT content FROM tool_output_pages
-                 JOIN tool_outputs USING (handle)
                  WHERE handle = ?1 AND thread_id = ?2 AND page = ?3",
                 params![handle, thread.as_bytes(), page],
                 |row| row.get(0),
@@ -95,7 +98,7 @@ impl Db {
 }
 
 /// Grava a saída com um handle sorteado e devolve o handle. Um sorteio que repete um handle
-/// existente não grava nada e sorteia de novo.
+/// existente, em qualquer thread, não grava nada e sorteia de novo.
 fn insert_output(
     tx: &Transaction<'_>,
     thread: ThreadId,
@@ -107,10 +110,12 @@ fn insert_output(
     loop {
         let handle: Option<String> = tx
             .query_row(
-                "INSERT INTO tool_outputs (handle, thread_id, turn_id, tool_use_id, pages,
+                "WITH drawn (handle) AS (SELECT 'out_' || lower(hex(randomblob(6))))
+                 INSERT INTO tool_outputs (handle, thread_id, turn_id, tool_use_id, pages,
                  created_at)
-                 VALUES ('out_' || lower(hex(randomblob(6))), ?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT (handle) DO NOTHING
+                 SELECT handle, ?1, ?2, ?3, ?4, ?5 FROM drawn
+                 WHERE NOT EXISTS
+                     (SELECT 1 FROM tool_outputs AS taken WHERE taken.handle = drawn.handle)
                  RETURNING handle",
                 params![
                     thread.as_bytes(),

@@ -79,7 +79,12 @@ fn the_migration_runs_on_an_existing_database_and_keeps_its_data() {
     let thread = env.thread();
     let conn = rusqlite::Connection::open(env.db_path()).unwrap();
     conn.execute_batch(
-        "DROP TABLE thread_state_blocks;
+        "DROP TABLE thread_land_results; DROP TABLE thread_forks;
+         ALTER TABLE thread_metadata DROP COLUMN title_invalidated_through;
+         DROP TABLE no_project_workspaces;
+         DROP TABLE thread_attachments; DROP TABLE thread_highlights; DROP TABLE inbox_notifications; DROP TABLE thread_tags; DROP TABLE tags; DROP TABLE thread_marks;
+         DROP TABLE thread_reads;
+         DROP TABLE thread_state_blocks;
          DROP TABLE external_edit_writes;
          DROP TABLE isolated_checkouts;
          DROP TABLE thread_isolations;

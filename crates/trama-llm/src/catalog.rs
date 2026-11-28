@@ -15,6 +15,10 @@ pub type ModelsFuture<'a> = Pin<Box<dyn Future<Output = Result<Vec<Model>, Failu
 
 /// Um modelo do catálogo, com o que ele suporta.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is one capability the listing reports on its own"
+)]
 pub struct Model {
     /// Id do modelo no provider, o que vai no request.
     pub id: String,
@@ -47,6 +51,10 @@ pub struct Model {
     /// JSON, como o patch do `apply_patch` (H12). Como na referência, só os modelos da `OpenAI` e do
     /// `ChatGPT` aceitam.
     pub freeform_tools: bool,
+    /// Whether the model reads images in the prompt (L40). The four APIs take images, so it holds
+    /// unless the listing says the model reads only text; without it, the runtime sends a note in
+    /// place of each image.
+    pub images: bool,
 }
 
 impl Model {
@@ -68,6 +76,7 @@ impl Model {
             betas: Vec::new(),
             api: None,
             freeform_tools: false,
+            images: true,
         }
     }
 

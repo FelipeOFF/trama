@@ -12,7 +12,8 @@ use crate::{CacheEvent, HookNotice, MachineLoad, SettingsChange};
 use crate::{MessageId, ThreadId, Timestamp, TurnId};
 
 /// Quem fala numa mensagem.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Role {
     /// Instrução de sistema.
     System,
@@ -85,6 +86,82 @@ pub enum ContentBlock {
     /// ou a volta ao normal. Também é só para a pessoa: o agente recebe a linha `<machine-load>`
     /// à parte.
     Machine(MachineLoad),
+    /// An image the person sent, kept as an asset of the thread (L40).
+    Image(ImageBlock),
+    /// A text the person attached, such as a large paste (L40). The model gets its
+    /// `attachment://` URI and reads it on demand with `read_file` (L46).
+    Attachment(Attachment),
+}
+
+/// An image of a message: the thread's asset that holds it and its media type.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageBlock {
+    /// The asset's name among the thread's assets, such as `3f2a….png`.
+    pub asset: String,
+    /// The media type, such as `image/png`.
+    pub media_type: String,
+    /// The image's bytes in base64, read from the asset only for the request to the model. It
+    /// is never stored.
+    #[serde(skip)]
+    pub data: Option<String>,
+}
+
+/// A text attached to a message, with the name it shows under.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attachment {
+    /// The name it shows under, such as `pasted-text.txt`.
+    pub name: String,
+    pub text: String,
+    /// The id the runtime kept the text under among the thread's files (L46), which its
+    /// `attachment://` URI carries; empty until the message is sent, and in a message recorded
+    /// before it, whose text the model reads in full.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
+}
+
+/// The scheme of the URI an attachment is read by (L46), as in the reference.
+pub const ATTACHMENT_SCHEME: &str = "attachment://";
+
+impl Attachment {
+    /// A text to attach under the name, not kept yet.
+    pub fn new(name: impl Into<String>, text: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            text: text.into(),
+            id: String::new(),
+        }
+    }
+
+    /// The URI `read_file` reads the attachment by, `attachment://<id>/<name>`; `None` before
+    /// it is kept.
+    pub fn uri(&self) -> Option<String> {
+        (!self.id.is_empty()).then(|| format!("{ATTACHMENT_SCHEME}{}/{}", self.id, self.name))
+    }
+
+    /// The attachment as the model reads it (L46): an `<attachment>` element with its name, its
+    /// size and the URI that `read_file` reads it by, as in the reference. An attachment that was
+    /// never kept, as in a message recorded before, goes with its text.
+    pub fn as_model_text(&self) -> String {
+        let Some(uri) = self.uri() else {
+            return self.as_inline_text();
+        };
+        let lines = self.text.lines().count();
+        format!(
+            "<attachment name=\"{}\" lines=\"{lines}\" uri=\"{uri}\">\nThe person attached \
+             this text. Read it with `read_file` at `{uri}`, by line ranges when it is large.\n\
+             </attachment>",
+            self.name
+        )
+    }
+
+    /// The attachment with its whole text inside an `<attachment>` element with its name, for an
+    /// external agent, which has no `read_file` of the Trama.
+    pub fn as_inline_text(&self) -> String {
+        format!(
+            "<attachment name=\"{}\">\n{}\n</attachment>",
+            self.name, self.text
+        )
+    }
 }
 
 impl ContentBlock {
@@ -96,7 +173,9 @@ impl ContentBlock {
             | Self::Thinking(_)
             | Self::ToolUse { .. }
             | Self::ToolResult { .. }
-            | Self::External(_) => true,
+            | Self::External(_)
+            | Self::Image(_)
+            | Self::Attachment(_) => true,
         }
     }
 }
@@ -134,7 +213,8 @@ pub enum Reasoning {
 /// de que API veio cada raciocínio; a v4 aceita os blocos `external` de um agente externo; a v5
 /// aceita os blocos `hook` dos avisos de hook; a v6 aceita os blocos `settings` dos avisos de
 /// mudança nas settings; a v7 aceita os blocos `cache` dos eventos do cache do prompt; a v8
-/// aceita os blocos `machine` das mudanças no uso da máquina.
+/// aceita os blocos `machine` das mudanças no uso da máquina. The v9 admits the `image` and
+/// `attachment` blocks.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageContent {
     /// Os blocos, em ordem.
@@ -143,7 +223,7 @@ pub struct MessageContent {
 
 impl Evolving for MessageContent {
     const KIND: &'static str = "message_content";
-    const CURRENT: u32 = 8;
+    const CURRENT: u32 = 9;
     const STEPS: &'static [Step] = &[
         Step {
             from: 1,
@@ -172,6 +252,10 @@ impl Evolving for MessageContent {
         Step {
             from: 7,
             evolve: admit_machine_blocks,
+        },
+        Step {
+            from: 8,
+            evolve: admit_image_blocks,
         },
     ];
 }
@@ -251,8 +335,16 @@ fn admit_machine_blocks(value: Value) -> Result<Value, String> {
     Ok(value)
 }
 
+/// v8 → v9: the shape does not change; the v9 only admits the `image` and `attachment` blocks.
+fn admit_image_blocks(value: Value) -> Result<Value, String> {
+    if !value.get("blocks").is_some_and(Value::is_array) {
+        return Err("the v8 content is an object with the list of blocks in blocks".to_owned());
+    }
+    Ok(value)
+}
+
 /// Um item do transcript dentro de um turno.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
     pub id: MessageId,
     pub thread_id: ThreadId,

@@ -101,6 +101,12 @@ pub struct Options {
     pub(crate) environment_server: Option<PathBuf>,
     /// Mede a máquina para o monitor (K26); sem troca, a máquina real.
     pub(crate) machine_sampler: Arc<dyn MachineSampler>,
+    /// Whether the requests that wait for the person stay open for every view (#138).
+    pub(crate) open_requests: bool,
+    /// How many notifications a page of the Inbox brings (#152, L58).
+    pub(crate) inbox_page: usize,
+    /// The pty of the interactive terminals (#146, L13).
+    pub(crate) pty_host: Arc<dyn crate::PtyHost>,
 }
 
 impl Default for Options {
@@ -123,6 +129,9 @@ impl Default for Options {
             remote_binaries: None,
             environment_server: None,
             machine_sampler: process_sampler(),
+            open_requests: false,
+            inbox_page: crate::inbox::INBOX_PAGE,
+            pty_host: Arc::new(crate::LocalPty),
         }
     }
 }
@@ -149,6 +158,8 @@ impl fmt::Debug for Options {
             .field("system_root", &self.system_root)
             .field("settings", &self.settings)
             .field("time_zone", &self.time_zone)
+            .field("open_requests", &self.open_requests)
+            .field("inbox_page", &self.inbox_page)
             .finish_non_exhaustive()
     }
 }
@@ -159,6 +170,13 @@ impl Options {
     #[must_use]
     pub fn with_machine_sampler(mut self, sampler: impl MachineSampler) -> Self {
         self.machine_sampler = Arc::new(sampler);
+        self
+    }
+
+    /// Replaces the pty of the interactive terminals (L13), as with a runner's.
+    #[must_use]
+    pub fn with_pty_host(mut self, host: impl crate::PtyHost) -> Self {
+        self.pty_host = Arc::new(host);
         self
     }
 
@@ -237,6 +255,24 @@ impl Options {
     #[must_use]
     pub const fn with_turn_lease(mut self, ttl: Duration, renew_every: Duration) -> Self {
         self.lease = LeaseTiming { ttl, renew_every };
+        self
+    }
+
+    /// Keeps each request that waits for the person open until someone answers it, for any view
+    /// of the runtime to answer through [`crate::Runtime::open_requests`], even after the turn's
+    /// reader dropped it (#138), as the app does. Without it, a request the reader drops is
+    /// answered as nobody's: `cancelled`, `decline` or a tool that does not run.
+    #[must_use]
+    pub const fn with_open_requests(mut self, keep: bool) -> Self {
+        self.open_requests = keep;
+        self
+    }
+
+    /// Changes how many notifications a page of the Inbox brings, at least one, as the tests do
+    /// to page through a few.
+    #[must_use]
+    pub const fn with_inbox_page(mut self, size: usize) -> Self {
+        self.inbox_page = if size == 0 { 1 } else { size };
         self
     }
 

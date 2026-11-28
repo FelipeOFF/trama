@@ -19,4 +19,7 @@ pub use plugins::{Plugin, PluginCommand, PluginOption, PluginProblem, Plugins};
 
 pub mod skills;
 
-pub use skills::{Catalog, Skill, SkillDirectory, SkillProblem, SkillSource};
+pub use skills::{
+    BUILTIN_LAND_SKILL, Catalog, Skill, SkillAction, SkillDirectory, SkillProblem, SkillSource,
+    builtin_land_skill,
+};

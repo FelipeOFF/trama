@@ -220,9 +220,11 @@ impl State {
 }
 
 /// Se o request é o pedido de título da thread que o runtime faz ao lado do turno (H19), pela marca
-/// que envolve a conversa nele.
+/// que envolve a conversa nele. The "Auto-tag Thread" request (L57) marks it `<transcript`, as
+/// the reference's.
 pub fn is_title_request(request: &Recorded) -> bool {
-    String::from_utf8_lossy(&request.body).contains("<thread_transcript")
+    let body = String::from_utf8_lossy(&request.body);
+    body.contains("<thread_transcript") || body.contains("<transcript ")
 }
 
 /// O servidor, ouvindo numa porta livre de `127.0.0.1` até ser descartado.

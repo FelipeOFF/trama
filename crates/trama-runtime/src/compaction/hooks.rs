@@ -1,5 +1,7 @@
-//! Os hooks da compactação (I01, I19, I41 do grill do M4b), sempre com `trigger: "auto"`: o Trama
-//! não tem compactação manual.
+//! Os hooks da compactação (I01, I19, I41 do grill do M4b) numa rodada, com `trigger: "auto"`.
+//!
+//! The compaction the person asks for between turns ("Compact Now", #151) fires them with
+//! `trigger: "manual"`, in `manual.rs`.
 //!
 //! O `PreCompact` dispara antes do resumo e do Jev, e um bloqueio adia a compactação para a rodada
 //! seguinte, menos quando a thread não cabe mais na janela: aí a compactação segue, e um aviso diz

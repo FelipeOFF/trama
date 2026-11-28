@@ -42,7 +42,25 @@ const END_REASON: &str = "other";
 pub struct Sessions {
     started: Mutex<HashMap<ThreadId, Place>>,
     compacted: Mutex<HashSet<ThreadId>>,
+    /// The threads "Compact Now" is compacting.
+    compacting: Mutex<HashSet<ThreadId>>,
     instructions: Mutex<HashMap<ThreadId, instruction_hooks::Seen>>,
+}
+
+/// The claim of "Compact Now" on a thread, given back when dropped.
+pub struct CompactionClaim<'a> {
+    sessions: &'a Sessions,
+    thread: ThreadId,
+}
+
+impl Drop for CompactionClaim<'_> {
+    fn drop(&mut self) {
+        self.sessions
+            .compacting
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.thread);
+    }
 }
 
 /// Onde a thread começou: o checkout dela e a raiz do workspace de onde vêm as settings.
@@ -114,6 +132,19 @@ impl Sessions {
             .insert(thread);
     }
 
+    /// Claims the thread for "Compact Now"; `None` while it is being compacted already.
+    pub fn claim_compaction(&self, thread: ThreadId) -> Option<CompactionClaim<'_>> {
+        let inserted = self
+            .compacting
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(thread);
+        inserted.then(|| CompactionClaim {
+            sessions: self,
+            thread,
+        })
+    }
+
     /// Tira a marca da compactação nativa da thread e diz se ela estava lá.
     fn take_compacted(&self, thread: ThreadId) -> bool {
         self.compacted
@@ -127,7 +158,7 @@ impl Sessions {
 /// processo, com `startup` no primeiro turno dela e `resume` nos outros, e depois de uma
 /// compactação nativa, com `compact`. O hook do começo da thread vê o transcript com o prompt do
 /// turno, e o contexto dele entra antes do prompt.
-pub async fn start(context: &TurnContext) -> Result<(), RuntimeError> {
+pub async fn start(context: &TurnContext, manually_compacted: bool) -> Result<(), RuntimeError> {
     let thread = context.turn.thread_id;
     let place = Place {
         root: context.root.clone(),
@@ -144,7 +175,7 @@ pub async fn start(context: &TurnContext) -> Result<(), RuntimeError> {
         }
         fire(context, source, Spot::Start).await?;
     }
-    if context.inner.sessions.take_compacted(thread) {
+    if context.inner.sessions.take_compacted(thread) || manually_compacted {
         fire(context, "compact", Spot::End).await?;
     }
     Ok(())

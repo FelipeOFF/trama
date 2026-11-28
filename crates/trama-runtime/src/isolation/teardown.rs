@@ -7,6 +7,7 @@
 //! um commit na branch dele, para nada se perder com a pasta.
 
 use std::ffi::OsString;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -15,7 +16,7 @@ use std::collections::HashMap;
 use tokio::sync::mpsc;
 
 use trama_core::{HookEvent, Thread, ThreadId, Timestamp, WorkspaceId};
-use trama_db::{IsolatedPiece, Isolation, IsolationKind, SyncWarning};
+use trama_db::{IsolatedPiece, Isolation, IsolationKind, SyncWarning, UnmergedTimelines};
 use trama_hooks::Firing;
 use trama_llm::CancellationToken;
 
@@ -106,6 +107,20 @@ impl Unmerged {
         }
         lines
     }
+}
+
+/// The fingerprint of the unmerged work a list of losses showed.
+///
+/// It covers the lines, branch tips, index, uncommitted file contents and timeline heads. Deleting with it discards only that work (#161).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnmergedSeal(u64);
+
+/// What a delete discards: nothing, everything, or only the work a list showed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Discard {
+    Nothing,
+    All,
+    Seen(UnmergedSeal),
 }
 
 /// Um checkout isolado do `trama checkout list`.
@@ -253,6 +268,185 @@ async fn unmerged_all(
     .map_err(|_| RuntimeError::Stopped)
 }
 
+struct Losses {
+    lost: Vec<String>,
+    seal: UnmergedSeal,
+    heads: HashMap<trama_core::TimelineId, Vec<u8>>,
+    roots: Vec<PathBuf>,
+}
+
+impl Losses {
+    fn confirm(self, thread: ThreadId, discard: Discard) -> Result<Self, RuntimeError> {
+        if (self.lost.is_empty() && discard == Discard::Nothing)
+            || discard == Discard::Seen(self.seal)
+        {
+            return Ok(self);
+        }
+        Err(self.refusal(thread))
+    }
+
+    fn refusal(self, thread: ThreadId) -> RuntimeError {
+        RuntimeError::UnmergedWork {
+            thread,
+            lost: self.lost,
+            seal: self.seal,
+        }
+    }
+}
+
+async fn inspect_losses(inner: &Inner, copies: &[Isolation]) -> Result<Losses, RuntimeError> {
+    let inputs = inspect_copies(inner, copies).await?;
+    let env = git::environment(inner.home.as_deref());
+    let copies = copies.to_vec();
+    tokio::task::spawn_blocking(move || {
+        let (lost, seal) = loss_lines(&env, &copies, &inputs)?;
+        Ok(Losses {
+            lost,
+            seal,
+            heads: inputs.timelines.heads,
+            roots: inputs.roots,
+        })
+    })
+    .await
+    .map_err(|_| RuntimeError::Stopped)?
+}
+
+struct DeleteInspection {
+    roots: Vec<PathBuf>,
+    heads: Option<HashMap<trama_core::TimelineId, Vec<u8>>>,
+}
+
+async fn inspect_delete(
+    inner: &Inner,
+    thread: ThreadId,
+    copies: &[Isolation],
+    discard: Discard,
+) -> Result<DeleteInspection, RuntimeError> {
+    if discard != Discard::All {
+        let checked = inspect_losses(inner, copies)
+            .await?
+            .confirm(thread, discard)?;
+        return Ok(DeleteInspection {
+            roots: checked.roots,
+            heads: Some(checked.heads),
+        });
+    }
+    let origins: Vec<_> = copies
+        .iter()
+        .flat_map(|copy| copy.pieces.iter().map(|piece| piece.origin))
+        .collect();
+    let roots = inner.db.run(move |db| db.checkout_roots(&origins)).await?;
+    Ok(DeleteInspection { roots, heads: None })
+}
+
+struct CopyInputs {
+    roots: Vec<PathBuf>,
+    timelines: UnmergedTimelines,
+}
+
+async fn inspect_copies(inner: &Inner, copies: &[Isolation]) -> Result<CopyInputs, RuntimeError> {
+    sync_isolations(inner, copies).await;
+    let threads: Vec<_> = copies.iter().map(|copy| copy.thread).collect();
+    let pieces = || copies.iter().flat_map(|copy| &copy.pieces);
+    let origins: Vec<_> = pieces().map(|piece| piece.origin).collect();
+    inner
+        .db
+        .run(move |db| {
+            Ok(CopyInputs {
+                roots: db.checkout_roots(&origins)?,
+                timelines: db.inspect_unmerged_timelines(&threads)?,
+            })
+        })
+        .await
+}
+
+fn loss_lines(
+    env: &[(OsString, OsString)],
+    copies: &[Isolation],
+    inputs: &CopyInputs,
+) -> Result<(Vec<String>, UnmergedSeal), RuntimeError> {
+    let mut seal = std::collections::hash_map::DefaultHasher::new();
+    let mut roots = inputs.roots.iter();
+    let mut lost = Vec::new();
+    for copy in copies {
+        let mut unmerged = Unmerged::default();
+        for (piece, origin) in copy.pieces.iter().zip(roots.by_ref()) {
+            let left = match piece.kind {
+                IsolationKind::Git => {
+                    git_losses(env, piece, origin, &mut seal).map_err(|reason| {
+                        RuntimeError::IsolationRefused {
+                            thread: copy.thread,
+                            reason,
+                        }
+                    })?
+                }
+                IsolationKind::Timeline => {
+                    let pending = inputs.timelines.pending.get(&copy.thread);
+                    let timeline = pending.is_some_and(|set| set.contains(&piece.label));
+                    if timeline {
+                        piece
+                            .timeline
+                            .and_then(|id| inputs.timelines.heads.get(&id))
+                            .hash(&mut seal);
+                    }
+                    Left {
+                        timeline,
+                        ..Left::default()
+                    }
+                }
+            };
+            if !left.is_empty() {
+                (copy.thread, &piece.label).hash(&mut seal);
+                unmerged.pieces.push(PieceLeft {
+                    place: PieceLabel::of(&piece.label),
+                    left,
+                });
+            }
+        }
+        lost.extend(
+            unmerged
+                .lines()
+                .into_iter()
+                .map(|line| format!("{}: {line}", copy.root.display())),
+        );
+    }
+    lost.hash(&mut seal);
+    Ok((lost, UnmergedSeal(seal.finish())))
+}
+
+fn git_losses(
+    env: &[(OsString, OsString)],
+    piece: &IsolatedPiece,
+    origin: &Path,
+    seal: &mut impl Hasher,
+) -> Result<Left, String> {
+    let uncommitted = if piece.checkout.is_some() && piece.root.is_dir() {
+        git::seal_uncommitted(env, &piece.root, seal)?
+    } else {
+        0
+    };
+    let mut left = Left {
+        uncommitted,
+        ..Left::default()
+    };
+    if let Some(branch) = &piece.branch
+        && let Some(tip) = git::tip(env, origin, branch)
+    {
+        let into = git::current_branch(env, origin).unwrap_or_else(|| "HEAD".to_owned());
+        let base = git::head(env, origin)?;
+        let commits = git::ahead(env, origin, &tip, &base);
+        if commits > 0 {
+            (tip, base).hash(seal);
+            left.ahead = Some(Ahead {
+                commits,
+                branch: branch.clone(),
+                into,
+            });
+        }
+    }
+    Ok(left)
+}
+
 /// O que falta mesclar de um worktree: as mudanças não commitadas, enquanto a pasta existe, e os
 /// commits da branch que a branch atual da origem não tem.
 fn git_left(env: &[(OsString, OsString)], piece: &IsolatedPiece, origin: &Path) -> Left {
@@ -286,13 +480,31 @@ async fn remove(
     isolation: &Isolation,
     (discard, seen): (bool, Option<Timestamp>),
 ) -> Result<Vec<String>, RuntimeError> {
+    check_removal(inner, isolation, seen).await?;
+    remove_checked(inner, isolation, (discard, seen)).await
+}
+
+async fn check_removal(
+    inner: &Inner,
+    isolation: &Isolation,
+    seen: Option<Timestamp>,
+) -> Result<(), RuntimeError> {
+    if isolation.is_live() {
+        refuse_working(inner, isolation.thread, seen).await?;
+        removing(inner, isolation).await?;
+    }
+    Ok(())
+}
+
+async fn remove_checked(
+    inner: &Arc<Inner>,
+    isolation: &Isolation,
+    (discard, seen): (bool, Option<Timestamp>),
+) -> Result<Vec<String>, RuntimeError> {
     let env = git::environment(inner.home.as_deref());
     let origins = origins(inner, isolation).await?;
     let mut notices = Vec::new();
     if isolation.is_live() {
-        // Antes do snapshot e do `WorktreeRemove`: o hook não avisa de uma remoção que não vai
-        // acontecer.
-        refuse_working(inner, isolation.thread, seen).await?;
         remove_copy(
             inner,
             isolation,
@@ -318,8 +530,7 @@ async fn remove(
     Ok(notices)
 }
 
-/// Sincroniza a cópia, guarda as mudanças não commitadas (sem `discard`), dispara o
-/// `WorktreeRemove`, tira a cópia do banco e apaga os worktrees e as pastas.
+/// Syncs the copy, snapshots uncommitted changes unless discarding, and removes the copy.
 async fn remove_copy(
     inner: &Arc<Inner>,
     isolation: &Isolation,
@@ -332,7 +543,6 @@ async fn remove_copy(
     if !discard {
         snapshot(isolation, env, notices).await?;
     }
-    removing(inner, isolation).await?;
     // A conferência do turno e o recolhimento no banco vão na mesma transação.
     if !inner
         .db
@@ -341,6 +551,7 @@ async fn remove_copy(
     {
         return Err(working(thread));
     }
+    inner.terminals.forget_thread(thread);
     let (pieces, env, root, origins) = (
         isolation.pieces.clone(),
         env.to_vec(),
@@ -538,7 +749,9 @@ fn idle_reason(
     settings: &IsolationSettings,
     now: Timestamp,
 ) -> Option<String> {
-    let last = found.last_prompted_at.unwrap_or(isolation.created_at);
+    let last = isolation
+        .created_at
+        .max(found.last_prompted_at.unwrap_or(isolation.created_at));
     let idle_ms = now.as_millis().saturating_sub(last.as_millis());
     let limit_ms = i64::try_from(settings.idle_days)
         .unwrap_or(i64::MAX)
@@ -613,13 +826,20 @@ impl Runtime {
     /// Uma thread com um turno aberto de reserva viva trabalha na cópia agora: o arquivamento
     /// é recusado com [`trama_db::DbError::ThreadRunning`], e nada muda.
     pub async fn archive_thread(&self, thread: ThreadId) -> Result<Vec<String>, RuntimeError> {
-        let (isolation, seen) = self
+        let _lock = super::lock_checkout(&self.inner, thread)?;
+        let (isolation, found) = self
             .inner
             .db
-            .run(move |db| Ok((db.isolation(thread)?, db.thread(thread)?.last_prompted_at)))
+            .run(move |db| Ok((db.isolation(thread)?, db.thread(thread)?)))
             .await?;
-        let notices = match isolation.filter(Isolation::is_live) {
-            Some(isolation) => remove(&self.inner, &isolation, (false, seen)).await?,
+        let live = isolation.filter(Isolation::is_live);
+        if found.archived && live.is_none() {
+            return Ok(Vec::new());
+        }
+        let notices = match live {
+            Some(isolation) => {
+                remove(&self.inner, &isolation, (false, found.last_prompted_at)).await?
+            }
             None => Vec::new(),
         };
         self.inner
@@ -628,36 +848,138 @@ impl Runtime {
                 db.set_archived(thread, true, version)
             })
             .await?;
+        // The checkout may be gone: its terminals go with it, as the reference cancels the shells
+        // that use a removed mount.
+        self.inner.terminals.forget_thread(thread);
+        self.inner
+            .events
+            .send(crate::InstanceEvent::ThreadArchived { thread });
         Ok(notices)
     }
 
-    /// Apaga a thread como [`Runtime::delete_thread`], com a cópia dela. Uma thread com trabalho
-    /// não mesclado só é apagada com `discard`, que descarta a branch e a linha do tempo da cópia;
+    /// Apaga a thread como [`Runtime::delete_thread`], com a cópia dela e as dos forks dela. Uma
+    /// thread, ou um fork dela, com trabalho não mesclado só é apagada com `discard`, que descarta a branch e a linha do tempo da cópia;
     /// sem ele, volta [`RuntimeError::UnmergedWork`] com o que se perderia (K13).
     pub async fn delete_thread_with(
         &self,
         thread: ThreadId,
         discard: bool,
     ) -> Result<(), RuntimeError> {
-        let (isolation, seen) = self
+        let discard = if discard {
+            Discard::All
+        } else {
+            Discard::Nothing
+        };
+        self.delete_family(thread, discard).await
+    }
+
+    /// Deletes the thread as [`Runtime::delete_thread_with`] with `discard`, but discards only the
+    /// unmerged work that the list with `seal` showed (#161). If that work changed, nothing is
+    /// deleted and [`RuntimeError::UnmergedWork`] comes back with the new list. The check runs
+    /// under the checkout locks, again right before the copies go, so no change of the runtime
+    /// fits between the check and the removal.
+    pub async fn delete_thread_seen(
+        &self,
+        thread: ThreadId,
+        seal: UnmergedSeal,
+    ) -> Result<(), RuntimeError> {
+        self.delete_family(thread, Discard::Seen(seal)).await
+    }
+
+    async fn delete_family(&self, thread: ThreadId, discard: Discard) -> Result<(), RuntimeError> {
+        // The forks go with the thread, each with its own copy (L43): every copy is checked
+        // before any is removed, so a refusal leaves them all.
+        let before = self
             .inner
             .db
-            .run(move |db| Ok((db.isolation(thread)?, db.thread(thread)?.last_prompted_at)))
+            .run(move |db| db.family_isolations(thread))
+            .await?
+            .threads;
+        let locks = before
+            .iter()
+            .map(|&id| super::lock_checkout(&self.inner, id))
+            .collect::<Result<Vec<_>, _>>()?;
+        let family = self
+            .inner
+            .db
+            .run(move |db| db.family_isolations(thread))
             .await?;
-        if let Some(isolation) = isolation {
-            refuse_working(&self.inner, thread, seen).await?;
-            // O que falta mesclar é conferido aqui, fora do banco; o recolhimento recusa se um
-            // turno abriu desde `seen`, e o `--discard` não descarta trabalho que ninguém viu.
-            let left = unmerged(&self.inner, &isolation).await?;
-            if !left.is_empty() && !discard {
-                return Err(RuntimeError::UnmergedWork {
-                    thread,
-                    lost: left.lines(),
-                });
+        if family.threads != before {
+            return Err(trama_db::DbError::ThreadFamilyChanged {
+                thread: thread.to_string(),
             }
-            remove(&self.inner, &isolation, (true, seen)).await?;
+            .into());
         }
-        self.delete_thread_alone(thread).await
+        let copies: Vec<_> = family
+            .checkouts
+            .iter()
+            .map(|(copy, _)| copy.clone())
+            .collect();
+        if discard != Discard::All {
+            inspect_losses(&self.inner, &copies)
+                .await?
+                .confirm(thread, discard)?;
+        }
+        for (isolation, seen) in &family.checkouts {
+            check_removal(&self.inner, isolation, *seen).await?;
+        }
+        // Hooks can change the work even when the first inspection found nothing.
+        let inspection = inspect_delete(&self.inner, thread, &copies, discard).await?;
+        let runtime = self.clone();
+        tokio::spawn(async move {
+            let _locks = locks;
+            let deleted = runtime
+                .inner
+                .db
+                .run(move |db| db.delete_checked_family(thread, &family, inspection.heads.as_ref()))
+                .await?;
+            let Some(deleted) = deleted else {
+                return Err(inspect_losses(&runtime.inner, &copies)
+                    .await?
+                    .refusal(thread));
+            };
+            runtime.clean_deleted_copies(copies, inspection.roots).await;
+            runtime.forget_deleted_threads(deleted).await;
+            Ok(())
+        })
+        .await
+        .map_err(|_| RuntimeError::Stopped)?
+    }
+
+    async fn clean_deleted_copies(&self, copies: Vec<Isolation>, roots: Vec<PathBuf>) {
+        for copy in &copies {
+            self.inner.terminals.forget_thread(copy.thread);
+        }
+        let env = git::environment(self.inner.home.as_deref());
+        let checkouts = self.inner.instance.dir().join("checkouts");
+        if let Err(error) = tokio::task::spawn_blocking(move || {
+            let mut roots = roots.iter();
+            for copy in copies {
+                let pieces: Vec<_> = copy.pieces.iter().zip(roots.by_ref()).collect();
+                for (piece, origin) in pieces.into_iter().rev() {
+                    if piece.kind != IsolationKind::Git {
+                        continue;
+                    }
+                    if piece.checkout.is_some()
+                        && let Err(error) = git::remove_worktree(&env, origin, &piece.root)
+                    {
+                        tracing::warn!(%error, "a deleted thread left its Git worktree behind");
+                        continue;
+                    }
+                    if let Some(branch) = &piece.branch {
+                        git::delete_branch(&env, origin, branch, true);
+                    }
+                }
+                if copy.is_live() {
+                    let _ = std::fs::remove_dir_all(&copy.root);
+                    remove_empty_parents(&copy.root, &checkouts);
+                }
+            }
+        })
+        .await
+        {
+            tracing::warn!(%error, "a deleted thread's checkout cleanup did not finish");
+        }
     }
 
     /// Os checkouts isolados vivos da instância (K19), com o tamanho, medido agora, o último
@@ -693,11 +1015,11 @@ impl Runtime {
         Ok(listed)
     }
 
-    /// Apaga os checkouts isolados fora de uso (K19): os de thread arquivada e os sem turno há
-    /// `workspace.isolated_idle_days` dias. Um checkout com trabalho não mesclado fica, salvo com
-    /// `discard`, que o descarta. A thread de um checkout apagado volta à pasta original.
-    pub async fn prune_checkouts(&self, discard: bool) -> Result<Vec<Pruned>, RuntimeError> {
+    /// The copies [`Runtime::prune_checkouts`] may remove, with why and what it saw of the thread:
+    /// the idle ones, without the copies of the forks that are not archived (L47).
+    async fn idle_copies(&self) -> Result<Vec<IdleCopy>, RuntimeError> {
         let (isolations, mut threads) = self.live_with_threads().await?;
+        let forks = self.inner.db.run(|db| db.fork_threads()).await?;
         let workspaces: Vec<WorkspaceId> =
             threads.values().map(|found| found.workspace_id).collect();
         let roots = self
@@ -711,24 +1033,38 @@ impl Runtime {
             let Some(found) = threads.remove(&isolation.thread) else {
                 continue;
             };
+            if !found.archived && forks.contains(&isolation.thread) {
+                continue;
+            }
             let workspace_root = roots.get(&found.workspace_id).cloned().flatten();
             let settings =
                 IsolationSettings::read(&self.inner.live_settings(workspace_root.as_deref())?)?;
             if let Some(reason) = idle_reason(&found, &isolation, &settings, now) {
-                idle.push((isolation, reason, found.last_prompted_at));
+                idle.push((isolation, reason, (found.last_prompted_at, found.archived)));
             }
         }
+        Ok(idle)
+    }
+
+    /// Apaga os checkouts isolados fora de uso (K19): os de thread arquivada e os sem turno há
+    /// `workspace.isolated_idle_days` dias. Um checkout com trabalho não mesclado fica, salvo com
+    /// `discard`, que o descarta. A thread de um checkout apagado volta à pasta original.
+    ///
+    /// The copy of a fork that is not archived stays, idle or not (L47): a fork is always isolated
+    /// from the thread it came from.
+    pub async fn prune_checkouts(&self, discard: bool) -> Result<Vec<Pruned>, RuntimeError> {
+        let idle = self.idle_copies().await?;
         let copies: Vec<Isolation> = idle
             .iter()
             .map(|(isolation, ..)| isolation.clone())
             .collect();
         let lefts = unmerged_all(&self.inner, &copies).await?;
         let mut pruned = Vec::new();
-        for ((isolation, reason, seen), left) in idle.into_iter().zip(lefts) {
+        for ((isolation, reason, observed), left) in idle.into_iter().zip(lefts) {
             let mut removed = left.is_empty() || discard;
             if removed {
-                match remove(&self.inner, &isolation, (discard, seen)).await {
-                    Ok(_) => {}
+                match prune_copy(&self.inner, &isolation, discard, observed).await {
+                    Ok(dropped) => removed = dropped,
                     // Um turno que abriu depois da conta trabalha na cópia: ela fica.
                     Err(RuntimeError::Db(trama_db::DbError::ThreadRunning { .. })) => {
                         removed = false;
@@ -746,6 +1082,34 @@ impl Runtime {
         }
         Ok(pruned)
     }
+}
+
+/// An idle copy, why it is idle, and the last prompt and the archiving of its thread.
+type IdleCopy = (Isolation, String, (Option<Timestamp>, bool));
+
+async fn prune_copy(
+    inner: &Arc<Inner>,
+    isolation: &Isolation,
+    discard: bool,
+    (seen, archived): (Option<Timestamp>, bool),
+) -> Result<bool, RuntimeError> {
+    let thread = isolation.thread;
+    let Some(_lock) = super::try_checkout_lock(inner, thread)? else {
+        return Ok(false);
+    };
+    let (current, current_archived) = inner
+        .db
+        .run(move |db| {
+            let current = db.isolation(thread)?;
+            let current_archived = current.is_some() && db.thread(thread)?.archived;
+            Ok((current, current_archived))
+        })
+        .await?;
+    if current.as_ref() != Some(isolation) || current_archived != archived {
+        return Ok(false);
+    }
+    remove(inner, isolation, (discard, seen)).await?;
+    Ok(true)
 }
 
 #[cfg(test)]

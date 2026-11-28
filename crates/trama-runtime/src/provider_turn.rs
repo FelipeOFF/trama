@@ -5,7 +5,7 @@
 
 use std::ops::ControlFlow;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tokio::sync::mpsc;
@@ -213,6 +213,7 @@ async fn follow_rounds(
         let Some(mut request) = request else {
             return closing(context, None, TurnState::Cancelled, usage).await;
         };
+        record_image_warning(context, model, &request.messages).await?;
         request.retry_attempts = retry_attempts;
         let Sent {
             mut round,
@@ -351,18 +352,42 @@ async fn begin_round(
     after_compaction: bool,
 ) -> Result<(), RuntimeError> {
     reload.round(context, model).await?;
-    session::start(context).await?;
+    // A compaction between turns (#151) took the blocks out of the model's context as one in a
+    // round does: the opening round sends them again.
+    let (thread, index) = (context.turn.thread_id, context.turn.index);
+    let compacted_between_turns = opening
+        && context
+            .inner
+            .db
+            .run(move |db| db.follows_manual_compaction(thread, index))
+            .await?;
+    session::start(context, compacted_between_turns).await?;
     if opening {
-        instruction_hooks::opened(context).await?;
-        model_switch::opened(context).await?;
-        environments::opened(context).await?;
+        opened(context, compacted_between_turns).await?;
     } else if after_compaction {
         environments::after_compaction(context).await?;
     }
-    state_blocks(context, reload, after_compaction && !opening).await?;
+    let resent = (after_compaction && !opening) || compacted_between_turns;
+    state_blocks(context, reload, resent).await?;
     hooks::deliver_later(context).await?;
     machine::deliver(context).await?;
     transcript::sync(&context.inner, context.turn.thread_id).await;
+    Ok(())
+}
+
+/// What the opening round of the turn fires and sends: the `InstructionsLoaded`, the
+/// `PostModelSwitch` and the environment block, which goes again after a compaction between
+/// turns (#151) even unchanged.
+async fn opened(
+    context: &mut TurnContext,
+    compacted_between_turns: bool,
+) -> Result<(), RuntimeError> {
+    instruction_hooks::opened(context).await?;
+    model_switch::opened(context).await?;
+    let sent = environments::opened(context).await?;
+    if compacted_between_turns && !sent {
+        environments::after_compaction(context).await?;
+    }
     Ok(())
 }
 
@@ -370,7 +395,7 @@ async fn begin_round(
 /// do checkout (#127), o checkout isolado (#129) e as edições externas (#128). Com `resent`, a
 /// rodada vem depois de uma compactação e reenvia o que vale.
 async fn state_blocks(
-    context: &TurnContext,
+    context: &mut TurnContext,
     reload: &Reload,
     resent: bool,
 ) -> Result<(), RuntimeError> {
@@ -446,6 +471,7 @@ async fn start(
         root,
         members,
         start,
+        attached: Vec::new(),
         workspace_root,
         settings_root,
         instructions,
@@ -461,6 +487,7 @@ async fn start(
         environments: Arc::new(environments),
         round: Arc::default(),
         external_edits,
+        images_noticed: AtomicBool::new(false),
     };
     Ok((context, system, settings))
 }
@@ -598,6 +625,15 @@ async fn wait_for_limit(
             db.pause_turn(id, Some(reply.clone()), resume_at, usage, version)
         })
         .await?;
+    crate::inbox::notify(
+        &context.inner,
+        crate::InstanceEvent::TurnWaiting {
+            thread,
+            turn: id,
+            resume_at,
+        },
+    )
+    .await;
     context.notify(TurnEvent::Waiting { resume_at });
     if !until(context, resume_at).await {
         return Ok(false);
@@ -649,6 +685,9 @@ fn request(
     if !model.model.freeform_tools {
         projection::freeform_as_json(&mut messages);
     }
+    if model.model.images {
+        crate::assets::fill(&context.inner.instance, turn.thread_id, &mut messages);
+    }
     let mut request = Request::new(&turn.model.model_id, messages, model.max_output_tokens());
     request.compacted = view.native;
     request.thinking = model.thinking();
@@ -660,6 +699,30 @@ fn request(
         tools::describe_sandbox(&mut request.tools);
     }
     request
+}
+
+async fn record_image_warning(
+    context: &TurnContext,
+    model: &TurnModel,
+    messages: &[Message],
+) -> Result<(), RuntimeError> {
+    if model.model.images || context.images_noticed.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    let turn = context.turn.id;
+    let count = crate::assets::count(messages.iter().filter(|message| message.turn_id == turn));
+    if count != 0 {
+        let recorded = context
+            .inner
+            .db
+            .run(move |db| db.record_images_not_sent(turn, count))
+            .await?;
+        context.images_noticed.store(true, Ordering::Relaxed);
+        if recorded {
+            context.notify(TurnEvent::ImagesNotSent { count });
+        }
+    }
+    Ok(())
 }
 
 /// Fecha o turno das rodadas, depois de gravar as mudanças do uso da máquina que o transcript

@@ -14,6 +14,11 @@ use crate::threads::claim_version;
 use crate::turns::load_open_turn;
 use crate::{Db, DbError};
 
+enum Target {
+    Open(TurnId),
+    Idle(ThreadId),
+}
+
 impl Db {
     /// Grava no turno aberto o marcador de uma compactação que troca as mensagens da thread até
     /// `through`, inclusive, pelo `content`. A mensagem pode ser de um turno anterior, mas precisa
@@ -25,7 +30,7 @@ impl Db {
         content: CompactionContent,
         expected: MutationVersion,
     ) -> Result<Compaction, DbError> {
-        self.insert_compaction(turn, through, content, false, expected)
+        self.insert_compaction(Target::Open(turn), through, content, false, expected)
     }
 
     /// Como [`Db::record_compaction`], com o marcador de uma compactação cujo pedido voltou sem
@@ -37,7 +42,39 @@ impl Db {
         content: CompactionContent,
         expected: MutationVersion,
     ) -> Result<Compaction, DbError> {
-        self.insert_compaction(turn, through, content, true, expected)
+        self.insert_compaction(Target::Open(turn), through, content, true, expected)
+    }
+
+    /// Records the marker of a compaction the person asked for between turns ("Compact Now",
+    /// #151), on the thread's last turn, which has ended. It replaces the thread's messages through
+    /// `through`, inclusive. A thread with an open turn is refused with
+    /// [`DbError::ThreadRunning`], and one without turns with [`DbError::NotFound`].
+    pub fn record_idle_compaction(
+        &mut self,
+        thread: ThreadId,
+        through: MessageId,
+        content: CompactionContent,
+        without_usage: bool,
+        expected: MutationVersion,
+    ) -> Result<Compaction, DbError> {
+        self.insert_compaction(
+            Target::Idle(thread),
+            through,
+            content,
+            without_usage,
+            expected,
+        )
+    }
+
+    /// Whether a manual compaction was recorded on the preceding turn.
+    pub fn follows_manual_compaction(&self, thread: ThreadId, index: u32) -> Result<bool, DbError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM turns t JOIN thread_compactions c ON c.turn_id = t.id
+                             JOIN manual_compactions m ON m.id = c.id
+                             WHERE c.thread_id = ?1 AND t.thread_id = ?1 AND t.turn_index = ?2)",
+            params![thread.as_bytes(), i64::from(index) - 1],
+            |row| row.get(0),
+        )?)
     }
 
     /// Quantas compactações gravadas a partir de `since` ficaram sem uso.
@@ -47,7 +84,7 @@ impl Db {
 
     fn insert_compaction(
         &mut self,
-        turn: TurnId,
+        target: Target,
         through: MessageId,
         content: CompactionContent,
         without_usage: bool,
@@ -56,14 +93,17 @@ impl Db {
         let (version, json) = evolution::encode(&content)?;
         self.write(|tx, clock| {
             let now = clock.now();
-            let current = load_open_turn(tx, turn)?;
-            if !in_thread(tx, through, current.thread_id)? {
+            let (thread, turn, manual) = match target {
+                Target::Open(turn) => (load_open_turn(tx, turn)?.thread_id, turn, false),
+                Target::Idle(thread) => (thread, last_idle_turn(tx, thread)?, true),
+            };
+            claim_version(tx, thread, expected, now)?;
+            if !in_thread(tx, through, thread)? {
                 return Err(DbError::NotFound {
                     entity: "mensagem",
                     id: through.to_string(),
                 });
             }
-            claim_version(tx, current.thread_id, expected, now)?;
             let id = CompactionId::new();
             tx.execute(
                 "INSERT INTO thread_compactions
@@ -72,7 +112,7 @@ impl Db {
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     id.as_bytes(),
-                    current.thread_id.as_bytes(),
+                    thread.as_bytes(),
                     turn.as_bytes(),
                     through.as_bytes(),
                     json,
@@ -81,9 +121,15 @@ impl Db {
                     without_usage,
                 ],
             )?;
+            if manual {
+                tx.execute(
+                    "INSERT INTO manual_compactions (id) VALUES (?1)",
+                    [id.as_bytes()],
+                )?;
+            }
             Ok(Compaction {
                 id,
-                thread_id: current.thread_id,
+                thread_id: thread,
                 turn_id: turn,
                 through,
                 content: content.clone(),
@@ -91,6 +137,26 @@ impl Db {
             })
         })
     }
+}
+
+fn last_idle_turn(tx: &Transaction<'_>, thread: ThreadId) -> Result<TurnId, DbError> {
+    if crate::turns::open_turn_id(tx, thread)?.is_some() {
+        return Err(DbError::ThreadRunning {
+            thread: thread.to_string(),
+        });
+    }
+    let turn: Vec<u8> = tx
+        .query_row(
+            "SELECT id FROM turns WHERE thread_id = ?1 ORDER BY turn_index DESC LIMIT 1",
+            [thread.as_bytes()],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or_else(|| DbError::NotFound {
+            entity: "turno",
+            id: thread.to_string(),
+        })?;
+    Ok(TurnId::from_bytes(&turn)?)
 }
 
 /// Se a mensagem existe e é da thread.
@@ -103,6 +169,20 @@ fn in_thread(tx: &Transaction<'_>, message: MessageId, thread: ThreadId) -> Resu
         )
         .optional()?
         .is_some())
+}
+
+pub fn latest_manual(conn: &Connection, thread: ThreadId) -> Result<Option<CompactionId>, DbError> {
+    let id: Option<Vec<u8>> = conn
+        .query_row(
+            "SELECT c.id FROM thread_compactions c JOIN manual_compactions m ON m.id = c.id
+             WHERE c.thread_id = ?1 ORDER BY c.rowid DESC LIMIT 1",
+            [thread.as_bytes()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    id.map(|bytes| CompactionId::from_bytes(&bytes))
+        .transpose()
+        .map_err(Into::into)
 }
 
 /// Os marcadores da thread por turno, cada lista na ordem em que eles foram gravados.

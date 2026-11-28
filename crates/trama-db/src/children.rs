@@ -38,9 +38,20 @@ impl Db {
         session: &SessionId,
         expected: MutationVersion,
     ) -> Result<Thread, DbError> {
+        self.ensure_child_thread(parent, session, expected)
+            .map(|(thread, _)| thread)
+    }
+
+    /// Returns the child and whether this transaction created it.
+    pub fn ensure_child_thread(
+        &mut self,
+        parent: ThreadId,
+        session: &SessionId,
+        expected: MutationVersion,
+    ) -> Result<(Thread, bool), DbError> {
         self.write(|tx, clock| {
             if let Some(child) = find_child(tx, parent, session)? {
-                return load_thread(tx, child);
+                return Ok((load_thread(tx, child)?, false));
             }
             let now = clock.now();
             let mother = load_thread(tx, parent)?;
@@ -66,7 +77,7 @@ impl Db {
                     now.as_millis()
                 ],
             )?;
-            load_thread(tx, id)
+            Ok((load_thread(tx, id)?, true))
         })
     }
 
@@ -94,6 +105,21 @@ impl Db {
                 })
             })
             .collect()
+        })
+    }
+
+    /// A thread's parent when the runtime created it for a subagent.
+    pub fn subagent_parent(&self, thread: ThreadId) -> Result<Option<ThreadId>, DbError> {
+        self.read(|tx| {
+            tx.query_row(
+                "SELECT parent_thread_id FROM thread_children WHERE thread_id = ?1",
+                [thread.as_bytes()],
+                |row| row.get::<_, Vec<u8>>(0),
+            )
+            .optional()?
+            .map(|parent| ThreadId::from_bytes(&parent))
+            .transpose()
+            .map_err(DbError::from)
         })
     }
 

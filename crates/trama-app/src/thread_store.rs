@@ -1,0 +1,1649 @@
+//! What the open thread holds, for its view to observe: the recorded transcript, the live turn,
+//! the queue and where the thread works.
+//!
+//! Opening a thread reads its transcript from the runtime. A turn the app starts is followed
+//! through its [`TurnHandle`], the turn's only reader: a task on the runtime's tokio runtime reads
+//! the events and passes them to the store, which turns them into the live pieces of the turn.
+//! When the turn ends, the store reads the transcript again and drops the live pieces.
+//!
+//! A turn the app runs for the CLI, through the instance's socket (#139), is followed the same
+//! way, through the socket's [`Watch`] of the thread: from its first event, as it comes.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use gpui::{AppContext as _, Context, Entity, Task};
+use serde_json::{Map, Value};
+use tokio::sync::{broadcast::error::RecvError, mpsc};
+use trama_core::{
+    Attachment, ContentBlock, Highlight, HighlightId, ImageBlock, MessageId, QueuedMessage, Role,
+    ThreadId, Timestamp, TurnId, TurnState, external,
+};
+use trama_runtime::ipc::Watch;
+use trama_runtime::{
+    ContextUsage, DbError, ElicitationAnswer, ElicitationMode, InstanceEvent, ModelCatalog,
+    ModelSpec, NewHighlight, OpenRequest, PermissionAnswer, PersonRequest, Prompt, RuntimeError,
+    Sent, TurnCancellation, TurnEvent, TurnHandle, TurnRecord,
+};
+
+use crate::attention::web_page;
+use crate::composer;
+use crate::host::Host;
+use crate::mention_picker::SkillChoice;
+use crate::terminal::ThreadTerminals;
+use crate::transcript::{Piece, content_pieces, pieces, recorded_pieces};
+
+#[path = "thread_store_land.rs"]
+mod land;
+pub use land::MergeSkills;
+
+/// Where the thread works: the project and the branch of its checkout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    /// The checkout folder, used by links in the transcript.
+    pub(crate) root: PathBuf,
+    /// The project; none for a thread without a project (#155), which works in a folder of the
+    /// instance.
+    pub project: Option<String>,
+    /// The checkout's branch; none outside git or on a detached head.
+    pub branch: Option<String>,
+    /// The projects attached to the thread (#150), by when they were added.
+    pub attached: Vec<AttachedProject>,
+    /// The projects "Add Project to Thread" offers: the others of the instance, most recently
+    /// opened first.
+    pub attachable: Vec<trama_runtime::AttachableProject>,
+    /// Whether the thread offers "Start Review" (L48): not a review, a merge thread or a
+    /// subagent's thread.
+    pub can_start_review: bool,
+}
+
+/// A project attached to the thread (#150): the alias the agent reaches it by, and its folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttachedProject {
+    pub alias: String,
+    pub root: PathBuf,
+}
+
+/// What the reference says when a project could not be added to the thread.
+pub const ADD_PROJECT_FAILED: &str = "Couldn't add the project.";
+
+/// The pieces of the turn under way, as its events bring them.
+#[derive(Debug, Clone)]
+struct Live {
+    turn: TurnId,
+    /// The prompt shown until the recorded turn holds it.
+    prompt: Vec<Piece>,
+    pieces: Vec<Piece>,
+    delivered: HashSet<MessageId>,
+    external: Vec<ContentBlock>,
+    /// Where each block of the current response sits in `pieces`, by the block's index.
+    blocks: HashMap<usize, usize>,
+    /// Where the current response started in `pieces`, to drop it when the request is retried.
+    response_start: usize,
+}
+
+impl Live {
+    fn new(turn: TurnId, prompt: Vec<Piece>) -> Self {
+        Self {
+            turn,
+            prompt,
+            pieces: Vec::new(),
+            delivered: HashSet::new(),
+            external: Vec::new(),
+            blocks: HashMap::new(),
+            response_start: 0,
+        }
+    }
+
+    fn apply(&mut self, event: TurnEvent) {
+        match event {
+            TurnEvent::Text { index, text } => self.grow(index, text, Piece::Text),
+            TurnEvent::Thinking { index, text } => self.grow(index, text, Piece::Thinking),
+            TurnEvent::ToolStarted { id, name, summary } => {
+                let title = if summary.is_empty() {
+                    name.clone()
+                } else {
+                    summary
+                };
+                self.pieces.push(Piece::Tool { id, name, title });
+                self.next_response();
+            }
+            TurnEvent::Retrying { .. } => {
+                self.pieces.truncate(self.response_start);
+                self.blocks.clear();
+            }
+            TurnEvent::QueueRead { messages } => {
+                self.delivered
+                    .extend(messages.iter().map(|message| message.id));
+                self.pieces
+                    .extend(pieces(&messages).into_iter().map(Piece::fixed));
+                self.next_response();
+            }
+            TurnEvent::External(event) => external::apply(&mut self.external, event),
+            _ => {}
+        }
+    }
+
+    fn display(&self, record: Option<&TurnRecord>) -> Vec<Piece> {
+        let mut turn = record.map_or_else(
+            || self.prompt.clone(),
+            |record| {
+                pieces(
+                    record
+                        .messages
+                        .iter()
+                        .take_while(|message| message.role != Role::Assistant)
+                        .filter(|message| !self.delivered.contains(&message.id)),
+                )
+            },
+        );
+        turn.extend(self.pieces.iter().cloned());
+        turn.extend(content_pieces(Role::Assistant, &self.external, None));
+        turn
+    }
+
+    /// Adds the text to the block with the index, which starts as a new piece.
+    fn grow(&mut self, index: usize, text: String, piece: fn(String) -> Piece) {
+        if let Some(Piece::Text(grown) | Piece::Thinking(grown)) = self
+            .blocks
+            .get(&index)
+            .and_then(|&at| self.pieces.get_mut(at))
+        {
+            grown.push_str(&text);
+            return;
+        }
+        self.blocks.insert(index, self.pieces.len());
+        self.pieces.push(piece(text));
+    }
+
+    fn next_response(&mut self) {
+        self.blocks.clear();
+        self.response_start = self.pieces.len();
+    }
+}
+
+/// What the task that reads a turn passes to the store.
+enum Forward {
+    Event(Box<TurnEvent>),
+    Ended,
+}
+
+struct Submission {
+    /// The draft as the person wrote it, to put back if the thread refuses it.
+    text: String,
+    content: Vec<ContentBlock>,
+    now: bool,
+    /// The model the person chose in the selector (#151), which the turn runs on.
+    model: Option<ModelSpec>,
+}
+
+fn with_model(prompt: Prompt, model: Option<ModelSpec>) -> Prompt {
+    match model {
+        Some(model) => prompt.with_model(model),
+        None => prompt,
+    }
+}
+
+/// What the thread shows when the turn's model does not read images (L40).
+pub const IMAGES_NOT_SENT: &str = "This model doesn't accept images, so the images in this \
+message were sent as a note.";
+
+/// The reference's refusal of an edit whose message the conversation no longer has as it was.
+pub const STALE_EDIT: &str = "The conversation changed while this message was being edited. \
+Start the edit again before sending.";
+
+/// An edit of an earlier prompt the person sent (L17), which waits for the turn under way to stop.
+#[derive(Debug, Clone)]
+struct PendingEdit {
+    message: MessageId,
+    text: String,
+    /// The turn the prompt opened: it and the later turns make way for the edit.
+    from: TurnId,
+}
+
+/// The catalog of the model selector (#151), how many times it was read, and whether the next
+/// opening of the selector only shows the one just read.
+#[derive(Default)]
+struct Catalog {
+    read: Option<ModelCatalog>,
+    loads: u64,
+    loading: Option<Task<()>>,
+    shown: bool,
+}
+
+struct ContextRead {
+    _task: Task<()>,
+    dirty: bool,
+}
+
+/// The open thread.
+/// "Compact Now" under way (#151): asked during a turn, it waits for the turn to end.
+enum CompactNow {
+    AfterTurn,
+    Running { _task: Task<()> },
+}
+
+pub struct ThreadStore {
+    host: Arc<Host>,
+    thread: ThreadId,
+    recorded: Vec<TurnRecord>,
+    queue: Vec<QueuedMessage>,
+    place: Option<Place>,
+    /// The thread this one is a fork of (#142), once read.
+    fork_parent: Option<ThreadId>,
+    /// The model of the last recorded turn.
+    thread_model: Option<ModelSpec>,
+    loaded: bool,
+    /// Keep ended live turns visible until a snapshot includes their final records.
+    live: Vec<Live>,
+    cancel: Option<TurnCancellation>,
+    submissions: Option<VecDeque<Submission>>,
+    rejected: Vec<String>,
+    /// Which handle the store follows: a handle that send-now replaced is ignored.
+    generation: u64,
+    reloading: bool,
+    reload_again: bool,
+    /// The last failure to send or read, for the view to show.
+    error: Option<String>,
+    /// The requests of the thread that wait for the person, for the cards (#138).
+    requests: Vec<OpenRequest>,
+    /// The edit of an earlier prompt that waits for the turn under way to stop.
+    edit: Option<PendingEdit>,
+    /// How many forks of the thread the runtime is making (#142).
+    forking: usize,
+    /// The forks made, for the window to open.
+    forks: VecDeque<Forked>,
+    /// The texts the person attached to the draft (L40), by the id of their line.
+    attachments: HashMap<String, Attachment>,
+    /// A notice of the turn for the person, such as images its model did not read.
+    notice: Option<String>,
+    loading_place: Option<Task<()>>,
+    /// The thread's inline terminals (#146), which outlive its view.
+    terminals: Entity<ThreadTerminals>,
+    /// The thread's highlights (#149), the newest first, and the read of them under way.
+    highlights: Vec<Highlight>,
+    loading_highlights: Option<Task<()>>,
+    /// The model the person chose for the next turn (#151), and the catalog of the selector.
+    chosen_model: Option<ModelSpec>,
+    catalog: Catalog,
+    /// The use of the context window the ring shows, and "Compact Now" under way.
+    context: Option<ContextUsage>,
+    loading_context: Option<ContextRead>,
+    compacting: Option<CompactNow>,
+    /// The skills the Merge button can run (#153), and their search under way.
+    merge_skills: MergeSkills,
+    finding_merge_skills: Option<Task<()>>,
+    /// The results of the thread's land threads, the oldest first.
+    lands: Vec<trama_core::LandResult>,
+    _events: Task<()>,
+}
+
+/// A fork of the thread the person made (#142), with the turn it opened, if any.
+pub struct Forked {
+    pub thread: ThreadId,
+    /// The turn the fork's first prompt opened and the prompt, for the fork's store to follow.
+    pub turn: Option<(TurnHandle, String)>,
+    /// The first prompt to restore, when the fork was created but the send failed.
+    pub(crate) failure: Option<(composer::Draft, String)>,
+}
+
+impl std::fmt::Debug for Forked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Forked")
+            .field("thread", &self.thread)
+            .field("turn", &self.turn.as_ref().map(|(handle, _)| handle.turn()))
+            .finish_non_exhaustive()
+    }
+}
+
+/// What the store tells the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThreadStoreEvent {
+    /// A fork of the thread is ready to open, in [`ThreadStore::take_fork`].
+    Forked,
+    /// The origin needs to be visible to show why the fork was refused.
+    ForkFailed,
+    /// The composer asked the sidebar to archive the thread.
+    ArchiveRequested,
+}
+
+impl gpui::EventEmitter<ThreadStoreEvent> for ThreadStore {}
+
+impl std::fmt::Debug for ThreadStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ThreadStore")
+            .field("thread", &self.thread)
+            .field("turns", &self.recorded.len())
+            .field("queue", &self.queue.len())
+            .field("running", &self.is_running())
+            .finish_non_exhaustive()
+    }
+}
+
+impl ThreadStore {
+    /// The store of the thread: it reads the transcript, the queue and the place now, and again
+    /// whenever this runtime tells that the thread changed.
+    pub fn new(host: Arc<Host>, thread: ThreadId, cx: &mut Context<Self>) -> Self {
+        let events = Self::follow_instance(&host, thread, cx);
+        let terminals = {
+            let host = Arc::clone(&host);
+            cx.new(|cx| ThreadTerminals::new(host, thread, cx))
+        };
+        let mut this = Self {
+            host,
+            thread,
+            recorded: Vec::new(),
+            queue: Vec::new(),
+            place: None,
+            fork_parent: None,
+            thread_model: None,
+            loaded: false,
+            live: Vec::new(),
+            cancel: None,
+            submissions: None,
+            rejected: Vec::new(),
+            generation: 0,
+            reloading: false,
+            reload_again: false,
+            error: None,
+            requests: Vec::new(),
+            edit: None,
+            forking: 0,
+            forks: VecDeque::new(),
+            attachments: HashMap::new(),
+            notice: None,
+            loading_place: None,
+            terminals,
+            highlights: Vec::new(),
+            loading_highlights: None,
+            chosen_model: None,
+            catalog: Catalog::default(),
+            context: None,
+            loading_context: None,
+            compacting: None,
+            merge_skills: MergeSkills::Unknown,
+            finding_merge_skills: None,
+            lands: Vec::new(),
+            _events: events,
+        };
+        this.reload_requests();
+        this.reload(cx);
+        this.load_place(cx);
+        this.find_merge_skills(cx);
+        this.attach(cx);
+        this
+    }
+
+    pub const fn thread(&self) -> ThreadId {
+        self.thread
+    }
+
+    /// The thread's inline terminals (#146).
+    pub const fn terminals(&self) -> &Entity<ThreadTerminals> {
+        &self.terminals
+    }
+
+    /// Whether the first read of the transcript came back.
+    pub const fn loaded(&self) -> bool {
+        self.loaded
+    }
+
+    /// The last finished turn included in the recorded transcript.
+    pub(crate) fn last_finished(&self) -> Option<TurnId> {
+        self.recorded
+            .iter()
+            .rev()
+            .find(|record| record.turn.state.is_final())
+            .map(|record| record.turn.id)
+    }
+
+    /// Whether a turn this store started is running.
+    pub const fn is_running(&self) -> bool {
+        self.cancel.is_some()
+    }
+
+    pub(crate) fn has_open_turn(&self) -> bool {
+        self.is_running()
+            || self
+                .recorded
+                .last()
+                .is_some_and(|record| record.turn.state.is_open())
+    }
+
+    pub(crate) const fn is_forking(&self) -> bool {
+        self.forking > 0
+    }
+
+    pub const fn place(&self) -> Option<&Place> {
+        self.place.as_ref()
+    }
+
+    /// The thread this one is a fork of, if it is a fork.
+    /// Whether "Start Review" is offered on the thread (L48).
+    pub fn can_start_review(&self) -> bool {
+        self.place
+            .as_ref()
+            .is_some_and(|place| place.can_start_review)
+    }
+
+    pub const fn fork_parent(&self) -> Option<ThreadId> {
+        self.fork_parent
+    }
+
+    /// The model of the thread's last turn.
+    pub fn model(&self) -> Option<&str> {
+        self.thread_model.as_ref().map(|spec| spec.model.as_str())
+    }
+
+    /// The model the next turn runs on, when the person chose one in the selector (#151) or the
+    /// last turn tells it.
+    pub fn next_model(&self) -> Option<&ModelSpec> {
+        self.chosen_model.as_ref().or(self.thread_model.as_ref())
+    }
+
+    /// The model's name in the bar, as the reference's "kimi-for-coding": its id.
+    pub fn model_label(&self) -> String {
+        self.next_model()
+            .map(|spec| spec.model.clone())
+            .unwrap_or_default()
+    }
+
+    /// Chooses the model of the next turn (#151); the turn under way keeps its own.
+    pub fn choose_model(&mut self, spec: ModelSpec, cx: &mut Context<Self>) {
+        self.chosen_model = Some(spec);
+        cx.notify();
+    }
+
+    /// The catalog of the model selector, once read.
+    pub const fn catalog(&self) -> Option<&ModelCatalog> {
+        self.catalog.read.as_ref()
+    }
+
+    /// How many times the catalog was read, for the open selector to show the new one.
+    pub const fn catalog_loads(&self) -> u64 {
+        self.catalog.loads
+    }
+
+    /// The selector opens: it reads the catalog again, unless it opens again only to show the
+    /// catalog just read.
+    pub fn open_catalog(&mut self, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.catalog.shown) {
+            self.load_catalog(cx);
+        }
+    }
+
+    /// The selector opens again to show the catalog just read, without reading it once more.
+    pub const fn show_catalog(&mut self) {
+        self.catalog.shown = true;
+    }
+
+    /// Reads the catalog of the model selector again: the providers' models and the agents'.
+    pub fn load_catalog(&mut self, cx: &mut Context<Self>) {
+        let runtime = self.host.runtime().clone();
+        let thread = self.thread;
+        let read = self
+            .host
+            .spawn(async move { runtime.model_catalog(thread).await });
+        self.catalog.loading = Some(cx.spawn(async move |this, cx| {
+            let read = flatten(read.await);
+            this.update(cx, |this, cx| {
+                match read {
+                    Ok(catalog) => this.catalog.read = Some(catalog),
+                    Err(error) => {
+                        tracing::warn!(%thread, %error, "the model catalog could not be read");
+                        this.catalog.read = Some(ModelCatalog::default());
+                    }
+                }
+                this.catalog.loads += 1;
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// The use of the context window, once read (#151).
+    pub const fn context_usage(&self) -> Option<&ContextUsage> {
+        self.context.as_ref()
+    }
+
+    /// Reads the use of the context window again.
+    pub fn load_context(&mut self, cx: &mut Context<Self>) {
+        if let Some(loading) = &mut self.loading_context {
+            loading.dirty = true;
+            return;
+        }
+        let runtime = self.host.runtime().clone();
+        let thread = self.thread;
+        let read = self
+            .host
+            .spawn(async move { runtime.context_usage(thread).await });
+        let task = cx.spawn(async move |this, cx| {
+            let read = flatten(read.await);
+            this.update(cx, |this, cx| {
+                if this
+                    .loading_context
+                    .take()
+                    .is_some_and(|loading| loading.dirty)
+                {
+                    this.load_context(cx);
+                    return;
+                }
+                match read {
+                    Ok(usage) => {
+                        this.context = Some(usage);
+                        cx.notify();
+                    }
+                    Err(error) => {
+                        tracing::warn!(%thread, %error, "the context usage could not be read");
+                    }
+                }
+            })
+            .ok();
+        });
+        self.loading_context = Some(ContextRead {
+            _task: task,
+            dirty: false,
+        });
+    }
+
+    /// Whether "Compact Now" is compacting the thread, or waits for its turn to end.
+    pub const fn compacting(&self) -> bool {
+        self.compacting.is_some()
+    }
+
+    /// "Compact Now" (#151): compacts the thread; during a turn it waits for the turn to end, as
+    /// the reference does, and a refusal shows as the thread's error.
+    pub fn compact_now(&mut self, cx: &mut Context<Self>) {
+        if self.compacting() {
+            return;
+        }
+        if self.has_open_turn() {
+            self.compacting = Some(CompactNow::AfterTurn);
+            cx.notify();
+            return;
+        }
+        self.error = None;
+        let runtime = self.host.runtime().clone();
+        let thread = self.thread;
+        let compacted = self
+            .host
+            .spawn(async move { runtime.compact_now(thread).await });
+        self.compacting = Some(CompactNow::Running {
+            _task: cx.spawn(async move |this, cx| {
+                let compacted = compacted.await;
+                this.update(cx, |this, cx| {
+                    this.compacting = None;
+                    if matches!(
+                        compacted,
+                        Ok(Err(RuntimeError::CompactNow(
+                            trama_runtime::CompactNowRefusal::TurnRunning
+                        )))
+                    ) {
+                        this.compacting = Some(CompactNow::AfterTurn);
+                        this.reload(cx);
+                        return;
+                    }
+                    if let Err(error) = flatten(compacted) {
+                        this.fail(&error, cx);
+                    }
+                    this.load_context(cx);
+                    cx.notify();
+                })
+                .ok();
+            }),
+        });
+        cx.notify();
+    }
+
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    /// The notice of the turn for the person, such as [`IMAGES_NOT_SENT`].
+    pub fn notice(&self) -> Option<&str> {
+        self.notice.as_deref().or_else(|| {
+            self.recorded
+                .last()
+                .filter(|record| record.images_not_sent != 0)
+                .map(|_| IMAGES_NOT_SENT)
+        })
+    }
+
+    /// Keeps the text the person attached to the draft and gives the id of its line.
+    pub fn add_attachment(&mut self, attachment: Attachment) -> String {
+        let id = format!("paste-{}", MessageId::new());
+        self.attachments.insert(id.clone(), attachment);
+        id
+    }
+
+    /// The blocks the draft's markdown sends, with its images and attachments.
+    pub fn content(&self, text: &str) -> Vec<ContentBlock> {
+        composer::blocks(text, &self.attachments)
+    }
+
+    pub(crate) fn draft(&self, text: String) -> composer::Draft {
+        let attachments = text
+            .lines()
+            .filter_map(composer::attachment_id)
+            .filter_map(|id| {
+                self.attachments
+                    .get(id)
+                    .map(|attachment| (id.to_owned(), attachment.clone()))
+            })
+            .collect();
+        composer::Draft {
+            text,
+            attachments,
+            model: self.chosen_model.clone(),
+        }
+    }
+
+    pub(crate) fn restore_attachments(&mut self, attachments: HashMap<String, Attachment>) {
+        self.attachments.extend(attachments);
+    }
+
+    /// Keeps the image as an asset of the thread, for the draft to show and send.
+    pub fn save_image(
+        &self,
+        bytes: Vec<u8>,
+        media_type: &'static str,
+    ) -> tokio::task::JoinHandle<Result<ImageBlock, RuntimeError>> {
+        let (runtime, thread) = (self.host.runtime().clone(), self.thread);
+        self.host
+            .spawn(async move { runtime.save_image(thread, bytes, media_type).await })
+    }
+
+    /// The `limit` files of the thread's checkout that best match the query, for the mentions
+    /// (#147), best first.
+    pub fn search_files(
+        &self,
+        query: String,
+        limit: usize,
+    ) -> tokio::task::JoinHandle<Result<Vec<String>, RuntimeError>> {
+        let (runtime, thread) = (self.host.runtime().clone(), self.thread);
+        self.host.spawn(async move {
+            let found = runtime.search_thread_files(thread, &query, limit).await?;
+            Ok(found.into_iter().map(|found| found.path).collect())
+        })
+    }
+
+    /// The skills the person can invoke with `/name` in the thread's checkout (#147).
+    pub fn invocable_skills(
+        &self,
+    ) -> tokio::task::JoinHandle<Result<Vec<SkillChoice>, RuntimeError>> {
+        let (runtime, thread) = (self.host.runtime().clone(), self.thread);
+        self.host.spawn(async move {
+            let checkout = runtime.thread_checkout(thread).await?;
+            let catalog = runtime.skills(checkout.root).await?;
+            Ok(catalog
+                .skills()
+                .iter()
+                .filter(|skill| skill.user_invocable)
+                .map(|skill| SkillChoice {
+                    name: skill.name.clone(),
+                    description: skill.description.clone(),
+                })
+                .collect())
+        })
+    }
+
+    /// Reads the bytes of one of the thread's images.
+    pub fn read_image(
+        &self,
+        asset: String,
+    ) -> tokio::task::JoinHandle<Result<Vec<u8>, RuntimeError>> {
+        let (runtime, thread) = (self.host.runtime().clone(), self.thread);
+        self.host
+            .spawn(async move { runtime.image(thread, &asset).await })
+    }
+
+    /// The requests that wait for the person, the oldest first.
+    pub fn requests(&self) -> &[OpenRequest] {
+        &self.requests
+    }
+
+    /// When the usage limit the open turn waits for resets, if it waits: the turn resumes alone
+    /// then (Retomada automática).
+    pub fn usage_limit(&self) -> Option<Timestamp> {
+        match self.recorded.last()?.turn.state {
+            TurnState::Waiting { resume_at } => Some(resume_at),
+            _ => None,
+        }
+    }
+
+    /// Answers the request with the key by the choice of its card. Another view may have answered
+    /// it first; then nothing changes. A page the question asks the person to open comes back,
+    /// for the view to open.
+    pub fn answer(
+        &mut self,
+        key: u64,
+        choice: &str,
+        content: Option<Map<String, Value>>,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let open = self.requests.iter().find(|open| open.key.get() == key)?;
+        let page = answer(&open.request, choice, content);
+        self.reload_requests();
+        cx.notify();
+        page
+    }
+
+    /// The thread's highlights (#149), the newest first.
+    pub fn highlights(&self) -> &[Highlight] {
+        &self.highlights
+    }
+
+    /// Keeps the excerpt as a highlight of the thread; the store reads the highlights again when
+    /// the runtime tells they changed.
+    pub fn add_highlight(&mut self, highlight: NewHighlight, cx: &mut Context<Self>) {
+        let (runtime, thread) = (self.host.runtime().clone(), self.thread);
+        let added = self
+            .host
+            .spawn(async move { runtime.add_highlight(thread, highlight).await });
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = flatten(added.await) {
+                this.update(cx, |this, cx| this.fail(&error, cx)).ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Deletes the thread's highlight ("Delete Highlight").
+    pub fn delete_highlight(&mut self, highlight: HighlightId, cx: &mut Context<Self>) {
+        let (runtime, thread) = (self.host.runtime().clone(), self.thread);
+        let deleted = self
+            .host
+            .spawn(async move { runtime.delete_highlight(thread, highlight).await });
+        cx.spawn(async move |this, cx| {
+            let result = flatten(deleted.await);
+            this.update(cx, |this, cx| match result {
+                Ok(true) => {}
+                Ok(false) => this.reload_highlights(cx),
+                Err(error) => this.fail(&error, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Reads the thread's highlights again, in place of a read under way.
+    fn reload_highlights(&mut self, cx: &Context<Self>) {
+        let (runtime, thread) = (self.host.runtime().clone(), self.thread);
+        let read = self
+            .host
+            .spawn(async move { runtime.highlights(thread).await });
+        self.loading_highlights = Some(cx.spawn(async move |this, cx| {
+            let read = read.await;
+            this.update(cx, |this, cx| match flatten(read) {
+                Ok(highlights) if this.highlights != highlights => {
+                    this.highlights = highlights;
+                    cx.notify();
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::warn!(%thread, %error, "the thread's highlights could not be read");
+                }
+            })
+            .ok();
+        }));
+    }
+
+    fn reload_requests(&mut self) {
+        self.requests = self.host.runtime().open_requests(self.thread);
+    }
+
+    /// The texts of the queue's messages, in the order the agent reads them.
+    pub fn queue(&self) -> Vec<String> {
+        self.queue
+            .iter()
+            .map(|queued| {
+                queued
+                    .content
+                    .iter()
+                    .filter_map(|block| match block {
+                        ContentBlock::Text { text } => Some(text.as_str()),
+                        ContentBlock::Image(_) => Some("image"),
+                        ContentBlock::Attachment(attachment) => Some(attachment.name.as_str()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .collect()
+    }
+
+    /// The pieces of every turn, the live ones included. With an edit of an earlier prompt under
+    /// way, the turns from the edited one on make way for the edited prompt.
+    pub fn turns(&self) -> Vec<Vec<Piece>> {
+        if let Some(edit) = &self.edit {
+            let mut turns: Vec<Vec<Piece>> = self
+                .recorded
+                .iter()
+                .take_while(|record| record.turn.id != edit.from)
+                .map(|record| pieces(&record.messages))
+                .collect();
+            turns.push(vec![Piece::User(edit.text.clone())]);
+            return turns;
+        }
+        let mut live: HashMap<_, _> = self.live.iter().map(|live| (live.turn, live)).collect();
+        let mut turns = self
+            .recorded
+            .iter()
+            .map(|record| match live.remove(&record.turn.id) {
+                Some(live) => (Some(record.turn.started_at), live.display(Some(record))),
+                None => (
+                    Some(record.turn.started_at),
+                    recorded_pieces(&record.messages),
+                ),
+            })
+            .collect::<Vec<_>>();
+        turns.extend(
+            self.live
+                .iter()
+                .filter(|item| live.contains_key(&item.turn))
+                .map(|item| (None, item.display(None))),
+        );
+        land::with_lands(turns, &self.lands)
+    }
+
+    /// Whether the window needs this store even when another thread is selected.
+    pub(crate) fn is_busy(&self) -> bool {
+        self.submissions.is_some()
+            || self.is_running()
+            || self.compacting.is_some()
+            || !self.rejected.is_empty()
+            || self.edit.is_some()
+            || self.is_forking()
+            || !self.forks.is_empty()
+    }
+
+    /// Whether an edit of an earlier prompt waits to be sent.
+    pub const fn is_editing(&self) -> bool {
+        self.edit.is_some()
+    }
+
+    /// Sends `text` in place of the earlier prompt `message` (L17): the prompt and everything
+    /// after it make way for a turn with the text. A turn under way stops first, as the reference's
+    /// "Sending this edit will remove later messages and stop any in-progress response."
+    pub fn edit(&mut self, message: MessageId, text: String, cx: &mut Context<Self>) {
+        let original = self
+            .recorded
+            .iter()
+            .flat_map(|record| &record.messages)
+            .find(|found| found.id == message);
+        let Some(original) = original.filter(|_| self.edit.is_none()) else {
+            self.rejected.push(text);
+            self.fail(STALE_EDIT, cx);
+            return;
+        };
+        for (index, block) in original.content.iter().enumerate() {
+            if let ContentBlock::Attachment(attachment) = block {
+                let id = composer::recorded_attachment_id(message, index);
+                self.attachments.insert(id, attachment.clone());
+            }
+        }
+        self.edit = Some(PendingEdit {
+            message,
+            text,
+            from: original.turn_id,
+        });
+        self.error = None;
+        if self.is_running() {
+            self.stop_all();
+        } else {
+            self.send_edit(cx);
+        }
+        cx.notify();
+    }
+
+    /// Stops the turn shown and, through its handle, any the queue opens after it.
+    fn stop_all(&self) {
+        if let Some(cancel) = &self.cancel {
+            for live in &self.live {
+                cancel.cancel_turn(live.turn);
+            }
+        }
+    }
+
+    fn send_edit(&self, cx: &Context<Self>) {
+        let Some(edit) = self.edit.clone() else {
+            return;
+        };
+        let runtime = self.host.runtime().clone();
+        let thread = self.thread;
+        let prompt = with_model(
+            Prompt::new(self.content(&edit.text)),
+            self.chosen_model.clone(),
+        );
+        let sent = self
+            .host
+            .spawn(async move { runtime.edit_message(thread, edit.message, prompt).await });
+        cx.spawn(async move |this, cx| {
+            let sent = sent.await;
+            this.update(cx, |this, cx| {
+                this.edit = None;
+                match sent {
+                    Ok(Ok(handle)) => {
+                        let kept = this
+                            .recorded
+                            .iter()
+                            .position(|record| record.turn.id == edit.from)
+                            .unwrap_or(this.recorded.len());
+                        this.recorded.truncate(kept);
+                        this.live.clear();
+                        this.follow(handle, edit.text, cx);
+                    }
+                    Ok(Err(error)) => {
+                        this.rejected.push(edit.text);
+                        let stale = matches!(
+                            error,
+                            RuntimeError::Db(
+                                DbError::NotFound { .. } | DbError::MessageNotEditable { .. }
+                            )
+                        );
+                        let message = if stale {
+                            STALE_EDIT.to_owned()
+                        } else {
+                            error.to_string()
+                        };
+                        this.fail(&message, cx);
+                    }
+                    Err(error) => {
+                        this.rejected.push(edit.text);
+                        this.fail(&error.to_string(), cx);
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Sends the text to the thread, following the turn it opens or refreshing the queue.
+    pub fn send(&mut self, text: String, cx: &mut Context<Self>) {
+        let content = self.content(&text);
+        self.submit(
+            Submission {
+                text,
+                content,
+                now: false,
+                model: self.chosen_model.clone(),
+            },
+            cx,
+        );
+    }
+
+    /// Sends the text now (D16), using the runtime's atomic queue and turn handoff.
+    pub fn send_now(&mut self, text: String, cx: &mut Context<Self>) {
+        let content = self.content(&text);
+        self.submit(
+            Submission {
+                text,
+                content,
+                now: true,
+                model: self.chosen_model.clone(),
+            },
+            cx,
+        );
+    }
+
+    fn submit(&mut self, mut submission: Submission, cx: &Context<Self>) {
+        if let Some(pending) = &mut self.submissions {
+            pending.push_back(submission);
+            return;
+        }
+        self.submissions = Some(VecDeque::new());
+        let host = Arc::clone(&self.host);
+        let thread = self.thread;
+        cx.spawn(async move |this, cx| {
+            loop {
+                let runtime = host.runtime().clone();
+                let prompt = with_model(
+                    Prompt::new(std::mem::take(&mut submission.content)),
+                    submission.model.take(),
+                );
+                let sent = host
+                    .spawn(async move {
+                        if submission.now {
+                            runtime.send_now(thread, prompt).await.map(Sent::Started)
+                        } else {
+                            runtime.prompt_thread(thread, prompt).await
+                        }
+                    })
+                    .await;
+                let next = this.update(cx, |this, cx| {
+                    match flatten(sent) {
+                        Ok(Sent::Started(handle)) => this.follow(handle, submission.text, cx),
+                        Ok(Sent::Queued(_)) => this.reload(cx),
+                        Err(error) => {
+                            this.rejected.push(submission.text);
+                            this.fail(&error, cx);
+                        }
+                    }
+                    let next = this.submissions.as_mut().and_then(VecDeque::pop_front);
+                    if next.is_none() {
+                        this.submissions = None;
+                    }
+                    next
+                });
+                match next {
+                    Ok(Some(next)) => submission = next,
+                    _ => break,
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Forks the thread (L32, "Fork Thread") through the chosen message, or its latest
+    /// finished turn if the action is invoked without a message.
+    pub fn fork(&mut self, through: Option<MessageId>, cx: &mut Context<Self>) {
+        let runtime = self.host.runtime().clone();
+        let thread = self.thread;
+        let made = self.host.spawn(async move {
+            let fork = runtime.fork_thread(thread, through).await?;
+            Ok::<_, RuntimeError>(Forked {
+                thread: fork.id,
+                turn: None,
+                failure: None,
+            })
+        });
+        self.await_fork(made, None, String::new(), cx);
+    }
+
+    /// Send to Fork (L39): sends the text to a new fork of the thread, which takes its finished
+    /// turns. Without a text, the fork starts empty of new messages, as the reference's.
+    pub fn send_to_fork(&mut self, text: Option<String>, cx: &mut Context<Self>) {
+        let Some(text) = text else {
+            self.fork(None, cx);
+            return;
+        };
+        let runtime = self.host.runtime().clone();
+        let thread = self.thread;
+        let prompt = with_model(Prompt::new(self.content(&text)), self.chosen_model.clone());
+        let shown = text.clone();
+        let made = self.host.spawn(async move {
+            let (fork, sent) = runtime.send_to_fork(thread, prompt).await?;
+            Ok::<_, RuntimeError>(Forked {
+                thread: fork.id,
+                turn: sent.started().map(|handle| (handle, shown)),
+                failure: None,
+            })
+        });
+        self.await_fork(made, Some(self.draft(text)), String::new(), cx);
+    }
+
+    /// Start Review (L32): opens a fork whose first turn walks through the thread's changes.
+    pub fn start_review(&mut self, cx: &mut Context<Self>) {
+        let runtime = self.host.runtime().clone();
+        let thread = self.thread;
+        let made = self.host.spawn(async move {
+            let (fork, sent) = runtime.start_review(thread).await?;
+            Ok::<_, RuntimeError>(Forked {
+                thread: fork.id,
+                turn: sent
+                    .started()
+                    .map(|handle| (handle, trama_runtime::REVIEW_PROMPT.to_owned())),
+                failure: None,
+            })
+        });
+        self.await_fork(made, None, trama_runtime::REVIEW_PROMPT.to_owned(), cx);
+    }
+
+    fn await_fork(
+        &mut self,
+        made: tokio::task::JoinHandle<Result<Forked, RuntimeError>>,
+        draft: Option<composer::Draft>,
+        fallback: String,
+        cx: &Context<Self>,
+    ) {
+        self.forking += 1;
+        cx.spawn(async move |this, cx| {
+            let made = made.await;
+            this.update(cx, |this, cx| {
+                this.forking -= 1;
+                let made = match made {
+                    Ok(Err(RuntimeError::ForkPrompt {
+                        fork,
+                        source,
+                        retry_text,
+                    })) => Ok(Forked {
+                        thread: fork,
+                        turn: None,
+                        failure: Some((
+                            draft.unwrap_or_else(|| composer::Draft {
+                                text: retry_text.unwrap_or(fallback),
+                                attachments: HashMap::new(),
+                                model: None,
+                            }),
+                            source.to_string(),
+                        )),
+                    }),
+                    made => flatten(made).inspect_err(|_| {
+                        this.rejected.extend(draft.map(|draft| draft.text));
+                    }),
+                };
+                match made {
+                    Ok(forked) => {
+                        this.forks.push_back(forked);
+                        cx.emit(ThreadStoreEvent::Forked);
+                    }
+                    Err(error) => {
+                        this.fail(&error, cx);
+                        cx.emit(ThreadStoreEvent::ForkFailed);
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The next fork made, for the window to open.
+    pub fn take_fork(&mut self) -> Option<Forked> {
+        self.forks.pop_front()
+    }
+
+    /// Follows the turn that another store's action opened in this thread, as a fork's first
+    /// turn, in place of any the store followed.
+    pub fn adopt(&mut self, handle: TurnHandle, prompt: String, cx: &mut Context<Self>) {
+        self.follow(handle, prompt, cx);
+    }
+
+    pub(crate) fn restore_fork_prompt(
+        &mut self,
+        draft: composer::Draft,
+        error: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.restore_attachments(draft.attachments);
+        self.chosen_model = draft.model;
+        if !draft.text.is_empty() {
+            self.rejected.push(draft.text);
+        }
+        self.fail(error, cx);
+    }
+
+    /// Cancels the turn shown by this store, even if its handle has already advanced.
+    pub fn cancel(&self) {
+        if let (Some(cancel), Some(live)) = (&self.cancel, self.live.last()) {
+            cancel.cancel_turn(live.turn);
+        }
+    }
+
+    pub(crate) fn take_rejected(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.rejected)
+    }
+
+    /// Shows the error of the view in the thread, as the store's own.
+    pub fn report(&mut self, error: &str, cx: &mut Context<Self>) {
+        self.fail(error, cx);
+    }
+
+    fn fail(&mut self, error: &str, cx: &mut Context<Self>) {
+        tracing::warn!(thread = %self.thread, %error, "the thread could not take the message");
+        self.error = Some(error.to_owned());
+        cx.notify();
+    }
+
+    /// Follows the turn of the handle, in place of any the store followed before.
+    fn follow(&mut self, handle: TurnHandle, prompt: String, cx: &mut Context<Self>) {
+        let (forward, forwarded) = mpsc::unbounded_channel();
+        let (turn, cancellation) = (handle.turn(), handle.cancellation());
+        drop(self.host.spawn(read_turn(handle, forward)));
+        self.follow_forwarded(turn, cancellation, vec![Piece::User(prompt)], forwarded, cx);
+    }
+
+    /// Follows the turn the app runs in the thread for a client of the socket (#139), when the
+    /// store follows no turn of its own.
+    fn attach(&mut self, cx: &mut Context<Self>) {
+        if self.is_running() {
+            return;
+        }
+        let Some(watch) = self.host.watch(self.thread) else {
+            return;
+        };
+        let (forward, forwarded) = mpsc::unbounded_channel();
+        let (turn, cancellation) = (watch.turn, watch.cancellation.clone());
+        drop(self.host.spawn(read_watch(watch, forward)));
+        // The recorded turn holds the client's prompt.
+        self.follow_forwarded(turn, cancellation, Vec::new(), forwarded, cx);
+    }
+
+    fn follow_forwarded(
+        &mut self,
+        turn: TurnId,
+        cancellation: TurnCancellation,
+        prompt: Vec<Piece>,
+        mut forwarded: mpsc::UnboundedReceiver<Forward>,
+        cx: &mut Context<Self>,
+    ) {
+        self.generation += 1;
+        let generation = self.generation;
+        self.error = None;
+        self.notice = None;
+        self.live.push(Live::new(turn, prompt));
+        self.cancel = Some(cancellation);
+        cx.spawn(async move |this, cx| {
+            while let Some(forwarded) = forwarded.recv().await {
+                let ended = matches!(forwarded, Forward::Ended);
+                let applied = this.update(cx, |this, cx| this.on_turn(generation, forwarded, cx));
+                if ended || applied.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        self.reload(cx);
+        cx.notify();
+    }
+
+    fn on_turn(&mut self, generation: u64, forwarded: Forward, cx: &mut Context<Self>) {
+        if generation != self.generation {
+            return;
+        }
+        match forwarded {
+            Forward::Event(event) => {
+                let event = *event;
+                let reread = matches!(
+                    event,
+                    TurnEvent::QueueRead { .. } | TurnEvent::NextTurn { .. }
+                );
+                if matches!(event, TurnEvent::ImagesNotSent { .. }) {
+                    self.notice = Some(IMAGES_NOT_SENT.to_owned());
+                }
+                if let TurnEvent::NextTurn { next, .. } = &event {
+                    self.notice = None;
+                    self.live
+                        .push(Live::new(next.turn.id, pieces(&next.messages)));
+                    if self.edit.is_some() {
+                        self.stop_all();
+                    }
+                } else if let Some(live) = self.live.last_mut() {
+                    live.apply(event);
+                }
+                if reread {
+                    self.reload(cx);
+                }
+            }
+            Forward::Ended => {
+                self.cancel = None;
+                self.reload(cx);
+                if self.edit.is_some() {
+                    self.send_edit(cx);
+                } else {
+                    self.attach(cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Reads the transcript and the queue again. A read already under way reads once more when it
+    /// ends. With no turn followed, the live pieces give way to what was recorded.
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        self.reload_highlights(cx);
+        if self.reloading {
+            self.reload_again = true;
+            return;
+        }
+        self.reloading = true;
+        let host = Arc::clone(&self.host);
+        let thread = self.thread;
+        cx.spawn(async move |this, cx| {
+            loop {
+                let runtime = host.runtime().clone();
+                let read = host
+                    .spawn(async move {
+                        let read = runtime.transcript_with_queue(thread).await?;
+                        Ok::<_, RuntimeError>((read, runtime.land_results(thread).await?))
+                    })
+                    .await;
+                let again = this.update(cx, |this, cx| {
+                    match flatten(read) {
+                        Ok(((transcript, queue), lands)) => {
+                            this.install(transcript.turns, queue);
+                            this.lands = lands;
+                        }
+                        Err(error) => {
+                            tracing::warn!(%thread, %error, "the thread could not be read");
+                        }
+                    }
+                    cx.notify();
+                    let again = std::mem::take(&mut this.reload_again);
+                    this.reloading = again;
+                    if !again {
+                        this.load_context(cx);
+                        if matches!(this.compacting, Some(CompactNow::AfterTurn))
+                            && !this.has_open_turn()
+                        {
+                            this.compacting = None;
+                            this.compact_now(cx);
+                        }
+                    }
+                    again
+                });
+                if !matches!(again, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn install(&mut self, recorded: Vec<TurnRecord>, queue: Vec<QueuedMessage>) {
+        let active = self
+            .is_running()
+            .then(|| self.live.last().map(|live| live.turn))
+            .flatten();
+        let finished: HashSet<_> = recorded
+            .iter()
+            .filter(|record| record.turn.state.is_final())
+            .map(|record| record.turn.id)
+            .collect();
+        self.live
+            .retain(|live| Some(live.turn) == active || !finished.contains(&live.turn));
+        if let Some(record) = recorded.last() {
+            let model = &record.turn.model;
+            let mut spec = ModelSpec::new(&model.provider_id, &model.model_id);
+            spec.effort = model.effort;
+            if self.chosen_model.as_ref() == Some(&spec) {
+                self.chosen_model = None;
+            }
+            self.thread_model = Some(spec);
+        } else {
+            self.thread_model = None;
+        }
+        self.recorded = recorded;
+        self.queue = queue;
+        self.loaded = true;
+    }
+
+    pub(crate) fn load_place(&mut self, cx: &Context<Self>) {
+        let runtime = self.host.runtime().clone();
+        let thread = self.thread;
+        let read = self.host.spawn(async move {
+            let parent = runtime.fork_parent(thread).await?;
+            let review = runtime.can_start_review(thread).await?;
+            let attached = runtime
+                .thread_attachments(thread)
+                .await?
+                .into_iter()
+                .map(|member| AttachedProject {
+                    alias: member.alias,
+                    root: member.root,
+                })
+                .collect();
+            let attachable = runtime.attachable_projects(thread).await?;
+            let checkout = runtime.thread_checkout(thread).await?;
+            let Some(project) = runtime.thread_project(thread).await? else {
+                let place = Place {
+                    root: checkout.root,
+                    project: None,
+                    branch: None,
+                    attached,
+                    attachable,
+                    can_start_review: review,
+                };
+                return Ok::<_, RuntimeError>((place, parent));
+            };
+            let place = Place {
+                project: Some(project.name),
+                branch: branch(&checkout.root),
+                root: checkout.root,
+                attached,
+                attachable,
+                can_start_review: review,
+            };
+            Ok((place, parent))
+        });
+        self.loading_place = Some(cx.spawn(async move |this, cx| {
+            let place = read.await;
+            this.update(cx, |this, cx| match flatten(place) {
+                Ok((place, parent)) => {
+                    this.place = Some(place);
+                    this.fork_parent = parent;
+                    cx.notify();
+                }
+                Err(error) => {
+                    tracing::warn!(%thread, %error, "the thread's checkout could not be read");
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// Reads again the projects "Add Project to Thread" offers, since a project may have been
+    /// added to the instance after the place was read.
+    pub fn reload_attachable(&mut self, cx: &mut Context<Self>) -> Task<()> {
+        let runtime = self.host.runtime().clone();
+        let thread = self.thread;
+        let read = self
+            .host
+            .spawn(async move { runtime.attachable_projects(thread).await });
+        cx.spawn(async move |this, cx| {
+            let read = flatten(read.await);
+            this.update(cx, |this, cx| match read {
+                Ok(attachable) => {
+                    if let Some(place) = this.place.as_mut() {
+                        place.attachable = attachable;
+                        cx.notify();
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(thread = %this.thread, %error, "the projects could not be read");
+                }
+            })
+            .ok();
+        })
+    }
+
+    /// Attaches the folder to the thread under its folder's name (#150, "Add Project to Thread");
+    /// the place is read again when the runtime tells the attachments changed.
+    pub fn attach_project(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+        let runtime = self.host.runtime().clone();
+        let thread = self.thread;
+        let attached = self
+            .host
+            .spawn(async move { runtime.attach_project(thread, &dir, None).await });
+        cx.spawn(async move |this, cx| {
+            let attached = flatten(attached.await);
+            this.update(cx, |this, cx| {
+                if let Err(error) = attached {
+                    this.fail(&format!("{ADD_PROJECT_FAILED} {error}"), cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Takes the attached project out of the thread ("Removes a project folder from the current
+    /// thread.").
+    pub fn detach_project(&mut self, alias: String, cx: &mut Context<Self>) {
+        let runtime = self.host.runtime().clone();
+        let thread = self.thread;
+        let removed = self
+            .host
+            .spawn(async move { runtime.detach_project(thread, &alias).await });
+        cx.spawn(async move |this, cx| {
+            let removed = flatten(removed.await);
+            this.update(cx, |this, cx| {
+                if let Err(error) = removed {
+                    this.fail(&error, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Reads the thread again when this runtime tells it changed, such as a turn another view
+    /// started; a reader that fell behind reads it again too.
+    fn follow_instance(host: &Host, thread: ThreadId, cx: &Context<Self>) -> Task<()> {
+        let mut events = host.runtime().subscribe();
+        cx.spawn(async move |this, cx| {
+            loop {
+                let change = match events.recv().await {
+                    Ok(event) => concerns(&event, thread),
+                    Err(RecvError::Lagged(_)) => Some(Change::All),
+                    Err(RecvError::Closed) => break,
+                };
+                let Some(change) = change else { continue };
+                let updated = this.update(cx, |this, cx| {
+                    if matches!(change, Change::Requests | Change::Both | Change::All) {
+                        this.reload_requests();
+                        cx.notify();
+                    }
+                    if matches!(change, Change::Transcript | Change::Both | Change::All) {
+                        this.reload(cx);
+                        this.attach(cx);
+                    }
+                    if matches!(change, Change::Highlights) {
+                        this.reload_highlights(cx);
+                    }
+                    if matches!(change, Change::Place | Change::All) {
+                        this.load_place(cx);
+                    }
+                });
+                if updated.is_err() {
+                    break;
+                }
+            }
+        })
+    }
+}
+
+/// What of the thread an event of the instance changed.
+#[derive(Debug, Clone, Copy)]
+enum Change {
+    Transcript,
+    Requests,
+    Both,
+    All,
+    Highlights,
+    /// The projects attached to the thread (#150).
+    Place,
+}
+
+fn concerns(event: &InstanceEvent, thread: ThreadId) -> Option<Change> {
+    let (changed, change) = match event {
+        InstanceEvent::ThreadChanged { thread: changed }
+        | InstanceEvent::TurnStarted {
+            thread: changed, ..
+        }
+        | InstanceEvent::TurnWaiting {
+            thread: changed, ..
+        }
+        | InstanceEvent::TurnResumed {
+            thread: changed, ..
+        } => (changed, Change::Transcript),
+        InstanceEvent::TurnEnded {
+            thread: changed, ..
+        } => (changed, Change::Both),
+        InstanceEvent::RequestOpened {
+            thread: changed, ..
+        }
+        | InstanceEvent::RequestClosed {
+            thread: changed, ..
+        } => (changed, Change::Requests),
+        InstanceEvent::HighlightsChanged { thread: changed } => (changed, Change::Highlights),
+        InstanceEvent::AttachmentsChanged { thread: changed } => (changed, Change::Place),
+        _ => return None,
+    };
+    (*changed == thread).then_some(change)
+}
+
+/// Gives the request the answer of the card's choice; a choice the request does not know answers
+/// nothing. Returns the page to open, for a question that asks for one.
+fn answer(
+    request: &PersonRequest,
+    choice: &str,
+    content: Option<Map<String, Value>>,
+) -> Option<String> {
+    let question = |mode: &ElicitationMode| match (choice, mode) {
+        ("open", ElicitationMode::Url { .. }) => Some((
+            ElicitationAnswer::Accept(None),
+            Some(web_page(mode)?.into()),
+        )),
+        ("submit", ElicitationMode::Form { .. }) => {
+            Some((ElicitationAnswer::Accept(Some(content?)), None))
+        }
+        ("decline", _) => Some((ElicitationAnswer::Decline, None)),
+        ("cancel", _) => Some((ElicitationAnswer::Cancel, None)),
+        _ => None,
+    };
+    match request {
+        PersonRequest::Permission(prompt) => {
+            let answer = PermissionAnswer::Selected(choice.to_owned());
+            if let Err(error) = prompt.answer(answer) {
+                tracing::info!(%error, "the permission request took no answer");
+            }
+            None
+        }
+        PersonRequest::Confirmation(prompt) if matches!(choice, "allow" | "reject") => {
+            prompt.answer(choice == "allow");
+            None
+        }
+        PersonRequest::Elicitation(prompt) => {
+            let (answer, page) = question(&prompt.request().mode)?;
+            if let Err(error) = prompt.answer(answer) {
+                tracing::info!(%error, "the question took no answer");
+                return None;
+            }
+            page
+        }
+        PersonRequest::McpElicitation(prompt) => {
+            let (answer, page) = question(prompt.mode())?;
+            prompt.answer(answer).then_some(page).flatten()
+        }
+        _ => None,
+    }
+}
+
+/// Reads the turn's events in order, then signals that the handle has finished.
+async fn read_turn(mut handle: TurnHandle, forward: mpsc::UnboundedSender<Forward>) {
+    while let Some(event) = handle.next_event().await {
+        if forward.send(Forward::Event(Box::new(event))).is_err() {
+            break;
+        }
+    }
+    if let Err(error) = handle.outcome().await {
+        tracing::warn!(%error, "the turn ended with an error");
+    }
+    let _ = forward.send(Forward::Ended);
+}
+
+/// Reads the events of the socket's turn in order, then signals that it ended.
+async fn read_watch(mut watch: Watch, forward: mpsc::UnboundedSender<Forward>) {
+    while let Some(event) = watch.events.recv().await {
+        if forward.send(Forward::Event(Box::new(event))).is_err() {
+            return;
+        }
+    }
+    let _ = forward.send(Forward::Ended);
+}
+
+/// The result of runtime work started from GPUI, with the task's failure as an error too.
+fn flatten<T>(
+    result: Result<Result<T, RuntimeError>, tokio::task::JoinError>,
+) -> Result<T, String> {
+    match result {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(error)) => Err(error.to_string()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// The branch the checkout is on, as git tells it.
+fn branch(root: &Path) -> Option<String> {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["symbolic-ref", "--short", "-q", "HEAD"])
+        .output()
+        .ok()?;
+    let branch = String::from_utf8(output.stdout).ok()?.trim().to_owned();
+    (output.status.success() && !branch.is_empty()).then_some(branch)
+}

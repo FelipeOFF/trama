@@ -136,6 +136,7 @@ impl Children {
             }
         }
         for turn in closed {
+            crate::instance_events::turn_ended(&self.inner, turn.thread_id, turn.id).await;
             self.execute_successor(turn.id).await;
         }
         for successor in self.successors.drain(..) {
@@ -192,13 +193,23 @@ impl Children {
             return Ok(child.thread);
         }
         let key = session.clone();
-        let thread = self
+        let (thread, created) = self
             .inner
             .db
             .write(parent, move |db, version| {
-                db.child_thread(parent, &key, version)
+                db.ensure_child_thread(parent, &key, version)
             })
             .await?;
+        if created {
+            crate::inbox::notify(
+                &self.inner,
+                crate::InstanceEvent::ThreadCreated {
+                    thread: thread.id,
+                    workspace: thread.workspace_id,
+                },
+            )
+            .await;
+        }
         self.known.insert(
             session.clone(),
             Child {
@@ -228,6 +239,7 @@ impl Children {
             })
             .await?;
         let lease = Lease::hold(&self.inner, turn.id, CancellationToken::new()).await?;
+        crate::instance_events::turn_started(&self.inner, thread, turn.id);
         child.turn = Some(ChildTurn {
             reply: Reply::new(self.inner.db.clone(), &turn),
             _lease: lease,
@@ -257,6 +269,7 @@ impl Children {
             .reply
             .close(turn.reply.content().to_vec(), state)
             .await?;
+        crate::instance_events::turn_ended(&self.inner, closed.thread_id, closed.id).await;
         self.execute_successor(closed.id).await;
         Ok(())
     }
@@ -324,6 +337,9 @@ impl Children {
             })
             .await?;
         child.title = renamed.title;
+        self.inner
+            .events
+            .send(crate::InstanceEvent::ThreadChanged { thread });
         Ok(())
     }
 

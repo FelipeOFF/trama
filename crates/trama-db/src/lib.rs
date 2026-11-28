@@ -5,6 +5,7 @@
 
 mod adoption;
 mod agent_usage;
+mod attachments;
 mod availability;
 mod batch;
 mod children;
@@ -12,11 +13,16 @@ mod compaction;
 mod compactions;
 mod content;
 mod db;
+mod edit_message;
 mod environments;
 mod error;
 mod external_edits;
+mod fork;
 mod git;
+mod highlights;
+mod inbox;
 mod isolation;
+mod land_results;
 mod leases;
 mod limits;
 mod marker;
@@ -24,8 +30,10 @@ mod members;
 mod merge;
 pub mod migrate;
 mod mounts;
+mod no_project;
 mod open_turns;
 mod packs;
+mod project_thread;
 mod queue;
 mod repositories;
 mod revision;
@@ -35,6 +43,8 @@ mod sessions;
 mod skill_invocations;
 mod stored;
 mod sync;
+mod tags;
+mod thread_marks;
 mod thread_metadata;
 mod thread_settings;
 mod threads;
@@ -49,6 +59,7 @@ mod workspaces;
 pub use agent_usage::{
     AgentCost, AgentTurnCost, AgentTurnUsage, ThreadUsage, UsageGapCounts, UsageSnapshot,
 };
+pub use attachments::alias_refusal;
 pub use availability::ActionAvailability;
 pub use compaction::{
     ArchiveAvailability, ArchiveUnavailable, CompactAvailability, CompactUnavailable,
@@ -59,7 +70,14 @@ pub use error::DbError;
 pub use external_edits::{
     BaseChange, BaseFile, BaseWrite, EditWriter, ExternalEditBase, GitHead, SeenFiles,
 };
-pub use isolation::{IsolatedPiece, Isolation, IsolationKind, NewPiece, TimelineMerge};
+pub use fork::{ChildKind, ForkKind};
+pub use inbox::{
+    InboxPage, NewNotification, NotificationId, NotificationSubject, StoredNotification,
+};
+pub use isolation::{
+    FamilyIsolations, IsolatedPiece, Isolation, IsolationKind, NewPiece, TimelineMerge,
+    UnmergedTimelines,
+};
 pub use leases::{INTERRUPTED, UNCLAIMED_LEASE};
 pub use members::{Member, MemberRefusal, MemberWarning};
 pub use merge::{MergeAvailability, MergeUnavailable, MergeWarning, Merged};
@@ -70,7 +88,10 @@ pub use repositories::{ListedRepository, ThreadScope};
 pub use send_now::SendNowRequest;
 pub use skill_invocations::SkillInvocation;
 pub use sync::{SyncWarning, Synced};
+pub use tags::{TagNameRefusal, ThreadTags};
+pub use thread_marks::{Marks as ThreadMarks, ThreadOrder};
 pub use thread_settings::AcceptedSettings;
+pub use threads::{ListedThread, ThreadState};
 pub use tool_outputs::RetainedOutput;
 pub use trama_sync::{Heads, PackError, PostponeReason};
 pub use trees::{FileContent, TimelineFile};

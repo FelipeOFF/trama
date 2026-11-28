@@ -8,6 +8,7 @@
 use crate::common;
 
 use common::anthropic::{api_error, error_event, message_end, message_start, text_block};
+use common::app::App;
 use common::{Cli, Reply, TestServer, output, output_with_stdin, stderr, stdout, tool_use_block};
 use serde_json::{Value, json};
 use tokio::process::Command;
@@ -118,8 +119,22 @@ async fn a_failure_message_comes_out_redacted_in_the_stderr_and_in_json() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_retry_warning_comes_out_redacted_in_the_stderr() {
+    retry_warning(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_warning_from_the_open_app_comes_out_redacted_in_the_stderr() {
+    retry_warning(true).await;
+}
+
+async fn retry_warning(through_app: bool) {
     let server = TestServer::start().await;
     let cli = with_secret().await;
+    let _app = if through_app {
+        Some(App::open(&cli, &server).await)
+    } else {
+        None
+    };
     server.reply(Reply::sse(
         message_start("msg_1", 10)
             + &text_block(0, &["Olá. "])

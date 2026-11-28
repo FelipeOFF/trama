@@ -97,11 +97,20 @@ pub fn offered(definition: Definition) -> ToolDefinition {
     }
 }
 
+/// How `read_file` reads a text attached to the conversation (L46), as in the reference.
+const ATTACHMENT_NOTE: &str = "\n\nTo read a text attached to the conversation, such as a large \
+                               paste, use its exact `attachment://<id>/<filename>` URI as the \
+                               path. `environment` is ignored for attachments. Attachments do \
+                               not change and stay readable in later turns; prefer line ranges \
+                               for a large one.";
+
 pub struct ReadFile;
 
 impl Tool for ReadFile {
     fn definition(&self) -> ToolDefinition {
-        with_environment(offered(read_file::definition()))
+        let mut definition = with_environment(offered(read_file::definition()));
+        definition.description.push_str(ATTACHMENT_NOTE);
+        definition
     }
 
     fn runs_in_environments(&self) -> bool {
@@ -113,7 +122,49 @@ impl Tool for ReadFile {
     }
 
     fn run(&self, input: Value, context: ToolContext) -> ToolFuture {
-        placed(read_file::run, method::FILES_READ, input, context)
+        let asked = input["path"].as_str().map(crate::attachments::located);
+        match asked.flatten() {
+            Some(located) => blocking(move || read_attachment(input, located, &context)),
+            None => placed(read_file::run, method::FILES_READ, input, context),
+        }
+    }
+}
+
+/// Reads a text attached to the thread's messages by its `attachment://` URI (L46), with the line
+/// numbers, ranges and pages of any file. The environment is ignored: the attachment is the
+/// thread's, as in the reference.
+fn read_attachment(
+    mut input: Value,
+    located: Result<String, String>,
+    context: &ToolContext,
+) -> ToolOutput {
+    let found = located
+        .ok()
+        .zip(context.attachment_files.as_ref())
+        .filter(|(path, folder)| folder.join(path).is_file());
+    let Some((path, folder)) = found else {
+        return ToolOutput::error(format!(
+            "`{}` is not an attachment of this thread; use the exact attachment:// reference \
+             from the conversation.",
+            input["path"].as_str().unwrap_or_default()
+        ));
+    };
+    input = environments::without_environment(input);
+    input["path"] = Value::String(path);
+    let attachments = trama_tools::Context {
+        workspace_root: folder.clone(),
+        root: folder.clone(),
+        members: Vec::new(),
+        attached: Vec::new(),
+        start: None,
+        redactions: context.redactions.clone(),
+        cancel: context.cancel.clone(),
+    };
+    let output = read_file::run(input, &attachments);
+    if output.is_error {
+        ToolOutput::error(output.content)
+    } else {
+        ToolOutput::ok(output.content)
     }
 }
 

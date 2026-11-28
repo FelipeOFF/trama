@@ -14,7 +14,8 @@ use trama_core::{
     Role, SettingsChange, SettingsChangeScope, StopReason, ThreadId, Timestamp, TokenUsage, Turn,
     TurnState,
 };
-use trama_runtime::{CheckoutThread, OpenWarning, SyncWarning, TurnEvent, WorkspaceOpened};
+use trama_runtime::ipc::WorkspaceNotes;
+use trama_runtime::{CheckoutThread, SyncWarning, TurnEvent};
 
 use crate::children::{self, Children};
 use crate::external::{External, Shown};
@@ -72,6 +73,17 @@ pub struct Output<O, E> {
     children: Children,
     /// A thread filha cujo texto deixou uma linha aberta no stderr.
     child_line: Option<ThreadId>,
+    /// Who runs the turn, and so what happens to a request the CLI leaves unanswered.
+    runner: Runner,
+}
+
+/// Who runs the turn the CLI shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Runner {
+    /// This process: a request left unanswered goes back to whoever asked.
+    Here,
+    /// The open app (#139): a request left unanswered here waits there.
+    App,
 }
 
 // Uma escrita que falha, como num pipe fechado, não muda o desfecho do turno.
@@ -88,24 +100,28 @@ impl<O: Write, E: Write> Output<O, E> {
             external: External::new(),
             children: Children::new(),
             child_line: None,
+            runner: Runner::Here,
         }
     }
 
+    /// The open app runs the turn (#139): a request the CLI does not answer stays open there.
+    pub const fn through_app(&mut self) {
+        self.runner = Runner::App;
+    }
+
     /// Avisa quando o diretório virou um workspace novo ou o marcador não pôde ser gravado.
-    pub fn workspace(&mut self, opened: &WorkspaceOpened) {
-        if opened.created {
-            let root = opened.opened.checkout.root.display();
+    pub fn workspace(&mut self, notes: &WorkspaceNotes) {
+        if let Some(root) = &notes.created {
+            let root = root.display();
             self.note(format_args!("{root} virou um workspace novo do Trama"));
         }
-        for warning in &opened.opened.warnings {
-            match warning {
-                OpenWarning::MarkerNotWritten { dir, reason } => self.note(format_args!(
-                    "o marcador do checkout não foi gravado em {}: {reason}",
-                    dir.display()
-                )),
-            }
+        for (dir, reason) in &notes.markers_not_written {
+            self.note(format_args!(
+                "o marcador do checkout não foi gravado em {}: {reason}",
+                dir.display()
+            ));
         }
-        for warning in &opened.member_warnings {
+        for warning in &notes.members {
             self.note(format_args!("aviso: {warning}"));
         }
     }
@@ -470,6 +486,11 @@ impl<O: Write, E: Write> Output<O, E> {
             "com --json"
         } else {
             "sem terminal para responder"
+        };
+        let outcome = if self.runner == Runner::App {
+            "it waits for an answer in the Trama app"
+        } else {
+            outcome
         };
         self.note(format_args!("{request}; {reason}, {outcome}"));
     }

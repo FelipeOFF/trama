@@ -148,6 +148,10 @@ fn upgrading_from_version_ten_keeps_the_session_and_adds_turn_leases() {
          ALTER TABLE queued_messages DROP COLUMN divergences;
          ALTER TABLE queued_messages DROP COLUMN principal;
          ALTER TABLE queued_messages DROP COLUMN environments;
+         DROP TABLE thread_land_results; DROP TABLE thread_forks;
+         DROP TABLE no_project_workspaces;
+         DROP TABLE thread_attachments; DROP TABLE thread_highlights; DROP TABLE inbox_notifications; DROP TABLE thread_tags; DROP TABLE tags; DROP TABLE thread_marks;
+         DROP TABLE thread_reads;
          DROP TABLE thread_state_blocks;
          DROP TABLE external_edit_writes;
          DROP TABLE isolated_checkouts;

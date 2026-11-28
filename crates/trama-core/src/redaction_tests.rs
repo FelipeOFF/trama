@@ -24,6 +24,29 @@ fn redactions(secrets: &[(&str, &str)]) -> Redactions {
 }
 
 #[test]
+fn an_open_stream_redacts_checkout_values_learned_after_it_started() {
+    let root = Redactions::new();
+    let first = root.scoped();
+    let mut stream = first.stream();
+    let mut output = stream.push("Before the other checkout: ");
+    root.update_scoped_checkout_files([(
+        "other/.env".into(),
+        vec![("TEST_TOKEN".to_owned(), "fixture-other-value".to_owned())],
+    )]);
+    output.push_str(&stream.push("fixture-other-"));
+    root.update_scoped_checkout_files([]);
+    output.push_str(&stream.push("value"));
+    output.push_str(&stream.finish());
+
+    assert_eq!(output, "Before the other checkout: [redacted:TEST_TOKEN]");
+    assert_eq!(first.text("fixture-other-value"), "[redacted:TEST_TOKEN]");
+    assert_eq!(
+        root.scoped().text("fixture-other-value"),
+        "fixture-other-value"
+    );
+}
+
+#[test]
 fn each_value_becomes_the_name_of_its_secret_and_the_rest_of_the_text_stays() {
     let redactions = redactions(&[("GITHUB_TOKEN", "ghp_abc123xyz"), ("NPM", "npm_0987654321")]);
 

@@ -222,6 +222,7 @@ impl Agent {
         session.config_rejections = Arc::new(rejections);
         session.mcp_servers = Arc::new(carried(&setup.mcp_servers, &left_out));
         session.mcp_left_out = Arc::new(left_out);
+        session.additional_directories = setup.additional.into();
         Ok(session)
     }
 
@@ -270,6 +271,7 @@ impl Agent {
         session.config_rejections = Arc::new(rejections);
         session.mcp_servers = Arc::new(carried(&setup.mcp_servers, &left_out));
         session.mcp_left_out = Arc::new(left_out);
+        session.additional_directories = setup.additional.clone().into();
         Ok(session)
     }
 
@@ -341,6 +343,7 @@ impl Agent {
             Ok(mut session) => {
                 session.mcp_servers = Arc::new(carried(&setup.mcp_servers, &left_out));
                 session.mcp_left_out = Arc::new(left_out);
+                session.additional_directories = setup.additional.into();
                 Ok(session)
             }
             Err(Error::Rejected {

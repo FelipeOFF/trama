@@ -49,7 +49,7 @@ async fn signing_in_shows_the_code_and_keeps_the_tokens_and_the_endpoint() {
             user_code: "WDJB-MJHT".to_owned(),
             verification_uri: page.clone(),
             verification_uri_complete: page,
-            expires_in: Duration::from_secs(900),
+            expires_in: Duration::from_mins(15),
         }]
     );
     let tokens = stored(&credentials);

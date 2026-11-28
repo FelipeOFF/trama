@@ -29,7 +29,9 @@ impl Db {
     /// As versões que a thread aceitou, uma por arquivo, em ordem de fonte e de arquivo.
     pub fn accepted_settings(&self, thread: ThreadId) -> Result<Vec<AcceptedSettings>, DbError> {
         self.read(|tx| {
-            load_thread(tx, thread)?;
+            if load_thread(tx, thread)?.archived {
+                crate::fork::check_published(tx, thread)?;
+            }
             let mut statement = tx.prepare(
                 "SELECT source, file, settings, barred FROM thread_settings WHERE thread_id = ?1
                  ORDER BY source, file",

@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use tokio::sync::mpsc;
@@ -48,6 +48,8 @@ pub struct TurnContext {
     pub members: Vec<trama_tools::path::Member>,
     /// Onde o terminal começa: o membro principal, num workspace virtual (K34).
     pub start: Option<PathBuf>,
+    /// The projects attached to the thread (#150), which the tools reach by alias.
+    pub attached: Vec<trama_tools::path::Member>,
     pub workspace_root: PathBuf,
     /// A raiz do workspace de onde vêm as settings da thread, se o banco a tem.
     pub settings_root: Option<PathBuf>,
@@ -81,6 +83,8 @@ pub struct TurnContext {
     pub machine: Arc<MachineWatch>,
     /// As pastas que a thread varre e a base das edições externas dela (#128).
     pub external_edits: Arc<crate::external_edits::ExternalEdits>,
+    /// Whether the person was told that the model does not read the turn's images (L40).
+    pub images_noticed: AtomicBool,
 }
 
 impl TurnContext {
@@ -92,6 +96,11 @@ impl TurnContext {
             root: self.root.clone(),
             members: self.members.clone(),
             start: self.start.clone(),
+            attached: self.attached.clone(),
+            attachment_files: Some(crate::attachments::folder(
+                &self.inner.instance,
+                self.turn.thread_id,
+            )),
             pages: Pages::new(self.inner.db.clone(), self.turn.thread_id, self.turn.id),
             instructions: self.instructions.clone(),
             cancel: CancellationToken::new(),
@@ -106,7 +115,7 @@ impl TurnContext {
             )),
             skills: Some(self.skills.clone()),
             hooks: self.turn_hooks(),
-            redactions: self.inner.secrets.redactions().clone(),
+            redactions: self.inner.redactions(),
             environments: Arc::clone(&self.environments),
             machine: Some(self.machine.notices()),
             isolation: Some(crate::isolation::tool::IsolationAccess {
@@ -211,7 +220,7 @@ impl<'a> Round<'a> {
             attempts: Vec::new(),
             current_measured: false,
             compacted: None,
-            redaction: StreamRedaction::new(context.inner.secrets.redactions().clone()),
+            redaction: StreamRedaction::new(context.inner.redactions()),
         }
     }
 
@@ -276,7 +285,7 @@ impl<'a> Round<'a> {
             end.content
         } else {
             // O parcial não guarda o começo de um segredo que o stream não chegou a mostrar.
-            stream_redaction::partial(self.context.inner.secrets.redactions(), end.content)
+            stream_redaction::partial(&self.context.inner.redactions(), end.content)
         };
         Ok(RoundEnd::Close {
             state,

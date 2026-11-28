@@ -8,9 +8,11 @@ pub mod compaction;
 pub mod environment;
 pub mod evolution;
 pub mod external;
+pub mod highlight;
 pub mod hook_notice;
 pub mod hooks;
 pub mod ids;
+pub mod land;
 pub mod machine;
 pub mod message;
 pub mod model;
@@ -19,6 +21,7 @@ pub mod queue;
 pub mod redaction;
 pub mod runner;
 pub mod settings_change;
+pub mod tag;
 pub mod thread;
 pub mod time;
 pub mod tree;
@@ -36,21 +39,29 @@ pub use compaction::{
 };
 pub use environment::LOCAL_MACHINE;
 pub use evolution::{Decoded, EvolutionError, Evolving, Step};
+pub use highlight::{Highlight, highlight_note};
 pub use hook_notice::{HookNotice, HookNoticeKind};
 pub use hooks::{HookEvent, StopFailureError, TurnEndHook, UnknownHookEvent};
 pub use ids::{
-    CheckoutId, CompactionId, DatabaseId, FileId, IdError, LeaseOwnerId, MessageId, QueuedId,
-    RepositoryId, RunnerId, ThreadId, TimelineId, TreeId, TurnId, WorkspaceId,
+    CheckoutId, CompactionId, DatabaseId, FileId, HighlightId, IdError, LeaseOwnerId, MessageId,
+    QueuedId, RepositoryId, RunnerId, TagId, ThreadId, TimelineId, TreeId, TurnId, WorkspaceId,
 };
+pub use land::{LandOutcome, LandReport, LandResult};
 pub use machine::{LoadLevel, MachineLoad, MachineResource, ResourceLoad};
-pub use message::{ContentBlock, Message, MessageContent, Reasoning, Role};
+pub use message::{
+    ATTACHMENT_SCHEME, Attachment, ContentBlock, ImageBlock, Message, MessageContent, Reasoning,
+    Role,
+};
 pub use model::Effort;
 pub use names::UnknownName;
 pub use queue::QueuedMessage;
 pub use redaction::Redactions;
 pub use runner::{Runner, RunnerKind};
 pub use settings_change::{ChangedSetting, SettingsChange, SettingsChangeScope};
-pub use thread::{ChildLink, MutationVersion, Thread, ThreadMetadata, ThreadStatus};
+pub use tag::{Tag, TagColor, tag_name_key};
+pub use thread::{
+    ChildLink, MergeIndicator, MutationVersion, Thread, ThreadMetadata, ThreadStatus,
+};
 #[cfg(any(test, feature = "test-support"))]
 pub use time::FixedClock;
 pub use time::{Clock, SystemClock, Timestamp};

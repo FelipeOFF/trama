@@ -96,6 +96,36 @@ impl ThreadStatus {
     }
 }
 
+/// How the last merge of the thread's checkout ended, as the sidebar shows it until the person
+/// clears it ("Clear Merge Indicators", L32).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MergeIndicator {
+    /// Every piece of the copy reached the original folder ("Merged Changes").
+    Merged,
+    /// A piece stopped on a conflict, on uncommitted changes or on a failure ("Failed to Merge
+    /// Changes").
+    Failed,
+}
+
+impl MergeIndicator {
+    /// The name the database keeps.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Merged => "merged",
+            Self::Failed => "failed",
+        }
+    }
+
+    /// The indicator of the name the database keeps.
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "merged" => Some(Self::Merged),
+            "failed" => Some(Self::Failed),
+            _ => None,
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "thread_tests.rs"]
 mod tests;

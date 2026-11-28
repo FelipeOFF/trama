@@ -61,7 +61,8 @@ const EXTERNAL_EDITS: &str = "Other Trama threads, commands (including the ones 
 /// contexto, que muda sem mudar os bytes do system prompt.
 const PATH_NOTE: &str = "The absolute path comes in a `<checkout-path>` notice at the end of the \
                          context: first in the thread, again when it changes, as when the thread \
-                         moves to an isolated checkout, and after a compaction.";
+                         moves to an isolated checkout, and after a compaction. The notice also \
+                         lists the projects the person attached to the thread, by alias.";
 
 const SETTINGS: &str = "When the person asks to see or change a setting, use the \
                         `trama_settings` tool, not the file tools or the terminal: it checks each \
@@ -119,7 +120,7 @@ pub async fn for_turn(
     let model = turn.model.clone();
     let instance = inner.instance.dir().to_path_buf();
     let home = inner.home.clone();
-    let redactions = inner.secrets.redactions().clone();
+    let redactions = inner.redactions();
     tokio::task::spawn_blocking(move || {
         // Um repositório cuja pasta sumiu não entra no prompt.
         place.repositories.retain(|dir| dir.is_dir());

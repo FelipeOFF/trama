@@ -103,12 +103,7 @@ impl HookModel {
             role: Role::User,
             // A entrada do hook, como o prompt da pessoa no `UserPromptSubmit`, vai redigida.
             content: vec![ContentBlock::Text {
-                text: self
-                    .inner
-                    .secrets
-                    .redactions()
-                    .text(&request.prompt)
-                    .into_owned(),
+                text: self.inner.redactions().text(&request.prompt).into_owned(),
             }],
             created_at: self.inner.clock.now(),
         };

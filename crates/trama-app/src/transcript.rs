@@ -1,0 +1,963 @@
+//! What the transcript shows (L17, image 3).
+//!
+//! The messages of the person, the agent's prose, its thinking folded and its actions grouped in
+//! one line, such as "Ran 2 commands, thought", that opens on a click.
+//!
+//! The thread is read into [`Piece`]s, one list per turn, from the recorded transcript or from the
+//! events of the live turn. [`entries`] groups them, and [`Document`] lays the entries out as the
+//! text of the read-only part of the transcript, with the lines the view swaps for blocks.
+
+use std::collections::HashMap;
+use std::ops::Range;
+
+use trama_core::external::{ExternalBlock, ExternalContent, MessageKind, ToolKind};
+use trama_core::{ContentBlock, LandOutcome, LandReport, Message, MessageId, Reasoning, Role};
+
+/// One piece of a turn, in the order it happened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Piece {
+    /// A message of the person.
+    User(String),
+    /// Sets the persisted message for the pieces that follow.
+    MessageBoundary(MessageId),
+    /// A prompt of the person that opened its turn, which the person can edit in place (L17).
+    Prompt { text: String, message: MessageId },
+    /// Prose of the agent, in markdown.
+    Text(String),
+    /// The model's thinking.
+    Thinking(String),
+    /// A tool the agent called: its call id, the tool and what it works on.
+    Tool {
+        id: String,
+        name: String,
+        title: String,
+    },
+    /// What a tool call gave back.
+    Output {
+        id: String,
+        content: String,
+        failed: bool,
+    },
+    /// The `<land-result>` of a land thread the Merge button opened (#153).
+    Land(LandReport),
+}
+
+/// The pieces of the recorded messages of one turn. The notices the runtime adds for the agent,
+/// such as the `<checkout-path>` block, are left out.
+///
+/// A message of the person before the turn's first reply is a [`Piece::Prompt`]:
+/// one of the prompts that opened the turn, which the runtime can edit.
+pub fn pieces<'a>(messages: impl IntoIterator<Item = &'a Message>) -> Vec<Piece> {
+    message_pieces(messages, false)
+}
+
+pub(crate) fn recorded_pieces(messages: &[Message]) -> Vec<Piece> {
+    message_pieces(messages, true)
+}
+
+fn message_pieces<'a>(messages: impl IntoIterator<Item = &'a Message>, locate: bool) -> Vec<Piece> {
+    let mut opening = true;
+    let mut found = Vec::new();
+    for message in messages {
+        opening &= message.role == Role::User;
+        let shown: Vec<_> =
+            content_pieces(message.role, &message.content, Some(message.id)).collect();
+        if shown.is_empty() {
+            continue;
+        }
+        if locate {
+            found.push(Piece::MessageBoundary(message.id));
+        }
+        if opening && shown.iter().all(|piece| matches!(piece, Piece::User(_))) {
+            let text = shown
+                .iter()
+                .filter_map(|piece| match piece {
+                    Piece::User(text) => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            found.push(Piece::Prompt {
+                text,
+                message: message.id,
+            });
+        } else {
+            found.extend(shown);
+        }
+    }
+    found
+}
+
+impl Piece {
+    /// The piece, as the person can no longer edit it, such as a message the queue delivered in
+    /// the middle of a turn.
+    #[must_use]
+    pub fn fixed(self) -> Self {
+        match self {
+            Self::Prompt { text, .. } => Self::User(text),
+            piece => piece,
+        }
+    }
+}
+
+pub(crate) fn content_pieces(
+    role: Role,
+    content: &[ContentBlock],
+    message: Option<MessageId>,
+) -> impl Iterator<Item = Piece> {
+    content
+        .iter()
+        .enumerate()
+        .filter_map(move |(index, block)| match (role, block) {
+            (Role::User, ContentBlock::Text { text }) if !is_notice(text) => {
+                Some(Piece::User(text.clone()))
+            }
+            (Role::User, ContentBlock::Image(image)) => {
+                Some(Piece::User(crate::composer::image_line(&image.asset)))
+            }
+            (Role::User, ContentBlock::Attachment(attachment)) => {
+                let id = crate::composer::recorded_attachment_id(message?, index);
+                Some(Piece::User(crate::composer::attachment_line(
+                    &id, attachment,
+                )))
+            }
+            (Role::Assistant, ContentBlock::Text { text }) => Some(Piece::Text(text.clone())),
+            (Role::Assistant, ContentBlock::Thinking(reasoning)) => {
+                Some(Piece::Thinking(thinking_text(reasoning)))
+            }
+            (Role::Assistant, ContentBlock::ToolUse { id, name, input }) => Some(Piece::Tool {
+                id: id.clone(),
+                name: name.clone(),
+                title: tool_title(name, input),
+            }),
+            (
+                _,
+                ContentBlock::ToolResult {
+                    tool_use_id,
+                    content,
+                    is_error,
+                },
+            ) => Some(Piece::Output {
+                id: tool_use_id.clone(),
+                content: content.clone(),
+                failed: *is_error,
+            }),
+            (Role::Assistant, ContentBlock::External(block)) => external_piece(block),
+            _ => None,
+        })
+}
+
+fn external_piece(block: &ExternalBlock) -> Option<Piece> {
+    match block {
+        ExternalBlock::Message(message) => {
+            let text = message
+                .content
+                .iter()
+                .filter_map(|content| match content {
+                    ExternalContent::Text { text } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            match message.kind {
+                MessageKind::Agent => Some(Piece::Text(text)),
+                MessageKind::Thought => Some(Piece::Thinking(text)),
+                // The prompt is already recorded in the turn.
+                MessageKind::User => None,
+            }
+        }
+        ExternalBlock::ToolCall(call) => {
+            let name = match call.kind {
+                ToolKind::Execute => "terminal",
+                ToolKind::Read => "read_file",
+                ToolKind::Edit => "edit_file",
+                ToolKind::Search => "grep",
+                _ => call.name.as_deref().unwrap_or("tool"),
+            };
+            let id = call.tool_call_id.as_str().to_owned();
+            Some(Piece::Tool {
+                title: call.title.clone().unwrap_or_else(|| name.to_owned()),
+                name: name.to_owned(),
+                id,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Whether a text is a notice for the agent: one `<tag>…</tag>` element, as the state blocks.
+pub(crate) fn is_notice(text: &str) -> bool {
+    let text = text.trim();
+    let Some(tag) = text
+        .strip_prefix('<')
+        .and_then(|rest| rest.split_once('>'))
+        .map(|(tag, _)| tag)
+    else {
+        return false;
+    };
+    matches!(
+        tag,
+        "checkout-path"
+            | "checkout-threads"
+            | "external-edits"
+            | "isolated-checkout"
+            | "checkout-merge"
+            | "execution-environment"
+            | "machine-load"
+            | "system-reminder"
+    ) && text.ends_with(&format!("</{tag}>"))
+}
+
+fn thinking_text(reasoning: &Reasoning) -> String {
+    match reasoning {
+        Reasoning::Plain { thinking }
+        | Reasoning::Anthropic { thinking, .. }
+        | Reasoning::Gemini { thinking, .. } => thinking.clone(),
+        Reasoning::Responses { summary, .. } => summary.join("\n\n"),
+        Reasoning::AnthropicRedacted { .. } => String::new(),
+    }
+}
+
+/// What a tool call works on, from its input: the command, the path or the pattern.
+pub fn tool_title(name: &str, input: &serde_json::Value) -> String {
+    ["command", "path", "pattern", "query", "url"]
+        .iter()
+        .find_map(|key| input.get(key).and_then(serde_json::Value::as_str))
+        .map_or_else(|| name.to_owned(), str::to_owned)
+}
+
+/// What kind of action a tool call is, for the summary of its group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ActionKind {
+    Command,
+    Read,
+    Edit,
+    Search,
+    List,
+    Other,
+}
+
+impl ActionKind {
+    pub fn of(tool: &str) -> Self {
+        match tool {
+            "terminal" => Self::Command,
+            "read_file" => Self::Read,
+            "edit_file" | "apply_patch" => Self::Edit,
+            "grep" => Self::Search,
+            "list_directory" => Self::List,
+            _ => Self::Other,
+        }
+    }
+
+    /// The words of the summary: the verb, one, and many.
+    const fn words(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::Command => ("ran", "a command", "commands"),
+            Self::Read => ("read", "a file", "files"),
+            Self::Edit => ("edited", "a file", "files"),
+            Self::Search => ("searched", "once", "times"),
+            Self::List => ("listed", "a directory", "directories"),
+            Self::Other => ("used", "a tool", "tools"),
+        }
+    }
+}
+
+/// One tool call of a group of actions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Action {
+    pub id: String,
+    pub kind: ActionKind,
+    pub tool: String,
+    /// What it works on, such as the command.
+    pub title: String,
+    /// What it gave back, once it ended.
+    pub output: Option<String>,
+    pub failed: bool,
+}
+
+/// One entry of the transcript.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Entry {
+    User(String),
+    /// A prompt of the person that opened a turn, which the person can edit in place.
+    Prompt {
+        text: String,
+        message: MessageId,
+    },
+    Prose(String),
+    /// Thinking alone between two pieces of prose, shown as "Thinking".
+    Thinking {
+        key: String,
+        text: String,
+    },
+    /// Tool calls, and the thinking among them, between two pieces of prose.
+    Actions {
+        key: String,
+        summary: String,
+        actions: Vec<Action>,
+        thinking: Vec<String>,
+    },
+    /// The result of a land thread (#153).
+    Land(LandReport),
+}
+
+impl Entry {
+    /// The key that keeps whether the person opened the entry; prose and messages have none.
+    pub fn key(&self) -> Option<&str> {
+        match self {
+            Self::Thinking { key, .. } | Self::Actions { key, .. } => Some(key),
+            Self::User(_) | Self::Prompt { .. } | Self::Prose(_) | Self::Land(_) => None,
+        }
+    }
+}
+
+/// The entries of the turns, in order. Each group of tool calls and thinking between two pieces of
+/// prose becomes one entry, keyed by the turn and its place in it.
+pub fn entries(turns: &[Vec<Piece>]) -> Vec<Entry> {
+    located_entries(turns)
+        .into_iter()
+        .map(|(entry, _)| entry)
+        .collect()
+}
+
+type LocatedEntry = (Entry, Option<MessageId>);
+
+pub(crate) fn located_entries(turns: &[Vec<Piece>]) -> Vec<LocatedEntry> {
+    let mut entries = Vec::new();
+    for (turn, pieces) in turns.iter().enumerate() {
+        let mut run = Run::default();
+        let mut groups = 0;
+        let mut message = None;
+        for piece in pieces {
+            if let Piece::MessageBoundary(id) = piece {
+                message = Some(*id);
+                continue;
+            }
+            if let Some(entry) = run.piece(piece, message, &mut entries) {
+                run.flush(turn, &mut groups, &mut entries);
+                entries.push((entry, message));
+            }
+        }
+        run.flush(turn, &mut groups, &mut entries);
+    }
+    entries
+}
+
+fn attach_output(
+    run: &mut Run,
+    entries: &mut [LocatedEntry],
+    id: &str,
+    content: &str,
+    failed: bool,
+    message: Option<MessageId>,
+) {
+    if let Some(action) = run.actions.iter_mut().find(|action| action.id == id) {
+        action.output = Some(content.to_owned());
+        action.failed = failed;
+        run.message = message;
+    } else if let Some((Entry::Actions { actions, .. }, _)) = entries
+        .iter_mut()
+        .rev()
+        .find(|(entry, _)| matches!(entry, Entry::Actions { .. }))
+        && let Some(action) = actions.iter_mut().find(|action| action.id == id)
+    {
+        action.output = Some(content.to_owned());
+        action.failed = failed;
+    }
+}
+
+#[derive(Default)]
+struct Run {
+    thinking: Vec<String>,
+    actions: Vec<Action>,
+    message: Option<MessageId>,
+}
+
+impl Run {
+    fn piece(
+        &mut self,
+        piece: &Piece,
+        message: Option<MessageId>,
+        entries: &mut [LocatedEntry],
+    ) -> Option<Entry> {
+        match piece {
+            Piece::User(text) => return Some(Entry::User(text.trim().to_owned())),
+            Piece::Prompt { text, message } => {
+                return Some(Entry::Prompt {
+                    text: text.trim().to_owned(),
+                    message: *message,
+                });
+            }
+            Piece::Text(text) if !text.trim().is_empty() => {
+                return Some(Entry::Prose(text.trim().to_owned()));
+            }
+            Piece::Land(report) => return Some(Entry::Land(report.clone())),
+            Piece::Thinking(text) => self.thinking.push(text.clone()),
+            Piece::Tool { id, name, title } => self.actions.push(Action {
+                id: id.clone(),
+                kind: ActionKind::of(name),
+                tool: name.clone(),
+                title: title.clone(),
+                output: None,
+                failed: false,
+            }),
+            Piece::Output {
+                id,
+                content,
+                failed,
+            } => {
+                attach_output(self, entries, id, content, *failed, message);
+                return None;
+            }
+            Piece::Text(_) | Piece::MessageBoundary(_) => return None,
+        }
+        self.message = message;
+        None
+    }
+
+    fn flush(&mut self, turn: usize, groups: &mut usize, entries: &mut Vec<LocatedEntry>) {
+        let thinking = std::mem::take(&mut self.thinking);
+        let actions = std::mem::take(&mut self.actions);
+        if thinking.is_empty() && actions.is_empty() {
+            return;
+        }
+        let key = format!("{turn}:{groups}");
+        *groups += 1;
+        let entry = if actions.is_empty() {
+            Entry::Thinking {
+                key,
+                text: thinking.join("\n\n").trim().to_owned(),
+            }
+        } else {
+            Entry::Actions {
+                key,
+                summary: summary(&actions, !thinking.is_empty()),
+                actions,
+                thinking,
+            }
+        };
+        entries.push((entry, self.message.take()));
+    }
+}
+
+/// The one-line summary of a group of actions, as the reference's "Ran a command, read 3 files,
+/// thought".
+///
+/// Each kind comes in the order it first came, with its count, and "thought" ends it when the
+/// model thought among them.
+pub fn summary(actions: &[Action], thought: bool) -> String {
+    let mut kinds: Vec<(ActionKind, usize)> = Vec::new();
+    for action in actions {
+        match kinds.iter_mut().find(|(kind, _)| *kind == action.kind) {
+            Some((_, count)) => *count += 1,
+            None => kinds.push((action.kind, 1)),
+        }
+    }
+    let mut parts: Vec<String> = kinds
+        .into_iter()
+        .map(|(kind, count)| {
+            let (verb, one, many) = kind.words();
+            if count == 1 {
+                format!("{verb} {one}")
+            } else {
+                format!("{verb} {count} {many}")
+            }
+        })
+        .collect();
+    if thought {
+        parts.push("thought".to_owned());
+    }
+    capitalized(&parts.join(", "))
+}
+
+fn capitalized(text: &str) -> String {
+    let mut characters = text.chars();
+    characters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(characters).collect()
+    })
+}
+
+/// The label of thinking alone.
+pub const THINKING: &str = "Thinking";
+/// The label of the queue's section.
+pub const QUEUED: &str = "Queued";
+
+/// The rows of a request's card: what it asks, its buttons and the room around them.
+const REQUEST_ROWS: u32 = 3;
+
+/// How many lines of a command's output the transcript shows.
+pub const OUTPUT_LINES: usize = 12;
+
+/// A line of the document that the view swaps for a block, or the line a block sits above.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Placed {
+    /// The line's text in the document.
+    pub line: Range<usize>,
+    pub block: Block,
+}
+
+/// A block of the transcript's own, in place of a line of the document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Block {
+    /// The person's avatar, above the first line of a message.
+    Avatar,
+    /// The folded or open line of thinking or of a group of actions, which toggles on a click.
+    Fold {
+        key: String,
+        label: String,
+        open: bool,
+        /// Bytes the fold hides from the message's transcript, including line breaks.
+        hidden_bytes: usize,
+    },
+    /// One action of an open group.
+    Action(Action),
+    /// The queue, with the messages it holds.
+    Queue(Vec<String>),
+    /// A request that waits for the person, with the buttons that answer it (#138).
+    Request(crate::attention::RequestCard),
+    /// The result a land thread sent back (#153).
+    Land(LandReport),
+}
+
+impl Block {
+    /// How many rows the block takes.
+    pub fn rows(&self) -> u32 {
+        match self {
+            Self::Avatar => 2,
+            Self::Action(action) if action.kind == ActionKind::Command => {
+                let output = action
+                    .output
+                    .as_deref()
+                    .map_or(0, |output| output.lines().count().min(OUTPUT_LINES));
+                u32::try_from(output).unwrap_or(0) + 2
+            }
+            Self::Fold { .. } | Self::Action(_) | Self::Land(_) => 1,
+            Self::Queue(messages) => u32::try_from(messages.len()).unwrap_or(0) + 1,
+            Self::Request(card) => {
+                let form_rows = card.form.as_ref().map_or(0, |fields| {
+                    1 + fields
+                        .iter()
+                        .map(|field| 3 + field.header().len())
+                        .sum::<usize>()
+                });
+                REQUEST_ROWS.saturating_add(
+                    u32::try_from(card.details.len() + form_rows).unwrap_or(u32::MAX),
+                )
+            }
+        }
+    }
+
+    /// Whether the block takes the line's place; the avatar sits above it.
+    pub const fn replaces(&self) -> bool {
+        !matches!(self, Self::Avatar)
+    }
+}
+
+/// A prompt of the person the transcript shows, which she can edit in place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditablePrompt {
+    pub message: MessageId,
+    /// Its text in the document.
+    pub range: Range<usize>,
+}
+
+/// The read-only part of the transcript, as text, with its blocks and its muted text.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Document {
+    pub text: String,
+    pub blocks: Vec<Placed>,
+    /// The prose and user messages, each parsed as its own markdown section.
+    pub markdown: Vec<Range<usize>>,
+    /// The thinking of open entries, shown muted.
+    pub muted: Vec<Range<usize>>,
+    /// The prompts the person can edit, in order.
+    pub prompts: Vec<EditablePrompt>,
+    /// The end of each rendered entry and the persisted message it represents.
+    message_ends: Vec<(usize, Option<MessageId>)>,
+}
+
+impl Document {
+    /// Lays out the entries, each open or folded as `open` says, then the cards of the requests
+    /// that wait for the person and the queue at the end. A fold the person has not toggled is
+    /// folded, but for a group of actions that ends the transcript, which shows open, as the work
+    /// under way.
+    pub fn new(
+        entries: &[Entry],
+        toggled: &HashMap<String, bool>,
+        requests: &[crate::attention::RequestCard],
+        queue: &[String],
+    ) -> Self {
+        Self::layout(
+            entries.iter().map(|entry| (entry, None)),
+            toggled,
+            requests,
+            queue,
+        )
+    }
+
+    pub(crate) fn with_messages(
+        entries: &[LocatedEntry],
+        toggled: &HashMap<String, bool>,
+        requests: &[crate::attention::RequestCard],
+        queue: &[String],
+    ) -> Self {
+        Self::layout(
+            entries.iter().map(|(entry, message)| (entry, *message)),
+            toggled,
+            requests,
+            queue,
+        )
+    }
+
+    fn layout<'a>(
+        entries: impl ExactSizeIterator<Item = (&'a Entry, Option<MessageId>)>,
+        toggled: &HashMap<String, bool>,
+        requests: &[crate::attention::RequestCard],
+        queue: &[String],
+    ) -> Self {
+        let mut document = Self::default();
+        let last = entries.len().checked_sub(1);
+        for (index, (entry, message)) in entries.enumerate() {
+            let trailing = Some(index) == last && matches!(entry, Entry::Actions { .. });
+            let open = entry
+                .key()
+                .is_some_and(|key| toggled.get(key).copied().unwrap_or(trailing));
+            document.entry(entry, open);
+            document.message_ends.push((document.text.len(), message));
+        }
+        for card in requests {
+            let detail = card.details.join(" · ");
+            let line = one_line(&format!("{}: {} {detail}", card.kind, card.text));
+            document.placed_line(&line, Block::Request(card.clone()));
+        }
+        if !queue.is_empty() {
+            let label = queue
+                .iter()
+                .map(|message| one_line(message))
+                .collect::<Vec<_>>()
+                .join(" / ");
+            document.placed_line(&format!("{QUEUED}: {label}"), Block::Queue(queue.to_vec()));
+        }
+        document
+    }
+
+    pub(crate) fn message_at(&self, offset: usize) -> Option<MessageId> {
+        let entry = self.message_ends.partition_point(|(end, _)| *end < offset);
+        self.message_ends
+            .get(entry)
+            .and_then(|(_, message)| *message)
+    }
+
+    /// Anchors a selection wholly inside one recorded message, in its fully expanded text.
+    pub(crate) fn highlight_anchor(&self, selection: Range<usize>) -> Option<(MessageId, usize)> {
+        let message = self.message_at(selection.start)?;
+        let range = self.message_range(message)?;
+        if selection.end > range.end {
+            return None;
+        }
+        let mut offset = selection.start - range.start;
+        for (_, at, hidden) in self.folds_in(range) {
+            if at >= selection.end {
+                break;
+            }
+            if at > selection.start {
+                return None;
+            }
+            offset += hidden;
+        }
+        Some((message, offset))
+    }
+
+    /// Where the excerpt sits at its saved offset, if that text is visible in the message.
+    pub fn locate(&self, message: MessageId, excerpt: &str, offset: usize) -> Option<Range<usize>> {
+        let range = self.message_range(message)?;
+        let mut start = range.start.checked_add(offset)?;
+        for (_, at, hidden) in self.folds_in(range.clone()) {
+            if start < at {
+                break;
+            }
+            start = start.checked_sub(hidden)?;
+            if start < at {
+                return None;
+            }
+        }
+        let end = start.checked_add(excerpt.len())?;
+        (!excerpt.is_empty()
+            && end <= range.end
+            && self.text.get(start..end) == Some(excerpt)
+            && !self
+                .folds_in(range)
+                .any(|(_, at, _)| start < at && at < end))
+        .then_some(start..end)
+    }
+
+    pub(crate) fn closed_folds(&self, message: MessageId) -> impl Iterator<Item = &str> {
+        self.message_range(message)
+            .into_iter()
+            .flat_map(|range| self.folds_in(range))
+            .map(|(key, _, _)| key)
+    }
+
+    fn folds_in(&self, range: Range<usize>) -> impl Iterator<Item = (&str, usize, usize)> {
+        self.blocks
+            .iter()
+            .filter_map(move |placed| match &placed.block {
+                Block::Fold {
+                    key, hidden_bytes, ..
+                } if *hidden_bytes > 0
+                    && range.start < placed.line.end
+                    && placed.line.end <= range.end =>
+                {
+                    Some((key.as_str(), placed.line.end, *hidden_bytes))
+                }
+                _ => None,
+            })
+    }
+
+    /// The text of the entries of the message, from the end of the entry before them.
+    fn message_range(&self, message: MessageId) -> Option<Range<usize>> {
+        let first = self
+            .message_ends
+            .iter()
+            .position(|(_, shown)| *shown == Some(message))?;
+        let last = self
+            .message_ends
+            .iter()
+            .rposition(|(_, shown)| *shown == Some(message))?;
+        let start = first
+            .checked_sub(1)
+            .map_or(0, |before| self.message_ends[before].0);
+        Some(start..self.message_ends[last].0)
+    }
+
+    /// The editable prompt whose text holds the offset, its end included.
+    pub fn prompt_at(&self, offset: usize) -> Option<&EditablePrompt> {
+        self.prompts
+            .iter()
+            .find(|prompt| prompt.range.start <= offset && offset <= prompt.range.end)
+    }
+
+    /// The document with the text of `range`, an editable prompt's, replaced by `text`, as the
+    /// person edits the prompt in place: what comes after it moves by the change in length.
+    #[must_use]
+    pub fn with_prompt_text(&self, range: &Range<usize>, text: &str) -> Self {
+        let shift = |offset: usize| {
+            if offset >= range.end {
+                offset - range.end + range.start + text.len()
+            } else {
+                offset
+            }
+        };
+        let moved = |moved: &Range<usize>| {
+            if moved == range {
+                range.start..range.start + text.len()
+            } else {
+                shift(moved.start)..shift(moved.end)
+            }
+        };
+        let mut replaced = self.text.clone();
+        replaced.replace_range(range.clone(), text);
+        Self {
+            text: replaced,
+            blocks: self
+                .blocks
+                .iter()
+                .map(|placed| Placed {
+                    line: moved(&placed.line),
+                    block: placed.block.clone(),
+                })
+                .collect(),
+            markdown: self.markdown.iter().map(moved).collect(),
+            muted: self.muted.iter().map(moved).collect(),
+            message_ends: self
+                .message_ends
+                .iter()
+                .map(|(end, message)| (shift(*end), *message))
+                .collect(),
+            prompts: self
+                .prompts
+                .iter()
+                .map(|prompt| EditablePrompt {
+                    message: prompt.message,
+                    range: moved(&prompt.range),
+                })
+                .collect(),
+        }
+    }
+
+    /// The ranges whose markdown the view leaves alone: the lines it swaps for blocks and the muted
+    /// thinking.
+    pub fn opaque(&self) -> Vec<Range<usize>> {
+        self.blocks
+            .iter()
+            .filter(|placed| placed.block.replaces())
+            .map(|placed| placed.line.clone())
+            .chain(self.muted.iter().cloned())
+            .collect()
+    }
+
+    fn entry(&mut self, entry: &Entry, open: bool) {
+        match entry {
+            Entry::User(text) => {
+                self.user_line(text);
+            }
+            Entry::Prompt { text, message } => {
+                let start = self.user_line(text);
+                self.prompts.push(EditablePrompt {
+                    message: *message,
+                    range: start..self.text.len(),
+                });
+            }
+            Entry::Prose(text) => {
+                self.markdown_line(text);
+            }
+            Entry::Land(report) => {
+                self.placed_line(&land_line(report), Block::Land(report.clone()));
+            }
+            Entry::Thinking { key, text } => {
+                let hidden_bytes = usize::from(!open && !text.is_empty()) * (1 + text.trim().len());
+                self.fold(key, THINKING, open, hidden_bytes);
+                if open && !text.is_empty() {
+                    self.muted_lines(text);
+                }
+            }
+            Entry::Actions {
+                key,
+                summary,
+                actions,
+                thinking,
+            } => {
+                let hidden_bytes = if open {
+                    0
+                } else {
+                    thinking
+                        .iter()
+                        .map(|text| text.trim())
+                        .filter(|text| !text.is_empty())
+                        .map(|text| 1 + text.len())
+                        .sum::<usize>()
+                        + actions
+                            .iter()
+                            .map(|action| 1 + one_line(&action.title).len())
+                            .sum::<usize>()
+                };
+                self.fold(key, summary, open, hidden_bytes);
+                if open {
+                    for text in thinking.iter().filter(|text| !text.trim().is_empty()) {
+                        self.muted_lines(text);
+                    }
+                    for action in actions {
+                        self.text.push('\n');
+                        self.line(&one_line(&action.title), Block::Action(action.clone()));
+                    }
+                }
+            }
+        }
+    }
+
+    /// A message of the person, with her avatar above it.
+    fn user_line(&mut self, text: &str) -> usize {
+        let start = self.markdown_line(text);
+        self.blocks.push(Placed {
+            line: start..start,
+            block: Block::Avatar,
+        });
+        start
+    }
+
+    fn markdown_line(&mut self, text: &str) -> usize {
+        let start = self.start_entry();
+        self.text.push_str(text);
+        self.markdown.push(start..self.text.len());
+        start
+    }
+
+    /// Starts an entry, a blank line after the one before, and gives where it starts.
+    fn start_entry(&mut self) -> usize {
+        if !self.text.is_empty() {
+            self.text.push_str("\n\n");
+        }
+        self.text.len()
+    }
+
+    fn fold(&mut self, key: &str, label: &str, open: bool, hidden_bytes: usize) {
+        self.placed_line(
+            label,
+            Block::Fold {
+                key: key.to_owned(),
+                label: label.to_owned(),
+                open,
+                hidden_bytes,
+            },
+        );
+    }
+
+    fn placed_line(&mut self, text: &str, block: Block) {
+        self.start_entry();
+        self.line(text, block);
+    }
+
+    fn line(&mut self, text: &str, block: Block) {
+        let start = self.text.len();
+        self.text.push_str(text);
+        self.blocks.push(Placed {
+            line: start..self.text.len(),
+            block,
+        });
+    }
+
+    fn muted_lines(&mut self, text: &str) {
+        self.text.push('\n');
+        let start = self.text.len();
+        self.text.push_str(text.trim());
+        self.muted.push(start..self.text.len());
+    }
+}
+
+/// The reference's event of a land thread's result: "Merged changes into main" or "Merge Failed".
+pub fn land_title(report: &LandReport) -> String {
+    match (report.outcome, &report.target) {
+        (LandOutcome::Landed, Some(target)) => format!("Merged changes into {target}"),
+        (LandOutcome::Landed, None) => "Merged".to_owned(),
+        (LandOutcome::Failed, _) => "Merge Failed".to_owned(),
+    }
+}
+
+/// What the result says besides its title: the target of a failure, the commit and CI.
+pub fn land_details(report: &LandReport) -> Vec<String> {
+    let mut details = Vec::new();
+    if report.outcome == LandOutcome::Failed
+        && let Some(target) = &report.target
+    {
+        details.push(target.clone());
+    }
+    details.extend(report.commit.clone());
+    details.extend(
+        report
+            .ci_status
+            .as_ref()
+            .map(|status| format!("CI {status}")),
+    );
+    details.extend(report.reason.clone());
+    details
+}
+
+/// The line of a land result in the document.
+fn land_line(report: &LandReport) -> String {
+    let mut line = land_title(report);
+    for detail in land_details(report) {
+        line.push_str(" · ");
+        line.push_str(&detail);
+    }
+    one_line(&line)
+}
+
+/// The text on one line, with every line break turned into a space.
+fn one_line(text: &str) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.is_empty() {
+        " ".to_owned()
+    } else {
+        line
+    }
+}

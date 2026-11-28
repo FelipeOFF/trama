@@ -56,7 +56,7 @@ fn read_queued(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawQueued> {
     })
 }
 
-fn read_queue(
+pub fn read_queue(
     conn: &rusqlite::Connection,
     thread: ThreadId,
 ) -> Result<Vec<Decoded<QueuedMessage>>, DbError> {
@@ -65,6 +65,24 @@ fn read_queue(
     ))?;
     let rows = statement.query_map([thread.as_bytes()], read_queued)?;
     rows.map(|row| row?.into_queued()).collect()
+}
+
+pub fn decode_queue(
+    db: &Db,
+    queue: Vec<Decoded<QueuedMessage>>,
+) -> Result<Vec<QueuedMessage>, DbError> {
+    let evolved: Vec<_> = queue
+        .iter()
+        .filter_map(|queued| {
+            Evolved::of(
+                queued.value.id.as_bytes(),
+                queued.evolved_from,
+                &queued.value.content,
+            )
+        })
+        .collect();
+    content::rewrite(db, "queued_messages", &evolved)?;
+    Ok(queue.into_iter().map(|queued| queued.value).collect())
 }
 
 /// Põe o conteúdo no fim da fila da thread.
@@ -129,18 +147,7 @@ impl Db {
             load_thread(tx, thread)?;
             read_queue(tx, thread)
         })?;
-        let evolved: Vec<_> = queue
-            .iter()
-            .filter_map(|queued| {
-                Evolved::of(
-                    queued.value.id.as_bytes(),
-                    queued.evolved_from,
-                    &queued.value.content,
-                )
-            })
-            .collect();
-        content::rewrite(self, "queued_messages", &evolved)?;
-        Ok(queue.into_iter().map(|queued| queued.value).collect())
+        decode_queue(self, queue)
     }
 
     /// Entrega a fila numa pausa do turno aberto: cada mensagem da fila vira uma mensagem `user`

@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 import subprocess
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import quality
@@ -271,7 +272,7 @@ fn f<'a>(x: &'a str) -> &'a str { x }
         gate = ["scripts/quality.py", "scripts/test_quality.py", ".githooks/pre-commit"]
         workspace = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rust-toolchain",
                      ".cargo/config.toml", "clippy.toml", "rustfmt.toml", ".rustfmt.toml",
-                     "LICENSE-MIT", ".gitignore", "crates/trama-novo/src/lib.rs", "crates/x"]
+                     "LICENSE", ".gitignore", "crates/trama-novo/src/lib.rs", "crates/x"]
         cases = [
             (["crates/trama-db/src/a.rs"], {
                 "trama-db": {"tocado": ["crates/trama-db/src/a.rs"]},
@@ -863,6 +864,55 @@ fn f<'a>(x: &'a str) -> &'a str { x }
             self.assertEqual(len(result), 1)
             self.assertEqual(result[0]["função"], "complex")
             self.assertEqual(result[0]["ciclomática"], 17)
+
+    def test_gate_refuses_below_10_gib_free_and_accepts_from_10_gib(self):
+        gib = 1024**3
+        with patch.object(quality.subprocess, "run"):
+            for free in (10 * gib, 12 * gib):
+                with self.subTest(free=free), patch.object(
+                        quality.shutil, "disk_usage", return_value=disk(free)):
+                    quality.disk_check()
+            with patch.object(quality.shutil, "disk_usage", return_value=disk(10 * gib - 1)), \
+                    self.assertRaisesRegex(quality.GateError, r"\b10 GiB livres"):
+                quality.disk_check()
+
+    def test_heavy_step_stops_when_free_space_drops_below_10_gib(self):
+        gib = 1024**3
+        readings = iter([disk(11 * gib)] * 3 + [disk(9 * gib)] * 100)
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(quality, "ROOT", Path(directory)), \
+                patch.object(quality.subprocess, "run"), \
+                patch.object(quality.shutil, "disk_usage", side_effect=lambda _: next(readings)), \
+                self.assertRaisesRegex(quality.GateError, r"\b10 GiB\b"):
+            quality.run([sys.executable, "-c", "import time; time.sleep(30)"],
+                        Path(directory) / "step.log", heavy=True)
+
+    def test_below_15_gib_free_the_coverage_build_is_removed(self):
+        gib = 1024**3
+        for free, removed in ((15 * gib - 1, True), (15 * gib, False)):
+            with self.subTest(free=free), tempfile.TemporaryDirectory() as directory, \
+                    patch.object(quality, "ROOT", Path(directory)), \
+                    patch.object(quality.shutil, "disk_usage", return_value=disk(free)):
+                coverage = Path(directory) / "target/llvm-cov-target/debug"
+                coverage.mkdir(parents=True)
+                (coverage / "trama-core").write_text("binary")
+                plain = Path(directory) / "target/debug"
+                plain.mkdir(parents=True)
+                quality.reclaim_disk()
+                self.assertEqual(coverage.parent.exists(), not removed)
+                self.assertTrue(plain.exists())
+
+    def test_reclaiming_without_a_coverage_build_does_nothing(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(quality, "ROOT", Path(directory)), \
+                patch.object(quality.shutil, "disk_usage", return_value=disk(1)):
+            quality.reclaim_disk()
+            self.assertEqual(list(Path(directory).iterdir()), [])
+
+
+def disk(free):
+    # O portão lê só o campo `free` do resultado de `shutil.disk_usage`.
+    return SimpleNamespace(total=500 * 1024**3, used=500 * 1024**3 - free, free=free)
 
 
 if __name__ == "__main__":

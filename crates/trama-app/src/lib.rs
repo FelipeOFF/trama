@@ -1,0 +1,386 @@
+//! The Trama desktop app, on GPUI and the Zed UI crates (L01). It runs the instance's runtime in
+//! the same process (L02) and shows the main window of images 2, 3 and 8: the sidebar, live, and
+//! the open thread, with its transcript and the composer at its end, or the τ.
+
+pub mod account;
+pub mod attention;
+pub mod composer;
+pub mod composer_settings;
+pub mod drawing;
+pub mod highlight;
+pub mod highlights_panel;
+pub mod host;
+pub mod inbox;
+#[cfg(unix)]
+pub mod login_path;
+pub mod markdown;
+pub mod mention_picker;
+mod request_form;
+pub mod sidebar;
+pub mod sidebar_data;
+pub mod sidebar_settings;
+pub mod style;
+pub mod terminal;
+pub mod thread_details;
+pub mod thread_export;
+pub mod thread_list;
+pub mod thread_store;
+pub mod thread_view;
+pub mod transcript;
+pub mod vim_mode;
+pub mod window;
+
+use std::sync::Arc;
+
+use gpui::{
+    App, AppContext as _, AssetSource as _, BorrowAppContext as _, Bounds, KeyBinding,
+    TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, point, px, size,
+};
+use settings::SettingsStore;
+use theme::ThemeRegistry;
+
+pub use account::{AccountProvider, LocalAccount};
+pub use host::Host;
+pub use sidebar::Sidebar;
+pub use thread_store::ThreadStore;
+pub use thread_view::{
+    COMPACT_NOW, COMPACTING, CONTEXT_UNAVAILABLE, FORK_INTRODUCTION, FORK_INTRODUCTION_TITLE,
+    HIDE_CONTEXT_BREAKDOWN, ThreadView, VIEW_CONTEXT_BREAKDOWN, breakdown_rows, tokens,
+    usage_description, used_share,
+};
+pub use vim_mode::set_vim_mode;
+pub use window::TramaWindow;
+
+#[expect(
+    clippy::derive_partial_eq_without_eq,
+    reason = "GPUI's `actions!` derives `PartialEq` only"
+)]
+mod app_actions {
+    gpui::actions!(
+        trama_app,
+        [
+            Quit,
+            ToggleSidebar,
+            /// Creates a new thread without an associated project.
+            NewEmptyThread,
+            /// Shows or hides the right sidebar.
+            ToggleRightSidebar,
+            /// Shows or hides the conversation's saved text and notes.
+            ToggleHighlightsPanel,
+            /// Shows the introduction of a fork again ("Reset Fork Introduction", #142).
+            ResetForkIntroduction,
+        ]
+    );
+    gpui::actions!(
+        inbox,
+        [
+            /// Shows or hides the notification inbox.
+            ToggleInbox,
+            ShowUnreadInboxNotifications,
+            ShowAllInboxNotifications,
+            /// Marks all active inbox notifications read.
+            MarkAllInboxNotificationsRead,
+        ]
+    );
+    gpui::actions!(
+        thread_view,
+        [
+            /// Sends the draft: it opens a turn or enters the queue of the one running.
+            SendMessage,
+            /// Sends the draft to a new fork of the thread, which opens ("Send to Fork").
+            SendMessageToFork,
+            /// Cancels the turn under way.
+            CancelGeneration,
+            /// Opens the web link at the cursor in the transcript.
+            OpenLinkAtCursor,
+            /// Create Inline Terminal: opens a shell in the transcript, in the thread's checkout.
+            OpenInteractiveShell,
+            /// Opens the picker for adding a project to the current thread.
+            AddProject,
+            ToggleModelSelector,
+            /// Keeps the selected text of the conversation as a highlight of the thread.
+            HighlightSelection,
+            /// Keeps the selected text of the conversation as a highlight, with a note.
+            HighlightSelectionWithNote,
+            /// Opens the mention picker at the caret.
+            MentionPickerInvoke,
+            /// Selects the next item of the mention picker.
+            MentionPickerNext,
+            /// Selects the previous item of the mention picker.
+            MentionPickerPrev,
+            /// Inserts the selected mention, or runs the selected command.
+            MentionPickerConfirm,
+            /// Inserts a selected skill and submits the composed message.
+            MentionPickerConfirmAndSend,
+            /// Closes the mention picker.
+            MentionPickerCancel,
+            /// Closes the mention picker before the editor moves the caret.
+            MentionPickerDismissOnNav,
+            SubmitRequestForm,
+            FocusNextRequestField,
+            FocusPreviousRequestField,
+        ]
+    );
+}
+use app_actions::OpenLinkAtCursor;
+pub use app_actions::{
+    AddProject, CancelGeneration, HighlightSelection, HighlightSelectionWithNote,
+    MarkAllInboxNotificationsRead, MentionPickerCancel, MentionPickerConfirm,
+    MentionPickerConfirmAndSend, MentionPickerInvoke, MentionPickerNext, MentionPickerPrev,
+    NewEmptyThread, OpenInteractiveShell, Quit, ResetForkIntroduction, SendMessage,
+    SendMessageToFork, ShowAllInboxNotifications, ShowUnreadInboxNotifications,
+    ToggleHighlightsPanel, ToggleInbox, ToggleRightSidebar, ToggleSidebar,
+};
+use app_actions::{
+    FocusNextRequestField, FocusPreviousRequestField, MentionPickerDismissOnNav, SubmitRequestForm,
+    ToggleModelSelector,
+};
+
+/// Any error of the app's start-up.
+pub type Error = Box<dyn std::error::Error + Send + Sync>;
+
+/// Sets up the Zed crates the app uses: settings, the theme, fonts, the editor and key bindings.
+pub fn init(cx: &mut App) -> Result<(), Error> {
+    settings::init(cx);
+    // Before the theme starts, so the first theme already reads them.
+    let parsed = cx.update_global(|store: &mut SettingsStore, cx| {
+        store.set_user_settings(style::SETTINGS, cx)
+    });
+    parsed.result()?;
+    theme_settings::init(theme::LoadThemes::JustBase, cx);
+    theme_settings::load_user_theme(&ThemeRegistry::global(cx), style::THEME)
+        .map_err(|error| -> Error { error.into() })?;
+    theme_settings::reload_theme(cx);
+    release_channel::init(semver::Version::new(0, 1, 0), cx);
+    editor::init(cx);
+    vim_mode::init(cx);
+    load_fonts(cx)?;
+    cx.on_action(|_: &Quit, cx| cx.quit());
+    bind_keys(false, cx);
+    Ok(())
+}
+
+/// Loads the embedded fonts from the assets directly, so it works without the app's asset
+/// source too, as in the GPUI test context.
+fn load_fonts(cx: &App) -> Result<(), Error> {
+    let mut fonts = Vec::new();
+    for path in assets::Assets.list("fonts")? {
+        if path.ends_with(".ttf")
+            && let Some(font) = assets::Assets.load(&path)?
+        {
+            fonts.push(font);
+        }
+    }
+    cx.text_system().add_fonts(fonts)?;
+    Ok(())
+}
+
+/// Binds the app's keys, with Zed's Vim keys when Vim mode is on (#154). The Vim keys come after
+/// the editing keys, which they replace in normal mode, and before the app's own, so ⌘↩ still
+/// sends and the pickers keep their keys.
+pub(crate) fn bind_keys(vim: bool, cx: &mut App) {
+    let mut bindings = editing_bindings();
+    if vim {
+        bindings.extend(vim_mode::key_bindings(cx));
+        // Vim's ⎋ in normal mode stays in the editor; the composer's comes first, and leaves ⎋ to
+        // Vim when there is no turn or edit to cancel.
+        bindings.push(KeyBinding::new(
+            "escape",
+            CancelGeneration,
+            Some("ThreadView > Editor && vim_mode == normal"),
+        ));
+    }
+    bindings.extend(app_bindings());
+    bindings.extend(composer_selector_bindings());
+    cx.clear_key_bindings();
+    cx.bind_keys(bindings);
+}
+
+/// The editors' keys, which Vim's replace in normal mode, and ⎋, which cancels the turn or the
+/// edit of an earlier prompt.
+fn editing_bindings() -> Vec<KeyBinding> {
+    use editor::actions::{
+        Backspace, Copy, Cut, Delete, MoveLeft, MoveRight, Newline, Paste, Redo, SelectAll,
+        SelectLeft, SelectRight, Undo,
+    };
+    use zed_actions::editor::{MoveDown, MoveUp};
+    let editor = Some("Editor");
+    vec![
+        KeyBinding::new("enter", Newline, editor),
+        KeyBinding::new("backspace", Backspace, editor),
+        KeyBinding::new("delete", Delete, editor),
+        KeyBinding::new("left", MoveLeft, editor),
+        KeyBinding::new("right", MoveRight, editor),
+        KeyBinding::new("up", MoveUp, editor),
+        KeyBinding::new("down", MoveDown, editor),
+        KeyBinding::new("shift-left", SelectLeft, editor),
+        KeyBinding::new("shift-right", SelectRight, editor),
+        KeyBinding::new(secondary("cmd-a", "ctrl-a"), SelectAll, editor),
+        KeyBinding::new(secondary("cmd-z", "ctrl-z"), Undo, editor),
+        KeyBinding::new(secondary("cmd-shift-z", "ctrl-shift-z"), Redo, editor),
+        KeyBinding::new(secondary("cmd-c", "ctrl-c"), Copy, editor),
+        KeyBinding::new(secondary("cmd-x", "ctrl-x"), Cut, editor),
+        KeyBinding::new(secondary("cmd-v", "ctrl-v"), Paste, editor),
+        KeyBinding::new("shift-enter", Newline, editor),
+        KeyBinding::new("escape", CancelGeneration, Some("ThreadView > Editor")),
+    ]
+}
+
+fn app_bindings() -> Vec<KeyBinding> {
+    let mut bindings = vec![
+        KeyBinding::new(secondary("cmd-q", "ctrl-q"), Quit, None),
+        KeyBinding::new(
+            secondary("cmd-b", "ctrl-b"),
+            ToggleSidebar,
+            Some("TramaWindow"),
+        ),
+        // As the reference's `NewEmptyThread` (#155).
+        KeyBinding::new(
+            secondary("cmd-shift-n", "ctrl-shift-n"),
+            NewEmptyThread,
+            Some("TramaWindow"),
+        ),
+        // The reference's "Toggle Right-Side Drawer" (#149).
+        KeyBinding::new(
+            secondary("cmd-r", "ctrl-r"),
+            ToggleRightSidebar,
+            Some("TramaWindow"),
+        ),
+        // The inbox's keys, as the reference's in its `Inbox` context (#152).
+        KeyBinding::new(
+            secondary("cmd-shift-r", "ctrl-shift-r"),
+            MarkAllInboxNotificationsRead,
+            Some("Inbox"),
+        ),
+        KeyBinding::new(
+            secondary("cmd-1", "ctrl-1"),
+            ShowUnreadInboxNotifications,
+            Some("Inbox"),
+        ),
+        KeyBinding::new(
+            secondary("cmd-2", "ctrl-2"),
+            ShowAllInboxNotifications,
+            Some("Inbox"),
+        ),
+        KeyBinding::new("escape", menu::Cancel, Some("Inbox")),
+        // After the editor's own, so they win in the composer (L39): the modifier sends, or ↩ does.
+        KeyBinding::new(
+            composer_settings::send_keys(),
+            SendMessage,
+            Some("SendMessageWithModifier > Editor"),
+        ),
+        KeyBinding::new("enter", SendMessage, Some("SendMessageWithEnter > Editor")),
+        // Send to Fork: the send keys with ⇧, or the modifier when ↩ sends (L39).
+        KeyBinding::new(
+            composer_settings::fork_keys(),
+            SendMessageToFork,
+            Some("SendMessageWithModifier > Editor"),
+        ),
+        KeyBinding::new(
+            composer_settings::send_keys(),
+            SendMessageToFork,
+            Some("SendMessageWithEnter > Editor"),
+        ),
+        // "Add Project to Thread", as the reference's in its `ThreadView` context (#150).
+        KeyBinding::new(
+            secondary("cmd-shift-a", "ctrl-shift-a"),
+            AddProject,
+            Some("ThreadView"),
+        ),
+        KeyBinding::new("enter", SubmitRequestForm, Some("RequestForm > Editor")),
+        KeyBinding::new("tab", FocusNextRequestField, Some("RequestForm > Editor")),
+        KeyBinding::new(
+            "shift-tab",
+            FocusPreviousRequestField,
+            Some("RequestForm > Editor"),
+        ),
+        // The title typed in the row of the thread being renamed (#143).
+        KeyBinding::new("enter", menu::Confirm, Some("ThreadRename > Editor")),
+        KeyBinding::new("escape", menu::Cancel, Some("ThreadRename > Editor")),
+        // The note typed for a new highlight (#149).
+        KeyBinding::new("enter", menu::Confirm, Some("HighlightNote > Editor")),
+        KeyBinding::new("escape", menu::Cancel, Some("HighlightNote > Editor")),
+        // The name typed in the tag manager (#145).
+        KeyBinding::new("enter", menu::Confirm, Some("TagName > Editor")),
+        KeyBinding::new("escape", menu::Cancel, Some("TagName > Editor")),
+        KeyBinding::new("down", menu::SelectNext, Some("menu")),
+        KeyBinding::new("up", menu::SelectPrevious, Some("menu")),
+        KeyBinding::new("enter", menu::Confirm, Some("menu")),
+        KeyBinding::new("escape", menu::Cancel, Some("menu")),
+    ];
+    // Last, so they win in the composer while the picker has items.
+    bindings.extend(picker_bindings());
+    bindings
+}
+
+fn composer_selector_bindings() -> [KeyBinding; 1] {
+    [KeyBinding::new(
+        secondary("cmd-alt-/", "ctrl-alt-/"),
+        ToggleModelSelector,
+        Some("ThreadView"),
+    )]
+}
+
+/// The mention picker's keys, as the reference's (#147).
+fn picker_bindings() -> Vec<KeyBinding> {
+    let picker = Some("MentionPickerOpen > Editor");
+    vec![
+        KeyBinding::new(
+            "ctrl-space",
+            MentionPickerInvoke,
+            Some("ThreadView > Editor"),
+        ),
+        KeyBinding::new("up", MentionPickerPrev, picker),
+        KeyBinding::new("ctrl-p", MentionPickerPrev, picker),
+        KeyBinding::new("down", MentionPickerNext, picker),
+        KeyBinding::new("ctrl-n", MentionPickerNext, picker),
+        KeyBinding::new(
+            composer_settings::send_keys(),
+            MentionPickerConfirmAndSend,
+            Some("MentionPickerOpen && SendMessageWithModifier > Editor"),
+        ),
+        KeyBinding::new("enter", MentionPickerConfirm, picker),
+        KeyBinding::new("tab", MentionPickerConfirm, picker),
+        KeyBinding::new("escape", MentionPickerCancel, picker),
+        KeyBinding::new("left", MentionPickerDismissOnNav, picker),
+        KeyBinding::new("right", MentionPickerDismissOnNav, picker),
+    ]
+}
+
+/// The keys with ⌘ on macOS, or with Ctrl elsewhere.
+const fn secondary(mac: &'static str, other: &'static str) -> &'static str {
+    if cfg!(target_os = "macos") {
+        mac
+    } else {
+        other
+    }
+}
+
+/// The options of the main window: the traffic lights inside the sidebar's title bar, with no
+/// title bar of the system.
+pub fn window_options(cx: &App) -> WindowOptions {
+    let bounds = Bounds::centered(None, size(px(1180.), px(780.)), cx);
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions {
+            title: Some("Trama".into()),
+            appears_transparent: true,
+            traffic_light_position: Some(point(px(12.), px(11.))),
+        }),
+        ..WindowOptions::default()
+    }
+}
+
+/// Opens the main window on the host's instance, for the person of the account.
+pub fn open_window(
+    host: Arc<Host>,
+    account: Arc<dyn AccountProvider>,
+    cx: &mut App,
+) -> Result<WindowHandle<TramaWindow>, Error> {
+    let options = window_options(cx);
+    let window = cx.open_window(options, |window, cx| {
+        theme_settings::setup_ui_font(window, cx);
+        cx.new(|cx| TramaWindow::new(host, account, window, cx))
+    })?;
+    Ok(window)
+}

@@ -1,0 +1,110 @@
+//! The runtime inside the app (L02): the instance's [`Runtime`] on a tokio runtime of its own,
+//! beside GPUI's executor.
+//!
+//! The host also owns the instance's socket (#139), through which the CLI runs its turns in the
+//! app while it is open.
+//!
+//! The runtime needs tokio, and GPUI runs its own executor. The app starts the runtime's work on
+//! the tokio runtime and awaits the [`JoinHandle`] from GPUI: the handle is a plain future, so
+//! either executor can wait for it.
+
+use std::future::Future;
+
+use tokio::task::JoinHandle;
+use trama_core::ThreadId;
+use trama_runtime::ipc::{Server, Watch};
+use trama_runtime::{Instance, Options, Runtime};
+
+/// How many tokio threads run the instance's work. The database has a thread of its own, so a
+/// few threads are enough for the turns and the app's reads.
+const WORKER_THREADS: usize = 2;
+
+/// The instance's runtime and the tokio runtime it runs on.
+#[derive(Debug)]
+pub struct Host {
+    /// The tokio runtime, until the host drops it.
+    tokio: Option<tokio::runtime::Runtime>,
+    /// Where the host starts the work, a handle on the tokio runtime.
+    handle: tokio::runtime::Handle,
+    runtime: Runtime,
+    /// The instance's socket, unless another process owns it or it could not be opened.
+    socket: Option<Server>,
+}
+
+impl Host {
+    /// Opens the instance's runtime with the options, on a new tokio runtime. The runtime keeps the
+    /// requests that wait for the person open (#138), so the thread's card can answer them after
+    /// the turn's reader moved on.
+    pub fn open(instance: Instance, options: Options) -> Result<Self, crate::Error> {
+        let tokio = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(WORKER_THREADS)
+            .thread_name("trama-runtime")
+            .enable_all()
+            .build()?;
+        let runtime = tokio.block_on(Runtime::open_with(
+            instance,
+            options.with_open_requests(true),
+        ))?;
+        let socket = {
+            let _entered = tokio.enter();
+            match Server::start(runtime.clone()) {
+                Ok(socket) => socket,
+                Err(error) => {
+                    tracing::warn!(%error, "the app could not open the instance's socket");
+                    None
+                }
+            }
+        };
+        Ok(Self {
+            handle: tokio.handle().clone(),
+            tokio: Some(tokio),
+            runtime,
+            socket,
+        })
+    }
+
+    /// Whether the host owns the instance's socket.
+    pub const fn owns_socket(&self) -> bool {
+        self.socket.is_some()
+    }
+
+    /// Follows the turn the app runs in the thread for a client of the socket, if it runs one.
+    pub fn watch(&self, thread: ThreadId) -> Option<Watch> {
+        self.socket.as_ref()?.watch(thread)
+    }
+
+    /// The instance's runtime.
+    pub const fn runtime(&self) -> &Runtime {
+        &self.runtime
+    }
+
+    /// Stops socket admission and runs the session hooks on the main thread's graceful exit.
+    pub fn close(&self) {
+        if let Some(socket) = &self.socket {
+            socket.stop();
+        }
+        for notice in self.handle.block_on(self.runtime.close()) {
+            tracing::info!(?notice, "SessionEnd hook notice");
+        }
+    }
+
+    /// Runs the future on the tokio runtime; GPUI awaits the handle.
+    pub fn spawn<F>(&self, future: F) -> JoinHandle<F::Output>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        self.handle.spawn(future)
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        // The app can drop the host from inside an async task; a plain drop of the tokio runtime
+        // would block there.
+        drop(self.socket.take());
+        if let Some(tokio) = self.tokio.take() {
+            tokio.shutdown_background();
+        }
+    }
+}

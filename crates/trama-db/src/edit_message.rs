@@ -1,0 +1,154 @@
+//! Editing an earlier message of the person (L17, #141): the message that opened a turn and
+//! everything after it make way for a new turn with the edited content, in one transaction.
+
+use rusqlite::{Transaction, params};
+use trama_core::{
+    ContentBlock, Message, MessageId, ModelRef, MutationVersion, Role, ThreadId, Turn,
+};
+
+use crate::threads::{claim_version, load_thread};
+use crate::turns::{
+    MESSAGE_COLUMNS, ensure_accepts_prompt, load_message, open_turn_id, open_turn_with,
+    read_message,
+};
+use crate::{Db, DbError};
+
+/// What the thread loses with any removed turn, first, as the session refers to its turns.
+const RESET: [&str; 2] = [
+    // The external agent's session saw the removed messages: the next turn opens a new one, with
+    // the handoff of what is left.
+    "DELETE FROM acp_sessions WHERE thread_id = ?1",
+    // The state blocks the removed turns carried go to the agent again.
+    "DELETE FROM thread_state_blocks WHERE thread_id = ?1",
+];
+
+/// What the removed turns take along, in the order the references allow: `?1` is the thread and
+/// `?2` the index of its first removed turn.
+const REMOVED: [&str; 15] = [
+    "DELETE FROM thread_highlights WHERE message_id IN
+     (SELECT id FROM messages WHERE turn_id IN ({turns}))",
+    "DELETE FROM turn_checkout_threads WHERE turn_id IN ({turns})",
+    "DELETE FROM turn_environments WHERE turn_id IN ({turns})",
+    "DELETE FROM tool_environments WHERE turn_id IN ({turns})",
+    "DELETE FROM skill_hooks_spent WHERE invocation_id IN
+     (SELECT id FROM skill_invocations WHERE turn_id IN ({turns}))",
+    "DELETE FROM skill_invocations WHERE turn_id IN ({turns})",
+    "DELETE FROM tool_output_pages WHERE (thread_id, handle) IN
+     (SELECT thread_id, handle FROM tool_outputs WHERE turn_id IN ({turns}))",
+    "DELETE FROM tool_outputs WHERE turn_id IN ({turns})",
+    "DELETE FROM thread_compactions WHERE turn_id IN ({turns})",
+    "DELETE FROM request_usage WHERE turn_id IN ({turns})",
+    "DELETE FROM agent_turn_costs WHERE turn_id IN ({turns})",
+    "DELETE FROM send_now_requests WHERE turn_id IN ({turns})",
+    "DELETE FROM queue_successors WHERE ended_turn_id IN ({turns}) OR next_turn_id IN ({turns})",
+    "DELETE FROM messages WHERE turn_id IN ({turns})",
+    "DELETE FROM turns WHERE id IN ({turns})",
+];
+
+const REMOVED_TURNS: &str = "SELECT id FROM turns WHERE thread_id = ?1 AND turn_index >= ?2";
+
+impl Db {
+    /// Replaces the person's message `message`, which opened a turn of the thread, and every
+    /// message after it with a new turn: the prompts that opened that turn before the message,
+    /// then `content`. It returns the new turn and its last message, the edited one.
+    ///
+    /// Everything happens in one transaction, so a refusal leaves the thread as it was: a thread
+    /// with an open turn refuses with [`DbError::EditWhileRunning`], a message that is not one of
+    /// the person's opening prompts with [`DbError::MessageNotEditable`], and a message that is
+    /// gone, such as one an earlier edit removed, with [`DbError::NotFound`]. An archived thread
+    /// or one with its checkout unavailable refuses as a prompt does.
+    pub fn edit_message(
+        &mut self,
+        thread: ThreadId,
+        message: MessageId,
+        content: Vec<ContentBlock>,
+        model: ModelRef,
+        expected: MutationVersion,
+    ) -> Result<(Turn, Message), DbError> {
+        let content = self.redacted(content);
+        self.write(|tx, clock| {
+            let now = clock.now();
+            let current = load_thread(tx, thread)?;
+            ensure_accepts_prompt(tx, &current)?;
+            if open_turn_id(tx, thread)?.is_some() {
+                return Err(DbError::EditWhileRunning {
+                    thread: thread.to_string(),
+                });
+            }
+            let (index, mut contents) = editable(tx, thread, message)?;
+            claim_version(tx, thread, expected, now)?;
+            remove_turns_from(tx, thread, index)?;
+            contents.push(content);
+            let (turn, mut messages) = open_turn_with(tx, thread, &model, &contents, now)?;
+            let edited = messages.pop().ok_or_else(|| DbError::NotFound {
+                entity: "message",
+                id: message.to_string(),
+            })?;
+            Ok((turn, edited))
+        })
+    }
+}
+
+/// The index of the turn the message opened and the contents of the prompts before it in that
+/// turn, if the message is an opening prompt of the person in the thread.
+fn editable(
+    tx: &Transaction<'_>,
+    thread: ThreadId,
+    id: MessageId,
+) -> Result<(u32, Vec<Vec<ContentBlock>>), DbError> {
+    let message = load_message(tx, id)?;
+    if message.thread_id != thread {
+        return Err(DbError::NotFound {
+            entity: "message",
+            id: id.to_string(),
+        });
+    }
+    let refused = || DbError::MessageNotEditable {
+        message: id.to_string(),
+    };
+    if message.role != Role::User {
+        return Err(refused());
+    }
+    let mut statement = tx.prepare(&format!(
+        "SELECT {MESSAGE_COLUMNS} FROM messages WHERE turn_id = ?1 AND seq < ?2 ORDER BY seq"
+    ))?;
+    let earlier = statement
+        .query_map(
+            params![message.turn_id.as_bytes(), message.seq],
+            read_message,
+        )?
+        .map(|row| Ok(row?.into_message()?.value))
+        .collect::<Result<Vec<Message>, DbError>>()?;
+    if earlier.iter().any(|earlier| earlier.role != Role::User) {
+        return Err(refused());
+    }
+    let index = tx.query_row(
+        "SELECT turn_index FROM turns WHERE id = ?1",
+        [message.turn_id.as_bytes()],
+        |row| row.get(0),
+    )?;
+    Ok((
+        index,
+        earlier.into_iter().map(|message| message.content).collect(),
+    ))
+}
+
+/// Removes the thread's turns from the index on, with what refers to them. The person's read
+/// mark falls back to the last turn left, so a turn that ends at a removed index is unread.
+fn remove_turns_from(tx: &Transaction<'_>, thread: ThreadId, index: u32) -> Result<(), DbError> {
+    for statement in RESET {
+        tx.execute(statement, [thread.as_bytes()])?;
+    }
+    for statement in REMOVED {
+        tx.execute(
+            &statement.replace("{turns}", REMOVED_TURNS),
+            params![thread.as_bytes(), index],
+        )?;
+    }
+    tx.execute(
+        "UPDATE thread_reads SET seen_turn = CASE WHEN ?2 = 0 THEN NULL ELSE ?2 - 1 END
+         WHERE thread_id = ?1 AND seen_turn >= ?2",
+        params![thread.as_bytes(), index],
+    )?;
+    Ok(())
+}

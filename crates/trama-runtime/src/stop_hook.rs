@@ -79,7 +79,6 @@ impl Stops {
             // A resposta do fim do stream ainda não passou pelo banco: o hook a recebe redigida.
             Some(reply) => context
                 .inner
-                .secrets
                 .redactions()
                 .text(&turn_end::text(content(reply)))
                 .into_owned(),

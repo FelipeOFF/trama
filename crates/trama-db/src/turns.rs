@@ -4,26 +4,26 @@ use std::collections::HashMap;
 
 use rusqlite::{OptionalExtension, Transaction, params};
 use trama_core::{
-    Availability, CacheWriteSplit, Compaction, ContentBlock, Decoded, Message, MessageId, ModelRef,
-    MutationVersion, QueuedMessage, Role, Runner, RunnerId, RunnerKind, Thread, ThreadId,
-    ThreadStatus, Timestamp, TokenUsage, Turn, TurnId, TurnState,
+    Availability, CacheWriteSplit, Compaction, CompactionId, ContentBlock, Decoded, LeaseOwnerId,
+    Message, MessageId, ModelRef, MutationVersion, QueuedMessage, Role, Runner, RunnerId,
+    RunnerKind, Thread, ThreadId, ThreadStatus, Timestamp, TokenUsage, Turn, TurnId, TurnState,
 };
 
 use crate::compactions::{self, load_compactions};
 use crate::content::{self, Evolved};
-use crate::leases::pass_lease;
-use crate::queue::{enqueue, take_queue};
+use crate::leases::{UNCLAIMED_LEASE, after, pass_lease, write_lease};
+use crate::queue::{decode_queue, enqueue, read_queue, take_queue};
 use crate::stored::{non_negative, parse, saturated, unknown};
 use crate::threads::{claim_version, load_thread};
 use crate::workspaces::availability_of;
-use crate::{Db, DbError};
+use crate::{Db, DbError, RequestUsage, usage};
 
 pub const TURN_COLUMNS: &str = "id, thread_id, turn_index, runner_id, provider_id, model_id, state, \
                             stop_reason, failure_category, failure_message, resume_at, \
                             input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, \
                             started_at, finished_at, model_effort, cache_write_5m_tokens, \
                             cache_write_1h_tokens";
-const MESSAGE_COLUMNS: &str =
+pub const MESSAGE_COLUMNS: &str =
     "id, thread_id, turn_id, seq, role, content_json, content_version, created_at";
 
 /// O transcript de uma thread: os turnos em ordem, cada um com as suas mensagens.
@@ -35,13 +35,16 @@ pub struct Transcript {
 }
 
 /// Um turno, as suas mensagens e os marcadores das compactações feitas nele, em ordem.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TurnRecord {
     pub turn: Turn,
     /// As mensagens do turno, pela posição.
     pub messages: Vec<Message>,
     /// Os marcadores das compactações do turno, na ordem em que foram gravados (H27).
     pub compactions: Vec<Compaction>,
+    /// How many images in this turn the selected model could not receive.
+    #[serde(default)]
+    pub images_not_sent: usize,
 }
 
 /// As colunas de estado de um turno: estado, motivo de parada, categoria, mensagem e volta.
@@ -188,6 +191,20 @@ fn read_usage(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<RawUsage>> {
 }
 
 impl RawTurn {
+    /// The thread's status from this turn, its last, and when the usage limit it waits for
+    /// resets, if it waits.
+    pub(crate) fn thread_status(
+        &self,
+    ) -> Result<(ThreadId, (ThreadStatus, Option<Timestamp>)), DbError> {
+        let thread = ThreadId::from_bytes(&self.thread_id)?;
+        let state = self.state()?;
+        let resume_at = match state {
+            TurnState::Waiting { resume_at } => Some(resume_at),
+            _ => None,
+        };
+        Ok((thread, (ThreadStatus::derive(Some(&state)), resume_at)))
+    }
+
     fn state(&self) -> Result<TurnState, DbError> {
         let resume_at = self.resume_at.map(Timestamp::from_millis);
         Ok(match self.state.as_str() {
@@ -371,7 +388,7 @@ pub fn insert_messages(
 }
 
 /// Uma mensagem pelo id.
-fn load_message(tx: &Transaction<'_>, id: MessageId) -> Result<Message, DbError> {
+pub fn load_message(tx: &Transaction<'_>, id: MessageId) -> Result<Message, DbError> {
     Ok(tx
         .query_row(
             &format!("SELECT {MESSAGE_COLUMNS} FROM messages WHERE id = ?1"),
@@ -467,6 +484,10 @@ pub fn write_reply(
                 });
             }
             if content.is_empty() {
+                tx.execute(
+                    "DELETE FROM thread_highlights WHERE message_id = ?1",
+                    [message.as_bytes()],
+                )?;
                 tx.execute("DELETE FROM messages WHERE id = ?1", [message.as_bytes()])?;
             } else {
                 replace_content(tx, saved, content)?;
@@ -637,6 +658,9 @@ pub fn advance_in(
     current.state.check_transition(next)?;
     claim_version(tx, current.thread_id, expected, now)?;
     set_turn_state(tx, turn, next, usage, now)?;
+    if matches!(next, TurnState::Completed { .. }) {
+        crate::land_results::record(tx, &current, now)?;
+    }
     if sending_now {
         crate::send_now::finish(tx, &current, now)?;
     } else if next.is_final() {
@@ -752,6 +776,18 @@ impl Db {
         model: ModelRef,
         expected: MutationVersion,
     ) -> Result<Submitted, DbError> {
+        self.submit_prompt_with_owner(thread, content, model, expected, None)
+    }
+
+    /// Submits a prompt and reserves a newly opened turn for its runtime in the same write.
+    pub fn submit_prompt_with_owner(
+        &mut self,
+        thread: ThreadId,
+        content: Vec<ContentBlock>,
+        model: ModelRef,
+        expected: MutationVersion,
+        owner: Option<LeaseOwnerId>,
+    ) -> Result<Submitted, DbError> {
         let content = self.redacted(content);
         self.write(|tx, clock| {
             let now = clock.now();
@@ -763,6 +799,9 @@ impl Db {
                 return Ok(Submitted::Queued(enqueue(tx, thread, &content, now)?));
             }
             let (turn, mut messages) = open_turn_after_queue(tx, thread, &model, content, now)?;
+            if let Some(owner) = owner {
+                write_lease(tx, turn.id, owner, after(now, UNCLAIMED_LEASE))?;
+            }
             let message = messages
                 .pop()
                 .ok_or_else(|| unknown("messages", "o prompt não gerou mensagem"))?;
@@ -909,7 +948,39 @@ impl Db {
     /// nela, sem subir a `mutation_version` (D29). Se algum conteúdo não chega à versão atual, a leitura
     /// falha com [`DbError::Content`] e nada é regravado.
     pub fn load_transcript(&self, thread: ThreadId) -> Result<Transcript, DbError> {
-        let (transcript, evolved, evolved_compactions) = self.read(|tx| {
+        self.transcript_snapshot(thread, |_| Ok(()))
+            .map(|(transcript, ())| transcript)
+    }
+
+    /// The transcript, last measured conversation request and last manual marker in one snapshot.
+    pub fn load_context_snapshot(
+        &self,
+        thread: ThreadId,
+    ) -> Result<(Transcript, Option<RequestUsage>, Option<CompactionId>), DbError> {
+        let (transcript, (request, manual)) = self.transcript_snapshot(thread, |tx| {
+            Ok((
+                usage::latest_conversation(tx, thread)?,
+                compactions::latest_manual(tx, thread)?,
+            ))
+        })?;
+        Ok((transcript, request, manual))
+    }
+
+    /// Reads the transcript and queue in the same database snapshot.
+    pub fn load_transcript_with_queue(
+        &self,
+        thread: ThreadId,
+    ) -> Result<(Transcript, Vec<QueuedMessage>), DbError> {
+        let (transcript, queue) = self.transcript_snapshot(thread, |tx| read_queue(tx, thread))?;
+        Ok((transcript, decode_queue(self, queue)?))
+    }
+
+    fn transcript_snapshot<T>(
+        &self,
+        thread: ThreadId,
+        extra: impl FnOnce(&Transaction<'_>) -> Result<T, DbError>,
+    ) -> Result<(Transcript, T), DbError> {
+        let (transcript, evolved, evolved_compactions, extra) = self.read(|tx| {
             let thread = load_thread(tx, thread)?;
             let mut messages: HashMap<TurnId, Vec<Message>> = HashMap::new();
             let mut evolved = Vec::new();
@@ -930,26 +1001,51 @@ impl Db {
             }
             let mut compactions = load_compactions(tx, thread.id)?;
             let mut statement = tx.prepare(&format!(
-                "SELECT {TURN_COLUMNS} FROM turns WHERE thread_id = ?1 ORDER BY turn_index"
+                "SELECT {TURN_COLUMNS},
+                        coalesce((SELECT image_count FROM turn_image_warnings
+                                  WHERE turn_id = turns.id), 0)
+                 FROM turns
+                 WHERE thread_id = ?1 ORDER BY turn_index"
             ))?;
             let turns = statement
-                .query_map([thread.id.as_bytes()], read_turn)?
+                .query_map([thread.id.as_bytes()], |row| {
+                    Ok((read_turn(row)?, row.get::<_, usize>(20)?))
+                })?
                 .map(|row| {
-                    let turn = row?.into_turn()?;
+                    let (turn, images_not_sent) = row?;
+                    let turn = turn.into_turn()?;
                     let messages = messages.remove(&turn.id).unwrap_or_default();
                     let compactions = compactions.by_turn.remove(&turn.id).unwrap_or_default();
                     Ok(TurnRecord {
                         turn,
                         messages,
                         compactions,
+                        images_not_sent,
                     })
                 })
                 .collect::<Result<_, DbError>>()?;
-            Ok((Transcript { thread, turns }, evolved, compactions.evolved))
+            Ok((
+                Transcript { thread, turns },
+                evolved,
+                compactions.evolved,
+                extra(tx)?,
+            ))
         })?;
         content::rewrite(self, "messages", &evolved)?;
         compactions::rewrite(self, &evolved_compactions)?;
-        Ok(transcript)
+        Ok((transcript, extra))
+    }
+
+    /// Records the warning before reporting it to listeners of the turn.
+    pub fn record_images_not_sent(&mut self, turn: TurnId, count: usize) -> Result<bool, DbError> {
+        self.write(|tx, _| {
+            let changed = tx.execute(
+                "INSERT INTO turn_image_warnings (turn_id, image_count) VALUES (?1, ?2)
+                 ON CONFLICT (turn_id) DO NOTHING",
+                params![turn.as_bytes(), count],
+            )?;
+            Ok(changed != 0)
+        })
     }
 
     /// O status da thread, derivado do último turno.
