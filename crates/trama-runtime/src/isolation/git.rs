@@ -5,6 +5,8 @@
 //! identidade e a config da pessoa.
 
 use std::ffi::OsString;
+use std::hash::{Hash, Hasher};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use std::os::unix::ffi::OsStrExt as _;
@@ -18,27 +20,115 @@ const MARKER_IGNORE: &str = ".trama/.gitignore";
 /// Os caminhos com mudança não commitada no repositório em `dir`, inclusive os novos, fora o
 /// `.gitignore` do marcador do checkout.
 pub fn uncommitted(env: &[(OsString, OsString)], dir: &Path) -> Result<Vec<String>, String> {
-    let ran = run(
+    Ok(changes(env, dir)?
+        .iter()
+        .map(|entry| entry.path.to_string_lossy().into_owned())
+        .collect())
+}
+
+#[derive(Hash)]
+struct Change {
+    status: [u8; 2],
+    path: PathBuf,
+    previous: Option<PathBuf>,
+}
+
+fn changes(env: &[(OsString, OsString)], dir: &Path) -> Result<Vec<Change>, String> {
+    let ran = run_raw(
         env,
         dir,
         &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+        None,
     );
     if !ran.success {
-        return Err(ran.reason());
+        return Err(ran.stderr.trim().to_owned());
     }
-    let mut paths = Vec::new();
-    let mut entries = ran.stdout.split('\0').filter(|entry| !entry.is_empty());
+    let mut changes = Vec::new();
+    let mut entries = ran
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|entry| !entry.is_empty());
     while let Some(entry) = entries.next() {
-        let (status, path) = entry.split_at(entry.len().min(3));
-        // Um rename traz o caminho de antes logo depois.
-        if status.starts_with('R') || status.starts_with('C') {
-            entries.next();
-        }
-        if path != MARKER_IGNORE {
-            paths.push(path.to_owned());
+        let [x, y, b' ', path @ ..] = entry else {
+            return Err("Git returned an invalid status entry".to_owned());
+        };
+        let status = [*x, *y];
+        let path = PathBuf::from(std::ffi::OsStr::from_bytes(path));
+        let previous = status
+            .iter()
+            .any(|byte| matches!(byte, b'R' | b'C'))
+            .then(|| {
+                entries
+                    .next()
+                    .map(std::ffi::OsStr::from_bytes)
+                    .map(PathBuf::from)
+            })
+            .flatten();
+        if path != Path::new(MARKER_IGNORE) {
+            changes.push(Change {
+                status,
+                path,
+                previous,
+            });
         }
     }
-    Ok(paths)
+    Ok(changes)
+}
+
+/// Includes both the staged blobs and the bytes that would be lost from the worktree.
+pub fn seal_uncommitted(
+    env: &[(OsString, OsString)],
+    dir: &Path,
+    seal: &mut impl Hasher,
+) -> Result<usize, String> {
+    let changes = changes(env, dir)?;
+    if !changes.is_empty() {
+        let exclude = format!(":(exclude){MARKER_IGNORE}");
+        let index = run_raw(
+            env,
+            dir,
+            &["ls-files", "--stage", "-z", "--", ".", &exclude],
+            None,
+        );
+        if !index.success {
+            return Err(index.stderr.trim().to_owned());
+        }
+        index.stdout.hash(seal);
+    }
+    changes.hash(seal);
+    for entry in &changes {
+        let path = dir.join(&entry.path);
+        seal_entry(&path, seal).map_err(|error| format!("{}: {error}", path.display()))?;
+    }
+    Ok(changes.len())
+}
+
+fn seal_entry(path: &Path, seal: &mut impl Hasher) -> std::io::Result<()> {
+    use sha2::{Digest as _, Sha256};
+    use std::os::unix::fs::MetadataExt as _;
+
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    metadata.mode().hash(seal);
+    if metadata.is_symlink() {
+        std::fs::read_link(path)?.hash(seal);
+    } else if metadata.is_file() {
+        let mut file = std::fs::File::open(path)?;
+        let mut digest = Sha256::new();
+        let mut buffer = [0; 8192];
+        loop {
+            let read = file.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            digest.update(&buffer[..read]);
+        }
+        digest.finalize().hash(seal);
+    }
+    Ok(())
 }
 
 /// The commit of the HEAD of the repository in `dir`.

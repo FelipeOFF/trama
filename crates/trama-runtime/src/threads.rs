@@ -586,17 +586,8 @@ impl Runtime {
         self.delete_thread_with(thread, false).await
     }
 
-    /// A remoção da thread e das filhas, sem a cópia isolada.
-    pub(crate) async fn delete_thread_alone(
-        &self,
-        thread: ThreadId,
-        checked: Vec<ThreadId>,
-    ) -> Result<(), RuntimeError> {
-        let deleted = self
-            .inner
-            .db
-            .run(move |db| db.delete_checked_family(thread, &checked))
-            .await?;
+    /// Releases the runtime state and files of a family already deleted from the database.
+    pub(crate) async fn forget_deleted_threads(&self, deleted: Vec<ThreadId>) {
         self.inner.sessions.forget(&deleted);
         for &thread in &deleted {
             self.inner.terminals.forget_thread(thread);
@@ -614,7 +605,6 @@ impl Runtime {
                 .events
                 .send(crate::InstanceEvent::ThreadDeleted { thread });
         }
-        Ok(())
     }
 }
 

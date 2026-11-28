@@ -7,6 +7,7 @@
 //! um commit na branch dele, para nada se perder com a pasta.
 
 use std::ffi::OsString;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -15,7 +16,7 @@ use std::collections::HashMap;
 use tokio::sync::mpsc;
 
 use trama_core::{HookEvent, Thread, ThreadId, Timestamp, WorkspaceId};
-use trama_db::{IsolatedPiece, Isolation, IsolationKind, SyncWarning};
+use trama_db::{IsolatedPiece, Isolation, IsolationKind, SyncWarning, UnmergedTimelines};
 use trama_hooks::Firing;
 use trama_llm::CancellationToken;
 
@@ -110,8 +111,7 @@ impl Unmerged {
 
 /// The fingerprint of the unmerged work a list of losses showed.
 ///
-/// It covers the lines, the branch tips, the state and the size and time of each uncommitted
-/// file, and the heads of each timeline. Deleting with it discards only that work (#161).
+/// It covers the lines, branch tips, index, uncommitted file contents and timeline heads. Deleting with it discards only that work (#161).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UnmergedSeal(u64);
 
@@ -268,80 +268,183 @@ async fn unmerged_all(
     .map_err(|_| RuntimeError::Stopped)
 }
 
-/// Refuses the delete with the list of what it would discard, unless that is nothing or, with
-/// [`Discard::Seen`], exactly the work the person saw.
-async fn confirm_losses(
+struct Losses {
+    lost: Vec<String>,
+    seal: UnmergedSeal,
+    heads: HashMap<trama_core::TimelineId, Vec<u8>>,
+    roots: Vec<PathBuf>,
+}
+
+impl Losses {
+    fn confirm(self, thread: ThreadId, discard: Discard) -> Result<Self, RuntimeError> {
+        if (self.lost.is_empty() && discard == Discard::Nothing)
+            || discard == Discard::Seen(self.seal)
+        {
+            return Ok(self);
+        }
+        Err(self.refusal(thread))
+    }
+
+    fn refusal(self, thread: ThreadId) -> RuntimeError {
+        RuntimeError::UnmergedWork {
+            thread,
+            lost: self.lost,
+            seal: self.seal,
+        }
+    }
+}
+
+async fn inspect_losses(inner: &Inner, copies: &[Isolation]) -> Result<Losses, RuntimeError> {
+    let inputs = inspect_copies(inner, copies).await?;
+    let env = git::environment(inner.home.as_deref());
+    let copies = copies.to_vec();
+    tokio::task::spawn_blocking(move || {
+        let (lost, seal) = loss_lines(&env, &copies, &inputs)?;
+        Ok(Losses {
+            lost,
+            seal,
+            heads: inputs.timelines.heads,
+            roots: inputs.roots,
+        })
+    })
+    .await
+    .map_err(|_| RuntimeError::Stopped)?
+}
+
+struct DeleteInspection {
+    roots: Vec<PathBuf>,
+    heads: Option<HashMap<trama_core::TimelineId, Vec<u8>>>,
+}
+
+async fn inspect_delete(
     inner: &Inner,
     thread: ThreadId,
     copies: &[Isolation],
     discard: Discard,
-) -> Result<(), RuntimeError> {
-    let unmerged = unmerged_all(inner, copies).await?;
-    let lost = copies
-        .iter()
-        .zip(&unmerged)
-        .filter(|(_, left)| !left.is_empty())
-        .flat_map(|(copy, left)| {
-            left.lines()
-                .into_iter()
-                .map(move |line| format!("{}: {line}", copy.root.display()))
-        })
-        .collect::<Vec<_>>();
-    if lost.is_empty() {
-        return Ok(());
+) -> Result<DeleteInspection, RuntimeError> {
+    if discard != Discard::All {
+        let checked = inspect_losses(inner, copies)
+            .await?
+            .confirm(thread, discard)?;
+        return Ok(DeleteInspection {
+            roots: checked.roots,
+            heads: Some(checked.heads),
+        });
     }
-    let seal = seal(inner, copies, &lost).await?;
-    if discard == Discard::Seen(seal) {
-        return Ok(());
-    }
-    Err(RuntimeError::UnmergedWork { thread, lost, seal })
-}
-
-/// The fingerprint of the unmerged work of the copies, with the lines that list it.
-async fn seal(
-    inner: &Inner,
-    copies: &[Isolation],
-    lost: &[String],
-) -> Result<UnmergedSeal, RuntimeError> {
-    use std::hash::{Hash, Hasher};
-
-    let timelines: Vec<trama_core::TimelineId> = copies
-        .iter()
-        .flat_map(|copy| copy.pieces.iter().filter_map(|piece| piece.timeline))
-        .collect();
     let origins: Vec<_> = copies
         .iter()
         .flat_map(|copy| copy.pieces.iter().map(|piece| piece.origin))
         .collect();
-    let (heads, roots) = inner
+    let roots = inner.db.run(move |db| db.checkout_roots(&origins)).await?;
+    Ok(DeleteInspection { roots, heads: None })
+}
+
+struct CopyInputs {
+    roots: Vec<PathBuf>,
+    timelines: UnmergedTimelines,
+}
+
+async fn inspect_copies(inner: &Inner, copies: &[Isolation]) -> Result<CopyInputs, RuntimeError> {
+    sync_isolations(inner, copies).await;
+    let threads: Vec<_> = copies.iter().map(|copy| copy.thread).collect();
+    let pieces = || copies.iter().flat_map(|copy| &copy.pieces);
+    let origins: Vec<_> = pieces().map(|piece| piece.origin).collect();
+    inner
         .db
-        .run(move |db| Ok((db.timeline_heads(&timelines)?, db.checkout_roots(&origins)?)))
-        .await?;
-    let env = git::environment(inner.home.as_deref());
-    let copies = copies.to_vec();
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    lost.hash(&mut hasher);
-    tokio::task::spawn_blocking(move || {
-        let pieces = copies.iter().flat_map(|copy| &copy.pieces);
-        for (piece, origin) in pieces.zip(&roots) {
-            piece.label.hash(&mut hasher);
-            piece.timeline.map(|id| heads.get(&id)).hash(&mut hasher);
-            if let Some(branch) = &piece.branch {
-                git::tip(&env, origin, branch).hash(&mut hasher);
-                git::tip(&env, origin, "HEAD").hash(&mut hasher);
-            }
-            if piece.kind == IsolationKind::Git && piece.checkout.is_some() {
-                for path in git::uncommitted(&env, &piece.root).unwrap_or_default() {
-                    let metadata = std::fs::symlink_metadata(piece.root.join(&path)).ok();
-                    let stamp = metadata.map(|metadata| (metadata.len(), metadata.modified().ok()));
-                    (path, stamp).hash(&mut hasher);
+        .run(move |db| {
+            Ok(CopyInputs {
+                roots: db.checkout_roots(&origins)?,
+                timelines: db.inspect_unmerged_timelines(&threads)?,
+            })
+        })
+        .await
+}
+
+fn loss_lines(
+    env: &[(OsString, OsString)],
+    copies: &[Isolation],
+    inputs: &CopyInputs,
+) -> Result<(Vec<String>, UnmergedSeal), RuntimeError> {
+    let mut seal = std::collections::hash_map::DefaultHasher::new();
+    let mut roots = inputs.roots.iter();
+    let mut lost = Vec::new();
+    for copy in copies {
+        let mut unmerged = Unmerged::default();
+        for (piece, origin) in copy.pieces.iter().zip(roots.by_ref()) {
+            let left = match piece.kind {
+                IsolationKind::Git => {
+                    git_losses(env, piece, origin, &mut seal).map_err(|reason| {
+                        RuntimeError::IsolationRefused {
+                            thread: copy.thread,
+                            reason,
+                        }
+                    })?
                 }
+                IsolationKind::Timeline => {
+                    let pending = inputs.timelines.pending.get(&copy.thread);
+                    let timeline = pending.is_some_and(|set| set.contains(&piece.label));
+                    if timeline {
+                        piece
+                            .timeline
+                            .and_then(|id| inputs.timelines.heads.get(&id))
+                            .hash(&mut seal);
+                    }
+                    Left {
+                        timeline,
+                        ..Left::default()
+                    }
+                }
+            };
+            if !left.is_empty() {
+                (copy.thread, &piece.label).hash(&mut seal);
+                unmerged.pieces.push(PieceLeft {
+                    place: PieceLabel::of(&piece.label),
+                    left,
+                });
             }
         }
-        UnmergedSeal(hasher.finish())
-    })
-    .await
-    .map_err(|_| RuntimeError::Stopped)
+        lost.extend(
+            unmerged
+                .lines()
+                .into_iter()
+                .map(|line| format!("{}: {line}", copy.root.display())),
+        );
+    }
+    lost.hash(&mut seal);
+    Ok((lost, UnmergedSeal(seal.finish())))
+}
+
+fn git_losses(
+    env: &[(OsString, OsString)],
+    piece: &IsolatedPiece,
+    origin: &Path,
+    seal: &mut impl Hasher,
+) -> Result<Left, String> {
+    let uncommitted = if piece.checkout.is_some() && piece.root.is_dir() {
+        git::seal_uncommitted(env, &piece.root, seal)?
+    } else {
+        0
+    };
+    let mut left = Left {
+        uncommitted,
+        ..Left::default()
+    };
+    if let Some(branch) = &piece.branch
+        && let Some(tip) = git::tip(env, origin, branch)
+    {
+        let into = git::current_branch(env, origin).unwrap_or_else(|| "HEAD".to_owned());
+        let base = git::head(env, origin)?;
+        let commits = git::ahead(env, origin, &tip, &base);
+        if commits > 0 {
+            (tip, base).hash(seal);
+            left.ahead = Some(Ahead {
+                commits,
+                branch: branch.clone(),
+                into,
+            });
+        }
+    }
+    Ok(left)
 }
 
 /// O que falta mesclar de um worktree: as mudanças não commitadas, enquanto a pasta existe, e os
@@ -792,7 +895,7 @@ impl Runtime {
             .run(move |db| db.family_isolations(thread))
             .await?
             .threads;
-        let _locks = before
+        let locks = before
             .iter()
             .map(|&id| super::lock_checkout(&self.inner, id))
             .collect::<Result<Vec<_>, _>>()?;
@@ -813,19 +916,70 @@ impl Runtime {
             .map(|(copy, _)| copy.clone())
             .collect();
         if discard != Discard::All {
-            confirm_losses(&self.inner, thread, &copies, discard).await?;
+            inspect_losses(&self.inner, &copies)
+                .await?
+                .confirm(thread, discard)?;
         }
         for (isolation, seen) in &family.checkouts {
             check_removal(&self.inner, isolation, *seen).await?;
         }
-        // The hooks ran in between: the work is checked again right before the copies go.
-        if let Discard::Seen(_) = discard {
-            confirm_losses(&self.inner, thread, &copies, discard).await?;
+        // Hooks can change the work even when the first inspection found nothing.
+        let inspection = inspect_delete(&self.inner, thread, &copies, discard).await?;
+        let runtime = self.clone();
+        tokio::spawn(async move {
+            let _locks = locks;
+            let deleted = runtime
+                .inner
+                .db
+                .run(move |db| db.delete_checked_family(thread, &family, inspection.heads.as_ref()))
+                .await?;
+            let Some(deleted) = deleted else {
+                return Err(inspect_losses(&runtime.inner, &copies)
+                    .await?
+                    .refusal(thread));
+            };
+            runtime.clean_deleted_copies(copies, inspection.roots).await;
+            runtime.forget_deleted_threads(deleted).await;
+            Ok(())
+        })
+        .await
+        .map_err(|_| RuntimeError::Stopped)?
+    }
+
+    async fn clean_deleted_copies(&self, copies: Vec<Isolation>, roots: Vec<PathBuf>) {
+        for copy in &copies {
+            self.inner.terminals.forget_thread(copy.thread);
         }
-        for (isolation, seen) in &family.checkouts {
-            remove_checked(&self.inner, isolation, (true, *seen)).await?;
+        let env = git::environment(self.inner.home.as_deref());
+        let checkouts = self.inner.instance.dir().join("checkouts");
+        if let Err(error) = tokio::task::spawn_blocking(move || {
+            let mut roots = roots.iter();
+            for copy in copies {
+                let pieces: Vec<_> = copy.pieces.iter().zip(roots.by_ref()).collect();
+                for (piece, origin) in pieces.into_iter().rev() {
+                    if piece.kind != IsolationKind::Git {
+                        continue;
+                    }
+                    if piece.checkout.is_some()
+                        && let Err(error) = git::remove_worktree(&env, origin, &piece.root)
+                    {
+                        tracing::warn!(%error, "a deleted thread left its Git worktree behind");
+                        continue;
+                    }
+                    if let Some(branch) = &piece.branch {
+                        git::delete_branch(&env, origin, branch, true);
+                    }
+                }
+                if copy.is_live() {
+                    let _ = std::fs::remove_dir_all(&copy.root);
+                    remove_empty_parents(&copy.root, &checkouts);
+                }
+            }
+        })
+        .await
+        {
+            tracing::warn!(%error, "a deleted thread's checkout cleanup did not finish");
         }
-        self.delete_thread_alone(thread, family.threads).await
     }
 
     /// Os checkouts isolados vivos da instância (K19), com o tamanho, medido agora, o último

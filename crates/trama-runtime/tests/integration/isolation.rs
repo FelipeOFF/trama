@@ -1179,7 +1179,13 @@ async fn a_delete_confirmed_for_a_list_that_changed_deletes_nothing_and_shows_th
 
     // The same count of changed files, with other content: the list reads the same, but the
     // person did not see this work.
-    fs::write(copy.join("a.txt"), "dois, e mais trabalho\n").unwrap();
+    let path = copy.join("a.txt");
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    fs::write(&path, "tres\n").unwrap();
+    fs::File::open(&path)
+        .unwrap()
+        .set_times(fs::FileTimes::new().set_modified(modified))
+        .unwrap();
     let changed = scene.env.runtime.delete_thread_seen(thread, seal).await;
 
     let Err(RuntimeError::UnmergedWork {
@@ -1194,6 +1200,25 @@ async fn a_delete_confirmed_for_a_list_that_changed_deletes_nothing_and_shows_th
     assert_ne!(shown, seal);
     assert!(copy.exists());
     assert!(scene.env.other_connection().thread(thread).is_ok());
+
+    fs::write(&path, "oito\n").unwrap();
+    git(&copy, &["add", "a.txt"]);
+    fs::write(&path, "tres\n").unwrap();
+    let status = git(&copy, &["status", "--porcelain"]);
+    let Err(RuntimeError::UnmergedWork { seal: staged, .. }) =
+        scene.env.runtime.delete_thread_seen(thread, shown).await
+    else {
+        panic!("staging an edit changes the work being discarded");
+    };
+    fs::write(&path, "seis\n").unwrap();
+    git(&copy, &["add", "a.txt"]);
+    fs::write(&path, "tres\n").unwrap();
+    assert_eq!(git(&copy, &["status", "--porcelain"]), status);
+    let Err(RuntimeError::UnmergedWork { seal: shown, .. }) =
+        scene.env.runtime.delete_thread_seen(thread, staged).await
+    else {
+        panic!("an edit to the index alone changes the work being discarded");
+    };
 
     fs::write(copy.join("b.txt"), "novo\n").unwrap();
     let grown = scene.env.runtime.delete_thread_seen(thread, shown).await;
@@ -1217,6 +1242,54 @@ async fn a_delete_confirmed_for_a_list_that_changed_deletes_nothing_and_shows_th
         .unwrap();
     assert!(!copy.exists());
     assert!(scene.env.other_connection().thread(thread).is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_remove_hook_that_creates_work_requires_a_new_confirmation() {
+    let mut settings = isolated();
+    settings["hooks"] = json!({
+        "WorktreeRemove": [{ "hooks": [{ "type": "command", "command": "echo hook > hook.txt" }] }],
+    });
+    let scene = Scene::new(settings).await;
+    repository(&scene.project());
+    scene.server.reply(done());
+    let (thread, _) = scene.run(Prompt::text("oi")).await;
+    let copy = scene.copy(thread).await;
+
+    let deletion = scene.env.runtime.delete_thread(thread).await;
+    let Err(RuntimeError::UnmergedWork { lost, seal, .. }) = deletion else {
+        panic!("{deletion:?}");
+    };
+    assert!(lost[0].contains("1 arquivo(s)"));
+    assert_eq!(fs::read_to_string(copy.join("hook.txt")).unwrap(), "hook\n");
+    scene
+        .env
+        .runtime
+        .delete_thread_seen(thread, seal)
+        .await
+        .unwrap();
+    assert!(!copy.exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn work_merged_after_the_confirmation_requires_a_new_delete() {
+    let scene = Scene::new(isolated()).await;
+    repository(&scene.project());
+    scene.server.reply(editing("a.txt", "um\n", "dois\n"));
+    scene.server.reply(done());
+    let (thread, _) = scene.run(Prompt::text("mude")).await;
+    let copy = scene.copy(thread).await;
+    let Err(RuntimeError::UnmergedWork { seal, .. }) =
+        scene.env.runtime.delete_thread(thread).await
+    else {
+        panic!("the copy has unmerged work");
+    };
+
+    fs::write(copy.join("a.txt"), "um\n").unwrap();
+    let result = scene.env.runtime.delete_thread_seen(thread, seal).await;
+    assert!(matches!(result, Err(RuntimeError::UnmergedWork { lost, .. }) if lost.is_empty()));
+    assert!(copy.exists());
+    scene.env.runtime.delete_thread(thread).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]

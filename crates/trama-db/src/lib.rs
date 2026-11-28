@@ -76,6 +76,7 @@ pub use inbox::{
 };
 pub use isolation::{
     FamilyIsolations, IsolatedPiece, Isolation, IsolationKind, NewPiece, TimelineMerge,
+    UnmergedTimelines,
 };
 pub use leases::{INTERRUPTED, UNCLAIMED_LEASE};
 pub use members::{Member, MemberRefusal, MemberWarning};

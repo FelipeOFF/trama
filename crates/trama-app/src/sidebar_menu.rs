@@ -467,8 +467,12 @@ impl Sidebar {
                     Ok(Err(trama_runtime::RuntimeError::UnmergedWork { lost, seal, .. })) => {
                         this.dialog = Some(Dialog::Delete {
                             thread,
-                            message: unmerged_message(&lost),
-                            seal: Some(seal),
+                            message: if lost.is_empty() {
+                                DELETE_MESSAGE.to_owned()
+                            } else {
+                                unmerged_message(&lost)
+                            },
+                            seal: (!lost.is_empty()).then_some(seal),
                         });
                         cx.notify();
                     }

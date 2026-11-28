@@ -259,7 +259,7 @@ fn checked_deletion_preserves_a_fork_created_after_inspection() {
         .unwrap();
 
     assert!(matches!(
-        env.db.delete_checked_family(origin.id, &checked.threads),
+        env.db.delete_checked_family(origin.id, &checked, None),
         Err(DbError::ThreadFamilyChanged { .. })
     ));
     assert_eq!(env.db.fork_parent(fork.id).unwrap(), Some(origin.id));

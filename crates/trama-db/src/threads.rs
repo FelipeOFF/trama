@@ -4,11 +4,14 @@ use std::collections::HashMap;
 
 use rusqlite::{OptionalExtension, ToSql, Transaction, params};
 use trama_core::{
-    CheckoutId, MutationVersion, Thread, ThreadId, ThreadStatus, Timestamp, TurnId, Workspace,
-    WorkspaceId,
+    CheckoutId, MutationVersion, Thread, ThreadId, ThreadStatus, TimelineId, Timestamp, TurnId,
+    Workspace, WorkspaceId,
 };
 
 use crate::batch;
+use crate::isolation::{
+    FamilyIsolations, discard_family_checkouts, family_isolations_in, timeline_heads_in,
+};
 use crate::stored::{non_negative, saturated};
 use crate::turns::{TURN_COLUMNS, read_turn};
 use crate::{Db, DbError};
@@ -717,58 +720,62 @@ impl Db {
     /// aberto, é recusada com [`DbError::ThreadRunning`], e nada é apagado. Devolve as threads
     /// apagadas, a pedida primeiro.
     pub fn delete_thread(&mut self, id: ThreadId) -> Result<Vec<ThreadId>, DbError> {
-        self.delete_family(id, None)
-    }
-
-    /// Deletes only the family the runtime inspected, after its live checkouts were removed.
-    pub fn delete_checked_family(
-        &mut self,
-        id: ThreadId,
-        family: &[ThreadId],
-    ) -> Result<Vec<ThreadId>, DbError> {
-        self.delete_family(id, Some(family))
-    }
-
-    fn delete_family(
-        &mut self,
-        id: ThreadId,
-        checked: Option<&[ThreadId]>,
-    ) -> Result<Vec<ThreadId>, DbError> {
         self.write(|tx, _| {
             load_thread(tx, id)?;
             let threads = family(tx, id)?;
-            let ids: Vec<&[u8; 16]> = threads.iter().map(ThreadId::as_bytes).collect();
-            let values: Vec<&dyn ToSql> = ids.iter().map(|id| id as &dyn ToSql).collect();
-            check_family_idle(tx, &values)?;
-            if let Some(checked) = checked {
-                let live = batch::select(
-                    tx,
-                    "SELECT 1 FROM thread_isolations
-                     WHERE thread_id IN ({list}) AND removed_at IS NULL LIMIT 1",
-                    &[],
-                    &values,
-                    |_| Ok(()),
-                )?;
-                if checked != threads || !live.is_empty() {
-                    return Err(DbError::ThreadFamilyChanged {
-                        thread: id.to_string(),
-                    });
-                }
-            }
-            let hidden = batch::select(
-                tx,
-                "SELECT DISTINCT workspace_id FROM threads WHERE id IN ({list})
-                 AND workspace_id IN (SELECT workspace_id FROM no_project_workspaces)",
-                &[],
-                &values,
-                |row| row.get::<_, Vec<u8>>(0),
-            )?;
-            for statement in ERASED {
-                batch::execute(tx, statement, &[], &values)?;
-            }
-            crate::no_project::erase_left_behind(tx, &hidden)?;
-            crate::external_edits::collect(tx)?;
-            Ok(threads)
+            delete_family_in(tx, threads, None)
         })
     }
+
+    /// Removes the inspected family and its mounts in one write. Returns no deletion if a
+    /// timeline changed since it was inspected.
+    pub fn delete_checked_family(
+        &mut self,
+        id: ThreadId,
+        checked: &FamilyIsolations,
+        heads: Option<&HashMap<TimelineId, Vec<u8>>>,
+    ) -> Result<Option<Vec<ThreadId>>, DbError> {
+        self.write(|tx, _| {
+            let current = family_isolations_in(tx, id)?;
+            if checked != &current {
+                return Err(DbError::ThreadFamilyChanged {
+                    thread: id.to_string(),
+                });
+            }
+            if let Some(heads) = heads {
+                let timelines: Vec<_> = heads.keys().copied().collect();
+                if &timeline_heads_in(tx, &timelines)? != heads {
+                    return Ok(None);
+                }
+            }
+            delete_family_in(tx, current.threads, Some(checked)).map(Some)
+        })
+    }
+}
+
+fn delete_family_in(
+    tx: &Transaction<'_>,
+    threads: Vec<ThreadId>,
+    checked: Option<&FamilyIsolations>,
+) -> Result<Vec<ThreadId>, DbError> {
+    let ids: Vec<&[u8; 16]> = threads.iter().map(ThreadId::as_bytes).collect();
+    let values: Vec<&dyn ToSql> = ids.iter().map(|id| id as &dyn ToSql).collect();
+    check_family_idle(tx, &values)?;
+    let hidden = batch::select(
+        tx,
+        "SELECT DISTINCT workspace_id FROM threads WHERE id IN ({list})
+                 AND workspace_id IN (SELECT workspace_id FROM no_project_workspaces)",
+        &[],
+        &values,
+        |row| row.get::<_, Vec<u8>>(0),
+    )?;
+    for statement in ERASED {
+        batch::execute(tx, statement, &[], &values)?;
+    }
+    if let Some(checked) = checked {
+        discard_family_checkouts(tx, checked)?;
+    }
+    crate::no_project::erase_left_behind(tx, &hidden)?;
+    crate::external_edits::collect(tx)?;
+    Ok(threads)
 }
