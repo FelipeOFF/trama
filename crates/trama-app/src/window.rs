@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use gpui::{DragMoveEvent, Entity, FocusHandle, Focusable as _, FontWeight, Subscription};
 use trama_core::{ThreadId, TurnId};
+use trama_runtime::ChildKind;
 use ui::prelude::*;
 
 use crate::account::AccountProvider;
@@ -124,7 +125,7 @@ impl TramaWindow {
                 open: false,
                 highlights: true,
             },
-            highlights: cx.new(|_| HighlightsPanel::default()),
+            highlights: cx.new(HighlightsPanel::new),
             thread: None,
             stores: HashMap::new(),
             store_events: HashMap::new(),
@@ -225,13 +226,17 @@ impl TramaWindow {
         cx.notify();
     }
 
-    /// Shows or hides the Highlights panel, opening the drawer to show it.
-    pub fn toggle_highlights(&mut self, cx: &mut Context<Self>) {
+    /// Shows or hides the Highlights panel, opening the drawer to show it; a panel shown takes
+    /// the focus, so its keys move over the highlights (#160).
+    pub fn toggle_highlights(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.drawer.open {
             self.drawer.highlights = !self.drawer.highlights;
         } else {
             self.drawer.open = true;
             self.drawer.highlights = true;
+        }
+        if self.drawer.highlights {
+            window.focus(&self.highlights.focus_handle(cx), cx);
         }
         cx.notify();
     }
@@ -502,10 +507,13 @@ impl TramaWindow {
             })
             .child(div().flex_1())
             .when_some(
-                // A thread without a project has nothing to merge (L42).
-                self.thread
-                    .as_ref()
-                    .filter(|open| !open.row.without_project),
+                // A thread without a project has nothing to merge (L42), and Merge hides where
+                // Start Review does (#160): the reference's `can_start_review_or_land` leaves out
+                // reviews, merge threads and subagents.
+                self.thread.as_ref().filter(|open| {
+                    !open.row.without_project
+                        && matches!(open.row.kind, None | Some(ChildKind::Plain))
+                }),
                 |this, open| this.child(crate::thread_view::merge_button(&open.view, cx)),
             )
             .when(!self.drawer.open, |this| {
@@ -545,7 +553,9 @@ impl TramaWindow {
                                     cx,
                                 )
                             })
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_highlights(cx))),
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_highlights(window, cx);
+                            })),
                     ),
             )
             .child(drawer_toggle(true, cx))
@@ -629,8 +639,8 @@ impl Render for TramaWindow {
             .on_action(cx.listener(|this, _: &ToggleRightSidebar, _, cx| {
                 this.toggle_right_drawer(cx);
             }))
-            .on_action(cx.listener(|this, _: &ToggleHighlightsPanel, _, cx| {
-                this.toggle_highlights(cx);
+            .on_action(cx.listener(|this, _: &ToggleHighlightsPanel, window, cx| {
+                this.toggle_highlights(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ResetForkIntroduction, _, cx| {
                 let settings = this.host.runtime().instance().settings();

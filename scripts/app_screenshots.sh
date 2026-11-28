@@ -43,7 +43,10 @@
 # thread (#166): the avatar beside its first line and ⌘A selecting only the draft, and the
 # parity after the alpha (#160): the Inbox under the header of each day, with a notification
 # selected and marked read alone, the "Work In" menu of the empty thread, "Search projects…" and
-# the model selector's search with a query, and the search of Vim mode with `/`, from
+# the model selector's search with a query, and the search of Vim mode with `/`, the stars of the
+# tag manager, the project row's "…" menu as print 8, every project removed with "All projects
+# removed", "All Projects" in the filter menu, "Unpin All" of Pinned and a highlight selected with
+# the panel's keys, from
 # sample data in a temporary instance (never
 # ~/.trama). The request comes from a turn on a local
 # fake provider, with no network.

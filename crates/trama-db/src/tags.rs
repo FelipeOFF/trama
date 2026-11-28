@@ -24,6 +24,8 @@ pub enum TagNameRefusal {
 pub struct ThreadTags {
     pub tags: Vec<Tag>,
     pub applied: HashMap<ThreadId, Vec<TagId>>,
+    /// The tag each color shortcut applies, once a click chose it (#160).
+    pub color_shortcuts: HashMap<TagColor, TagId>,
 }
 
 impl ThreadTags {
@@ -35,6 +37,11 @@ impl ThreadTags {
     /// The tag with the id.
     pub fn tag(&self, id: TagId) -> Option<&Tag> {
         self.tags.iter().find(|tag| tag.id == id)
+    }
+
+    /// The tag the color shortcut applies, if a click already chose one that still exists.
+    pub fn color_shortcut(&self, color: TagColor) -> Option<TagId> {
+        self.color_shortcuts.get(&color).copied()
     }
 }
 
@@ -124,20 +131,52 @@ fn toggle(tx: &Transaction<'_>, thread: ThreadId, tag: TagId, at: i64) -> Result
     Ok(())
 }
 
-/// The first tag of the color, or a new one with a free name based on the color.
+fn color_shortcuts(tx: &Transaction<'_>) -> Result<HashMap<TagColor, TagId>, DbError> {
+    let mut statement = tx.prepare("SELECT color, tag_id FROM tag_color_shortcuts")?;
+    let rows = statement.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
+    })?;
+    let mut shortcuts = HashMap::new();
+    for row in rows {
+        let (color, tag) = row?;
+        if let Some(color) = TagColor::parse(&color) {
+            shortcuts.insert(color, TagId::from_bytes(&tag)?);
+        }
+    }
+    Ok(shortcuts)
+}
+
+/// The tag of the color shortcut, as the reference's `ensure_color_shortcut`: the tag the shortcut
+/// already applies; else the tag named after the color, when it has the color; else a new tag of
+/// the color, named after it with the first free number ("Orange 2"). Returns the tag and whether
+/// the shortcut or the tags changed.
 fn color_tag(tx: &Transaction<'_>, color: TagColor, at: i64) -> Result<(Tag, bool), DbError> {
     let known = tags(tx)?;
-    if let Some(tag) = known.iter().find(|tag| tag.color == color) {
+    if let Some(id) = color_shortcuts(tx)?.get(&color)
+        && let Some(tag) = known.iter().find(|tag| tag.id == *id)
+    {
         return Ok((tag.clone(), false));
     }
-    let used: HashSet<String> = known.iter().map(|tag| tag_name_key(&tag.name)).collect();
-    let mut count = 1;
-    let mut name = color.label().to_owned();
-    while used.contains(&tag_name_key(&name)) {
-        count += 1;
-        name = format!("{} {count}", color.label());
-    }
-    Ok((insert_tag(tx, &name, color, at)?, true))
+    let label = tag_name_key(color.label());
+    let tag = match known.iter().find(|tag| tag_name_key(&tag.name) == label) {
+        Some(tag) if tag.color == color => tag.clone(),
+        _ => {
+            let used: HashSet<String> = known.iter().map(|tag| tag_name_key(&tag.name)).collect();
+            let mut count = 1;
+            let mut name = color.label().to_owned();
+            while used.contains(&tag_name_key(&name)) {
+                count += 1;
+                name = format!("{} {count}", color.label());
+            }
+            insert_tag(tx, &name, color, at)?
+        }
+    };
+    tx.execute(
+        "INSERT INTO tag_color_shortcuts (color, tag_id) VALUES (?1, ?2)
+         ON CONFLICT (color) DO UPDATE SET tag_id = excluded.tag_id",
+        params![color.as_str(), tag.id.as_bytes()],
+    )?;
+    Ok((tag, true))
 }
 
 impl Db {
@@ -161,7 +200,11 @@ impl Db {
                     .or_default()
                     .push(TagId::from_bytes(&tag)?);
             }
-            Ok(ThreadTags { tags, applied })
+            Ok(ThreadTags {
+                tags,
+                applied,
+                color_shortcuts: color_shortcuts(tx)?,
+            })
         })
     }
 
@@ -206,6 +249,10 @@ impl Db {
                 "DELETE FROM thread_tags WHERE tag_id = ?1",
                 [tag.as_bytes()],
             )?;
+            tx.execute(
+                "DELETE FROM tag_color_shortcuts WHERE tag_id = ?1",
+                [tag.as_bytes()],
+            )?;
             tx.execute("DELETE FROM tags WHERE id = ?1", [tag.as_bytes()])?;
             Ok(threads)
         })
@@ -242,7 +289,8 @@ impl Db {
         })
     }
 
-    /// Toggles the first tag of the color on the thread. Returns whether it created a tag.
+    /// Toggles the tag of the color shortcut on the thread, choosing or making it first as
+    /// [`color_tag`] says. Returns whether the shortcut or the tags changed.
     pub fn toggle_color_tag(&mut self, thread: ThreadId, color: TagColor) -> Result<bool, DbError> {
         self.write(|tx, clock| {
             load_thread(tx, thread)?;

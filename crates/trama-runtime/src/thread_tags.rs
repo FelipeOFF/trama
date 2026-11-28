@@ -76,7 +76,10 @@ impl Runtime {
         .await
     }
 
-    /// Toggles the first tag of this color on the thread, creating it when needed.
+    /// Toggles the tag of the color shortcut on the thread (#160), as the reference: the tag the
+    /// shortcut already applies, else the tag named after the color when it has the color, else
+    /// a new one named after the color ("Orange", or "Orange 2" when the name is taken). Choosing
+    /// or making the tag is a change of the tags, which every reader hears.
     pub async fn toggle_color_tag(
         &self,
         thread: ThreadId,

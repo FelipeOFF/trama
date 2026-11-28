@@ -97,6 +97,17 @@ fn without_a_land_skill_merge_runs_the_built_in_one_and_the_parent_shows_the_res
     until(cx, |cx| document(&fork, cx).contains("Landed."));
     assert!(document(&fork, cx).contains("trama-land"));
     let forked = fork.read_with(cx, |view, cx| view.store().read(cx).thread());
+    // A merge thread has no Merge of its own (#160), as no Start Review.
+    until(cx, |cx| {
+        window.read_with(cx, |window, cx| {
+            window
+                .sidebar()
+                .read(cx)
+                .listed_thread(forked)
+                .is_some_and(|row| row.kind.is_some())
+        })
+    });
+    until(cx, |cx| !shows(cx, "open-land-menu".to_owned()));
     assert_eq!(env.summary(forked).parent, Some(origin));
 
     until(cx, |cx| {

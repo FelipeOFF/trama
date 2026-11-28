@@ -675,7 +675,7 @@
       "type": ["object", "null"],
       "x-scope": "instance",
       "additionalProperties": false,
-      "description": "A sidebar do app desktop: a largura e os grupos recolhidos, que voltam como a pessoa deixou. O próprio app grava estas chaves quando a pessoa arrasta a borda da sidebar ou recolhe um grupo.",
+      "description": "A sidebar do app desktop: a largura, os grupos recolhidos e os nomes dados aos projetos, que voltam como a pessoa deixou. O próprio app grava estas chaves quando a pessoa arrasta a borda da sidebar, recolhe um grupo ou renomeia um projeto.",
       "properties": {
         "width": {
           "type": ["integer", "null"],
@@ -688,6 +688,13 @@
           "items": { "type": "string" },
           "default": [],
           "description": "Os grupos recolhidos: o de cada seção, como `pinned` (Pinned), `unread` (Unread), `bookmarks` (Bookmarks), `projects` (Projects), `threads` (Threads), `today`, `yesterday`, `this_week`, `month-AAAA-MM` (um mês), `undated` (Unknown date), `active`, `archive`, `you`, `untagged` e `tag-<id>` (a seção de uma tag); e o id de cada workspace com as threads recolhidas. Vale na próxima abertura do app."
+        },
+        "project_names": {
+          "type": ["object", "null"],
+          "x-key": "workspace",
+          "additionalProperties": { "type": ["string", "null"] },
+          "default": {},
+          "description": "Os nomes que a pessoa deu aos projetos na sidebar, pelo id de cada workspace, como o \"Rename in Sidebar\" da referência (`local_project_names`). Muda só o nome mostrado na linha do projeto e no menu \"New Thread in\"; o workspace guarda o próprio nome. Um nome em branco, ou um id que não é de workspace, é ignorado. O próprio app grava a chave quando a pessoa renomeia o projeto no menu \"…\" da linha, e um nome em branco tira a entrada. Vale na hora no app aberto e na próxima abertura."
         }
       }
     },
@@ -727,7 +734,13 @@
           "type": ["array", "null"],
           "items": { "type": "string" },
           "default": null,
-          "description": "As tags mostradas como bolinhas de acesso rápido no menu de contexto de cada thread na sidebar, na ordem da lista, como a setting `portable.thread_list.favorite_tags` da referência (\"Tag UUIDs shown as quick-access dots in thread context menus, in display order. Null preserves the default color shortcuts; an empty list shows no favorite dots.\"). A lista usa IDs de tags, os mesmos de `thread_list.tags`. Clicar numa bolinha aplica a tag à thread, ou tira se ela já tiver. Um ID de tag apagada, ou que não é um ID, é ignorado. `null`, ou a chave ausente, mostra os oito atalhos de cor: cada um aplica ou tira a primeira tag da cor, e cria uma com o nome da cor quando não há nenhuma. Uma lista vazia não mostra nenhuma bolinha. A edição é feita no arquivo de settings. Vale no próximo menu de contexto aberto."
+          "description": "As tags mostradas como bolinhas de acesso rápido no menu de contexto de cada thread na sidebar, na ordem da lista, como a setting `portable.thread_list.favorite_tags` da referência (\"Tag UUIDs shown as quick-access dots in thread context menus, in display order. Null preserves the default color shortcuts; an empty list shows no favorite dots.\"). A lista usa IDs de tags, os mesmos de `thread_list.tags`. Clicar numa bolinha aplica a tag à thread, ou tira se ela já tiver. Um ID de tag apagada, ou que não é um ID, é ignorado. `null`, ou a chave ausente, mostra os oito atalhos de cor: cada um aplica ou tira a tag que guarda, como o `ensure_color_shortcut` da referência. O primeiro clique escolhe a tag com o nome da cor (\"Orange\"), quando ela tem essa cor, ou cria uma nova da cor com o primeiro nome livre (\"Orange\", \"Orange 2\"); o atalho segue a tag pelo ID, mesmo renomeada ou com outra cor, e apagar a tag libera a cor. Uma lista vazia não mostra nenhuma bolinha. O próprio app grava a chave quando a pessoa marca ou desmarca a estrela de uma tag em \"Manage Tags…\": a tag marcada vai para o fim da lista, a desmarcada sai dela, e a primeira estrela troca o `null` por uma lista. Vale no próximo menu de contexto aberto."
+        },
+        "hidden_projects": {
+          "type": ["array", "null"],
+          "items": { "type": "string" },
+          "default": [],
+          "description": "Os projetos tirados da sidebar, pelo id de cada workspace, como a setting `portable.thread_list.hidden_projects` da referência (\"Remove from Sidebar\"). O projeto some da sidebar com as threads dele, em qualquer agrupamento; as threads arquivadas continuam em Archive. Com todos os projetos tirados, a seção Projects diz \"All projects removed\". O próprio app grava a chave quando a pessoa escolhe \"Remove from Sidebar\" no menu \"…\" do projeto, e quando marca o projeto, ou \"All Projects\", na parte Projects do menu \"Filter Threads\". Um id que não é de workspace é ignorado. Vale na hora no app aberto e na próxima abertura."
         },
         "show_tag_names": {
           "type": ["boolean", "null"],

@@ -3,12 +3,13 @@
 //!
 //! The thread's menu has a row of dots: the favorite tags of `thread_list.favorite_tags` (#158), in
 //! their order, each applying or taking off its tag, or, while the setting is unset, the eight
-//! color shortcuts, each applying or taking off the first tag of its color, and creating one named
-//! after the color when there is none. "Auto-tag Thread"
+//! color shortcuts, each applying or taking off the tag it keeps, which the first click chooses as
+//! the reference: the tag named after the color, or a new one (#160). "Auto-tag Thread"
 //! asks the model to choose among the tags, "More Tags…" lists every tag to apply or take off, and
 //! "Apply Tag to Subthreads" gives the threads below the thread's tags. "Manage Tags…", in the
 //! thread's menu and in the filter menu, opens the manager, which creates, renames, recolors and
-//! deletes the tags. The row shows a dot for each tag, or their names with "Show Tag Names".
+//! deletes the tags, and favorites them into `thread_list.favorite_tags` (#160). The row shows a
+//! dot for each tag, or their names with "Show Tag Names".
 
 use std::collections::HashMap;
 
@@ -26,6 +27,8 @@ use crate::style::{self, color};
 pub const DELETE_TAG_MESSAGE: &str = "Remove this tag from all threads? The threads are kept.";
 /// What the tag lists say while the instance has no tags, as the reference.
 pub const NO_TAGS: &str = "No tags yet";
+/// What the manager says of the favorites, as the reference.
+pub const FAVORITES_HINT: &str = "Favorite tags appear in thread context menus.";
 
 /// The tag manager over the window.
 pub(super) struct TagManager {
@@ -52,7 +55,7 @@ struct TagEdit {
 /// What a dot of the thread's menu stands for, as the reference's `QuickTagShortcut`.
 #[derive(Debug, Clone, Copy)]
 enum QuickTag {
-    /// The first tag of the color, made when there is none.
+    /// The tag the color keeps, chosen or made on the first click.
     Color(TagColor),
     /// A favorite tag (`thread_list.favorite_tags`).
     Tag(TagId),
@@ -95,8 +98,8 @@ impl Sidebar {
         );
     }
 
-    /// The color shortcut: applies the first tag of the color to the thread, or takes it off,
-    /// creating a tag named after the color when there is none.
+    /// The color shortcut: applies its tag to the thread, or takes it off; the first click chooses
+    /// the tag named after the color, or makes one (#160).
     pub fn toggle_color_tag(&mut self, thread: ThreadId, tag: TagColor, cx: &mut Context<Self>) {
         let runtime = self.host.runtime().clone();
         self.run(
@@ -106,9 +109,9 @@ impl Sidebar {
         );
     }
 
-    /// The tag a color shortcut stands for, if one exists, and whether the thread has it.
+    /// The tag a color shortcut applies, once a click chose it, and whether the thread has it.
     fn color_shortcut(&self, thread: ThreadId, tag: TagColor) -> Option<(TagId, bool)> {
-        let found = self.data.tags.iter().find(|known| known.color == tag)?;
+        let found = self.data.tag(*self.data.color_shortcuts.get(&tag)?)?;
         let applied = self
             .data
             .any_thread(thread)
@@ -569,11 +572,18 @@ impl Sidebar {
                             ),
                     ),
             )
+            .child(muted_line("tag-manager-favorites-hint", FAVORITES_HINT))
             .when(self.data.tags.is_empty(), |this| {
                 this.child(muted_line("tag-manager-empty", NO_TAGS))
             })
             .children(self.data.tags.iter().map(|tag| {
                 let id = tag.id;
+                let favorite = self
+                    .settings
+                    .list
+                    .favorite_tags
+                    .as_ref()
+                    .is_some_and(|favorites| favorites.contains(&id));
                 h_flex()
                     .debug_selector(move || format!("tag-row-{id}"))
                     .gap_2()
@@ -585,6 +595,7 @@ impl Sidebar {
                                 .truncate(),
                         ),
                     )
+                    .child(favorite_button(id, favorite, cx))
                     .child(
                         div()
                             .debug_selector(move || format!("edit-tag-{id}"))
@@ -751,6 +762,42 @@ fn render_tag_delete(cx: &Context<Sidebar>) -> AnyElement {
                 ),
         )
         .into_any_element()
+}
+
+/// The star of a tag in the manager (`favorite-tag-<id>`), filled on a favorite, which favorites
+/// the tag or takes it back.
+fn favorite_button(tag: TagId, favorite: bool, cx: &Context<Sidebar>) -> impl IntoElement {
+    let id = format!("favorite-tag-{tag}");
+    let selector = if favorite {
+        format!("{id}-checked")
+    } else {
+        id.clone()
+    };
+    div().debug_selector(move || selector).child(
+        IconButton::new(
+            SharedString::from(id),
+            if favorite {
+                IconName::StarFilled
+            } else {
+                IconName::Star
+            },
+        )
+        .icon_size(IconSize::Small)
+        .icon_color(if favorite {
+            Color::Accent
+        } else {
+            Color::Muted
+        })
+        .tooltip(ui::Tooltip::text(if favorite {
+            "Remove from Favorites"
+        } else {
+            "Add to Favorites"
+        }))
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.settings.toggle_favorite_tag(tag);
+            cx.notify();
+        })),
+    )
 }
 
 fn muted_line(id: &'static str, text: &'static str) -> impl IntoElement {

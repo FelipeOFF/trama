@@ -72,7 +72,7 @@ use trama_db::Db;
 use trama_runtime::{Instance, Options, Prompt};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 69] = [
+const SCREENS: [&str; 74] = [
     "empty-state",
     "thread",
     "composer",
@@ -112,6 +112,10 @@ const SCREENS: [&str; 69] = [
     "inbox-mark-read",
     "new-thread-in-menu",
     "project-menu",
+    "project-actions-menu",
+    "projects-removed",
+    "filter-projects",
+    "pinned-actions-menu",
     "new-thread-in-project",
     "work-in-menu",
     "empty-thread-draft",
@@ -128,6 +132,7 @@ const SCREENS: [&str; 69] = [
     "highlight-note",
     "highlights-panel",
     "highlight-reveal",
+    "highlights-keys",
     "add-project-menu",
     "add-project-search",
     "attached-project",
@@ -951,13 +956,14 @@ fn new_thread_in_screens(
     window.update(cx, |window, _, cx| {
         window.sidebar().update(cx, |sidebar, cx| {
             sidebar.toggle_new_thread_menu(trama_app::sidebar_settings::PROJECTS_GROUP, cx);
-            sidebar.open_project_menu(cortex, gpui::point(px(120.), px(505.)), cx);
+            sidebar.open_project_menu(cortex, gpui::point(px(120.), px(505.)), true, cx);
         });
     })?;
     wait(cx, window, |window, cx| {
         !window.sidebar().read(cx).new_thread_menu_open()
     })?;
     save(cx, window, &out.join("project-menu.png"))?;
+    project_actions_screens(cx, window, cortex, out)?;
     window.update(cx, |window, _, cx| {
         window
             .sidebar()
@@ -988,6 +994,71 @@ fn new_thread_in_screens(
             view.update(cx, |view, cx| view.toggle_work_in_menu(native, cx));
         }
     })?;
+    Ok(())
+}
+
+/// The project row's "…" menu, as print 8 of 28/11, every project removed with "All projects
+/// removed", the filter menu's "All Projects", and the "…" of Pinned with "Unpin All" (#160).
+fn project_actions_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    cortex: trama_core::WorkspaceId,
+    out: &Path,
+) -> Result<()> {
+    use trama_app::sidebar::ListActions;
+    let sidebar =
+        |cx: &mut VisualTestAppContext,
+         change: &dyn Fn(&mut trama_app::Sidebar, &mut gpui::Context<trama_app::Sidebar>)|
+         -> Result<()> {
+            window.update(cx, |window, _, cx| {
+                window.sidebar().update(cx, change);
+            })?;
+            Ok(())
+        };
+    let width = window.update(cx, |window, _, cx| window.sidebar().read(cx).width())?;
+    sidebar(cx, &|sidebar, cx| {
+        sidebar.open_project_menu(cortex, gpui::point(px(width - 60.), px(500.)), false, cx);
+    })?;
+    wait(cx, window, |_, _| true)?;
+    save(cx, window, &out.join("project-actions-menu.png"))?;
+    let projects = window.update(cx, |window, _, cx| {
+        window
+            .sidebar()
+            .read(cx)
+            .data()
+            .projects
+            .iter()
+            .map(|project| project.id)
+            .collect::<Vec<_>>()
+    })?;
+    sidebar(cx, &|sidebar, cx| {
+        for project in &projects {
+            sidebar.remove_project(*project, cx);
+        }
+    })?;
+    wait(cx, window, |window, cx| {
+        window
+            .sidebar()
+            .read(cx)
+            .rows()
+            .contains(&trama_app::sidebar::Row::ProjectsRemoved)
+    })?;
+    save(cx, window, &out.join("projects-removed.png"))?;
+    sidebar(cx, &|sidebar, cx| sidebar.toggle_filter_menu(cx))?;
+    wait(cx, window, |window, cx| {
+        window.sidebar().read(cx).filter_menu_open()
+    })?;
+    save(cx, window, &out.join("filter-projects.png"))?;
+    sidebar(cx, &|sidebar, cx| {
+        sidebar.toggle_filter_menu(cx);
+        sidebar.show_all_projects(cx);
+        sidebar.open_list_actions(ListActions::Pinned, cx);
+    })?;
+    wait(cx, window, |window, cx| {
+        window.sidebar().read(cx).list_actions_open()
+    })?;
+    save(cx, window, &out.join("pinned-actions-menu.png"))?;
+    sidebar(cx, &|sidebar, cx| sidebar.close_list_actions(cx))?;
     Ok(())
 }
 
@@ -1328,6 +1399,17 @@ fn highlight_screens(
     })?;
     wait(cx, window, |_, _| true)?;
     save(cx, window, &out.join("highlight-reveal.png"))?;
+    // The panel's keys (#160): the Highlights button takes the focus, and Home selects the first.
+    window.update(cx, |window, native, cx| {
+        window.toggle_highlights(native, cx);
+        window.toggle_highlights(native, cx);
+        native.dispatch_action(Box::new(trama_app::SelectFirstHighlight), cx);
+    })?;
+    wait(cx, window, |window, cx| {
+        let panel = window.highlights_panel().read(cx);
+        panel.selected(cx) == panel.highlights(cx).first().map(|highlight| highlight.id)
+    })?;
+    save(cx, window, &out.join("highlights-keys.png"))?;
     window.update(cx, |window, _, cx| window.toggle_right_drawer(cx))?;
     Ok(())
 }

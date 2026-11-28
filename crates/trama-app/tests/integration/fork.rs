@@ -243,6 +243,7 @@ fn start_review_opens_a_fork_that_walks_through_the_changes(cx: &mut TestAppCont
     let (window, cx) = env.open(cx);
     let view = open_thread(&window, origin, cx);
     until(cx, |cx| document(&view, cx).ends_with("Done"));
+    until(cx, |cx| shows(cx, "open-land-menu".to_owned()));
 
     view.update_in(cx, |view, _, cx| {
         view.open_thread_menu(0, gpui::point(gpui::px(200.), gpui::px(120.)), cx);
@@ -284,6 +285,9 @@ fn start_review_opens_a_fork_that_walks_through_the_changes(cx: &mut TestAppCont
     cx.simulate_mouse_up(row, MouseButton::Right, Modifiers::none());
     until(cx, |cx| shows(cx, "sidebar-thread-menu".to_owned()));
     assert!(!shows(cx, "sidebar-start-review".to_owned()));
+    // Nor a Merge, hidden where Start Review is (#160): the reference's
+    // `can_start_review_or_land`.
+    assert!(!shows(cx, "open-land-menu".to_owned()));
 }
 
 #[gpui::test]

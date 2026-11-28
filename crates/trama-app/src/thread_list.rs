@@ -184,6 +184,9 @@ pub struct ThreadListSettings {
     /// the reference's `portable.thread_list.favorite_tags`. `None` keeps the eight color
     /// shortcuts; an empty list shows no dot.
     pub favorite_tags: Option<Vec<TagId>>,
+    /// The projects taken off the sidebar ("Remove from Sidebar", #160), as the reference's
+    /// `portable.thread_list.hidden_projects`.
+    pub hidden_projects: Vec<WorkspaceId>,
 }
 
 /// A kind of child thread the sidebar can hide, as a field of the reference's
@@ -285,6 +288,7 @@ pub const SUBTHREADS_KEY: &str = "subthreads";
 pub const SHOW_TAG_NAMES_KEY: &str = "show_tag_names";
 pub const TAGS_KEY: &str = "tags";
 pub const FAVORITE_TAGS_KEY: &str = "favorite_tags";
+pub const HIDDEN_PROJECTS_KEY: &str = "hidden_projects";
 
 impl ThreadListSettings {
     /// The choices in the settings; a key that is missing or holds an unknown value gives its
@@ -321,6 +325,7 @@ impl ThreadListSettings {
                 .filter_map(|id| id.parse().ok())
                 .collect(),
             favorite_tags: read_favorite_tags(value(FAVORITE_TAGS_KEY).as_ref()),
+            hidden_projects: read_ids(value(HIDDEN_PROJECTS_KEY).as_ref()),
         }
     }
 
@@ -336,7 +341,7 @@ impl ThreadListSettings {
 /// The favorite tags of the settings file: a list keeps its IDs in order, without the entries that
 /// are not IDs and with a repeated ID only at its first place; anything else, `null` included,
 /// keeps the color shortcuts.
-fn read_favorite_tags(value: Option<&Value>) -> Option<Vec<TagId>> {
+pub(crate) fn read_favorite_tags(value: Option<&Value>) -> Option<Vec<TagId>> {
     let items = value?.as_array()?;
     let mut seen = HashSet::new();
     Some(
@@ -347,6 +352,21 @@ fn read_favorite_tags(value: Option<&Value>) -> Option<Vec<TagId>> {
             .filter(|id| seen.insert(*id))
             .collect(),
     )
+}
+
+/// The ids of a list of the settings file, once each, without the entries that are not ids.
+pub(crate) fn read_ids<T: std::str::FromStr + Eq + std::hash::Hash + Copy>(
+    value: Option<&Value>,
+) -> Vec<T> {
+    let mut seen = HashSet::new();
+    value
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(|id| id.parse().ok())
+        .filter(|id| seen.insert(*id))
+        .collect()
 }
 
 /// A limit of the settings file; "all", or anything else, shows all.
@@ -501,6 +521,9 @@ pub struct Section {
     /// The color of the tag the section lists, in the grouping by tag.
     pub color: Option<TagColor>,
     pub blocks: Vec<Block>,
+    /// Whether every project was removed from the sidebar: "Projects" stays, and says "All
+    /// projects removed" (#160).
+    pub removed: bool,
 }
 
 impl Section {
@@ -511,6 +534,7 @@ impl Section {
             kind,
             color: None,
             blocks: Vec::new(),
+            removed: false,
         }
     }
 
@@ -527,7 +551,7 @@ impl Section {
     /// threads.
     fn is_empty(&self) -> bool {
         match self.kind {
-            SectionKind::Projects => self.blocks.is_empty(),
+            SectionKind::Projects => self.blocks.is_empty() && !self.removed,
             _ => self.blocks.iter().all(|block| block.threads.is_empty()),
         }
     }
@@ -552,9 +576,9 @@ pub fn sections(
     };
     let tags = settings.active_tags(data);
     let listed_forest = |rows: &[ThreadRow]| filtered_forest(rows, settings.subthreads, &tags);
-    let mut projects: Vec<(WorkspaceId, String, Vec<Node>)> = data
-        .projects
-        .iter()
+    let (shown, all_removed) = shown_projects(data, settings);
+    let mut projects: Vec<(WorkspaceId, String, Vec<Node>)> = shown
+        .into_iter()
         .map(|project| {
             (
                 project.id,
@@ -599,6 +623,7 @@ pub fn sections(
     match settings.group_by {
         GroupBy::Project => {
             let mut section = Section::new("projects", "Projects", SectionKind::Projects);
+            section.removed = all_removed;
             for (id, name, threads) in &projects {
                 section.blocks.push(Block {
                     project: Some((*id, name.clone())),
@@ -639,6 +664,22 @@ pub fn sections(
     }
     sections.retain(|section| !section.is_empty());
     sections
+}
+
+/// The projects the sidebar shows, without the ones removed from it (#160), and whether every
+/// project was removed.
+fn shown_projects<'a>(
+    data: &'a SidebarData,
+    settings: &ThreadListSettings,
+) -> (Vec<&'a crate::sidebar_data::Project>, bool) {
+    let hidden: HashSet<WorkspaceId> = settings.hidden_projects.iter().copied().collect();
+    let shown: Vec<_> = data
+        .projects
+        .iter()
+        .filter(|project| !hidden.contains(&project.id))
+        .collect();
+    let all_removed = !data.projects.is_empty() && shown.is_empty();
+    (shown, all_removed)
 }
 
 fn filtered_forest(

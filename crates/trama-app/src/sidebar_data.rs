@@ -4,8 +4,8 @@
 use std::collections::HashMap;
 
 use trama_core::{
-    CheckoutId, MergeIndicator, MutationVersion, Tag, TagId, ThreadId, ThreadStatus, Timestamp,
-    WorkspaceId,
+    CheckoutId, MergeIndicator, MutationVersion, Tag, TagColor, TagId, ThreadId, ThreadStatus,
+    Timestamp, WorkspaceId,
 };
 use trama_runtime::{ChildKind, Runtime, RuntimeError, ThreadOrder, ThreadSummary, WaitingOn};
 
@@ -25,6 +25,8 @@ pub struct SidebarData {
     pub archived: Vec<ThreadRow>,
     /// The tags of the instance (#145), the oldest first.
     pub tags: Vec<Tag>,
+    /// The tag each color shortcut of the thread's menu applies, once chosen (#160).
+    pub color_shortcuts: HashMap<TagColor, TagId>,
 }
 
 /// A workspace and its threads.
@@ -126,6 +128,7 @@ impl SidebarData {
             threads,
             archived: archived_rows,
             tags: Vec::new(),
+            color_shortcuts: HashMap::new(),
         };
         let counts = runtime.background_terminal_counts();
         for row in data.rows_mut() {
@@ -133,6 +136,7 @@ impl SidebarData {
             row.background_terminals = counts.get(&row.id).copied().unwrap_or_default();
         }
         data.tags = tags.tags;
+        data.color_shortcuts = tags.color_shortcuts;
         Ok(data)
     }
 

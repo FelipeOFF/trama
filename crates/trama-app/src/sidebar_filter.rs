@@ -225,6 +225,9 @@ impl Sidebar {
                 )
             })
             .child(manage_tags_entry("filter-manage-tags", cx))
+            .when(!self.data.projects.is_empty(), |this| {
+                this.child(separator()).child(self.render_projects(cx))
+            })
             .child(separator())
             .child(heading("Owners"))
             .children(Owners::ALL.map(|owners| {
@@ -279,6 +282,49 @@ impl Sidebar {
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.toggle_show_tag_names(cx);
                 })),
+            )
+    }
+}
+
+impl Sidebar {
+    /// The projects the sidebar shows (#160), as the reference's `build_visible_projects_menu`:
+    /// "All Projects", checked when none was removed, which shows them all, and each project,
+    /// checked while shown, which shows or removes it.
+    fn render_projects(&self, cx: &Context<Self>) -> impl IntoElement {
+        let hidden = &self.settings.list.hidden_projects;
+        v_flex()
+            .child(heading("Projects"))
+            .child(
+                option(
+                    "filter-all-projects".to_owned(),
+                    "All Projects",
+                    self.data
+                        .projects
+                        .iter()
+                        .all(|project| !hidden.contains(&project.id)),
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.show_all_projects(cx);
+                })),
+            )
+            .child(
+                v_flex()
+                    .id("filter-project-options")
+                    .max_h(px(120.))
+                    .overflow_y_scroll()
+                    .children(self.data.projects.iter().map(|project| {
+                        let id = project.id;
+                        option(
+                            format!("filter-project-{id}"),
+                            self.project_label(id, project.name.clone()),
+                            !hidden.contains(&id),
+                        )
+                        .on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| {
+                                this.toggle_project_shown(id, cx);
+                            },
+                        ))
+                    })),
             )
     }
 }

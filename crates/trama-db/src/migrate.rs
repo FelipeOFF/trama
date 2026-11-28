@@ -296,6 +296,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "tool_durations",
         sql: include_str!("../migrations/0055_tool_durations.sql"),
     },
+    Migration {
+        version: 56,
+        name: "tag_color_shortcuts",
+        sql: include_str!("../migrations/0056_tag_color_shortcuts.sql"),
+    },
 ];
 
 /// A versão de schema mais nova que este binário conhece.

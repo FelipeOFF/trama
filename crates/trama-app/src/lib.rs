@@ -86,6 +86,21 @@ mod app_actions {
         ]
     );
     gpui::actions!(
+        highlights,
+        [
+            /// Opens the selected highlight in the conversation.
+            Open,
+            /// Selects the first highlight of the panel.
+            SelectFirst,
+            /// Selects the last highlight of the panel.
+            SelectLast,
+            /// Selects the next highlight of the panel.
+            SelectNext,
+            /// Selects the previous highlight of the panel.
+            SelectPrevious,
+        ]
+    );
+    gpui::actions!(
         thread_view,
         [
             /// Sends the draft: it opens a turn or enters the queue of the one running.
@@ -146,6 +161,10 @@ use app_actions::{
     ComposerNextMatch, ComposerPreviousMatch, ComposerSearch, ComposerSearchBackward,
     FocusNextRequestField, FocusPreviousRequestField, MentionPickerDismissOnNav, SubmitRequestForm,
     ToggleModelSelector,
+};
+pub use app_actions::{
+    Open as OpenHighlight, SelectFirst as SelectFirstHighlight, SelectLast as SelectLastHighlight,
+    SelectNext as SelectNextHighlight, SelectPrevious as SelectPreviousHighlight,
 };
 
 /// Any error of the app's start-up.
@@ -328,6 +347,17 @@ fn app_bindings() -> Vec<KeyBinding> {
         // The title typed in the row of the thread being renamed (#143).
         KeyBinding::new("enter", menu::Confirm, Some("ThreadRename > Editor")),
         KeyBinding::new("escape", menu::Cancel, Some("ThreadRename > Editor")),
+        // The Highlights panel's keys, as the reference's in its `HighlightsPanel` context (#160).
+        KeyBinding::new("enter", OpenHighlight, Some("HighlightsPanel")),
+        KeyBinding::new("home", SelectFirstHighlight, Some("HighlightsPanel")),
+        KeyBinding::new("end", SelectLastHighlight, Some("HighlightsPanel")),
+        KeyBinding::new("down", SelectNextHighlight, Some("HighlightsPanel")),
+        KeyBinding::new("ctrl-n", SelectNextHighlight, Some("HighlightsPanel")),
+        KeyBinding::new("up", SelectPreviousHighlight, Some("HighlightsPanel")),
+        KeyBinding::new("ctrl-p", SelectPreviousHighlight, Some("HighlightsPanel")),
+        // The name typed for a project in its row ("Rename in Sidebar", #160).
+        KeyBinding::new("enter", menu::Confirm, Some("ProjectRename > Editor")),
+        KeyBinding::new("escape", menu::Cancel, Some("ProjectRename > Editor")),
         // The note typed for a new highlight (#149).
         KeyBinding::new("enter", menu::Confirm, Some("HighlightNote > Editor")),
         KeyBinding::new("escape", menu::Cancel, Some("HighlightNote > Editor")),

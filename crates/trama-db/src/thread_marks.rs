@@ -7,7 +7,7 @@ use rusqlite::{Transaction, params};
 use trama_core::{MergeIndicator, ThreadId};
 
 use crate::threads::load_thread;
-use crate::{Db, DbError};
+use crate::{Db, DbError, batch};
 
 /// The marks of the thread `{thread}`: pin, bookmark, merge result and both manual positions.
 pub const MARKS: &str = "(SELECT pinned_at IS NOT NULL FROM thread_marks
@@ -199,6 +199,44 @@ impl Db {
         })
     }
 
+    /// Marks every thread as unread in one write ("Mark All as Unread"); an id that is not a
+    /// thread refuses the whole list.
+    pub fn mark_threads_unread(&mut self, threads: &[ThreadId]) -> Result<(), DbError> {
+        self.write(|tx, clock| {
+            let values = all_threads(tx, threads)?;
+            let at = clock.now().as_millis();
+            batch::execute(
+                tx,
+                "INSERT INTO thread_reads (thread_id, opened_at, seen_turn, marked_unread)
+                 SELECT id, ?1, NULL, 1 FROM threads WHERE id IN ({list}) AND true
+                 ON CONFLICT (thread_id) DO UPDATE SET marked_unread = 1",
+                &[&at],
+                &values,
+            )
+        })
+    }
+
+    /// Pins or unpins every thread in one write ("Unpin All"); an id that is not a thread refuses
+    /// the whole list.
+    pub fn set_threads_pinned(
+        &mut self,
+        threads: &[ThreadId],
+        pinned: bool,
+    ) -> Result<(), DbError> {
+        self.write(|tx, clock| {
+            let values = all_threads(tx, threads)?;
+            let at = pinned.then(|| clock.now().as_millis());
+            batch::execute(
+                tx,
+                "INSERT INTO thread_marks (thread_id, pinned_at)
+                 SELECT id, ?1 FROM threads WHERE id IN ({list}) AND true
+                 ON CONFLICT (thread_id) DO UPDATE SET pinned_at = excluded.pinned_at",
+                &[&at],
+                &values,
+            )
+        })
+    }
+
     /// Marks the thread as unread, until the person opens it again.
     pub fn mark_thread_unread(&mut self, thread: ThreadId) -> Result<(), DbError> {
         self.write(|tx, clock| {
@@ -212,4 +250,40 @@ impl Db {
             Ok(())
         })
     }
+}
+
+/// The ids as parameters, once each, when every one is a thread; otherwise the first one missing
+/// is [`DbError::NotFound`].
+fn all_threads<'a>(
+    tx: &Transaction<'_>,
+    threads: &'a [ThreadId],
+) -> Result<Vec<&'a dyn rusqlite::ToSql>, DbError> {
+    let unique: Vec<&ThreadId> = threads
+        .iter()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let values: Vec<&dyn rusqlite::ToSql> = unique
+        .iter()
+        .map(|thread| (*thread).as_bytes() as &dyn rusqlite::ToSql)
+        .collect();
+    let found: HashSet<Vec<u8>> = batch::select(
+        tx,
+        "SELECT id FROM threads WHERE id IN ({list})",
+        &[],
+        &values,
+        |row| row.get(0),
+    )?
+    .into_iter()
+    .collect();
+    if let Some(missing) = unique
+        .iter()
+        .find(|thread| !found.contains(thread.as_bytes().as_slice()))
+    {
+        return Err(DbError::NotFound {
+            entity: "thread",
+            id: missing.to_string(),
+        });
+    }
+    Ok(values)
 }

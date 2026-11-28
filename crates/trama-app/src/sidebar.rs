@@ -20,6 +20,10 @@
 //!
 //! The tags (#145, `sidebar_tags.rs`) show in each row and in the thread's menu, and the manager
 //! opens from the menu and from the filter menu.
+//!
+//! The project's row shows "…" and + on hover (#160, `sidebar_projects.rs`): the menu marks or
+//! archives the project's threads, renames it in the sidebar or removes it from there, and the
+//! headers of Pinned and Archive have "…" with "Unpin All" and "Unarchive All".
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -51,10 +55,14 @@ mod new_thread;
 
 #[path = "sidebar_tags.rs"]
 mod tags;
+
+#[path = "sidebar_projects.rs"]
+mod projects;
 pub use context_menu::{
     CHOOSING_TAG, CopyOption, DELETE_MESSAGE, DELETE_WITH_FOLDER_MESSAGE, Dialog, GENERATING_TITLE,
     MenuItem, SUBTHREAD_DELETE_MESSAGE, UNMERGED_DELETE_MESSAGE,
 };
+pub use projects::{ALL_PROJECTS_REMOVED, ListActions};
 pub use tags::{DELETE_TAG_MESSAGE, NO_TAGS};
 
 /// How often the sidebar reads the database again, to see the turns of other processes. The
@@ -95,8 +103,11 @@ pub enum Row {
     },
     Project {
         id: WorkspaceId,
+        /// The name shown: the one the person gave it in the sidebar, or its own (#160).
         name: String,
     },
+    /// "All projects removed", below "Projects" once every project was removed (#160).
+    ProjectsRemoved,
     Thread {
         row: ThreadRow,
         /// The list it is dragged within: a workspace's id or a section's group.
@@ -127,6 +138,8 @@ enum HeaderMenu {
     NewThread(&'static str),
     /// "Filter Threads" (#144).
     Filter,
+    /// The "…" of Pinned or Archive (#160).
+    Actions(ListActions),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -177,8 +190,9 @@ pub struct Sidebar {
     /// The thread opened from "Unread", which stays there until another is opened.
     kept_unread: Option<ThreadId>,
     thread_menu: Option<context_menu::ThreadMenu>,
-    project_menu: Option<new_thread::ProjectMenu>,
+    project_menu: Option<projects::ProjectMenu>,
     rename: Option<context_menu::Rename>,
+    project_rename: Option<projects::ProjectRename>,
     /// The threads whose new title the model is writing ("Regenerate Title").
     regenerating: HashSet<ThreadId>,
     dialog: Option<Dialog>,
@@ -229,6 +243,7 @@ impl Sidebar {
             thread_menu: None,
             project_menu: None,
             rename: None,
+            project_rename: None,
             regenerating: HashSet::new(),
             dialog: None,
             details: None,
@@ -405,11 +420,15 @@ impl Sidebar {
             if self.settings.is_collapsed(&section.group) {
                 continue;
             }
+            if section.removed {
+                rows.push(Row::ProjectsRemoved);
+            }
             // The Threads section, of the threads without a project, is not a project (L54).
             let limited =
                 list.group_by == GroupBy::Project && section.kind == SectionKind::Projects;
             for block in section.blocks {
                 if let Some((id, name)) = block.project {
+                    let name = self.project_label(id, name);
                     rows.push(Row::Project { id, name });
                     if self.settings.is_collapsed(&block.group) {
                         continue;
@@ -742,6 +761,7 @@ impl Sidebar {
                 cx,
             ),
             Row::Project { id, name } => self.render_project(id, name, cx),
+            Row::ProjectsRemoved => projects::render_projects_removed(),
             Row::Thread { row, block } => self.render_thread(row, "thread", Some(block), cx),
             Row::Bookmark(thread) => self.render_thread(thread, "bookmark-thread", None, cx),
             Row::More {
@@ -802,6 +822,9 @@ impl Sidebar {
             .child(
                 h_flex()
                     .gap_0p5()
+                    .when_some(ListActions::of(group), |this, actions| {
+                        this.child(self.render_list_actions(actions, hover.clone(), cx))
+                    })
                     .when(global, |this| {
                         this.child(self.render_filter_button(Some(hover.clone()), cx))
                     })
@@ -915,41 +938,6 @@ impl Sidebar {
                         .child(self.render_new_thread_menu(menu_height, cx)),
                 ))
             })
-    }
-
-    fn render_project(&self, id: WorkspaceId, name: String, cx: &Context<Self>) -> AnyElement {
-        let group = id.to_string();
-        let folded = self.settings.is_collapsed(&group);
-        let selector = format!("project-{id}");
-        h_flex()
-            .id(SharedString::from(selector.clone()))
-            .debug_selector(move || selector)
-            .h(px(ROW_HEIGHT))
-            .pl(px(9.))
-            .pr_2()
-            .gap(px(7.))
-            .cursor_pointer()
-            .hover(|this| this.bg(color(style::ROW_HOVER)))
-            .child(
-                Icon::new(if folded {
-                    IconName::Folder
-                } else {
-                    IconName::FolderOpen
-                })
-                .size(IconSize::Small)
-                .color(Color::Muted),
-            )
-            .child(Label::new(name).truncate())
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                    this.open_project_menu(id, event.position, cx);
-                }),
-            )
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.toggle_group(&group, cx);
-            }))
-            .into_any_element()
     }
 
     fn render_thread(
@@ -1369,6 +1357,8 @@ impl Render for Sidebar {
             .on_action(cx.listener(|this, _: &::menu::Confirm, _, cx| {
                 if this.editing_tag() {
                     this.save_tag(cx);
+                } else if this.renaming_project() {
+                    this.confirm_project_rename(cx);
                 } else {
                     this.confirm_rename(cx);
                 }
@@ -1376,6 +1366,8 @@ impl Render for Sidebar {
             .on_action(cx.listener(|this, _: &::menu::Cancel, _, cx| {
                 if this.editing_tag() {
                     this.back_to_tags(cx);
+                } else if this.renaming_project() {
+                    this.cancel_project_rename(cx);
                 } else {
                     this.cancel_rename(cx);
                 }

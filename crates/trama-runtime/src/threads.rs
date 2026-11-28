@@ -477,6 +477,46 @@ impl Runtime {
             .await
     }
 
+    /// Marks every thread as unread in one write ("Mark All as Unread" of a project, #160);
+    /// every reader of the instance hears each thread. A thread that does not exist refuses the
+    /// whole list.
+    pub async fn mark_threads_unread(&self, threads: Vec<ThreadId>) -> Result<(), RuntimeError> {
+        let changed = threads.clone();
+        self.inner
+            .db
+            .run(move |db| db.mark_threads_unread(&threads))
+            .await?;
+        self.all_changed(changed);
+        Ok(())
+    }
+
+    /// Pins or unpins every thread in one write ("Unpin All" of Pinned, #160), with the refusal
+    /// of [`Runtime::mark_threads_unread`].
+    pub async fn set_threads_pinned(
+        &self,
+        threads: Vec<ThreadId>,
+        pinned: bool,
+    ) -> Result<(), RuntimeError> {
+        let changed = threads.clone();
+        self.inner
+            .db
+            .run(move |db| db.set_threads_pinned(&threads, pinned))
+            .await?;
+        self.all_changed(changed);
+        Ok(())
+    }
+
+    fn all_changed(&self, threads: Vec<ThreadId>) {
+        let mut seen = std::collections::HashSet::new();
+        for thread in threads {
+            if seen.insert(thread) {
+                self.inner
+                    .events
+                    .send(InstanceEvent::ThreadChanged { thread });
+            }
+        }
+    }
+
     /// Clears the indicator of the thread's last merge ("Clear Merge Indicators", #143).
     pub async fn clear_merge_indicators(&self, thread: ThreadId) -> Result<(), RuntimeError> {
         self.changed(thread, move |db| db.set_merge_indicator(thread, None))

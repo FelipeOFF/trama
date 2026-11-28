@@ -2,17 +2,23 @@
 //!
 //! It lists the Destaques of the open thread, the newest first, each with its note. A click
 //! selects the excerpt in the transcript and scrolls to it; a right click offers "Delete
-//! Highlight".
+//! Highlight". With the focus, the keys of the reference's `HighlightsPanel` context move over the
+//! list and open the selected one (#160): ↓ or ^N and ↑ or ^P, which wrap around, Home and End,
+//! and ↩.
 //!
 //! No image of the reference shows the panel open, so it follows the look of the other panels:
 //! rows on the content background, the hovered one a little lighter.
 
-use gpui::{Entity, MouseButton, Subscription, anchored, deferred};
+use gpui::{Entity, FocusHandle, Focusable, MouseButton, Subscription, anchored, deferred};
 use trama_core::{Highlight, HighlightId};
 use ui::prelude::*;
 
 use crate::style::{self, color};
 use crate::thread_view::ThreadView;
+use crate::{
+    OpenHighlight, SelectFirstHighlight, SelectLastHighlight, SelectNextHighlight,
+    SelectPreviousHighlight,
+};
 
 /// The reference's description of the panel's button.
 pub const HIGHLIGHTS_DESCRIPTION: &str = "Shows or hides the conversation's saved text and notes.";
@@ -20,12 +26,20 @@ pub const EMPTY_TITLE: &str = "No Highlights";
 pub const EMPTY_HINT: &str = "Select text in the conversation and choose Highlight Selection.";
 
 /// The panel, for the thread the window shows.
-#[derive(Default)]
 pub struct HighlightsPanel {
     view: Option<Entity<ThreadView>>,
     /// The highlight a right click opened the menu of, and where.
     menu: Option<(HighlightId, gpui::Point<Pixels>)>,
+    /// The highlight the keys moved to, which ↩ opens.
+    selected: Option<HighlightId>,
+    focus: FocusHandle,
     observer: Option<Subscription>,
+}
+
+impl Focusable for HighlightsPanel {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
 }
 
 impl std::fmt::Debug for HighlightsPanel {
@@ -37,6 +51,62 @@ impl std::fmt::Debug for HighlightsPanel {
 }
 
 impl HighlightsPanel {
+    /// The panel without a thread.
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        Self {
+            view: None,
+            menu: None,
+            selected: None,
+            focus: cx.focus_handle(),
+            observer: None,
+        }
+    }
+
+    /// The highlight the keys selected, if it is still listed.
+    pub fn selected(&self, cx: &App) -> Option<HighlightId> {
+        self.selected
+            .filter(|selected| self.highlights(cx).iter().any(|kept| kept.id == *selected))
+    }
+
+    /// Selects the highlight after the selected one, or before it, wrapping around; with none
+    /// selected, forward starts at the first and backward at the last.
+    fn select_by(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let ids: Vec<_> = self.highlights(cx).iter().map(|kept| kept.id).collect();
+        if ids.is_empty() {
+            return;
+        }
+        let at = self
+            .selected(cx)
+            .and_then(|selected| ids.iter().position(|id| *id == selected));
+        let next = match (at, forward) {
+            (Some(at), true) => (at + 1) % ids.len(),
+            (Some(at), false) => (at + ids.len() - 1) % ids.len(),
+            (None, true) => 0,
+            (None, false) => ids.len() - 1,
+        };
+        self.selected = Some(ids[next]);
+        cx.notify();
+    }
+
+    /// Selects the first highlight, or the last with `last`.
+    fn select_edge(&mut self, last: bool, cx: &mut Context<Self>) {
+        let highlights = self.highlights(cx);
+        let edge = if last {
+            highlights.last()
+        } else {
+            highlights.first()
+        };
+        self.selected = edge.map(|kept| kept.id);
+        cx.notify();
+    }
+
+    /// Opens the selected highlight in the transcript.
+    fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(selected) = self.selected(cx) {
+            self.reveal(selected, window, cx);
+        }
+    }
+
     /// Shows the highlights of the thread of the view, or none without a thread.
     pub fn set_view(&mut self, view: Option<Entity<ThreadView>>, cx: &mut Context<Self>) {
         if self.view == view {
@@ -48,6 +118,7 @@ impl HighlightsPanel {
         });
         self.view = view;
         self.menu = None;
+        self.selected = None;
         cx.notify();
     }
 
@@ -61,6 +132,7 @@ impl HighlightsPanel {
     /// Jumps to the highlight in the transcript.
     pub fn reveal(&mut self, highlight: HighlightId, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
+        self.selected = Some(highlight);
         if let Some(view) = &self.view {
             view.update(cx, |view, cx| view.reveal_highlight(highlight, window, cx));
         }
@@ -77,12 +149,16 @@ impl HighlightsPanel {
         cx.notify();
     }
 
-    fn render_entry(highlight: &Highlight, cx: &Context<Self>) -> impl IntoElement {
+    fn render_entry(highlight: &Highlight, selected: bool, cx: &Context<Self>) -> impl IntoElement {
         let id = highlight.id;
         let selector = format!("highlight-{id}");
         v_flex()
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector)
+            .when(selected, |this| {
+                this.bg(color(style::ROW_HOVER))
+                    .child(div().debug_selector(move || format!("highlight-{id}-selected")))
+            })
             .px_2()
             .py_1p5()
             .gap_1()
@@ -179,14 +255,34 @@ fn render_empty() -> impl IntoElement {
 
 impl Render for HighlightsPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let selected = self.selected(cx);
         let entries: Vec<_> = self
             .highlights(cx)
             .iter()
-            .map(|highlight| Self::render_entry(highlight, cx).into_any_element())
+            .map(|highlight| {
+                Self::render_entry(highlight, selected == Some(highlight.id), cx).into_any_element()
+            })
             .collect();
         v_flex()
             .id("highlights-panel")
             .debug_selector(|| "highlights-panel".to_owned())
+            .key_context("HighlightsPanel")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &SelectNextHighlight, _, cx| {
+                this.select_by(true, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectPreviousHighlight, _, cx| {
+                this.select_by(false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectFirstHighlight, _, cx| {
+                this.select_edge(false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectLastHighlight, _, cx| {
+                this.select_edge(true, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenHighlight, window, cx| {
+                this.open_selected(window, cx);
+            }))
             .size_full()
             .p_1()
             .gap_0p5()
