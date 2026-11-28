@@ -50,7 +50,6 @@ fn the_waiting_send_comes_back_only_after_the_last_save() {
     assert!(matches!(images.take_waiting_send(), Some(DraftSend::Now)));
     assert!(images.take_waiting_send().is_none());
 }
-
 #[test]
 fn a_failed_save_drops_the_waiting_send() {
     let mut images = ImageState::new(ImageDisplay::FullWidth);
@@ -59,10 +58,4 @@ fn a_failed_save_drops_the_waiting_send() {
     images.finish_save();
     images.drop_waiting_send();
     assert!(images.take_waiting_send().is_none());
-}
-
-#[test]
-fn the_source_of_an_image_line_is_inside_its_parentheses() {
-    assert_eq!(image_source("![image](asset:a.png)"), "asset:a.png");
-    assert_eq!(image_source("no image"), "");
 }

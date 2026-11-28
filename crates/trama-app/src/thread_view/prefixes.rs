@@ -152,10 +152,10 @@ impl PickerState {
         true
     }
 
-    /// Moves the choice among the items by `step`, wrapping around, and scrolls to it; whether
-    /// a picker is open.
+    /// Moves the choice among the items by `step`, wrapping around, and scrolls to it when an
+    /// open picker has items.
     pub(super) fn step(&mut self, items: &[Item], step: isize) -> bool {
-        let Some(picker) = &mut self.open else {
+        let Some(picker) = self.open.as_mut().filter(|_| !items.is_empty()) else {
             return false;
         };
         let selected = picker.selected_index(items).map_or(0, |index| {
@@ -323,7 +323,7 @@ impl ThreadView {
 
     /// Moves the picker's choice by `step` items, wrapping around.
     pub(super) fn move_picker(&mut self, step: isize, cx: &mut Context<Self>) {
-        let Some(items) = self.picker_items(cx).filter(|items| !items.is_empty()) else {
+        let Some(items) = self.picker_items(cx) else {
             return;
         };
         if self.picker.step(&items, step) {

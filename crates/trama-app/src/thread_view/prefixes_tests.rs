@@ -94,6 +94,7 @@ fn the_choice_moves_around_the_items_and_wraps() {
     let items = files(&["a", "b", "c"]);
     assert!(!picker.step(&items, 1));
     picker.follow(token("@"));
+    assert!(!picker.step(&[], 1));
     assert_eq!(picker.selection(items.clone()), Some(items[0].clone()));
     picker.step(&items, 1);
     assert_eq!(picker.selection(items.clone()), Some(items[1].clone()));
