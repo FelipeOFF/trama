@@ -1,7 +1,7 @@
 //! The project row of the sidebar and the actions of a whole list (#160), as the reference's
 //! print 8 of 28/11 and `m6-reference-shell.md` §5.3 and §5.8: on hover the row shows "…" and +;
 //! the "…" menu has "Mark All as Unread", "Archive All", "Rename in Sidebar" and "Remove from
-//! Sidebar"; a removed project comes back from "All Projects" in the filter menu, and with every
+//! Sidebar"; a removed project comes back from "All Projects" in the Projects submenu of the filter menu, and with every
 //! project removed the list says "All projects removed". Pinned has "Unpin All", and Archive
 //! "Unarchive All".
 
@@ -242,6 +242,7 @@ fn a_removed_project_hides_and_comes_back_from_all_projects(cx: &mut TestAppCont
 
     // The filter menu lists the projects under "All Projects".
     click_on_hover(cx, "section-projects", "thread-list-filter");
+    click(cx, "filter-projects");
     until(cx, |cx| shows(cx, "filter-all-projects".to_owned()));
     assert!(shows(cx, format!("filter-project-{project}")));
     click(cx, &format!("filter-project-{other}"));

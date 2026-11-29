@@ -21,7 +21,9 @@
 //! (#147): the `@` picker with the checkout's files, the thread's terminals and the skills, and
 //! the `/` picker with the commands and the skills; and the Destaques (#149): the transcript's
 //! menu with "Highlight Selection", the note of a new highlight, and the right-side drawer with
-//! the Highlights panel, empty and then with the thread's highlights tinted in the transcript.
+//! the Highlights panel, empty and then with the thread's highlights tinted in the transcript;
+//! and the filter menu as print 25 (#172): its rows with the choice in effect, and the Sort by
+//! and Projects submenus.
 //!
 //! It opens a temporary instance, never the person's `~/.trama`, fills it with sample projects
 //! and threads straight in the database, and renders the main window off screen with GPUI's
@@ -72,7 +74,7 @@ use trama_db::Db;
 use trama_runtime::{Instance, Options, Prompt};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 79] = [
+const SCREENS: [&str; 80] = [
     "empty-state",
     "user-menu",
     "thread",
@@ -94,6 +96,7 @@ const SCREENS: [&str; 79] = [
     "thread-details",
     "delete-confirmation",
     "sidebar-filter-menu",
+    "sidebar-filter-submenu",
     "sidebar-unread",
     "sidebar-group-time",
     "sidebar-show-more",
@@ -410,6 +413,13 @@ fn grouping_screens(
         window.sidebar().read(cx).filter_menu_open()
     })?;
     save(cx, window, &out.join("sidebar-filter-menu.png"))?;
+    sidebar(cx, &|sidebar, cx| {
+        sidebar.open_filter_submenu(Some(trama_app::sidebar::FilterSubmenu::SortBy), cx);
+    })?;
+    wait(cx, window, |window, cx| {
+        window.sidebar().read(cx).filter_submenu().is_some()
+    })?;
+    save(cx, window, &out.join("sidebar-filter-submenu.png"))?;
     sidebar(cx, &|sidebar, cx| {
         sidebar.toggle_filter_menu(cx);
         sidebar.set_group_by(GroupBy::Time, cx);
@@ -1030,7 +1040,7 @@ fn new_thread_in_screens(
 }
 
 /// The project row's "…" menu, as print 8 of 28/11, every project removed with "All projects
-/// removed", the filter menu's "All Projects", and the "…" of Pinned with "Unpin All" (#160).
+/// removed", "All Projects" in the filter menu's Projects submenu (#172), and the "…" of Pinned with "Unpin All" (#160).
 fn project_actions_screens(
     cx: &mut VisualTestAppContext,
     window: WindowHandle<TramaWindow>,
@@ -1076,9 +1086,12 @@ fn project_actions_screens(
             .contains(&trama_app::sidebar::Row::ProjectsRemoved)
     })?;
     save(cx, window, &out.join("projects-removed.png"))?;
-    sidebar(cx, &|sidebar, cx| sidebar.toggle_filter_menu(cx))?;
+    sidebar(cx, &|sidebar, cx| {
+        sidebar.toggle_filter_menu(cx);
+        sidebar.open_filter_submenu(Some(trama_app::sidebar::FilterSubmenu::Projects), cx);
+    })?;
     wait(cx, window, |window, cx| {
-        window.sidebar().read(cx).filter_menu_open()
+        window.sidebar().read(cx).filter_submenu().is_some()
     })?;
     save(cx, window, &out.join("filter-projects.png"))?;
     sidebar(cx, &|sidebar, cx| {

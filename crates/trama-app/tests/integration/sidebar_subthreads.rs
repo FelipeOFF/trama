@@ -251,11 +251,10 @@ fn the_subthreads_menu_limits_and_filters_the_children_and_keeps_the_choice(
     until(cx, |cx| shows(cx, format!("thread-{}", forks[5])));
 
     open_filter_menu(cx);
-    assert!(shows(
-        cx,
-        "filter-subthreads-per-thread-all-checked".to_owned()
-    ));
-    assert!(shows(cx, "filter-subthreads-plain-checked".to_owned()));
+    click(cx, "filter-subthreads-per-thread".to_owned());
+    until(cx, |cx| {
+        shows(cx, "filter-subthreads-per-thread-all-checked".to_owned())
+    });
     click(cx, "filter-subthreads-per-thread-5".to_owned());
 
     let more = format!("more-child-threads-{parent}");
@@ -285,6 +284,10 @@ fn the_subthreads_menu_limits_and_filters_the_children_and_keeps_the_choice(
     );
 
     open_filter_menu(cx);
+    click(cx, "filter-subthreads".to_owned());
+    until(cx, |cx| {
+        shows(cx, "filter-subthreads-plain-checked".to_owned())
+    });
     click(cx, "filter-subthreads-plain-checked".to_owned());
     until(cx, |cx| sidebar_threads(&window, cx) == [parent]);
     assert!(!shows(cx, format!("thread-children-{parent}")));

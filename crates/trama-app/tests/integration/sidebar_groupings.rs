@@ -170,8 +170,10 @@ fn each_grouping_shows_the_sections_of_the_reference(cx: &mut TestAppContext) {
     assert_eq!(section_labels(&window, cx), ["Threads"]);
 
     open_filter_menu(cx, "threads");
-    assert!(shows(cx, "filter-group-by-project-checked".to_owned()));
+    choose(cx, "filter-tags");
     assert!(shows(cx, "filter-no-tags".to_owned()));
+    choose(cx, "filter-group-by");
+    assert!(shows(cx, "filter-group-by-project-checked".to_owned()));
     choose(cx, "filter-group-by-time");
     until(cx, |cx| shows(cx, "section-today".to_owned()));
     assert_eq!(section_labels(&window, cx), ["Today", "Yesterday"]);
@@ -260,6 +262,7 @@ fn the_grouping_can_change_with_only_pinned_threads_or_an_empty_list(cx: &mut Te
     let (window, cx) = env.open(cx);
     assert_eq!(section_labels(&window, cx), ["Pinned"]);
     open_filter_menu(cx, "pinned");
+    choose(cx, "filter-group-by");
     choose(cx, "filter-group-by-tag");
     assert_eq!(
         SidebarSettings::load(env.settings_file()).list.group_by,
@@ -275,6 +278,7 @@ fn the_grouping_can_change_with_only_pinned_threads_or_an_empty_list(cx: &mut Te
     until(cx, |cx| section_labels(&window, cx).is_empty());
     choose(cx, "thread-list-filter");
     until(cx, |cx| shows(cx, "thread-list-filter-menu".to_owned()));
+    choose(cx, "filter-group-by");
     choose(cx, "filter-group-by-state");
     assert_eq!(section_labels(&window, cx), ["Archive"]);
 }
@@ -356,6 +360,7 @@ fn the_limit_per_project_hides_the_last_threads_until_show_more(cx: &mut TestApp
     assert_eq!(threads_under(&window, cx, "Threads").len(), 6);
 
     open_filter_menu(cx, "projects");
+    choose(cx, "filter-threads-per-project");
     assert!(shows(
         cx,
         "filter-threads-per-project-all-checked".to_owned()
@@ -403,7 +408,7 @@ fn the_limit_per_project_hides_the_last_threads_until_show_more(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn the_filter_menu_lists_each_limit_in_its_section_and_fits_a_short_window(
+fn the_filter_menu_lists_each_limit_in_its_submenu_and_fits_a_short_window(
     cx: &mut TestAppContext,
 ) {
     let env = Env::new();
@@ -413,11 +418,17 @@ fn the_filter_menu_lists_each_limit_in_its_section_and_fits_a_short_window(
     cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(780.)));
 
     open_filter_menu(cx, "projects");
+    choose(cx, "filter-threads-per-project");
 
     let menu = bounds(cx, "thread-list-filter-menu".to_owned());
     assert!(
         menu.bottom() <= gpui::px(780.),
         "the menu scrolls inside the window: {menu:?}"
+    );
+    let submenu = bounds(cx, "filter-threads-per-project-submenu".to_owned());
+    assert!(
+        submenu.bottom() <= gpui::px(780.),
+        "the submenu fits the window: {submenu:?}"
     );
     let five = bounds(cx, "filter-threads-per-project-5".to_owned());
     let ten = bounds(cx, "filter-threads-per-project-10".to_owned());

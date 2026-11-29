@@ -1,11 +1,10 @@
-//! The filter menu of the sidebar (#144, L20): the reference's `thread-list-filter`, "Filter
+//! The filter menu of the sidebar (#144, #172, L20): the reference's `thread-list-filter`, "Filter
 //! Threads", on the header of the first section. It keeps each choice in `thread_list.*`.
 //!
-//! The reference has "Filter by" (the tags, with "Manage Tags…"), "Owners", "Subthreads" (the kinds of child thread
-//! shown), "Threads Per Project", "Subthreads Per Thread" and "Display" ("Show Tag Names") in this
-//! menu, and "Group By" and
-//! "Sort By" in the Sidebar page of its settings window. Trama has no settings window yet, so the
-//! two come first here (L51).
+//! As print 25 of 28/11, the menu is short: "Filter by" with Projects, Owners, Subthreads and Tags,
+//! then Group by and Sort by, then "Display" with the two limits and "Show Tag Names". Each row
+//! but the last opens a submenu beside it, on click or hover, and shows the choice in effect on
+//! its right. The reference also has Group by and Sort by in its settings window (L51).
 
 use gpui::{ClickEvent, Stateful, anchored, deferred};
 use ui::prelude::*;
@@ -17,16 +16,154 @@ use crate::thread_list::{
     GroupBy, Owners, SortBy, SubthreadFilter, THREAD_LIMITS, limit_label, setting_text,
 };
 
+/// What the Projects submenu says when there is no project, as the reference.
+pub const NO_VISIBLE_PROJECTS: &str = "No Visible Projects";
+
+/// A row of the filter menu that opens a submenu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilterSubmenu {
+    Projects,
+    Owners,
+    Subthreads,
+    Tags,
+    GroupBy,
+    SortBy,
+    ThreadsPerProject,
+    SubthreadsPerThread,
+}
+
+impl FilterSubmenu {
+    /// The id of the row, `filter-<name>`.
+    const fn selector(self) -> &'static str {
+        match self {
+            Self::Projects => "filter-projects",
+            Self::Owners => "filter-owners",
+            Self::Subthreads => "filter-subthreads",
+            Self::Tags => "filter-tags",
+            Self::GroupBy => "filter-group-by",
+            Self::SortBy => "filter-sort-by",
+            Self::ThreadsPerProject => "filter-threads-per-project",
+            Self::SubthreadsPerThread => "filter-subthreads-per-thread",
+        }
+    }
+
+    /// The id of the open submenu, `filter-<name>-submenu`.
+    const fn panel(self) -> &'static str {
+        match self {
+            Self::Projects => "filter-projects-submenu",
+            Self::Owners => "filter-owners-submenu",
+            Self::Subthreads => "filter-subthreads-submenu",
+            Self::Tags => "filter-tags-submenu",
+            Self::GroupBy => "filter-group-by-submenu",
+            Self::SortBy => "filter-sort-by-submenu",
+            Self::ThreadsPerProject => "filter-threads-per-project-submenu",
+            Self::SubthreadsPerThread => "filter-subthreads-per-thread-submenu",
+        }
+    }
+}
+
+/// An entry of the filter menu, in the order it shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FilterMenuItem {
+    Heading(&'static str),
+    Separator,
+    /// A row that opens a submenu, with the choice in effect on its right, if it has one.
+    Submenu {
+        submenu: FilterSubmenu,
+        label: &'static str,
+        value: Option<String>,
+    },
+    /// A row that turns a choice on or off.
+    Toggle {
+        label: &'static str,
+        checked: bool,
+    },
+}
+
+impl FilterMenuItem {
+    const fn height(&self) -> f32 {
+        match self {
+            Self::Heading(_) => HEADING_HEIGHT,
+            Self::Separator => SEPARATOR_HEIGHT,
+            Self::Submenu { .. } | Self::Toggle { .. } => ROW_HEIGHT,
+        }
+    }
+}
+
 impl Sidebar {
     /// Opens or closes the filter menu.
     pub fn toggle_filter_menu(&mut self, cx: &mut Context<Self>) {
-        self.header_menu = (!self.filter_menu_open()).then_some(HeaderMenu::Filter);
+        self.header_menu = (!self.filter_menu_open()).then_some(HeaderMenu::Filter(None));
         cx.notify();
     }
 
     /// Whether the filter menu is open.
-    pub fn filter_menu_open(&self) -> bool {
-        self.header_menu == Some(HeaderMenu::Filter)
+    pub const fn filter_menu_open(&self) -> bool {
+        matches!(self.header_menu, Some(HeaderMenu::Filter(_)))
+    }
+
+    /// The submenu open beside the filter menu.
+    pub const fn filter_submenu(&self) -> Option<FilterSubmenu> {
+        match self.header_menu {
+            Some(HeaderMenu::Filter(submenu)) => submenu,
+            _ => None,
+        }
+    }
+
+    /// Opens the submenu of the filter menu, or closes the one open with `None`.
+    pub fn open_filter_submenu(&mut self, submenu: Option<FilterSubmenu>, cx: &mut Context<Self>) {
+        if self.filter_menu_open() && self.filter_submenu() != submenu {
+            self.header_menu = Some(HeaderMenu::Filter(submenu));
+            cx.notify();
+        }
+    }
+
+    /// The entries of the filter menu, with the choices in effect, as print 25 of 28/11.
+    pub fn filter_menu_items(&self) -> Vec<FilterMenuItem> {
+        let list = &self.settings.list;
+        let submenu = |submenu, label, value: Option<String>| FilterMenuItem::Submenu {
+            submenu,
+            label,
+            value,
+        };
+        vec![
+            FilterMenuItem::Heading("Filter by"),
+            submenu(FilterSubmenu::Projects, "Projects", None),
+            submenu(
+                FilterSubmenu::Owners,
+                "Owners",
+                Some(list.owners.label().to_owned()),
+            ),
+            submenu(FilterSubmenu::Subthreads, "Subthreads", None),
+            submenu(FilterSubmenu::Tags, "Tags", None),
+            FilterMenuItem::Separator,
+            submenu(
+                FilterSubmenu::GroupBy,
+                "Group by",
+                Some(list.group_by.label().to_owned()),
+            ),
+            submenu(
+                FilterSubmenu::SortBy,
+                "Sort by",
+                Some(list.sort_by.label().to_owned()),
+            ),
+            FilterMenuItem::Separator,
+            FilterMenuItem::Heading("Display"),
+            submenu(
+                FilterSubmenu::ThreadsPerProject,
+                "Threads Per Project",
+                Some(limit_label(list.threads_per_project)),
+            ),
+            submenu(
+                FilterSubmenu::SubthreadsPerThread,
+                "Subthreads Per Thread",
+                Some(limit_label(list.subthreads_per_thread)),
+            ),
+            FilterMenuItem::Toggle {
+                label: "Show Tag Names",
+                checked: list.show_tag_names,
+            },
+        ]
     }
 
     /// Groups the threads another way and keeps the choice.
@@ -100,15 +237,15 @@ impl Sidebar {
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         cx.stop_propagation();
                         // Outside dismissal can run earlier during the same mouse-up.
-                        this.header_menu = (!open).then_some(HeaderMenu::Filter);
+                        this.header_menu = (!open).then_some(HeaderMenu::Filter(None));
                         cx.notify();
                     })),
             )
             .into_any_element()
     }
 
-    /// The open filter menu, below the top of the sidebar. It scrolls when it is taller than the
-    /// window leaves below its top (L55).
+    /// The open filter menu, below the filter button, with its open submenu to the right. The
+    /// menu scrolls when it is taller than the window leaves below its top (L55).
     pub(super) fn render_filter_menu(
         &self,
         window_height: Pixels,
@@ -117,96 +254,197 @@ impl Sidebar {
         if !self.filter_menu_open() {
             return None;
         }
+        let items = self.filter_menu_items();
+        let open = self.filter_submenu();
+        // The submenu's first choice lines up with its row, as the reference's.
+        let offset: f32 = items
+            .iter()
+            .take_while(|item| {
+                !matches!(item, FilterMenuItem::Submenu { submenu, .. } if Some(*submenu) == open)
+            })
+            .map(FilterMenuItem::height)
+            .sum();
         let menu = v_flex()
             .id("thread-list-filter-menu")
             .debug_selector(|| "thread-list-filter-menu".to_owned())
             .occlude()
             .p_1()
-            .min_w(px(200.))
+            .w(px(FILTER_MENU_WIDTH))
             .max_h((window_height - px(FILTER_MENU_TOP + FILTER_MENU_MARGIN)).max(px(120.)))
             .overflow_y_scroll()
             .rounded_md()
             .bg(color(style::ELEMENT_BACKGROUND))
             .border_1()
             .border_color(color(style::BORDER_VARIANT))
+            .children(
+                items
+                    .into_iter()
+                    .map(|item| Self::render_filter_item(item, open, cx)),
+            );
+        let menus = h_flex()
+            .items_start()
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 if this.filter_menu_open() {
                     this.header_menu = None;
                 }
                 cx.notify();
             }))
-            .child(self.render_organization(cx))
-            .child(separator())
-            .child(self.render_visibility(cx));
+            .child(menu)
+            .when_some(open, |this, submenu| {
+                this.child(
+                    submenu_panel(submenu)
+                        .mt(px(offset))
+                        .child(self.render_submenu(submenu, cx)),
+                )
+            });
         Some(
             deferred(
                 anchored()
                     .position(gpui::point(
-                        px(self.settings.width - 8.),
+                        px(self.settings.width - FILTER_MENU_INSET),
                         px(FILTER_MENU_TOP),
                     ))
-                    .anchor(gpui::Anchor::TopRight)
-                    .child(menu),
+                    .child(menus),
             )
             .with_priority(1)
             .into_any_element(),
         )
     }
 
-    /// "Group By" and "Sort By", which the reference has in its settings window (L51).
-    fn render_organization(&self, cx: &Context<Self>) -> impl IntoElement {
-        let list = &self.settings.list;
-        v_flex()
-            .child(heading("Group By"))
-            .children(GroupBy::ALL.map(|group_by| {
-                option(
-                    format!("filter-group-by-{}", setting_text(group_by)),
-                    group_by.label(),
-                    list.group_by == group_by,
-                )
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.header_menu = None;
-                    this.set_group_by(group_by, cx);
+    fn render_filter_item(
+        item: FilterMenuItem,
+        open: Option<FilterSubmenu>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        match item {
+            FilterMenuItem::Heading(text) => heading(text).into_any_element(),
+            FilterMenuItem::Separator => separator().into_any_element(),
+            FilterMenuItem::Submenu {
+                submenu,
+                label,
+                value,
+            } => submenu_row(submenu, label, value, open == Some(submenu))
+                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    if *hovered {
+                        this.open_filter_submenu(Some(submenu), cx);
+                    }
                 }))
-            }))
-            .child(separator())
-            .child(heading("Sort By"))
-            .children(SortBy::ALL.map(|sort_by| {
-                option(
-                    format!("filter-sort-by-{}", setting_text(sort_by)),
-                    sort_by.label(),
-                    list.sort_by == sort_by,
-                )
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.set_sort_by(sort_by, cx);
+                    cx.stop_propagation();
+                    this.open_filter_submenu(Some(submenu), cx);
                 }))
-            }))
+                .into_any_element(),
+            FilterMenuItem::Toggle { label, checked } => {
+                option("filter-show-tag-names".to_owned(), label, checked)
+                    .tooltip(ui::Tooltip::text(
+                        "Show tag names for all threads in the sidebar.",
+                    ))
+                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                        if *hovered {
+                            this.open_filter_submenu(None, cx);
+                        }
+                    }))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.toggle_show_tag_names(cx);
+                    }))
+                    .into_any_element()
+            }
+        }
     }
 
-    /// What the threads shown are: the tags, the owners, the kinds of child thread and the
-    /// limits, as the reference's menu.
-    fn render_visibility(&self, cx: &Context<Self>) -> impl IntoElement {
+    /// The choices of the submenu, each with a check on the one in effect.
+    fn render_submenu(&self, submenu: FilterSubmenu, cx: &Context<Self>) -> AnyElement {
+        let list = &self.settings.list;
+        match submenu {
+            FilterSubmenu::Projects => self.render_projects(cx).into_any_element(),
+            FilterSubmenu::Owners => v_flex()
+                .children(Owners::ALL.map(|owners| {
+                    option(
+                        format!("filter-owners-{}", setting_text(owners)),
+                        owners.label(),
+                        list.owners == owners,
+                    )
+                    .on_click(cx.listener(
+                        move |this, _: &ClickEvent, _, cx| {
+                            this.set_owners(owners, cx);
+                        },
+                    ))
+                }))
+                .into_any_element(),
+            FilterSubmenu::Subthreads => v_flex()
+                .children(SubthreadFilter::ALL.map(|filter| {
+                    option(
+                        format!("filter-subthreads-{}", setting_text(filter)),
+                        filter.label(),
+                        list.subthreads.get(filter),
+                    )
+                    .on_click(cx.listener(
+                        move |this, _: &ClickEvent, _, cx| {
+                            this.toggle_subthreads(filter, cx);
+                        },
+                    ))
+                }))
+                .into_any_element(),
+            FilterSubmenu::Tags => self.render_tags(cx).into_any_element(),
+            FilterSubmenu::GroupBy => v_flex()
+                .children(GroupBy::ALL.map(|group_by| {
+                    option(
+                        format!("filter-group-by-{}", setting_text(group_by)),
+                        group_by.label(),
+                        list.group_by == group_by,
+                    )
+                    .on_click(cx.listener(
+                        move |this, _: &ClickEvent, _, cx| {
+                            this.header_menu = None;
+                            this.set_group_by(group_by, cx);
+                        },
+                    ))
+                }))
+                .into_any_element(),
+            FilterSubmenu::SortBy => v_flex()
+                .children(SortBy::ALL.map(|sort_by| {
+                    option(
+                        format!("filter-sort-by-{}", setting_text(sort_by)),
+                        sort_by.label(),
+                        list.sort_by == sort_by,
+                    )
+                    .on_click(cx.listener(
+                        move |this, _: &ClickEvent, _, cx| {
+                            this.set_sort_by(sort_by, cx);
+                        },
+                    ))
+                }))
+                .into_any_element(),
+            FilterSubmenu::ThreadsPerProject => limit_options(
+                "threads-per-project",
+                list.threads_per_project,
+                Self::set_threads_per_project,
+                cx,
+            )
+            .into_any_element(),
+            FilterSubmenu::SubthreadsPerThread => limit_options(
+                "subthreads-per-thread",
+                list.subthreads_per_thread,
+                Self::set_subthreads_per_thread,
+                cx,
+            )
+            .into_any_element(),
+        }
+    }
+
+    /// The tags, each checked while it filters the threads, and "Manage Tags…", as the
+    /// reference's `build_tag_filter_menu`.
+    fn render_tags(&self, cx: &Context<Self>) -> impl IntoElement {
         let list = &self.settings.list;
         v_flex()
-            .child(heading("Filter by"))
             .when(self.data.tags.is_empty(), |this| {
-                this.child(
-                    div()
-                        .debug_selector(|| "filter-no-tags".to_owned())
-                        .px_2()
-                        .py_0p5()
-                        .child(
-                            Label::new(NO_TAGS)
-                                .size(LabelSize::Small)
-                                .color(Color::Disabled),
-                        ),
-                )
+                this.child(muted("filter-no-tags", NO_TAGS))
             })
             .when(!self.data.tags.is_empty(), |this| {
                 this.child(
                     v_flex()
                         .id("filter-tag-options")
-                        .max_h(px(96.))
+                        .max_h(px(SUBMENU_LIST_HEIGHT))
                         .overflow_y_scroll()
                         .children(self.data.tags.iter().map(|tag| {
                             let id = tag.id;
@@ -224,76 +462,19 @@ impl Sidebar {
                         })),
                 )
             })
+            .child(separator())
             .child(manage_tags_entry("filter-manage-tags", cx))
-            .when(!self.data.projects.is_empty(), |this| {
-                this.child(separator()).child(self.render_projects(cx))
-            })
-            .child(separator())
-            .child(heading("Owners"))
-            .children(Owners::ALL.map(|owners| {
-                option(
-                    format!("filter-owners-{}", setting_text(owners)),
-                    owners.label(),
-                    list.owners == owners,
-                )
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.set_owners(owners, cx);
-                }))
-            }))
-            .child(separator())
-            .child(heading("Subthreads"))
-            .children(SubthreadFilter::ALL.map(|filter| {
-                option(
-                    format!("filter-subthreads-{}", setting_text(filter)),
-                    filter.label(),
-                    list.subthreads.get(filter),
-                )
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.toggle_subthreads(filter, cx);
-                }))
-            }))
-            .child(separator())
-            .child(heading("Threads Per Project"))
-            .child(limit_options(
-                "threads-per-project",
-                list.threads_per_project,
-                Self::set_threads_per_project,
-                cx,
-            ))
-            .child(separator())
-            .child(heading("Subthreads Per Thread"))
-            .child(limit_options(
-                "subthreads-per-thread",
-                list.subthreads_per_thread,
-                Self::set_subthreads_per_thread,
-                cx,
-            ))
-            .child(separator())
-            .child(heading("Display"))
-            .child(
-                option(
-                    "filter-show-tag-names".to_owned(),
-                    "Show Tag Names",
-                    list.show_tag_names,
-                )
-                .tooltip(ui::Tooltip::text(
-                    "Show tag names for all threads in the sidebar.",
-                ))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.toggle_show_tag_names(cx);
-                })),
-            )
     }
-}
 
-impl Sidebar {
     /// The projects the sidebar shows (#160), as the reference's `build_visible_projects_menu`:
     /// "All Projects", checked when none was removed, which shows them all, and each project,
-    /// checked while shown, which shows or removes it.
+    /// checked while shown, which shows or removes it. Without projects it says so.
     fn render_projects(&self, cx: &Context<Self>) -> impl IntoElement {
+        if self.data.projects.is_empty() {
+            return v_flex().child(muted("filter-no-visible-projects", NO_VISIBLE_PROJECTS));
+        }
         let hidden = &self.settings.list.hidden_projects;
         v_flex()
-            .child(heading("Projects"))
             .child(
                 option(
                     "filter-all-projects".to_owned(),
@@ -310,7 +491,7 @@ impl Sidebar {
             .child(
                 v_flex()
                     .id("filter-project-options")
-                    .max_h(px(120.))
+                    .max_h(px(SUBMENU_LIST_HEIGHT))
                     .overflow_y_scroll()
                     .children(self.data.projects.iter().map(|project| {
                         let id = project.id;
@@ -329,12 +510,21 @@ impl Sidebar {
     }
 }
 
-/// Where the filter menu opens, below the top of the sidebar, and the room it leaves below it.
+/// Where the filter menu opens: below the top of the sidebar, starting a little left of the
+/// filter button as print 25, and the room it leaves below it.
 const FILTER_MENU_TOP: f32 = 28.;
 const FILTER_MENU_MARGIN: f32 = 8.;
+const FILTER_MENU_INSET: f32 = 60.;
+const FILTER_MENU_WIDTH: f32 = 216.;
+/// The heights of the menu's entries, fixed so that a submenu lines up with its row.
+const ROW_HEIGHT: f32 = 24.;
+const HEADING_HEIGHT: f32 = 22.;
+const SEPARATOR_HEIGHT: f32 = 9.;
+/// How tall a long list of a submenu grows before it scrolls.
+const SUBMENU_LIST_HEIGHT: f32 = 168.;
 
-/// The choices of a limit, "5" to "All", one per row as the other choices of the menu (L55), each
-/// with the id `filter-<name>-<choice>` and a check on the one in effect.
+/// The choices of a limit, "5" to "All", one per row (L55), each with the id
+/// `filter-<name>-<choice>` and a check on the one in effect.
 fn limit_options(
     name: &'static str,
     current: Option<usize>,
@@ -354,13 +544,83 @@ fn limit_options(
 
 fn heading(text: &'static str) -> impl IntoElement {
     div()
+        .h(px(HEADING_HEIGHT))
+        .flex_none()
         .px_2()
         .pt_1()
         .child(Label::new(text).size(LabelSize::XSmall).color(Color::Muted))
 }
 
 fn separator() -> impl IntoElement {
-    div().my_1().h(px(1.)).bg(color(style::BORDER_VARIANT))
+    div()
+        .h(px(SEPARATOR_HEIGHT))
+        .flex_none()
+        .flex()
+        .items_center()
+        .child(div().w_full().h(px(1.)).bg(color(style::BORDER_VARIANT)))
+}
+
+fn muted(id: &'static str, text: &'static str) -> impl IntoElement {
+    div()
+        .debug_selector(move || id.to_owned())
+        .h(px(ROW_HEIGHT))
+        .px_2()
+        .flex()
+        .items_center()
+        .child(
+            Label::new(text)
+                .size(LabelSize::Small)
+                .color(Color::Disabled),
+        )
+}
+
+fn submenu_panel(submenu: FilterSubmenu) -> Stateful<Div> {
+    let id = submenu.panel();
+    v_flex()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .occlude()
+        .p_1()
+        .min_w(px(160.))
+        .rounded_md()
+        .bg(color(style::ELEMENT_BACKGROUND))
+        .border_1()
+        .border_color(color(style::BORDER_VARIANT))
+}
+
+/// A row that opens a submenu: its label, the choice in effect in gray and the ›.
+fn submenu_row(
+    submenu: FilterSubmenu,
+    label: &'static str,
+    value: Option<String>,
+    open: bool,
+) -> Stateful<Div> {
+    let id = submenu.selector();
+    h_flex()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .h(px(ROW_HEIGHT))
+        .flex_none()
+        .px_2()
+        .gap_2()
+        .justify_between()
+        .rounded_sm()
+        .cursor_pointer()
+        .when(open, |row| row.bg(color(style::ROW_HOVER)))
+        .hover(|row| row.bg(color(style::ROW_HOVER)))
+        .child(Label::new(label).size(LabelSize::Small))
+        .child(
+            h_flex()
+                .gap_1()
+                .when_some(value, |this, value| {
+                    this.child(Label::new(value).size(LabelSize::Small).color(Color::Muted))
+                })
+                .child(
+                    Icon::new(IconName::ChevronRight)
+                        .size(IconSize::XSmall)
+                        .color(Color::Muted),
+                ),
+        )
 }
 
 /// A choice of the menu, with a check on the one in effect.
@@ -373,8 +633,9 @@ fn option(id: String, label: impl Into<SharedString>, checked: bool) -> Stateful
     h_flex()
         .id(SharedString::from(id))
         .debug_selector(move || selector)
+        .h(px(ROW_HEIGHT))
+        .flex_none()
         .px_2()
-        .py_0p5()
         .gap_2()
         .justify_between()
         .rounded_sm()

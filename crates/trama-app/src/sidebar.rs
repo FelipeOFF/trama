@@ -65,6 +65,7 @@ pub use context_menu::{
     CHOOSING_TAG, CopyOption, DELETE_MESSAGE, DELETE_WITH_FOLDER_MESSAGE, Dialog, GENERATING_TITLE,
     MenuItem, SUBTHREAD_DELETE_MESSAGE, UNMERGED_DELETE_MESSAGE,
 };
+pub use filter::{FilterMenuItem, FilterSubmenu, NO_VISIBLE_PROJECTS};
 pub use projects::{ALL_PROJECTS_REMOVED, ListActions};
 pub use subagents::{QUEUED, STOPPED_BEFORE_RESULT};
 pub use tags::{DELETE_TAG_MESSAGE, NO_TAGS};
@@ -143,8 +144,8 @@ pub enum Row {
 enum HeaderMenu {
     /// The "New Thread" menu of the section (`projects` or `threads`).
     NewThread(&'static str),
-    /// "Filter Threads" (#144).
-    Filter,
+    /// "Filter Threads" (#144), with its open submenu (#172).
+    Filter(Option<FilterSubmenu>),
     /// The "…" of Pinned or Archive (#160).
     Actions(ListActions),
 }

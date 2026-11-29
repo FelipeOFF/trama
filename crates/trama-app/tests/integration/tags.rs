@@ -294,6 +294,7 @@ fn the_tag_filter_shows_matching_threads_and_persists(cx: &mut gpui::TestAppCont
     let header = bounds(cx, "section-projects".to_owned()).center();
     cx.simulate_mouse_move(header, None, Modifiers::none());
     click(cx, "thread-list-filter");
+    click(cx, "filter-tags");
     click(cx, &format!("filter-tag-{}", parser.id));
 
     until(cx, |cx| !shows(cx, format!("thread-{untagged}")));
