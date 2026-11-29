@@ -292,6 +292,7 @@ pub struct ThreadStore {
     host: Arc<Host>,
     thread: ThreadId,
     recorded: Vec<TurnRecord>,
+    rail_messages: HashMap<MessageId, (usize, usize)>,
     queue: Vec<QueuedMessage>,
     place: Option<Place>,
     /// The thread this one is a fork of (#142), once read.
@@ -411,6 +412,7 @@ impl ThreadStore {
             host,
             thread,
             recorded: Vec::new(),
+            rail_messages: HashMap::new(),
             queue: Vec::new(),
             place: None,
             fork_parent: None,
@@ -1607,6 +1609,7 @@ impl ThreadStore {
         } else {
             self.thread_model = None;
         }
+        self.index_rail_messages(&recorded);
         self.recorded = recorded;
         self.queue = queue;
         self.loaded = true;

@@ -282,6 +282,7 @@ pub use skills::{
     DIRECTORIES_SETTING as SKILL_DIRECTORIES_SETTING,
     LISTING_BUDGET_SETTING as SKILL_LISTING_BUDGET_SETTING,
 };
+pub use state_block::is_context_notice;
 pub use stop_hook::MAX_STOP_CONTINUATIONS_SETTING;
 pub use terminals::{
     LocalPty, PtyChannels, PtyCommand, PtyHost, PtyInput, SHELL_SETTING as TERMINAL_SHELL_SETTING,

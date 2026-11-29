@@ -112,6 +112,25 @@ fn hello() -> Reply {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_standalone_run_leaves_its_turn_summary_in_the_database() {
+    let server = TestServer::start().await;
+    server.reply(hello());
+    let summary = "The user said hello, and the agent greeted them.";
+    server.summary_reply(Reply::sse(
+        message_start("msg_summary", 12) + &text_block(0, &[summary]) + &message_end("end_turn", 7),
+    ));
+    let cli = Cli::new();
+
+    let run = output(cli.trama(&server).args(["run", "--json", "Oi"])).await;
+
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    let result: Value = serde_json::from_str(&stdout(&run)).unwrap();
+    let thread = result["thread"].as_str().unwrap().parse().unwrap();
+    let transcript = cli.db().load_transcript(thread).unwrap();
+    assert_eq!(transcript.turns[0].summary.as_deref(), Some(summary));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_text_reaches_stdout_while_the_reply_is_still_arriving() {
     let server = TestServer::start().await;
     let rest = std::sync::Arc::new(tokio::sync::Notify::new());

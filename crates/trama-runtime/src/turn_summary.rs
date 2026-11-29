@@ -9,10 +9,10 @@
 //! model.
 
 use std::fmt::Write as _;
-use std::path::PathBuf;
 
-use trama_core::{ContentBlock, Message, MessageId, ModelRef, Purpose, Role, ThreadId, TurnId};
-use trama_db::{Db, DbError};
+use trama_core::{
+    ContentBlock, Message, MessageId, ModelRef, Purpose, Role, ThreadId, Turn, TurnId,
+};
 use trama_llm::Request;
 
 use crate::auxiliary::{self, Origin};
@@ -39,12 +39,16 @@ const INSTRUCTIONS: &str = include_str!("turn_summary/instructions.md");
 
 impl Runtime {
     /// Asks, beside the turns that follow, for the summary of the turn that just ended.
-    pub(crate) fn summarize_turn(&self, thread: ThreadId, turn: TurnId) {
+    pub(crate) fn summarize_turn(&self, turn: &Turn) {
+        if !turn.state.is_final() {
+            return;
+        }
+        let (thread, id, sent) = (turn.thread_id, turn.id, turn.model.clone());
         let inner = std::sync::Arc::clone(&self.inner);
         self.summaries
             .spawn(self.inner.redactions(), thread, async move {
-                if let Err(error) = summarize(&inner, thread, turn).await {
-                    tracing::warn!(%thread, %turn, %error, "failed to summarize the turn");
+                if let Err(error) = summarize(&inner, thread, id, &sent).await {
+                    tracing::warn!(%thread, turn = %id, %error, "failed to summarize the turn");
                 }
             });
     }
@@ -57,15 +61,14 @@ impl Runtime {
     /// Bookmarks the person's message of the thread, or removes its bookmark (#171); a message of
     /// another thread is refused as not found. Every reader of the instance hears the change as
     /// [`InstanceEvent::ThreadChanged`].
-    pub async fn set_message_bookmarked(
+    pub async fn toggle_message_bookmark(
         &self,
         thread: ThreadId,
         message: MessageId,
-        bookmarked: bool,
     ) -> Result<(), RuntimeError> {
         self.inner
             .db
-            .run(move |db| db.set_message_bookmarked(thread, message, bookmarked))
+            .run(move |db| db.toggle_message_bookmark(thread, message))
             .await?;
         self.inner
             .events
@@ -76,27 +79,14 @@ impl Runtime {
 
 /// What the request takes from the turn.
 struct Material {
-    model: ModelRef,
-    workspace_root: Option<PathBuf>,
     request: String,
     response: String,
 }
 
-fn gather(db: &Db, thread: ThreadId, turn: TurnId) -> Result<Option<Material>, DbError> {
-    let transcript = db.load_transcript(thread)?;
-    let Some(record) = transcript
-        .turns
-        .iter()
-        .find(|record| record.turn.id == turn)
-    else {
-        return Ok(None);
-    };
+fn gather(messages: &[Message]) -> Material {
     let mut request = String::new();
     let mut response = String::new();
-    for message in &record.messages {
-        if crate::checkout_path::is_block(&message.content) {
-            continue;
-        }
+    for message in messages {
         let text = match message.role {
             Role::User => &mut request,
             Role::Assistant => &mut response,
@@ -105,34 +95,45 @@ fn gather(db: &Db, thread: ThreadId, turn: TurnId) -> Result<Option<Material>, D
         for block in &message.content {
             if let ContentBlock::Text { text: said } = block
                 && !said.trim().is_empty()
+                && !(message.role == Role::User && crate::is_context_notice(said))
             {
                 let _ = write!(text, "{}\n\n", said.trim());
             }
         }
     }
-    Ok(Some(Material {
-        model: record.turn.model.clone(),
-        workspace_root: db.workspace_root(transcript.thread.workspace_id)?,
+    Material {
         request: request.trim_end().to_owned(),
         response: response.trim_end().to_owned(),
-    }))
+    }
 }
 
-async fn summarize(inner: &Inner, thread: ThreadId, turn: TurnId) -> Result<(), RuntimeError> {
-    let Some(material) = inner.db.run(move |db| gather(db, thread, turn)).await? else {
-        return Ok(());
-    };
-    if material.request.is_empty() || material.response.is_empty() {
+async fn summarize(
+    inner: &Inner,
+    thread: ThreadId,
+    turn: TurnId,
+    sent: &ModelRef,
+) -> Result<(), RuntimeError> {
+    if sent.provider_id == crate::claude_agent::PROVIDER {
         return Ok(());
     }
-    let settings = inner.live_settings(material.workspace_root.as_deref())?;
+    let root = inner
+        .db
+        .run(move |db| db.workspace_root(db.thread(thread)?.workspace_id))
+        .await?;
+    let settings = inner.live_settings(root.as_deref())?;
     if !settings.get::<bool>(ENABLED_SETTING)?.unwrap_or(true)
-        || material.model.provider_id == crate::claude_agent::PROVIDER
-        || crate::agents::external(&settings, &material.model.provider_id)?
+        || crate::agents::external(&settings, &sent.provider_id)?
     {
         return Ok(());
     }
-    let Some(model) = choose(inner, thread, &settings, &material.model).await? else {
+    let material = inner
+        .db
+        .run(move |db| Ok(gather(&db.turn_messages(turn)?)))
+        .await?;
+    if material.request.is_empty() || material.response.is_empty() {
+        return Ok(());
+    }
+    let Some(model) = choose(inner, thread, &settings, sent).await? else {
         tracing::debug!(%thread, "no model accepts the turn summary request");
         return Ok(());
     };

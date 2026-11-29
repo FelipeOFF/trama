@@ -73,7 +73,9 @@ pub async fn run(
     let outcome = turns(runtime, turn, prepared, cancel, events, &mut current).await;
     // The last turn ends here, with its outcome or with the error that stopped it.
     crate::instance_events::turn_ended(&ended.inner, current.0, current.1).await;
-    ended.summarize_turn(current.0, current.1);
+    if let Ok(outcome) = &outcome {
+        ended.summarize_turn(&outcome.turn);
+    }
     outcome
 }
 
@@ -144,7 +146,7 @@ async fn turns(
         turn = next.turn.clone();
         prepared = prepared.reload(&inner, &turn).await?;
         crate::instance_events::turn_ended(&inner, outcome.turn.thread_id, outcome.turn.id).await;
-        runtime.summarize_turn(outcome.turn.thread_id, outcome.turn.id);
+        runtime.summarize_turn(&outcome.turn);
         stop = cancel.renew(turn.id);
         let _ = events.send(TurnEvent::NextTurn {
             ended: outcome.turn,

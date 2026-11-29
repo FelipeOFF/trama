@@ -46,6 +46,10 @@ fn a_fork_keeps_the_compactions_of_the_messages_it_copies() {
             version,
         )
         .unwrap();
+    env.db
+        .save_turn_summary(turn.id, "The parser was fixed.")
+        .unwrap();
+    env.db.toggle_message_bookmark(thread.id, prompt).unwrap();
     let before = env.db.load_transcript(thread.id).unwrap();
 
     let whole = env
@@ -61,6 +65,8 @@ fn a_fork_keeps_the_compactions_of_the_messages_it_copies() {
     let record = &copied.turns[0];
     assert_eq!(record.messages.len(), 2);
     assert_eq!(record.turn.state, before.turns[0].turn.state);
+    assert_eq!(record.summary, before.turns[0].summary);
+    assert_eq!(record.bookmarks, [record.messages[0].id]);
     assert_eq!(record.compactions.len(), 3);
     assert_eq!(record.compactions[0].through, record.messages[0].id);
     assert_eq!(record.compactions[0].thread_id, whole.id);
@@ -77,6 +83,8 @@ fn a_fork_keeps_the_compactions_of_the_messages_it_copies() {
     );
     let cut = env.db.load_transcript(only_prompt.id).unwrap();
     assert_eq!(cut.turns[0].messages.len(), 1);
+    assert_eq!(cut.turns[0].summary, None);
+    assert_eq!(cut.turns[0].bookmarks, [cut.turns[0].messages[0].id]);
     assert_eq!(
         cut.turns[0].messages[0].content,
         before.turns[0].messages[0].content

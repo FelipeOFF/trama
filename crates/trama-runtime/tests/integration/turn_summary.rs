@@ -150,7 +150,7 @@ async fn a_bookmark_of_a_message_stays_with_the_thread_until_removed() {
     let mut events = env.runtime.subscribe();
 
     env.runtime
-        .set_message_bookmarked(thread, message, true)
+        .toggle_message_bookmark(thread, message)
         .await
         .unwrap();
 
@@ -163,7 +163,7 @@ async fn a_bookmark_of_a_message_stays_with_the_thread_until_removed() {
     assert_eq!(reopened.turns[0].bookmarks, [message]);
 
     env.runtime
-        .set_message_bookmarked(thread, message, false)
+        .toggle_message_bookmark(thread, message)
         .await
         .unwrap();
 
@@ -180,11 +180,32 @@ async fn a_message_of_another_thread_cannot_be_bookmarked() {
     let second = finished_turn(&env, "Fix the lexer").await;
     let message = transcript(&env, first).await.turns[0].messages[0].id;
 
-    let refused = env
-        .runtime
-        .set_message_bookmarked(second, message, true)
-        .await;
+    let refused = env.runtime.toggle_message_bookmark(second, message).await;
 
     assert!(refused.is_err(), "{refused:?}");
     assert!(transcript(&env, first).await.turns[0].bookmarks.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn simultaneous_bookmark_clicks_each_toggle_the_message() {
+    let server = TestServer::start().await;
+    server.reply(answer("Done."));
+    let env = Env::new(&server).await;
+    let thread = finished_turn(&env, "Fix the parser").await;
+    let message = transcript(&env, thread).await.turns[0]
+        .messages
+        .iter()
+        .rev()
+        .find(|message| message.role == Role::User)
+        .unwrap()
+        .id;
+
+    let (first, second) = tokio::join!(
+        env.runtime.toggle_message_bookmark(thread, message),
+        env.runtime.toggle_message_bookmark(thread, message),
+    );
+
+    first.unwrap();
+    second.unwrap();
+    assert!(transcript(&env, thread).await.turns[0].bookmarks.is_empty());
 }

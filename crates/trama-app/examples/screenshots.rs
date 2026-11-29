@@ -2420,7 +2420,7 @@ fn rail_screen(
         };
         db.close_turn(turn.id, None, state, None, version)?;
         if index == 0 {
-            db.set_message_bookmarked(thread, message.id, true)?;
+            db.toggle_message_bookmark(thread, message.id)?;
         }
         if index == 1 {
             db.save_turn_summary(

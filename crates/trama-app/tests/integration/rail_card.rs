@@ -9,7 +9,8 @@ use gpui::{Modifiers, ScrollDelta, ScrollEvent, VisualTestContext, point, px};
 use trama_app::time_label::sent_label;
 use trama_core::{Role, Timestamp};
 
-use crate::common::{Env, PERSON, bounds, open_thread, shows, until};
+use crate::common::anthropic::{message_end, message_start, text_block};
+use crate::common::{Env, PERSON, Piece, Reply, bounds, open_thread, shows, until};
 use crate::transcript_details::{database, long_thread, record_turn, text};
 
 /// The modifier of a bookmark click: ⌘ on macOS, Ctrl elsewhere.
@@ -87,16 +88,29 @@ fn hovering_a_dash_shows_the_card_of_its_message(cx: &mut gpui::TestAppContext) 
 #[gpui::test]
 fn the_card_leaves_out_the_summary_until_the_turn_has_one(cx: &mut gpui::TestAppContext) {
     let env = Env::new();
-    let thread = long_thread(&env, ["First question"]);
+    let reply =
+        |text| message_start("msg", 12) + &text_block(0, &[text]) + &message_end("end_turn", 3);
+    env.server.reply(Reply::sse(reply("First answer")));
+    let release = std::sync::Arc::new(tokio::sync::Notify::new());
+    let summary = "The user asked a question, and the agent answered.";
+    env.server.summary_reply(
+        Reply::sse("")
+            .then(Piece::Wait(release.clone()))
+            .then(Piece::Bytes(reply(summary).into_bytes())),
+    );
+    let thread = env.answered("First question");
     let (window, cx) = env.open(cx);
-    let view = open_thread(&window, thread, cx);
+    open_thread(&window, thread, cx);
     until(cx, |cx| shows(cx, "rail-marker-0-current".to_owned()));
 
-    view.update(cx, |view, cx| view.hover_rail_marker(Some(0), cx));
+    hover(cx, "rail-marker-0-current");
 
     until(cx, |cx| shows(cx, "rail-card".to_owned()));
     assert!(shows(cx, "rail-card-prompt-First question".to_owned()));
     assert!(!shows(cx, "rail-card-summary".to_owned()));
+
+    release.notify_one();
+    until(cx, |cx| shows(cx, format!("rail-card-summary-{summary}")));
 }
 
 #[gpui::test]
@@ -142,7 +156,7 @@ fn a_bookmark_stays_when_the_thread_opens_again(cx: &mut gpui::TestAppContext) {
         .unwrap()
         .id;
     database(&env)
-        .set_message_bookmarked(thread, message, true)
+        .toggle_message_bookmark(thread, message)
         .unwrap();
     let (window, cx) = env.open(cx);
 
@@ -180,6 +194,39 @@ fn alt_scroll_jumps_from_message_to_message(cx: &mut gpui::TestAppContext) {
     alt_scroll(cx, ScrollDelta::Pixels(point(px(0.), px(-12.))));
 
     until(cx, |cx| shows(cx, "rail-marker-1-current".to_owned()));
+}
+
+#[gpui::test]
+fn alt_scroll_moves_one_marker_at_a_time_when_the_end_is_visible(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    let mut db = database(&env);
+    let thread = db
+        .create_thread(env.workspace_checkout(), Some("Short thread"))
+        .unwrap()
+        .id;
+    for prompt in ["First", "Second", "Third"] {
+        record_turn(
+            &mut db,
+            thread,
+            prompt,
+            vec![(Role::Assistant, text("Done."))],
+        );
+    }
+    drop(db);
+    let (window, cx) = env.open(cx);
+    open_thread(&window, thread, cx);
+    until(cx, |cx| shows(cx, "rail-marker-2-current".to_owned()));
+
+    let position = bounds(cx, "rail-marker-2-current".to_owned()).center();
+    cx.simulate_event(ScrollEvent {
+        position,
+        delta: ScrollDelta::Lines(point(0., 1.)),
+        modifiers: Modifiers::alt(),
+        ..ScrollEvent::default()
+    });
+    until(cx, |cx| shows(cx, "rail-marker-1-current".to_owned()));
+    alt_scroll(cx, ScrollDelta::Lines(point(0., 1.)));
+    until(cx, |cx| shows(cx, "rail-marker-0-current".to_owned()));
 }
 
 #[test]

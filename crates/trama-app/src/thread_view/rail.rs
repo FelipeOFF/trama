@@ -13,7 +13,6 @@ use gpui::{
     AnyElement, ClickEvent, Context, DispatchPhase, MouseButton, ScrollDelta, ScrollEvent, Window,
     canvas,
 };
-use trama_core::MessageId;
 use ui::Tooltip;
 use ui::prelude::*;
 
@@ -80,6 +79,12 @@ impl ThreadView {
         }
         Some(self.editor.update(cx, |editor, cx| {
             let top = editor.scroll_position(cx).y;
+            if let Some((index, jump_top)) = self.rail_jump
+                && index < messages.len()
+                && (top - jump_top).abs() <= 0.5
+            {
+                return index;
+            }
             let bottom = editor
                 .visible_line_count()
                 .map_or(top, |visible| top + visible - 1.0);
@@ -102,11 +107,13 @@ impl ThreadView {
         else {
             return;
         };
-        self.editor.update(cx, |editor, cx| {
+        let top = self.editor.update(cx, |editor, cx| {
             let mut position = editor.scroll_position(cx);
             position.y = message_row(&editor.display_snapshot(cx), message.start);
             editor.set_scroll_position(position, window, cx);
+            editor.scroll_position(cx).y
         });
+        self.rail_jump = Some((index, top));
         cx.notify();
     }
 
@@ -158,15 +165,26 @@ impl ThreadView {
             |_, _, _| {},
             move |bounds, (), window, _| {
                 window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
-                    if phase != DispatchPhase::Capture
-                        || !event.modifiers.alt
-                        || !bounds.contains(&event.position)
-                    {
+                    if phase != DispatchPhase::Capture || !bounds.contains(&event.position) {
                         return;
                     }
-                    cx.stop_propagation();
-                    view.update(cx, |this, cx| this.scroll_by_marker(event, window, cx))
-                        .ok();
+                    let handled = view.update(cx, |this, cx| {
+                        if event.modifiers.alt
+                            && this.editing.is_none()
+                            && !this.document.person.is_empty()
+                        {
+                            this.scroll_by_marker(event, window, cx);
+                            return true;
+                        }
+                        this.marker_scroll = 0.;
+                        if this.rail_jump.take().is_some() {
+                            cx.notify();
+                        }
+                        false
+                    });
+                    if matches!(handled, Ok(true)) {
+                        cx.stop_propagation();
+                    }
                 });
             },
         )
@@ -230,7 +248,7 @@ impl ThreadView {
             .rounded_sm()
             .bg(color(dash_color));
         let card = (self.rail_hover == Some(index))
-            .then(|| self.render_rail_card(start, details, &self.person));
+            .then(|| self.render_rail_card(index, details, &self.person));
         h_flex()
             .id(("user-message-marker", index))
             .relative()
@@ -249,7 +267,11 @@ impl ThreadView {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if event.modifiers().secondary(cx) {
-                    this.toggle_bookmark(message, bookmarked, cx);
+                    if let Some(message) = message {
+                        this.store.update(cx, |store, cx| {
+                            store.toggle_message_bookmark(message, cx);
+                        });
+                    }
                 } else {
                     this.jump_to_message(index, window, cx);
                 }
@@ -259,28 +281,14 @@ impl ThreadView {
             .into_any_element()
     }
 
-    fn toggle_bookmark(
-        &self,
-        message: Option<MessageId>,
-        bookmarked: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(message) = message else {
-            return;
-        };
-        self.store.update(cx, |store, cx| {
-            store.set_message_bookmarked(message, !bookmarked, cx);
-        });
-    }
-
     /// The card of a dash, left of the rail and centered on the dash, as the reference's.
     fn render_rail_card(
         &self,
-        start: usize,
-        details: Option<MessageDetails>,
+        index: usize,
+        details: Option<MessageDetails<'_>>,
         person: &SharedString,
     ) -> AnyElement {
-        let prompt = self.rail_prompt(start);
+        let prompt = self.rail_prompt(index);
         let bookmarked = details.as_ref().is_some_and(|details| details.bookmarked);
         let action = if bookmarked { "remove" } else { "bookmark" };
         let prompt_selector = format!("rail-card-prompt-{prompt}");
@@ -306,13 +314,17 @@ impl ThreadView {
                     .text_color(color(style::TEXT))
                     .child(prompt),
             );
-        if let Some(summary) = details.as_ref().and_then(|details| details.summary.clone()) {
+        if let Some(summary) = details.as_ref().and_then(|details| details.summary) {
             let selector = format!("rail-card-summary-{summary}");
             card = card.child(card_divider()).child(
                 div()
-                    .debug_selector(move || selector)
+                    .debug_selector(|| "rail-card-summary".to_owned())
                     .text_color(color(style::TEXT_MUTED))
-                    .child(summary),
+                    .child(
+                        div()
+                            .debug_selector(move || selector)
+                            .child(summary.to_owned()),
+                    ),
             );
         }
         card = card.child(card_divider()).child(
@@ -369,14 +381,9 @@ impl ThreadView {
     }
 
     /// The message, its lines joined with spaces, for the card to cut at two lines.
-    fn rail_prompt(&self, start: usize) -> String {
-        let end = self
-            .document
-            .person
-            .iter()
-            .find(|message| message.start == start)
-            .map_or(start, |message| message.end);
-        let text = self.document.text.get(start..end).unwrap_or_default();
+    fn rail_prompt(&self, index: usize) -> String {
+        let range = &self.document.person[index];
+        let text = self.document.text.get(range.clone()).unwrap_or_default();
         text.split_whitespace().collect::<Vec<_>>().join(" ")
     }
 }
@@ -396,8 +403,8 @@ fn card_row(selector: String, icon: IconName) -> Div {
 }
 
 /// The model of the message's turn, and its provider in gray, cut with "…".
-fn model_row(details: &MessageDetails) -> impl IntoElement {
-    let model = &details.model;
+fn model_row(details: &MessageDetails<'_>) -> impl IntoElement {
+    let model = details.model;
     let selector = format!(
         "rail-card-model-{}-via-{}",
         model.model_id, model.provider_id
@@ -406,7 +413,7 @@ fn model_row(details: &MessageDetails) -> impl IntoElement {
         .child(
             Label::new(model.model_id.clone())
                 .size(LabelSize::Small)
-                .flex_none(),
+                .truncate(),
         )
         .child(
             Label::new(format!("via {}", model.provider_id))

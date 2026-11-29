@@ -216,6 +216,8 @@ pub struct ThreadView {
     /// on a jump, in lines.
     rail_hover: Option<usize>,
     marker_scroll: f32,
+    /// The last jump's marker and actual scroll top, when the last message is still visible.
+    rail_jump: Option<(usize, f64)>,
     /// Who sends the thread's messages, as the card of the rail names them.
     person: SharedString,
     _subscriptions: Vec<Subscription>,
@@ -330,6 +332,7 @@ impl ThreadView {
             subagents_menu: subagents::SubagentsMenu::default(),
             rail_hover: None,
             marker_scroll: 0.,
+            rail_jump: None,
             person: crate::account::FALLBACK_NAME.into(),
             _subscriptions: subscriptions,
         };

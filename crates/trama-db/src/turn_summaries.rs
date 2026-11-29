@@ -6,7 +6,6 @@ use std::collections::HashMap;
 use rusqlite::{Transaction, params};
 use trama_core::{MessageId, ThreadId, TurnId};
 
-use crate::turns::load_message;
 use crate::{Db, DbError};
 
 impl Db {
@@ -30,34 +29,45 @@ impl Db {
         })
     }
 
-    /// Bookmarks the thread's message, or removes its bookmark; marking it twice keeps one
-    /// bookmark. A message of another thread is reported as not found.
-    pub fn set_message_bookmarked(
+    /// Toggles the bookmark of the person's message in the write transaction.
+    pub fn toggle_message_bookmark(
         &mut self,
         thread: ThreadId,
         message: MessageId,
-        bookmarked: bool,
     ) -> Result<(), DbError> {
         self.write(|tx, clock| {
-            if load_message(tx, message)?.thread_id != thread {
-                return Err(DbError::NotFound {
-                    entity: "mensagem",
-                    id: message.to_string(),
-                });
-            }
-            if bookmarked {
+            check_bookmark_message(tx, thread, message)?;
+            let removed = tx.execute(
+                "DELETE FROM message_bookmarks WHERE message_id = ?1",
+                [message.as_bytes()],
+            )?;
+            if removed == 0 {
                 tx.execute(
-                    "INSERT INTO message_bookmarks (message_id, created_at) VALUES (?1, ?2)
-                     ON CONFLICT (message_id) DO NOTHING",
+                    "INSERT INTO message_bookmarks (message_id, created_at) VALUES (?1, ?2)",
                     params![message.as_bytes(), clock.now().as_millis()],
-                )?;
-            } else {
-                tx.execute(
-                    "DELETE FROM message_bookmarks WHERE message_id = ?1",
-                    [message.as_bytes()],
                 )?;
             }
             Ok(())
+        })
+    }
+}
+
+fn check_bookmark_message(
+    tx: &Transaction<'_>,
+    thread: ThreadId,
+    message: MessageId,
+) -> Result<(), DbError> {
+    let found = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM messages WHERE id = ?1 AND thread_id = ?2 AND role = 'user')",
+        params![message.as_bytes(), thread.as_bytes()],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if found {
+        Ok(())
+    } else {
+        Err(DbError::NotFound {
+            entity: "mensagem",
+            id: message.to_string(),
         })
     }
 }

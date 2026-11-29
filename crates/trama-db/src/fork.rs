@@ -423,21 +423,23 @@ fn copy_transcript(
     )?;
     copy_compactions(tx, origin, fork)?;
     copy_tool_outputs(tx, origin, fork, turn_limit)?;
-    copy_rail_marks(tx, turn_limit)?;
+    copy_rail_marks(tx, turn_limit, seq_limit)?;
     tx.execute_batch("DROP TABLE temp.fork_ids")?;
     Ok(())
 }
 
 /// The summaries of the turns the fork copies whole and the bookmarks of the messages it copies
 /// (#171). The turn the fork cuts keeps no summary: it summed up messages the fork leaves out.
-fn copy_rail_marks(tx: &Transaction<'_>, turn_limit: i64) -> Result<(), DbError> {
+fn copy_rail_marks(tx: &Transaction<'_>, turn_limit: i64, seq_limit: i64) -> Result<(), DbError> {
     tx.execute(
         "INSERT INTO turn_summaries (turn_id, summary, created_at)
          SELECT turn.copy, summary, turn_summaries.created_at FROM turn_summaries
          JOIN turns ON turns.id = turn_summaries.turn_id
          JOIN fork_ids AS turn ON turn.original = turn_summaries.turn_id AND turn.kind = 'turn'
-         WHERE turns.turn_index < ?1",
-        [turn_limit],
+         WHERE turns.turn_index < ?1 OR NOT EXISTS (
+             SELECT 1 FROM messages WHERE messages.turn_id = turns.id AND messages.seq > ?2
+         )",
+        params![turn_limit, seq_limit],
     )?;
     tx.execute(
         "INSERT INTO message_bookmarks (message_id, created_at)

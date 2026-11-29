@@ -133,7 +133,7 @@ pub async fn run(args: RunArgs) -> u8 {
     }
 }
 
-/// Manda o prompt, mostra o desfecho do turno ou a mensagem na fila e espera o título da thread;
+/// Manda o prompt, mostra o desfecho do turno ou a mensagem na fila e espera os pedidos auxiliares;
 /// devolve o código de saída.
 async fn execute(
     mut args: RunArgs,
@@ -174,7 +174,7 @@ async fn execute(
                 Ran::Queued { message, .. } => message.thread_id,
             };
             let status = shown(output, ran, flags);
-            wait_titles(&engine, thread, &mut interrupts).await;
+            wait_auxiliary(&engine, thread, &mut interrupts).await;
             Ok(status)
         }
         Err(error) => Err(error),
@@ -228,17 +228,18 @@ fn shown(output: &mut Shown, ran: Ran, flags: QueuedFlags) -> u8 {
     }
 }
 
-/// Espera o pedido do título da thread, que corre em paralelo com o turno (H19). Um Ctrl-C para a
-/// espera, e o processo sai com o código que já tem.
-async fn wait_titles(engine: &Engine, thread: ThreadId, interrupts: &mut Interrupts) {
-    let title = async {
+/// Mantém o runtime local vivo até o título e o resumo terminarem. Um Ctrl-C interrompe a espera.
+async fn wait_auxiliary(engine: &Engine, thread: ThreadId, interrupts: &mut Interrupts) {
+    let requests = async {
         match engine {
-            Engine::Own(runtime) => runtime.wait_titles().await,
+            Engine::Own(runtime) => {
+                tokio::join!(runtime.wait_titles(), runtime.wait_turn_summaries());
+            }
             Engine::App(client) => client.wait_title(thread).await,
         }
     };
     tokio::select! {
-        () = title => {}
+        () = requests => {}
         () = interrupts.next() => {}
     }
 }

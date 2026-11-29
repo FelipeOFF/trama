@@ -16,6 +16,7 @@ use trama_core::external::{
 use trama_core::{
     ContentBlock, LandOutcome, LandReport, Message, MessageId, Reasoning, Role, TurnState,
 };
+pub(crate) use trama_runtime::is_context_notice as is_notice;
 
 /// One piece of a turn, in the order it happened.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -298,29 +299,6 @@ fn external_piece(block: &ExternalBlock) -> Option<Piece> {
         }
         _ => None,
     }
-}
-
-/// Whether a text is a notice for the agent: one `<tag>…</tag>` element, as the state blocks.
-pub(crate) fn is_notice(text: &str) -> bool {
-    let text = text.trim();
-    let Some(tag) = text
-        .strip_prefix('<')
-        .and_then(|rest| rest.split_once('>'))
-        .map(|(tag, _)| tag)
-    else {
-        return false;
-    };
-    matches!(
-        tag,
-        "checkout-path"
-            | "checkout-threads"
-            | "external-edits"
-            | "isolated-checkout"
-            | "checkout-merge"
-            | "execution-environment"
-            | "machine-load"
-            | "system-reminder"
-    ) && text.ends_with(&format!("</{tag}>"))
 }
 
 fn thinking_text(reasoning: &Reasoning) -> String {

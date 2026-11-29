@@ -999,6 +999,17 @@ impl Db {
             .map(|(transcript, ())| transcript)
     }
 
+    /// Reads the messages of one turn in order, decoding earlier content versions in memory.
+    pub fn turn_messages(&self, turn: TurnId) -> Result<Vec<Message>, DbError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {MESSAGE_COLUMNS} FROM messages WHERE turn_id = ?1 ORDER BY seq"
+        ))?;
+        statement
+            .query_map([turn.as_bytes()], read_message)?
+            .map(|row| Ok(row?.into_message()?.value))
+            .collect()
+    }
+
     /// The transcript, last measured conversation request and last manual marker in one snapshot.
     pub fn load_context_snapshot(
         &self,
