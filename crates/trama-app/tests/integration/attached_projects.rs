@@ -250,11 +250,18 @@ fn the_arrows_scroll_the_selected_project_into_view(cx: &mut gpui::TestAppContex
         .pop()
         .unwrap();
     let (window, cx) = env.open(cx);
-    open_thread(&window, thread, cx);
+    let view = open_thread(&window, thread, cx);
+    // ⌘⇧A opens the menu of the bar's button, which comes with the thread's place (#180).
+    until(cx, |cx| shows(cx, "bar-add-project".to_owned()));
 
     cx.simulate_keystrokes("cmd-shift-a");
     let last = format!("add-project-{}", bottom.name);
-    until(cx, |cx| shows(cx, last.clone()));
+    // The arrows move the menu's selection once the menu has the keyboard, which it takes when
+    // it is drawn, a frame that a loaded machine draws late (#180).
+    until(cx, |cx| {
+        shows(cx, last.clone())
+            && cx.update(|window, cx| view.read(cx).add_project_menu_focused(window, cx))
+    });
     let list = bounds(cx, "search-menu-rows".to_owned());
     assert!(bounds(cx, last.clone()).top() >= list.bottom());
 

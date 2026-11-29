@@ -125,6 +125,12 @@ impl ThreadView {
         self.add_project_menu.is_deployed()
     }
 
+    /// Whether the menu of "Add Project to Thread" has the keyboard, as it takes it once it is
+    /// drawn.
+    pub fn add_project_menu_focused(&self, window: &Window, cx: &App) -> bool {
+        self.add_project_menu.is_focused(window, cx)
+    }
+
     /// Opens or closes the menu of "Add Project to Thread" (⌘⇧A).
     pub fn toggle_add_project_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.add_project_menu.toggle(window, cx);

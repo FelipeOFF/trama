@@ -152,9 +152,33 @@ fn the_transcript_menu_creates_an_inline_terminal(cx: &mut gpui::TestAppContext)
     });
     let at = bounds(cx, "transcript-editor".to_owned()).center();
     view.update(cx, |view, cx| view.open_thread_menu(0, at, cx));
-    click(cx, "thread-menu-create-inline-terminal".to_owned());
+    // The click lands where the item was last drawn; an item that arrives late, as "Start
+    // Review" with the checkout, moves the ones below it, so the click waits for the menu to
+    // keep its place over a frame (#180).
+    let item = "thread-menu-create-inline-terminal".to_owned();
+    let mut drawn = None;
+    until(cx, |cx| {
+        let now = shows(cx, item.clone()).then(|| bounds(cx, item.clone()));
+        let settled = now.is_some() && now == drawn;
+        drawn = now;
+        settled
+    });
+    click(cx, item);
     assert!(!view.read_with(cx, |view, _| view.thread_menu_open()));
 
+    // The shell opens, or the thread says why it could not.
+    until(cx, |cx| {
+        !terminals(&view, cx).is_empty()
+            || view.read_with(cx, |view, cx| view.terminals().read(cx).error().is_some())
+    });
+    assert_eq!(
+        view.read_with(cx, |view, cx| view
+            .terminals()
+            .read(cx)
+            .error()
+            .map(str::to_owned)),
+        None
+    );
     let terminal = first_terminal(&view, cx);
     assert!(terminal.read_with(cx, |terminal, _| terminal.info().running));
 }
