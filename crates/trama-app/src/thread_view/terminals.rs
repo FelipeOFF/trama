@@ -2,20 +2,25 @@
 //! that hold them, the view's subscription to each, and the composer bar's menu of them.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use editor::display_map::{BlockContext, CustomBlockId};
 use gpui::{Entity, Focusable as _, Subscription, WeakEntity};
 use ui::prelude::*;
 use ui::{ContextMenu, PopoverMenu, PopoverMenuHandle};
 
-use super::ThreadView;
+use super::{AVATAR_SIZE, ThreadView};
+use crate::mention_picker::{EXISTING_TERMINALS, NEW_TERMINAL, TerminalChoice};
 use crate::terminal::{
-    InlineTerminal, InlineTerminalEvent, RUNNING_TERMINALS, TERMINAL_ROWS, ThreadTerminals,
+    HEADER_CENTER, InlineTerminal, InlineTerminalEvent, RUNNING_TERMINALS, Switcher, TERMINAL_ROWS,
+    ThreadTerminals,
 };
 use trama_runtime::TerminalId;
 
 /// Rows of the transcript an inline terminal takes: its screen, its header and the padding.
 pub(super) const TERMINAL_BLOCK_ROWS: u32 = TERMINAL_ROWS as u32 + 1;
+/// Rows of the transcript a folded terminal takes: its header and the padding.
+pub(super) const FOLDED_TERMINAL_BLOCK_ROWS: u32 = 2;
 
 pub(super) type TerminalBlocks = HashMap<TerminalId, (CustomBlockId, u32)>;
 
@@ -139,6 +144,8 @@ impl ThreadView {
             if self.terminals.watches(id) {
                 continue;
             }
+            let switcher = Self::terminal_switcher(cx);
+            terminal.update(cx, |terminal, _| terminal.set_switcher(switcher));
             let subscription =
                 cx.subscribe_in(
                     &terminal,
@@ -146,6 +153,11 @@ impl ThreadView {
                     |this, _, event, window, cx| match event {
                         InlineTerminalEvent::Released => {
                             window.focus(&this.editor.focus_handle(cx), cx);
+                            cx.notify();
+                        }
+                        InlineTerminalEvent::FoldChanged => {
+                            this.rendered = None;
+                            this.render_markdown(window, cx);
                             cx.notify();
                         }
                     },
@@ -313,6 +325,68 @@ impl ThreadView {
         })
     }
 
+    /// What "Switch Terminal" (⇄) of a terminal's header opens, as the reference's terminal and
+    /// project menu (`build_terminal_switcher_menu`): "New Terminal" with the thread's projects,
+    /// each opening a shell in its folder, and "Existing Terminals" with the thread's other
+    /// terminals, each brought inline with the focus.
+    fn terminal_switcher(cx: &Context<Self>) -> Switcher {
+        let view = cx.entity().downgrade();
+        Rc::new(move |current, window, cx| {
+            let (projects, terminals) = view
+                .read_with(cx, |this, cx| {
+                    let terminals: Vec<TerminalChoice> = this
+                        .terminal_choices(cx)
+                        .into_iter()
+                        .filter(|terminal| terminal.id != current)
+                        .collect();
+                    (this.project_choices(cx), terminals)
+                })
+                .unwrap_or_default();
+            let view = view.clone();
+            ContextMenu::build(window, cx, move |mut menu, _, _| {
+                menu = menu.header(NEW_TERMINAL);
+                for project in projects {
+                    let view = view.clone();
+                    let selector = format!("switch-new-terminal-{}", project.label);
+                    let label = project.label.clone();
+                    menu = menu.custom_entry(
+                        move |_, _| Self::switcher_label(selector.clone(), label.clone()),
+                        move |_, cx| {
+                            let dir = project.dir.clone();
+                            view.update(cx, |this, cx| this.open_terminal_in(dir, cx))
+                                .ok();
+                        },
+                    );
+                }
+                if !terminals.is_empty() {
+                    menu = menu.separator().header(EXISTING_TERMINALS);
+                }
+                for terminal in terminals {
+                    let view = view.clone();
+                    let id = terminal.id;
+                    let selector = format!("switch-terminal-{id}");
+                    menu = menu.custom_entry(
+                        move |_, _| Self::switcher_label(selector.clone(), terminal.label.clone()),
+                        move |window, cx| {
+                            view.update(cx, |this, cx| {
+                                this.bring_terminal_inline(id, window, cx);
+                            })
+                            .ok();
+                        },
+                    );
+                }
+                menu
+            })
+        })
+    }
+
+    fn switcher_label(selector: String, label: String) -> AnyElement {
+        div()
+            .debug_selector(move || selector)
+            .child(Label::new(label).size(LabelSize::Small))
+            .into_any_element()
+    }
+
     fn terminal_menu_label(selector: String, label: &'static str) -> AnyElement {
         div()
             .debug_selector(move || selector)
@@ -321,18 +395,25 @@ impl ThreadView {
     }
 }
 
+/// The transcript's block of an inline terminal, with the person's avatar in the gutter beside
+/// the card's header when the avatar is given.
 pub(super) fn render_terminal(
     terminal: &Entity<InlineTerminal>,
+    avatar: Option<Div>,
     cx: &mut BlockContext,
 ) -> AnyElement {
-    let line_height = cx.line_height;
+    let top = cx.line_height / 4.;
     // A fixed block takes its content's width; the terminal takes the transcript's.
     div()
+        .relative()
         .w(cx.max_width)
         .h_full()
         .pl(cx.margins.gutter.full_width())
         .pr_4()
-        .py(line_height / 4.)
+        .py(top)
+        .when_some(avatar, |block, avatar| {
+            block.child(avatar.top(top + px(HEADER_CENTER) - AVATAR_SIZE / 2.))
+        })
         .child(div().size_full().child(terminal.clone()))
         .into_any_element()
 }

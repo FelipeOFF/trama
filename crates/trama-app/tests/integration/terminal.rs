@@ -230,22 +230,6 @@ fn stop_all_terminals_ends_the_thread_shells(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
-fn stop_process_ends_one_shell(cx: &mut gpui::TestAppContext) {
-    let env = env();
-    let (_window, view, _thread, cx) = opened(&env, cx);
-    cx.simulate_input("!");
-    let terminal = first_terminal(&view, cx);
-    let id = terminal.read_with(cx, |terminal, _| terminal.id());
-
-    click(cx, format!("terminal-stop-{id}"));
-
-    until(cx, |cx| {
-        !terminal.read_with(cx, |terminal, _| terminal.info().running)
-    });
-    until(cx, |cx| shows(cx, format!("terminal-ended-{id}")));
-}
-
-#[gpui::test]
 fn the_terminal_takes_the_width_of_the_transcript(cx: &mut gpui::TestAppContext) {
     let env = env();
     let (_window, view, _thread, cx) = opened(&env, cx);
@@ -265,6 +249,31 @@ fn the_terminal_takes_the_width_of_the_transcript(cx: &mut gpui::TestAppContext)
 }
 
 #[gpui::test]
+fn a_new_terminal_opens_in_place_of_the_draft_beside_the_avatar_with_the_focus_border(
+    cx: &mut gpui::TestAppContext,
+) {
+    let env = env();
+    let (_window, view, _thread, cx) = opened(&env, cx);
+
+    cx.simulate_input("!");
+    let terminal = first_terminal(&view, cx);
+    let id = terminal.read_with(cx, |terminal, _| terminal.id());
+
+    until(cx, |cx| shows(cx, format!("terminal-focus-border-{id}")));
+    let card = bounds(cx, format!("inline-terminal-{id}"));
+    let header = bounds(cx, format!("terminal-header-controls-{id}"));
+    let avatar = bounds(cx, "composer-avatar".to_owned());
+    assert!(avatar.right() <= card.left());
+    assert!(
+        (avatar.center().y - header.center().y).abs() <= gpui::px(2.),
+        "the avatar sits beside the card's header: {avatar:?} {header:?}"
+    );
+
+    cx.simulate_keystrokes("escape");
+    until(cx, |cx| !shows(cx, format!("terminal-focus-border-{id}")));
+}
+
+#[gpui::test]
 fn a_terminal_and_avatar_stay_visible_above_a_draft_starting_with_an_attachment(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -281,9 +290,127 @@ fn a_terminal_and_avatar_stay_visible_above_a_draft_starting_with_an_attachment(
 
     let attachment = bounds(cx, "attachment".to_owned());
     let avatar = bounds(cx, "composer-avatar".to_owned());
-    assert!(avatar.right() <= attachment.left());
-    assert!((avatar.center().y - attachment.center().y).abs() <= gpui::px(1.));
-    assert!(bounds(cx, format!("inline-terminal-{id}")).bottom() <= avatar.top());
+    let card = bounds(cx, format!("inline-terminal-{id}"));
+    assert!(avatar.right() <= card.left());
+    assert!(card.top() <= avatar.top() && avatar.bottom() <= card.bottom());
+    assert!(card.bottom() <= attachment.top());
+}
+
+#[gpui::test]
+fn the_header_names_the_shell_and_its_chevron_folds_the_screen(cx: &mut gpui::TestAppContext) {
+    let env = env();
+    let (_window, view, _thread, cx) = opened(&env, cx);
+    cx.simulate_input("!");
+    let terminal = first_terminal(&view, cx);
+    let id = terminal.read_with(cx, |terminal, _| terminal.id());
+    assert_eq!(
+        terminal.read_with(cx, |terminal, _| terminal.info().title.clone()),
+        "sh"
+    );
+    let unfolded = bounds(cx, format!("inline-terminal-{id}"));
+    assert!(shows(cx, format!("terminal-{id}-row-0")));
+
+    click(cx, format!("terminal-fold-{id}"));
+
+    until(cx, |cx| !shows(cx, format!("terminal-{id}-row-0")));
+    assert!(terminal.read_with(cx, |terminal, _| terminal.folded()));
+    until(cx, |cx| {
+        bounds(cx, format!("inline-terminal-{id}")).size.height < unfolded.size.height / 2.
+    });
+
+    click(cx, format!("terminal-fold-{id}"));
+
+    until(cx, |cx| shows(cx, format!("terminal-{id}-row-0")));
+    assert!(terminal.read_with(cx, |terminal, _| terminal.info().running));
+}
+
+#[gpui::test]
+fn switch_terminal_opens_a_shell_in_a_project_or_brings_another_terminal(
+    cx: &mut gpui::TestAppContext,
+) {
+    let env = env();
+    let (_window, view, _thread, cx) = opened(&env, cx);
+    cx.simulate_input("!");
+    let first = first_terminal(&view, cx);
+    let first_id = first.read_with(cx, |terminal, _| terminal.id());
+    let project = view.read_with(cx, |view, cx| {
+        view.store()
+            .read(cx)
+            .place()
+            .and_then(|place| place.project.clone())
+            .unwrap()
+    });
+
+    click(cx, format!("terminal-switch-{first_id}"));
+    click(cx, format!("switch-new-terminal-{project}"));
+
+    until(cx, |cx| terminals(&view, cx).len() == 2);
+    let second = terminals(&view, cx).remove(1);
+    let second_id = second.read_with(cx, |terminal, _| terminal.id());
+    until(cx, |cx| {
+        cx.update(|window, cx| second.focus_handle(cx).is_focused(window))
+    });
+    assert_eq!(
+        second
+            .read_with(cx, |terminal, _| terminal.info().dir.clone())
+            .canonicalize()
+            .unwrap(),
+        env.project().canonicalize().unwrap()
+    );
+    view.update(cx, |view, cx| {
+        view.terminals().update(cx, |terminals, cx| {
+            terminals.set_background(first_id, true, cx);
+        });
+    });
+    until(cx, |cx| !shows(cx, format!("inline-terminal-{first_id}")));
+
+    click(cx, format!("terminal-switch-{second_id}"));
+    assert!(!shows(cx, format!("switch-terminal-{second_id}")));
+    click(cx, format!("switch-terminal-{first_id}"));
+
+    until(cx, |cx| shows(cx, format!("inline-terminal-{first_id}")));
+    until(cx, |cx| {
+        cx.update(|window, cx| first.focus_handle(cx).is_focused(window))
+    });
+}
+
+#[gpui::test]
+fn the_esc_badge_leaves_the_terminal_and_focuses_it_again(cx: &mut gpui::TestAppContext) {
+    let env = env();
+    let (_window, view, _thread, cx) = opened(&env, cx);
+    cx.simulate_input("!");
+    let terminal = first_terminal(&view, cx);
+    let id = terminal.read_with(cx, |terminal, _| terminal.id());
+    let focused = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| terminal.focus_handle(cx).is_focused(window))
+    };
+    assert!(focused(cx));
+
+    click(cx, format!("terminal-escape-{id}"));
+
+    assert!(!focused(cx));
+    cx.simulate_input("typed");
+    assert_eq!(view.read_with(cx, ThreadView::draft_text), "typed");
+
+    click(cx, format!("terminal-escape-{id}"));
+
+    assert!(focused(cx));
+}
+
+#[gpui::test]
+fn send_to_background_takes_the_terminal_out_of_the_transcript(cx: &mut gpui::TestAppContext) {
+    let env = env();
+    let (_window, view, thread, cx) = opened(&env, cx);
+    cx.simulate_input("!");
+    let terminal = first_terminal(&view, cx);
+    let id = terminal.read_with(cx, |terminal, _| terminal.id());
+
+    click(cx, format!("terminal-to-background-{id}"));
+
+    until(cx, |cx| !shows(cx, format!("inline-terminal-{id}")));
+    assert_eq!(env.runtime().background_terminals(thread), 1);
+    // The draft has the avatar again.
+    until(cx, |cx| shows(cx, "composer-avatar".to_owned()));
 }
 
 #[test]

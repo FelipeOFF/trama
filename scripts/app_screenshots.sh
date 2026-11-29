@@ -20,8 +20,9 @@
 # open request, a turn that finished and
 # one that failed and the fork (L59), under "All" and under "Unread", and "New Thread in" (#156):
 # the menu with the projects and "No Project", the project's menu with "New Thread in…" and the
-# empty thread it opens in the project, and the inline terminal (#146): a shell in the
-# transcript, then in the background with the composer bar's "Running Terminals" menu and the
+# empty thread it opens in the project, and the inline terminal (#146): the `@terminal:` picker
+# with the project under "New Terminal" and a shell in place of the draft, beside the avatar, with
+# its header (#174), then in the background with the composer bar's "Running Terminals" menu and the
 # count in the sidebar, and the composer's prefixes (#147, #173): the `@` picker with its
 # categories, the mentions filtered by a typed letter with the checkout's folders and files, and
 # the `/` picker with the commands and the skills, and

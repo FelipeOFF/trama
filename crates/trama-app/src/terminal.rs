@@ -14,6 +14,7 @@
 
 use std::ops::Range;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use alacritty_terminal::event::{Event as TermEvent, EventListener};
@@ -30,6 +31,7 @@ use tokio::sync::broadcast::error::RecvError;
 use trama_core::ThreadId;
 use trama_runtime::{InstanceEvent, TerminalId, TerminalInfo, TerminalSize};
 use ui::prelude::*;
+use ui::{ContextMenu, PopoverMenu};
 
 use crate::host::Host;
 use crate::style::{self, color};
@@ -46,6 +48,18 @@ const FONT_SIZE: f32 = 13.0;
 const SCREEN_PADDING: f32 = 12.0;
 /// The reference's title of the composer bar's menu of the thread's terminals.
 pub const RUNNING_TERMINALS: &str = "Running Terminals";
+/// The reference's texts of the card's header (#174).
+pub const SWITCH_TERMINAL: &str = "Switch Terminal";
+pub const SEND_TO_BACKGROUND: &str = "Send to Background";
+pub const SEND_TO_BACKGROUND_DETAIL: &str =
+    "Keep this terminal running and free the interactive slot for a new terminal.";
+pub const LEAVE_TERMINAL: &str = "Leave Terminal";
+pub const FOCUS_TERMINAL: &str = "Focus Terminal";
+/// The height of the card's header.
+const HEADER_HEIGHT: f32 = ROW_HEIGHT + 6.0;
+/// How far below the card's top the middle of its header is: the border, the padding and half
+/// the header.
+pub const HEADER_CENTER: f32 = 1.0 + 4.0 + HEADER_HEIGHT / 2.0;
 
 /// What the sidebar says of a thread with terminals in the background, as the reference's
 /// "1 background terminal running".
@@ -352,7 +366,12 @@ fn rgb_color(spec: Rgb) -> Hsla {
 pub enum InlineTerminalEvent {
     /// ⎋ with the program not owning the screen: the focus goes back to the composer.
     Released,
+    /// The screen was folded under the header or unfolded, which changes the card's height.
+    FoldChanged,
 }
+
+/// Builds the menu of "Switch Terminal" for the terminal.
+pub type Switcher = Rc<dyn Fn(TerminalId, &mut Window, &mut App) -> Entity<ContextMenu>>;
 
 /// A terminal of the thread in the app: its emulator, fed by its output, and its card.
 pub struct InlineTerminal {
@@ -360,6 +379,9 @@ pub struct InlineTerminal {
     info: TerminalInfo,
     emulator: Emulator,
     focus: FocusHandle,
+    /// Whether the card shows its header alone.
+    folded: bool,
+    switcher: Option<Switcher>,
     _output: Task<()>,
     _keys: Subscription,
 }
@@ -445,6 +467,8 @@ impl InlineTerminal {
             info,
             emulator,
             focus,
+            folded: false,
+            switcher: None,
             _output: task,
             _keys: keys,
         }
@@ -548,14 +572,12 @@ impl InlineTerminal {
         self.write(bytes.as_bytes());
     }
 
-    fn render_header(&self, cx: &Context<Self>) -> impl IntoElement {
+    /// The card's header, as the reference's: the shell's name in italics with the chevron that
+    /// folds the screen, and "Switch Terminal" (⇄) on the left; "Send to Background" and the
+    /// "esc" badge on the right.
+    fn render_header(&self, focused: bool, cx: &Context<Self>) -> impl IntoElement {
         let id = self.info.id;
         let running = self.info.running;
-        let dir = self
-            .info
-            .dir
-            .file_name()
-            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
         let status = if running {
             None
         } else {
@@ -564,10 +586,15 @@ impl InlineTerminal {
                 None => "stopped".to_owned(),
             })
         };
+        let chevron = if self.folded {
+            IconName::ChevronRight
+        } else {
+            IconName::ChevronDown
+        };
         h_flex()
             .id(SharedString::from(format!("terminal-header-{id}")))
             .debug_selector(move || format!("terminal-header-controls-{id}"))
-            .h(px(ROW_HEIGHT + 6.))
+            .h(px(HEADER_HEIGHT))
             .justify_between()
             .gap_2()
             .child(
@@ -575,27 +602,30 @@ impl InlineTerminal {
                     .gap_1p5()
                     .min_w_0()
                     .child(
-                        Icon::new(IconName::Terminal)
-                            .size(IconSize::XSmall)
-                            .color(Color::Muted),
+                        h_flex()
+                            .id(SharedString::from(format!("terminal-fold-{id}")))
+                            .debug_selector(move || format!("terminal-fold-{id}"))
+                            .gap_0p5()
+                            .cursor_pointer()
+                            .child(
+                                div()
+                                    .italic()
+                                    .text_color(color(style::TEXT_MUTED))
+                                    .whitespace_nowrap()
+                                    .child(self.info.title.clone()),
+                            )
+                            .child(
+                                Icon::new(chevron)
+                                    .size(IconSize::XSmall)
+                                    .color(Color::Muted),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.toggle_fold(cx);
+                            })),
                     )
-                    .child(
-                        div()
-                            .text_color(color(style::TEXT_MUTED))
-                            .whitespace_nowrap()
-                            .child(format!("{} — {dir}", self.info.title)),
-                    )
-                    .when(running, |this| {
-                        this.child(
-                            div()
-                                .debug_selector(move || format!("terminal-running-indicator-{id}"))
-                                .child(
-                                    Icon::new(IconName::LoadCircle)
-                                        .size(IconSize::XSmall)
-                                        .color(Color::Accent),
-                                ),
-                        )
-                    })
+                    .child(div().w_px().h(px(12.)).bg(color(style::BORDER)))
+                    .child(self.render_switcher(cx))
                     .when_some(status, |this, status| {
                         this.child(
                             div()
@@ -605,20 +635,28 @@ impl InlineTerminal {
                         )
                     }),
             )
-            .when(running, |this| {
-                this.child(
-                    h_flex()
-                        .gap_1()
-                        .child(
+            .child(
+                h_flex()
+                    .gap_1()
+                    .when(running, |this| {
+                        this.child(
                             div()
                                 .debug_selector(move || format!("terminal-to-background-{id}"))
                                 .child(
                                     IconButton::new(
                                         SharedString::from(format!("terminal-background-{id}")),
-                                        IconName::Minimize,
+                                        IconName::TerminalAlt,
                                     )
                                     .icon_size(IconSize::XSmall)
-                                    .tooltip(ui::Tooltip::text("Move to Background"))
+                                    .icon_color(Color::Muted)
+                                    .tooltip(|_, cx| {
+                                        ui::Tooltip::with_meta(
+                                            SEND_TO_BACKGROUND,
+                                            None,
+                                            SEND_TO_BACKGROUND_DETAIL,
+                                            cx,
+                                        )
+                                    })
                                     .on_click(cx.listener(
                                         |this, _, _, _| {
                                             this.host
@@ -628,26 +666,90 @@ impl InlineTerminal {
                                     )),
                                 ),
                         )
-                        .child(
-                            div()
-                                .debug_selector(move || format!("terminal-stop-{id}"))
-                                .child(
-                                    IconButton::new(
-                                        SharedString::from(format!("terminal-stop-{id}")),
-                                        IconName::Stop,
-                                    )
-                                    .icon_size(IconSize::XSmall)
-                                    .icon_color(Color::Error)
-                                    .tooltip(ui::Tooltip::text("Stop Process"))
-                                    .on_click(cx.listener(
-                                        |this, _, _, _| {
-                                            this.host.runtime().stop_terminal(this.info.id);
-                                        },
-                                    )),
-                                ),
-                        ),
-                )
-            })
+                    })
+                    .child(self.render_escape_badge(focused, cx)),
+            )
+    }
+
+    /// "Switch Terminal" (⇄): the menu of the thread's projects, to open a new terminal in one,
+    /// and of its other terminals, which the view builds.
+    fn render_switcher(&self, cx: &Context<Self>) -> AnyElement {
+        let id = self.info.id;
+        let button = IconButton::new(
+            SharedString::from(format!("terminal-switch-button-{id}")),
+            IconName::ArrowRightLeft,
+        )
+        .icon_size(IconSize::XSmall)
+        .icon_color(Color::Muted);
+        let Some(switcher) = self.switcher.clone() else {
+            return button.into_any_element();
+        };
+        let this = cx.entity().downgrade();
+        div()
+            .debug_selector(move || format!("terminal-switch-{id}"))
+            .child(
+                PopoverMenu::new(SharedString::from(format!("terminal-switch-menu-{id}")))
+                    .anchor(gpui::Anchor::TopLeft)
+                    .menu(move |window, cx| {
+                        this.upgrade()?;
+                        Some(switcher(id, window, cx))
+                    })
+                    .trigger_with_tooltip(button, ui::Tooltip::text(SWITCH_TERMINAL)),
+            )
+            .into_any_element()
+    }
+
+    /// The "esc" badge: ⎋ hands the focus back to the composer ("Leave Terminal"); a click does
+    /// the same, or gives the terminal the focus when it does not have it ("Focus Terminal").
+    fn render_escape_badge(&self, focused: bool, cx: &Context<Self>) -> impl IntoElement {
+        let id = self.info.id;
+        let tooltip = if focused {
+            LEAVE_TERMINAL
+        } else {
+            FOCUS_TERMINAL
+        };
+        div()
+            .id(SharedString::from(format!("terminal-escape-{id}")))
+            .debug_selector(move || format!("terminal-escape-{id}"))
+            .px_1()
+            .rounded_sm()
+            .bg(color(style::ELEMENT_BACKGROUND))
+            .cursor_pointer()
+            .text_size(px(10.))
+            .text_color(color(style::TEXT_MUTED))
+            .child("esc")
+            .tooltip(ui::Tooltip::text(tooltip))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    // The transcript's editor takes the focus on a press; the badge decides.
+                    cx.stop_propagation();
+                    window.prevent_default();
+                    if this.focus.is_focused(window) {
+                        cx.emit(InlineTerminalEvent::Released);
+                    } else {
+                        window.focus(&this.focus, cx);
+                    }
+                    cx.notify();
+                }),
+            )
+    }
+
+    /// Whether the card shows its header alone.
+    pub const fn folded(&self) -> bool {
+        self.folded
+    }
+
+    /// Folds the screen under the header, or unfolds it, as the reference's chevron.
+    pub fn toggle_fold(&mut self, cx: &mut Context<Self>) {
+        self.folded = !self.folded;
+        cx.emit(InlineTerminalEvent::FoldChanged);
+        cx.notify();
+    }
+
+    /// The menu "Switch Terminal" opens, which the thread's view builds.
+    pub fn set_switcher(&mut self, switcher: Switcher) {
+        self.switcher = Some(switcher);
     }
 }
 
@@ -669,6 +771,7 @@ impl Render for InlineTerminal {
             .debug_selector(move || format!("inline-terminal-{id}"))
             .track_focus(&self.focus)
             .key_context("InlineTerminal")
+            .relative()
             .size_full()
             .px(px(SCREEN_PADDING))
             .py_1()
@@ -688,51 +791,61 @@ impl Render for InlineTerminal {
                 window.focus(&this.focus, cx);
                 cx.notify();
             }))
-            .child(self.render_header(cx))
-            .child(
-                v_flex()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        canvas(
-                            move |bounds: Bounds<Pixels>, _, cx| {
-                                let width = f32::from(bounds.size.width);
-                                let columns = (width / f32::from(cell)).floor();
-                                // A width the layout has not measured yet changes nothing.
-                                if columns >= 2.0 {
-                                    #[expect(
-                                        clippy::cast_possible_truncation,
-                                        clippy::cast_sign_loss,
-                                        reason = "a positive count of cells, clamped below"
-                                    )]
-                                    let columns = columns.min(f32::from(u16::MAX)) as u16;
-                                    this.update(cx, |terminal, cx| {
-                                        terminal.resize(
-                                            TerminalSize {
-                                                columns,
-                                                rows: TERMINAL_ROWS,
-                                            },
-                                            cx,
-                                        );
-                                    })
-                                    .ok();
-                                }
-                            },
-                            |_, (), _, _| {},
-                        )
+            .when(focused, |card| {
+                card.child(
+                    div()
+                        .debug_selector(move || format!("terminal-focus-border-{id}"))
                         .absolute()
-                        .size_full(),
-                    )
-                    .children(rows.into_iter().enumerate().map(move |(index, row)| {
-                        div()
-                            .debug_selector(move || format!("terminal-{id}-row-{index}"))
-                            .h(px(ROW_HEIGHT))
-                            .whitespace_nowrap()
-                            .text_color(color(style::TEXT))
-                            .child(StyledText::new(row.text).with_highlights(row.highlights))
-                    })),
-            )
+                        .inset_0(),
+                )
+            })
+            .child(self.render_header(focused, cx))
+            .when(!self.folded, |card| {
+                card.child(
+                    v_flex()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .child(
+                            canvas(
+                                move |bounds: Bounds<Pixels>, _, cx| {
+                                    let width = f32::from(bounds.size.width);
+                                    let columns = (width / f32::from(cell)).floor();
+                                    // A width the layout has not measured yet changes nothing.
+                                    if columns >= 2.0 {
+                                        #[expect(
+                                            clippy::cast_possible_truncation,
+                                            clippy::cast_sign_loss,
+                                            reason = "a positive count of cells, clamped below"
+                                        )]
+                                        let columns = columns.min(f32::from(u16::MAX)) as u16;
+                                        this.update(cx, |terminal, cx| {
+                                            terminal.resize(
+                                                TerminalSize {
+                                                    columns,
+                                                    rows: TERMINAL_ROWS,
+                                                },
+                                                cx,
+                                            );
+                                        })
+                                        .ok();
+                                    }
+                                },
+                                |_, (), _, _| {},
+                            )
+                            .absolute()
+                            .size_full(),
+                        )
+                        .children(rows.into_iter().enumerate().map(move |(index, row)| {
+                            div()
+                                .debug_selector(move || format!("terminal-{id}-row-{index}"))
+                                .h(px(ROW_HEIGHT))
+                                .whitespace_nowrap()
+                                .text_color(color(style::TEXT))
+                                .child(StyledText::new(row.text).with_highlights(row.highlights))
+                        })),
+                )
+            })
     }
 }
 

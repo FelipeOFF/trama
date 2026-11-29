@@ -16,8 +16,9 @@
 //! request, a turn that finished and one
 //! that failed, under "All" and under "Unread"; and "New Thread in" (#156): the menu with the
 //! projects and "No Project", the project's menu with "New Thread in…" and the empty thread it
-//! opens in the project; and the inline terminal (#146): a shell in the transcript, and then in
-//! the background, with the composer bar's "Running Terminals" menu; and the composer's prefixes
+//! opens in the project; and the inline terminal (#146): the `@terminal:` picker with the
+//! project under "New Terminal" (#174), a shell in place of the draft, beside the avatar, with
+//! its header, and then in the background, with the composer bar's "Running Terminals" menu; and the composer's prefixes
 //! (#147, #173): the `@` picker with its categories, the mentions filtered by a typed letter with
 //! the folders and files of the checkout, and the `/` picker with the commands and the skills; and the Destaques (#149): the transcript's
 //! menu with "Highlight Selection", the note of a new highlight, and the right-side drawer with
@@ -74,7 +75,7 @@ use trama_db::Db;
 use trama_runtime::{Instance, Options, Prompt};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 81] = [
+const SCREENS: [&str; 82] = [
     "empty-state",
     "user-menu",
     "thread",
@@ -124,6 +125,7 @@ const SCREENS: [&str; 81] = [
     "work-in-menu",
     "empty-thread-draft",
     "empty-thread-select-all",
+    "terminal-picker",
     "inline-terminal",
     "background-terminals-menu",
     "mention-picker",
@@ -1163,9 +1165,26 @@ fn terminal_screens(
                 .cloned()
         })
     };
-    window.update(cx, |window, _, cx| {
+    // The `@terminal:` picker, as print 28 (#174): the thread's project under "New Terminal".
+    window.update(cx, |window, native, cx| {
         if let Some(view) = window.thread_view() {
-            view.update(cx, trama_app::ThreadView::open_terminal);
+            view.update(cx, |view, cx| view.set_draft("@terminal:", native, cx));
+        }
+    })?;
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            view.read(cx)
+                .picker_labels(cx)
+                .is_some_and(|labels| labels.iter().any(|label| label == "cortex"))
+        })
+    })?;
+    save(cx, window, &out.join("terminal-picker.png"))?;
+    window.update(cx, |window, native, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| {
+                view.set_draft("", native, cx);
+                view.open_terminal(cx);
+            });
         }
     })?;
     wait(cx, window, |window, cx| inline(window, cx).is_some())?;

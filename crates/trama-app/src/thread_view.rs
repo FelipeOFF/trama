@@ -88,7 +88,10 @@ pub use model_menu::{
 };
 use prefixes::PickerState;
 pub use subagents::{STOP_SUBAGENT, SUBAGENTS, subagent_icon};
-use terminals::{TERMINAL_BLOCK_ROWS, TerminalBlocks, TranscriptTerminals, render_terminal};
+use terminals::{
+    FOLDED_TERMINAL_BLOCK_ROWS, TERMINAL_BLOCK_ROWS, TerminalBlocks, TranscriptTerminals,
+    render_terminal,
+};
 pub use thread_menu::{HIGHLIGHT_NOTE_CONTEXT, START_REVIEW_DESCRIPTION};
 use thread_menu::{PendingNote, ThreadMenu};
 pub use vim_search::{PATTERN_NOT_FOUND, VIM_SEARCH_CONTEXT};
@@ -885,22 +888,30 @@ impl ThreadView {
         cx: &Context<Self>,
     ) -> Vec<(Range<usize>, BlockKind)> {
         let draft = draft_start..draft_start;
-        // The inline terminals sit below the transcript, right above the composer.
-        let mut blocks: Vec<_> = self
-            .terminals()
-            .read(cx)
-            .inline(cx)
-            .into_iter()
-            .map(|terminal| (draft.clone(), BlockKind::Terminal(terminal)))
-            .collect();
+        let mut blocks = Vec::new();
         // A blank row parts the draft from the messages above it, as a blank line parts them.
         if draft_start > 0 {
             blocks.push((draft.clone(), BlockKind::Gap));
         }
         // The composer of a subagent's thread is closed (#169): no one writes there.
-        if self.store.read(cx).subagent_parent().is_none() {
-            blocks.push((draft, BlockKind::Avatar));
+        let avatar = self.store.read(cx).subagent_parent().is_none();
+        // The inline terminals open where the draft is, as the reference's (#174): the first one
+        // takes the person's avatar beside its header, and the draft follows them.
+        let terminals = self.terminals().read(cx).inline(cx);
+        if terminals.is_empty() && avatar {
+            blocks.push((draft.clone(), BlockKind::Avatar));
         }
+        blocks.extend(terminals.into_iter().enumerate().map(|(index, terminal)| {
+            let folded = terminal.read(cx).folded();
+            (
+                draft.clone(),
+                BlockKind::Terminal {
+                    terminal,
+                    avatar: avatar && index == 0,
+                    folded,
+                },
+            )
+        }));
         blocks
     }
 
@@ -1170,8 +1181,13 @@ enum BlockKind {
     /// A drawn Mermaid diagram or formula (#148).
     Drawing(ShownDrawing),
     Transcript(Block, WeakEntity<ThreadView>, Option<Entity<RequestForm>>),
-    /// An inline terminal of the thread (#146).
-    Terminal(Entity<InlineTerminal>),
+    /// An inline terminal of the thread (#146), with the person's avatar beside its header when
+    /// it is the first one, in place of the draft (#174); a folded one shows its header alone.
+    Terminal {
+        terminal: Entity<InlineTerminal>,
+        avatar: bool,
+        folded: bool,
+    },
 }
 
 impl BlockKind {
@@ -1300,7 +1316,7 @@ fn layout_blocks(
     // The callers emit the blocks above each line before the one that replaces it.
     for (range, kind) in blocks {
         let terminal = match &kind {
-            BlockKind::Terminal(terminal) => Some(terminal.read(cx).id()),
+            BlockKind::Terminal { terminal, .. } => Some(terminal.read(cx).id()),
             _ => None,
         };
         let block = block_properties(anchors(&range), kind);
@@ -1422,10 +1438,18 @@ fn block_properties(
             1, // The editor measures the drawing and rounds its height to whole rows.
             Arc::new(move |cx: &mut BlockContext| render_drawing(&shown, cx)),
         ),
-        BlockKind::Terminal(terminal) => (
+        BlockKind::Terminal {
+            terminal,
+            avatar,
+            folded,
+        } => (
             BlockPlacement::Above(range.start),
-            TERMINAL_BLOCK_ROWS,
-            Arc::new(move |cx: &mut BlockContext| render_terminal(&terminal, cx)),
+            if folded {
+                FOLDED_TERMINAL_BLOCK_ROWS
+            } else {
+                TERMINAL_BLOCK_ROWS
+            },
+            terminal_block(terminal, avatar),
         ),
         BlockKind::Transcript(block, view, form) => (
             if block.replaces() {
@@ -1449,6 +1473,20 @@ fn block_properties(
     }
 }
 
+/// Draws an inline terminal's block, with the person's avatar in the gutter when asked.
+fn terminal_block(
+    terminal: Entity<InlineTerminal>,
+    avatar: bool,
+) -> editor::display_map::RenderBlock {
+    Arc::new(move |cx: &mut BlockContext| {
+        let avatar = avatar.then(|| {
+            let left = (cx.margins.gutter.full_width() - AVATAR_SIZE - AVATAR_GAP).max(px(0.));
+            avatar_circle("composer-avatar").left(left)
+        });
+        render_terminal(&terminal, avatar, cx)
+    })
+}
+
 /// The rows of an image under its label: none when it is folded or not loaded yet.
 const fn image_rows(hidden: bool, thumbnail: bool) -> u8 {
     match (hidden, thumbnail) {
@@ -1464,28 +1502,33 @@ fn render_avatar(selector: &'static str, cx: &mut BlockContext) -> AnyElement {
     div()
         .relative()
         .child(
-            div()
-                .debug_selector(move || selector.to_owned())
-                .absolute()
+            avatar_circle(selector)
                 .left(left)
-                .top((cx.line_height - AVATAR_SIZE) / 2.)
-                .size(AVATAR_SIZE)
-                .rounded_full()
-                .bg(color(style::ELEMENT_BACKGROUND))
-                .border_1()
-                .border_color(color(style::BORDER))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(10.))
-                .text_color(color(style::TEXT_MUTED))
-                .child(
-                    Icon::new(IconName::Person)
-                        .size(IconSize::XSmall)
-                        .color(Color::Muted),
-                ),
+                .top((cx.line_height - AVATAR_SIZE) / 2.),
         )
         .into_any_element()
+}
+
+/// The person's avatar, placed absolutely by its caller.
+fn avatar_circle(selector: &'static str) -> Div {
+    div()
+        .debug_selector(move || selector.to_owned())
+        .absolute()
+        .size(AVATAR_SIZE)
+        .rounded_full()
+        .bg(color(style::ELEMENT_BACKGROUND))
+        .border_1()
+        .border_color(color(style::BORDER))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(10.))
+        .text_color(color(style::TEXT_MUTED))
+        .child(
+            Icon::new(IconName::Person)
+                .size(IconSize::XSmall)
+                .color(Color::Muted),
+        )
 }
 
 fn render_heading(title: &SharedString, level: u8, cx: &mut BlockContext) -> AnyElement {
