@@ -13,7 +13,8 @@ use trama_core::Attachment;
 use trama_runtime::{documentation_mention, exact_file_mention, thread_mention};
 use ui::prelude::*;
 
-use super::{ThreadView, flatten};
+use super::ThreadView;
+use super::block_render::flatten;
 use crate::composer;
 use crate::mention_picker::{
     self, Category, Command, Item, MATCH_LIMIT, Picker, ProjectChoice, SkillChoice, Sources,
@@ -499,7 +500,7 @@ impl ThreadView {
     ) {
         let text = format!("@{}", category.prefix());
         let caret = range.start + text.len();
-        self.draft.update(cx, |draft, cx| {
+        self.parts.draft.update(cx, |draft, cx| {
             draft.edit([(range, text.as_str())], None, cx);
         });
         self.picker.reopen();
@@ -527,11 +528,11 @@ impl ThreadView {
             (range, format!("{text} "))
         };
         let caret = range.start + text.len();
-        self.draft.update(cx, |draft, cx| {
+        self.parts.draft.update(cx, |draft, cx| {
             draft.edit([(range, text.as_str())], None, cx);
         });
         self.put_caret_in_draft(caret, window, cx);
-        self.rendered = None;
+        self.rendered.invalidate();
         self.render_markdown(window, cx);
     }
 
@@ -553,11 +554,11 @@ impl ThreadView {
         self.replace_in_draft(range, "", window, cx);
         let caret = self.caret_in_draft(cx).unwrap_or_default();
         let start = format!("{command} ");
-        self.draft.update(cx, |draft, cx| {
+        self.parts.draft.update(cx, |draft, cx| {
             draft.edit([(0..0, start.as_str())], None, cx);
         });
         self.put_caret_in_draft(caret + start.len(), window, cx);
-        self.rendered = None;
+        self.rendered.invalidate();
         self.render_markdown(window, cx);
     }
 

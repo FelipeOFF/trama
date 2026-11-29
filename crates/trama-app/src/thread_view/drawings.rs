@@ -258,7 +258,7 @@ impl ThreadView {
                         }
                     };
                     if this.drawings.finish(&key, drawn) {
-                        this.rendered = None;
+                        this.rendered.invalidate();
                         this.render_markdown(window, cx);
                         cx.notify();
                     }
@@ -294,7 +294,7 @@ impl ThreadView {
         cx: &mut Context<Self>,
     ) {
         if self.drawings.show_source(source, occurrence, show) {
-            self.rendered = None;
+            self.rendered.invalidate();
             self.render_markdown(window, cx);
             cx.notify();
         }

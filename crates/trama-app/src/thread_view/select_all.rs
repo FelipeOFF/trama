@@ -47,7 +47,7 @@ impl ThreadView {
         if selection == entire {
             return entire;
         }
-        let draft = entire.end - self.draft.read(cx).len()..entire.end;
+        let draft = entire.end - self.parts.draft_len(cx)..entire.end;
         let document = self.shown(cx);
         let sections = markdown_sections(&document, draft.clone());
         let code = code_block_around(&snapshot.text(), sections.iter().cloned(), &selection);

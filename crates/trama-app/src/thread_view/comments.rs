@@ -8,7 +8,9 @@
 //! Once delivered, the card stays under the excerpt with the comment's chain, the agent's
 //! `<comment-reply>` answers included.
 
+use std::collections::HashSet;
 use std::ops::Range;
+use std::sync::Arc;
 
 use editor::{Editor, EditorEvent, display_map::BlockContext};
 use gpui::{
@@ -82,6 +84,26 @@ impl CommentCard {
             .as_ref()
             .map_or(0, |editor| comment_text_rows(&editor.read(cx).text(cx)));
         u32::try_from(chain + typed + 1).unwrap_or(u32::MAX)
+    }
+}
+
+/// The comment threads the store delivered last, with the ones the person hid and the one she
+/// viewed last.
+#[derive(Default)]
+pub(super) struct DeliveredComments {
+    pub(super) threads: Arc<[CommentThread]>,
+    pub(super) hidden: HashSet<String>,
+    pub(super) last_viewed: Option<String>,
+}
+
+impl DeliveredComments {
+    /// Keeps the threads the store delivers; whether they changed since the last delivery.
+    pub(super) fn deliver(&mut self, threads: &Arc<[CommentThread]>) -> bool {
+        if Arc::ptr_eq(&self.threads, threads) {
+            return false;
+        }
+        self.threads = Arc::clone(threads);
+        true
     }
 }
 
@@ -480,7 +502,7 @@ impl ThreadView {
     }
 
     fn refresh_comments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.rendered = None;
+        self.rendered.invalidate();
         self.render_markdown(window, cx);
         self.paint_highlights(cx);
         cx.notify();
@@ -880,3 +902,7 @@ pub(super) fn render_comments(
         })
         .into_any_element()
 }
+
+#[cfg(test)]
+#[path = "comments_tests.rs"]
+mod tests;

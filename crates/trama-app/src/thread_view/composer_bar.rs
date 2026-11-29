@@ -712,3 +712,88 @@ pub(super) fn provider_icon(provider: Option<&str>) -> IconName {
         _ => IconName::AcpRegistry,
     }
 }
+
+impl ThreadView {
+    pub(super) fn render_bar(&self, cx: &Context<Self>) -> impl IntoElement {
+        let store = self.store.read(cx);
+        let muted = |name| Icon::new(name).size(IconSize::Small).color(Color::Muted);
+        let place = store.place().cloned();
+        let running = store.is_running();
+        let can_send = self.can_send(cx);
+        h_flex()
+            .h(px(36.))
+            .flex_none()
+            .px_3()
+            .justify_between()
+            .border_t_1()
+            .border_color(color(style::BORDER))
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    // A thread without a project (#155) has no checkout nor branch to show.
+                    .when_some(
+                        place.and_then(|place| Some((place.project?, place.branch))),
+                        |this, (project, branch)| {
+                            this.child(
+                                self.render_checkout_chip(checkout_chip(project, branch), cx),
+                            )
+                        },
+                    )
+                    .children(self.render_attached_projects(cx))
+                    // "Add Project to Thread" (#150) also applies to a thread without a project.
+                    .child(self.render_add_project_button()),
+            )
+            .child(
+                h_flex()
+                    .gap_2p5()
+                    .child(self.render_subagents_button(cx))
+                    .child(self.render_terminals_button(cx))
+                    .child(self.render_context_ring(cx))
+                    .child(muted(IconName::Chat))
+                    .child(self.render_model_selector(cx))
+                    .when(running && can_send, |this| {
+                        this.child(
+                            div().debug_selector(|| "send-now".to_owned()).child(
+                                Button::new("send-now", "Send Now")
+                                    .size(ButtonSize::Compact)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.send_now(window, cx);
+                                    })),
+                            ),
+                        )
+                    })
+                    .child(self.render_send_button(running, can_send, cx)),
+            )
+    }
+}
+
+/// The chip of the checkout in the bar: the project and, in git, the branch.
+fn checkout_chip(project: String, branch: Option<String>) -> impl IntoElement {
+    let selector = project.clone();
+    h_flex()
+        .debug_selector(|| "bar-checkout".to_owned())
+        .gap_1p5()
+        .child(
+            Icon::new(IconName::Folder)
+                .size(IconSize::Small)
+                .color(Color::Muted),
+        )
+        .child(
+            div()
+                .debug_selector(move || format!("bar-project-{selector}"))
+                .child(Label::new(project).size(LabelSize::Small)),
+        )
+        .when_some(branch, |this, branch| {
+            let selector = branch.clone();
+            this.child(Label::new("/").size(LabelSize::Small).color(Color::Muted))
+                .child(
+                    div()
+                        .debug_selector(move || format!("bar-branch-{selector}"))
+                        .child(
+                            Label::new(branch)
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
+                        ),
+                )
+        })
+}

@@ -11,7 +11,8 @@ use editor::display_map::BlockContext;
 use gpui::{ClipboardEntry, ElementId, Image, ImageFormat, WeakEntity, img};
 use ui::prelude::*;
 
-use super::{DraftSend, ThreadView, flatten};
+use super::block_render::flatten;
+use super::{DraftSend, ThreadView};
 use crate::composer;
 use crate::composer_settings::ImageDisplay;
 
@@ -154,7 +155,7 @@ impl ThreadView {
         cx: &mut Context<Self>,
     ) {
         self.images.toggle(source, occurrence);
-        self.rendered = None;
+        self.rendered.invalidate();
         self.render_markdown(window, cx);
         cx.notify();
     }
@@ -274,7 +275,7 @@ impl ThreadView {
                     (Ok(bytes), Some(format)) => {
                         this.images
                             .insert(source, Arc::new(Image::from_bytes(format, bytes)));
-                        this.rendered = None;
+                        this.rendered.invalidate();
                         this.render_markdown(window, cx);
                         cx.notify();
                     }

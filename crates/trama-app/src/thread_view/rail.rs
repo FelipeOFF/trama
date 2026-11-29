@@ -45,6 +45,16 @@ const MARKER_SCROLL_KEY: &str = if cfg!(target_os = "macos") {
     "Alt"
 };
 
+/// The rail's state: the dash under the mouse, whose card shows (#171), the ⌥-scroll not yet
+/// spent on a jump, in lines, and the last jump's marker and actual scroll top, when the last
+/// message is still visible.
+#[derive(Default)]
+pub(super) struct RailState {
+    pub(super) hover: Option<usize>,
+    pub(super) marker_scroll: f32,
+    pub(super) jump: Option<(usize, f64)>,
+}
+
 impl ThreadView {
     /// Where each message of the person starts in the transcript, in order. While an earlier
     /// prompt is edited the transcript is split, and the rail shows nothing.
@@ -66,7 +76,7 @@ impl ThreadView {
 
     /// Opens the card of the dash, as the mouse on it does, or closes it.
     pub fn hover_rail_marker(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
-        self.rail_hover = index;
+        self.rail.hover = index;
         cx.notify();
     }
 
@@ -80,7 +90,7 @@ impl ThreadView {
         }
         Some(self.editor.update(cx, |editor, cx| {
             let top = editor.scroll_position(cx).y;
-            if let Some((index, jump_top)) = self.rail_jump
+            if let Some((index, jump_top)) = self.rail.jump
                 && index < messages.len()
                 && (top - jump_top).abs() <= 0.5
             {
@@ -114,7 +124,7 @@ impl ThreadView {
             editor.set_scroll_position(position, window, cx);
             editor.scroll_position(cx).y
         });
-        self.rail_jump = Some((index, top));
+        self.rail.jump = Some((index, top));
         cx.notify();
     }
 
@@ -130,12 +140,12 @@ impl ThreadView {
             ScrollDelta::Lines(lines) => lines.y,
             ScrollDelta::Pixels(pixels) => f32::from(pixels.y) / PIXELS_PER_LINE,
         };
-        self.marker_scroll += lines;
-        let steps = self.marker_scroll.trunc();
+        self.rail.marker_scroll += lines;
+        let steps = self.rail.marker_scroll.trunc();
         if steps == 0. {
             return;
         }
-        self.marker_scroll -= steps;
+        self.rail.marker_scroll -= steps;
         let Some(current) = self.rail_current(cx) else {
             return;
         };
@@ -177,8 +187,8 @@ impl ThreadView {
                             this.scroll_by_marker(event, window, cx);
                             return true;
                         }
-                        this.marker_scroll = 0.;
-                        if this.rail_jump.take().is_some() {
+                        this.rail.marker_scroll = 0.;
+                        if this.rail.jump.take().is_some() {
                             cx.notify();
                         }
                         false
@@ -248,7 +258,7 @@ impl ThreadView {
             .w(px(if is_current { 16. } else { 10. }))
             .rounded_sm()
             .bg(color(dash_color));
-        let card = (self.rail_hover == Some(index))
+        let card = (self.rail.hover == Some(index))
             .then(|| self.render_rail_card(index, details, &self.person));
         h_flex()
             .id(("user-message-marker", index))
@@ -259,9 +269,9 @@ impl ThreadView {
             .cursor_pointer()
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 if *hovered {
-                    this.rail_hover = Some(index);
-                } else if this.rail_hover == Some(index) {
-                    this.rail_hover = None;
+                    this.rail.hover = Some(index);
+                } else if this.rail.hover == Some(index) {
+                    this.rail.hover = None;
                 }
                 cx.notify();
             }))

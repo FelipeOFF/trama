@@ -43,7 +43,9 @@ impl ThreadView {
 
     /// The text of the prompt the person edits, as she has it now.
     pub fn edited_text(&self, cx: &App) -> Option<String> {
-        self.editing.as_ref().map(|_| self.edited.read(cx).text())
+        self.editing
+            .as_ref()
+            .map(|_| self.parts.edited.read(cx).text())
     }
 
     /// Whether the view shows the warning of an edit of an earlier prompt.
@@ -83,13 +85,15 @@ impl ThreadView {
         let selections = self.selection_offsets(cx);
         let text = self.document.text.clone();
         let range = prompt.range;
-        self.history.update(cx, |history, cx| {
+        self.parts.history.update(cx, |history, cx| {
             history.set_text(before(&text, &range), cx)
         });
         let original = text[range.clone()].to_owned();
-        self.edited
+        self.parts
+            .edited
             .update(cx, |edited, cx| edited.set_text(original.as_str(), cx));
-        self.tail
+        self.parts
+            .tail
             .update(cx, |tail, cx| tail.set_text(after(&text, &range), cx));
         self.editing = Some(Editing {
             message,
@@ -103,7 +107,7 @@ impl ThreadView {
                 selections_.select_ranges(selections);
             });
         });
-        self.rendered = None;
+        self.rendered.invalidate();
         self.render_markdown(window, cx);
         self.paint_highlights(cx);
         cx.notify();
@@ -115,10 +119,13 @@ impl ThreadView {
             return;
         };
         let text = self.document.text.clone();
-        self.history
+        self.parts
+            .history
             .update(cx, |history, cx| history.set_text(text.as_str(), cx));
-        self.edited.update(cx, |edited, cx| edited.set_text("", cx));
-        self.tail.update(cx, |tail, cx| tail.set_text("", cx));
+        self.parts
+            .edited
+            .update(cx, |edited, cx| edited.set_text("", cx));
+        self.parts.tail.update(cx, |tail, cx| tail.set_text("", cx));
         self.set_excerpts(cx);
         let at = MultiBufferOffset(editing.range.end);
         self.editor.update(cx, |editor, cx| {
@@ -126,7 +133,7 @@ impl ThreadView {
                 selections.select_ranges([at..at]);
             });
         });
-        self.rendered = None;
+        self.rendered.invalidate();
         self.render_markdown(window, cx);
         self.paint_highlights(cx);
         cx.notify();
@@ -138,7 +145,7 @@ impl ThreadView {
         let Some(editing) = &self.editing else {
             return;
         };
-        let text = self.edited.read(cx).text().trim().to_owned();
+        let text = self.parts.edited.read(cx).text().trim().to_owned();
         if text.is_empty() {
             return;
         }
@@ -217,7 +224,7 @@ impl ThreadView {
         match &self.editing {
             Some(editing) => self
                 .document
-                .with_prompt_text(&editing.range, &self.edited.read(cx).text()),
+                .with_prompt_text(&editing.range, &self.parts.edited.read(cx).text()),
             None => self.document.clone(),
         }
     }

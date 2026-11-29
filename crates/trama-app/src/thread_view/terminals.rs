@@ -158,7 +158,7 @@ impl ThreadView {
                             cx.notify();
                         }
                         InlineTerminalEvent::FoldChanged => {
-                            this.rendered = None;
+                            this.rendered.invalidate();
                             this.render_markdown(window, cx);
                             cx.notify();
                         }
@@ -167,7 +167,7 @@ impl ThreadView {
             self.terminals.watch(id, subscription);
         }
         if self.terminals.set_inline(inline) {
-            self.rendered = None;
+            self.rendered.invalidate();
             self.render_markdown(window, cx);
         }
         cx.notify();
