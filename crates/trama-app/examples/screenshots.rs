@@ -18,8 +18,8 @@
 //! projects and "No Project", the project's menu with "New Thread in…" and the empty thread it
 //! opens in the project; and the inline terminal (#146): a shell in the transcript, and then in
 //! the background, with the composer bar's "Running Terminals" menu; and the composer's prefixes
-//! (#147): the `@` picker with the checkout's files, the thread's terminals and the skills, and
-//! the `/` picker with the commands and the skills; and the Destaques (#149): the transcript's
+//! (#147, #173): the `@` picker with its categories, the mentions filtered by a typed letter with
+//! the folders and files of the checkout, and the `/` picker with the commands and the skills; and the Destaques (#149): the transcript's
 //! menu with "Highlight Selection", the note of a new highlight, and the right-side drawer with
 //! the Highlights panel, empty and then with the thread's highlights tinted in the transcript;
 //! and the filter menu as print 25 (#172): its rows with the choice in effect, and the Sort by
@@ -74,7 +74,7 @@ use trama_db::Db;
 use trama_runtime::{Instance, Options, Prompt};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 80] = [
+const SCREENS: [&str; 81] = [
     "empty-state",
     "user-menu",
     "thread",
@@ -127,6 +127,7 @@ const SCREENS: [&str; 80] = [
     "inline-terminal",
     "background-terminals-menu",
     "mention-picker",
+    "mention-typing",
     "slash-picker",
     "drawing",
     "drawing-source",
@@ -1215,6 +1216,15 @@ fn sample_skill(dir: &Path) -> Result<()> {
     for file in ["src/main.rs", "src/routes.rs", "Cargo.toml", "README.md"] {
         std::fs::write(cortex.join(file), "")?;
     }
+    // The folders of print 26 (#173), for the mentions filtered by a typed letter.
+    for name in [
+        "db", "mcp", "llm", "jev", "cli", "app", "acp", "sync", "hooks", "fuzzy", "remote",
+        "runtime",
+    ] {
+        let tests = cortex.join(format!("crates/cortex-{name}/tests"));
+        std::fs::create_dir_all(&tests)?;
+        std::fs::write(tests.join("main.rs"), "")?;
+    }
     let skill = dir.join("home/.agents/skills/release-notes");
     std::fs::create_dir_all(&skill)?;
     std::fs::write(
@@ -1224,8 +1234,8 @@ fn sample_skill(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The screenshots of the composer's prefixes (#147): the `@` picker and the `/` picker over the
-/// draft.
+/// The screenshots of the composer's prefixes (#147, #173): the `@` picker with its categories,
+/// the mentions filtered by a typed letter, as print 26, and the `/` picker over the draft.
 fn prefix_screens(
     cx: &mut VisualTestAppContext,
     window: WindowHandle<TramaWindow>,
@@ -1257,9 +1267,14 @@ fn prefix_screens(
     })?;
     draft(cx, "Check the entry point in @")?;
     wait(cx, window, |window, cx| {
-        shows(window, cx, "src/main.rs") && shows(window, cx, "/release-notes")
+        shows(window, cx, "Trama") && shows(window, cx, "Terminals")
     })?;
     save(cx, window, &out.join("mention-picker.png"))?;
+    draft(cx, "@t")?;
+    wait(cx, window, |window, cx| {
+        shows(window, cx, "crates/cortex-db/tests/")
+    })?;
+    save(cx, window, &out.join("mention-typing.png"))?;
     draft(cx, "/")?;
     wait(cx, window, |window, cx| shows(window, cx, "/release-notes"))?;
     save(cx, window, &out.join("slash-picker.png"))?;

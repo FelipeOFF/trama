@@ -220,6 +220,8 @@ pub struct ThreadView {
     rail_jump: Option<(usize, f64)>,
     /// Who sends the thread's messages, as the card of the rail names them.
     person: SharedString,
+    /// Whether the mentions list the people, which needs an account (L14, #173).
+    mention_users: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -334,6 +336,7 @@ impl ThreadView {
             marker_scroll: 0.,
             rail_jump: None,
             person: crate::account::FALLBACK_NAME.into(),
+            mention_users: false,
             _subscriptions: subscriptions,
         };
         this.sync_terminals(window, cx);

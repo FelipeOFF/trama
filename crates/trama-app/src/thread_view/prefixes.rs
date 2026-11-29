@@ -10,14 +10,14 @@ use std::ops::Range;
 
 use gpui::{AnyElement, MouseButton, ScrollHandle, Task};
 use trama_core::Attachment;
-use trama_runtime::exact_file_mention;
+use trama_runtime::{documentation_mention, exact_file_mention, thread_mention};
 use ui::prelude::*;
 
 use super::{ThreadView, flatten};
 use crate::composer;
 use crate::mention_picker::{
-    self, Command, FILE_LIMIT, Item, NO_MATCHING_MENTIONS, NO_MATCHING_SLASH_COMMANDS, Picker,
-    SkillChoice, TerminalChoice, Token, Trigger, token_at,
+    self, Category, Command, Item, MATCH_LIMIT, Picker, SkillChoice, Sources, TerminalChoice,
+    ThreadChoice, Token, token_at,
 };
 use crate::style::{self, color};
 use crate::thread_store::ThreadStoreEvent;
@@ -31,6 +31,8 @@ pub const PICKER_CONTEXT: &str = "MentionPickerOpen";
 
 /// The width of the picker's card.
 const PICKER_WIDTH: f32 = 440.0;
+/// The tallest the picker's card grows, as the reference's popover: about 16 rows, then it scrolls.
+const PICKER_MAX_HEIGHT: f32 = 392.0;
 
 /// The view's picker: the one of the word at the caret, the word whose picker the person closed,
 /// and what it reads for its items.
@@ -43,6 +45,9 @@ pub(super) struct PickerState {
     /// The skills the person can invoke, read for the current picker.
     skills: Option<Vec<SkillChoice>>,
     skills_load: Option<Task<()>>,
+    /// The threads the person can mention, read for the current picker.
+    threads: Option<Vec<ThreadChoice>>,
+    threads_load: Option<Task<()>>,
 }
 
 impl PickerState {
@@ -54,6 +59,8 @@ impl PickerState {
             file_search: None,
             skills: None,
             skills_load: None,
+            threads: None,
+            threads_load: None,
         }
     }
 
@@ -95,6 +102,8 @@ impl PickerState {
                 self.file_search = None;
                 self.skills_load = None;
                 self.skills = None;
+                self.threads_load = None;
+                self.threads = None;
             }
         }
         true
@@ -128,14 +137,48 @@ impl PickerState {
         self.skills = Some(skills);
     }
 
-    /// The mention query whose checkout files still need to be searched.
-    pub(super) fn files_to_search(&self) -> Option<String> {
+    /// The threads read for this picker, once read.
+    pub(super) fn threads(&self) -> Option<&[ThreadChoice]> {
+        self.threads.as_deref()
+    }
+
+    /// Whether the threads of this picker still need to be read.
+    pub(super) fn needs_threads(&self) -> bool {
+        self.threads_load.is_none()
+            && self
+                .open
+                .as_ref()
+                .is_some_and(|picker| mention_picker::lists_threads(&picker.token))
+    }
+
+    pub(super) fn load_threads(&mut self, task: Task<()>) {
+        self.threads_load = Some(task);
+    }
+
+    pub(super) fn set_threads(&mut self, threads: Vec<ThreadChoice>) {
+        self.threads = Some(threads);
+    }
+
+    /// The mention query whose checkout files and folders still need to be searched, and what
+    /// to search for.
+    pub(super) fn files_to_search(&self) -> Option<(String, String)> {
         let picker = self.open.as_ref()?;
         let query = &picker.token.query;
-        (picker.token.trigger == Trigger::Mention
-            && picker.files_query.as_ref() != Some(query)
-            && self.file_search.is_none())
-        .then(|| query.clone())
+        let search = mention_picker::entries_query(&picker.token)?;
+        (picker.files_query.as_ref() != Some(query) && self.file_search.is_none())
+            .then(|| (query.clone(), search.to_owned()))
+    }
+
+    /// Whether the picker still waits for what it lists: the files of its query, or the threads
+    /// or the skills it shows.
+    pub(super) fn loading(&self) -> bool {
+        let Some(picker) = &self.open else {
+            return false;
+        };
+        let files = mention_picker::entries_query(&picker.token).is_some()
+            && picker.files_query.as_ref() != Some(&picker.token.query);
+        let threads = mention_picker::lists_threads(&picker.token) && self.threads.is_none();
+        files || threads || self.skills.is_none()
     }
 
     pub(super) fn search_files(&mut self, task: Task<()>) {
@@ -164,11 +207,7 @@ impl PickerState {
                 .cast_unsigned()
         });
         picker.selected = Some(items[selected].clone());
-        let sections = 1 + items[..=selected]
-            .windows(2)
-            .filter(|pair| pair[0].section() != pair[1].section())
-            .count();
-        self.scroll.scroll_to_item(selected + sections);
+        self.scroll.scroll_to_item(selected);
         true
     }
 
@@ -180,6 +219,11 @@ impl PickerState {
         self.dismissed = Some(picker.token.range.start);
         self.file_search = None;
         true
+    }
+
+    /// Lets the picker of the word follow it again, after a category was entered on it.
+    pub(super) const fn reopen(&mut self) {
+        self.dismissed = None;
     }
 
     /// Closes the picker for its choice to be taken, and gives the word the choice replaces.
@@ -203,10 +247,16 @@ impl PickerState {
 }
 
 impl ThreadView {
-    /// The labels of the open picker's items, in order; `None` while no picker is open.
+    /// The keys of the open picker's items, in order, a file or folder by its path; `None`
+    /// while no picker is open.
     pub fn picker_labels(&self, cx: &App) -> Option<Vec<String>> {
         self.picker_items(cx)
-            .map(|items| items.iter().map(Item::label).collect())
+            .map(|items| items.iter().map(Item::key).collect())
+    }
+
+    /// Whether the mentions list the people, which needs an account (L14).
+    pub const fn set_mention_users(&mut self, users: bool) {
+        self.mention_users = users;
     }
 
     /// Whether a picker is open with an item to choose, so it takes the keys.
@@ -216,10 +266,15 @@ impl ThreadView {
 
     pub(super) fn picker_items(&self, cx: &App) -> Option<Vec<Item>> {
         let picker = self.picker.open()?;
-        let files = self.picker.files();
-        let skills = self.picker.skills().unwrap_or_default();
-        let mut items =
-            mention_picker::items(&picker.token, files, &self.terminal_choices(cx), skills);
+        let terminals = self.terminal_choices(cx);
+        let sources = Sources {
+            entries: self.picker.files(),
+            threads: self.picker.threads().unwrap_or_default(),
+            terminals: &terminals,
+            skills: self.picker.skills().unwrap_or_default(),
+            users: self.mention_users,
+        };
+        let mut items = mention_picker::items(&picker.token, sources);
         if !self.store.read(cx).can_start_review() {
             items.retain(|item| *item != Item::Command(Command::Review));
         }
@@ -280,10 +335,25 @@ impl ThreadView {
                     .ok();
                 }));
         }
-        let Some(query) = self.picker.files_to_search() else {
+        if self.picker.needs_threads() {
+            let read = self.store.read(cx).mention_threads();
+            self.picker
+                .load_threads(cx.spawn_in(window, async move |this, cx| {
+                    let read = flatten(read.await);
+                    this.update(cx, |this, cx| {
+                        this.picker.set_threads(read.unwrap_or_else(|error| {
+                            tracing::warn!(%error, "the threads could not be read");
+                            Vec::new()
+                        }));
+                        cx.notify();
+                    })
+                    .ok();
+                }));
+        }
+        let Some((query, wanted)) = self.picker.files_to_search() else {
             return;
         };
-        let search = self.store.read(cx).search_files(query.clone(), FILE_LIMIT);
+        let search = self.store.read(cx).search_entries(wanted, MATCH_LIMIT);
         self.picker
             .search_files(cx.spawn_in(window, async move |this, cx| {
                 let found = flatten(search.await);
@@ -342,16 +412,24 @@ impl ThreadView {
         self.picker.selection(self.picker_items(cx)?)
     }
 
-    /// Takes the picker's choice (`MentionPickerConfirm`): a file goes into the draft as
-    /// an exact file mention, a terminal's screen as an attachment and a skill as `/name` at the
-    /// draft's start. "New Terminal" opens a terminal, and a command runs.
+    /// Takes the picker's choice (`MentionPickerConfirm`): a category types its prefix and lists
+    /// its items; a file or folder goes into the draft as an exact file mention, a thread and
+    /// "Ask about using Trama" as their links, a terminal's screen as an attachment and a skill as
+    /// `/name` at the draft's start. "New Terminal" opens a terminal, and a command runs.
     fn confirm_picker(&mut self, item: Item, window: &mut Window, cx: &mut Context<Self>) {
         let Some(range) = self.picker.confirm() else {
             return;
         };
         match item {
-            Item::File(path) => {
+            Item::Category(category) => self.enter_category(range, category, window, cx),
+            Item::Documentation => {
+                self.replace_in_draft(range, &documentation_mention(), window, cx);
+            }
+            Item::Entry(path) => {
                 self.replace_in_draft(range, &exact_file_mention(&path), window, cx);
+            }
+            Item::Thread(thread) => {
+                self.replace_in_draft(range, &thread_mention(thread.id, &thread.title), window, cx);
             }
             Item::NewTerminal => {
                 self.replace_in_draft(range, "", window, cx);
@@ -368,6 +446,25 @@ impl ThreadView {
             }
         }
         cx.notify();
+    }
+
+    /// Types the category's prefix in place of the word, as the reference's `@file:`, and opens
+    /// the picker of its items on it.
+    fn enter_category(
+        &mut self,
+        range: Range<usize>,
+        category: Category,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = format!("@{}", category.prefix());
+        let caret = range.start + text.len();
+        self.draft.update(cx, |draft, cx| {
+            draft.edit([(range, text.as_str())], None, cx);
+        });
+        self.picker.reopen();
+        self.put_caret_in_draft(caret, window, cx);
+        self.sync_picker(window, cx);
     }
 
     /// Puts the text in place of the range of the draft, followed by a space, or takes the range
@@ -566,7 +663,7 @@ impl ThreadView {
             .debug_selector(|| "mention-picker".to_owned())
             .w(px(PICKER_WIDTH))
             .max_w_full()
-            .max_h(px(320.))
+            .max_h(px(PICKER_MAX_HEIGHT))
             .py_1()
             .rounded_md()
             .border_1()
@@ -576,15 +673,10 @@ impl ThreadView {
             .overflow_y_scroll()
             .track_scroll(self.picker.scroll());
         if items.is_empty() {
-            let loading = picker.token.trigger == Trigger::Mention
-                && picker.files_query.as_ref() != Some(&picker.token.query);
-            if loading || self.picker.skills().is_none() {
+            if self.picker.loading() {
                 return None;
             }
-            let empty = match picker.token.trigger {
-                Trigger::Mention => NO_MATCHING_MENTIONS,
-                Trigger::Slash => NO_MATCHING_SLASH_COMMANDS,
-            };
+            let empty = mention_picker::empty_text(&picker.token);
             return Some(
                 card.child(
                     div()
@@ -598,18 +690,7 @@ impl ThreadView {
         }
         let selected = picker.selected_index(&items);
         let mut card = card;
-        let mut section = None;
         for (index, item) in items.iter().enumerate() {
-            if section != Some(item.section()) {
-                section = Some(item.section());
-                card = card.child(
-                    div().px_3().pt_1().pb_0p5().child(
-                        Label::new(item.section())
-                            .size(LabelSize::XSmall)
-                            .color(Color::Muted),
-                    ),
-                );
-            }
             card = card.child(Self::render_picker_row(
                 index,
                 item,
@@ -630,12 +711,18 @@ impl ThreadView {
     ) -> AnyElement {
         let label = item.label();
         let icon = match item {
-            Item::File(_) => IconName::File,
-            Item::NewTerminal | Item::Terminal(_) => IconName::Terminal,
+            Item::Documentation => IconName::Book,
+            Item::Category(Category::Users) => IconName::Person,
+            Item::Category(Category::Threads) | Item::Thread(_) => IconName::Chat,
+            Item::Category(Category::Terminals) | Item::NewTerminal | Item::Terminal(_) => {
+                IconName::Terminal
+            }
+            Item::Entry(_) if item.is_folder() => IconName::Folder,
+            Item::Category(Category::Files) | Item::Entry(_) => IconName::File,
             Item::Skill(_) => IconName::Sparkle,
             Item::Command(_) => IconName::Slash,
         };
-        let selector = format!("mention-item-{label}");
+        let selector = format!("mention-item-{}", item.key());
         let item = item.clone();
         let token = token.clone();
         h_flex()

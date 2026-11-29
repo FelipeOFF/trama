@@ -222,6 +222,8 @@ No prompt, o `@` cita um ambiente ou um arquivo do checkout, além dos resources
 - `@x`, um caminho exato do checkout ou o final de caminho de um arquivo só, como `@guia.md` para `docs/guia.md`, vira o link `[docs/guia.md](worktree://<checkout>/docs/guia.md)`. O modelo recebe só o link, sem o conteúdo, e lê o arquivo pelas tools; um agente ACP recebe também um bloco `resource_link` com o `file://` do arquivo;
 - um `@x` que termina o caminho de vários arquivos faz o `trama run` sair com 2, sem abrir o turno, listando os cinco melhores pela busca fuzzy; um `@x` que só é parecido com um caminho fica como texto;
 - `@env:x` e `@file:x` forçam o tipo, e um forçado sem correspondência faz o `trama run` sair com 2, dizendo o tipo e o nome.
+- `@file:<pasta/>`, o caminho exato de uma pasta com a barra no fim, como o seletor do app insere uma pasta, vira o link `worktree://` da pasta;
+- o link `[título](trama://thread/<id>)` de uma thread, que o seletor do app insere, anexa à mensagem a conversa dessa thread, e o link `[Trama](trama://docs)` ("Ask about using Trama") anexa a documentação do Trama, o `README.md` e este arquivo. Os dois vão como anexos, que o modelo lê pela URI `attachment://` e que um agente ACP recebe por inteiro; uma thread que não existe vira um aviso no prompt.
 
 A busca usa um índice dos arquivos do checkout que respeita o `.gitignore`, montado em segundo plano uma vez por processo: um prompt sem `@` de arquivo não espera por ele, e um arquivo criado depois que o índice ficou pronto só entra no processo seguinte. A busca fuzzy dá peso às fronteiras de palavra dos caminhos (`/`, `_`, `-`, `.` e as maiúsculas do camelCase), sem pôr os recentes na frente.
 

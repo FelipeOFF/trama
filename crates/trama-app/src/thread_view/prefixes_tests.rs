@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
 use super::*;
+use crate::mention_picker::Trigger;
 
 fn token(draft: &str) -> Token {
     token_at(draft, draft.len()).unwrap()
@@ -9,7 +10,7 @@ fn token(draft: &str) -> Token {
 fn files(names: &[&str]) -> Vec<Item> {
     names
         .iter()
-        .map(|name| Item::File((*name).to_owned()))
+        .map(|name| Item::Entry((*name).to_owned()))
         .collect()
 }
 
@@ -70,7 +71,10 @@ fn the_files_count_only_for_the_query_they_were_searched_for() {
     assert!(!picker.set_files("a".to_owned(), || vec!["lost".to_owned()]));
     assert_eq!(picker.files_to_search(), None);
     picker.follow(token("@a"));
-    assert_eq!(picker.files_to_search().as_deref(), Some("a"));
+    assert_eq!(
+        picker.files_to_search(),
+        Some(("a".to_owned(), "a".to_owned()))
+    );
     picker.search_files(Task::ready(()));
     assert_eq!(picker.files_to_search(), None);
     assert!(picker.files().is_empty());
@@ -78,7 +82,42 @@ fn the_files_count_only_for_the_query_they_were_searched_for() {
     assert_eq!(picker.files(), ["a.rs".to_owned()]);
     picker.follow(token("@ab"));
     assert!(picker.files().is_empty());
-    assert_eq!(picker.files_to_search().as_deref(), Some("ab"));
+    assert_eq!(
+        picker.files_to_search(),
+        Some(("ab".to_owned(), "ab".to_owned()))
+    );
+}
+
+#[test]
+fn the_files_category_searches_what_follows_its_prefix_and_the_others_search_none() {
+    let mut picker = PickerState::new();
+    picker.follow(token("@file:gu"));
+    assert_eq!(
+        picker.files_to_search(),
+        Some(("file:gu".to_owned(), "gu".to_owned()))
+    );
+    picker.follow(token("x @"));
+    assert_eq!(picker.files_to_search(), None);
+    picker.follow(token("y @thread:a"));
+    assert_eq!(picker.files_to_search(), None);
+}
+
+#[test]
+fn the_picker_waits_for_the_threads_only_where_it_lists_them() {
+    let mut picker = PickerState::new();
+    assert!(!picker.loading());
+    picker.follow(token("@"));
+    picker.set_skills(Vec::new());
+    assert!(!picker.needs_threads());
+    assert!(!picker.loading());
+    picker.follow(token("@thread:"));
+    assert!(picker.needs_threads());
+    assert!(picker.loading());
+    picker.load_threads(Task::ready(()));
+    assert!(!picker.needs_threads());
+    picker.set_threads(Vec::new());
+    assert_eq!(picker.threads(), Some(&[][..]));
+    assert!(!picker.loading());
 }
 
 #[test]

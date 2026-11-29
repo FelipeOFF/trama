@@ -30,7 +30,7 @@ use trama_runtime::{
 use crate::attention::web_page;
 use crate::composer;
 use crate::host::Host;
-use crate::mention_picker::SkillChoice;
+use crate::mention_picker::{SkillChoice, ThreadChoice};
 use crate::terminal::ThreadTerminals;
 use crate::transcript::{
     Piece, SubagentCard, card_state, content_pieces, pieces, recorded_pieces, with_durations,
@@ -771,17 +771,43 @@ impl ThreadStore {
             .spawn(async move { runtime.save_image(thread, bytes, media_type).await })
     }
 
-    /// The `limit` files of the thread's checkout that best match the query, for the mentions
-    /// (#147), best first.
-    pub fn search_files(
+    /// The files and folders of the thread's checkout that best match `query`, for the mentions'
+    /// "Files & Directories" (#173); a folder's path ends with `/`.
+    pub fn search_entries(
         &self,
         query: String,
         limit: usize,
     ) -> tokio::task::JoinHandle<Result<Vec<String>, RuntimeError>> {
         let (runtime, thread) = (self.host.runtime().clone(), self.thread);
         self.host.spawn(async move {
-            let found = runtime.search_thread_files(thread, &query, limit).await?;
+            let found = runtime.search_thread_entries(thread, &query, limit).await?;
             Ok(found.into_iter().map(|found| found.path).collect())
+        })
+    }
+
+    /// The other visible threads the person can mention (#173), in the sidebar's order: the
+    /// projects' threads, then the ones without a project.
+    pub fn mention_threads(
+        &self,
+    ) -> tokio::task::JoinHandle<Result<Vec<ThreadChoice>, RuntimeError>> {
+        let (runtime, thread) = (self.host.runtime().clone(), self.thread);
+        self.host.spawn(async move {
+            let listed = runtime.instance_threads().await?;
+            Ok(listed
+                .projects
+                .iter()
+                .flat_map(|project| &project.threads)
+                .chain(&listed.threads)
+                .filter(|summary| summary.thread.id != thread)
+                .map(|summary| ThreadChoice {
+                    id: summary.thread.id,
+                    title: summary
+                        .thread
+                        .title
+                        .clone()
+                        .unwrap_or_else(|| crate::sidebar_data::UNTITLED.to_owned()),
+                })
+                .collect())
         })
     }
 
