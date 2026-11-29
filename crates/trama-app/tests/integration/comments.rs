@@ -1,7 +1,8 @@
 //! Comments on the transcript (#177), in the GPUI test context: typing on a selected excerpt, or
 //! ⌥⌘M, opens a comment under it; ⎋ cancels it, the send keys send it as a message that shows
 //! "1 comment" and the fork keys send it to a new fork; the agent's `<comment-reply>` joins the
-//! comment's card, and a thread opened again shows its comments.
+//! comment's card as it streams, a thread opened again shows its comments, and the comment not
+//! sent yet comes back with the thread (L87).
 
 // Assertions and fixture setup fail the test right away.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -10,10 +11,11 @@ use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use std::sync::Arc;
 use trama_app::{ThreadView, composer_settings, transcript::Block};
 
-use trama_core::{CommentEntry, CommentThread, Highlight, ThreadId};
+use trama_core::{CommentEntry, CommentGroup, CommentThread, Highlight, ThreadId};
 
 use crate::common::{
-    Env, PERSON, answer, bounds, document, open_thread, open_window, running, shows, until,
+    Env, PERSON, Piece, Reply, answer, anthropic, bounds, document, open_thread, open_window,
+    running, shows, until,
 };
 
 const ANSWER: &str = "The parser reads one token at a time.";
@@ -34,6 +36,18 @@ fn chains(env: &Env, thread: ThreadId) -> Vec<CommentThread> {
         .block_on(
             env.host
                 .spawn(async move { runtime.comment_threads(thread).await }),
+        )
+        .unwrap()
+        .unwrap()
+}
+
+/// The comment the thread keeps unsent, as the runtime reads it.
+fn kept(env: &Env, thread: ThreadId) -> Option<CommentGroup> {
+    let runtime = env.runtime().clone();
+    env.tokio
+        .block_on(
+            env.host
+                .spawn(async move { runtime.comment_draft(thread).await }),
         )
         .unwrap()
         .unwrap()
@@ -484,4 +498,78 @@ fn the_edit_icon_of_the_comment_being_written_goes_back_to_its_text(cx: &mut Tes
 
     until(cx, |cx| composing(&view, cx).as_deref() == Some("Why one?"));
     assert_eq!(view.read_with(cx, ThreadView::draft_text), "");
+}
+
+#[gpui::test]
+fn the_comment_not_sent_comes_back_when_the_app_opens_the_thread_again(cx: &mut TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer(ANSWER));
+    let thread = env.answered("How does the parser work?");
+    let (window, vcx) = env.open(cx);
+    let view = open_thread(&window, thread, vcx);
+    until(vcx, |cx| document(&view, cx).ends_with(ANSWER));
+    selected(&view, "one token", vcx);
+    vcx.simulate_input("Why one?");
+    until(vcx, |_| {
+        kept(&env, thread).is_some_and(|group| {
+            group.quote == "one token" && group.comments == [CommentEntry::new(PERSON, "Why one?")]
+        })
+    });
+
+    // The app opens again on the same instance, with another runtime.
+    let account = Arc::new(trama_app::LocalAccount::named(PERSON));
+    let (window, cx) = open_window(&mut vcx.cx, env.restarted_host(), account);
+    let view = open_thread(&window, thread, cx);
+
+    until(cx, |cx| composing(&view, cx).as_deref() == Some("Why one?"));
+    assert_eq!(
+        view.read_with(cx, |view, _| view.comment_quote().map(str::to_owned)),
+        Some("one token".to_owned())
+    );
+    assert!(shows(cx, "comment-card-pending".to_owned()));
+    cx.simulate_keystrokes("escape");
+    until(cx, |_| kept(&env, thread).is_none());
+}
+
+#[gpui::test]
+fn the_agents_reply_streams_into_the_comments_card(cx: &mut TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer(ANSWER));
+    let thread = env.answered("How does the parser work?");
+    let release = Arc::new(tokio::sync::Notify::new());
+    env.server.reply(
+        Reply::sse(
+            anthropic::message_start("msg_2", 12)
+                + &anthropic::text_block(
+                    0,
+                    &["<comment-reply>\n<quote>one token</quote>\nOne token"],
+                ),
+        )
+        .then(Piece::Wait(Arc::clone(&release)))
+        .then(Piece::Bytes(
+            anthropic::message_end("end_turn", 3).into_bytes(),
+        )),
+    );
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, thread, cx);
+    until(cx, |cx| document(&view, cx).ends_with(ANSWER));
+    selected(&view, "one token", cx);
+    cx.simulate_input("Why one?");
+    cx.simulate_keystrokes(composer_settings::send_keys());
+
+    until(cx, |cx| {
+        running(&view, cx)
+            && view
+                .read_with(cx, ThreadView::comment_threads)
+                .first()
+                .is_some_and(|thread| {
+                    thread.chain().get(1).map(|reply| reply.text.as_str()) == Some("One token")
+                })
+    });
+    let card = chains(&env, thread)[0].group.id.unwrap();
+    until(cx, |cx| shows(cx, format!("comment-entry-{card}-1")));
+    // A sent comment is kept no more.
+    until(cx, |_| kept(&env, thread).is_none());
+    release.notify_one();
+    until(cx, |cx| !running(&view, cx));
 }

@@ -65,7 +65,10 @@
 # filtering commands, threads and files, and in the Ask mode with the answer and the command it
 # names, and the decisions after the alpha (#180): the filter menu's Subthreads submenu with
 # "Merge" and the limit of children at 10, and the ring's menu with "Soft Compaction" on and
-# "Automatic Compaction" off in the thread, from sample data in a temporary instance (never
+# "Automatic Compaction" off in the thread, and its part 180b: the draft with the link of "Ask
+# about using Trama" to the built-in `trama-help` skill, the comment not sent that comes back when
+# the thread opens again, the agent's reply streaming into the comment's card, and the turn the
+# notice of a background command opened by itself, from sample data in a temporary instance (never
 # ~/.trama). The request comes from a turn on a local
 # fake provider, with no network.
 #

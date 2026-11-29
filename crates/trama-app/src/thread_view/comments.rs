@@ -157,6 +157,7 @@ impl ThreadView {
         let subscription = cx.subscribe_in(&editor, window, |this, _, event, window, cx| {
             if matches!(event, EditorEvent::Edited { .. }) {
                 this.resize_comment(window, cx);
+                this.keep_comment_draft(cx);
             }
         });
         window.focus(&editor.focus_handle(cx), cx);
@@ -166,7 +167,27 @@ impl ThreadView {
             rows: 0,
             _subscription: subscription,
         });
+        if !text.is_empty() {
+            self.keep_comment_draft(cx);
+        }
         self.refresh_comments(window, cx);
+    }
+
+    /// Keeps the comment being written with the thread, so it comes back when the thread opens
+    /// again (L87); a blank one is none.
+    fn keep_comment_draft(&self, cx: &mut Context<Self>) {
+        let draft = self.pending_comment.as_ref().and_then(|pending| {
+            let text = pending.editor.read(cx).text(cx);
+            (!text.trim().is_empty()).then(|| {
+                let mut group = pending.group.clone();
+                group
+                    .comments
+                    .push(CommentEntry::new(self.person.to_string(), text));
+                group
+            })
+        });
+        self.store
+            .update(cx, |store, _| store.keep_comment_draft(draft));
     }
 
     /// The comment's group for the excerpt at `selected`, with its context in the message.
@@ -339,6 +360,7 @@ impl ThreadView {
     /// ⎋ in the comment: drops it.
     pub fn cancel_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.pending_comment.take().is_some() {
+            self.keep_comment_draft(cx);
             window.focus(&self.editor.focus_handle(cx), cx);
             self.refresh_comments(window, cx);
         }
@@ -368,19 +390,22 @@ impl ThreadView {
             ));
         }
         if !recovered.is_empty() {
+            // The comment goes to the draft, so the thread keeps it no more as a comment.
+            self.keep_comment_draft(cx);
             recovered.push(self.draft_text(cx));
             self.set_draft(&recovered.join("\n\n"), window, cx);
         }
     }
 
     /// The comment's group as it goes, the comment written last; none while it is blank.
-    pub(super) fn take_comment(&mut self, cx: &App) -> Option<CommentGroup> {
+    pub(super) fn take_comment(&mut self, cx: &mut Context<Self>) -> Option<CommentGroup> {
         let pending = self.pending_comment.as_ref()?;
         let text = pending.editor.read(cx).text(cx).trim().to_owned();
         if text.is_empty() {
             return None;
         }
         let pending = self.pending_comment.take()?;
+        self.keep_comment_draft(cx);
         let mut group = pending.group;
         group
             .comments
@@ -426,6 +451,7 @@ impl ThreadView {
             note: Some(note),
         };
         self.pending_comment = None;
+        self.keep_comment_draft(cx);
         self.store
             .update(cx, |store, cx| store.add_highlight(highlight, cx));
         window.focus(&self.editor.focus_handle(cx), cx);

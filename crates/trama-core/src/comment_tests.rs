@@ -342,3 +342,60 @@ fn independently_created_comments_on_the_same_excerpt_stay_separate() {
     assert_eq!(threads[0].group, first);
     assert_eq!(threads[1].group, second);
 }
+
+#[test]
+fn a_reply_still_streaming_joins_its_chain_as_far_as_it_came() {
+    let delivered = group("beta", "About beta?");
+    let person = message(
+        Role::User,
+        vec![ContentBlock::Comments(Comments {
+            groups: vec![delivered],
+        })],
+    );
+    let threads = comment_threads(&[person]);
+    let live = MessageId::new();
+
+    let streaming = with_live_replies(
+        &threads,
+        live,
+        &["Ok.\n<comment-reply>\n<quote>beta</quote>\nBeta it\n</comm"],
+    );
+    let selector_only = with_live_replies(&threads, live, &["<comment-reply>\n<quote>be"]);
+    let closed = with_live_replies(
+        &threads,
+        live,
+        &["<comment-reply>\n<quote>beta</quote>\nBeta it is.\n</comment-reply>"],
+    );
+
+    assert_eq!(
+        streaming[0].replies,
+        vec![CommentReply {
+            message: live,
+            text: "Beta it".to_owned(),
+        }]
+    );
+    assert!(selector_only[0].replies.is_empty());
+    assert_eq!(closed[0].chain()[1].text, "Beta it is.");
+    assert!(
+        threads[0].replies.is_empty(),
+        "the recorded chains stay as they were"
+    );
+}
+
+#[test]
+fn a_live_reply_the_transcript_already_holds_is_not_shown_twice() {
+    let delivered = group("beta", "About beta?");
+    let person = message(
+        Role::User,
+        vec![ContentBlock::Comments(Comments {
+            groups: vec![delivered],
+        })],
+    );
+    let reply = "<comment-reply>\n<quote>beta</quote>\nBeta it is.\n</comment-reply>";
+    let agent = message(Role::Assistant, vec![text(reply)]);
+    let threads = comment_threads(&[person, agent]);
+
+    let shown = with_live_replies(&threads, MessageId::new(), &[reply]);
+
+    assert_eq!(shown[0].replies.len(), 1);
+}

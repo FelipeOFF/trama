@@ -37,7 +37,7 @@ pub use cache::{
 };
 pub use comment::{
     AGENT_AUTHOR, CommentEntry, CommentGroup, CommentReply, CommentThread, Comments,
-    comment_threads,
+    comment_threads, with_live_replies,
 };
 pub use compaction::{
     Compaction, CompactionContent, CompactionMethod, NativeCompaction, RemovedCall, TruncatedCall,

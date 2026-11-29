@@ -38,6 +38,8 @@ use crate::transcript::{
     Piece, SubagentCard, card_state, content_pieces, pieces, recorded_pieces, with_durations,
 };
 
+#[path = "thread_store_comment_draft.rs"]
+mod comment_draft;
 #[path = "thread_store_land.rs"]
 mod land;
 pub use land::MergeSkills;
@@ -115,6 +117,8 @@ struct Live {
     blocks: HashMap<usize, usize>,
     /// Where the current response started in `pieces`, to drop it when the request is retried.
     response_start: usize,
+    /// The message the comment replies streaming in the turn stand for, until it is recorded.
+    replies: MessageId,
 }
 
 impl Live {
@@ -128,7 +132,19 @@ impl Live {
             external: Vec::new(),
             blocks: HashMap::new(),
             response_start: 0,
+            replies: MessageId::new(),
         }
+    }
+
+    /// The texts of the agent that answer comments, as they stream.
+    fn reply_texts(&self) -> Vec<&str> {
+        self.pieces
+            .iter()
+            .filter_map(|piece| match piece {
+                Piece::Text(text) if text.contains("<comment-reply>") => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
     }
 
     fn apply(&mut self, event: TurnEvent) {
@@ -310,7 +326,12 @@ pub struct ThreadStore {
     host: Arc<Host>,
     thread: ThreadId,
     recorded: Vec<TurnRecord>,
+    /// The comment chains of the recorded transcript, and the ones shown, with the replies of the
+    /// live turn as they stream (L87).
+    recorded_comment_threads: Arc<[CommentThread]>,
     comment_threads: Arc<[CommentThread]>,
+    /// The comment the person has not sent, kept with the thread (L87).
+    comment_draft: comment_draft::CommentDraft,
     rail_messages: HashMap<MessageId, (usize, usize)>,
     queue: Vec<QueuedMessage>,
     place: Option<Place>,
@@ -424,6 +445,7 @@ impl ThreadStore {
         cx: &mut Context<Self>,
     ) -> Self {
         let events = Self::follow_instance(&host, thread, cx);
+        let host_for_draft = Arc::clone(&host);
         let terminals = {
             let host = Arc::clone(&host);
             cx.new(|cx| ThreadTerminals::new(host, thread, cx))
@@ -432,7 +454,9 @@ impl ThreadStore {
             host,
             thread,
             recorded: Vec::new(),
+            recorded_comment_threads: Arc::from([]),
             comment_threads: Arc::from([]),
+            comment_draft: comment_draft::CommentDraft::new(&host_for_draft, thread),
             rail_messages: HashMap::new(),
             queue: Vec::new(),
             place: None,
@@ -476,6 +500,7 @@ impl ThreadStore {
         this.reload(cx);
         this.load_place(cx);
         this.find_merge_skills(cx);
+        this.load_comment_draft(cx);
         this.attach(cx);
         this
     }
@@ -913,6 +938,26 @@ impl ThreadStore {
     /// messages delivered, with the agent's replies since.
     pub const fn comment_threads(&self) -> &Arc<[CommentThread]> {
         &self.comment_threads
+    }
+
+    /// The recorded chains with the replies of the live turn as far as they came.
+    fn show_live_replies(&mut self) {
+        let live = self
+            .live
+            .last()
+            .filter(|_| self.is_running())
+            .map(|live| (live.replies, live.reply_texts()))
+            .filter(|(_, texts)| !texts.is_empty());
+        let shown: Arc<[CommentThread]> = match live {
+            Some((message, texts)) => {
+                trama_core::with_live_replies(&self.recorded_comment_threads, message, &texts)
+                    .into()
+            }
+            None => Arc::clone(&self.recorded_comment_threads),
+        };
+        if shown.as_ref() != self.comment_threads.as_ref() {
+            self.comment_threads = shown;
+        }
     }
 
     /// Sends the comments (#177), with the draft's text when there is one, as a message of the
@@ -1686,7 +1731,11 @@ impl ThreadStore {
                         self.stop_all();
                     }
                 } else if let Some(live) = self.live.last_mut() {
+                    let text = matches!(event, TurnEvent::Text { .. });
                     live.apply(event);
+                    if text {
+                        self.show_live_replies();
+                    }
                 }
                 if reread {
                     self.reload(cx);
@@ -1783,12 +1832,14 @@ impl ThreadStore {
         }
         self.index_rail_messages(&recorded);
         let comments = trama_core::comment_threads(recorded.iter().flat_map(|turn| &turn.messages));
-        if comments.as_slice() != self.comment_threads.as_ref() {
-            self.comment_threads = comments.into();
+        if comments.as_slice() != self.recorded_comment_threads.as_ref() {
+            self.recorded_comment_threads = comments.into();
         }
         self.recorded = recorded;
         self.queue = queue;
         self.loaded = true;
+        self.show_live_replies();
+        self.offer_comment_draft();
     }
 
     pub(crate) fn load_place(&mut self, cx: &Context<Self>) {

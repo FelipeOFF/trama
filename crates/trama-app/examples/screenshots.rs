@@ -64,7 +64,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{AppContext as _, Image, ImageFormat, VisualTestAppContext, WindowHandle, px, size};
 use serde_json::{Value, json};
-use server::{Reply, TestServer};
+use server::{Piece, Reply, TestServer};
 use trama_app::{Host, LocalAccount, TramaWindow};
 use trama_core::external::SessionId;
 use trama_core::{
@@ -75,7 +75,7 @@ use trama_db::Db;
 use trama_runtime::{Instance, Options, Prompt};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 91] = [
+const SCREENS: [&str; 94] = [
     "empty-state",
     "user-menu",
     "thread",
@@ -133,6 +133,7 @@ const SCREENS: [&str; 91] = [
     "mention-picker",
     "mention-typing",
     "slash-picker",
+    "mention-help-link",
     "drawing",
     "drawing-source",
     "drawing-invalid",
@@ -163,6 +164,8 @@ const SCREENS: [&str; 91] = [
     "subagent-thread",
     "subagents-list",
     "comment-writing",
+    "comment-draft-restored",
+    "comment-reply-streaming",
     "comment-sent",
     "command-palette",
     "command-palette-filtering",
@@ -1354,7 +1357,8 @@ fn agent_terminal_screens(
 }
 
 /// The two turns of the agent's background commands' screens (#175): the first starts a dev
-/// server and the tests in the background, and the second, once the tests ended, tells the agent.
+/// server and the tests in the background, and the second, which the notice of the tests that
+/// ended opens by itself (L86), tells the agent.
 fn agent_terminal_turns(
     host: &Arc<Host>,
     tokio: &tokio::runtime::Runtime,
@@ -1405,7 +1409,26 @@ fn agent_terminal_turns(
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    prompt("Did the tests pass?")
+    // With the thread idle, the notice opens the turn that answers by itself (L86).
+    let runtime = host.runtime().clone();
+    while !tokio.block_on(host.spawn({
+        let runtime = runtime.clone();
+        async move {
+            runtime.transcript(thread).await.is_ok_and(|transcript| {
+                transcript.turns.len() >= 2
+                    && transcript
+                        .turns
+                        .iter()
+                        .all(|record| record.turn.state.is_final())
+            })
+        }
+    }))? {
+        if Instant::now() > deadline {
+            return Err("the notice opened no turn".into());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
 }
 
 /// The agent's calls of `terminal` that start each command in the background.
@@ -1568,7 +1591,7 @@ fn prefix_screens(
                 .is_some_and(|labels| labels.iter().any(|item| item == label))
         })
     };
-    let draft = |cx: &mut VisualTestAppContext, text: &'static str| {
+    let draft = |cx: &mut VisualTestAppContext, text: &str| {
         window.update(cx, |window, native, cx| {
             if let Some(view) = window.thread_view() {
                 view.update(cx, |view, cx| view.set_draft(text, native, cx));
@@ -1598,6 +1621,18 @@ fn prefix_screens(
     draft(cx, "/")?;
     wait(cx, window, |window, cx| shows(window, cx, "/release-notes"))?;
     save(cx, window, &out.join("slash-picker.png"))?;
+    // "Ask about using Trama" points to the built-in `trama-help` skill (L85).
+    let help = format!(
+        "{} How do I change the theme?",
+        trama_runtime::documentation_mention()
+    );
+    draft(cx, &help)?;
+    wait(cx, window, |window, cx| {
+        window
+            .thread_view()
+            .is_some_and(|view| view.read(cx).draft_text(cx).contains("trama-help"))
+    })?;
+    save(cx, window, &out.join("mention-help-link.png"))?;
     draft(cx, "")?;
     Ok(())
 }
@@ -2070,16 +2105,44 @@ fn comment_screens(
         })
     })?;
     save(cx, window, &out.join("comment-writing.png"))?;
-    server.reply(answer(
+    // The comment not sent comes back when the thread opens again (L87).
+    for shown in [seeded.open, thread] {
+        show_thread(cx, window, shown)?;
+    }
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            view.read(cx).comment_text(cx).as_deref()
+                == Some("Can you answer with the exact points?")
+        })
+    })?;
+    save(cx, window, &out.join("comment-draft-restored.png"))?;
+    let (reply, release) = held_answer(
         "Sure.\n<comment-reply>\n<quote>Methodology note: I ran 3 `jg` searches[...]or the \
-         gate.</quote>\nPersistence: `trama-db`; compaction: `trama-runtime/src/compaction`; \
-         turn flow: `provider_turn`.\n</comment-reply>",
-    ));
+         gate.</quote>\nPersistence: `trama-db`; compaction:",
+        " `trama-runtime/src/compaction`; turn flow: `provider_turn`.\n</comment-reply>",
+    );
+    server.reply(reply);
     window.update(cx, |window, native, cx| {
         if let Some(view) = window.thread_view() {
             view.update(cx, |view, cx| view.send_comment(native, cx));
         }
     })?;
+    // The agent's reply joins the comment's card as it streams.
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            let view = view.read(cx);
+            view.store().read(cx).is_running()
+                && view.comment_threads(cx).iter().any(|thread| {
+                    thread
+                        .chain()
+                        .get(1)
+                        .is_some_and(|reply| reply.text.ends_with("compaction:"))
+                })
+        })
+    })?;
+    open_comments(cx, window)?;
+    save(cx, window, &out.join("comment-reply-streaming.png"))?;
+    release.notify_one();
     wait(cx, window, |window, cx| {
         window.thread_view().is_some_and(|view| {
             let view = view.read(cx);
@@ -2087,6 +2150,14 @@ fn comment_screens(
             !store.is_running() && view.document().text.ends_with("Sure.")
         })
     })?;
+    // The recorded turn lays the transcript out again; the comments open as before.
+    open_comments(cx, window)?;
+    save(cx, window, &out.join("comment-sent.png"))?;
+    Ok(())
+}
+
+/// Opens the comments of the open thread's message, when they are folded, and waits for them.
+fn open_comments(cx: &mut VisualTestAppContext, window: WindowHandle<TramaWindow>) -> Result<()> {
     window.update(cx, |window, native, cx| {
         if let Some(view) = window.thread_view() {
             view.update(cx, |view, cx| {
@@ -2095,7 +2166,9 @@ fn comment_screens(
                     .blocks
                     .iter()
                     .find_map(|placed| match &placed.block {
-                        trama_app::transcript::Block::Comments { key, .. } => Some(key.clone()),
+                        trama_app::transcript::Block::Comments {
+                            key, open: false, ..
+                        } => Some(key.clone()),
                         _ => None,
                     });
                 if let Some(key) = key {
@@ -2113,9 +2186,26 @@ fn comment_screens(
                 )
             })
         })
+    })
+}
+
+/// Opens the thread from the sidebar and waits for its transcript.
+fn show_thread(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    thread: ThreadId,
+) -> Result<()> {
+    window.update(cx, |window, _, cx| {
+        window
+            .sidebar()
+            .update(cx, |sidebar, cx| sidebar.select(thread, cx));
     })?;
-    save(cx, window, &out.join("comment-sent.png"))?;
-    Ok(())
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            let store = view.read(cx).store().read(cx);
+            store.thread() == thread && store.loaded()
+        })
+    })
 }
 
 /// The excerpts of the open thread the screenshots highlight.
@@ -2647,6 +2737,50 @@ fn inbox_screens(
 }
 
 /// A reply of the agent with the text.
+/// A reply of the agent that streams `first`, waits for the screenshot, then ends with `rest`.
+fn held_answer(first: &str, rest: &str) -> (Reply, Arc<tokio::sync::Notify>) {
+    let release = Arc::new(tokio::sync::Notify::new());
+    let message = json!({
+        "id": "msg_3", "type": "message", "role": "assistant", "content": [],
+        "model": "claude-opus-5-5", "stop_reason": null, "stop_sequence": null,
+        "usage": { "input_tokens": 12, "output_tokens": 1 },
+    });
+    let delta = |text: &str| {
+        event(
+            "content_block_delta",
+            &json!({ "type": "content_block_delta", "index": 0,
+                     "delta": { "type": "text_delta", "text": text } }),
+        )
+    };
+    let reply = Reply::sse(
+        event(
+            "message_start",
+            &json!({ "type": "message_start", "message": message }),
+        ) + &event(
+            "content_block_start",
+            &json!({ "type": "content_block_start", "index": 0,
+                     "content_block": { "type": "text", "text": "" } }),
+        ) + &delta(first),
+    )
+    .then(Piece::Wait(Arc::clone(&release)))
+    .then(Piece::Bytes(
+        (delta(rest)
+            + &event(
+                "content_block_stop",
+                &json!({ "type": "content_block_stop", "index": 0 }),
+            )
+            + &event(
+                "message_delta",
+                &json!({ "type": "message_delta",
+                         "delta": { "stop_reason": "end_turn", "stop_sequence": null },
+                         "usage": { "output_tokens": 3 } }),
+            )
+            + &event("message_stop", &json!({ "type": "message_stop" })))
+            .into_bytes(),
+    ));
+    (reply, release)
+}
+
 fn answer(text: &str) -> Reply {
     let message = json!({
         "id": "msg_2", "type": "message", "role": "assistant", "content": [],

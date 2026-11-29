@@ -250,6 +250,57 @@ pub fn comment_replies(text: &str) -> Vec<ParsedReply> {
         .collect()
 }
 
+/// The `<comment-reply>` blocks of the agent's text while it streams: the closed ones and the one
+/// still open, as far as its answer came, once its selectors are complete.
+fn streaming_replies(text: &str) -> Vec<ParsedReply> {
+    let (blocks, open) = reply_blocks(text);
+    let mut replies: Vec<ParsedReply> = blocks
+        .into_iter()
+        .map(|(_, inner)| parse_reply(&text[inner]))
+        .collect();
+    if let Some(start) = open {
+        let inner = &text[start + REPLY_OPEN.len()..];
+        // The closing tag may have arrived in part.
+        let inner = (1..REPLY_CLOSE.len())
+            .rev()
+            .find_map(|length| inner.strip_suffix(&REPLY_CLOSE[..length]))
+            .unwrap_or(inner);
+        let reply = parse_reply(inner);
+        if (reply.quote.is_some() || reply.context.is_some())
+            && !reply.text.is_empty()
+            && !reply.text.starts_with('<')
+        {
+            replies.push(reply);
+        }
+    }
+    replies
+}
+
+/// The chains with the replies of the agent's texts still streaming in the message `message`.
+///
+/// The reply still open joins as far as it came, so the transcript shows the answer as it
+/// arrives, as the reference. A reply the chain already holds, as one recorded meanwhile, joins
+/// it once.
+pub fn with_live_replies(
+    threads: &[CommentThread],
+    message: MessageId,
+    texts: &[&str],
+) -> Vec<CommentThread> {
+    let mut threads = threads.to_vec();
+    for text in texts {
+        let replies = streaming_replies(text)
+            .into_iter()
+            .filter(|reply| {
+                !threads
+                    .iter()
+                    .any(|thread| thread.replies.iter().any(|known| known.text == reply.text))
+            })
+            .collect();
+        attach_replies(&mut threads, message, replies);
+    }
+    threads
+}
+
 /// The agent's text as the transcript shows it: without its `<comment-reply>` blocks, which show
 /// in their comments' chains, nor one still streaming.
 pub fn without_replies(text: &str) -> String {

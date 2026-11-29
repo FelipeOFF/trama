@@ -9,6 +9,7 @@ mod attachments;
 mod availability;
 mod batch;
 mod children;
+mod comment_drafts;
 mod compaction;
 mod compaction_modes;
 mod compactions;
