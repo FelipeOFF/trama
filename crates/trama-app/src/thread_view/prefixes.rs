@@ -320,6 +320,8 @@ impl ThreadView {
             .read(cx)
             .all()
             .iter()
+            // The agent's background commands are not shells the person brings inline (#175).
+            .filter(|terminal| terminal.read(cx).info().agent.is_none())
             .map(|terminal| {
                 let info = terminal.read(cx).info();
                 let dir = info.dir.file_name().unwrap_or_default().to_string_lossy();

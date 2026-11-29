@@ -124,8 +124,11 @@ pub struct Inner {
     pub published: Option<Arc<crate::ipc::Published>>,
     /// How many notifications a page of the Inbox brings.
     pub inbox_page: usize,
-    /// The interactive terminals of the threads (#146).
+    /// The interactive terminals of the threads (#146), with the agent's background commands.
     pub terminals: Arc<crate::terminals::Terminals>,
+    /// Whether the agent can run commands in the background (#175): only a runtime that outlives
+    /// the turn, as the app's.
+    pub background_terminals: bool,
     /// Where "Stop Subagent" reaches the agent turns of this process (#169).
     pub subagent_stops: crate::children::SubagentStops,
 }
@@ -272,6 +275,7 @@ impl Runtime {
                 published,
                 inbox_page: options.inbox_page,
                 terminals,
+                background_terminals: options.background_terminals,
                 subagent_stops: crate::children::SubagentStops::default(),
             }),
         })

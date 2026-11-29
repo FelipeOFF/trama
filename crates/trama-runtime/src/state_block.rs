@@ -15,9 +15,11 @@ pub struct StateBlock(pub &'static str);
 /// Whether a text block is a notice for the agent rather than a prompt from the person.
 pub fn is_context_notice(text: &str) -> bool {
     let text = text.trim();
-    let Some((tag, _)) = text.strip_prefix('<').and_then(|rest| rest.split_once('>')) else {
+    let Some((opening, _)) = text.strip_prefix('<').and_then(|rest| rest.split_once('>')) else {
         return false;
     };
+    // A tag may carry attributes, as `<terminal-notification terminal_id="…">`.
+    let tag = opening.split_whitespace().next().unwrap_or_default();
     matches!(
         tag,
         "checkout-path"
@@ -28,6 +30,7 @@ pub fn is_context_notice(text: &str) -> bool {
             | "execution-environment"
             | "machine-load"
             | "system-reminder"
+            | "terminal-notification"
     ) && text.ends_with(&format!("</{tag}>"))
 }
 

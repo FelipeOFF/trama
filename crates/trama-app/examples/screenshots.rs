@@ -75,7 +75,7 @@ use trama_db::Db;
 use trama_runtime::{Instance, Options, Prompt};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 82] = [
+const SCREENS: [&str; 84] = [
     "empty-state",
     "user-menu",
     "thread",
@@ -128,6 +128,8 @@ const SCREENS: [&str; 82] = [
     "terminal-picker",
     "inline-terminal",
     "background-terminals-menu",
+    "agent-background-terminal",
+    "agent-background-terminals-menu",
     "mention-picker",
     "mention-typing",
     "slash-picker",
@@ -266,6 +268,7 @@ fn run() -> Result<()> {
     vim_screens(&mut cx, window, &out)?;
     rail_screen(&mut cx, window, &host, &seeded, &out)?;
     subagent_screens(&mut cx, window, &host, &seeded, &out)?;
+    agent_terminal_screens(&mut cx, window, &host, &tokio, &server, &out)?;
     drop(handle);
     for name in SCREENS {
         println!("{}", out.join(format!("{name}.png")).display());
@@ -1225,6 +1228,195 @@ fn terminal_screens(
     })?;
     save(cx, window, &out.join("background-terminals-menu.png"))?;
     Ok(())
+}
+
+/// The agent's background commands (#175): a turn starts a dev server and the tests in the
+/// background, the next turn tells the agent the tests exited, as "Received a terminal update"
+/// unfolded in the transcript, with the sidebar's icon counting the dev server; then the composer
+/// bar's menu with the dev server spawned by the agent.
+fn agent_terminal_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    host: &Arc<Host>,
+    tokio: &tokio::runtime::Runtime,
+    server: &TestServer,
+    out: &Path,
+) -> Result<()> {
+    let Some(thread) = window.read_with(cx, |window, cx| {
+        window
+            .thread_view()
+            .map(|view| view.read(cx).store().read(cx).thread())
+    })?
+    else {
+        return Err("no thread is open".into());
+    };
+    // The terminal of the person's screens above ends, with its menu, so the counts are the
+    // agent's.
+    host.runtime().stop_terminals(thread);
+    window.update(cx, |window, native, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| {
+                if view.terminal_menu_open() {
+                    view.toggle_terminal_menu(native, cx);
+                }
+            });
+        }
+    })?;
+    agent_terminal_turns(host, tokio, server, thread)?;
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            view.read(cx)
+                .document()
+                .text
+                .contains("Received a terminal update")
+        })
+    })?;
+    window.update(cx, |window, native, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| {
+                let key = view
+                    .document()
+                    .blocks
+                    .iter()
+                    .find_map(|placed| match &placed.block {
+                        trama_app::transcript::Block::Fold { key, label, .. }
+                            if label.contains("terminal update") =>
+                        {
+                            Some(key.clone())
+                        }
+                        _ => None,
+                    });
+                if let Some(key) = key {
+                    view.toggle_fold(&key, native, cx);
+                }
+            });
+        }
+    })?;
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            view.read(cx)
+                .document()
+                .text
+                .contains("Background terminal exited with code 0")
+        }) && window
+            .sidebar()
+            .read(cx)
+            .data()
+            .all_threads()
+            .any(|row| row.background_terminals == 1)
+    })?;
+    save(cx, window, &out.join("agent-background-terminal.png"))?;
+    window.update(cx, |window, native, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| view.toggle_terminal_menu(native, cx));
+        }
+    })?;
+    wait(cx, window, |window, cx| {
+        window
+            .thread_view()
+            .is_some_and(|view| view.read(cx).terminal_menu_open())
+    })?;
+    save(cx, window, &out.join("agent-background-terminals-menu.png"))?;
+    window.update(cx, |window, native, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| view.toggle_terminal_menu(native, cx));
+        }
+    })?;
+    Ok(())
+}
+
+/// The two turns of the agent's background commands' screens (#175): the first starts a dev
+/// server and the tests in the background, and the second, once the tests ended, tells the agent.
+fn agent_terminal_turns(
+    host: &Arc<Host>,
+    tokio: &tokio::runtime::Runtime,
+    server: &TestServer,
+    thread: trama_core::ThreadId,
+) -> Result<()> {
+    let dev =
+        r"printf 'VITE v5.4.2  ready in 312 ms\n  Local:   http://localhost:5173/\n'; sleep 3600";
+    let tests = r"sleep 2; printf 'running 42 tests\ntest result: ok. 42 passed; 0 failed\n'";
+    server.reply(background_calls(&[dev, tests]));
+    server.reply(answer(
+        "The dev server and the tests run in the background. I'll read the tests when they end.",
+    ));
+    server.reply(answer(
+        "All 42 tests passed, and the dev server is up at http://localhost:5173/.",
+    ));
+    let prompt = |text: &'static str| -> Result<()> {
+        let runtime = host.runtime().clone();
+        let sent = tokio.block_on(host.spawn(async move {
+            runtime
+                .prompt_thread(
+                    thread,
+                    Prompt::text(text).with_model(trama_runtime::ModelSpec::new(
+                        "anthropic",
+                        "claude-opus-5-5",
+                    )),
+                )
+                .await
+        }))??;
+        if let trama_runtime::Sent::Started(mut handle) = sent {
+            tokio.block_on(async { while handle.next_event().await.is_some() {} });
+        }
+        Ok(())
+    };
+    prompt("Start the dev server and run the tests")?;
+    let runtime = host.runtime().clone();
+    let agent_terminals = move || -> Vec<trama_runtime::TerminalInfo> {
+        runtime
+            .terminals(thread)
+            .into_iter()
+            .filter(|info| info.agent.is_some())
+            .collect()
+    };
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !agent_terminals().iter().any(|info| !info.running) {
+        if Instant::now() > deadline {
+            return Err("the agent's tests did not end".into());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    prompt("Did the tests pass?")
+}
+
+/// The agent's calls of `terminal` that start each command in the background.
+fn background_calls(commands: &[&str]) -> Reply {
+    let message = json!({
+        "id": "msg_1", "type": "message", "role": "assistant", "content": [],
+        "model": "claude-opus-5-5", "stop_reason": null, "stop_sequence": null,
+        "usage": { "input_tokens": 12, "output_tokens": 1 },
+    });
+    let mut body = event(
+        "message_start",
+        &json!({ "type": "message_start", "message": message }),
+    );
+    for (index, command) in commands.iter().enumerate() {
+        let tool = json!({ "type": "tool_use", "id": format!("toolu_bg{index}"),
+                           "name": "terminal", "input": {} });
+        let input = json!({ "command": command, "background": true }).to_string();
+        body += &event(
+            "content_block_start",
+            &json!({ "type": "content_block_start", "index": index, "content_block": tool }),
+        );
+        body += &event(
+            "content_block_delta",
+            &json!({ "type": "content_block_delta", "index": index,
+                     "delta": { "type": "input_json_delta", "partial_json": input } }),
+        );
+        body += &event(
+            "content_block_stop",
+            &json!({ "type": "content_block_stop", "index": index }),
+        );
+    }
+    body += &event(
+        "message_delta",
+        &json!({ "type": "message_delta",
+                 "delta": { "stop_reason": "tool_use", "stop_sequence": null },
+                 "usage": { "output_tokens": 3 } }),
+    );
+    body += &event("message_stop", &json!({ "type": "message_stop" }));
+    Reply::sse(body)
 }
 
 /// A skill of the sample person and files of the sample project, for the pickers of the

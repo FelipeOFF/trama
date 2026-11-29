@@ -115,6 +115,9 @@ pub enum TurnEvent {
     /// O turno leu a fila da thread (H21): cada mensagem dela virou uma mensagem `user` do turno,
     /// nesta ordem, e o próximo request a leva ao modelo.
     QueueRead { messages: Vec<Message> },
+    /// The agent's background commands that ended (#175): the `user` message with their
+    /// `<terminal-notification>`s, which the next request takes to the model.
+    TerminalUpdates { message: Message },
     /// O provider avisou um limite de uso com horário de volta: o turno espera em `waiting` até
     /// `resume_at` e volta sozinho nele (H07, D17). Cancelar o turno durante a espera o encerra.
     Waiting { resume_at: Timestamp },

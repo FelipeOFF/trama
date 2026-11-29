@@ -451,6 +451,7 @@ wire_events! {
         ToolStarted { id: String, name: String, summary: String },
         Retrying { attempt: u32, wait: Duration, category: FailureCategory, message: String },
         QueueRead { messages: Vec<Message> },
+        TerminalUpdates { message: Message },
         Waiting { resume_at: Timestamp },
         RepeatedToolCall { name: String },
         ToolLoopStopped { name: String },

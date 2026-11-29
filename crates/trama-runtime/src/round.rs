@@ -109,6 +109,12 @@ impl TurnContext {
                 home: self.inner.home.clone(),
                 temp: self.inner.temp_dir.clone(),
                 settings: self.terminal,
+                background: self.inner.background_terminals.then(|| {
+                    crate::agent_terminals::BackgroundTerminals::new(
+                        Arc::clone(&self.inner.terminals),
+                        self.turn.thread_id,
+                    )
+                }),
             },
             settings: Some(SettingsAccess::new(
                 Arc::clone(&self.inner),

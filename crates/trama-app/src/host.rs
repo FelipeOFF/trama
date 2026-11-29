@@ -34,7 +34,8 @@ pub struct Host {
 impl Host {
     /// Opens the instance's runtime with the options, on a new tokio runtime. The runtime keeps the
     /// requests that wait for the person open (#138), so the thread's card can answer them after
-    /// the turn's reader moved on.
+    /// the turn's reader moved on, and lets the agent run commands in the background (#175),
+    /// which live while the app runs.
     pub fn open(instance: Instance, options: Options) -> Result<Self, crate::Error> {
         let tokio = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(WORKER_THREADS)
@@ -43,7 +44,9 @@ impl Host {
             .build()?;
         let runtime = tokio.block_on(Runtime::open_with(
             instance,
-            options.with_open_requests(true),
+            options
+                .with_open_requests(true)
+                .with_background_terminals(true),
         ))?;
         let socket = {
             let _entered = tokio.enter();

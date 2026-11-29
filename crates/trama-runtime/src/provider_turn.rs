@@ -371,6 +371,7 @@ async fn begin_round(
     state_blocks(context, reload, resent).await?;
     hooks::deliver_later(context).await?;
     machine::deliver(context).await?;
+    crate::agent_terminals::deliver(context).await?;
     transcript::sync(&context.inner, context.turn.thread_id).await;
     Ok(())
 }

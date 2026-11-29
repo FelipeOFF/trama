@@ -127,6 +127,7 @@
 mod acp_turn;
 mod agent_overlay;
 mod agent_requests;
+mod agent_terminals;
 mod agent_title;
 mod agents;
 mod assets;
@@ -230,6 +231,7 @@ mod round_tests;
 pub(crate) use trama_tools::regular_file;
 
 pub use agent_requests::{ElicitationPrompt, PermissionPrompt};
+pub use agent_terminals::{MAX_RUNNING as MAX_BACKGROUND_TERMINALS, terminal_update};
 pub use agents::SECTION as AGENTS_SETTING;
 pub use assets::IMAGE_UNREADABLE;
 pub use attached_projects::AttachableProject;
@@ -287,8 +289,9 @@ pub use skills::{
 pub use state_block::is_context_notice;
 pub use stop_hook::MAX_STOP_CONTINUATIONS_SETTING;
 pub use terminals::{
-    LocalPty, PtyChannels, PtyCommand, PtyHost, PtyInput, SHELL_SETTING as TERMINAL_SHELL_SETTING,
-    TerminalId, TerminalInfo, TerminalOutput, TerminalProjects, TerminalSize,
+    AgentTerminal, AgentTerminalStatus, LocalPty, PtyChannels, PtyCommand, PtyHost, PtyInput,
+    SHELL_SETTING as TERMINAL_SHELL_SETTING, TerminalId, TerminalInfo, TerminalOutput,
+    TerminalProjects, TerminalSize,
 };
 pub use threads::{
     InstanceThreads, Progress, ThreadSummary, ThreadTree, WaitingOn, WorkspaceThreads,

@@ -366,3 +366,33 @@ fn a_prompt_edited_in_place_moves_what_follows_it_in_the_document() {
         .collect();
     assert_eq!(lines, vec![0..0, 19..19, 26..39, 40..42]);
 }
+
+#[test]
+fn a_page_read_of_a_terminals_retained_output_says_which_page_of_how_many() {
+    let output = |id: &str, content: &str| Piece::Output {
+        id: id.to_owned(),
+        content: content.to_owned(),
+        failed: false,
+        duration_ms: None,
+    };
+    let turn = vec![
+        tool("toolu_1", "terminal", "cargo test"),
+        output(
+            "toolu_1",
+            "ok\n\n[This output is too long for one result, so it was retained as `out_0a1b2c` \
+             in 6 pages; this is page 6, the latest. Read the earlier pages with \
+             read_tool_output.]",
+        ),
+        tool("toolu_2", "read_tool_output", "read_tool_output"),
+        output("toolu_2", "first\n\n[Page 1 of 6 of `out_0a1b2c`.]"),
+        tool("toolu_3", "read_tool_output", "read_tool_output"),
+        output("toolu_3", "other\n\n[Page 2 of 3 of `out_ffffff`.]"),
+    ];
+
+    let Entry::Actions { actions, .. } = &entries(&[turn])[0] else {
+        panic!("the calls make one group");
+    };
+
+    assert_eq!(actions[1].title, "terminal output — Page 1 of 6");
+    assert_eq!(actions[2].title, "tool output — Page 2 of 3");
+}

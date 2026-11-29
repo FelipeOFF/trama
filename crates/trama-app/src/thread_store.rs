@@ -169,6 +169,10 @@ impl Live {
                     .extend(pieces(&messages).into_iter().map(Piece::fixed));
                 self.next_response();
             }
+            TurnEvent::TerminalUpdates { message } => {
+                self.pieces.extend(pieces([&message]));
+                self.next_response();
+            }
             TurnEvent::External(event) => external::apply(&mut self.external, event),
             _ => {}
         }

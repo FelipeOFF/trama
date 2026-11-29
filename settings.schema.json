@@ -47,7 +47,7 @@
           "type": ["integer", "null"],
           "minimum": 0,
           "default": 0,
-          "description": "O maior tempo de cada comando da tool `terminal`, em milissegundos; o `timeout_ms` da chamada só encurta esse limite. 0 é sem limite."
+          "description": "O maior tempo de cada comando da tool `terminal` em primeiro plano, em milissegundos; o `timeout_ms` da chamada só encurta esse limite. 0 é sem limite. Um comando em segundo plano não obedece a ele, só ao `timeout_ms` da chamada."
         },
         "shell": {
           "type": ["string", "null"],

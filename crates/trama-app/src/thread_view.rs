@@ -1892,13 +1892,28 @@ fn render_fold(
 fn render_action(action: &Action, cx: &mut BlockContext) -> AnyElement {
     let line_height = cx.line_height;
     let selector = format!("action-{}", action.id);
+    if action.kind == ActionKind::TerminalUpdate {
+        return h_flex()
+            .debug_selector(move || selector)
+            .pl(cx.margins.gutter.full_width())
+            .h(line_height)
+            .child(
+                Label::new(action.title.clone())
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+            )
+            .into_any_element();
+    }
     if action.kind != ActionKind::Command {
         let verb = match action.kind {
             ActionKind::Read => "Read",
             ActionKind::Edit => "Edited",
             ActionKind::Search => "Searched",
             ActionKind::List => "Listed",
-            ActionKind::Command | ActionKind::Other => action.tool.as_str(),
+            ActionKind::Other if action.tool == "read_tool_output" => "Read:",
+            ActionKind::Command | ActionKind::TerminalUpdate | ActionKind::Other => {
+                action.tool.as_str()
+            }
         };
         return h_flex()
             .debug_selector(move || selector)

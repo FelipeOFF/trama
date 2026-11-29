@@ -224,7 +224,9 @@ impl ThreadView {
 
     /// The composer bar's button of the thread's running terminals, with their menu: "Running
     /// Terminals", each with "Bring Inline" or "Scroll to Terminal" and "Stop Process", and
-    /// "Stop All Terminals". Without a running terminal, the bar has no button.
+    /// "Stop All Terminals". The agent's background commands (#175) come with their command,
+    /// "Spawned by the agent" and "Stop Process". Without a running terminal, the bar has no
+    /// button.
     pub(super) fn render_terminals_button(&self, cx: &Context<Self>) -> AnyElement {
         let running = self.terminals.entity.read(cx).running(cx);
         if running.is_empty() {
@@ -263,7 +265,13 @@ impl ThreadView {
             for info in running {
                 let id = info.id;
                 let dir = info.dir.file_name().unwrap_or_default().to_string_lossy();
-                let title = format!("{} — {dir}", info.title);
+                let (title, spawned) = match &info.agent {
+                    Some(agent) => (
+                        format!("{} — {dir}", first_line(&agent.command)),
+                        Some(SPAWNED_BY_AGENT),
+                    ),
+                    None => (format!("{} — {dir}", info.title), None),
+                };
                 menu = menu.custom_row(move |_, _| {
                     h_flex()
                         .debug_selector(move || format!("background-terminal-{id}"))
@@ -278,15 +286,37 @@ impl ThreadView {
                                 .size(LabelSize::Small)
                                 .color(Color::Muted),
                         )
+                        .children(spawned.map(|spawned| {
+                            div()
+                                .debug_selector(move || format!("background-terminal-{id}-agent"))
+                                .child(
+                                    Label::new(spawned)
+                                        .size(LabelSize::XSmall)
+                                        .color(Color::Muted),
+                                )
+                        }))
                         .into_any_element()
                 });
+                let thread_view = view.clone();
+                if info.agent.is_some() {
+                    menu = menu.custom_entry(
+                        move |_, _| {
+                            Self::terminal_menu_label(format!("stop-process-{id}"), "Stop Process")
+                        },
+                        move |_, cx| {
+                            thread_view
+                                .update(cx, |this, cx| this.stop_terminal(id, cx))
+                                .ok();
+                        },
+                    );
+                    continue;
+                }
                 let (action, label) = if info.background {
                     ("bring-inline", "Bring Inline")
                 } else {
                     ("scroll-to-terminal", "Scroll to Terminal")
                 };
                 let background = info.background;
-                let thread_view = view.clone();
                 menu = menu.custom_entry(
                     move |_, _| Self::terminal_menu_label(format!("{action}-{id}"), label),
                     move |window, cx| {
@@ -393,6 +423,14 @@ impl ThreadView {
             .child(Label::new(label).size(LabelSize::Small))
             .into_any_element()
     }
+}
+
+/// What the menu says of a terminal the agent started (#175), as the reference's.
+pub const SPAWNED_BY_AGENT: &str = "Spawned by the agent";
+
+/// The first line of a command, for a row of one line.
+fn first_line(command: &str) -> &str {
+    command.lines().next().unwrap_or_default()
 }
 
 /// The transcript's block of an inline terminal, with the person's avatar in the gutter beside

@@ -109,6 +109,8 @@ pub struct Options {
     pub(crate) inbox_page: usize,
     /// The pty of the interactive terminals (#146, L13).
     pub(crate) pty_host: Arc<dyn crate::PtyHost>,
+    /// Whether the agent can run commands in the background (#175).
+    pub(crate) background_terminals: bool,
 }
 
 impl Default for Options {
@@ -135,6 +137,7 @@ impl Default for Options {
             requests_to_app: false,
             inbox_page: crate::inbox::INBOX_PAGE,
             pty_host: Arc::new(crate::LocalPty),
+            background_terminals: false,
         }
     }
 }
@@ -259,6 +262,15 @@ impl Options {
     #[must_use]
     pub const fn with_turn_lease(mut self, ttl: Duration, renew_every: Duration) -> Self {
         self.lease = LeaseTiming { ttl, renew_every };
+        self
+    }
+
+    /// Lets the agent run commands in the background (#175), for a runtime that outlives the
+    /// turn, as the app's: a background command dies with the process. Without it, the
+    /// `terminal` tool refuses `background`, as the reference does where it has none.
+    #[must_use]
+    pub const fn with_background_terminals(mut self, on: bool) -> Self {
+        self.background_terminals = on;
         self
     }
 

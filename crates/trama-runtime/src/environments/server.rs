@@ -212,6 +212,7 @@ impl Call {
                 home: inner.home.clone(),
                 temp: inner.temp_dir.clone(),
                 settings: terminal,
+                background: None,
             },
             settings: None,
             skills: None,

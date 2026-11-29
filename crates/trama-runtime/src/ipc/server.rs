@@ -635,6 +635,9 @@ pub(super) fn redact_event(event: &mut WireEvent, redactions: &Redactions) {
             redact(english_question);
         }
         WireEvent::QueueRead { messages } => redact_messages(messages, redactions),
+        WireEvent::TerminalUpdates { message } => {
+            redact_messages(std::slice::from_mut(message), redactions);
+        }
         WireEvent::NextTurn { ended, next } => {
             redact_messages(&mut next.messages, redactions);
             if let TurnState::Failed { message, .. } = &mut ended.state {

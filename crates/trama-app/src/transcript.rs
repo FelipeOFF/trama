@@ -53,6 +53,9 @@ pub enum Piece {
     },
     /// A subagent the agent started in the turn (#169), as the reference's `subagent-activity`.
     Subagent(SubagentCard),
+    /// A `<terminal-notification>` the agent received (#175): what the transcript says of it, as
+    /// the reference's "Background terminal exited with code 0: npm test".
+    TerminalUpdate { id: String, summary: String },
 }
 
 /// A subagent of the turn (#169): its session, its title and its state.
@@ -203,6 +206,15 @@ pub(crate) fn content_pieces(
         .iter()
         .enumerate()
         .filter_map(move |(index, block)| match (role, block) {
+            (Role::User, ContentBlock::Text { text })
+                if let Some(summary) = trama_runtime::terminal_update(text) =>
+            {
+                let message = message.map_or_else(String::new, |message| message.to_string());
+                Some(Piece::TerminalUpdate {
+                    id: format!("terminal-update-{message}-{index}"),
+                    summary,
+                })
+            }
             (Role::User, ContentBlock::Text { text }) if !is_notice(text) => {
                 Some(Piece::User(text.clone()))
             }
@@ -327,6 +339,8 @@ pub enum ActionKind {
     Edit,
     Search,
     List,
+    /// A `<terminal-notification>` the agent received (#175).
+    TerminalUpdate,
     Other,
 }
 
@@ -350,6 +364,7 @@ impl ActionKind {
             Self::Edit => ("edited", "a file", "files"),
             Self::Search => ("searched", "once", "times"),
             Self::List => ("listed", "a directory", "directories"),
+            Self::TerminalUpdate => ("received", "a terminal update", "terminal updates"),
             Self::Other => ("used", "a tool", "tools"),
         }
     }
@@ -469,8 +484,13 @@ fn attach_output(
     ended: &Ended<'_>,
     message: Option<MessageId>,
 ) {
-    if let Some(action) = run.actions.iter_mut().find(|action| action.id == ended.id) {
-        ended.apply(action);
+    if let Some(at) = run.actions.iter().position(|action| action.id == ended.id) {
+        ended.apply(&mut run.actions[at]);
+        if run.actions[at].tool == READ_TOOL_OUTPUT
+            && let Some(title) = page_title(ended.content, &run.actions, entries)
+        {
+            run.actions[at].title = title;
+        }
         run.message = message;
     } else if let Some((Entry::Actions { actions, .. }, _)) = entries
         .iter_mut()
@@ -480,6 +500,37 @@ fn attach_output(
     {
         ended.apply(action);
     }
+}
+
+/// The tool that reads a page of a retained output.
+const READ_TOOL_OUTPUT: &str = "read_tool_output";
+
+/// What a page read shows, as the reference's "terminal output — Page 1 of 6" (#175): whose
+/// output it is, a terminal's or another tool's, and which page of how many, from the note of
+/// its result; `None` for a result without the note.
+fn page_title(content: &str, actions: &[Action], entries: &[LocatedEntry]) -> Option<String> {
+    let note = content.lines().last()?.strip_prefix("[Page ")?;
+    let (page, rest) = note.split_once(" of ")?;
+    let (pages, rest) = rest.split_once(" of `")?;
+    let handle = rest.split_once('`')?.0;
+    let retained = format!("retained as `{handle}`");
+    let earlier = entries
+        .iter()
+        .filter_map(|(entry, _)| match entry {
+            Entry::Actions { actions, .. } => Some(actions.as_slice()),
+            _ => None,
+        })
+        .flatten()
+        .chain(actions);
+    let terminal = earlier.into_iter().any(|action| {
+        action.kind == ActionKind::Command
+            && action
+                .output
+                .as_deref()
+                .is_some_and(|output| output.contains(&retained))
+    });
+    let whose = if terminal { "terminal" } else { "tool" };
+    Some(format!("{whose} output — Page {page} of {pages}"))
 }
 
 #[derive(Default)]
@@ -512,6 +563,15 @@ impl Run {
                 return Some(Entry::Delegated(text.trim().to_owned()));
             }
             Piece::Subagent(card) => return Some(Entry::Subagent(card.clone())),
+            Piece::TerminalUpdate { id, summary } => self.actions.push(Action {
+                id: id.clone(),
+                kind: ActionKind::TerminalUpdate,
+                tool: "terminal".to_owned(),
+                title: summary.clone(),
+                output: None,
+                failed: false,
+                duration_ms: None,
+            }),
             Piece::Thinking(text) => self.thinking.push(text.clone()),
             Piece::Tool { id, name, title } => self.actions.push(Action {
                 id: id.clone(),

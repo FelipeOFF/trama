@@ -10,8 +10,11 @@
 //! ends inline stays, ended, for its view.
 //!
 //! Every change of the registry of a thread goes out on the instance event channel as
-//! [`InstanceEvent::TerminalsChanged`], so the sidebar counts the background terminals. The
-//! agent's `terminal` tool is apart and does not use this registry.
+//! [`InstanceEvent::TerminalsChanged`], so the sidebar counts the background terminals.
+//!
+//! The agent's background commands live here too (#175): a `terminal` call with `background`
+//! starts one, always in the background, under a `term_…` handle. One that ends stays, ended, so
+//! the agent can still read it, and leaves a notice for the agent ([`crate::agent_terminals`]).
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::OsString;
@@ -19,6 +22,7 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::{Duration, Instant};
 
 use tokio::sync::{broadcast, mpsc, oneshot};
 use trama_core::ThreadId;
@@ -78,6 +82,31 @@ pub struct TerminalInfo {
     /// ended it.
     pub exit_code: Option<i32>,
     pub size: TerminalSize,
+    /// The agent's command, for a terminal the agent started (#175); `None` for the person's.
+    pub agent: Option<AgentTerminal>,
+}
+
+/// A command the agent runs in the background (#175).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentTerminal {
+    /// Its `term_…` handle, by which the agent addresses it.
+    pub handle: String,
+    pub command: String,
+    pub status: AgentTerminalStatus,
+}
+
+/// How an agent's background command is, as the reference tells the agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentTerminalStatus {
+    Running,
+    /// It exited on its own with the code.
+    Exited(i32),
+    /// Its call's `timeout_ms` passed and it was closed.
+    TimedOut,
+    /// The agent or the person stopped it.
+    Stopped,
+    /// It ended without an exit status, as by a signal from elsewhere.
+    Ended,
 }
 
 /// A thread's additional project folders that can start a terminal.
@@ -290,6 +319,37 @@ struct Entry {
     output: broadcast::Sender<Vec<u8>>,
     written: VecDeque<u8>,
     position: usize,
+    started: Instant,
+    /// Why an agent's command is being ended, once someone ends it.
+    ending: Option<AgentTerminalStatus>,
+}
+
+impl Entry {
+    /// Asks the program to end; an agent's running command ends as `why`.
+    fn kill(&mut self, why: AgentTerminalStatus) {
+        if self.info.running && self.info.agent.is_some() && self.ending.is_none() {
+            self.ending = Some(why);
+        }
+        let _ = self.input.send(PtyInput::Kill);
+    }
+}
+
+/// An agent's background command that ended and that the agent was not told of yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndedCommand {
+    pub handle: String,
+    pub command: String,
+    pub status: AgentTerminalStatus,
+    /// What it wrote, as the registry kept it.
+    pub output: Vec<u8>,
+}
+
+/// An agent's background command, as the registry has it now.
+#[derive(Debug, Clone)]
+pub struct AgentCommand {
+    pub agent: AgentTerminal,
+    pub running_for: Duration,
+    pub output: Vec<u8>,
 }
 
 /// The terminals of this process, by id.
@@ -303,6 +363,8 @@ pub struct Terminals {
 struct State {
     next: u64,
     entries: BTreeMap<TerminalId, Entry>,
+    /// The agent's commands that ended, by thread, until a round tells the agent.
+    ended: HashMap<ThreadId, Vec<EndedCommand>>,
 }
 
 impl fmt::Debug for Terminals {
@@ -330,8 +392,14 @@ impl Terminals {
         self.events.send(InstanceEvent::TerminalsChanged { thread });
     }
 
-    /// Starts the command for the thread and follows it.
-    fn open(self: &Arc<Self>, thread: ThreadId, command: PtyCommand) -> io::Result<TerminalInfo> {
+    /// Starts the command for the thread and follows it; an agent's command starts in the
+    /// background.
+    fn open(
+        self: &Arc<Self>,
+        thread: ThreadId,
+        command: PtyCommand,
+        agent: Option<AgentTerminal>,
+    ) -> io::Result<TerminalInfo> {
         let title = command
             .program
             .file_name()
@@ -346,10 +414,11 @@ impl Terminals {
                 thread,
                 title,
                 dir,
-                background: false,
+                background: agent.is_some(),
                 running: true,
                 exit_code: None,
                 size,
+                agent,
             };
             state.entries.insert(
                 info.id,
@@ -359,6 +428,8 @@ impl Terminals {
                     output: broadcast::channel(OUTPUT_CAPACITY).0,
                     written: VecDeque::new(),
                     position: 0,
+                    started: Instant::now(),
+                    ending: None,
                 },
             );
             info
@@ -425,12 +496,96 @@ impl Terminals {
             entry.info.running = false;
             entry.info.exit_code = code;
             let thread = entry.info.thread;
-            if entry.info.background {
+            let ending = entry.ending;
+            let written: Vec<u8> = entry.written.iter().copied().collect();
+            if let Some(agent) = &mut entry.info.agent {
+                agent.status = match (ending, code) {
+                    (Some(why), _) => why,
+                    (None, Some(code)) => AgentTerminalStatus::Exited(code),
+                    (None, None) => AgentTerminalStatus::Ended,
+                };
+                let ended = EndedCommand {
+                    handle: agent.handle.clone(),
+                    command: agent.command.clone(),
+                    status: agent.status,
+                    output: written,
+                };
+                state.ended.entry(thread).or_default().push(ended);
+            } else if entry.info.background {
                 state.entries.remove(&id);
             }
             thread
         };
         self.changed(thread);
+    }
+
+    /// Starts the agent's command in the background under the handle; past `timeout`, it is
+    /// closed.
+    pub(crate) fn start_agent(
+        self: &Arc<Self>,
+        thread: ThreadId,
+        agent: AgentTerminal,
+        command: PtyCommand,
+        timeout: Option<Duration>,
+    ) -> io::Result<TerminalInfo> {
+        let info = self.open(thread, command, Some(agent))?;
+        if let Some(timeout) = timeout {
+            let terminals = Arc::downgrade(self);
+            let id = info.id;
+            tokio::spawn(async move {
+                tokio::time::sleep(timeout).await;
+                if let Some(terminals) = terminals.upgrade()
+                    && let Some(entry) = terminals.state().entries.get_mut(&id)
+                {
+                    entry.kill(AgentTerminalStatus::TimedOut);
+                }
+            });
+        }
+        Ok(info)
+    }
+
+    /// The agent's commands of the thread, the oldest first.
+    pub(crate) fn agent_commands(&self, thread: ThreadId) -> Vec<AgentCommand> {
+        self.state()
+            .entries
+            .values()
+            .filter(|entry| entry.info.thread == thread)
+            .filter_map(|entry| {
+                Some(AgentCommand {
+                    agent: entry.info.agent.clone()?,
+                    running_for: entry.started.elapsed(),
+                    output: entry.written.iter().copied().collect(),
+                })
+            })
+            .collect()
+    }
+
+    /// Stops the agent's command with the handle; whether it was running.
+    pub(crate) fn stop_agent(&self, thread: ThreadId, handle: &str) -> bool {
+        self.state()
+            .entries
+            .values_mut()
+            .find(|entry| {
+                entry.info.thread == thread
+                    && entry
+                        .info
+                        .agent
+                        .as_ref()
+                        .is_some_and(|agent| agent.handle == handle)
+            })
+            .is_some_and(|entry| {
+                let running = entry.info.running;
+                if running {
+                    entry.kill(AgentTerminalStatus::Stopped);
+                }
+                running
+            })
+    }
+
+    /// The agent's commands of the thread that ended since the last call, which the agent is
+    /// told of now.
+    pub(crate) fn take_ended(&self, thread: ThreadId) -> Vec<EndedCommand> {
+        self.state().ended.remove(&thread).unwrap_or_default()
     }
 
     /// Ends every terminal of the thread and forgets them, as when the thread goes away.
@@ -445,6 +600,7 @@ impl Terminals {
                 }
                 keep
             });
+            state.ended.remove(&thread);
             before != state.entries.len()
         };
         if removed {
@@ -548,12 +704,13 @@ impl Runtime {
             env: environment(vars, self.inner.home.as_deref()),
             size,
         };
-        self.inner.terminals.open(thread, command).map_err(|error| {
-            RuntimeError::TerminalNotStarted {
+        self.inner
+            .terminals
+            .open(thread, command, None)
+            .map_err(|error| RuntimeError::TerminalNotStarted {
                 thread,
                 reason: error.to_string(),
-            }
-        })
+            })
     }
 
     /// The terminals of the thread, the oldest first.
@@ -645,18 +802,19 @@ impl Runtime {
 
     /// Ends the terminal's program and what it started ("Stop Process").
     pub fn stop_terminal(&self, terminal: TerminalId) {
-        let state = self.inner.terminals.state();
-        if let Some(entry) = state.entries.get(&terminal) {
-            let _ = entry.input.send(PtyInput::Kill);
+        let mut state = self.inner.terminals.state();
+        if let Some(entry) = state.entries.get_mut(&terminal) {
+            entry.kill(AgentTerminalStatus::Stopped);
         }
     }
 
-    /// Ends the programs of every terminal of the thread ("Stop All Terminals").
+    /// Ends the programs of every terminal of the thread ("Stop All Terminals"), the agent's
+    /// commands among them.
     pub fn stop_terminals(&self, thread: ThreadId) {
-        let state = self.inner.terminals.state();
-        for entry in state.entries.values() {
+        let mut state = self.inner.terminals.state();
+        for entry in state.entries.values_mut() {
             if entry.info.thread == thread {
-                let _ = entry.input.send(PtyInput::Kill);
+                entry.kill(AgentTerminalStatus::Stopped);
             }
         }
     }

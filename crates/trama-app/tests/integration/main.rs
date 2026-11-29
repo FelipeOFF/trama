@@ -6,6 +6,7 @@
 mod common;
 
 mod account;
+mod agent_background_terminals;
 mod attached_projects;
 mod attention;
 mod composer_bar;

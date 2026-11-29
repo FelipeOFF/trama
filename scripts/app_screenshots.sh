@@ -54,7 +54,9 @@
 # (#169): the parent unfolded with the robot, the guide and the status of each subagent and their
 # cards in its transcript, the bottom bar's "Subagents" list, and a subagent's thread with "←",
 # what the parent sent it and the composer closed, and the filter menu as print 25 (#172): its rows
-# with the choice in effect, the Sort by submenu and the Projects submenu, from
+# with the choice in effect, the Sort by submenu and the Projects submenu, and the agent's
+# background commands (#175): "Received a terminal update" unfolded in the transcript with the
+# sidebar's icon, and the composer bar's menu with the command spawned by the agent, from
 # sample data in a temporary instance (never
 # ~/.trama). The request comes from a turn on a local
 # fake provider, with no network.
