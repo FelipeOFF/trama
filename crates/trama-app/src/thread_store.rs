@@ -17,8 +17,8 @@ use gpui::{AppContext as _, Context, Entity, Task};
 use serde_json::{Map, Value};
 use tokio::sync::{broadcast::error::RecvError, mpsc};
 use trama_core::{
-    Attachment, ContentBlock, Highlight, HighlightId, ImageBlock, MessageId, QueuedMessage, Role,
-    ThreadId, Timestamp, TurnId, TurnState, external,
+    Attachment, CommentGroup, CommentThread, Comments, ContentBlock, Highlight, HighlightId,
+    ImageBlock, MessageId, QueuedMessage, Role, ThreadId, Timestamp, TurnId, TurnState, external,
 };
 use trama_runtime::ipc::{AnswerReceipt, Watch};
 use trama_runtime::{
@@ -881,6 +881,79 @@ impl ThreadStore {
         page
     }
 
+    /// The thread's comment chains (#177), from its recorded messages: each comment the person's
+    /// messages delivered, with the agent's replies since.
+    pub fn comment_threads(&self) -> Vec<CommentThread> {
+        let messages: Vec<_> = self
+            .recorded
+            .iter()
+            .flat_map(|record| record.messages.iter().cloned())
+            .collect();
+        trama_core::comment_threads(&messages)
+    }
+
+    /// Sends the comments (#177), with the draft's text when there is one, as a message of the
+    /// person: it opens a turn or, with one running, enters the queue; `now` sends it now (D16).
+    pub fn send_comments(
+        &mut self,
+        text: Option<String>,
+        groups: Vec<CommentGroup>,
+        now: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let text = text.unwrap_or_default();
+        if self.refuse_on_subagent(Some(text.clone()), SUBAGENT_CANT_CONTINUE, cx) {
+            return;
+        }
+        let content = self.content_with_comments(&text, groups);
+        self.submit(
+            Submission {
+                text,
+                content,
+                now,
+                model: self.chosen_model.clone(),
+                checkout: self.first_checkout(),
+            },
+            cx,
+        );
+    }
+
+    /// "Send Comment to Fork" (#177): sends the comments, with the draft's text when there is
+    /// one, to a new fork of the thread, which opens with them.
+    pub fn send_comments_to_fork(
+        &mut self,
+        text: Option<String>,
+        groups: Vec<CommentGroup>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.refuse_on_subagent(text.clone(), SUBAGENT_CANT_FORK, cx) {
+            return;
+        }
+        let runtime = self.host.runtime().clone();
+        let thread = self.thread;
+        let shown = text.clone().unwrap_or_default();
+        let content = self.content_with_comments(&shown, groups);
+        let prompt = with_model(Prompt::new(content), self.chosen_model.clone());
+        let draft = text.map(|text| self.draft(text));
+        let made = self.host.spawn(async move {
+            let (fork, sent) = runtime.send_to_fork(thread, prompt).await?;
+            Ok::<_, RuntimeError>(Forked {
+                thread: fork.id,
+                turn: sent.started().map(|handle| (handle, shown)),
+                failure: None,
+            })
+        });
+        self.await_fork(made, draft, String::new(), cx);
+    }
+
+    fn content_with_comments(&self, text: &str, groups: Vec<CommentGroup>) -> Vec<ContentBlock> {
+        let mut content = self.content(text);
+        if !groups.is_empty() {
+            content.push(ContentBlock::Comments(Comments { groups }));
+        }
+        content
+    }
+
     /// The thread's highlights (#149), the newest first.
     pub fn highlights(&self) -> &[Highlight] {
         &self.highlights
@@ -959,6 +1032,11 @@ impl ThreadStore {
                         ContentBlock::Attachment(attachment) => Some(attachment.name.as_str()),
                         _ => None,
                     })
+                    .map(str::to_owned)
+                    .chain(queued.content.iter().filter_map(|block| match block {
+                        ContentBlock::Comments(comments) => Some(comments.label()),
+                        _ => None,
+                    }))
                     .collect::<Vec<_>>()
                     .join("\n")
             })
@@ -1480,7 +1558,13 @@ impl ThreadStore {
         let (forward, forwarded) = mpsc::unbounded_channel();
         let (turn, cancellation) = (handle.turn(), handle.cancellation());
         drop(self.host.spawn(read_turn(handle, forward)));
-        self.follow_forwarded(turn, cancellation, vec![Piece::User(prompt)], forwarded, cx);
+        // A message of comments alone has no text to show until the recorded turn holds it.
+        let prompt = if prompt.is_empty() {
+            Vec::new()
+        } else {
+            vec![Piece::User(prompt)]
+        };
+        self.follow_forwarded(turn, cancellation, prompt, forwarded, cx);
     }
 
     /// Follows the turn the app runs in the thread for a client of the socket (#139), when the

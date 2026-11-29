@@ -45,11 +45,12 @@ use crate::terminal::{InlineTerminal, ThreadTerminalsEvent};
 use crate::thread_store::{STALE_EDIT, ThreadStore};
 use crate::transcript::{Action, ActionKind, Block, Document, OUTPUT_LINES, located_entries};
 use crate::{
-    AddProject, CancelGeneration, HighlightSelection, HighlightSelectionWithNote,
+    AddComment, AddProject, CancelGeneration, HighlightSelection, HighlightSelectionWithNote,
     OpenInteractiveShell, OpenLinkAtCursor, OpenSubagentAsPrimary, SendMessage, SendMessageToFork,
 };
 
 mod attached_projects;
+mod comments;
 mod composer_bar;
 mod drawings;
 mod edit_prompt;
@@ -67,6 +68,13 @@ mod vim_search;
 mod work_in;
 pub use attached_projects::{
     ADD_PROJECT_TO_THREAD, NO_PROJECTS_FOUND, OPEN_GIT_PROJECT, REMOVE_PROJECT, SEARCH_PROJECTS,
+};
+pub use comments::{
+    COMMENT_CONTEXT, COMMENT_PLACEHOLDER, COMMENT_SENDS_WITH_ENTER, COMMENT_SENDS_WITH_MODIFIER,
+    EDIT_COMMENT, TURN_INTO_NOTE, TURN_INTO_NOTE_DESCRIPTION,
+};
+use comments::{
+    CommentCard, PendingComment, commented_style, render_comment_card, render_comments,
 };
 pub use composer_bar::{
     AUTOMATIC_COMPACTION, BreakdownRow, COMPACT_AT, COMPACT_NOW, COMPACTING, CONTEXT_UNAVAILABLE,
@@ -125,6 +133,8 @@ const LINK: HighlightKey = HighlightKey::ConsoleAnsiHighlight(4);
 const MUTED: HighlightKey = HighlightKey::ConsoleAnsiHighlight(5);
 /// The excerpts of the thread's highlights (#149), tinted in the transcript.
 const HIGHLIGHTED: HighlightKey = HighlightKey::ConsoleAnsiHighlight(6);
+/// The excerpts of the thread's comments (#177), underlined in the transcript.
+const COMMENTED: HighlightKey = HighlightKey::ConsoleAnsiHighlight(7);
 
 /// The reference's introduction of a fork (L43): the fork works in its own copy of the checkout.
 pub const FORK_INTRODUCTION_TITLE: &str = "This fork is isolated from its parent thread";
@@ -214,6 +224,8 @@ pub struct ThreadView {
     vim_search: vim_search::VimSearch,
     /// The highlight that waits for the note the person types (#149).
     pending_note: Option<PendingNote>,
+    /// The comment the person writes on an excerpt of the transcript (#177).
+    pending_comment: Option<PendingComment>,
     /// The bottom bar's list of the thread's subagents (#169).
     subagents_menu: subagents::SubagentsMenu,
     /// The rail's dash under the mouse, whose card shows (#171), and the ⌥-scroll not yet spent
@@ -335,6 +347,7 @@ impl ThreadView {
             picker: PickerState::new(),
             vim_search: vim_search::VimSearch::default(),
             pending_note: None,
+            pending_comment: None,
             subagents_menu: subagents::SubagentsMenu::default(),
             rail_hover: None,
             marker_scroll: 0.,
@@ -509,6 +522,9 @@ impl ThreadView {
             .find_map(|placed| match &placed.block {
                 Block::Fold {
                     key: found, open, ..
+                }
+                | Block::Comments {
+                    key: found, open, ..
                 } if found == key => Some(*open),
                 _ => None,
             })
@@ -538,6 +554,18 @@ impl ThreadView {
             return;
         }
         let text = self.take_draft(window, cx);
+        // A comment being written goes with the draft's message (#177).
+        if let Some(group) = self.take_comment(cx) {
+            self.store.update(cx, |store, cx| match send {
+                DraftSend::Fork => store.send_comments_to_fork(text, vec![group], cx),
+                DraftSend::Normal => store.send_comments(text, vec![group], false, cx),
+                DraftSend::Now => store.send_comments(text, vec![group], true, cx),
+            });
+            self.rendered = None;
+            self.render_markdown(window, cx);
+            self.paint_highlights(cx);
+            return;
+        }
         self.store.update(cx, |store, cx| match (send, text) {
             (DraftSend::Normal, Some(text)) => store.send(text, cx),
             (DraftSend::Now, Some(text)) => store.send_now(text, cx),
@@ -938,6 +966,9 @@ impl ThreadView {
                 BlockKind::Transcript(placed.block.clone(), view.clone(), form),
             ));
         }
+        for (range, card) in self.comment_cards(cx) {
+            blocks.push((range, BlockKind::Comment(card)));
+        }
         for heading in &plan.headings {
             let title = SharedString::from(text[heading.text.clone()].to_string());
             blocks.push((
@@ -1184,6 +1215,8 @@ enum BlockKind {
     /// A drawn Mermaid diagram or formula (#148).
     Drawing(ShownDrawing),
     Transcript(Block, WeakEntity<ThreadView>, Option<Entity<RequestForm>>),
+    /// The card of a comment (#177), under the line where its excerpt ends.
+    Comment(CommentCard),
     /// An inline terminal of the thread (#146), with the person's avatar beside its header when
     /// it is the first one, in place of the draft (#174); a folded one shows its header alone.
     Terminal {
@@ -1323,6 +1356,11 @@ fn layout_blocks(
             BlockKind::Terminal { terminal, .. } => Some(terminal.read(cx).id()),
             _ => None,
         };
+        if let BlockKind::Comment(card) = kind {
+            let end = anchors(&range).end;
+            layout.push((comment_block(end, card, cx), Vec::new()));
+            continue;
+        }
         let block = block_properties(anchors(&range), kind);
         if range.is_empty() {
             above
@@ -1372,6 +1410,17 @@ fn stack_with_replacement(
             .into_any_element()
     });
     (body, terminals)
+}
+
+/// The card of a comment, under the line where its excerpt ends.
+fn comment_block(end: editor::Anchor, card: CommentCard, cx: &App) -> AnchoredBlock {
+    BlockProperties {
+        placement: BlockPlacement::Below(end),
+        height: Some(card.rows(cx)),
+        style: BlockStyle::Fixed,
+        render: Arc::new(move |cx: &mut BlockContext| render_comment_card(&card, cx)),
+        priority: 0,
+    }
 }
 
 fn block_properties(
@@ -1455,6 +1504,7 @@ fn block_properties(
             },
             terminal_block(terminal, avatar),
         ),
+        BlockKind::Comment(_) => unreachable!("a comment's card is laid out apart"),
         BlockKind::Transcript(block, view, form) => (
             if block.replaces() {
                 replace
@@ -1737,6 +1787,11 @@ fn render_transcript_block(
             subagents::render_agent_avatar(composer_bar::provider_icon(provider.as_deref()), cx)
         }
         Block::Subagent(card) => subagents::render_subagent_card(card, view, cx),
+        Block::Comments {
+            key,
+            comments,
+            open,
+        } => render_comments(key, comments, *open, view, cx),
     }
 }
 
@@ -2167,6 +2222,9 @@ impl Render for ThreadView {
             .on_action(cx.listener(|this, _: &OpenInteractiveShell, _, cx| this.open_terminal(cx)))
             .on_action(cx.listener(|this, _: &AddProject, window, cx| {
                 this.toggle_add_project_menu(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &AddComment, window, cx| {
+                this.add_comment(window, cx);
             }))
             .on_action(cx.listener(|this, _: &HighlightSelection, window, cx| {
                 this.highlight_selection(window, cx);

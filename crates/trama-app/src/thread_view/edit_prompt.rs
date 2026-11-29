@@ -200,6 +200,11 @@ impl ThreadView {
                 });
                 if let Some(message) = prompt {
                     view.edit_prompt(message, window, cx);
+                } else if let Some(typed) = event.keystroke.key_char.as_deref()
+                    && view.comment_by_typing(typed, window, cx)
+                {
+                    // Typing on a selected excerpt writes a comment on it (#177).
+                    cx.stop_propagation();
                 }
             })
             .ok();

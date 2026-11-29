@@ -40,6 +40,11 @@ pub const SEND_DISABLED: u32 = 0x009b_a2ab;
 pub const ACTIVE_ICON: u32 = 0x0085_aef9;
 /// The tint of a highlighted excerpt in the transcript (#149).
 pub const HIGHLIGHT_BACKGROUND: u32 = 0x003d_3522;
+/// The accent of a comment on the transcript (#177): the underline of its excerpt and the bar of
+/// its card, orange as the reference's.
+pub const COMMENT_ACCENT: u32 = 0x00d0_6a4c;
+/// The tint under a commented excerpt.
+pub const COMMENT_BACKGROUND: u32 = 0x003b_2a26;
 /// The mark beside a highlight in the Highlights panel.
 pub const HIGHLIGHT_BORDER: u32 = 0x00e5_c07b;
 /// The inside of a diagram's frame: the reference's code block background (#176).

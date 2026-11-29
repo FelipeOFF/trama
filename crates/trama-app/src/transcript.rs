@@ -10,11 +10,12 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 
+use trama_core::comment::without_replies;
 use trama_core::external::{
     ExternalBlock, ExternalContent, MessageKind, SessionId, SessionState, ToolKind,
 };
 use trama_core::{
-    ContentBlock, LandOutcome, LandReport, Message, MessageId, Reasoning, Role, TurnState,
+    Comments, ContentBlock, LandOutcome, LandReport, Message, MessageId, Reasoning, Role, TurnState,
 };
 pub(crate) use trama_runtime::is_context_notice as is_notice;
 
@@ -23,6 +24,8 @@ pub(crate) use trama_runtime::is_context_notice as is_notice;
 pub enum Piece {
     /// A message of the person.
     User(String),
+    /// The comments a message of the person delivered (#177).
+    Comments(Comments),
     /// Sets the persisted message for the pieces that follow.
     MessageBoundary(MessageId),
     /// A prompt of the person that opened its turn, which the person can edit in place (L17).
@@ -221,6 +224,9 @@ pub(crate) fn content_pieces(
             (Role::User, ContentBlock::Image(image)) => {
                 Some(Piece::User(crate::composer::image_line(&image.asset)))
             }
+            (Role::User, ContentBlock::Comments(comments)) => {
+                Some(Piece::Comments(comments.clone()))
+            }
             (Role::User, ContentBlock::Attachment(attachment)) => {
                 let id = crate::composer::recorded_attachment_id(message?, index);
                 Some(Piece::User(crate::composer::attachment_line(
@@ -409,6 +415,13 @@ pub enum Entry {
     },
     /// The result of a land thread (#153).
     Land(LandReport),
+    /// The comments a message of the person delivered (#177), as the reference's "1 comment",
+    /// which opens on a click. The person's avatar sits beside it when the message has no text.
+    Comments {
+        key: String,
+        comments: Comments,
+        avatar: bool,
+    },
     /// What the agent that started the subagent sent it (#169).
     Delegated(String),
     /// A subagent of the turn (#169).
@@ -419,7 +432,9 @@ impl Entry {
     /// The key that keeps whether the person opened the entry; prose and messages have none.
     pub fn key(&self) -> Option<&str> {
         match self {
-            Self::Thinking { key, .. } | Self::Actions { key, .. } => Some(key),
+            Self::Thinking { key, .. } | Self::Actions { key, .. } | Self::Comments { key, .. } => {
+                Some(key)
+            }
             Self::User(_)
             | Self::Prompt { .. }
             | Self::Prose(_)
@@ -452,8 +467,18 @@ pub(crate) fn located_entries(turns: &[Vec<Piece>]) -> Vec<LocatedEntry> {
                 message = Some(*id);
                 continue;
             }
-            if let Some(entry) = run.piece(piece, message, &mut entries) {
+            if let Some(mut entry) = run.piece(piece, message, &mut entries) {
                 run.flush(turn, &mut groups, &mut entries);
+                if let Entry::Comments { key, avatar, .. } = &mut entry {
+                    *key = message.map_or_else(
+                        || format!("comments-{turn}"),
+                        |message| format!("comments-{message}"),
+                    );
+                    *avatar = !matches!(
+                        entries.last(),
+                        Some((Entry::User(_) | Entry::Prompt { .. }, shown)) if *shown == message
+                    );
+                }
                 entries.push((entry, message));
             }
         }
@@ -562,8 +587,15 @@ impl Run {
                     message: *message,
                 });
             }
-            Piece::Text(text) if !text.trim().is_empty() => {
-                return Some(Entry::Prose(text.trim().to_owned()));
+            Piece::Text(text) if !without_replies(text).trim().is_empty() => {
+                return Some(Entry::Prose(without_replies(text).trim().to_owned()));
+            }
+            Piece::Comments(comments) => {
+                return Some(Entry::Comments {
+                    key: String::new(),
+                    comments: comments.clone(),
+                    avatar: true,
+                });
             }
             Piece::Land(report) => return Some(Entry::Land(report.clone())),
             Piece::Delegated { text, .. } if !text.trim().is_empty() => {
@@ -757,6 +789,13 @@ pub enum Block {
     AgentAvatar,
     /// The card of a subagent (#169).
     Subagent(SubagentCard),
+    /// The comments of a message of the person (#177): "N comments", and when open, each
+    /// comment's quote and text.
+    Comments {
+        key: String,
+        comments: Comments,
+        open: bool,
+    },
 }
 
 impl Block {
@@ -773,6 +812,18 @@ impl Block {
             }
             Self::Fold { .. } | Self::Action(_) | Self::Land(_) | Self::Subagent(_) => 1,
             Self::Queue(messages) => u32::try_from(messages.len()).unwrap_or(0) + 1,
+            Self::Comments { comments, open, .. } => {
+                let shown = if *open {
+                    comments
+                        .groups
+                        .iter()
+                        .map(|group| 2 + group.comments.len())
+                        .sum::<usize>()
+                } else {
+                    0
+                };
+                u32::try_from(1 + shown).unwrap_or(u32::MAX)
+            }
             Self::Request(card) => {
                 let form_rows = card.form.as_ref().map_or(0, |fields| {
                     1 + fields
@@ -1085,6 +1136,11 @@ impl Document {
                 self.placed_line(&land_line(report), Block::Land(report.clone()));
             }
             Entry::Delegated(_) | Entry::Subagent(_) => self.subagent_entry(entry),
+            Entry::Comments {
+                key,
+                comments,
+                avatar,
+            } => self.comments(key, comments, *avatar, open),
             Entry::Thinking { key, text } => {
                 let hidden_bytes = usize::from(!open && !text.is_empty()) * (1 + text.trim().len());
                 self.fold(key, THINKING, open, hidden_bytes);
@@ -1097,31 +1153,41 @@ impl Document {
                 summary,
                 actions,
                 thinking,
-            } => {
-                let hidden_bytes = if open {
-                    0
-                } else {
-                    thinking
-                        .iter()
-                        .map(|text| text.trim())
-                        .filter(|text| !text.is_empty())
-                        .map(|text| 1 + text.len())
-                        .sum::<usize>()
-                        + actions
-                            .iter()
-                            .map(|action| 1 + one_line(&action.title).len())
-                            .sum::<usize>()
-                };
-                self.fold(key, summary, open, hidden_bytes);
-                if open {
-                    for text in thinking.iter().filter(|text| !text.trim().is_empty()) {
-                        self.muted_lines(text);
-                    }
-                    for action in actions {
-                        self.text.push('\n');
-                        self.line(&one_line(&action.title), Block::Action(action.clone()));
-                    }
-                }
+            } => self.actions(key, summary, actions, thinking, open),
+        }
+    }
+
+    /// A group of actions: its fold, and when open, its thinking muted and a line per action.
+    fn actions(
+        &mut self,
+        key: &str,
+        summary: &str,
+        actions: &[Action],
+        thinking: &[String],
+        open: bool,
+    ) {
+        let hidden_bytes = if open {
+            0
+        } else {
+            thinking
+                .iter()
+                .map(|text| text.trim())
+                .filter(|text| !text.is_empty())
+                .map(|text| 1 + text.len())
+                .sum::<usize>()
+                + actions
+                    .iter()
+                    .map(|action| 1 + one_line(&action.title).len())
+                    .sum::<usize>()
+        };
+        self.fold(key, summary, open, hidden_bytes);
+        if open {
+            for text in thinking.iter().filter(|text| !text.trim().is_empty()) {
+                self.muted_lines(text);
+            }
+            for action in actions {
+                self.text.push('\n');
+                self.line(&one_line(&action.title), Block::Action(action.clone()));
             }
         }
     }
@@ -1160,6 +1226,27 @@ impl Document {
             self.line(&one_line(&card.title), block);
         } else {
             self.placed_line(&one_line(&card.title), block);
+        }
+    }
+
+    /// The line of a message's comments (#177), with the person's avatar beside it when the
+    /// message has no text of its own.
+    fn comments(&mut self, key: &str, comments: &Comments, avatar: bool, open: bool) {
+        self.placed_line(
+            &comments.label(),
+            Block::Comments {
+                key: key.to_owned(),
+                comments: comments.clone(),
+                open,
+            },
+        );
+        if avatar {
+            let start = self.text.len() - comments.label().len();
+            self.person.push(start..self.text.len());
+            self.blocks.push(Placed {
+                line: start..start,
+                block: Block::Avatar,
+            });
         }
     }
 

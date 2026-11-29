@@ -9,6 +9,7 @@ mod account;
 mod agent_background_terminals;
 mod attached_projects;
 mod attention;
+mod comments;
 mod composer_bar;
 mod composer_draft;
 mod drawing;

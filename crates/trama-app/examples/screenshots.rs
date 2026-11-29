@@ -75,7 +75,7 @@ use trama_db::Db;
 use trama_runtime::{Instance, Options, Prompt};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 86] = [
+const SCREENS: [&str; 88] = [
     "empty-state",
     "user-menu",
     "thread",
@@ -162,6 +162,8 @@ const SCREENS: [&str; 86] = [
     "subagents-sidebar",
     "subagent-thread",
     "subagents-list",
+    "comment-writing",
+    "comment-sent",
 ];
 
 /// How long the script waits for the window before giving up.
@@ -271,6 +273,7 @@ fn run() -> Result<()> {
     rail_screen(&mut cx, window, &host, &seeded, &out)?;
     subagent_screens(&mut cx, window, &host, &seeded, &out)?;
     agent_terminal_screens(&mut cx, window, &host, &tokio, &server, &out)?;
+    comment_screens(&mut cx, window, &host, &tokio, &server, &seeded, &out)?;
     drop(handle);
     for name in SCREENS {
         println!("{}", out.join(format!("{name}.png")).display());
@@ -1895,6 +1898,118 @@ fn composer_bar_screens(
             view.update(cx, |view, cx| view.toggle_model_menu(native, cx));
         }
     })?;
+    Ok(())
+}
+
+/// The answer the comment screens comment on, as in the print of 28/11 (#177).
+const REVIEWED: &str = "**Verdict:** engineering well above average for a twelve-day project. \
+The heavy process (grill → spec → ticket → gate) is what keeps the agents' pace sustainable.\n\n\
+Methodology note: I ran 3 `jg` searches (persistence, compaction, turn flow — the last one \
+partial because of the provider's limit), read the key files directly and the git statistics. \
+I did not run the test suite or the gate.";
+const COMMENTED_EXCERPT: &str = "Methodology note: I ran 3 `jg` searches (persistence, \
+compaction, turn flow — the last one partial because of the provider's limit), read the key \
+files directly and the git statistics. I did not run the test suite or the gate.";
+
+/// The comments on the transcript (#177): a comment being written under its excerpt, with its
+/// icons, and once sent, the message with "1 comment" open on the excerpt and the comment, and
+/// the agent's reply in the comment's card.
+fn comment_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    host: &Arc<Host>,
+    tokio: &tokio::runtime::Runtime,
+    server: &TestServer,
+    seeded: &Seeded,
+    out: &Path,
+) -> Result<()> {
+    server.reply(answer(REVIEWED));
+    let runtime = host.runtime().clone();
+    let checkout = seeded.cortex;
+    let mut handle = tokio.block_on(host.spawn(async move {
+        runtime
+            .start_thread(checkout, Prompt::text("Review the project's engineering"))
+            .await
+    }))??;
+    let thread = handle.thread();
+    tokio.block_on(async { while handle.next_event().await.is_some() {} });
+    window.update(cx, |window, _, cx| {
+        window
+            .sidebar()
+            .update(cx, |sidebar, cx| sidebar.open_when_listed(thread, cx));
+    })?;
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            let view = view.read(cx);
+            view.store().read(cx).thread() == thread
+                && view.document().text.contains("Methodology note")
+        })
+    })?;
+    window.update(cx, |window, native, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| {
+                let Some(start) = view.document().text.find(COMMENTED_EXCERPT) else {
+                    return;
+                };
+                view.select_transcript(start..start + COMMENTED_EXCERPT.len(), native, cx);
+                view.add_comment(native, cx);
+                view.set_comment_text("Can you answer with the exact points?", native, cx);
+            });
+        }
+    })?;
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            view.read(cx)
+                .comment_text(cx)
+                .is_some_and(|text| !text.is_empty())
+        })
+    })?;
+    save(cx, window, &out.join("comment-writing.png"))?;
+    server.reply(answer(
+        "Sure.\n<comment-reply>\n<quote>Methodology note: I ran 3 `jg` searches[...]or the \
+         gate.</quote>\nPersistence: `trama-db`; compaction: `trama-runtime/src/compaction`; \
+         turn flow: `provider_turn`.\n</comment-reply>",
+    ));
+    window.update(cx, |window, native, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| view.send_comment(native, cx));
+        }
+    })?;
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            let view = view.read(cx);
+            let store = view.store().read(cx);
+            !store.is_running() && view.document().text.ends_with("Sure.")
+        })
+    })?;
+    window.update(cx, |window, native, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| {
+                let key = view
+                    .document()
+                    .blocks
+                    .iter()
+                    .find_map(|placed| match &placed.block {
+                        trama_app::transcript::Block::Comments { key, .. } => Some(key.clone()),
+                        _ => None,
+                    });
+                if let Some(key) = key {
+                    view.toggle_fold(&key, native, cx);
+                }
+            });
+        }
+    })?;
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            view.read(cx).document().blocks.iter().any(|placed| {
+                matches!(
+                    placed.block,
+                    trama_app::transcript::Block::Comments { open: true, .. }
+                )
+            })
+        })
+    })?;
+    save(cx, window, &out.join("comment-sent.png"))?;
     Ok(())
 }
 

@@ -10,7 +10,7 @@ use trama_core::{Highlight, HighlightId, MessageId};
 use trama_runtime::NewHighlight;
 use ui::prelude::*;
 
-use super::{HIGHLIGHTED, ThreadView};
+use super::{COMMENTED, HIGHLIGHTED, ThreadView};
 use crate::markdown::link_at;
 use crate::style::{self, color};
 use crate::thread_store::ThreadStore;
@@ -329,20 +329,32 @@ impl ThreadView {
                 })
                 .collect()
         };
+        let commented: Vec<Range<usize>> = self
+            .comment_cards(cx)
+            .into_iter()
+            .map(|(range, _)| range)
+            .collect();
         self.editor.update(cx, |editor, cx| {
-            editor.clear_highlights(HIGHLIGHTED, cx);
-            if ranges.is_empty() {
-                return;
-            }
             let snapshot = editor.buffer().read(cx).snapshot(cx);
-            let anchors = ranges
-                .iter()
-                .map(|range| {
-                    snapshot.anchor_after(MultiBufferOffset(range.start))
-                        ..snapshot.anchor_before(MultiBufferOffset(range.end))
-                })
-                .collect();
-            editor.highlight_text(HIGHLIGHTED, anchors, highlighted_style(), cx);
+            let anchors = |ranges: &[Range<usize>]| {
+                ranges
+                    .iter()
+                    .map(|range| {
+                        snapshot.anchor_after(MultiBufferOffset(range.start))
+                            ..snapshot.anchor_before(MultiBufferOffset(range.end))
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let (highlighted, commented) = (anchors(&ranges), anchors(&commented));
+            for (key, anchors, style) in [
+                (HIGHLIGHTED, highlighted, highlighted_style()),
+                (COMMENTED, commented, super::commented_style()),
+            ] {
+                editor.clear_highlights(key, cx);
+                if !anchors.is_empty() {
+                    editor.highlight_text(key, anchors, style, cx);
+                }
+            }
         });
     }
 

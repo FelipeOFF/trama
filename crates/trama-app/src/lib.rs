@@ -111,6 +111,22 @@ mod app_actions {
             SelectPrevious,
         ]
     );
+    // In the reference's `editor` namespace, as its keymap names them (#177).
+    gpui::actions!(
+        editor,
+        [
+            /// Adds a comment to selected content, or starts a reply at the active comment.
+            AddComment,
+            /// Cancels the comment currently being composed.
+            CancelComment,
+            /// Requests submission of the comment at the cursor.
+            SendComment,
+            /// Requests routing the comment chain at the cursor to a new subthread.
+            SendCommentToSubthread,
+            /// Moves the pending comment at the cursor into a highlight note.
+            TurnCommentIntoNote,
+        ]
+    );
     gpui::actions!(
         markdown,
         [
@@ -175,6 +191,9 @@ mod app_actions {
     );
 }
 use app_actions::OpenLinkAtCursor;
+pub use app_actions::{
+    AddComment, CancelComment, SendComment, SendCommentToSubthread, TurnCommentIntoNote,
+};
 pub use app_actions::{
     AddProject, CancelGeneration, ExitMermaidDiagram, FocusMermaidDiagram, HighlightSelection,
     HighlightSelectionWithNote, MarkAllInboxNotificationsRead, MentionPickerCancel,
@@ -276,6 +295,7 @@ pub(crate) fn bind_keys(vim: bool, cx: &mut App) {
         ),
         KeyBinding::new("escape", ExitMermaidDiagram, Some("Editor && MermaidNode")),
     ]);
+    bindings.extend(comment_bindings());
     cx.clear_key_bindings();
     cx.bind_keys(bindings);
 }
@@ -307,6 +327,44 @@ fn editing_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(secondary("cmd-v", "ctrl-v"), Paste, editor),
         KeyBinding::new("shift-enter", Newline, editor),
         KeyBinding::new("escape", CancelGeneration, Some("ThreadView > Editor")),
+    ]
+}
+
+/// The keys of the comment being written on the transcript (#177), as the reference's: the send
+/// keys send it, the fork keys send it to a fork and ⎋ cancels it. Last, so they win over the
+/// composer's in the comment's editor.
+fn comment_bindings() -> Vec<KeyBinding> {
+    use thread_view::{COMMENT_CONTEXT, COMMENT_SENDS_WITH_ENTER, COMMENT_SENDS_WITH_MODIFIER};
+    let with_modifier = format!("{COMMENT_SENDS_WITH_MODIFIER} > Editor");
+    let with_enter = format!("{COMMENT_SENDS_WITH_ENTER} > Editor");
+    vec![
+        // ⌥⌘M, as the reference's in its "Text editor" context.
+        KeyBinding::new(
+            secondary("alt-cmd-m", "alt-ctrl-m"),
+            AddComment,
+            Some(thread_view::KEY_CONTEXT),
+        ),
+        KeyBinding::new(
+            composer_settings::send_keys(),
+            SendComment,
+            Some(&with_modifier),
+        ),
+        KeyBinding::new(
+            composer_settings::fork_keys(),
+            SendCommentToSubthread,
+            Some(&with_modifier),
+        ),
+        KeyBinding::new("enter", SendComment, Some(&with_enter)),
+        KeyBinding::new(
+            composer_settings::send_keys(),
+            SendCommentToSubthread,
+            Some(&with_enter),
+        ),
+        KeyBinding::new(
+            "escape",
+            CancelComment,
+            Some(&format!("{COMMENT_CONTEXT} > Editor")),
+        ),
     ]
 }
 
