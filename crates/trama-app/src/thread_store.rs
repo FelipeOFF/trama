@@ -64,6 +64,8 @@ pub struct Place {
     pub branch: Option<String>,
     /// The projects attached to the thread (#150), by when they were added.
     pub attached: Vec<AttachedProject>,
+    /// The members of virtual workspaces that can start a terminal, by alias.
+    pub(crate) terminal_members: Vec<trama_runtime::Member>,
     /// The projects "Add Project to Thread" offers: the others of the instance, most recently
     /// opened first.
     pub attachable: Vec<trama_runtime::AttachableProject>,
@@ -1655,9 +1657,10 @@ impl ThreadStore {
                 },
             );
             let review = runtime.can_start_review(thread).await?;
-            let attached = runtime
-                .thread_attachments(thread)
-                .await?
+            let terminal_projects = runtime.terminal_projects(thread).await?;
+            let terminal_members = terminal_projects.virtual_members;
+            let attached = terminal_projects
+                .attached
                 .into_iter()
                 .map(|member| AttachedProject {
                     alias: member.alias,
@@ -1676,6 +1679,7 @@ impl ThreadStore {
                     project: None,
                     branch: None,
                     attached,
+                    terminal_members,
                     attachable,
                     can_start_review: review,
                     isolated,
@@ -1693,6 +1697,7 @@ impl ThreadStore {
                 branch: branch(&checkout.root),
                 root: checkout.root,
                 attached,
+                terminal_members,
                 attachable,
                 can_start_review: review,
                 isolated,

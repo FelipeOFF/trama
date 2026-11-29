@@ -385,6 +385,14 @@ async fn a_shell_opens_in_the_folder_of_a_project_attached_to_the_thread() {
     assert_eq!(terminal.dir.canonicalize().unwrap(), api);
     env.runtime.write_terminal(terminal.id, b"pwd\r");
     output_until(&env.runtime, terminal.id, &api.display().to_string()).await;
+
+    let alias = api.join("../api");
+    let terminal = env
+        .runtime
+        .open_terminal_in(thread, Some(&alias), SIZE)
+        .await
+        .unwrap();
+    assert_eq!(terminal.dir.canonicalize().unwrap(), api);
 }
 
 #[tokio::test(flavor = "multi_thread")]

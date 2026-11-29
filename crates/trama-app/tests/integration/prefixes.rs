@@ -596,6 +596,48 @@ fn the_project_of_the_thread_under_new_terminal_opens_a_shell_in_its_checkout(
 }
 
 #[gpui::test]
+fn a_non_primary_member_of_a_virtual_workspace_can_open_its_own_shell(
+    cx: &mut gpui::TestAppContext,
+) {
+    let env = with_shell();
+    let api = env.dir.path().join("api");
+    fs::create_dir(&api).unwrap();
+    let runtime = env.runtime().clone();
+    let project = env.project();
+    let member = api.clone();
+    let thread = env.tokio.block_on(async move {
+        let workspace = runtime
+            .create_virtual_workspace(
+                "Services",
+                &[("app".to_owned(), project), ("backend".to_owned(), member)],
+            )
+            .await
+            .unwrap();
+        runtime
+            .create_thread(workspace.opened.workspace.id)
+            .await
+            .unwrap()
+            .id
+    });
+    let (window, cx) = env.open(cx);
+    until(cx, |cx| shows(cx, format!("thread-{thread}")));
+    let view = open_thread(&window, thread, cx);
+    view.update_in(cx, ThreadView::focus_composer);
+
+    cx.simulate_input("@terminal:");
+
+    until(cx, |cx| lists(&view, cx, "backend"));
+    assert!(lists(&view, cx, "app"));
+    let row = bounds(cx, "mention-item-backend".to_owned());
+    cx.simulate_click(row.center(), Modifiers::none());
+
+    until(cx, |cx| terminals(&view, cx).len() == 1);
+    let terminal = terminals(&view, cx).remove(0);
+    let dir = terminal.read_with(cx, |terminal, _| terminal.info().dir.clone());
+    assert_eq!(dir.canonicalize().unwrap(), api.canonicalize().unwrap());
+}
+
+#[gpui::test]
 fn a_terminal_in_the_mentions_reaches_the_agent_as_an_attachment_of_its_screen(
     cx: &mut gpui::TestAppContext,
 ) {

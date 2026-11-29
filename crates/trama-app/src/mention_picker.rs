@@ -379,7 +379,7 @@ pub fn items(token: &Token, sources: Sources<'_>) -> Vec<Item> {
             Some((Category::Users, _)) => Vec::new(),
             Some((Category::Files, _)) => entries(sources).collect(),
             Some((Category::Threads, rest)) => threads(rest, sources).collect(),
-            Some((Category::Terminals, rest)) => terminals(rest, sources),
+            Some((Category::Terminals, rest)) => return terminals(rest, sources),
             None => all_matches(query, sources),
         },
     };

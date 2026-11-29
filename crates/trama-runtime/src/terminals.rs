@@ -68,7 +68,7 @@ pub struct TerminalInfo {
     pub thread: ThreadId,
     /// The shell's name, such as `zsh`.
     pub title: String,
-    /// Where the shell started: the thread's checkout.
+    /// Where the shell started: the thread's checkout or the chosen project's folder.
     pub dir: PathBuf,
     /// Whether it runs out of the transcript.
     pub background: bool,
@@ -78,6 +78,15 @@ pub struct TerminalInfo {
     /// ended it.
     pub exit_code: Option<i32>,
     pub size: TerminalSize,
+}
+
+/// A thread's additional project folders that can start a terminal.
+#[derive(Debug, Clone)]
+pub struct TerminalProjects {
+    /// The projects attached directly to the thread.
+    pub attached: Vec<trama_db::Member>,
+    /// The members of the thread's own and attached virtual workspaces.
+    pub virtual_members: Vec<trama_db::Member>,
 }
 
 /// What a terminal wrote until now and what it writes from now on, with nothing lost between
@@ -445,6 +454,28 @@ impl Terminals {
 }
 
 impl Runtime {
+    /// Reads the thread's attachments and virtual workspace members from the same snapshot.
+    /// The scope resolves members in isolated checkouts.
+    pub async fn terminal_projects(
+        &self,
+        thread: ThreadId,
+    ) -> Result<TerminalProjects, RuntimeError> {
+        self.inner
+            .db
+            .run(move |db| {
+                let scope = db.thread_scope(thread)?;
+                Ok(TerminalProjects {
+                    attached: scope.attachments,
+                    virtual_members: scope
+                        .members
+                        .into_iter()
+                        .chain(scope.attached_members)
+                        .collect(),
+                })
+            })
+            .await
+    }
+
     /// Opens an interactive shell for the thread (#146), in the thread's checkout, on a pty of
     /// the size: the shell of [`SHELL_SETTING`] or the person's, with the environment of the
     /// process less the providers' credentials. The terminal starts inline.
@@ -498,13 +529,12 @@ impl Runtime {
             .await?;
         let dir = match project {
             None => start,
-            Some(project) => folders
-                .into_iter()
-                .find(|folder| same_folder(folder, project))
-                .ok_or_else(|| RuntimeError::TerminalNotStarted {
+            Some(project) => project_folder(folders, project).ok_or_else(|| {
+                RuntimeError::TerminalNotStarted {
                     thread,
                     reason: format!("{} is not a project of the thread", project.display()),
-                })?,
+                }
+            })?,
         };
         let settings = self
             .inner
@@ -670,11 +700,13 @@ fn environment(vars: Vec<(String, String)>, home: Option<&Path>) -> Vec<(OsStrin
     env
 }
 
-/// Whether the two paths name the same folder, through links and `..`.
-fn same_folder(a: &Path, b: &Path) -> bool {
-    a == b
-        || matches!(
-            (a.canonicalize(), b.canonicalize()),
-            (Ok(a), Ok(b)) if a == b
-        )
+/// The registered folder for a terminal choice, including choices made through links or `..`.
+fn project_folder(folders: Vec<PathBuf>, project: &Path) -> Option<PathBuf> {
+    if let Some(folder) = folders.iter().find(|folder| folder.as_path() == project) {
+        return Some(folder.clone());
+    }
+    let project = project.canonicalize().ok()?;
+    folders
+        .into_iter()
+        .find(|folder| folder.canonicalize().is_ok_and(|folder| folder == project))
 }

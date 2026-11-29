@@ -333,6 +333,9 @@ fn switch_terminal_opens_a_shell_in_a_project_or_brings_another_terminal(
     cx.simulate_input("!");
     let first = first_terminal(&view, cx);
     let first_id = first.read_with(cx, |terminal, _| terminal.id());
+    until(cx, |cx| {
+        view.read_with(cx, |view, cx| view.store().read(cx).place().is_some())
+    });
     let project = view.read_with(cx, |view, cx| {
         view.store()
             .read(cx)
@@ -384,7 +387,7 @@ fn the_esc_badge_leaves_the_terminal_and_focuses_it_again(cx: &mut gpui::TestApp
     let focused = |cx: &mut VisualTestContext| {
         cx.update(|window, cx| terminal.focus_handle(cx).is_focused(window))
     };
-    assert!(focused(cx));
+    until(cx, focused);
 
     click(cx, format!("terminal-escape-{id}"));
 

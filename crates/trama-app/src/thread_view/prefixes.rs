@@ -288,8 +288,8 @@ impl ThreadView {
         Some(items)
     }
 
-    /// The projects of the thread a new terminal can open in (#174): its own, by the project's
-    /// name or, without a project, its folder's, and the attached ones by their alias.
+    /// The projects of the thread a new terminal can open in (#174): its checkout, the attached
+    /// projects and the virtual workspace members, including those in attached workspaces.
     pub(super) fn project_choices(&self, cx: &App) -> Vec<ProjectChoice> {
         let Some(place) = self.store.read(cx).place() else {
             return Vec::new();
@@ -307,6 +307,10 @@ impl ThreadView {
         .chain(place.attached.iter().map(|attached| ProjectChoice {
             label: attached.alias.clone(),
             dir: Some(attached.root.clone()),
+        }))
+        .chain(place.terminal_members.iter().map(|member| ProjectChoice {
+            label: member.alias.clone(),
+            dir: Some(member.root.clone()),
         }))
         .collect()
     }
@@ -733,30 +737,31 @@ impl ThreadView {
         let mut card = card;
         let mut section = None;
         for (index, item) in items.iter().enumerate() {
+            let row =
+                Self::render_picker_row(index, item, &picker.token, selected == Some(index), cx);
             if let Some(heading) = mention_picker::section(&picker.token, item)
                 && section != Some(heading)
             {
                 section = Some(heading);
                 card = card.child(
-                    div()
-                        .debug_selector(move || format!("mention-section-{heading}"))
-                        .px_3()
-                        .pt_1()
-                        .pb_0p5()
+                    v_flex()
                         .child(
-                            Label::new(heading)
-                                .size(LabelSize::XSmall)
-                                .color(Color::Muted),
-                        ),
+                            div()
+                                .debug_selector(move || format!("mention-section-{heading}"))
+                                .px_3()
+                                .pt_1()
+                                .pb_0p5()
+                                .child(
+                                    Label::new(heading)
+                                        .size(LabelSize::XSmall)
+                                        .color(Color::Muted),
+                                ),
+                        )
+                        .child(row),
                 );
+            } else {
+                card = card.child(row);
             }
-            card = card.child(Self::render_picker_row(
-                index,
-                item,
-                &picker.token,
-                selected == Some(index),
-                cx,
-            ));
         }
         let documented = selected
             .and_then(|index| items.get(index))

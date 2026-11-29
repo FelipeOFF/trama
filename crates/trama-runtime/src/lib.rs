@@ -288,7 +288,7 @@ pub use state_block::is_context_notice;
 pub use stop_hook::MAX_STOP_CONTINUATIONS_SETTING;
 pub use terminals::{
     LocalPty, PtyChannels, PtyCommand, PtyHost, PtyInput, SHELL_SETTING as TERMINAL_SHELL_SETTING,
-    TerminalId, TerminalInfo, TerminalOutput, TerminalSize,
+    TerminalId, TerminalInfo, TerminalOutput, TerminalProjects, TerminalSize,
 };
 pub use threads::{
     InstanceThreads, Progress, ThreadSummary, ThreadTree, WaitingOn, WorkspaceThreads,
