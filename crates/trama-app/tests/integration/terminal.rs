@@ -398,6 +398,25 @@ fn the_esc_badge_leaves_the_terminal_and_focuses_it_again(cx: &mut gpui::TestApp
 }
 
 #[gpui::test]
+fn a_click_on_the_screen_gives_the_terminal_the_focus(cx: &mut gpui::TestAppContext) {
+    let env = env();
+    let (_window, view, _thread, cx) = opened(&env, cx);
+    cx.simulate_input("!");
+    let terminal = first_terminal(&view, cx);
+    let id = terminal.read_with(cx, |terminal, _| terminal.id());
+    cx.simulate_keystrokes("escape");
+    until(cx, |cx| !shows(cx, format!("terminal-focus-border-{id}")));
+
+    click(cx, format!("terminal-{id}-row-3"));
+
+    until(cx, |cx| shows(cx, format!("terminal-focus-border-{id}")));
+    cx.simulate_input("echo clicked=$((2+3))");
+    cx.simulate_keystrokes("enter");
+    until(cx, |cx| screen(&terminal, cx).contains("clicked=5"));
+    assert_eq!(view.read_with(cx, ThreadView::draft_text), "");
+}
+
+#[gpui::test]
 fn send_to_background_takes_the_terminal_out_of_the_transcript(cx: &mut gpui::TestAppContext) {
     let env = env();
     let (_window, view, thread, cx) = opened(&env, cx);
