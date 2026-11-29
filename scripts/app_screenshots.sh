@@ -63,7 +63,9 @@
 # "1 comment" open on the excerpt and the comment, under the card with the agent's reply, and the
 # command palette (#178): empty with the recent files, the quick actions and the recent threads,
 # filtering commands, threads and files, and in the Ask mode with the answer and the command it
-# names, from sample data in a temporary instance (never
+# names, and the decisions after the alpha (#180): the filter menu's Subthreads submenu with
+# "Merge" and the limit of children at 10, and the ring's menu with "Soft Compaction" on and
+# "Automatic Compaction" off in the thread, from sample data in a temporary instance (never
 # ~/.trama). The request comes from a turn on a local
 # fake provider, with no network.
 #

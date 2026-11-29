@@ -435,6 +435,25 @@ fn grouping_screens(
         window.sidebar().read(cx).filter_submenu().is_some()
     })?;
     save(cx, window, &out.join("sidebar-filter-submenu.png"))?;
+    // The Subthreads submenu with "Merge", and the limit of children at 10 (#180).
+    for (submenu, file) in [
+        (
+            trama_app::sidebar::FilterSubmenu::Subthreads,
+            "sidebar-filter-subthreads.png",
+        ),
+        (
+            trama_app::sidebar::FilterSubmenu::SubthreadsPerThread,
+            "sidebar-filter-subthreads-per-thread.png",
+        ),
+    ] {
+        sidebar(cx, &|sidebar, cx| {
+            sidebar.open_filter_submenu(Some(submenu), cx);
+        })?;
+        wait(cx, window, |window, cx| {
+            window.sidebar().read(cx).filter_submenu() == Some(submenu)
+        })?;
+        save(cx, window, &out.join(file))?;
+    }
     sidebar(cx, &|sidebar, cx| {
         sidebar.toggle_filter_menu(cx);
         sidebar.set_group_by(GroupBy::Time, cx);
@@ -1960,6 +1979,7 @@ fn composer_bar_screens(
     })?;
     wait(cx, window, |_, _| true)?;
     save(cx, window, &out.join("context-breakdown.png"))?;
+    compaction_modes_screen(cx, window, out)?;
     window.update(cx, |window, native, cx| {
         if let Some(view) = view(window) {
             view.update(cx, |view, cx| {
@@ -2494,6 +2514,42 @@ fn wait(
     window.update(cx, |_, window, _| window.refresh())?;
     cx.run_until_parked();
     Ok(())
+}
+
+/// The ring's menu with "Soft Compaction" on in the thread, with its check, and "Automatic
+/// Compaction" off (#180).
+fn compaction_modes_screen(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    out: &Path,
+) -> Result<()> {
+    let view = |window: &TramaWindow| window.thread_view().cloned();
+    window.update(cx, |window, _, cx| {
+        if let Some(view) = view(window) {
+            view.update(cx, |view, cx| {
+                view.toggle_context_breakdown(cx);
+                view.toggle_soft_compaction(cx);
+            });
+        }
+    })?;
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            let view = view.read(cx);
+            view.soft_compaction(cx) && !view.store().read(cx).changing_compaction_mode()
+        })
+    })?;
+    window.update(cx, |window, _, cx| {
+        if let Some(view) = view(window) {
+            view.update(cx, trama_app::ThreadView::toggle_automatic_compaction);
+        }
+    })?;
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            let view = view.read(cx);
+            !view.automatic_compaction(cx) && !view.store().read(cx).changing_compaction_mode()
+        })
+    })?;
+    save(cx, window, &out.join("context-menu-modes.png"))
 }
 
 fn save(
