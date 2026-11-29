@@ -404,12 +404,17 @@ impl ThreadView {
         if text.is_empty() {
             return None;
         }
+        self.consume_comment(text, cx)
+    }
+
+    fn consume_comment(&mut self, text: String, cx: &mut Context<Self>) -> Option<CommentGroup> {
         let pending = self.pending_comment.take()?;
-        self.keep_comment_draft(cx);
         let mut group = pending.group;
         group
             .comments
             .push(CommentEntry::new(self.person.to_string(), text));
+        self.store
+            .update(cx, |store, _| store.keep_comment_draft(Some(group.clone())));
         Some(group)
     }
 
@@ -444,16 +449,17 @@ impl ThreadView {
             return;
         };
         let note = pending.editor.read(cx).text(cx);
+        let Some(group) = self.consume_comment(note.clone(), cx) else {
+            return;
+        };
         let highlight = NewHighlight {
-            message: pending.group.message,
-            excerpt: pending.group.quote.clone(),
-            offset: pending.group.offset,
+            message: group.message,
+            excerpt: group.quote.clone(),
+            offset: group.offset,
             note: Some(note),
         };
-        self.pending_comment = None;
-        self.keep_comment_draft(cx);
         self.store
-            .update(cx, |store, cx| store.add_highlight(highlight, cx));
+            .update(cx, |store, cx| store.add_comment_note(highlight, group, cx));
         window.focus(&self.editor.focus_handle(cx), cx);
         self.refresh_comments(window, cx);
     }

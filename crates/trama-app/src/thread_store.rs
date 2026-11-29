@@ -259,6 +259,7 @@ struct Submission {
     model: Option<ModelSpec>,
     /// Where the empty thread's first turn works, as the person chose in "Work In" (#160).
     checkout: Option<trama_runtime::CheckoutMode>,
+    comment_revision: Option<u64>,
 }
 
 fn with_model(prompt: Prompt, model: Option<ModelSpec>) -> Prompt {
@@ -975,6 +976,7 @@ impl ThreadStore {
             return;
         }
         let content = self.content_with_comments(&text, groups);
+        let comment_revision = Some(self.begin_comment_delivery());
         self.submit(
             Submission {
                 text,
@@ -982,6 +984,7 @@ impl ThreadStore {
                 now,
                 model: self.chosen_model.clone(),
                 checkout: self.first_checkout(),
+                comment_revision,
             },
             cx,
         );
@@ -1032,14 +1035,43 @@ impl ThreadStore {
     /// Keeps the excerpt as a highlight of the thread; the store reads the highlights again when
     /// the runtime tells they changed.
     pub fn add_highlight(&mut self, highlight: NewHighlight, cx: &mut Context<Self>) {
+        self.write_highlight(highlight, None, cx);
+    }
+
+    pub(crate) fn add_comment_note(
+        &mut self,
+        highlight: NewHighlight,
+        group: CommentGroup,
+        cx: &Context<Self>,
+    ) {
+        let revision = self.begin_comment_delivery();
+        self.write_highlight(highlight, Some((revision, group)), cx);
+    }
+
+    fn write_highlight(
+        &self,
+        highlight: NewHighlight,
+        comment: Option<(u64, CommentGroup)>,
+        cx: &Context<Self>,
+    ) {
         let (runtime, thread) = (self.host.runtime().clone(), self.thread);
         let added = self
             .host
             .spawn(async move { runtime.add_highlight(thread, highlight).await });
         cx.spawn(async move |this, cx| {
-            if let Err(error) = flatten(added.await) {
-                this.update(cx, |this, cx| this.fail(&error, cx)).ok();
-            }
+            let added = flatten(added.await);
+            this.update(cx, |this, cx| {
+                if let Some((revision, group)) = comment {
+                    this.finish_comment_delivery(revision, added.is_ok());
+                    if added.is_err() {
+                        this.rejected_comments.push_back(group);
+                    }
+                }
+                if let Err(error) = added {
+                    this.fail(&error, cx);
+                }
+            })
+            .ok();
         })
         .detach();
     }
@@ -1390,6 +1422,7 @@ impl ThreadStore {
                 now: false,
                 model: self.chosen_model.clone(),
                 checkout: self.first_checkout(),
+                comment_revision: None,
             },
             cx,
         );
@@ -1408,6 +1441,7 @@ impl ThreadStore {
                 now: true,
                 model: self.chosen_model.clone(),
                 checkout: self.first_checkout(),
+                comment_revision: None,
             },
             cx,
         );
@@ -1451,7 +1485,11 @@ impl ThreadStore {
                     })
                     .await;
                 let next = this.update(cx, |this, cx| {
-                    match flatten(sent) {
+                    let sent = flatten(sent);
+                    if let Some(revision) = submission.comment_revision {
+                        this.finish_comment_delivery(revision, sent.is_ok());
+                    }
+                    match sent {
                         Ok(Sent::Started(handle)) => this.follow(handle, submission.text, cx),
                         Ok(Sent::Queued(_)) => this.reload(cx),
                         Err(error) => {
@@ -1550,6 +1588,7 @@ impl ThreadStore {
         comments: Vec<CommentGroup>,
         cx: &Context<Self>,
     ) {
+        let comment_revision = (!comments.is_empty()).then(|| self.begin_comment_delivery());
         self.forking += 1;
         cx.spawn(async move |this, cx| {
             let made = made.await;
@@ -1578,6 +1617,9 @@ impl ThreadStore {
                         this.rejected_comments.extend(comments);
                     }),
                 };
+                if let Some(revision) = comment_revision {
+                    this.finish_comment_delivery(revision, made.is_ok());
+                }
                 match made {
                     Ok(forked) => {
                         this.forks.push_back(forked);
@@ -1731,9 +1773,10 @@ impl ThreadStore {
                         self.stop_all();
                     }
                 } else if let Some(live) = self.live.last_mut() {
-                    let text = matches!(event, TurnEvent::Text { .. });
+                    let replies_changed =
+                        matches!(event, TurnEvent::Text { .. } | TurnEvent::Retrying { .. });
                     live.apply(event);
-                    if text {
+                    if replies_changed {
                         self.show_live_replies();
                     }
                 }
@@ -1831,7 +1874,12 @@ impl ThreadStore {
             self.thread_model = None;
         }
         self.index_rail_messages(&recorded);
-        let comments = trama_core::comment_threads(recorded.iter().flat_map(|turn| &turn.messages));
+        // The live turn already supplies its assistant text, even when the DB has recorded it.
+        let comments = trama_core::comment_threads(recorded.iter().flat_map(|record| {
+            record.messages.iter().filter(move |message| {
+                Some(record.turn.id) != active || message.role != Role::Assistant
+            })
+        }));
         if comments.as_slice() != self.recorded_comment_threads.as_ref() {
             self.recorded_comment_threads = comments.into();
         }

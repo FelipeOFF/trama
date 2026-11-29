@@ -166,13 +166,17 @@ async fn read_thread_pages_a_long_thread_and_refuses_a_page_past_the_end() {
 
     assert!(first.contains("USER: Write a lot"), "{first}");
     assert!(
-        first.ends_with("[Page 1 of 3. Read the next page with {\"page\": 2}.]"),
+        first.ends_with(&format!(
+            "[Page 1 of 3. Read the next page with {{\"thread_id\": \"{id}\", \"page\": 2}}.]"
+        )),
         "{}",
         &first[first.len() - 200..]
     );
     assert!(second.contains("a line of the long answer"));
     assert!(!second.contains("USER: Write a lot"));
-    assert!(second.ends_with("[Page 2 of 3. Read the next page with {\"page\": 3}.]"));
+    assert!(second.ends_with(&format!(
+        "[Page 2 of 3. Read the next page with {{\"thread_id\": \"{id}\", \"page\": 3}}.]"
+    )));
     assert!(past_failed);
     assert_eq!(
         past,
@@ -226,6 +230,33 @@ async fn read_thread_redacts_secrets_and_names_a_missing_thread() {
         invalid,
         "`abc` is not a thread id; use the id of a `trama://thread/<id>` link."
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn read_thread_redacts_a_historical_match_across_a_page_boundary() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let secret = format!("historic_{}_", "x".repeat(16 * 1024));
+    let earlier = answered(&env, &server, "Save the value", &secret).await;
+    std::fs::write(
+        env.runtime.instance().settings(),
+        json!({ "redaction": { "patterns": [{ "type": "historic", "regex": "historic_x+_" }] } })
+            .to_string(),
+    )
+    .unwrap();
+
+    let (_, content, failed) = read(
+        &env,
+        &server,
+        "Read it",
+        &json!({ "thread_id": earlier.to_string() }),
+    )
+    .await;
+
+    assert!(!failed);
+    assert!(content.contains("[redacted:historic]"));
+    assert!(!content.contains("historic_x"));
+    assert!(content.ends_with("[Page 1 of 1.]"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

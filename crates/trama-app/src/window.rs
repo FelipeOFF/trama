@@ -541,7 +541,10 @@ impl TramaWindow {
         let settings = host.runtime().instance().settings();
         self.stores.retain(|id, store| {
             let store = store.read(cx);
-            *id == thread || store.is_busy() || store.terminals().read(cx).is_active(cx)
+            *id == thread
+                || store.is_busy()
+                || store.comment_draft_is_busy()
+                || store.terminals().read(cx).is_active(cx)
         });
         self.store_events
             .retain(|id, _| self.stores.contains_key(id));
@@ -571,6 +574,7 @@ impl TramaWindow {
             }
             view
         });
+        store.update(cx, ThreadStore::reopen_comment_draft);
         let observer = cx.observe(&store, Self::record_read);
         let file_opened = cx.subscribe(&view, |this, _, event, _| {
             this.remember_transcript_file(event);

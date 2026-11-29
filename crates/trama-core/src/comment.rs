@@ -266,7 +266,7 @@ fn streaming_replies(text: &str) -> Vec<ParsedReply> {
             .find_map(|length| inner.strip_suffix(&REPLY_CLOSE[..length]))
             .unwrap_or(inner);
         let reply = parse_reply(inner);
-        if (reply.quote.is_some() || reply.context.is_some())
+        if (reply.quote.is_some() || reply.context.is_some() || reply.comment.is_some())
             && !reply.text.is_empty()
             && !reply.text.starts_with('<')
         {
@@ -279,8 +279,7 @@ fn streaming_replies(text: &str) -> Vec<ParsedReply> {
 /// The chains with the replies of the agent's texts still streaming in the message `message`.
 ///
 /// The reply still open joins as far as it came, so the transcript shows the answer as it
-/// arrives, as the reference. A reply the chain already holds, as one recorded meanwhile, joins
-/// it once.
+/// arrives, as the reference. The recorded chains must exclude replies from the streaming turn.
 pub fn with_live_replies(
     threads: &[CommentThread],
     message: MessageId,
@@ -288,15 +287,7 @@ pub fn with_live_replies(
 ) -> Vec<CommentThread> {
     let mut threads = threads.to_vec();
     for text in texts {
-        let replies = streaming_replies(text)
-            .into_iter()
-            .filter(|reply| {
-                !threads
-                    .iter()
-                    .any(|thread| thread.replies.iter().any(|known| known.text == reply.text))
-            })
-            .collect();
-        attach_replies(&mut threads, message, replies);
+        attach_replies(&mut threads, message, streaming_replies(text));
     }
     threads
 }

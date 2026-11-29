@@ -96,6 +96,7 @@ async fn read(input: Value, context: &ToolContext) -> Result<String, String> {
         conversation.title.as_deref().unwrap_or("Untitled"),
         crate::thread_title::conversation_text(conversation.messages.iter()).trim_end(),
     );
+    let text = context.redactions.text(&text);
     let pages = split(&text);
     let count = pages.len();
     let index = usize::try_from(input.page).unwrap_or(usize::MAX);
@@ -107,7 +108,7 @@ async fn read(input: Value, context: &ToolContext) -> Result<String, String> {
     };
     let note = if index < count {
         format!(
-            "Page {index} of {count}. Read the next page with {{\"page\": {}}}.",
+            "Page {index} of {count}. Read the next page with {{\"thread_id\": \"{thread}\", \"page\": {}}}.",
             index + 1
         )
     } else {

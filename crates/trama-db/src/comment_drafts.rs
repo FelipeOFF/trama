@@ -34,7 +34,9 @@ impl Db {
     ) -> Result<(), DbError> {
         let draft = draft.map(|group| {
             let mut group = group.clone();
+            group.before = self.redacted_text(&group.before);
             group.quote = self.redacted_text(&group.quote);
+            group.after = self.redacted_text(&group.after);
             for comment in &mut group.comments {
                 comment.text = self.redacted_text(&comment.text);
             }

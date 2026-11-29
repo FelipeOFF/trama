@@ -3,6 +3,7 @@
 //! the reference keeps pending comments in its `CommentSet`.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui::Context;
 use tokio::sync::mpsc;
@@ -14,32 +15,42 @@ use crate::host::Host;
 /// Where the store keeps the unsent comment.
 pub(super) struct CommentDraft {
     /// The comments to keep, written in order by one task, the newest of those waiting only.
-    saves: mpsc::UnboundedSender<Option<CommentGroup>>,
+    saves: mpsc::UnboundedSender<(u64, Option<CommentGroup>)>,
+    saved: Arc<AtomicU64>,
+    revision: u64,
+    current: Option<CommentGroup>,
+    sending: Option<u64>,
     /// The comment kept from before, until the transcript can place it.
     restored: Option<CommentGroup>,
-    /// Whether the person wrote or dropped a comment since the store opened, which the kept one
-    /// no longer replaces.
-    touched: bool,
 }
 
 impl CommentDraft {
     pub(super) fn new(host: &Arc<Host>, thread: ThreadId) -> Self {
-        let (saves, mut queued) = mpsc::unbounded_channel::<Option<CommentGroup>>();
+        let (saves, mut queued) = mpsc::unbounded_channel::<(u64, Option<CommentGroup>)>();
+        let saved = Arc::new(AtomicU64::new(0));
+        let written = Arc::clone(&saved);
         let runtime = host.runtime().clone();
         drop(host.spawn(async move {
-            while let Some(mut draft) = queued.recv().await {
+            while let Some(mut next) = queued.recv().await {
                 while let Ok(newer) = queued.try_recv() {
-                    draft = newer;
+                    next = newer;
                 }
-                if let Err(error) = runtime.set_comment_draft(thread, draft).await {
-                    tracing::warn!(%thread, %error, "the unsent comment could not be kept");
+                let (revision, draft) = next;
+                match runtime.set_comment_draft(thread, draft).await {
+                    Ok(()) => written.store(revision, Ordering::Release),
+                    Err(error) => {
+                        tracing::warn!(%thread, %error, "the unsent comment could not be kept");
+                    }
                 }
             }
         }));
         Self {
             saves,
+            saved,
+            revision: 0,
+            current: None,
+            sending: None,
             restored: None,
-            touched: false,
         }
     }
 }
@@ -55,7 +66,8 @@ impl ThreadStore {
         cx.spawn(async move |this, cx| {
             let read = flatten(read.await);
             this.update(cx, |this, cx| match read {
-                Ok(draft) if !this.comment_draft.touched => {
+                Ok(draft) if this.comment_draft.revision == 0 => {
+                    this.comment_draft.current.clone_from(&draft);
                     this.comment_draft.restored = draft;
                     this.offer_comment_draft();
                     cx.notify();
@@ -83,8 +95,44 @@ impl ThreadStore {
     /// Keeps the comment being written, its group with the text as the last entry of the chain;
     /// `None` drops it, once it is sent, cancelled or turned into a note.
     pub fn keep_comment_draft(&mut self, draft: Option<CommentGroup>) {
-        self.comment_draft.touched = true;
-        self.comment_draft.restored = None;
-        let _ = self.comment_draft.saves.send(draft);
+        let state = &mut self.comment_draft;
+        if state.revision != 0 && state.sending != Some(state.revision) && state.current == draft {
+            return;
+        }
+        state.revision += 1;
+        state.restored = None;
+        state.current.clone_from(&draft);
+        let _ = state.saves.send((state.revision, draft));
+    }
+
+    pub(crate) fn comment_draft_is_busy(&self) -> bool {
+        let draft = &self.comment_draft;
+        draft.sending.is_some() || draft.saved.load(Ordering::Acquire) != draft.revision
+    }
+
+    /// A new view of a surviving store can use the in-memory draft, including unsaved edits.
+    pub(crate) fn reopen_comment_draft(&mut self, cx: &mut Context<Self>) {
+        let draft = &mut self.comment_draft;
+        if draft.sending != Some(draft.revision) && self.rejected_comments.is_empty() {
+            draft.restored.clone_from(&draft.current);
+            self.offer_comment_draft();
+            cx.notify();
+        }
+    }
+
+    pub(super) const fn begin_comment_delivery(&mut self) -> u64 {
+        let draft = &mut self.comment_draft;
+        draft.sending = Some(draft.revision);
+        draft.revision
+    }
+
+    pub(super) fn finish_comment_delivery(&mut self, revision: u64, delivered: bool) {
+        let draft = &mut self.comment_draft;
+        if draft.sending == Some(revision) {
+            draft.sending = None;
+        }
+        if delivered && draft.revision == revision {
+            self.keep_comment_draft(None);
+        }
     }
 }

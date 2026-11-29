@@ -383,19 +383,25 @@ fn a_reply_still_streaming_joins_its_chain_as_far_as_it_came() {
 }
 
 #[test]
-fn a_live_reply_the_transcript_already_holds_is_not_shown_twice() {
+fn an_identical_reply_to_another_comment_appears_while_streaming() {
     let delivered = group("beta", "About beta?");
+    let other = group("gamma", "About gamma?");
     let person = message(
         Role::User,
         vec![ContentBlock::Comments(Comments {
-            groups: vec![delivered],
+            groups: vec![delivered, other],
         })],
     );
-    let reply = "<comment-reply>\n<quote>beta</quote>\nBeta it is.\n</comment-reply>";
+    let reply = "<comment-reply>\n<quote>beta</quote>\nYes.\n</comment-reply>";
     let agent = message(Role::Assistant, vec![text(reply)]);
     let threads = comment_threads(&[person, agent]);
 
-    let shown = with_live_replies(&threads, MessageId::new(), &[reply]);
+    let shown = with_live_replies(
+        &threads,
+        MessageId::new(),
+        &["<comment-reply>\n<comment from=\"Felipe\">About gamma?</comment>\nYes."],
+    );
 
     assert_eq!(shown[0].replies.len(), 1);
+    assert_eq!(shown[1].replies[0].text, "Yes.");
 }

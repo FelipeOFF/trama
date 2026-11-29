@@ -532,6 +532,71 @@ fn the_comment_not_sent_comes_back_when_the_app_opens_the_thread_again(cx: &mut 
 }
 
 #[gpui::test]
+fn the_saved_comment_uses_the_redaction_rules_of_its_workspace(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let settings = env.project().join(".trama");
+    std::fs::create_dir_all(&settings).unwrap();
+    std::fs::write(
+        settings.join("settings.json"),
+        r#"{"redaction":{"patterns":[{"type":"local","regex":"LOCAL_[0-9]+"}]}}"#,
+    )
+    .unwrap();
+    env.server.reply(answer(ANSWER));
+    let thread = env.answered("How does the parser work?");
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, thread, cx);
+    until(cx, |cx| document(&view, cx).ends_with(ANSWER));
+
+    selected(&view, "one token", cx);
+    cx.simulate_input("Why LOCAL_12345?");
+
+    until(cx, |_| {
+        kept(&env, thread).is_some_and(|group| {
+            group.comments == [CommentEntry::new(PERSON, "Why [redacted:local]?")]
+        })
+    });
+}
+
+#[gpui::test]
+fn switching_back_to_a_running_thread_restores_its_unsent_comment(cx: &mut TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer(ANSWER));
+    let thread = env.answered("How does the parser work?");
+    env.server.reply(answer("Unrelated."));
+    let other = env.answered("Another thread");
+    let release = Arc::new(tokio::sync::Notify::new());
+    env.server.reply(
+        Reply::sse(
+            anthropic::message_start("msg_2", 12) + &anthropic::text_block(0, &["Still working."]),
+        )
+        .then(Piece::Wait(Arc::clone(&release)))
+        .then(Piece::Bytes(
+            anthropic::message_end("end_turn", 3).into_bytes(),
+        )),
+    );
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, thread, cx);
+    until(cx, |cx| document(&view, cx).ends_with(ANSWER));
+    cx.simulate_input("Continue");
+    cx.simulate_keystrokes(composer_settings::send_keys());
+    until(cx, |cx| {
+        running(&view, cx) && document(&view, cx).contains("Still working.")
+    });
+    selected(&view, "one token", cx);
+    cx.simulate_input("Why one?");
+    assert_eq!(composing(&view, cx).as_deref(), Some("Why one?"));
+
+    open_thread(&window, other, cx);
+    let reopened = open_thread(&window, thread, cx);
+    until(cx, |cx| {
+        composing(&reopened, cx).as_deref() == Some("Why one?")
+    });
+
+    release.notify_one();
+    until(cx, |cx| !running(&reopened, cx));
+}
+
+#[gpui::test]
 fn the_agents_reply_streams_into_the_comments_card(cx: &mut TestAppContext) {
     let env = Env::new();
     env.server.reply(answer(ANSWER));

@@ -34,9 +34,20 @@ impl Runtime {
         thread: ThreadId,
         draft: Option<CommentGroup>,
     ) -> Result<(), RuntimeError> {
-        self.inner
+        let clearing = draft.is_none();
+        let write = self
+            .inner
             .db
-            .run(move |db| db.set_comment_draft(thread, draft.as_ref()))
-            .await
+            .run(move |db| db.set_comment_draft(thread, draft.as_ref()));
+        if clearing {
+            return write.await;
+        }
+        let checkout = self
+            .inner
+            .db
+            .run(move |db| Ok(db.thread(thread)?.checkout_id))
+            .await?;
+        let redactions = crate::runtime::refresh_redaction(&self.inner, checkout).await?;
+        crate::redaction::CURRENT.scope(redactions, write).await
     }
 }
