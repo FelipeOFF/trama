@@ -147,14 +147,18 @@ impl Runtime {
         let fork = if without_project {
             self.fork_folder(thread, through, kind).await?
         } else {
+            let inner = self.inner.clone();
             let (fork, source) = self
                 .inner
                 .db
-                .run(move |db| db.stage_fork(thread, through, kind))
+                .run(move |db| {
+                    let root = db.workspace_root(db.thread(thread)?.workspace_id)?;
+                    let automatic = crate::compaction::automatic_default(&inner, root.as_deref());
+                    db.stage_fork_with_default(thread, through, kind, automatic)
+                })
                 .await?;
             self.isolate_fork(thread, fork, source).await?
         };
-        crate::compaction::adopt_automatic_default(&self.inner, fork.id).await;
         crate::inbox::notify(
             &self.inner,
             InstanceEvent::ThreadCreated {
@@ -264,10 +268,19 @@ impl Runtime {
         })
         .inspect_err(clean)?;
         let made = root.clone();
+        let inner = self.inner.clone();
         self.inner
             .db
             .run(move |db| {
-                db.fork_thread_without_project(fork, thread, through, kind, (&made, origin_version))
+                let automatic = crate::compaction::automatic_default(&inner, Some(&made));
+                db.fork_thread_without_project(
+                    fork,
+                    thread,
+                    through,
+                    kind,
+                    (&made, origin_version),
+                    automatic,
+                )
             })
             .await
             .inspect_err(clean)

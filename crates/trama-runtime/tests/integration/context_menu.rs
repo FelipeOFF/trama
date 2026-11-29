@@ -8,12 +8,13 @@
 use crate::common;
 
 use std::fs;
+use std::pin::pin;
 
 use common::anthropic::{listed, listing, message_end, message_start, text_block};
-use common::{Env, Reply, TestServer, finish, tool_use_block};
+use common::{Env, PATIENCE, Reply, TestServer, finish, tool_use_block};
 use serde_json::{Value, json};
 use trama_core::{CompactionContent, CompactionMethod, ThreadId};
-use trama_runtime::{CompactNowRefusal, ModelSpec, Prompt, RuntimeError};
+use trama_runtime::{CompactNowRefusal, InstanceEvent, ModelSpec, Prompt, RuntimeError};
 
 const MODEL: &str = "claude-haiku-4-5";
 
@@ -85,6 +86,40 @@ fn refusal(error: RuntimeError) -> CompactNowRefusal {
         RuntimeError::CompactNow(refusal) => refusal,
         other => panic!("not a refusal of the compaction: {other}"),
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn thread_created_is_published_with_its_automatic_compaction_already_saved() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let workspace = env.runtime.open_workspace(env.project()).await.unwrap();
+    let workspace = workspace.opened.workspace.id;
+    let mut events = env.runtime.subscribe();
+    let mut creating = pin!(env.runtime.create_thread(workspace));
+    let event = tokio::time::timeout(PATIENCE, async {
+        tokio::select! {
+            biased;
+            event = events.recv() => event,
+            created = &mut creating => {
+                created.unwrap();
+                events.recv().await
+            }
+        }
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    let InstanceEvent::ThreadCreated { thread, .. } = event else {
+        panic!("expected the new thread, received {event:?}");
+    };
+    // Read through a separate database connection without polling the creator again.
+    assert_eq!(
+        env.other_connection()
+            .compaction_modes(thread)
+            .unwrap()
+            .automatic,
+        Some(true)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

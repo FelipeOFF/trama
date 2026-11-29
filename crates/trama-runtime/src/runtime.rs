@@ -532,12 +532,15 @@ impl Runtime {
             .incoming(target, &place, provider, attached, &events.0, &hook_model)
             .await?;
         let content = expanded.content;
+        let workspace_root = place.1.clone();
         let instance = Arc::clone(&self.inner);
         let turn = self
             .inner
             .db
             .run(move |db| {
-                let thread = db.create_thread_in(thread, checkout, primary, None)?;
+                let automatic =
+                    crate::compaction::automatic_default(&instance, workspace_root.as_deref());
+                let thread = db.create_thread_in(thread, checkout, primary, None, automatic)?;
                 instance.events.send(crate::InstanceEvent::ThreadCreated {
                     thread: thread.id,
                     workspace: thread.workspace_id,
@@ -554,7 +557,6 @@ impl Runtime {
             // Uma thread que acabou de nascer não tem turno aberto para o prompt entrar na fila.
             .ok_or(RuntimeError::Stopped)?
             .0;
-        crate::compaction::adopt_automatic_default(&self.inner, turn.thread_id).await;
         expanded
             .invocation
             .record(&self.inner, turn.thread_id)

@@ -289,21 +289,19 @@ impl Runtime {
     /// as any thread.
     pub async fn create_thread_without_project(&self) -> Result<Thread, RuntimeError> {
         let managed = self.inner.instance.threads();
-        let events = self.inner.events.clone();
-        let thread = self
-            .inner
+        let inner = self.inner.clone();
+        self.inner
             .db
             .run(move |db| {
-                let thread = db.create_thread_without_project(&managed)?;
-                events.send(InstanceEvent::ThreadCreated {
+                let automatic = crate::compaction::automatic_default(&inner, None);
+                let thread = db.create_thread_without_project_with_default(&managed, automatic)?;
+                inner.events.send(InstanceEvent::ThreadCreated {
                     thread: thread.id,
                     workspace: thread.workspace_id,
                 });
                 Ok(thread)
             })
-            .await?;
-        crate::compaction::adopt_automatic_default(&self.inner, thread.id).await;
-        Ok(thread)
+            .await
     }
 
     /// Creates an empty thread in the project (#156, "New Thread in"), with no title and no turn,
@@ -311,21 +309,20 @@ impl Runtime {
     /// copy and no branch: its isolated checkout, if `workspace.new_thread_checkout` asks for one,
     /// is born with its first turn, as a new thread's.
     pub async fn create_thread(&self, workspace: WorkspaceId) -> Result<Thread, RuntimeError> {
-        let events = self.inner.events.clone();
-        let thread = self
-            .inner
+        let inner = self.inner.clone();
+        self.inner
             .db
             .run(move |db| {
-                let thread = db.create_project_thread(workspace)?;
-                events.send(InstanceEvent::ThreadCreated {
+                let root = db.workspace_root(workspace)?;
+                let automatic = crate::compaction::automatic_default(&inner, root.as_deref());
+                let thread = db.create_project_thread(workspace, automatic)?;
+                inner.events.send(InstanceEvent::ThreadCreated {
                     thread: thread.id,
                     workspace: thread.workspace_id,
                 });
                 Ok(thread)
             })
-            .await?;
-        crate::compaction::adopt_automatic_default(&self.inner, thread.id).await;
-        Ok(thread)
+            .await
     }
 
     /// The project the thread belongs to, or none for a thread without a project.

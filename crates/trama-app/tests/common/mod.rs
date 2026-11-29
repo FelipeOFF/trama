@@ -427,6 +427,7 @@ pub fn loaded(window: &Entity<TramaWindow>, cx: &VisualTestContext) -> bool {
 
 /// Runs the window until `done` holds, waiting for the runtime's threads in between, or fails
 /// after the patience.
+#[track_caller]
 pub fn until(cx: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
     let started = Instant::now();
     loop {

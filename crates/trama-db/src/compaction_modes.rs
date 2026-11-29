@@ -50,26 +50,6 @@ impl Db {
         })
     }
 
-    /// Copies the default of the automatic compaction into a thread that was just created
-    /// (#181), so a later change of the setting reaches only the threads created after it. A mode
-    /// the thread already chose stays.
-    pub fn adopt_automatic_compaction(
-        &mut self,
-        thread: ThreadId,
-        automatic: bool,
-    ) -> Result<(), DbError> {
-        self.write(|tx, _| {
-            load_thread(tx, thread)?;
-            tx.execute(
-                "INSERT INTO thread_compaction_modes (thread_id, automatic) VALUES (?1, ?2)
-                 ON CONFLICT (thread_id) DO UPDATE SET
-                     automatic = coalesce(thread_compaction_modes.automatic, excluded.automatic)",
-                params![thread.as_bytes(), automatic],
-            )?;
-            Ok(())
-        })
-    }
-
     /// Keeps the modes of the thread, in place of the ones it had.
     pub fn set_compaction_modes(
         &mut self,
@@ -81,6 +61,25 @@ impl Db {
             store(tx, thread, modes)
         })
     }
+}
+
+/// Copies the setting when the thread is inserted, before any observer can see it.
+pub fn store_automatic_default(
+    tx: &Transaction<'_>,
+    thread: ThreadId,
+    automatic: Option<bool>,
+) -> Result<(), DbError> {
+    if let Some(automatic) = automatic {
+        store(
+            tx,
+            thread,
+            CompactionModes {
+                automatic: Some(automatic),
+                soft: None,
+            },
+        )?;
+    }
+    Ok(())
 }
 
 fn modes_in(tx: &Transaction<'_>, thread: ThreadId) -> Result<CompactionModes, DbError> {

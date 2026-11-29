@@ -4,6 +4,8 @@
 use std::sync::Arc;
 
 use serde::Deserialize;
+use std::path::Path;
+
 use trama_core::ThreadId;
 use trama_db::{CompactionMode, CompactionModes};
 use trama_llm::credentials::Credentials;
@@ -82,26 +84,16 @@ impl Runtime {
     }
 }
 
-/// Copies the setting of the automatic compaction into a thread just created (#181), as the
-/// reference's `initialize_new_thread_settings`: a later change of the setting reaches only the
-/// threads created after it. A thread whose settings cannot be read keeps following the setting.
-pub async fn adopt_automatic_default(inner: &crate::runtime::Inner, thread: ThreadId) {
-    let adopted = async {
-        let workspace = inner
-            .db
-            .run(move |db| db.workspace_root(db.thread(thread)?.workspace_id))
-            .await?;
-        let settings = inner.live_settings(workspace.as_deref())?;
-        let automatic = CompactionSettings::read(&settings)?.automatic;
-        inner
-            .db
-            .run(move |db| db.adopt_automatic_compaction(thread, automatic))
-            .await?;
-        Ok::<_, RuntimeError>(())
-    };
-    if let Err(error) = adopted.await {
-        tracing::warn!(%thread, %error, "could not copy the default of the automatic compaction");
-    }
+/// The setting to copy in the transaction that creates the thread (#181).
+/// A thread whose settings cannot be read keeps following the setting.
+pub fn automatic_default(inner: &crate::runtime::Inner, workspace: Option<&Path>) -> Option<bool> {
+    inner
+        .live_settings(workspace)
+        .and_then(|settings| Ok(settings.get(AUTOMATIC_SETTING)?.unwrap_or(true)))
+        .inspect_err(|error| {
+            tracing::warn!(%error, "could not read the default of the automatic compaction");
+        })
+        .ok()
 }
 
 /// What the settings and the thread's own modes decide of its compaction (#180).

@@ -254,6 +254,7 @@ pub fn insert_thread(
     primary: Option<CheckoutId>,
     title: Option<&str>,
     now: Timestamp,
+    automatic: Option<bool>,
 ) -> Result<Thread, DbError> {
     let changed = tx.execute(
         "INSERT INTO threads (id, workspace_id, checkout_id, title, archived,
@@ -273,6 +274,7 @@ pub fn insert_thread(
             id: checkout.to_string(),
         });
     }
+    crate::compaction_modes::store_automatic_default(tx, id, automatic)?;
     load_thread(tx, id)
 }
 
@@ -605,7 +607,7 @@ impl Db {
         checkout: CheckoutId,
         title: Option<&str>,
     ) -> Result<Thread, DbError> {
-        self.create_thread_in(id, checkout, None, title)
+        self.create_thread_in(id, checkout, None, title, None)
     }
 
     /// Como [`Db::create_thread_as`], com o membro principal da thread na raiz de um workspace
@@ -616,8 +618,11 @@ impl Db {
         checkout: CheckoutId,
         primary: Option<CheckoutId>,
         title: Option<&str>,
+        automatic: Option<bool>,
     ) -> Result<Thread, DbError> {
-        self.write(|tx, clock| insert_thread(tx, id, checkout, primary, title, clock.now()))
+        self.write(|tx, clock| {
+            insert_thread(tx, id, checkout, primary, title, clock.now(), automatic)
+        })
     }
 
     /// Uma thread pelo id.

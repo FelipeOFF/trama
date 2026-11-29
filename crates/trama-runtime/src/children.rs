@@ -337,15 +337,17 @@ impl Children {
             return Ok(child.thread);
         }
         let key = session.clone();
+        let inner = self.inner.clone();
         let (thread, created) = self
             .inner
             .db
             .write(parent, move |db, version| {
-                db.ensure_child_thread(parent, &key, version)
+                let root = db.workspace_root(db.thread(parent)?.workspace_id)?;
+                let automatic = crate::compaction::automatic_default(&inner, root.as_deref());
+                db.ensure_child_thread(parent, &key, version, automatic)
             })
             .await?;
         if created {
-            crate::compaction::adopt_automatic_default(&self.inner, thread.id).await;
             crate::inbox::notify(
                 &self.inner,
                 crate::InstanceEvent::ThreadCreated {

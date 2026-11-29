@@ -224,7 +224,11 @@ fn the_send_keys_send_the_comment_which_the_message_shows_as_one_comment(cx: &mu
     until(cx, |cx| document(&view, cx).ends_with(ANSWER));
     selected(&view, "one token", cx);
     cx.simulate_input("Why one?");
-    until(cx, |cx| shows(cx, "comment-editor".to_owned()));
+    until(cx, |cx| {
+        shows(cx, "comment-editor".to_owned())
+            && kept(&env, thread)
+                .is_some_and(|group| group.comments == [CommentEntry::new(PERSON, "Why one?")])
+    });
 
     cx.simulate_keystrokes(composer_settings::send_keys());
 
@@ -253,7 +257,10 @@ fn the_send_keys_send_the_comment_which_the_message_shows_as_one_comment(cx: &mu
     // takes the click.
     let id = delivered[0].group.id.unwrap();
     let card = format!("comment-entry-{id}-1");
-    until(cx, |cx| shows(cx, card.clone()));
+    until(cx, |cx| {
+        shows(cx, card.clone())
+            && comments_key(&view, cx).is_some_and(|key| shows(cx, format!("comments-{key}")))
+    });
     let key = comments_key(&view, cx).expect("the message shows its comments");
     assert!(document(&view, cx).contains("1 comment"));
 

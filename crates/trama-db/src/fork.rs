@@ -110,7 +110,7 @@ impl Db {
         through: Option<MessageId>,
         kind: ForkKind,
     ) -> Result<Thread, DbError> {
-        self.insert_fork(origin, through, kind, false)
+        self.insert_fork(origin, through, kind, false, None)
             .map(|(fork, _)| fork)
     }
 
@@ -122,7 +122,18 @@ impl Db {
         through: Option<MessageId>,
         kind: ForkKind,
     ) -> Result<(Thread, Option<Isolation>), DbError> {
-        self.insert_fork(origin, through, kind, true)
+        self.stage_fork_with_default(origin, through, kind, None)
+    }
+
+    /// Stages the fork and copies its automatic compaction setting in the same transaction.
+    pub fn stage_fork_with_default(
+        &mut self,
+        origin: ThreadId,
+        through: Option<MessageId>,
+        kind: ForkKind,
+        automatic: Option<bool>,
+    ) -> Result<(Thread, Option<Isolation>), DbError> {
+        self.insert_fork(origin, through, kind, true, automatic)
     }
 
     fn insert_fork(
@@ -131,6 +142,7 @@ impl Db {
         through: Option<MessageId>,
         kind: ForkKind,
         pending: bool,
+        automatic: Option<bool>,
     ) -> Result<(Thread, Option<Isolation>), DbError> {
         self.write(|tx, clock| {
             let now = clock.now();
@@ -146,6 +158,7 @@ impl Db {
                  FROM threads WHERE id = ?3",
                 params![fork.as_bytes(), now.as_millis(), origin.as_bytes(), pending],
             )?;
+            crate::compaction_modes::store_automatic_default(tx, fork, automatic)?;
             let fork = finish_fork(
                 tx,
                 (origin, fork),
@@ -178,6 +191,7 @@ impl Db {
         through: Option<MessageId>,
         kind: ForkKind,
         (root, origin_version): (&Path, MutationVersion),
+        automatic: Option<bool>,
     ) -> Result<Thread, DbError> {
         let seen = crate::no_project::seen(root)?;
         self.write(|tx, clock| {
@@ -202,6 +216,7 @@ impl Db {
                     checkout.as_bytes()
                 ],
             )?;
+            crate::compaction_modes::store_automatic_default(tx, fork, automatic)?;
             finish_fork(
                 tx,
                 (origin, fork),

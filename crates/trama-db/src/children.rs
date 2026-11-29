@@ -38,7 +38,7 @@ impl Db {
         session: &SessionId,
         expected: MutationVersion,
     ) -> Result<Thread, DbError> {
-        self.ensure_child_thread(parent, session, expected)
+        self.ensure_child_thread(parent, session, expected, None)
             .map(|(thread, _)| thread)
     }
 
@@ -48,6 +48,7 @@ impl Db {
         parent: ThreadId,
         session: &SessionId,
         expected: MutationVersion,
+        automatic: Option<bool>,
     ) -> Result<(Thread, bool), DbError> {
         self.write(|tx, clock| {
             if let Some(child) = find_child(tx, parent, session)? {
@@ -77,6 +78,7 @@ impl Db {
                     now.as_millis()
                 ],
             )?;
+            crate::compaction_modes::store_automatic_default(tx, id, automatic)?;
             Ok((load_thread(tx, id)?, true))
         })
     }
