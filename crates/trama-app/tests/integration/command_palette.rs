@@ -19,7 +19,7 @@ use trama_app::command_palette::{
 use trama_core::ThreadId;
 use trama_fuzzy::PathIndex;
 
-use crate::common::{Env, answer, bounds, held, open_thread, shows, until};
+use crate::common::{Env, answer, anthropic, bounds, held, open_thread, shows, until};
 
 fn modifier(key: &str) -> String {
     let modifier = if cfg!(target_os = "macos") {
@@ -437,4 +437,44 @@ fn the_ask_mode_answers_in_the_palette_with_the_commands_it_names(cx: &mut TestA
     until(cx, |cx| {
         opened(&window, cx).is_some_and(|opened| opened != thread)
     });
+}
+
+#[gpui::test]
+fn the_ask_mode_uses_the_model_chosen_in_the_composer(cx: &mut TestAppContext) {
+    let env = Env::new();
+    env.server.always(
+        "GET",
+        "/v1/models",
+        anthropic::listing(vec![
+            anthropic::listed("claude-opus-5-5", 32_000),
+            anthropic::listed("claude-haiku-4-5", 32_000),
+        ]),
+    );
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Fix the parser");
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, thread, cx);
+    // The person chose another model for the next turn (L88), as the reference's
+    // `ThreadView::selected_model`.
+    view.update(cx, |view, cx| {
+        view.store().update(cx, |store, cx| {
+            store.choose_model(
+                trama_runtime::ModelSpec::new("anthropic", "claude-haiku-4-5"),
+                cx,
+            );
+        });
+    });
+    let palette = open(&window, cx);
+    let ask = |cx: &VisualTestContext| palette.read_with(cx, |palette, _| palette.ask().cloned());
+    cx.simulate_keystrokes("tab");
+    until(cx, |cx| ask(cx) == Some(Ask::Question));
+
+    env.server
+        .reply(answer("Press ⌘N.\nCOMMANDS: trama_app::NewThread"));
+    cx.simulate_input("How do I start over?");
+    cx.simulate_keystrokes("enter");
+    until(cx, |cx| matches!(ask(cx), Some(Ask::Answered(_))));
+
+    let request = env.server.requests().last().unwrap().json();
+    assert_eq!(request["model"], "claude-haiku-4-5", "{request}");
 }

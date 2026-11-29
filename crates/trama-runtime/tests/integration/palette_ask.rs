@@ -10,7 +10,7 @@ use crate::common;
 use common::anthropic::{message_end, message_start, text_block};
 use common::{Env, Reply, TestServer, finish};
 use trama_core::Purpose;
-use trama_runtime::{PaletteAnswer, PaletteCommand, RuntimeError};
+use trama_runtime::{ModelSpec, PaletteAnswer, PaletteCommand, RuntimeError};
 
 fn reply(text: &str) -> Reply {
     Reply::sse(message_start("msg_a", 900) + &text_block(0, &[text]) + &message_end("end_turn", 40))
@@ -47,7 +47,7 @@ async fn the_question_and_answer_use_the_instances_redaction_rules() {
 
     let answer = env
         .runtime
-        .ask_palette(None, "What is DEMO_1234?", &commands())
+        .ask_palette(None, None, "What is DEMO_1234?", &commands())
         .await
         .unwrap();
     assert_eq!(answer.text, "To continue, use [redacted:demo].");
@@ -74,7 +74,7 @@ async fn a_question_is_answered_by_the_model_of_the_open_thread_with_the_command
 
     let answer = env
         .runtime
-        .ask_palette(Some(thread), "How do I start over?", &commands())
+        .ask_palette(Some(thread), None, "How do I start over?", &commands())
         .await
         .unwrap();
 
@@ -115,6 +115,42 @@ async fn a_question_is_answered_by_the_model_of_the_open_thread_with_the_command
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_question_is_answered_by_the_model_chosen_in_the_composer_and_not_the_last_turns() {
+    let server = TestServer::start().await;
+    server.reply(reply("Done."));
+    let env = Env::new(&server).await;
+    server.always(
+        "GET",
+        "/v1/models",
+        common::anthropic::listing(vec![
+            common::anthropic::listed("claude-opus-5-5", 32_000),
+            common::anthropic::listed("claude-haiku-4-5", 32_000),
+        ]),
+    );
+    let handle = env.start("Fix the parser").await;
+    let thread = handle.thread();
+    finish(handle).await;
+    env.runtime.wait_turn_summaries().await;
+    server.reply(reply("Press ⌘N.\nCOMMANDS: trama_app::NewThread"));
+
+    // The composer chose another model for the next turn (L88), as the reference's
+    // `ThreadView::selected_model`.
+    let chosen = ModelSpec::new("anthropic", "claude-haiku-4-5");
+    env.runtime
+        .ask_palette(
+            Some(thread),
+            Some(&chosen),
+            "How do I start over?",
+            &commands(),
+        )
+        .await
+        .unwrap();
+
+    let request = server.requests().last().unwrap().json();
+    assert_eq!(request["model"], "claude-haiku-4-5");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_question_without_an_open_thread_uses_the_default_model_and_may_name_no_command() {
     let server = TestServer::start().await;
     server.reply(reply(
@@ -124,7 +160,7 @@ async fn a_question_without_an_open_thread_uses_the_default_model_and_may_name_n
 
     let answer = env
         .runtime
-        .ask_palette(None, "What is a checkout?", &commands())
+        .ask_palette(None, None, "What is a checkout?", &commands())
         .await
         .unwrap();
 
@@ -155,7 +191,7 @@ async fn a_reply_cut_by_the_output_limit_is_refused() {
 
     let refused = env
         .runtime
-        .ask_palette(None, "How do I start over?", &commands())
+        .ask_palette(None, None, "How do I start over?", &commands())
         .await;
 
     assert!(
@@ -170,7 +206,7 @@ async fn a_question_without_any_model_says_so() {
 
     let refused = env
         .runtime
-        .ask_palette(None, "How do I start over?", &commands())
+        .ask_palette(None, None, "How do I start over?", &commands())
         .await;
 
     let Err(RuntimeError::PaletteNotAnswered { reason }) = refused else {

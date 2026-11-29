@@ -275,6 +275,10 @@ impl TramaWindow {
             }),
             recent_files: self.recent_files.clone(),
             thread: open,
+            model: self
+                .thread
+                .as_ref()
+                .and_then(|open| open.view.read(cx).store().read(cx).next_model().cloned()),
         }
     }
 

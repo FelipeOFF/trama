@@ -53,6 +53,7 @@ fn contents(recent_files: Vec<File>) -> Contents {
         ],
         recent_files,
         thread: None,
+        model: None,
     }
 }
 

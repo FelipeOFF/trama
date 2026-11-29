@@ -3,15 +3,17 @@
 //! sentences and names up to three of the app's commands that do it.
 //!
 //! The request carries the commands the app lists, with their ids and key bindings, and a short
-//! introduction to Trama. With an open thread, the model is the one of its title and the usage
-//! counts on the thread; without one, the default auxiliary model answers.
+//! introduction to Trama. The model is the one chosen in the open thread's composer, as the
+//! reference's `ThreadView::selected_model` (L88), or else the one of the thread's last turn, and
+//! the usage counts on the thread; without a thread, or with an external agent's model, the
+//! default auxiliary model answers.
 
-use trama_core::{ContentBlock, Message, MessageId, Purpose, Role, ThreadId, TurnId};
+use trama_core::{ContentBlock, Message, MessageId, ModelRef, Purpose, Role, ThreadId, TurnId};
 use trama_db::ThreadModelContext;
 use trama_llm::Request;
 
 use crate::auxiliary::{self, Origin};
-use crate::model::TurnModel;
+use crate::model::{ModelSpec, TurnModel};
 use crate::runtime::{Inner, refresh_redaction_for};
 use crate::thread_title::SentModel;
 use crate::{Runtime, RuntimeError};
@@ -49,10 +51,11 @@ pub struct PaletteAnswer {
 impl Runtime {
     /// Asks the auxiliary model how to do what the question says in Trama, with the app's
     /// commands; the usage is recorded with the purpose `palette_ask`, on the thread if one is
-    /// open.
+    /// open. `model` is the one chosen in the open thread's composer, if any.
     pub async fn ask_palette(
         &self,
         thread: Option<ThreadId>,
+        model: Option<&ModelSpec>,
         question: &str,
         commands: &[PaletteCommand],
     ) -> Result<PaletteAnswer, RuntimeError> {
@@ -70,7 +73,12 @@ impl Runtime {
         let refused = |reason: String| RuntimeError::PaletteNotAnswered {
             reason: redactions.text(&reason).into_owned(),
         };
-        let model = choose(&self.inner, context)
+        let chosen = model.map(|spec| ModelRef {
+            provider_id: spec.provider.clone(),
+            model_id: spec.model.clone(),
+            effort: spec.effort,
+        });
+        let model = choose(&self.inner, context, chosen)
             .await?
             .map_err(refused)?
             .ok_or_else(|| refused(NO_MODEL.to_owned()))?;
@@ -104,18 +112,20 @@ impl Runtime {
     }
 }
 
-/// The model of the open thread's title, or else the default auxiliary model.
+/// The model chosen in the open thread's composer, or else the one of its last turn, or else the
+/// default auxiliary model.
 async fn choose(
     inner: &Inner,
     context: Option<ThreadModelContext>,
+    chosen: Option<ModelRef>,
 ) -> Result<Result<Option<TurnModel>, String>, RuntimeError> {
     let root = context
         .as_ref()
         .and_then(|context| context.workspace_root.as_deref());
     let settings = inner.live_settings(root)?;
-    if let Some(sent) = context.and_then(|context| context.latest_model)
-        && sent.provider_id != crate::claude_agent::PROVIDER
-        && !crate::agents::external(&settings, &sent.provider_id)?
+    let thread_model = context.and_then(|context| chosen.or(context.latest_model));
+    if let Some(sent) = thread_model
+        && !auxiliary::is_external_agent(&settings, &sent.provider_id)?
     {
         return auxiliary::model(inner, &settings, &sent, SentModel::Unprepared).await;
     }

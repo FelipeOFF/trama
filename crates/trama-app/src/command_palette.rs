@@ -244,6 +244,8 @@ pub struct Contents {
     pub recent_files: Vec<File>,
     /// The open thread, whose checkout the files come from and whose model answers.
     pub thread: Option<ThreadId>,
+    /// The model chosen in the open thread's composer, which answers the Ask mode (L88).
+    pub model: Option<trama_runtime::ModelSpec>,
 }
 
 /// What the person chose in the palette, which the window carries out after closing it.
@@ -579,10 +581,14 @@ impl CommandPalette {
             .collect();
         let runtime = self.host.runtime().clone();
         let thread = self.contents.thread;
+        let model = self.contents.model.clone();
         let answered = {
             let question = question.clone();
-            self.host
-                .spawn(async move { runtime.ask_palette(thread, &question, &manifest).await })
+            self.host.spawn(async move {
+                runtime
+                    .ask_palette(thread, model.as_ref(), &question, &manifest)
+                    .await
+            })
         };
         self.ask = Some(Ask::Thinking);
         self.refresh(cx);
