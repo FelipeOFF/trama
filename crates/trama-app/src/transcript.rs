@@ -587,8 +587,10 @@ impl Run {
                     message: *message,
                 });
             }
-            Piece::Text(text) if !without_replies(text).trim().is_empty() => {
-                return Some(Entry::Prose(without_replies(text).trim().to_owned()));
+            Piece::Text(text) => {
+                let visible = without_replies(text);
+                let visible = visible.trim();
+                return (!visible.is_empty()).then(|| Entry::Prose(visible.to_owned()));
             }
             Piece::Comments(comments) => {
                 return Some(Entry::Comments {
@@ -636,7 +638,7 @@ impl Run {
                 attach_output(self, entries, &ended, message);
                 return None;
             }
-            Piece::Text(_) | Piece::Delegated { .. } | Piece::MessageBoundary(_) => return None,
+            Piece::Delegated { .. } | Piece::MessageBoundary(_) => return None,
         }
         self.message = message;
         None
@@ -817,7 +819,13 @@ impl Block {
                     comments
                         .groups
                         .iter()
-                        .map(|group| 2 + group.comments.len())
+                        .map(|group| {
+                            2 + group
+                                .comments
+                                .iter()
+                                .map(|entry| crate::thread_view::comment_text_rows(&entry.text))
+                                .sum::<usize>()
+                        })
                         .sum::<usize>()
                 } else {
                     0

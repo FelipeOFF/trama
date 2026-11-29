@@ -71,7 +71,7 @@ pub use error::DbError;
 pub use external_edits::{
     BaseChange, BaseFile, BaseWrite, EditWriter, ExternalEditBase, GitHead, SeenFiles,
 };
-pub use fork::{ChildKind, ForkKind};
+pub use fork::{ChildKind, ForkKind, remap_comment_targets};
 pub use inbox::{
     InboxPage, NewNotification, NotificationId, NotificationSubject, StoredNotification,
 };

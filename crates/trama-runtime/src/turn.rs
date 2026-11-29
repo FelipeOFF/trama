@@ -68,6 +68,10 @@ impl Prompt {
     pub(crate) fn into_content(self) -> Vec<ContentBlock> {
         self.content
     }
+
+    pub(crate) fn content_mut(&mut self) -> &mut [ContentBlock] {
+        &mut self.content
+    }
 }
 
 /// O que acontece num turno enquanto ele anda.

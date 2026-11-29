@@ -6,6 +6,7 @@ use crate::{Message, MessageId, Role, ThreadId, Timestamp, TurnId};
 
 fn group(quote: &str, text: &str) -> CommentGroup {
     CommentGroup {
+        id: Some(CommentId::new()),
         message: MessageId::new(),
         offset: 0,
         before: String::new(),
@@ -247,4 +248,97 @@ fn a_comments_block_counts_its_comments_for_the_message_label() {
         .label(),
         "1 comment"
     );
+}
+
+#[test]
+fn replies_resolve_context_and_comment_text_and_skip_ambiguous_or_unknown_selectors() {
+    let first = CommentGroup {
+        before: "First ".to_owned(),
+        ..group("token", "About alpha?")
+    };
+    let second = CommentGroup {
+        before: "Second ".to_owned(),
+        ..group("token", "About beta?")
+    };
+    let person = message(
+        Role::User,
+        vec![ContentBlock::Comments(Comments {
+            groups: vec![first, second],
+        })],
+    );
+    let agent = message(
+        Role::Assistant,
+        vec![text(concat!(
+            "<comment-reply>\n<quote>token</quote>\nAmbiguous.\n</comment-reply>\n",
+            "<comment-reply>\n<quote>unknown</quote>\nUnknown.\n</comment-reply>\n",
+            "<comment-reply>\n<context>First <quote>token</quote></context>\nAlpha.\n</comment-reply>\n",
+            "<comment-reply>\n<quote>token</quote>\n<comment from=\"Felipe\">About beta?</comment>\nBeta.\n</comment-reply>",
+        ))],
+    );
+
+    let threads = comment_threads(&[person, agent]);
+
+    assert_eq!(threads[0].replies.len(), 1);
+    assert_eq!(threads[0].replies[0].text, "Alpha.");
+    assert_eq!(threads[1].replies.len(), 1);
+    assert_eq!(threads[1].replies[0].text, "Beta.");
+}
+
+#[test]
+fn delivering_a_followup_written_before_the_agents_reply_keeps_both() {
+    let mut original = group("token", "How many?");
+    let person = message(
+        Role::User,
+        vec![ContentBlock::Comments(Comments {
+            groups: vec![original.clone()],
+        })],
+    );
+    let agent = message(
+        Role::Assistant,
+        vec![text(
+            "<comment-reply>\n<quote>token</quote>\nOne.\n</comment-reply>",
+        )],
+    );
+    original
+        .comments
+        .push(CommentEntry::new("Felipe", "Per call?"));
+    let followup = message(
+        Role::User,
+        vec![ContentBlock::Comments(Comments {
+            groups: vec![original],
+        })],
+    );
+
+    let threads = comment_threads(&[person, agent, followup]);
+
+    assert_eq!(threads.len(), 1);
+    assert_eq!(
+        threads[0].chain(),
+        [
+            CommentEntry::new("Felipe", "How many?"),
+            CommentEntry::new(AGENT_AUTHOR, "One."),
+            CommentEntry::new("Felipe", "Per call?"),
+        ]
+    );
+}
+
+#[test]
+fn independently_created_comments_on_the_same_excerpt_stay_separate() {
+    let first = group("token", "How many?");
+    let second = CommentGroup {
+        id: Some(CommentId::new()),
+        ..first.clone()
+    };
+    let person = message(
+        Role::User,
+        vec![ContentBlock::Comments(Comments {
+            groups: vec![first.clone(), second.clone()],
+        })],
+    );
+
+    let threads = comment_threads(&[person]);
+
+    assert_eq!(threads.len(), 2);
+    assert_eq!(threads[0].group, first);
+    assert_eq!(threads[1].group, second);
 }

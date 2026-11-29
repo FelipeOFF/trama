@@ -63,7 +63,7 @@ impl ThreadStore {
                 failure: None,
             })
         });
-        self.await_fork(made, None, String::new(), cx);
+        self.await_fork(made, None, String::new(), Vec::new(), cx);
     }
 
     /// "Create Merge Skill": opens a fork that proposes a land skill for the project.
@@ -84,6 +84,7 @@ impl ThreadStore {
             made,
             None,
             trama_runtime::CREATE_MERGE_SKILL_PROMPT.to_owned(),
+            Vec::new(),
             cx,
         );
     }

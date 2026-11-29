@@ -13,7 +13,7 @@ use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ContentBlock, Message, MessageId, Role};
+use crate::{CommentId, ContentBlock, Message, MessageId, Role};
 
 /// Who the agent's replies are from in a chain sent back to it.
 pub const AGENT_AUTHOR: &str = "agent";
@@ -35,6 +35,8 @@ pub struct Comments {
 /// A comment about an excerpt of a message, with the chain it started.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommentGroup {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<CommentId>,
     /// The message the excerpt was taken from.
     pub message: MessageId,
     /// Where the excerpt starts in the message's transcript text with folds open, in bytes.
@@ -87,15 +89,32 @@ impl Comments {
 }
 
 impl CommentGroup {
-    fn as_model_text(&self) -> String {
-        let mut text = String::from("<comments>\n");
-        let _ = writeln!(
-            text,
-            "  <context>{}<quote>{}</quote>{}</context>",
+    /// Whether these deliveries belong to the same chain. Older groups have no explicit ID.
+    pub fn same_chain(&self, other: &Self) -> bool {
+        match (self.id, other.id) {
+            (Some(left), Some(right)) => left == right,
+            (None, None) => {
+                self.message == other.message
+                    && self.offset == other.offset
+                    && self.quote == other.quote
+                    && self.comments.first() == other.comments.first()
+            }
+            _ => false,
+        }
+    }
+
+    fn model_context(&self) -> String {
+        format!(
+            "{}<quote>{}</quote>{}",
             context_text(&self.before),
             escape(&self.quote),
             context_text(&self.after),
-        );
+        )
+    }
+
+    fn as_model_text(&self) -> String {
+        let mut text = String::from("<comments>\n");
+        let _ = writeln!(text, "  <context>{}</context>", self.model_context());
         for comment in &self.comments {
             let _ = writeln!(
                 text,
@@ -117,6 +136,10 @@ fn context_text(context: &str) -> String {
         let Some(end) = rest[start..].find("\"/>").map(|end| start + end + 3) else {
             break;
         };
+        let bytes = &rest[start + "<omitted-context bytes=\"".len()..end - 3];
+        if bytes.is_empty() || !bytes.bytes().all(|byte| byte.is_ascii_digit()) {
+            break;
+        }
         text.push_str(&escape(&rest[..start]));
         text.push_str(&rest[start..end]);
         rest = &rest[end..];
@@ -184,7 +207,7 @@ pub fn surrounding(text: &str, quote: Range<usize>) -> (String, String) {
 pub struct ParsedReply {
     pub quote: Option<String>,
     pub context: Option<String>,
-    pub from: Option<String>,
+    pub comment: Option<CommentEntry>,
     pub text: String,
 }
 
@@ -248,7 +271,7 @@ fn parse_reply(inner: &str) -> ParsedReply {
     let mut reply = ParsedReply {
         quote: None,
         context: None,
-        from: None,
+        comment: None,
         text: String::new(),
     };
     let mut rest = inner.trim_start();
@@ -271,10 +294,12 @@ fn parse_reply(inner: &str) -> ParsedReply {
             let Some((comment, after)) = rest.split_once("</comment>") else {
                 break;
             };
-            reply.from = comment
-                .split_once("from=\"")
-                .and_then(|(_, from)| from.split_once('"'))
-                .map(|(from, _)| unescape(from));
+            if let Some((from, text)) = comment
+                .strip_prefix("<comment from=\"")
+                .and_then(|body| body.split_once("\">"))
+            {
+                reply.comment = Some(CommentEntry::new(unescape(from), unescape(text)));
+            }
             rest = after;
         } else {
             break;
@@ -344,33 +369,40 @@ impl CommentThread {
         chain
     }
 
-    fn same_excerpt(&self, group: &CommentGroup) -> bool {
-        self.group.message == group.message
-            && self.group.offset == group.offset
-            && self.group.quote == group.quote
-            && group.comments.starts_with(&self.group.comments[..1])
-    }
-
     fn named_by(&self, reply: &ParsedReply) -> bool {
         let quote = reply
             .quote
             .as_deref()
             .is_none_or(|quote| names(quote, &self.group.quote));
-        let from = reply.from.as_deref().is_none_or(|from| {
-            self.group
-                .comments
-                .iter()
-                .any(|comment| comment.from == from)
-        });
-        quote && from
+        let context = reply
+            .context
+            .as_deref()
+            .is_none_or(|context| names(context, &unescape(&self.group.model_context())));
+        quote
+            && context
+            && reply
+                .comment
+                .as_ref()
+                .is_none_or(|selector| self.has_comment(selector))
+    }
+
+    fn has_comment(&self, selector: &CommentEntry) -> bool {
+        self.group
+            .comments
+            .iter()
+            .any(|comment| comment.from == selector.from && names(&selector.text, &comment.text))
+            || (selector.from == AGENT_AUTHOR
+                && self
+                    .replies
+                    .iter()
+                    .any(|reply| names(&selector.text, &reply.text)))
     }
 }
 
 /// The comment chains of the transcript's messages, in the order they were first delivered.
 ///
-/// A group delivered again, with the chain it grew, continues its chain; a reply of the agent
-/// joins the latest chain it names, or the latest chain when it names none.
-pub fn comment_threads(messages: &[Message]) -> Vec<CommentThread> {
+/// A group delivered again continues its chain; a reply joins the chain it identifies.
+pub fn comment_threads<'a>(messages: impl IntoIterator<Item = &'a Message>) -> Vec<CommentThread> {
     let mut threads: Vec<CommentThread> = Vec::new();
     for message in messages {
         for block in &message.content {
@@ -381,16 +413,7 @@ pub fn comment_threads(messages: &[Message]) -> Vec<CommentThread> {
                     }
                 }
                 (Role::Assistant, ContentBlock::Text { text }) if !threads.is_empty() => {
-                    for reply in comment_replies(text) {
-                        let at = threads
-                            .iter()
-                            .rposition(|thread| thread.named_by(&reply))
-                            .unwrap_or(threads.len() - 1);
-                        threads[at].replies.push(CommentReply {
-                            message: message.id,
-                            text: reply.text,
-                        });
-                    }
+                    attach_replies(&mut threads, message.id, comment_replies(text));
                 }
                 _ => {}
             }
@@ -399,17 +422,44 @@ pub fn comment_threads(messages: &[Message]) -> Vec<CommentThread> {
     threads
 }
 
+fn attach_replies(threads: &mut [CommentThread], message: MessageId, replies: Vec<ParsedReply>) {
+    for reply in replies {
+        let mut matching = threads.iter_mut().filter(|thread| thread.named_by(&reply));
+        if let Some(thread) = matching.next()
+            && matching.next().is_none()
+        {
+            thread.replies.push(CommentReply {
+                message,
+                text: reply.text,
+            });
+        }
+    }
+}
+
 fn deliver(threads: &mut Vec<CommentThread>, group: &CommentGroup, message: MessageId) {
     if group.comments.is_empty() {
         return;
     }
-    let thread = CommentThread {
+    let mut thread = CommentThread {
         group: group.clone(),
         delivered_in: message,
         replies: Vec::new(),
     };
-    match threads.iter_mut().find(|known| known.same_excerpt(group)) {
-        Some(known) => *known = thread,
+    match threads
+        .iter_mut()
+        .find(|known| known.group.same_chain(group))
+    {
+        Some(known) => {
+            let mut chain = known.chain();
+            let seen = chain
+                .iter()
+                .zip(&group.comments)
+                .take_while(|(old, new)| old == new)
+                .count();
+            chain.extend_from_slice(&group.comments[seen..]);
+            thread.group.comments = chain;
+            *known = thread;
+        }
         None => threads.push(thread),
     }
 }

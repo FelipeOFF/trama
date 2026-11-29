@@ -12,11 +12,8 @@ impl Runtime {
         thread: ThreadId,
     ) -> Result<Vec<CommentThread>, RuntimeError> {
         let transcript = self.transcript(thread).await?;
-        let messages: Vec<_> = transcript
-            .turns
-            .into_iter()
-            .flat_map(|record| record.messages)
-            .collect();
-        Ok(comment_threads(&messages))
+        Ok(comment_threads(
+            transcript.turns.iter().flat_map(|record| &record.messages),
+        ))
     }
 }

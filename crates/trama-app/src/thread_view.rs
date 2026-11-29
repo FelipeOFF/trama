@@ -11,7 +11,7 @@
 //! sending removes the later messages, and ⎋ puts it back as it was. The bar below holds the
 //! thread's checkout and branch, and the send button, which turns into Stop while a turn runs.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::{any::TypeId, ops::Range, sync::Arc};
 
@@ -47,6 +47,7 @@ use crate::transcript::{Action, ActionKind, Block, Document, OUTPUT_LINES, locat
 use crate::{
     AddComment, AddProject, CancelGeneration, HighlightSelection, HighlightSelectionWithNote,
     OpenInteractiveShell, OpenLinkAtCursor, OpenSubagentAsPrimary, SendMessage, SendMessageToFork,
+    ViewComment,
 };
 
 mod attached_projects;
@@ -69,6 +70,7 @@ mod work_in;
 pub use attached_projects::{
     ADD_PROJECT_TO_THREAD, NO_PROJECTS_FOUND, OPEN_GIT_PROJECT, REMOVE_PROJECT, SEARCH_PROJECTS,
 };
+pub(crate) use comments::comment_text_rows;
 pub use comments::{
     COMMENT_CONTEXT, COMMENT_PLACEHOLDER, COMMENT_SENDS_WITH_ENTER, COMMENT_SENDS_WITH_MODIFIER,
     EDIT_COMMENT, TURN_INTO_NOTE, TURN_INTO_NOTE_DESCRIPTION,
@@ -226,6 +228,7 @@ pub struct ThreadView {
     pending_note: Option<PendingNote>,
     /// The comment the person writes on an excerpt of the transcript (#177).
     pending_comment: Option<PendingComment>,
+    delivered_comments: DeliveredComments,
     /// The bottom bar's list of the thread's subagents (#169).
     subagents_menu: subagents::SubagentsMenu,
     /// The rail's dash under the mouse, whose card shows (#171), and the ⌥-scroll not yet spent
@@ -239,6 +242,13 @@ pub struct ThreadView {
     /// Whether the mentions list the people, which needs an account (L14, #173).
     mention_users: bool,
     _subscriptions: Vec<Subscription>,
+}
+
+#[derive(Default)]
+struct DeliveredComments {
+    threads: Arc<[trama_core::CommentThread]>,
+    hidden: HashSet<String>,
+    last_viewed: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -306,6 +316,7 @@ impl ThreadView {
             cx.subscribe_in(&editor, window, Self::on_editor_event),
             cx.observe_in(&store, window, |this, _, window, cx| {
                 this.sync_history(window, cx);
+                this.restore_rejected_comment(window, cx);
                 cx.notify();
             }),
             cx.on_release_in(window, |this, window, cx| {
@@ -348,6 +359,7 @@ impl ThreadView {
             vim_search: vim_search::VimSearch::default(),
             pending_note: None,
             pending_comment: None,
+            delivered_comments: DeliveredComments::default(),
             subagents_menu: subagents::SubagentsMenu::default(),
             rail_hover: None,
             marker_scroll: 0.,
@@ -700,7 +712,16 @@ impl ThreadView {
             &cards,
             &store.queue(),
         );
+        let comments = store.comment_threads();
+        let comments_changed = !Arc::ptr_eq(&self.delivered_comments.threads, comments);
+        if comments_changed {
+            self.delivered_comments.threads = Arc::clone(comments);
+        }
         if document == self.document {
+            if comments_changed {
+                self.rendered = None;
+                self.render_markdown(window, cx);
+            }
             self.paint_highlights(cx);
             cx.notify();
             return;
@@ -2219,6 +2240,7 @@ impl Render for ThreadView {
                     cx.propagate();
                 }
             }))
+            .on_action(cx.listener(Self::on_view_comment))
             .on_action(cx.listener(|this, _: &OpenInteractiveShell, _, cx| this.open_terminal(cx)))
             .on_action(cx.listener(|this, _: &AddProject, window, cx| {
                 this.toggle_add_project_menu(window, cx);

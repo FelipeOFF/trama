@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use editor::{Editor, MultiBufferOffset, SelectionEffects, ToOffset as _, scroll::Autoscroll};
 use gpui::{Entity, Focusable as _, HighlightStyle, anchored, deferred};
-use trama_core::{Highlight, HighlightId, MessageId};
+use trama_core::{HighlightId, MessageId};
 use trama_runtime::NewHighlight;
 use ui::prelude::*;
 
@@ -285,7 +285,7 @@ impl ThreadView {
         let range = self
             .document
             .locate(kept.message, &kept.excerpt, kept.offset)
-            .or_else(|| self.expand_highlight(&kept, window, cx));
+            .or_else(|| self.expand_excerpt(kept.message, &kept.excerpt, kept.offset, window, cx));
         let Some(range) = range else {
             return;
         };
@@ -296,19 +296,21 @@ impl ThreadView {
         cx.notify();
     }
 
-    pub(super) fn expand_highlight(
+    pub(super) fn expand_excerpt(
         &mut self,
-        kept: &Highlight,
+        message: MessageId,
+        excerpt: &str,
+        offset: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Range<usize>> {
-        let mut folds = self.document.closed_folds(kept.message).peekable();
+        let mut folds = self.document.closed_folds(message).peekable();
         folds.peek()?;
         let mut toggled = self.toggled.clone();
         toggled.extend(folds.map(|key| (key.to_owned(), true)));
         let entries = located_entries(&self.store.read(cx).turns());
         let expanded = Document::with_messages(&entries, &toggled, &[], &[]);
-        let range = expanded.locate(kept.message, &kept.excerpt, kept.offset)?;
+        let range = expanded.locate(message, excerpt, offset)?;
         self.toggled = toggled;
         self.sync_history(window, cx);
         Some(range)

@@ -13,7 +13,7 @@ use std::io;
 use std::path::Path;
 
 use tokio::sync::mpsc;
-use trama_core::{MessageId, Thread, ThreadId};
+use trama_core::{ContentBlock, MessageId, Thread, ThreadId};
 use trama_db::{ForkKind, Isolation};
 
 use crate::{InstanceEvent, Prompt, Runtime, RuntimeError, Sent, TurnEvent};
@@ -50,9 +50,28 @@ impl Runtime {
     pub async fn send_to_fork(
         &self,
         thread: ThreadId,
-        prompt: Prompt,
+        mut prompt: Prompt,
     ) -> Result<(Thread, Sent), RuntimeError> {
         let fork = self.fork(thread, None, ForkKind::Plain).await?;
+        let targets: Vec<_> = prompt
+            .content_mut()
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::Comments(comments) => Some(&comments.groups),
+                _ => None,
+            })
+            .flatten()
+            .map(|group| group.message)
+            .collect();
+        if !targets.is_empty() {
+            let fork_id = fork.id;
+            let copied = self
+                .inner
+                .db
+                .run(move |db| db.fork_comment_targets(thread, fork_id, &targets))
+                .await?;
+            trama_db::remap_comment_targets(prompt.content_mut(), &copied);
+        }
         self.prompt_fork(fork, prompt).await
     }
 

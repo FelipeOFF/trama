@@ -46,6 +46,7 @@ async fn thread_with_answer(env: &Env, server: &TestServer) -> (ThreadId, Messag
 
 fn comment_on(message: MessageId) -> CommentGroup {
     CommentGroup {
+        id: None,
         message,
         offset: 15,
         before: "The cat sat on ".to_owned(),
@@ -182,6 +183,17 @@ async fn sending_a_comment_to_a_fork_opens_the_fork_with_the_chain() {
 
     let threads = env.runtime.comment_threads(fork.id).await.unwrap();
     assert_eq!(threads.len(), 1);
+    assert_ne!(threads[0].group.message, message);
+    let copied = env.runtime.transcript(fork.id).await.unwrap();
+    assert!(
+        copied
+            .turns
+            .iter()
+            .flat_map(|turn| &turn.messages)
+            .any(|message| {
+                message.id == threads[0].group.message && message.role == Role::Assistant
+            })
+    );
     assert_eq!(threads[0].group.comments, comment_on(message).comments);
     assert_eq!(threads[0].replies.len(), 1);
     assert!(
@@ -192,4 +204,19 @@ async fn sending_a_comment_to_a_fork_opens_the_fork_with_the_chain() {
             .is_empty(),
         "the comment went to the fork only"
     );
+
+    let second_fork = env.runtime.fork_thread(fork.id, None).await.unwrap();
+    let copies = env.runtime.comment_threads(second_fork.id).await.unwrap();
+    let copied = env.runtime.transcript(second_fork.id).await.unwrap();
+    assert_ne!(copies[0].group.message, threads[0].group.message);
+    assert!(
+        copied
+            .turns
+            .iter()
+            .flat_map(|turn| &turn.messages)
+            .any(|message| {
+                message.id == copies[0].group.message && message.role == Role::Assistant
+            })
+    );
+    assert_eq!(copies[0].chain(), threads[0].chain());
 }

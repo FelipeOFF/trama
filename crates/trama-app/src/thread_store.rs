@@ -301,6 +301,7 @@ pub struct ThreadStore {
     host: Arc<Host>,
     thread: ThreadId,
     recorded: Vec<TurnRecord>,
+    comment_threads: Arc<[CommentThread]>,
     rail_messages: HashMap<MessageId, (usize, usize)>,
     queue: Vec<QueuedMessage>,
     place: Option<Place>,
@@ -317,6 +318,7 @@ pub struct ThreadStore {
     cancel: Option<TurnCancellation>,
     submissions: Option<VecDeque<Submission>>,
     rejected: Vec<String>,
+    rejected_comments: VecDeque<CommentGroup>,
     /// Which handle the store follows: a handle that send-now replaced is ignored.
     generation: u64,
     reloading: bool,
@@ -421,6 +423,7 @@ impl ThreadStore {
             host,
             thread,
             recorded: Vec::new(),
+            comment_threads: Arc::from([]),
             rail_messages: HashMap::new(),
             queue: Vec::new(),
             place: None,
@@ -433,6 +436,7 @@ impl ThreadStore {
             cancel: None,
             submissions: None,
             rejected: Vec::new(),
+            rejected_comments: VecDeque::new(),
             generation: 0,
             reloading: false,
             reload_again: false,
@@ -883,13 +887,8 @@ impl ThreadStore {
 
     /// The thread's comment chains (#177), from its recorded messages: each comment the person's
     /// messages delivered, with the agent's replies since.
-    pub fn comment_threads(&self) -> Vec<CommentThread> {
-        let messages: Vec<_> = self
-            .recorded
-            .iter()
-            .flat_map(|record| record.messages.iter().cloned())
-            .collect();
-        trama_core::comment_threads(&messages)
+    pub const fn comment_threads(&self) -> &Arc<[CommentThread]> {
+        &self.comment_threads
     }
 
     /// Sends the comments (#177), with the draft's text when there is one, as a message of the
@@ -903,6 +902,7 @@ impl ThreadStore {
     ) {
         let text = text.unwrap_or_default();
         if self.refuse_on_subagent(Some(text.clone()), SUBAGENT_CANT_CONTINUE, cx) {
+            self.rejected_comments.extend(groups);
             return;
         }
         let content = self.content_with_comments(&text, groups);
@@ -927,12 +927,13 @@ impl ThreadStore {
         cx: &mut Context<Self>,
     ) {
         if self.refuse_on_subagent(text.clone(), SUBAGENT_CANT_FORK, cx) {
+            self.rejected_comments.extend(groups);
             return;
         }
         let runtime = self.host.runtime().clone();
         let thread = self.thread;
         let shown = text.clone().unwrap_or_default();
-        let content = self.content_with_comments(&shown, groups);
+        let content = self.content_with_comments(&shown, groups.clone());
         let prompt = with_model(Prompt::new(content), self.chosen_model.clone());
         let draft = text.map(|text| self.draft(text));
         let made = self.host.spawn(async move {
@@ -943,7 +944,7 @@ impl ThreadStore {
                 failure: None,
             })
         });
-        self.await_fork(made, draft, String::new(), cx);
+        self.await_fork(made, draft, String::new(), groups, cx);
     }
 
     fn content_with_comments(&self, text: &str, groups: Vec<CommentGroup>) -> Vec<ContentBlock> {
@@ -1354,6 +1355,15 @@ impl ThreadStore {
         cx.spawn(async move |this, cx| {
             loop {
                 let runtime = host.runtime().clone();
+                let comments = submission
+                    .content
+                    .iter()
+                    .filter_map(|block| match block {
+                        ContentBlock::Comments(comments) => Some(comments.groups.iter().cloned()),
+                        _ => None,
+                    })
+                    .flatten()
+                    .collect::<Vec<_>>();
                 let prompt = with_model(
                     Prompt::new(std::mem::take(&mut submission.content)),
                     submission.model.take(),
@@ -1377,6 +1387,7 @@ impl ThreadStore {
                         Ok(Sent::Queued(_)) => this.reload(cx),
                         Err(error) => {
                             this.rejected.push(submission.text);
+                            this.rejected_comments.extend(comments);
                             this.fail(&error, cx);
                         }
                     }
@@ -1411,7 +1422,7 @@ impl ThreadStore {
                 failure: None,
             })
         });
-        self.await_fork(made, None, String::new(), cx);
+        self.await_fork(made, None, String::new(), Vec::new(), cx);
     }
 
     /// Send to Fork (L39): sends the text to a new fork of the thread, which takes its finished
@@ -1436,7 +1447,7 @@ impl ThreadStore {
                 failure: None,
             })
         });
-        self.await_fork(made, Some(self.draft(text)), String::new(), cx);
+        self.await_fork(made, Some(self.draft(text)), String::new(), Vec::new(), cx);
     }
 
     /// Start Review (L32): opens a fork whose first turn walks through the thread's changes.
@@ -1453,7 +1464,13 @@ impl ThreadStore {
                 failure: None,
             })
         });
-        self.await_fork(made, None, trama_runtime::REVIEW_PROMPT.to_owned(), cx);
+        self.await_fork(
+            made,
+            None,
+            trama_runtime::REVIEW_PROMPT.to_owned(),
+            Vec::new(),
+            cx,
+        );
     }
 
     fn await_fork(
@@ -1461,6 +1478,7 @@ impl ThreadStore {
         made: tokio::task::JoinHandle<Result<Forked, RuntimeError>>,
         draft: Option<composer::Draft>,
         fallback: String,
+        comments: Vec<CommentGroup>,
         cx: &Context<Self>,
     ) {
         self.forking += 1;
@@ -1473,7 +1491,7 @@ impl ThreadStore {
                         fork,
                         source,
                         retry_text,
-                    })) => Ok(Forked {
+                    })) if comments.is_empty() => Ok(Forked {
                         thread: fork,
                         turn: None,
                         failure: Some((
@@ -1488,6 +1506,7 @@ impl ThreadStore {
                     }),
                     made => flatten(made).inspect_err(|_| {
                         this.rejected.extend(draft.map(|draft| draft.text));
+                        this.rejected_comments.extend(comments);
                     }),
                 };
                 match made {
@@ -1540,6 +1559,10 @@ impl ThreadStore {
 
     pub(crate) fn take_rejected(&mut self) -> Vec<String> {
         std::mem::take(&mut self.rejected)
+    }
+
+    pub(crate) fn take_rejected_comment(&mut self) -> Option<CommentGroup> {
+        self.rejected_comments.pop_front()
     }
 
     /// Shows the error of the view in the thread, as the store's own.
@@ -1729,6 +1752,10 @@ impl ThreadStore {
             self.thread_model = None;
         }
         self.index_rail_messages(&recorded);
+        let comments = trama_core::comment_threads(recorded.iter().flat_map(|turn| &turn.messages));
+        if comments.as_slice() != self.comment_threads.as_ref() {
+            self.comment_threads = comments.into();
+        }
         self.recorded = recorded;
         self.queue = queue;
         self.loaded = true;

@@ -3,11 +3,13 @@
 //! fork its own copy of the checkout (L43); a fork of a thread without a project works in a copy
 //! of the origin's folder.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use rusqlite::{OptionalExtension, ToSql, Transaction, params};
 use trama_core::{
-    CheckoutId, CompactionId, MessageId, MutationVersion, Thread, ThreadId, Timestamp, TurnId,
+    CheckoutId, CompactionId, ContentBlock, MessageId, MutationVersion, Thread, ThreadId,
+    Timestamp, TurnId,
 };
 
 use crate::threads::load_thread;
@@ -248,6 +250,35 @@ impl Db {
             .map_err(DbError::from)
         })
     }
+
+    /// The copied IDs of the messages a new prompt quotes in a fork.
+    pub fn fork_comment_targets(
+        &self,
+        origin: ThreadId,
+        fork: ThreadId,
+        targets: &[MessageId],
+    ) -> Result<HashMap<MessageId, MessageId>, DbError> {
+        let ids: Vec<&dyn ToSql> = targets
+            .iter()
+            .map(|id| id.as_bytes() as &dyn ToSql)
+            .collect();
+        self.read(|tx| {
+            let pairs = batch::select(
+                tx,
+                "SELECT source.id, copied.id FROM messages AS source
+                 JOIN turns AS source_turn ON source_turn.id = source.turn_id
+                 JOIN turns AS copied_turn ON copied_turn.thread_id = ?1
+                      AND copied_turn.turn_index = source_turn.turn_index
+                 JOIN messages AS copied ON copied.turn_id = copied_turn.id
+                      AND copied.seq = source.seq
+                 WHERE source.thread_id = ?2 AND source.id IN ({list})",
+                &[fork.as_bytes(), origin.as_bytes()],
+                &ids,
+                read_target_pair,
+            )?;
+            target_map(pairs)
+        })
+    }
 }
 
 fn check_origin(tx: &Transaction<'_>, origin: &Thread, kind: ForkKind) -> Result<(), DbError> {
@@ -421,11 +452,84 @@ fn copy_transcript(
          JOIN fork_ids AS turn ON turn.original = messages.turn_id AND turn.kind = 'turn'",
         [fork.as_bytes()],
     )?;
+    remap_copied_comments(tx, fork)?;
     copy_compactions(tx, origin, fork)?;
     copy_tool_outputs(tx, origin, fork, turn_limit)?;
     copy_rail_marks(tx, turn_limit, seq_limit)?;
     tx.execute_batch("DROP TABLE temp.fork_ids")?;
     Ok(())
+}
+
+fn read_target_pair(row: &rusqlite::Row<'_>) -> rusqlite::Result<(Vec<u8>, Vec<u8>)> {
+    Ok((row.get(0)?, row.get(1)?))
+}
+
+fn target_map(pairs: Vec<(Vec<u8>, Vec<u8>)>) -> Result<HashMap<MessageId, MessageId>, DbError> {
+    pairs
+        .into_iter()
+        .map(|(old, new)| Ok((MessageId::from_bytes(&old)?, MessageId::from_bytes(&new)?)))
+        .collect()
+}
+
+fn remap_copied_comments(tx: &Transaction<'_>, fork: ThreadId) -> Result<(), DbError> {
+    let mut statement = tx.prepare(
+        "SELECT id, content_version, content_json FROM messages
+         WHERE thread_id = ?1 AND role = 'user' AND EXISTS (
+             SELECT 1 FROM json_each(content_json, '$.blocks') AS block
+             WHERE block.value ->> '$.type' = 'comments'
+         )",
+    )?;
+    let messages = statement
+        .query_map([fork.as_bytes()], |row| {
+            Ok((
+                row.get::<_, Vec<u8>>(0)?,
+                row.get(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    if messages.is_empty() {
+        return Ok(());
+    }
+    let mut statement = tx.prepare("SELECT original, copy FROM fork_ids WHERE kind = 'message'")?;
+    let targets = target_map(
+        statement
+            .query_map([], read_target_pair)?
+            .collect::<Result<_, _>>()?,
+    )?;
+    let mut changed = Vec::new();
+    for (id, version, json) in messages {
+        let mut content = crate::content::decode(version, &json)?.value;
+        remap_comment_targets(&mut content, &targets);
+        let (version, json) = crate::content::encode(&content)?;
+        changed.push((id, version, json));
+    }
+    let rows: Vec<[&dyn ToSql; 3]> = changed
+        .iter()
+        .map(|(id, version, json)| [id as &dyn ToSql, version, json])
+        .collect();
+    batch::rows(
+        tx,
+        "UPDATE messages SET content_version = mapped.column2, content_json = mapped.column3
+         FROM (VALUES {rows}) AS mapped WHERE messages.id = mapped.column1",
+        &rows,
+    )
+}
+
+/// Moves comment anchors to the messages copied into a fork.
+pub fn remap_comment_targets(
+    content: &mut [ContentBlock],
+    targets: &HashMap<MessageId, MessageId>,
+) {
+    for block in content {
+        if let ContentBlock::Comments(comments) = block {
+            for group in &mut comments.groups {
+                if let Some(&copied) = targets.get(&group.message) {
+                    group.message = copied;
+                }
+            }
+        }
+    }
 }
 
 /// The summaries of the turns the fork copies whole and the bookmarks of the messages it copies

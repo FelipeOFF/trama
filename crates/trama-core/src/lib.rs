@@ -48,8 +48,9 @@ pub use highlight::{Highlight, highlight_note};
 pub use hook_notice::{HookNotice, HookNoticeKind};
 pub use hooks::{HookEvent, StopFailureError, TurnEndHook, UnknownHookEvent};
 pub use ids::{
-    CheckoutId, CompactionId, DatabaseId, FileId, HighlightId, IdError, LeaseOwnerId, MessageId,
-    QueuedId, RepositoryId, RunnerId, TagId, ThreadId, TimelineId, TreeId, TurnId, WorkspaceId,
+    CheckoutId, CommentId, CompactionId, DatabaseId, FileId, HighlightId, IdError, LeaseOwnerId,
+    MessageId, QueuedId, RepositoryId, RunnerId, TagId, ThreadId, TimelineId, TreeId, TurnId,
+    WorkspaceId,
 };
 pub use land::{LandOutcome, LandReport, LandResult};
 pub use machine::{LoadLevel, MachineLoad, MachineResource, ResourceLoad};

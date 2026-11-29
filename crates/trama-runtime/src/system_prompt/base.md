@@ -33,6 +33,6 @@ To answer one, start a block at the beginning of a line, where the answer fits i
 Your answer.
 </comment-reply>
 
-- Copy the group's `<quote>` exactly, on its own line, then write the answer on the next line. For a long quote, keep its distinctive start and end and replace the middle with `[...]`. When two groups quote the same text, add the `<comment from="…">` of the one you answer.
+- Copy the group's `<quote>` exactly, on its own line, then write the answer on the next line. For a long quote, keep its distinctive start and end and replace the middle with `[...]`. When two groups quote the same text, copy the whole `<context>` in place of the quote or add the full `<comment from="…">…</comment>` you are answering before your answer.
 - Keep each answer short and complete on its own: the person reads it in the comment's thread, apart from the rest of your response. Text outside the blocks is your usual response.
 - Write reply blocks only for `<comments>` groups the person sent, never write a `<comments>` group yourself, and leave the blocks out when no comment waits for an answer.

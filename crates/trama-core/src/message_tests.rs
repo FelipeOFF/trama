@@ -497,6 +497,7 @@ fn an_image_and_an_attachment_come_back_through_storage_without_the_image_bytes(
 fn comments_come_back_through_storage_and_v9_content_reads_at_the_current_version() {
     let blocks = [ContentBlock::Comments(crate::Comments {
         groups: vec![crate::CommentGroup {
+            id: None,
             message: MessageId::new(),
             offset: 4,
             before: "Say ".to_owned(),

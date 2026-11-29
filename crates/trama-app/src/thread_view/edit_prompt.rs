@@ -185,6 +185,12 @@ impl ThreadView {
                 {
                     return;
                 }
+                if let Some(typed) = event.keystroke.key_char.as_deref()
+                    && view.comment_by_typing(typed, window, cx)
+                {
+                    cx.stop_propagation();
+                    return;
+                }
                 let selections = view.selection_offsets(cx);
                 let history = view.document.text.len();
                 let prompt = selections.first().and_then(|first| {
@@ -200,11 +206,6 @@ impl ThreadView {
                 });
                 if let Some(message) = prompt {
                     view.edit_prompt(message, window, cx);
-                } else if let Some(typed) = event.keystroke.key_char.as_deref()
-                    && view.comment_by_typing(typed, window, cx)
-                {
-                    // Typing on a selected excerpt writes a comment on it (#177).
-                    cx.stop_propagation();
                 }
             })
             .ok();

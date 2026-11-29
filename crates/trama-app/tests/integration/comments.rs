@@ -125,6 +125,34 @@ fn comment_on_selection_opens_an_empty_comment(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn typing_comments_on_an_earlier_user_selection_without_replacing_a_pending_comment(
+    cx: &mut TestAppContext,
+) {
+    let env = Env::new();
+    env.server.reply(answer(ANSWER));
+    let thread = env.answered("How does the parser work?");
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, thread, cx);
+    until(cx, |cx| document(&view, cx).ends_with(ANSWER));
+
+    selected(&view, "the parser", cx);
+    cx.simulate_input("What about errors?");
+    until(cx, |cx| {
+        composing(&view, cx).as_deref() == Some("What about errors?")
+    });
+
+    view.update_in(cx, ThreadView::focus_composer);
+    selected(&view, "one token", cx);
+    cx.simulate_keystrokes("alt-cmd-m");
+
+    assert_eq!(composing(&view, cx).as_deref(), Some("What about errors?"));
+    assert_eq!(
+        view.read_with(cx, |view, _| view.comment_quote().unwrap().to_owned()),
+        "the parser"
+    );
+}
+
+#[gpui::test]
 fn escape_cancels_the_comment(cx: &mut TestAppContext) {
     let env = Env::new();
     env.server.reply(answer(ANSWER));
@@ -140,6 +168,34 @@ fn escape_cancels_the_comment(cx: &mut TestAppContext) {
 
     until(cx, |cx| composing(&view, cx).is_none());
     until(cx, |cx| !shows(cx, "comment-card-pending".to_owned()));
+    assert!(chains(&env, thread).is_empty());
+}
+
+#[gpui::test]
+fn an_archived_thread_refuses_the_comment_and_restores_its_draft(cx: &mut TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer(ANSWER));
+    let thread = env.answered("How does the parser work?");
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, thread, cx);
+    until(cx, |cx| document(&view, cx).ends_with(ANSWER));
+    selected(&view, "one token", cx);
+    cx.simulate_input("Why one?");
+    until(cx, |cx| shows(cx, "comment-editor".to_owned()));
+    env.tokio
+        .block_on(env.runtime().archive_thread(thread))
+        .unwrap();
+
+    cx.simulate_keystrokes(composer_settings::send_keys());
+
+    until(cx, |cx| {
+        view.read_with(cx, |view, cx| view.store().read(cx).error().is_some())
+            && composing(&view, cx).as_deref() == Some("Why one?")
+    });
+    assert_eq!(
+        view.read_with(cx, |view, _| view.comment_quote().unwrap().to_owned()),
+        "one token"
+    );
     assert!(chains(&env, thread).is_empty());
 }
 
@@ -181,10 +237,8 @@ fn the_send_keys_send_the_comment_which_the_message_shows_as_one_comment(cx: &mu
     assert!(!document(&view, cx).contains("comment-reply"));
     // The recorded turn, with the card under the excerpt laid out, before the line below it
     // takes the click.
-    let card = format!(
-        "comment-entry-{}-{}-1",
-        delivered[0].group.message, delivered[0].group.offset
-    );
+    let id = delivered[0].group.id.unwrap();
+    let card = format!("comment-entry-{id}-1");
     until(cx, |cx| shows(cx, card.clone()));
     let key = comments_key(&view, cx).expect("the message shows its comments");
     assert!(document(&view, cx).contains("1 comment"));
@@ -194,6 +248,20 @@ fn the_send_keys_send_the_comment_which_the_message_shows_as_one_comment(cx: &mu
     until(cx, |cx| shows(cx, format!("comments-open-{key}")));
     assert!(shows(cx, "comments-quote-0".to_owned()));
     assert!(shows(cx, "comments-entry-0-0".to_owned()));
+
+    let indicator = format!("delivered-comment-indicator-{id}");
+    click(cx, &indicator);
+    until(cx, |cx| {
+        !shows(cx, card.clone()) && shows(cx, indicator.clone())
+    });
+    click(cx, &indicator);
+    until(cx, |cx| shows(cx, card.clone()));
+
+    selected(&view, "one token", cx);
+    cx.simulate_keystrokes("alt-enter");
+    assert_eq!(view.read_with(cx, ThreadView::selected_text), "1 comment");
+    cx.simulate_keystrokes("alt-enter");
+    assert_eq!(view.read_with(cx, ThreadView::selected_text), "one token");
 }
 
 #[gpui::test]
@@ -201,7 +269,8 @@ fn the_agents_reply_shows_in_the_comments_card(cx: &mut TestAppContext) {
     let env = Env::new();
     env.server.reply(answer(ANSWER));
     let thread = env.answered("How does the parser work?");
-    env.server.reply(answer(REPLY));
+    env.server
+        .reply(answer(REPLY.strip_prefix("Right.\n").unwrap()));
     let (window, cx) = env.open(cx);
     let view = open_thread(&window, thread, cx);
     until(cx, |cx| document(&view, cx).ends_with(ANSWER));
@@ -209,14 +278,11 @@ fn the_agents_reply_shows_in_the_comments_card(cx: &mut TestAppContext) {
     cx.simulate_input("Why one?");
     cx.simulate_keystrokes(composer_settings::send_keys());
     until(cx, |cx| {
-        !running(&view, cx) && document(&view, cx).ends_with("Right.")
+        !running(&view, cx) && comments_key(&view, cx).is_some()
     });
 
     let delivered = chains(&env, thread);
-    let card = format!(
-        "{}-{}",
-        delivered[0].group.message, delivered[0].group.offset
-    );
+    let card = delivered[0].group.id.unwrap();
     // The reply joins the card once the store reads the recorded turn.
     until(cx, |cx| shows(cx, format!("comment-entry-{card}-1")));
     assert!(shows(cx, format!("comment-card-{card}")));
@@ -291,6 +357,9 @@ fn send_comment_to_fork_opens_a_fork_with_the_comment(cx: &mut TestAppContext) {
             .is_some_and(|chain| !chain.replies.is_empty())
     });
     assert_eq!(chains(&env, fork)[0].group.quote, "one token");
+    let group = &chains(&env, fork)[0].group;
+    let card = format!("comment-card-{}", group.id.unwrap());
+    until(cx, |cx| shows(cx, card.clone()));
     assert!(chains(&env, origin).is_empty());
 }
 
@@ -338,7 +407,7 @@ fn the_comments_come_back_when_the_app_opens_the_thread_again(cx: &mut TestAppCo
     let (window, cx) = open_window(&mut vcx.cx, env.restarted_host(), account);
     let view = open_thread(&window, thread, cx);
 
-    let card = format!("{}-{}", delivered.group.message, delivered.group.offset);
+    let card = delivered.group.id.unwrap();
     until(cx, |cx| shows(cx, format!("comment-card-{card}")));
     assert!(shows(cx, format!("comment-entry-{card}-0")));
     assert!(shows(cx, format!("comment-entry-{card}-1")));
@@ -362,7 +431,7 @@ fn the_edit_icon_of_a_delivered_comment_continues_its_chain(cx: &mut TestAppCont
         !running(&view, cx) && document(&view, cx).ends_with("Right.")
     });
     let delivered = chains(&env, thread).remove(0);
-    let card = format!("{}-{}", delivered.group.message, delivered.group.offset);
+    let card = delivered.group.id.unwrap();
     // The agent's reply is in the recorded chain the edit icon continues.
     until(cx, |cx| shows(cx, format!("comment-entry-{card}-1")));
     env.server.reply(answer("Got it."));

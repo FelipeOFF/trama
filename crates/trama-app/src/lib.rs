@@ -125,6 +125,8 @@ mod app_actions {
             SendCommentToSubthread,
             /// Moves the pending comment at the cursor into a highlight note.
             TurnCommentIntoNote,
+            /// Moves between the comment at the cursor and its other display instance.
+            ViewComment,
         ]
     );
     gpui::actions!(
@@ -193,6 +195,7 @@ mod app_actions {
 use app_actions::OpenLinkAtCursor;
 pub use app_actions::{
     AddComment, CancelComment, SendComment, SendCommentToSubthread, TurnCommentIntoNote,
+    ViewComment,
 };
 pub use app_actions::{
     AddProject, CancelGeneration, ExitMermaidDiagram, FocusMermaidDiagram, HighlightSelection,
@@ -500,12 +503,8 @@ fn composer_selector_bindings() -> [KeyBinding; 2] {
             ToggleModelSelector,
             Some("ThreadView"),
         ),
-        // As the reference's ⌥↩ on a subagent's card (#169).
-        KeyBinding::new(
-            "alt-enter",
-            OpenSubagentAsPrimary,
-            Some("ThreadView > Editor"),
-        ),
+        // ⌥↩ follows the comment or subagent at the caret.
+        KeyBinding::new("alt-enter", ViewComment, Some("ThreadView > Editor")),
     ]
 }
 
