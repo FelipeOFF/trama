@@ -161,7 +161,7 @@ pub fn limit_value(limit: Option<usize>) -> Value {
 }
 
 /// The sidebar's choices kept in `thread_list.*`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThreadListSettings {
     pub group_by: GroupBy,
     pub sort_by: SortBy,
@@ -171,7 +171,8 @@ pub struct ThreadListSettings {
     /// Whether the unread threads gather in "Unread" (`unread_section`), as the reference's
     /// experimental `native.unread_section`, off by default.
     pub unread_section: bool,
-    /// How many direct children each parent shows before "Show more"; `None` shows all.
+    /// How many direct children each parent shows before "Show more"; `None` shows all. 10 by
+    /// default, as the reference's print 25 (#180).
     pub subthreads_per_thread: Option<usize>,
     /// Which kinds of child thread show.
     pub subthreads: SubthreadVisibility,
@@ -187,6 +188,27 @@ pub struct ThreadListSettings {
     /// The projects taken off the sidebar ("Remove from Sidebar", #160), as the reference's
     /// `portable.thread_list.hidden_projects`.
     pub hidden_projects: Vec<WorkspaceId>,
+}
+
+/// The children each parent shows before "Show more" in a new instance (#180).
+pub const DEFAULT_SUBTHREADS_PER_THREAD: Option<usize> = Some(10);
+
+impl Default for ThreadListSettings {
+    fn default() -> Self {
+        Self {
+            group_by: GroupBy::default(),
+            sort_by: SortBy::default(),
+            threads_per_project: None,
+            owners: Owners::default(),
+            unread_section: false,
+            subthreads_per_thread: DEFAULT_SUBTHREADS_PER_THREAD,
+            subthreads: SubthreadVisibility::default(),
+            show_tag_names: false,
+            tags: Vec::new(),
+            favorite_tags: None,
+            hidden_projects: Vec::new(),
+        }
+    }
 }
 
 /// A kind of child thread the sidebar can hide, as a field of the reference's
@@ -209,7 +231,7 @@ impl SubthreadFilter {
         match self {
             Self::Plain => "Plain",
             Self::Reviews => "Reviews",
-            Self::Land => "Merges",
+            Self::Land => "Merge",
             Self::Subagents => "Subagents",
         }
     }
@@ -310,7 +332,10 @@ impl ThreadListSettings {
                 .ok()
                 .flatten()
                 .unwrap_or_default(),
-            subthreads_per_thread: read_limit(value(SUBTHREADS_PER_THREAD_KEY).as_ref()),
+            subthreads_per_thread: read_limit_or(
+                value(SUBTHREADS_PER_THREAD_KEY).as_ref(),
+                DEFAULT_SUBTHREADS_PER_THREAD,
+            ),
             subthreads: SubthreadVisibility::read(value(SUBTHREADS_KEY).as_ref()),
             show_tag_names: value(SHOW_TAG_NAMES_KEY)
                 .as_ref()
@@ -375,6 +400,16 @@ fn read_limit(value: Option<&Value>) -> Option<usize> {
         .and_then(Value::as_u64)
         .and_then(|limit| usize::try_from(limit).ok())
         .filter(|limit| THREAD_LIMITS.contains(&Some(*limit)))
+}
+
+/// A limit of the settings file whose default is not "all": "all" shows all, and a missing key or
+/// an unknown value gives the default.
+fn read_limit_or(value: Option<&Value>, default: Option<usize>) -> Option<usize> {
+    match value {
+        Some(Value::String(all)) if all == "all" => None,
+        Some(value) if value.as_u64().is_some() => read_limit(Some(value)).or(default),
+        _ => default,
+    }
 }
 
 /// Where the grouping by time puts a thread, as the reference's `TimeBucket`: the person's day,

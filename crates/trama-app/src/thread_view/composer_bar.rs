@@ -102,20 +102,12 @@ pub fn usage_description(usage: Option<&ContextUsage>) -> String {
     }
 }
 
-/// A size in bytes, as the reference's breakdown: `512B`, `188.0KB`, `1.2MB`.
+/// A size in bytes, as the reference's breakdown: `512B`, `188.0KB`, `1.2MB`, in powers of 1000.
+///
+/// The reference formats each row with Zed's `util::size::format_file_size(bytes, true)`
+/// (`render_prompt_structure_breakdown::{closure#1}`), the same function this uses.
 pub fn byte_size(bytes: u64) -> String {
-    #[allow(
-        clippy::cast_precision_loss,
-        reason = "a short size needs no more than an `f64` holds"
-    )]
-    let value = bytes as f64;
-    if bytes >= 1_000_000 {
-        format!("{:.1}MB", value / 1_000_000.)
-    } else if bytes >= 1_000 {
-        format!("{:.1}KB", value / 1_000.)
-    } else {
-        format!("{bytes}B")
-    }
+    util::size::format_file_size(bytes, true)
 }
 
 /// A share from 0 to 1 as a percentage: `36.4%`.

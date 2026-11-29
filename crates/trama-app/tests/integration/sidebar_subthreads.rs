@@ -240,7 +240,7 @@ fn the_subthreads_menu_limits_and_filters_the_children_and_keeps_the_choice(
         .tokio
         .block_on(env.host.spawn(async move {
             let mut forks = Vec::new();
-            for _ in 0..6 {
+            for _ in 0..11 {
                 forks.push(runtime.fork_thread(parent, None).await.unwrap().id);
             }
             forks
@@ -248,18 +248,22 @@ fn the_subthreads_menu_limits_and_filters_the_children_and_keeps_the_choice(
         .unwrap();
     let (window, cx) = env.open(cx);
     click(cx, format!("thread-children-{parent}"));
-    until(cx, |cx| shows(cx, format!("thread-{}", forks[5])));
+    // A new instance shows 10 children under each parent, as the reference's print 25 (#180).
+    let more = format!("more-child-threads-{parent}");
+    until(cx, |cx| shows(cx, format!("thread-{}", forks[9])));
+    until(cx, |cx| shows(cx, more.clone()));
+    assert_eq!(sidebar_threads(&window, cx).len(), 11);
+    assert!(!shows(cx, format!("thread-{}", forks[10])));
 
     open_filter_menu(cx);
     click(cx, "filter-subthreads-per-thread".to_owned());
     until(cx, |cx| {
-        shows(cx, "filter-subthreads-per-thread-all-checked".to_owned())
+        shows(cx, "filter-subthreads-per-thread-10-checked".to_owned())
     });
     click(cx, "filter-subthreads-per-thread-5".to_owned());
 
-    let more = format!("more-child-threads-{parent}");
-    until(cx, |cx| shows(cx, more.clone()));
-    assert_eq!(sidebar_threads(&window, cx).len(), 6);
+    until(cx, |cx| sidebar_threads(&window, cx).len() == 6);
+    assert!(shows(cx, more.clone()));
     assert!(!shows(cx, format!("thread-{}", forks[5])));
     assert_eq!(
         SidebarSettings::load(env.settings_file())
@@ -321,5 +325,43 @@ fn the_merges_filter_hides_the_threads_of_the_merge_button() {
     assert_eq!(
         listed(&data, &settings),
         [(parent, 0, true), (plain, 1, false)]
+    );
+}
+
+#[test]
+fn the_subthreads_submenu_names_its_kinds_as_the_reference() {
+    // The reference's submenu, as its print 25 shows it (#180): "Merge", not "Merges".
+    let labels: Vec<&str> = SubthreadFilter::ALL
+        .into_iter()
+        .map(SubthreadFilter::label)
+        .collect();
+    assert_eq!(labels, ["Plain", "Reviews", "Merge", "Subagents"]);
+}
+
+#[test]
+fn a_new_instance_limits_the_children_of_each_thread_to_ten() {
+    assert_eq!(
+        ThreadListSettings::default().subthreads_per_thread,
+        Some(10)
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("settings.json");
+    assert_eq!(
+        SidebarSettings::load(file.clone())
+            .list
+            .subthreads_per_thread,
+        Some(10)
+    );
+    std::fs::write(&file, r#"{"thread_list":{"subthreads_per_thread":"all"}}"#).unwrap();
+    assert_eq!(
+        SidebarSettings::load(file.clone())
+            .list
+            .subthreads_per_thread,
+        None
+    );
+    std::fs::write(&file, r#"{"thread_list":{"subthreads_per_thread":7}}"#).unwrap();
+    assert_eq!(
+        SidebarSettings::load(file).list.subthreads_per_thread,
+        Some(10)
     );
 }

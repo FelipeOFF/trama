@@ -3,8 +3,8 @@
 //! It lists the Destaques of the open thread, the newest first, each with its note. A click
 //! selects the excerpt in the transcript and scrolls to it; a right click offers "Delete
 //! Highlight". With the focus, the keys of the reference's `HighlightsPanel` context move over the
-//! list and preview the selected excerpt (#160): ↓ or ^N and ↑ or ^P stop at the ends, Home and
-//! End jump to the edges, and ↩ moves focus to the excerpt.
+//! list and preview the selected excerpt (#160): ↓ or ^N and ↑ or ^P go around at the ends, as in
+//! the Inbox (#180), Home and End jump to the edges, and ↩ moves focus to the excerpt.
 //!
 //! No image of the reference shows the panel open, so it follows the look of the other panels:
 //! rows on the content background, the hovered one a little lighter.
@@ -72,15 +72,17 @@ impl HighlightsPanel {
             .filter(|selected| self.highlights(cx).iter().any(|kept| kept.id == *selected))
     }
 
-    /// Moves the selection within the list. Without a selection, either direction starts at the first.
+    /// Moves the selection within the list, from the last to the first and back. Without a
+    /// selection, either direction starts at the first.
     fn select_by(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let highlights = self.highlights(cx);
+        let count = highlights.len();
         let at = highlights
             .iter()
             .position(|highlight| Some(highlight.id) == self.selected);
         let next = match (at, forward) {
-            (Some(at), true) => (at + 1).min(highlights.len() - 1),
-            (Some(at), false) => at.saturating_sub(1),
+            (Some(at), true) => (at + 1) % count,
+            (Some(at), false) => (at + count - 1) % count,
             (None, _) => 0,
         };
         self.select_entry(next, window, cx);

@@ -202,7 +202,6 @@ fn keymap_creates_and_opens_its_own_file(cx: &mut TestAppContext) {
 fn the_links_open_the_repository_pages(cx: &mut TestAppContext) {
     let env = Env::new();
     let (window, cx) = env.open(cx);
-    let version = env!("CARGO_PKG_VERSION");
     let pages = [
         (
             "documentation",
@@ -210,7 +209,8 @@ fn the_links_open_the_repository_pages(cx: &mut TestAppContext) {
         ),
         (
             "whats-new",
-            format!("https://github.com/FelipeOFF/trama/releases/tag/v{version}"),
+            // The latest release, not the one this build came from (#180).
+            "https://github.com/FelipeOFF/trama/releases/latest".to_owned(),
         ),
         (
             "send-feedback",
@@ -383,4 +383,52 @@ fn the_sidebar_opens_and_closes_the_menu(cx: &mut TestAppContext) {
     toggle(cx);
     until(cx, |cx| !shows(cx, item("settings")));
     assert!(!menu_open(&window, cx));
+}
+
+#[gpui::test]
+fn the_keymap_file_changes_and_adds_shortcuts(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let keymap = env.settings_file().with_file_name("keymap.json");
+    let (settings_keys, sidebar_keys) = if cfg!(target_os = "macos") {
+        ("cmd-,", "cmd-alt-b")
+    } else {
+        ("ctrl-,", "ctrl-alt-b")
+    };
+    // In the format of Zed's keymap.json: ⌘, opens the keymap in place of the settings, and a
+    // new shortcut hides the sidebar.
+    std::fs::write(
+        &keymap,
+        format!(
+            r#"// The person's shortcuts.
+[{{"context": "TramaWindow", "bindings": {{
+    "{settings_keys}": "trama_app::OpenKeymap",
+    "{sidebar_keys}": "trama_app::ToggleSidebar"
+}}}}]"#
+        ),
+    )
+    .unwrap();
+    let (window, cx) = env.open(cx);
+
+    cx.simulate_keystrokes(sidebar_keys);
+    until(cx, |cx| {
+        !window.read_with(cx, |window, _| window.sidebar_open())
+    });
+
+    cx.simulate_keystrokes(settings_keys);
+    until(cx, |cx| cx.opened_url().is_some());
+    let url = url::Url::from_file_path(&keymap).unwrap().to_string();
+    assert_eq!(cx.opened_url(), Some(url));
+}
+
+#[gpui::test]
+fn a_keymap_file_that_does_not_parse_keeps_the_default_shortcuts(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let keymap = env.settings_file().with_file_name("keymap.json");
+    std::fs::write(&keymap, "[{\"bindings\": ").unwrap();
+    let keys = if cfg!(target_os = "macos") {
+        "cmd-,"
+    } else {
+        "ctrl-,"
+    };
+    shortcut_opens_file(keys, &env, &env.settings_file(), cx);
 }

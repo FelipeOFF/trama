@@ -124,7 +124,12 @@ impl TramaWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        // Before any composer opens, so Vim takes it from the start (#154).
+        // The person's shortcuts (#180), and Vim before any composer opens, so it takes the
+        // composer from the start (#154).
+        crate::keymap::use_file(
+            crate::keymap::path(&host.runtime().instance().settings()),
+            cx,
+        );
         let vim = vim_mode::vim_mode(&host.runtime().instance().settings());
         if let Err(error) = vim_mode::set_vim_mode(vim, cx) {
             tracing::warn!(%error, "the Vim mode could not be set");

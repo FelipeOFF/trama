@@ -407,7 +407,12 @@ fn the_menu_shows_the_bar_the_trigger_and_the_breakdown_by_tool(cx: &mut gpui::T
     assert!(!shows(cx, "context-usage-bar-fill".to_owned()));
     assert_eq!(trama_app::byte_size(1_945), "1.9KB");
     assert_eq!(trama_app::byte_size(512), "512B");
+    // Decimal, as the reference's breakdown, which formats with Zed's
+    // `util::size::format_file_size(bytes, true)` (#180).
     assert_eq!(trama_app::byte_size(1_000), "1.0KB");
+    assert_eq!(trama_app::byte_size(1_024), "1.0KB");
+    assert_eq!(trama_app::byte_size(999), "999B");
+    assert_eq!(trama_app::byte_size(999_999), "1000.0KB");
     assert_eq!(trama_app::byte_size(3_000_000), "3.0MB");
     assert_eq!(trama_app::percent(0.364), "36.4%");
 }

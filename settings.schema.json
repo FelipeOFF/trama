@@ -754,8 +754,8 @@
         },
         "subthreads_per_thread": {
           "enum": [5, 10, 25, 50, "all", null],
-          "default": "all",
-          "description": "Quantas threads filhas diretas cada thread mostra na sidebar, subagentes incluídos; `all` mostra todas. Vale embaixo de cada mãe, em qualquer agrupamento. As últimas na ordem ficam escondidas, e o \"Show more\" embaixo delas mostra o resto sem mudar a setting. Vale na hora no app aberto e na próxima abertura."
+          "default": 10,
+          "description": "Quantas threads filhas diretas cada thread mostra na sidebar, subagentes incluídos; `all` mostra todas. O padrão é 10, como no print 25 da referência; um valor que não está na lista também dá 10. Vale embaixo de cada mãe, em qualquer agrupamento. As últimas na ordem ficam escondidas, e o \"Show more\" embaixo delas mostra o resto sem mudar a setting. Vale na hora no app aberto e na próxima abertura."
         },
         "subthreads": {
           "type": ["object", "null"],
@@ -775,7 +775,7 @@
             "land": {
               "type": ["boolean", "null"],
               "default": true,
-              "description": "Mostra as threads de merge (Merges), as que o botão Merge abre para levar as mudanças à branch de destino (#153)."
+              "description": "Mostra as threads de merge (Merge), as que o botão Merge abre para levar as mudanças à branch de destino (#153)."
             },
             "subagents": {
               "type": ["boolean", "null"],

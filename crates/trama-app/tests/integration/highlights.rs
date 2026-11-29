@@ -456,16 +456,22 @@ fn the_panel_keys_select_the_highlights_and_open_the_selected_one(cx: &mut TestA
     assert_eq!(view.read_with(cx, ThreadView::selected_text), excerpts[1]);
     cx.simulate_keystrokes("end");
     until(cx, |cx| selected_highlight(&window, cx) == Some(listed[1]));
+    // Past the last, the next is the first again, as in the Inbox (#180).
     cx.simulate_keystrokes("ctrl-n");
-    assert_eq!(selected_highlight(&window, cx), Some(listed[1]));
-    cx.simulate_keystrokes("ctrl-p");
     until(cx, |cx| selected_highlight(&window, cx) == Some(listed[0]));
     cx.simulate_keystrokes("ctrl-n");
+    until(cx, |cx| selected_highlight(&window, cx) == Some(listed[1]));
+    cx.simulate_keystrokes("ctrl-p");
+    until(cx, |cx| selected_highlight(&window, cx) == Some(listed[0]));
+    // Before the first, the previous is the last.
+    cx.simulate_keystrokes("ctrl-p");
     until(cx, |cx| selected_highlight(&window, cx) == Some(listed[1]));
     cx.simulate_keystrokes("home");
     until(cx, |cx| selected_highlight(&window, cx) == Some(listed[0]));
     cx.simulate_keystrokes("up");
-    assert_eq!(selected_highlight(&window, cx), Some(listed[0]));
+    until(cx, |cx| selected_highlight(&window, cx) == Some(listed[1]));
+    cx.simulate_keystrokes("down");
+    until(cx, |cx| selected_highlight(&window, cx) == Some(listed[0]));
 
     view.update_in(cx, |view, window, cx| view.move_caret_to(0, window, cx));
     let opened = kept(&env, thread)

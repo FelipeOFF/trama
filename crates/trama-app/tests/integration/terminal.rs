@@ -555,3 +555,34 @@ fn a_shell_that_cannot_start_says_why(cx: &mut gpui::TestAppContext) {
     until(cx, |cx| shows(cx, "terminal-error".to_owned()));
     assert!(terminals(&view, cx).is_empty());
 }
+
+#[gpui::test]
+fn tab_stays_in_the_composer_and_in_the_terminal(cx: &mut gpui::TestAppContext) {
+    let env = env();
+    let (_window, view, _thread, cx) = opened(&env, cx);
+    // The window moves the focus with ⇥ (#167), but not out of the composer: there ⇥ indents,
+    // as the reference's composer does, and ⇧⇥ takes the indent back (#180).
+    cx.simulate_input("a");
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("b");
+    let indented = view.read_with(cx, ThreadView::draft_text);
+    assert!(
+        indented.starts_with("a ") || indented.starts_with("a\t"),
+        "{indented:?}"
+    );
+    assert!(indented.ends_with('b'), "{indented:?}");
+    cx.simulate_keystrokes("shift-tab");
+    cx.simulate_input("c");
+    let draft = view.read_with(cx, ThreadView::draft_text);
+    assert!(draft.ends_with("bc"), "{draft:?}");
+
+    view.update_in(cx, |view, window, cx| view.set_draft("", window, cx));
+    cx.simulate_input("!");
+    let terminal = first_terminal(&view, cx);
+    for keys in ["tab", "shift-tab"] {
+        cx.simulate_keystrokes(keys);
+        let focused = cx.update(|window, cx| terminal.focus_handle(cx).is_focused(window));
+        assert!(focused, "{keys} goes to the shell");
+    }
+    assert_eq!(view.read_with(cx, ThreadView::draft_text), "");
+}

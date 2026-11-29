@@ -93,12 +93,10 @@ impl UserMenuItem {
     pub fn url(self, settings: &Path) -> Option<String> {
         match self {
             Self::Settings => file_url(settings, EMPTY_SETTINGS),
-            Self::Keymap => file_url(&settings.with_file_name("keymap.json"), "[]\n"),
+            Self::Keymap => file_url(&crate::keymap::path(settings), "[]\n"),
             Self::Documentation => Some(format!("{REPOSITORY}#readme")),
-            Self::WhatsNew => Some(format!(
-                "{REPOSITORY}/releases/tag/v{}",
-                env!("CARGO_PKG_VERSION")
-            )),
+            // The latest release, as the reference's "What's New" (#180).
+            Self::WhatsNew => Some(format!("{REPOSITORY}/releases/latest")),
             Self::SendFeedback => Some(format!("{REPOSITORY}/issues/new")),
         }
     }

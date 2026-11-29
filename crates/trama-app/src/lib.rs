@@ -13,6 +13,7 @@ pub mod highlight;
 pub mod highlights_panel;
 pub mod host;
 pub mod inbox;
+pub mod keymap;
 #[cfg(unix)]
 pub mod login_path;
 pub mod markdown;
@@ -287,7 +288,8 @@ fn load_fonts(cx: &App) -> Result<(), Error> {
 
 /// Binds the app's keys, with Zed's Vim keys when Vim mode is on (#154). The Vim keys come after
 /// the editing keys, which they replace in normal mode, and before the app's own, so ⌘↩ still
-/// sends and the pickers keep their keys.
+/// sends and the pickers keep their keys. The person's `keymap.json` comes last, so its keys win
+/// (#180).
 pub(crate) fn bind_keys(vim: bool, cx: &mut App) {
     let mut bindings = editing_bindings();
     if vim {
@@ -341,6 +343,7 @@ pub(crate) fn bind_keys(vim: bool, cx: &mut App) {
         TogglePaletteAskMode,
         Some(command_palette::KEY_CONTEXT),
     ));
+    bindings.extend(keymap::bindings(cx));
     cx.clear_key_bindings();
     cx.bind_keys(bindings);
 }
@@ -349,8 +352,8 @@ pub(crate) fn bind_keys(vim: bool, cx: &mut App) {
 /// edit of an earlier prompt.
 fn editing_bindings() -> Vec<KeyBinding> {
     use editor::actions::{
-        Backspace, Copy, Cut, Delete, MoveLeft, MoveRight, Newline, Paste, Redo, SelectAll,
-        SelectLeft, SelectRight, Undo,
+        Backspace, Backtab, Copy, Cut, Delete, MoveLeft, MoveRight, Newline, Paste, Redo,
+        SelectAll, SelectLeft, SelectRight, Tab, Undo,
     };
     use zed_actions::editor::{MoveDown, MoveUp};
     let editor = Some("Editor");
@@ -371,6 +374,10 @@ fn editing_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(secondary("cmd-x", "ctrl-x"), Cut, editor),
         KeyBinding::new(secondary("cmd-v", "ctrl-v"), Paste, editor),
         KeyBinding::new("shift-enter", Newline, editor),
+        // ⇥ and ⇧⇥ indent in the composer, as the reference's, and do not move the window's focus
+        // (#180); a single-line field passes them on to the window.
+        KeyBinding::new("tab", Tab, editor),
+        KeyBinding::new("shift-tab", Backtab, editor),
         KeyBinding::new("escape", CancelGeneration, Some("ThreadView > Editor")),
     ]
 }
