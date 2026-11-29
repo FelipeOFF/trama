@@ -239,28 +239,23 @@ fn zooming_at_a_point_keeps_it_still_and_a_pan_keeps_a_fifth_of_the_frame_covere
         view.image_bounds(frame, image),
         Bounds::new(point(100., 100.), size(200., 100.))
     );
-    let centered = view.centered_on(point(50., 0.));
-    assert_eq!(
-        centered.image_bounds(frame, image),
-        Bounds::new(point(50., 100.), size(200., 100.))
-    );
 }
 
 #[test]
 fn the_nodes_of_an_svg_are_its_node_groups_moved_by_their_groups_in_reading_order() {
     let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
         <g transform="translate(10, 20)">
-          <g class="node default" transform="translate(30, 40)">
+          <g id="rect" class="node default" transform="translate(30, 40)">
             <rect x="-5" y="-5" width="10" height="10"/><text>Late</text>
           </g>
         </g>
-        <g class="node" transform="translate(50,10)"><circle r="5"/></g>
-        <g class="node"><polygon points="70,60 80,70 70,80 60,70"/></g>
-        <g class="node"><path d="M 20 60 L 30 60 L 30 70 Z"/></g>
-        <g class="node"><ellipse cx="90" cy="90" rx="4" ry="2"/></g>
-        <g class="node" data-merman-foreignobject="fallback"><rect width="5" height="5"/></g>
-        <g class="label"><rect width="5" height="5"/></g>
-        <g class="node"><rect width="0" height="4"/></g>
+        <g id="circle" class="node" transform="translate(50,10)"><circle r="5"/></g>
+        <g id="polygon" class="node"><polygon points="70,60 80,70 70,80 60,70"/></g>
+        <g id="path" class="node"><path d="M 0 0 h 10 a 5 5 0 0 1 0 10 h -10 Z" transform="translate(20 60)"/></g>
+        <g id="ellipse" class="node"><ellipse cx="90" cy="90" rx="4" ry="2"/></g>
+        <g id="fallback" class="node" data-merman-foreignobject="fallback"><rect width="5" height="5"/></g>
+        <g id="label" class="label"><rect width="5" height="5"/></g>
+        <g id="empty" class="node"><rect width="0" height="4"/></g>
     </svg>"#;
 
     let nodes = drawing::nodes(svg);
@@ -274,7 +269,7 @@ fn the_nodes_of_an_svg_are_its_node_groups_moved_by_their_groups_in_reading_orde
     let expected = [
         Bounds::new(point(0.45, 0.05), size(0.1, 0.1)),
         Bounds::new(point(0.35, 0.55), size(0.1, 0.1)),
-        Bounds::new(point(0.2, 0.6), size(0.1, 0.1)),
+        Bounds::new(point(0.2, 0.6), size(0.15, 0.1)),
         Bounds::new(point(0.6, 0.6), size(0.2, 0.2)),
         Bounds::new(point(0.86, 0.88), size(0.08, 0.04)),
     ];
@@ -304,6 +299,23 @@ fn a_flowchart_s_nodes_come_top_down_then_left_to_right(cx: &TestAppContext) {
             assert!(node.origin.x >= 0. && node.origin.y >= 0., "{node:?}");
             assert!(node.right() <= 1. && node.bottom() <= 1., "{node:?}");
         }
+    });
+}
+
+#[gpui::test]
+fn a_right_to_left_flowchart_focuses_nodes_in_source_order(cx: &TestAppContext) {
+    cx.update(|cx| {
+        trama_app::init(cx).unwrap();
+        let key = DrawingKey {
+            kind: DrawingKind::Mermaid,
+            source: "flowchart RL\n  A[(Database)] --> B[Worker] --> C[Result]".to_owned(),
+        };
+        let svg = drawing::svg(&key, &drawing::mermaid_theme(cx)).unwrap();
+        let nodes = drawing::nodes(&svg);
+        assert_eq!(nodes.len(), 3, "{nodes:?}");
+        assert!(nodes[0].left() >= nodes[1].right(), "{nodes:?}");
+        assert!(nodes[1].left() >= nodes[2].right(), "{nodes:?}");
+        assert!(nodes[0].right() <= 1., "{nodes:?}");
     });
 }
 
@@ -440,6 +452,45 @@ fn diagram(cx: &mut VisualTestContext) -> Bounds<Pixels> {
 }
 
 #[gpui::test]
+fn a_drag_started_outside_the_diagram_never_pans_it(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let cx = open_flow(&env, cx).cx;
+    let body = bounds(cx, "mermaid-body".to_owned());
+    let outside = point(body.center().x, body.top() - px(4.));
+    let inside = point(body.center().x, body.top() + px(20.));
+    let moved = inside + point(px(30.), px(10.));
+    let original = diagram(cx);
+    let down = |cx: &mut VisualTestContext, at| {
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    };
+    let drag = |cx: &mut VisualTestContext, at| {
+        cx.simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
+    };
+    let up = |cx: &mut VisualTestContext, at| {
+        cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+    };
+
+    down(cx, outside);
+    drag(cx, inside);
+    drag(cx, moved);
+    up(cx, moved);
+    assert_eq!(diagram(cx), original);
+
+    down(cx, inside);
+    drag(cx, moved);
+    up(cx, outside);
+    let panned = diagram(cx);
+    assert_ne!(panned, original);
+
+    down(cx, outside);
+    drag(cx, inside);
+    drag(cx, moved);
+    up(cx, moved);
+    assert_eq!(diagram(cx), panned);
+}
+
+#[gpui::test]
 fn the_buttons_zoom_a_drag_pans_and_the_scale_starts_over_when_the_thread_reopens(
     cx: &mut TestAppContext,
 ) {
@@ -504,7 +555,14 @@ fn the_buttons_zoom_a_drag_pans_and_the_scale_starts_over_when_the_thread_reopen
     cx.simulate_event(scroll(Modifiers::none()));
     cx.run_until_parked();
     assert_eq!(diagram(cx).size, original.size);
-    cx.simulate_event(scroll(Modifiers::command()));
+    let secondary = cx.update(|_, cx| {
+        if cx.platform_info().is_mac() {
+            Modifiers::command()
+        } else {
+            Modifiers::control()
+        }
+    });
+    cx.simulate_event(scroll(secondary));
     cx.run_until_parked();
     assert!(diagram(cx).size.width > original.size.width);
 
@@ -554,8 +612,13 @@ fn enter_tab_shift_tab_and_escape_move_over_the_nodes_of_the_diagram_at_the_care
     assert!(shows(cx, "mermaid-diagram".to_owned()));
     assert!(!shows(cx, "code-block".to_owned()));
 
+    let fitted_size = diagram(cx).size;
+    click(cx, "mermaid-zoom-in");
+    let zoomed_size = diagram(cx).size;
+    assert!(zoomed_size.width > fitted_size.width);
     cx.simulate_keystrokes("enter");
     until(cx, |cx| shows(cx, "mermaid-node-focus".to_owned()));
+    assert_eq!(diagram(cx).size, fitted_size);
     let ring = |cx: &mut VisualTestContext| bounds(cx, "mermaid-node-focus".to_owned());
     let first = ring(cx);
     // The focused node sits in the middle of the frame.
@@ -591,6 +654,7 @@ fn enter_tab_shift_tab_and_escape_move_over_the_nodes_of_the_diagram_at_the_care
     cx.run_until_parked();
     assert!(!shows(cx, "mermaid-node-focus".to_owned()));
     assert!(shows(cx, "mermaid-diagram".to_owned()));
+    assert_eq!(diagram(cx).size, zoomed_size);
 
     // Leaving the diagram lets go of its node.
     cx.simulate_keystrokes("enter");
@@ -609,5 +673,23 @@ fn enter_tab_shift_tab_and_escape_move_over_the_nodes_of_the_diagram_at_the_care
     });
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
+    assert!(!shows(cx, "mermaid-node-focus".to_owned()));
+}
+
+#[gpui::test]
+fn mermaid_shortcuts_do_not_intercept_vim_search(cx: &mut TestAppContext) {
+    let env = Env::new();
+    std::fs::create_dir_all(env.runtime().instance().dir()).unwrap();
+    std::fs::write(env.settings_file(), r#"{ "vim_mode": true }"#).unwrap();
+    let Flow { view, cx, .. } = open_flow(&env, cx);
+    let fence = view.read_with(cx, |view, cx| {
+        view.transcript_text(cx).find("```mermaid").unwrap()
+    });
+    view.update_in(cx, |view, window, cx| view.move_caret_to(fence, window, cx));
+    cx.simulate_keystrokes("/");
+    assert!(shows(cx, "vim-search-forward".to_owned()));
+    cx.simulate_input("missing query");
+    cx.simulate_keystrokes("enter");
+    assert!(shows(cx, "vim-search-not-found".to_owned()));
     assert!(!shows(cx, "mermaid-node-focus".to_owned()));
 }

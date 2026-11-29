@@ -73,7 +73,7 @@ pub use composer_bar::{
     HIDE_CONTEXT_BREAKDOWN, SOFT_COMPACTION, VIEW_CONTEXT_BREAKDOWN, breakdown_rows, byte_size,
     percent, tokens, trigger_share, usage_description, used_share,
 };
-use drawings::{Drawings, ShownDrawing, drawing_keys, render_drawing};
+use drawings::{DiagramKeyContext, Drawings, ShownDrawing, drawing_keys, render_drawing};
 pub use edit_prompt::{EDIT_WARNING, EDIT_WARNING_TITLE};
 use edit_prompt::{Editing, after};
 pub use images::UNSUPPORTED_IMAGE;
@@ -799,9 +799,10 @@ impl ThreadView {
     fn render_markdown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let snapshot = self.editor.read(cx).buffer().read(cx).snapshot(cx);
         let text = snapshot.text();
-        let selection = *self.editor.read(cx).selections.newest_anchor();
+        let selections = &self.editor.read(cx).selections;
+        let selection = *selections.newest_anchor();
         let caret = selection.head().to_offset(&snapshot).0;
-        let selected = selection.tail().to_offset(&snapshot).0 != caret;
+        let selected = selections.count() != 1 || selection.tail().to_offset(&snapshot).0 != caret;
         let line = caret_line(&text, caret);
         if self
             .rendered
@@ -832,7 +833,9 @@ impl ThreadView {
         let blocks = self.blocks(&document, &text, &plan, draft_start, cx);
         let old_blocks = std::mem::take(&mut self.blocks);
         let muted = document.muted;
+        let diagram_context = DiagramKeyContext(self.drawings.key_context());
         let (blocks, terminals) = self.editor.update(cx, |editor, cx| {
+            diagram_context.update(editor);
             apply_preview(editor, &plan, &muted, old_blocks, blocks, window, cx)
         });
         self.blocks = blocks;
@@ -1211,6 +1214,7 @@ fn transcript_editor(
         sizing_behavior: SizingBehavior::Default,
     };
     let mut editor = Editor::new(mode, multibuffer, None, window, cx);
+    editor.register_addon(DiagramKeyContext::default());
     // Vim takes the composer when Vim mode is on (#154), as in Zed's agent composer.
     editor.set_use_modal_editing(true);
     // The gutter is the column of the avatars, as the reference's: the text of every message
@@ -2141,9 +2145,6 @@ impl Render for ThreadView {
         };
         if self.picker_takes_keys(cx) {
             context.add(prefixes::PICKER_CONTEXT);
-        }
-        if let Some(diagram) = self.drawings.key_context() {
-            context.add(diagram);
         }
         let view = Self::with_selector_actions(Self::with_picker_actions(v_flex(), cx), cx);
         let view = Self::with_diagram_actions(Self::with_vim_search_actions(view, cx), cx)

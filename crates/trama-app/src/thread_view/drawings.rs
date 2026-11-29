@@ -10,10 +10,10 @@ use std::sync::Arc;
 
 use editor::display_map::BlockContext;
 use gpui::{
-    Bounds, ClipboardItem, ElementId, HighlightStyle, MouseButton, Point, RenderImage, Size,
-    StyledText, Task, WeakEntity, canvas, img, point, size,
+    Bounds, ClipboardItem, ElementId, HighlightStyle, KeyContext, MouseButton, Point, RenderImage,
+    Size, StyledText, Task, WeakEntity, canvas, img, point, size,
 };
-use ui::{IconButton, Tooltip, prelude::*};
+use ui::{IconButton, TintColor, Tooltip, prelude::*};
 
 use super::{BlockKind, CODE_FONT, CODE_FONT_SIZE, ThreadView};
 use crate::drawing::{self, DrawingKey, DrawingKind, Drawn, PanZoom, ZOOM_IN, ZOOM_OUT};
@@ -26,10 +26,39 @@ use crate::{ExitMermaidDiagram, FocusMermaidDiagram, NextMermaidNode, PreviousMe
 pub const DIAGRAM_CONTEXT: &str = "MermaidDiagram";
 pub const NODE_CONTEXT: &str = "MermaidNode";
 
+/// Mermaid shortcuts belong to the transcript editor, including when it hosts other editors.
+#[derive(Default)]
+pub(super) struct DiagramKeyContext(pub Option<&'static str>);
+
+impl DiagramKeyContext {
+    pub(super) fn update(self, editor: &mut editor::Editor) {
+        if let Some(addon) = editor.addon_mut::<Self>() {
+            *addon = self;
+        }
+    }
+}
+
+impl editor::Addon for DiagramKeyContext {
+    fn extend_key_context(&self, context: &mut KeyContext, _: &App) {
+        if let Some(diagram) = self.0 {
+            context.add(diagram);
+        }
+    }
+
+    fn to_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn to_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
+}
+
 /// The share of the window's height a diagram's frame takes, as the reference's.
 const FRAME_SHARE: f32 = 0.7;
 /// The space around a diagram in its frame, as the reference's.
 const FRAME_PADDING: f32 = 9.;
+const NODE_HORIZONTAL_PADDING: f32 = 16.;
 /// What one pixel of ⌘-scroll multiplies the zoom by, past 1.
 const SCROLL_ZOOM: f32 = 0.01;
 
@@ -210,7 +239,12 @@ impl ThreadView {
                         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                             let svg = drawing::svg(&job, &theme)?;
                             let image = drawing::rasterize(&renderer, &svg)?;
-                            Ok((image, drawing::nodes(&svg).into()))
+                            let nodes = if job.kind == DrawingKind::Mermaid {
+                                drawing::nodes(&svg).into()
+                            } else {
+                                Arc::default()
+                            };
+                            Ok((image, nodes))
                         }))
                         .unwrap_or_else(|_| Err("the renderer panicked".to_owned()))
                     })
@@ -378,10 +412,13 @@ impl ThreadView {
         laid: Laid,
         cx: &mut Context<Self>,
     ) {
-        let view = self.drawings.view_mut(diagram);
-        let Some(from) = view.drag.replace(to) else {
+        let Some(view) = self.drawings.views.get_mut(diagram) else {
             return;
         };
+        let Some(from) = view.drag else {
+            return;
+        };
+        view.drag = Some(to);
         let distance = to - from;
         view.pan_zoom.pan_by(
             point(f32::from(distance.x), f32::from(distance.y)),
@@ -393,7 +430,11 @@ impl ThreadView {
 
     /// The frames read the drawings' state as they draw, so the editor draws them again.
     fn repaint_drawings(&self, cx: &mut Context<Self>) {
-        self.editor.update(cx, |_, cx| cx.notify());
+        let context = DiagramKeyContext(self.drawings.key_context());
+        self.editor.update(cx, |editor, cx| {
+            context.update(editor);
+            cx.notify();
+        });
         cx.notify();
     }
 
@@ -583,6 +624,7 @@ fn render_header(shown: &ShownDrawing, diagram: &DiagramId, state: DiagramView, 
                 )
                 .label_size(LabelSize::Small)
                 .size(ButtonSize::Compact)
+                .selected_style(ButtonStyle::Tinted(TintColor::Accent))
                 .toggle_state(shown.showing_source == source)
                 .on_click(move |_, window, cx| {
                     view.update(cx, |view, cx| {
@@ -706,13 +748,10 @@ fn render_preview(
     laid: Laid,
 ) -> AnyElement {
     let node = state.node.and_then(|node| shown.nodes.get(node).copied());
-    let pan_zoom = node.map_or(state.pan_zoom, |node| {
-        state.pan_zoom.centered_on(point(
-            (node.center().x - 0.5) * laid.image.width,
-            (node.center().y - 0.5) * laid.image.height,
-        ))
-    });
-    let at = pan_zoom.image_bounds(laid.frame, laid.image);
+    let at = node.map_or_else(
+        || state.pan_zoom.image_bounds(laid.frame, laid.image),
+        |node| focused_image_bounds(node, laid),
+    );
     let ring = node.map(|node| {
         let corner = at.origin
             + point(
@@ -777,6 +816,19 @@ fn render_preview(
     with_pointer(frame, &shown.view, diagram, laid, body).into_any_element()
 }
 
+/// Node navigation centers a node from the fitted preview without changing the manual zoom.
+fn focused_image_bounds(node: Bounds<f32>, laid: Laid) -> Bounds<f32> {
+    let available = (laid.frame.width - NODE_HORIZONTAL_PADDING).max(1.);
+    let scale = (available / (node.size.width * laid.image.width)).min(1.);
+    let image = size(laid.image.width * scale, laid.image.height * scale);
+    let center = node.center();
+    let origin = point(
+        center.x.mul_add(-image.width, laid.frame.width * 0.5),
+        center.y.mul_add(-image.height, laid.frame.height * 0.5),
+    );
+    Bounds::new(origin, image)
+}
+
 /// A drag pans the diagram, and ⌘-scroll zooms it at the pointer.
 fn with_pointer(
     frame: Div,
@@ -786,6 +838,18 @@ fn with_pointer(
     body: Rc<Cell<Bounds<Pixels>>>,
 ) -> Div {
     let view = view.clone();
+    let end_drag = {
+        let view = view.clone();
+        let diagram = diagram.clone();
+        move |_: &gpui::MouseUpEvent, _: &mut Window, cx: &mut App| {
+            view.update(cx, |view, _| {
+                if let Some(state) = view.drawings.views.get_mut(&diagram) {
+                    state.drag = None;
+                }
+            })
+            .ok();
+        }
+    };
     frame
         .on_mouse_down(MouseButton::Left, {
             let view = view.clone();
@@ -810,14 +874,8 @@ fn with_pointer(
                 }
             }
         })
-        .on_mouse_up(MouseButton::Left, {
-            let view = view.clone();
-            let diagram = diagram.clone();
-            move |_, _, cx| {
-                view.update(cx, |view, _| view.drawings.view_mut(&diagram).drag = None)
-                    .ok();
-            }
-        })
+        .on_mouse_up(MouseButton::Left, end_drag.clone())
+        .on_mouse_up_out(MouseButton::Left, end_drag)
         .on_scroll({
             let diagram = diagram.clone();
             move |event, _, cx| {

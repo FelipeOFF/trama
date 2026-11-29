@@ -10972,6 +10972,7 @@ dependencies = [
  "tree-sitter-rust",
  "ui",
  "url",
+ "usvg",
  "util",
  "vim",
  "zed_actions",

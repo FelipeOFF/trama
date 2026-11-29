@@ -266,15 +266,15 @@ pub(crate) fn bind_keys(vim: bool, cx: &mut App) {
         KeyBinding::new(
             "enter",
             FocusMermaidDiagram,
-            Some("MermaidDiagram > Editor"),
+            Some("Editor && MermaidDiagram"),
         ),
-        KeyBinding::new("tab", NextMermaidNode, Some("MermaidNode > Editor")),
+        KeyBinding::new("tab", NextMermaidNode, Some("Editor && MermaidNode")),
         KeyBinding::new(
             "shift-tab",
             PreviousMermaidNode,
-            Some("MermaidNode > Editor"),
+            Some("Editor && MermaidNode"),
         ),
-        KeyBinding::new("escape", ExitMermaidDiagram, Some("MermaidNode > Editor")),
+        KeyBinding::new("escape", ExitMermaidDiagram, Some("Editor && MermaidNode")),
     ]);
     cx.clear_key_bindings();
     cx.bind_keys(bindings);

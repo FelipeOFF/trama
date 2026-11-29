@@ -5,6 +5,7 @@
 //! SVG, which GPUI's renderer rasterizes away from the main thread. A source that does not draw
 //! leaves the block as code.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use gpui::{
@@ -12,7 +13,7 @@ use gpui::{
     point, px, size,
 };
 use quick_xml::{
-    Reader,
+    Reader, XmlVersion,
     events::{BytesStart, Event},
 };
 use ratex_layout::{LayoutOptions, layout, to_display_list, validate_layout};
@@ -263,146 +264,108 @@ pub fn mermaid_theme(cx: &App) -> mermaid_render::MermaidTheme {
     }
 }
 
-/// The boxes of a diagram's nodes (#176), as fractions of its `viewBox`, in reading order.
-///
-/// The order is top to bottom, then left to right. A node is a group of class `node` with a
-/// shape inside it, as Mermaid draws them, moved by the `translate` of its groups.
+/// The boxes of a diagram's nodes (#176), as fractions of the rendered image.
 pub fn nodes(svg: &str) -> Vec<Bounds<f32>> {
-    let mut reader = Reader::from_str(svg);
-    let mut view = None;
-    // The offset of each open element, and the node it opens.
-    let mut open: Vec<(Point<f32>, Option<usize>)> = Vec::new();
-    let mut boxes: Vec<Option<Bounds<f32>>> = Vec::new();
-    loop {
-        let (element, empty) = match reader.read_event() {
-            Ok(Event::Start(element)) => (element, false),
-            Ok(Event::Empty(element)) => (element, true),
-            Ok(Event::End(_)) => {
-                open.pop();
-                continue;
-            }
-            Ok(Event::Eof) | Err(_) => break,
-            Ok(_) => continue,
-        };
-        if view.is_none() {
-            view = view_box(&element);
-        }
-        let parent = open
-            .last()
-            .map_or_else(Point::default, |(offset, _)| *offset);
-        let offset = parent + translate(&element);
-        if let Some(shape) = shape_box(&element) {
-            let node = open.iter().rev().find_map(|(_, node)| *node);
-            if let Some(slot) = node.and_then(|node| boxes.get_mut(node))
-                && slot.is_none()
-            {
-                *slot = Some(Bounds::new(parent + shape.origin, shape.size));
-            }
-        }
-        if !empty {
-            let node = is_node(&element).then(|| {
-                boxes.push(None);
-                boxes.len() - 1
-            });
-            open.push((offset, node));
-        }
+    let ids = node_ids(svg);
+    if ids.is_empty() {
+        return Vec::new();
     }
-    let Some([left, top, width, height]) = view else {
+    let options = usvg::Options {
+        image_href_resolver: usvg::ImageHrefResolver {
+            resolve_string: Box::new(|_, _| None),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let Ok(tree) = usvg::Tree::from_str(svg, &options) else {
         return Vec::new();
     };
-    let mut nodes: Vec<Bounds<f32>> = boxes
-        .into_iter()
-        .flatten()
-        .map(|shape| {
-            Bounds::new(
-                point(
-                    (shape.origin.x - left) / width,
-                    (shape.origin.y - top) / height,
-                ),
-                size(shape.size.width / width, shape.size.height / height),
-            )
-        })
-        .collect();
-    nodes.sort_by(|a, b| {
-        let key = |node: &Bounds<f32>| (node.center().y, node.center().x);
-        key(a)
-            .partial_cmp(&key(b))
-            .unwrap_or(std::cmp::Ordering::Equal)
+    let width = tree.size().width();
+    let height = tree.size().height();
+    let mut nodes = Vec::new();
+    let mut pending: Vec<_> = tree.root().children().iter().collect();
+    while let Some(node) = pending.pop() {
+        if ids.contains(node.id())
+            && let Some(bounds) = painted_bounds(node)
+        {
+            let normalized = Bounds::new(
+                point(bounds.origin.x / width, bounds.origin.y / height),
+                size(bounds.size.width / width, bounds.size.height / height),
+            );
+            nodes.push((flowchart_order(node.id()), normalized));
+        }
+        if let usvg::Node::Group(group) = node {
+            pending.extend(group.children());
+        }
+    }
+    nodes.sort_by(|(order_a, a), (order_b, b)| {
+        order_a
+            .cmp(order_b)
+            .then_with(|| a.center().y.total_cmp(&b.center().y))
+            .then_with(|| a.center().x.total_cmp(&b.center().x))
     });
-    nodes
+    nodes.into_iter().map(|(_, bounds)| bounds).collect()
 }
 
-/// Whether the element is a node of the diagram: a group of class `node`, not the text Mermaid
-/// draws in place of a label it cannot show.
+/// Empty SVG descendants can give a group's aggregate bounds an origin of (0, 0).
+fn painted_bounds(node: &usvg::Node) -> Option<Bounds<f32>> {
+    if let usvg::Node::Group(group) = node {
+        return group
+            .children()
+            .iter()
+            .filter_map(painted_bounds)
+            .reduce(|a, b| a.union(&b));
+    }
+    let bounds = node.abs_bounding_box();
+    (bounds.width() > 0. && bounds.height() > 0.).then(|| {
+        Bounds::new(
+            point(bounds.x(), bounds.y()),
+            size(bounds.width(), bounds.height()),
+        )
+    })
+}
+
+/// Merman includes the flowchart's declaration index in the node's SVG ID.
+fn flowchart_order(id: &str) -> Option<usize> {
+    let (_, id) = id.split_once("-flowchart-")?;
+    let (_, index) = id.rsplit_once('-')?;
+    index.parse().ok()
+}
+
+fn node_ids(svg: &str) -> HashSet<String> {
+    let mut reader = Reader::from_str(svg);
+    let mut ids = HashSet::new();
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(element)) if is_node(&element) => {
+                if let Some(id) = attribute(&element, "id") {
+                    ids.insert(id);
+                }
+            }
+            Ok(Event::Eof) | Err(_) => return ids,
+            _ => {}
+        }
+    }
+}
+
 fn is_node(element: &BytesStart<'_>) -> bool {
     element.name().as_ref() == b"g"
         && attribute(element, "class")
             .is_some_and(|class| class.split_ascii_whitespace().any(|word| word == "node"))
-        && attribute(element, "data-merman-foreignobject").is_none()
+        && element
+            .try_get_attribute("data-merman-foreignobject")
+            .is_ok_and(|attribute| attribute.is_none())
 }
 
 fn attribute(element: &BytesStart<'_>, name: &str) -> Option<String> {
-    let value = element.try_get_attribute(name).ok()??;
-    Some(String::from_utf8_lossy(&value.value).into_owned())
-}
-
-/// The `translate` of the element's `transform`, or none.
-fn translate(element: &BytesStart<'_>) -> Point<f32> {
-    attribute(element, "transform")
-        .and_then(|transform| {
-            let inner = transform.split("translate(").nth(1)?.split(')').next()?;
-            let numbers = numbers(inner);
-            Some(point(
-                *numbers.first()?,
-                numbers.get(1).copied().unwrap_or(0.0),
-            ))
-        })
-        .unwrap_or_default()
-}
-
-/// The box of a shape in its own coordinates: a rectangle, a circle, an ellipse, a polygon or a
-/// path, from the numbers of its points.
-fn shape_box(element: &BytesStart<'_>) -> Option<Bounds<f32>> {
-    let number = |name| attribute(element, name).and_then(|value| value.trim().parse::<f32>().ok());
-    let shape = match element.name().as_ref() {
-        b"rect" => Bounds::new(
-            point(number("x").unwrap_or(0.0), number("y").unwrap_or(0.0)),
-            size(number("width")?, number("height")?),
-        ),
-        b"circle" | b"ellipse" => {
-            let center = point(number("cx").unwrap_or(0.0), number("cy").unwrap_or(0.0));
-            let radius = number("r");
-            let (x, y) = (
-                radius.or_else(|| number("rx"))?,
-                radius.or_else(|| number("ry"))?,
-            );
-            Bounds::new(center - point(x, y), size(2.0 * x, 2.0 * y))
-        }
-        b"polygon" | b"path" => {
-            let name = if element.name().as_ref() == b"path" {
-                "d"
-            } else {
-                "points"
-            };
-            let numbers = numbers(&attribute(element, name)?);
-            let points: Vec<Point<f32>> = numbers
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|[x, y]| point(*x, *y))
-                .collect();
-            let first = *points.first()?;
-            let (low, high) = points.iter().fold((first, first), |(low, high), p| {
-                (
-                    point(low.x.min(p.x), low.y.min(p.y)),
-                    point(high.x.max(p.x), high.y.max(p.y)),
-                )
-            });
-            Bounds::from_corners(low, high)
-        }
-        _ => return None,
-    };
-    (shape.size.width > 0.0 && shape.size.height > 0.0).then_some(shape)
+    Some(
+        element
+            .try_get_attribute(name)
+            .ok()??
+            .normalized_value(XmlVersion::Implicit1_0)
+            .ok()?
+            .into_owned(),
+    )
 }
 
 /// The zoom of a diagram in its frame, as the reference's: from half to six times its size.
@@ -451,16 +414,6 @@ impl PanZoom {
     pub fn pan_by(&mut self, distance: Point<f32>, frame: Size<f32>, image: Size<f32>) {
         self.offset += distance;
         self.clamp(frame, image);
-    }
-
-    /// The same zoom, with the diagram's point (from its center, unscaled) in the frame's center
-    /// as far as the frame lets it, as a focused node shows.
-    #[must_use]
-    pub fn centered_on(&self, at: Point<f32>) -> Self {
-        Self {
-            zoom: self.zoom,
-            offset: point(-at.x * self.zoom, -at.y * self.zoom),
-        }
     }
 
     /// Where the image of the given size goes in the frame.

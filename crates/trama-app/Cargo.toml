@@ -34,6 +34,7 @@ menu.workspace = true
 # The Mermaid diagrams and the formulas of the transcript (#148).
 mermaid_render.workspace = true
 quick-xml = "0.41"
+usvg = { version = "0.46", default-features = false }
 ratex-layout.workspace = true
 ratex-parser.workspace = true
 ratex-svg.workspace = true
