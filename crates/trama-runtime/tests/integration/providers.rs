@@ -352,11 +352,15 @@ async fn openrouter_answers_on_chat_completions_with_a_model_id_that_has_a_slash
 
 /// As settings do `OpenCode` no servidor de teste.
 fn opencode_settings(server: &TestServer, id: &str) -> Value {
-    json!({ "providers": { id: {
-        "base_url": server.base_url(),
-        "usage_url": format!("{}{}", server.base_url(), opencode::USAGE_PATH),
-        "catalog_url": format!("{}{}", server.base_url(), opencode::CATALOG_PATH),
-    } } })
+    json!({
+        // The background summary can check the key again using its own provider.
+        "turn_summary": { "enabled": false },
+        "providers": { id: {
+            "base_url": server.base_url(),
+            "usage_url": format!("{}{}", server.base_url(), opencode::USAGE_PATH),
+            "catalog_url": format!("{}{}", server.base_url(), opencode::CATALOG_PATH),
+        } },
+    })
 }
 
 /// O `OpenCode` lista o modelo no catálogo do plano e responde na Chat Completions.
