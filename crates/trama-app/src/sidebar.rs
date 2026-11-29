@@ -769,7 +769,7 @@ impl Sidebar {
         &self,
         row: Row,
         first: bool,
-        menu_height: Pixels,
+        window_height: Pixels,
         cx: &Context<Self>,
     ) -> AnyElement {
         match row {
@@ -784,7 +784,7 @@ impl Sidebar {
                 (label, color),
                 kind,
                 global,
-                (first, menu_height),
+                (first, window_height),
                 cx,
             ),
             Row::Project { id, name } => self.render_project(id, name, cx),
@@ -809,7 +809,7 @@ impl Sidebar {
         (label, tag): (String, Option<trama_core::TagColor>),
         kind: SectionKind,
         global: bool,
-        (first, menu_height): (bool, Pixels),
+        (first, window_height): (bool, Pixels),
         cx: &Context<Self>,
     ) -> AnyElement {
         let creates = match kind {
@@ -853,13 +853,17 @@ impl Sidebar {
                         this.child(self.render_list_actions(actions, hover.clone(), cx))
                     })
                     .when(global, |this| {
-                        this.child(self.render_filter_button(Some(hover.clone()), cx))
+                        this.child(self.render_filter_button(
+                            Some(hover.clone()),
+                            window_height,
+                            cx,
+                        ))
                     })
                     .when_some(creates, |this, group| {
                         this.child(self.render_new_thread_button(
                             group,
                             Some(hover),
-                            menu_height,
+                            window_height * 0.75,
                             cx,
                         ))
                     }),
@@ -1345,7 +1349,7 @@ impl Render for Sidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = self.rows();
         let overlay = self.render_overlay(window, cx);
-        let menu_height = window.viewport_size().height * 0.75;
+        let window_height = window.viewport_size().height;
         v_flex()
             .size_full()
             .bg(color(style::SIDEBAR_BACKGROUND))
@@ -1362,11 +1366,11 @@ impl Render for Sidebar {
                                 .h(px(ROW_HEIGHT))
                                 .pr_1()
                                 .justify_end()
-                                .child(self.render_filter_button(None, cx))
+                                .child(self.render_filter_button(None, window_height, cx))
                                 .child(self.render_new_thread_button(
                                     EMPTY_SIDEBAR,
                                     None,
-                                    menu_height,
+                                    window_height * 0.75,
                                     cx,
                                 )),
                         )
@@ -1386,13 +1390,12 @@ impl Render for Sidebar {
                         },
                     )
                     .children(
-                        rows.into_iter()
-                            .enumerate()
-                            .map(|(index, row)| self.render_row(row, index == 0, menu_height, cx)),
+                        rows.into_iter().enumerate().map(|(index, row)| {
+                            self.render_row(row, index == 0, window_height, cx)
+                        }),
                     ),
             )
             .child(self.render_footer())
-            .children(self.render_filter_menu(window.viewport_size().height, cx))
             .when_some(self.thread_menu, |sidebar, menu| {
                 sidebar.child(deferred(
                     anchored()

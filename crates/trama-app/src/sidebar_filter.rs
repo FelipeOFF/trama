@@ -216,10 +216,12 @@ impl Sidebar {
     pub(super) fn render_filter_button(
         &self,
         hover: Option<String>,
+        window_height: Pixels,
         cx: &Context<Self>,
     ) -> AnyElement {
         let open = self.filter_menu_open();
         div()
+            .relative()
             .debug_selector(|| "thread-list-filter".to_owned())
             .child(
                 IconButton::new("thread-list-filter", IconName::Filter)
@@ -230,28 +232,47 @@ impl Sidebar {
                         this.visible_on_hover(hover)
                     })
                     .tooltip(ui::Tooltip::text("Filter Threads"))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         cx.stop_propagation();
-                        // Outside dismissal can run earlier during the same mouse-up.
-                        this.header_menu = (!open).then_some(HeaderMenu::Filter(None));
-                        cx.notify();
+                        this.toggle_filter_menu(cx);
                     })),
             )
+            .when(open, |button| {
+                let trigger_bounds = Rc::new(Cell::new(Bounds::default()));
+                button
+                    .child(
+                        canvas(
+                            {
+                                let trigger_bounds = trigger_bounds.clone();
+                                move |area, _, _| trigger_bounds.set(area)
+                            },
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .bottom_0()
+                            .left_0()
+                            .size_0()
+                            .child(self.render_filter_menu(window_height, trigger_bounds, cx)),
+                    )
+            })
             .into_any_element()
     }
 
-    /// The open filter menu, below the filter button, with its open submenu to the right. The
-    /// menu scrolls when it is taller than the window leaves below its top (L55).
-    pub(super) fn render_filter_menu(
+    /// The filter menu opens at the trigger and scrolls when it is taller than the window (L55).
+    fn render_filter_menu(
         &self,
         window_height: Pixels,
+        trigger_bounds: Rc<Cell<Bounds<Pixels>>>,
         cx: &Context<Self>,
-    ) -> Option<AnyElement> {
-        if !self.filter_menu_open() {
-            return None;
-        }
+    ) -> AnyElement {
         let open = self.filter_submenu();
-        let max_height = (window_height - px(FILTER_MENU_TOP + FILTER_MENU_MARGIN)).max(px(0.));
+        let header_height = px(crate::window::TITLE_BAR_HEIGHT + super::ROW_HEIGHT + 4.);
+        let max_height = (window_height - header_height - px(FILTER_MENU_MARGIN)).max(px(0.));
         let submenu_bounds = Rc::new(Cell::new(None::<Bounds<Pixels>>));
         let menu = v_flex()
             .id("thread-list-filter-menu")
@@ -269,6 +290,7 @@ impl Sidebar {
                 let submenu_bounds = submenu_bounds.clone();
                 move |this, event: &gpui::MouseDownEvent, _, cx| {
                     if this.filter_menu_open()
+                        && !trigger_bounds.get().contains(&event.position)
                         && !submenu_bounds.get().is_some_and(|bounds| bounds.contains(&event.position))
                     {
                         this.header_menu = None;
@@ -282,18 +304,19 @@ impl Sidebar {
                     .map(|submenu| self.render_submenu_panel(submenu, max_height, submenu_bounds.clone(), cx));
                 Self::render_filter_item(item, panel, cx)
             }));
-        Some(
-            deferred(
-                anchored()
-                    .position(gpui::point(
-                        px(self.settings.width - FILTER_MENU_INSET),
-                        px(FILTER_MENU_TOP),
-                    ))
-                    .child(menu),
-            )
-            .with_priority(1)
-            .into_any_element(),
+        // The local origin is the trigger's bottom-left corner.
+        let header_row = px(super::ROW_HEIGHT);
+        let trigger = Bounds::new(point(px(0.), -header_row), size(px(0.), header_row));
+        deferred(
+            anchored()
+                .position_mode(AnchoredPositionMode::Local)
+                .attach(trigger, Anchor::BottomLeft)
+                .offset(point(px(-8.), px(0.)))
+                .snap_to_window_with_margin(px(FILTER_MENU_MARGIN))
+                .child(menu),
         )
+        .with_priority(1)
+        .into_any_element()
     }
 
     fn render_filter_item(
@@ -552,11 +575,7 @@ impl Sidebar {
     }
 }
 
-/// Where the filter menu opens: below the top of the sidebar, starting a little left of the
-/// filter button as print 25, and the room it leaves below it.
-const FILTER_MENU_TOP: f32 = 28.;
 const FILTER_MENU_MARGIN: f32 = 8.;
-const FILTER_MENU_INSET: f32 = 60.;
 const FILTER_MENU_WIDTH: f32 = 216.;
 const MENU_PADDING: f32 = 4.;
 const ROW_HEIGHT: f32 = 24.;

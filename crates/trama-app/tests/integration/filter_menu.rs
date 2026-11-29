@@ -113,6 +113,12 @@ fn the_menu_has_the_rows_of_the_reference_with_the_choices_in_effect(
     // The choices are in their submenus, not in the menu.
     assert!(!shows(cx, "filter-owners-anyone".to_owned()));
     assert!(!shows(cx, "filter-group-by-time".to_owned()));
+
+    let trigger = bounds(cx, "thread-list-filter".to_owned());
+    let menu = bounds(cx, "thread-list-filter-menu".to_owned());
+    assert!(menu.top() >= trigger.bottom());
+    click(cx, "thread-list-filter");
+    assert!(!shows(cx, "thread-list-filter-menu".to_owned()));
 }
 
 #[gpui::test]
