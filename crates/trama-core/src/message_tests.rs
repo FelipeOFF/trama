@@ -114,7 +114,7 @@ fn content_stored_as_a_bare_v1_list_reads_as_the_current_version_with_the_same_b
         ]
     );
     let (version, json) = encode(&decoded.value).unwrap();
-    assert_eq!(version, 9);
+    assert_eq!(version, 10);
     assert!(json.starts_with(r#"{"blocks":[{"type":"text""#));
 }
 
@@ -251,7 +251,7 @@ fn content_stored_at_v3_reads_at_the_current_version_with_the_same_blocks() {
             },
         ]
     );
-    assert_eq!(encode(&decoded.value).unwrap(), (9, v3.to_owned()));
+    assert_eq!(encode(&decoded.value).unwrap(), (10, v3.to_owned()));
 }
 
 #[test]
@@ -433,7 +433,7 @@ fn a_cache_event_comes_back_through_storage_and_v6_content_reads_at_the_current_
     let v6 = r#"{"blocks":[{"type":"text","text":"li o main"}]}"#;
     let decoded = decode::<MessageContent>(6, v6).unwrap();
     assert_eq!(decoded.evolved_from, Some(6));
-    assert_eq!(encode(&decoded.value).unwrap(), (9, v6.to_owned()));
+    assert_eq!(encode(&decoded.value).unwrap(), (10, v6.to_owned()));
 }
 
 #[test]
@@ -454,7 +454,7 @@ fn a_machine_load_comes_back_through_storage_and_v7_content_reads_at_the_current
     let v7 = r#"{"blocks":[{"type":"text","text":"li o main"}]}"#;
     let decoded = decode::<MessageContent>(7, v7).unwrap();
     assert_eq!(decoded.evolved_from, Some(7));
-    assert_eq!(encode(&decoded.value).unwrap(), (9, v7.to_owned()));
+    assert_eq!(encode(&decoded.value).unwrap(), (10, v7.to_owned()));
 }
 
 #[test]
@@ -490,5 +490,28 @@ fn an_image_and_an_attachment_come_back_through_storage_without_the_image_bytes(
     let v8 = r#"{"blocks":[{"type":"text","text":"li o main"}]}"#;
     let decoded = decode::<MessageContent>(8, v8).unwrap();
     assert_eq!(decoded.evolved_from, Some(8));
-    assert_eq!(encode(&decoded.value).unwrap(), (9, v8.to_owned()));
+    assert_eq!(encode(&decoded.value).unwrap(), (10, v8.to_owned()));
+}
+
+#[test]
+fn comments_come_back_through_storage_and_v9_content_reads_at_the_current_version() {
+    let blocks = [ContentBlock::Comments(crate::Comments {
+        groups: vec![crate::CommentGroup {
+            message: MessageId::new(),
+            offset: 4,
+            before: "Say ".to_owned(),
+            quote: "Hello".to_owned(),
+            after: String::new(),
+            comments: vec![crate::CommentEntry::new("Felipe", "Why?")],
+        }],
+    })];
+
+    let read = stored_and_read(&blocks);
+
+    assert_eq!(read, blocks);
+    assert!(read.iter().all(ContentBlock::reaches_model));
+    let v9 = r#"{"blocks":[{"type":"text","text":"li o main"}]}"#;
+    let decoded = decode::<MessageContent>(9, v9).unwrap();
+    assert_eq!(decoded.evolved_from, Some(9));
+    assert_eq!(encode(&decoded.value).unwrap(), (10, v9.to_owned()));
 }

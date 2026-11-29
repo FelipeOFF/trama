@@ -172,6 +172,9 @@ fn blocks(content: &[ContentBlock], cwd: &Path) -> Vec<Value> {
             ContentBlock::Attachment(attachment) => {
                 Some(json!({ "type": "text", "text": attachment.as_inline_text() }))
             }
+            ContentBlock::Comments(comments) => {
+                Some(json!({ "type": "text", "text": comments.as_model_text() }))
+            }
             ContentBlock::Image(image) => {
                 Some(json!({ "type": "text", "text": format!("[image {}]", image.asset) }))
             }

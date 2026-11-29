@@ -95,7 +95,7 @@ impl From<Request> for ApiRequest {
 /// Os blocos de uma mensagem como o provider os lê: o conteúdo externo como texto e sem os avisos,
 /// que são só para a pessoa. A impressão de cache faz o hash desta mesma projeção.
 ///
-/// An attachment goes as its text, and an image without its bytes as [`IMAGE_NOT_SENT`].
+/// An attachment and the comments go as their text, and an image without its bytes as [`IMAGE_NOT_SENT`].
 pub fn model_blocks(content: &[ContentBlock]) -> Vec<ContentBlock> {
     trama_core::external::as_text(content)
         .into_owned()
@@ -104,6 +104,9 @@ pub fn model_blocks(content: &[ContentBlock]) -> Vec<ContentBlock> {
         .map(|block| match block {
             ContentBlock::Attachment(attachment) => ContentBlock::Text {
                 text: attachment.as_model_text(),
+            },
+            ContentBlock::Comments(comments) => ContentBlock::Text {
+                text: comments.as_model_text(),
             },
             ContentBlock::Image(ImageBlock { data: None, .. }) => ContentBlock::Text {
                 text: IMAGE_NOT_SENT.to_owned(),
@@ -117,8 +120,10 @@ impl From<ContentBlock> for ApiBlock {
     fn from(block: ContentBlock) -> Self {
         match block {
             ContentBlock::Text { text } => Self::Text { text },
-            ContentBlock::External(_) | ContentBlock::Attachment(_) => {
-                unreachable!("a projeção já converteu o conteúdo externo e os anexos")
+            ContentBlock::External(_) | ContentBlock::Attachment(_) | ContentBlock::Comments(_) => {
+                unreachable!(
+                    "a projeção já converteu o conteúdo externo, os anexos e os comentários"
+                )
             }
             ContentBlock::Image(ImageBlock {
                 media_type, data, ..

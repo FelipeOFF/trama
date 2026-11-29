@@ -320,6 +320,9 @@ fn said(text: &mut String, speaker: &str, content: &[ContentBlock]) {
             ContentBlock::Image(_) => {
                 let _ = write!(text, "{speaker}: [an image]\n\n");
             }
+            ContentBlock::Comments(comments) => {
+                let _ = write!(text, "{speaker}: {}\n\n", comments.as_model_text());
+            }
             ContentBlock::External(external) => external_said(text, speaker, external),
             ContentBlock::ToolResult { .. }
             | ContentBlock::Thinking(_)

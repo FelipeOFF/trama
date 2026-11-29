@@ -435,6 +435,7 @@ fn block_text(block: &ContentBlock) -> Option<String> {
         ContentBlock::Attachment(attachment) => {
             format!("[attachment {}]\n{}", attachment.name, attachment.text)
         }
+        ContentBlock::Comments(comments) => comments.as_model_text(),
         ContentBlock::External(_) => return None,
     };
     Some(text)

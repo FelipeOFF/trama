@@ -4,6 +4,7 @@
 //! ambiente é o relógio do sistema, isolado atrás de [`Clock`] para os testes poderem trocá-lo.
 
 pub mod cache;
+pub mod comment;
 pub mod compaction;
 pub mod environment;
 pub mod evolution;
@@ -33,6 +34,10 @@ pub use cache::{
     CacheBaseline, CacheBaselineKind, CacheEvent, CacheEventKind, CacheHistory, CacheParameter,
     CacheParameters, CachePrint, CacheReason, CacheRelationship, CacheRequest, MessageChange,
     NamedHash, PromptStructure,
+};
+pub use comment::{
+    AGENT_AUTHOR, CommentEntry, CommentGroup, CommentReply, CommentThread, Comments,
+    comment_threads,
 };
 pub use compaction::{
     Compaction, CompactionContent, CompactionMethod, NativeCompaction, RemovedCall, TruncatedCall,

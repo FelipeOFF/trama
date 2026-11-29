@@ -142,6 +142,7 @@ mod checkout_threads;
 mod children;
 mod claude_agent;
 mod claude_overlay;
+mod comments;
 mod compaction;
 mod config_change;
 mod credentials;

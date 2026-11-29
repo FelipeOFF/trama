@@ -800,6 +800,7 @@ fn split(transcript: &Transcript, turn: TurnId) -> (Vec<Message>, String) {
             text.extend(message.content.iter().filter_map(|block| match block {
                 ContentBlock::Text { text } => Some(text.clone()),
                 ContentBlock::Attachment(attachment) => Some(attachment.as_inline_text()),
+                ContentBlock::Comments(comments) => Some(comments.as_model_text()),
                 _ => None,
             }));
         }
