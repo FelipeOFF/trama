@@ -442,7 +442,7 @@ fn card_hint(text: String, selector: Option<&'static str>) -> impl IntoElement {
         .child(text)
 }
 
-fn message_row(snapshot: &DisplaySnapshot, start: usize) -> f64 {
+pub(super) fn message_row(snapshot: &DisplaySnapshot, start: usize) -> f64 {
     let point = MultiBufferOffset(start).to_point(snapshot.buffer_snapshot());
     f64::from(snapshot.point_to_display_point(point, Bias::Left).row().0)
 }

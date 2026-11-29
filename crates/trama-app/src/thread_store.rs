@@ -170,7 +170,10 @@ impl Live {
                 self.next_response();
             }
             TurnEvent::TerminalUpdates { message } => {
-                self.pieces.extend(pieces([&message]));
+                if self.delivered.insert(message.id) {
+                    self.pieces
+                        .extend(pieces([&message]).into_iter().map(Piece::fixed));
+                }
                 self.next_response();
             }
             TurnEvent::External(event) => external::apply(&mut self.external, event),

@@ -656,6 +656,7 @@ impl Runtime {
     pub(crate) async fn forget_deleted_threads(&self, deleted: Vec<ThreadId>) {
         self.inner.sessions.forget(&deleted);
         for &thread in &deleted {
+            self.inner.terminals.stop_agent_commands(Some(thread)).await;
             self.inner.terminals.forget_thread(thread);
         }
         self.inner.transcripts.forget(&deleted).await;

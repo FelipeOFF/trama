@@ -10,7 +10,7 @@ use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use serde_json::json;
 use trama_app::ThreadView;
 use trama_core::ThreadId;
-use trama_runtime::{AgentTerminalStatus, TerminalInfo};
+use trama_runtime::{AgentTerminalStatus, TerminalInfo, TerminalSize};
 
 use crate::common::{
     Env, Reply, answer, anthropic, bounds, document, open_thread, shows, tool_use_block, until,
@@ -48,35 +48,67 @@ fn click(cx: &mut VisualTestContext, selector: String) {
 }
 
 #[gpui::test]
-fn the_sidebar_and_the_composer_bar_count_and_stop_the_agents_background_command(
-    cx: &mut TestAppContext,
-) {
+fn the_sidebar_and_menu_count_and_stop_both_kinds_of_terminal(cx: &mut TestAppContext) {
     let env = Env::new();
     let thread = started_in_background(&env, "sleep 600");
     let id = agent_terminal(&env, thread).id;
+    let shell = env
+        .tokio
+        .block_on(env.runtime().open_terminal(
+            thread,
+            TerminalSize {
+                columns: 80,
+                rows: 24,
+            },
+        ))
+        .unwrap();
+    env.runtime().set_terminal_background(shell.id, true);
     let (window, cx) = env.open(cx);
     let view = open_thread(&window, thread, cx);
 
     until(cx, |cx| {
-        shows(cx, format!("thread-background-terminals-status-{thread}-1"))
+        shows(cx, format!("thread-background-terminals-status-{thread}-2"))
     });
     until(cx, |cx| shows(cx, "background-terminals-button".to_owned()));
     view.update_in(cx, ThreadView::toggle_terminal_menu);
 
     until(cx, |cx| shows(cx, format!("background-terminal-{id}")));
-    assert!(shows(cx, format!("background-terminal-{id}-agent")));
+    assert!(shows(cx, "background-terminal-title-sleep 600".to_owned()));
+    assert!(shows(
+        cx,
+        format!("background-terminal-title-{}", shell.title)
+    ));
+    assert!(shows(
+        cx,
+        "background-terminal-origin-Spawned by the agent · On this machine".to_owned()
+    ));
+    assert!(shows(
+        cx,
+        "background-terminal-origin-Spawned by you · On this machine".to_owned()
+    ));
     assert!(!shows(cx, format!("bring-inline-{id}")));
     // The transcript does not show the agent's command as an inline terminal.
     assert!(!shows(cx, format!("inline-terminal-{id}")));
+    assert!(!shows(cx, "highlighted-tool-call-toolu_1".to_owned()));
+    click(cx, format!("scroll-to-tool-call-{id}"));
+    until(cx, |cx| {
+        shows(cx, "highlighted-tool-call-toolu_1".to_owned())
+    });
+
+    view.update_in(cx, ThreadView::toggle_terminal_menu);
     click(cx, format!("stop-process-{id}"));
 
     until(cx, |cx| {
-        !shows(cx, format!("thread-background-terminals-status-{thread}-1"))
+        shows(cx, format!("thread-background-terminals-status-{thread}-1"))
     });
     until(cx, |_| {
         agent_terminal(&env, thread).agent.unwrap().status == AgentTerminalStatus::Stopped
     });
-    assert_eq!(env.runtime().background_terminals(thread), 0);
+    assert_eq!(env.runtime().background_terminals(thread), 1);
+
+    view.update_in(cx, ThreadView::toggle_terminal_menu);
+    click(cx, "stop-all-terminals".to_owned());
+    until(cx, |_| env.runtime().background_terminals(thread) == 0);
 }
 
 #[gpui::test]

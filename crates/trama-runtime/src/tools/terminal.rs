@@ -167,7 +167,7 @@ fn started(run: &Run, context: &ToolContext) -> ToolOutput {
     let answer =
         terminal::prepare(run, &context.checkout(), shell, sandboxed).and_then(|prepared| {
             background.start(
-                run.command.clone(),
+                context.redactions.text(&run.command).into_owned(),
                 prepared,
                 run.timeout_ms.map(Duration::from_millis),
             )

@@ -1716,7 +1716,12 @@ fn render_transcript_block(
         Block::Fold {
             key, label, open, ..
         } => render_fold(key, label, *open, view, cx),
-        Block::Action(action) => render_action(action, cx),
+        Block::Action(action) => {
+            let highlighted = view.upgrade().is_some_and(|view| {
+                view.read(cx.app).terminals.highlighted_call.as_deref() == Some(action.id.as_str())
+            });
+            render_action(action, highlighted, cx)
+        }
         Block::Queue(messages) => render_queue(messages, cx),
         Block::Request(card) => render_request(card, view, form, cx),
         Block::Land(report) => render_land_result(report, cx),
@@ -1889,7 +1894,7 @@ fn render_fold(
         .into_any_element()
 }
 
-fn render_action(action: &Action, cx: &mut BlockContext) -> AnyElement {
+fn render_action(action: &Action, highlighted: bool, cx: &mut BlockContext) -> AnyElement {
     let line_height = cx.line_height;
     let selector = format!("action-{}", action.id);
     if action.kind == ActionKind::TerminalUpdate {
@@ -1934,6 +1939,16 @@ fn render_action(action: &Action, cx: &mut BlockContext) -> AnyElement {
             )
             .into_any_element();
     }
+    render_command_action(action, highlighted, selector, cx)
+}
+
+fn render_command_action(
+    action: &Action,
+    highlighted: bool,
+    selector: String,
+    cx: &mut BlockContext,
+) -> AnyElement {
+    let line_height = cx.line_height;
     let output: String = action
         .output
         .as_deref()
@@ -1955,7 +1970,11 @@ fn render_action(action: &Action, cx: &mut BlockContext) -> AnyElement {
                 .overflow_hidden()
                 .rounded_md()
                 .border_1()
-                .border_color(color(style::BORDER))
+                .border_color(color(if highlighted {
+                    style::ACCENT
+                } else {
+                    style::BORDER
+                }))
                 .bg(color(style::TERMINAL_BACKGROUND))
                 .font_family(CODE_FONT)
                 .text_size(px(CODE_FONT_SIZE))
@@ -1966,6 +1985,12 @@ fn render_action(action: &Action, cx: &mut BlockContext) -> AnyElement {
                         .gap_2()
                         .child(
                             div()
+                                .when(highlighted, |title| {
+                                    let id = action.id.clone();
+                                    title.debug_selector(move || {
+                                        format!("highlighted-tool-call-{id}")
+                                    })
+                                })
                                 .flex_1()
                                 .min_w_0()
                                 .overflow_hidden()

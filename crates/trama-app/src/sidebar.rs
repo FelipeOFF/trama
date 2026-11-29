@@ -1254,7 +1254,7 @@ fn background_terminals(thread: &ThreadRow) -> Option<AnyElement> {
             .child(
                 Icon::new(IconName::Terminal)
                     .size(IconSize::XSmall)
-                    .color(Color::Muted),
+                    .color(Color::Accent),
             )
             .when(count > 1, |this| {
                 this.child(

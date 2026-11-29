@@ -46,8 +46,6 @@ const FONT: &str = ".ZedMono";
 const FONT_SIZE: f32 = 13.0;
 /// The horizontal padding of the screen inside its card.
 const SCREEN_PADDING: f32 = 12.0;
-/// The reference's title of the composer bar's menu of the thread's terminals.
-pub const RUNNING_TERMINALS: &str = "Running Terminals";
 /// The reference's texts of the card's header (#174).
 pub const SWITCH_TERMINAL: &str = "Switch Terminal";
 pub const SEND_TO_BACKGROUND: &str = "Send to Background";

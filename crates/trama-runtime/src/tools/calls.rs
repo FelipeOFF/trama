@@ -88,6 +88,10 @@ impl Calls {
                 let remote = environment
                     .filter(|environment| *environment != TurnEnvironment::Local)
                     .map(|environment| environment.name().to_owned());
+                let mut context = self.context.clone();
+                if let Some(background) = &mut context.terminal.background {
+                    background.bind_call(id);
+                }
                 let run = match self.context.hooks.clone() {
                     Some(hooks) => hooked::call(
                         hooks,
@@ -98,9 +102,9 @@ impl Calls {
                             environment: remote,
                         },
                         input,
-                        self.context.clone(),
+                        context,
                     ),
-                    None => execution(tool.as_ref(), input, self.context.clone()),
+                    None => execution(tool.as_ref(), input, context),
                 };
                 let paging = tool.pages_long_output().then(|| tool.latest_page_first());
                 (summary, run, paging, tool.edits_files())

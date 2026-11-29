@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use trama_core::ThreadId;
 use trama_llm::credentials;
 
@@ -46,6 +46,9 @@ const KEPT_OUTPUT: usize = 512 * 1024;
 
 /// How many chunks of output a slow reader can fall behind before it loses the oldest.
 const OUTPUT_CAPACITY: usize = 1024;
+
+/// A descendant can keep the PTY open after its command exits.
+const OUTPUT_DRAIN: Duration = Duration::from_secs(1);
 
 /// The id of a terminal, unique in this process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -91,6 +94,8 @@ pub struct TerminalInfo {
 pub struct AgentTerminal {
     /// Its `term_…` handle, by which the agent addresses it.
     pub handle: String,
+    /// The tool call that started the command.
+    pub call_id: String,
     pub command: String,
     pub status: AgentTerminalStatus,
 }
@@ -322,21 +327,35 @@ struct Entry {
     started: Instant,
     /// Why an agent's command is being ended, once someone ends it.
     ending: Option<AgentTerminalStatus>,
+    closed: watch::Receiver<()>,
 }
 
 impl Entry {
+    fn matches_agent(&self, thread: ThreadId, handle: &str) -> bool {
+        self.info.thread == thread
+            && self
+                .info
+                .agent
+                .as_ref()
+                .is_some_and(|agent| agent.handle == handle)
+    }
+
     /// Asks the program to end; an agent's running command ends as `why`.
     fn kill(&mut self, why: AgentTerminalStatus) {
-        if self.info.running && self.info.agent.is_some() && self.ending.is_none() {
+        if self.input.send(PtyInput::Kill).is_ok()
+            && self.info.running
+            && self.info.agent.is_some()
+            && self.ending.is_none()
+        {
             self.ending = Some(why);
         }
-        let _ = self.input.send(PtyInput::Kill);
     }
 }
 
 /// An agent's background command that ended and that the agent was not told of yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EndedCommand {
+    id: TerminalId,
     pub handle: String,
     pub command: String,
     pub status: AgentTerminalStatus,
@@ -357,6 +376,7 @@ pub struct Terminals {
     host: Arc<dyn PtyHost>,
     events: InstanceEvents,
     state: Mutex<State>,
+    agent_start: Mutex<()>,
 }
 
 #[derive(Default)]
@@ -365,6 +385,7 @@ struct State {
     entries: BTreeMap<TerminalId, Entry>,
     /// The agent's commands that ended, by thread, until a round tells the agent.
     ended: HashMap<ThreadId, Vec<EndedCommand>>,
+    agent_shutting_down: bool,
 }
 
 impl fmt::Debug for Terminals {
@@ -381,6 +402,7 @@ impl Terminals {
             host,
             events,
             state: Mutex::default(),
+            agent_start: Mutex::default(),
         })
     }
 
@@ -406,6 +428,7 @@ impl Terminals {
             .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
         let (dir, size) = (command.dir.clone(), command.size);
         let channels = self.host.spawn(command)?;
+        let (close, closed) = watch::channel(());
         let info = {
             let mut state = self.state();
             state.next += 1;
@@ -430,16 +453,17 @@ impl Terminals {
                     position: 0,
                     started: Instant::now(),
                     ending: None,
+                    closed,
                 },
             );
             info
         };
-        tokio::spawn(Self::pump(
-            Arc::downgrade(self),
-            info.id,
-            channels.output,
-            channels.exit,
-        ));
+        let terminals = Arc::downgrade(self);
+        let id = info.id;
+        tokio::spawn(async move {
+            Self::pump(terminals, id, channels.output, channels.exit).await;
+            drop(close);
+        });
         self.changed(thread);
         Ok(info)
     }
@@ -449,31 +473,30 @@ impl Terminals {
         terminals: Weak<Self>,
         id: TerminalId,
         mut output: mpsc::UnboundedReceiver<Vec<u8>>,
-        exit: oneshot::Receiver<Option<i32>>,
+        mut exit: oneshot::Receiver<Option<i32>>,
     ) {
-        tokio::pin!(exit);
-        let mut ended = false;
-        loop {
-            tokio::select! {
-                chunk = output.recv() => match chunk {
-                    Some(chunk) => {
-                        let Some(terminals) = terminals.upgrade() else { return };
-                        terminals.written(id, chunk);
-                    }
-                    None => break,
-                },
-                code = &mut exit, if !ended => {
-                    ended = true;
-                    let Some(terminals) = terminals.upgrade() else { return };
-                    terminals.ended(id, code.ok().flatten());
-                }
+        let code = tokio::select! {
+            () = Self::read_output(&terminals, id, &mut output) => exit.await,
+            code = &mut exit => {
+                let _ = tokio::time::timeout(OUTPUT_DRAIN, Self::read_output(&terminals, id, &mut output)).await;
+                code
             }
+        };
+        if let Some(terminals) = terminals.upgrade() {
+            terminals.ended(id, code.ok().flatten());
         }
-        if !ended {
-            let code = exit.await.ok().flatten();
-            if let Some(terminals) = terminals.upgrade() {
-                terminals.ended(id, code);
-            }
+    }
+
+    async fn read_output(
+        terminals: &Weak<Self>,
+        id: TerminalId,
+        output: &mut mpsc::UnboundedReceiver<Vec<u8>>,
+    ) {
+        while let Some(chunk) = output.recv().await {
+            let Some(terminals) = terminals.upgrade() else {
+                return;
+            };
+            terminals.written(id, chunk);
         }
     }
 
@@ -497,7 +520,6 @@ impl Terminals {
             entry.info.exit_code = code;
             let thread = entry.info.thread;
             let ending = entry.ending;
-            let written: Vec<u8> = entry.written.iter().copied().collect();
             if let Some(agent) = &mut entry.info.agent {
                 agent.status = match (ending, code) {
                     (Some(why), _) => why,
@@ -505,10 +527,11 @@ impl Terminals {
                     (None, None) => AgentTerminalStatus::Ended,
                 };
                 let ended = EndedCommand {
+                    id,
                     handle: agent.handle.clone(),
                     command: agent.command.clone(),
                     status: agent.status,
-                    output: written,
+                    output: entry.written.iter().copied().collect(),
                 };
                 state.ended.entry(thread).or_default().push(ended);
             } else if entry.info.background {
@@ -527,8 +550,27 @@ impl Terminals {
         agent: AgentTerminal,
         command: PtyCommand,
         timeout: Option<Duration>,
-    ) -> io::Result<TerminalInfo> {
-        let info = self.open(thread, command, Some(agent))?;
+    ) -> Result<(), String> {
+        let _start = self
+            .agent_start
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if self.state().agent_shutting_down {
+            return Err(
+                "The app is closing and cannot start another background terminal.".to_owned(),
+            );
+        }
+        let running: Vec<_> = self
+            .agent_commands(thread)
+            .into_iter()
+            .filter(|agent| agent.status == AgentTerminalStatus::Running)
+            .collect();
+        if running.len() >= crate::agent_terminals::MAX_RUNNING {
+            return Err(crate::agent_terminals::limit_error(&running));
+        }
+        let info = self
+            .open(thread, command, Some(agent))
+            .map_err(|error| format!("The command could not start: {error}"))?;
         if let Some(timeout) = timeout {
             let terminals = Arc::downgrade(self);
             let id = info.id;
@@ -541,51 +583,93 @@ impl Terminals {
                 }
             });
         }
-        Ok(info)
+        Ok(())
     }
 
     /// The agent's commands of the thread, the oldest first.
-    pub(crate) fn agent_commands(&self, thread: ThreadId) -> Vec<AgentCommand> {
+    pub(crate) fn agent_commands(&self, thread: ThreadId) -> Vec<AgentTerminal> {
         self.state()
             .entries
             .values()
             .filter(|entry| entry.info.thread == thread)
-            .filter_map(|entry| {
+            .filter_map(|entry| entry.info.agent.clone())
+            .collect()
+    }
+
+    pub(crate) fn agent_command(&self, thread: ThreadId, handle: &str) -> Option<AgentCommand> {
+        self.state()
+            .entries
+            .values()
+            .find(|entry| entry.matches_agent(thread, handle))
+            .and_then(|entry| {
                 Some(AgentCommand {
                     agent: entry.info.agent.clone()?,
                     running_for: entry.started.elapsed(),
                     output: entry.written.iter().copied().collect(),
                 })
             })
-            .collect()
     }
 
-    /// Stops the agent's command with the handle; whether it was running.
-    pub(crate) fn stop_agent(&self, thread: ThreadId, handle: &str) -> bool {
+    /// Returns the state observed when asking the command to stop.
+    pub(crate) fn stop_agent(&self, thread: ThreadId, handle: &str) -> Option<AgentTerminalStatus> {
         self.state()
             .entries
             .values_mut()
-            .find(|entry| {
-                entry.info.thread == thread
-                    && entry
-                        .info
-                        .agent
-                        .as_ref()
-                        .is_some_and(|agent| agent.handle == handle)
-            })
-            .is_some_and(|entry| {
-                let running = entry.info.running;
-                if running {
+            .find(|entry| entry.matches_agent(thread, handle))
+            .and_then(|entry| {
+                let status = entry.info.agent.as_ref()?.status;
+                if status == AgentTerminalStatus::Running {
                     entry.kill(AgentTerminalStatus::Stopped);
                 }
-                running
+                Some(status)
             })
     }
 
-    /// The agent's commands of the thread that ended since the last call, which the agent is
-    /// told of now.
-    pub(crate) fn take_ended(&self, thread: ThreadId) -> Vec<EndedCommand> {
-        self.state().ended.remove(&thread).unwrap_or_default()
+    pub(crate) fn pending_ended(&self, thread: ThreadId) -> Vec<EndedCommand> {
+        self.state().ended.get(&thread).cloned().unwrap_or_default()
+    }
+
+    /// Acknowledge the notices just committed, preserving any that arrived meanwhile.
+    pub(crate) fn acknowledge_ended(&self, thread: ThreadId, last: &EndedCommand) {
+        let mut state = self.state();
+        if let Some(pending) = state.ended.get_mut(&thread)
+            && let Some(index) = pending.iter().position(|ended| ended.id == last.id)
+        {
+            pending.drain(..=index);
+        }
+    }
+
+    /// Stops and waits for the agent commands before removing a checkout or leaving the app.
+    /// A shutdown also prevents new agent commands from starting.
+    pub(crate) async fn stop_agent_commands(&self, thread: Option<ThreadId>) {
+        let closed = {
+            let _start = self
+                .agent_start
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let mut state = self.state();
+            if thread.is_none() {
+                state.agent_shutting_down = true;
+            }
+            state
+                .entries
+                .values_mut()
+                .filter_map(|entry| {
+                    if entry.info.running
+                        && entry.info.agent.is_some()
+                        && thread.is_none_or(|thread| entry.info.thread == thread)
+                    {
+                        entry.kill(AgentTerminalStatus::Stopped);
+                        Some(entry.closed.clone())
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        for mut terminal in closed {
+            let _ = terminal.changed().await;
+        }
     }
 
     /// Ends every terminal of the thread and forgets them, as when the thread goes away.
@@ -610,6 +694,11 @@ impl Terminals {
 }
 
 impl Runtime {
+    /// Stops the app's agent commands before shutting down its executor.
+    pub async fn stop_background_commands_on_shutdown(&self) {
+        self.inner.terminals.stop_agent_commands(None).await;
+    }
+
     /// Reads the thread's attachments and virtual workspace members from the same snapshot.
     /// The scope resolves members in isolated checkouts.
     pub async fn terminal_projects(

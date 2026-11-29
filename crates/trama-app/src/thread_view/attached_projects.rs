@@ -57,6 +57,14 @@ impl SearchMenuDelegate for AddProjectDelegate {
         row < self.matches.len() || row == self.row_count() - 1
     }
 
+    fn row_key(&self, row: usize) -> std::ffi::OsString {
+        self.matches
+            .get(row)
+            .map_or_else(std::ffi::OsString::new, |project| {
+                project.root.as_os_str().to_owned()
+            })
+    }
+
     fn render_row(&self, row: usize, _: bool) -> AnyElement {
         if row == self.row_count() - 1 {
             return div()

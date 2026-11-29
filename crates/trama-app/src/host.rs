@@ -86,7 +86,11 @@ impl Host {
         if let Some(socket) = &self.socket {
             socket.stop();
         }
-        for notice in self.handle.block_on(self.runtime.close()) {
+        let notices = self.handle.block_on(async {
+            self.runtime.stop_background_commands_on_shutdown().await;
+            self.runtime.close().await
+        });
+        for notice in notices {
             tracing::info!(?notice, "SessionEnd hook notice");
         }
     }

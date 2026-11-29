@@ -41,7 +41,7 @@ root unless `home` is set, so nothing carries over between calls: chain dependen
 - A foreground call returns only when the command exits. Use `timeout_ms` to bound commands that \
 follow or stream (`--watch`, `-f`); the user's maximum terminal timeout always applies to \
 foreground commands.
-- Set `background: true` to run a command you don't need to wait for, such as a dev server, a \
+- On this machine when the desktop runtime is running, set `background: true` to run a command you don't need to wait for, such as a dev server, a \
 watcher, or a long build. The call returns a `term_...` handle as soon as the command starts, and \
 the command keeps running after your turn ends. When it exits, times out, or a person stops it, a \
 `<terminal-notification>` message tells you, so don't poll it to wait. \

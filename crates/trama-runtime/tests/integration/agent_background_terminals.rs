@@ -296,6 +296,43 @@ async fn the_next_turn_tells_the_agent_that_the_command_exited_with_its_last_out
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn terminal_notices_bound_the_output_by_lines_and_utf8_bytes() {
+    let mut session = Session::new().await;
+    let (long_lines, _, _) = session.terminal(json!({
+        "command": "printf 'oldest\\n'; i=0; while [ \"$i\" -lt 200 ]; do echo kept; i=$((i+1)); done",
+        "background": true,
+    })).await;
+    assert_eq!(
+        session.ended(&handle_of(&long_lines)).await,
+        AgentTerminalStatus::Exited(0)
+    );
+
+    let (long_line, _, _) = session.terminal(json!({
+        "command": "i=0; while [ \"$i\" -lt 6000 ]; do printf '€'; i=$((i+1)); done; printf 'end'",
+        "background": true,
+    })).await;
+    assert_eq!(
+        session.ended(&handle_of(&long_line)).await,
+        AgentTerminalStatus::Exited(0)
+    );
+    session.end_reply();
+    session.turn().await;
+
+    let request = session.server.requests().last().unwrap().json();
+    let notices = notifications(&request);
+    let output = |index: usize| {
+        notices[index]
+            .split_once("Last output:\n")
+            .unwrap()
+            .1
+            .strip_suffix("\n</terminal-notification>")
+            .unwrap()
+    };
+    assert_eq!(output(0).lines().collect::<Vec<_>>(), vec!["kept"; 200]);
+    assert_eq!(output(1), "€".repeat(5460) + "end");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_next_round_of_the_turn_tells_the_agent_that_the_command_ended() {
     let mut session = Session::new().await;
     let release = Arc::new(Notify::new());
@@ -390,18 +427,33 @@ async fn only_the_calls_timeout_closes_a_background_command() {
 async fn a_thread_runs_at_most_ten_background_commands() {
     let mut session = Session::new().await;
     let mut handles = Vec::new();
-    for _ in 0..10 {
+    for _ in 0..9 {
         let (started, _, _) = session
             .terminal(json!({ "command": "sleep 600", "background": true }))
             .await;
         handles.push(handle_of(&started));
     }
 
-    let (refused, failed, _) = session
-        .terminal(json!({ "command": "sleep 601", "background": true }))
-        .await;
+    let input = json!({ "command": "sleep 600", "background": true });
+    session.server.reply(Reply::sse(
+        message_start("msg_parallel", 10)
+            + &tool_use_block(0, "toolu_a", "terminal", &input)
+            + &tool_use_block(1, "toolu_b", "terminal", &input)
+            + &message_end("tool_use", 5),
+    ));
+    session.end_reply();
+    session.turn().await;
+    let request = session.server.requests().last().unwrap().json();
+    let (a, a_failed) = result(&request, "toolu_a");
+    let (b, b_failed) = result(&request, "toolu_b");
+    assert_ne!(a_failed, b_failed);
+    let (refused, started) = if a_failed { (a, b) } else { (b, a) };
+    handles.push(handle_of(&started));
+    assert_eq!(
+        session.env.runtime.background_terminals(session.thread()),
+        10
+    );
 
-    assert!(failed);
     let running = handles.iter().fold(String::new(), |list, handle| {
         list + "\n- " + handle + ": sleep 600"
     });
@@ -412,6 +464,45 @@ async fn a_thread_runs_at_most_ten_background_commands() {
              \"<id>\", \"stop\": true}} before starting another. Running terminals:{running}"
         )
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_all_and_shutting_down_wait_for_background_commands() {
+    let mut session = Session::new().await;
+    let (a, _, _) = session
+        .terminal(json!({ "command": "sleep 600", "background": true }))
+        .await;
+    let (b, _, _) = session
+        .terminal(json!({ "command": "sleep 601", "background": true }))
+        .await;
+    session.env.runtime.stop_terminals(session.thread());
+    assert_eq!(
+        session.ended(&handle_of(&a)).await,
+        AgentTerminalStatus::Stopped
+    );
+    assert_eq!(
+        session.ended(&handle_of(&b)).await,
+        AgentTerminalStatus::Stopped
+    );
+
+    let (started, _, _) = session
+        .terminal(json!({ "command": "sleep 602", "background": true }))
+        .await;
+    let id = handle_of(&started);
+    session
+        .env
+        .runtime
+        .stop_background_commands_on_shutdown()
+        .await;
+    assert_eq!(
+        session.agent_terminal(&id).unwrap().agent.unwrap().status,
+        AgentTerminalStatus::Stopped
+    );
+    let (refused, failed, _) = session
+        .terminal(json!({ "command": "sleep 603", "background": true }))
+        .await;
+    assert!(failed);
+    assert!(refused.contains("The app is closing"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

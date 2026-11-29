@@ -7,7 +7,7 @@
 //! events of the live turn. [`entries`] groups them, and [`Document`] lays the entries out as the
 //! text of the read-only part of the transcript, with the lines the view swaps for blocks.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 
 use trama_core::external::{
@@ -443,8 +443,8 @@ type LocatedEntry = (Entry, Option<MessageId>);
 
 pub(crate) fn located_entries(turns: &[Vec<Piece>]) -> Vec<LocatedEntry> {
     let mut entries = Vec::new();
+    let mut run = Run::default();
     for (turn, pieces) in turns.iter().enumerate() {
-        let mut run = Run::default();
         let mut groups = 0;
         let mut message = None;
         for piece in pieces {
@@ -484,21 +484,30 @@ fn attach_output(
     ended: &Ended<'_>,
     message: Option<MessageId>,
 ) {
-    if let Some(at) = run.actions.iter().position(|action| action.id == ended.id) {
-        ended.apply(&mut run.actions[at]);
-        if run.actions[at].tool == READ_TOOL_OUTPUT
-            && let Some(title) = page_title(ended.content, &run.actions, entries)
-        {
-            run.actions[at].title = title;
-        }
+    let action = if let Some(action) = run.actions.iter_mut().find(|action| action.id == ended.id) {
         run.message = message;
-    } else if let Some((Entry::Actions { actions, .. }, _)) = entries
-        .iter_mut()
-        .rev()
-        .find(|(entry, _)| matches!(entry, Entry::Actions { .. }))
-        && let Some(action) = actions.iter_mut().find(|action| action.id == ended.id)
+        Some(action)
+    } else {
+        entries
+            .iter_mut()
+            .rev()
+            .find_map(|(entry, _)| match entry {
+                Entry::Actions { actions, .. } => Some(actions),
+                _ => None,
+            })
+            .and_then(|actions| actions.iter_mut().find(|action| action.id == ended.id))
+    };
+    let Some(action) = action else { return };
+    ended.apply(action);
+    if action.kind == ActionKind::Command
+        && let Some(handle) = retained_handle(ended.content)
     {
-        ended.apply(action);
+        run.terminal_outputs.insert(handle.to_owned());
+    }
+    if action.tool == READ_TOOL_OUTPUT
+        && let Some(title) = page_title(ended.content, &run.terminal_outputs)
+    {
+        action.title = title;
     }
 }
 
@@ -508,29 +517,26 @@ const READ_TOOL_OUTPUT: &str = "read_tool_output";
 /// What a page read shows, as the reference's "terminal output — Page 1 of 6" (#175): whose
 /// output it is, a terminal's or another tool's, and which page of how many, from the note of
 /// its result; `None` for a result without the note.
-fn page_title(content: &str, actions: &[Action], entries: &[LocatedEntry]) -> Option<String> {
+fn page_title(content: &str, terminal_outputs: &HashSet<String>) -> Option<String> {
     let note = content.lines().last()?.strip_prefix("[Page ")?;
     let (page, rest) = note.split_once(" of ")?;
     let (pages, rest) = rest.split_once(" of `")?;
     let handle = rest.split_once('`')?.0;
-    let retained = format!("retained as `{handle}`");
-    let earlier = entries
-        .iter()
-        .filter_map(|(entry, _)| match entry {
-            Entry::Actions { actions, .. } => Some(actions.as_slice()),
-            _ => None,
-        })
-        .flatten()
-        .chain(actions);
-    let terminal = earlier.into_iter().any(|action| {
-        action.kind == ActionKind::Command
-            && action
-                .output
-                .as_deref()
-                .is_some_and(|output| output.contains(&retained))
-    });
-    let whose = if terminal { "terminal" } else { "tool" };
+    let whose = if terminal_outputs.contains(handle) {
+        "terminal"
+    } else {
+        "tool"
+    };
     Some(format!("{whose} output — Page {page} of {pages}"))
+}
+
+fn retained_handle(content: &str) -> Option<&str> {
+    content
+        .lines()
+        .last()?
+        .strip_prefix("[This output is too long for one result, so it was retained as `")?
+        .split_once('`')
+        .map(|(handle, _)| handle)
 }
 
 #[derive(Default)]
@@ -538,6 +544,7 @@ struct Run {
     thinking: Vec<String>,
     actions: Vec<Action>,
     message: Option<MessageId>,
+    terminal_outputs: HashSet<String>,
 }
 
 impl Run {

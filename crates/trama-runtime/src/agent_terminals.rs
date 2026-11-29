@@ -20,8 +20,7 @@ use trama_tools::terminal::{HANDLE_PREFIX, Prepared, visible};
 
 use crate::round::TurnContext;
 use crate::terminals::{
-    AgentCommand, AgentTerminal, AgentTerminalStatus, EndedCommand, PtyCommand, TerminalSize,
-    Terminals,
+    AgentTerminal, AgentTerminalStatus, EndedCommand, PtyCommand, TerminalSize, Terminals,
 };
 use crate::{RuntimeError, TurnEvent};
 
@@ -32,7 +31,8 @@ pub const MAX_RUNNING: usize = 10;
 const TAG: &str = "terminal-notification";
 
 /// How many of the last lines of its output the notice carries.
-const LAST_LINES: usize = 20;
+const LAST_LINES: usize = 200;
+const LAST_BYTES: usize = 16 * 1024;
 
 /// The size of the terminal of a background command.
 const SIZE: TerminalSize = TerminalSize {
@@ -45,11 +45,20 @@ const SIZE: TerminalSize = TerminalSize {
 pub struct BackgroundTerminals {
     terminals: Arc<Terminals>,
     thread: ThreadId,
+    call_id: String,
 }
 
 impl BackgroundTerminals {
     pub(crate) const fn new(terminals: Arc<Terminals>, thread: ThreadId) -> Self {
-        Self { terminals, thread }
+        Self {
+            terminals,
+            thread,
+            call_id: String::new(),
+        }
+    }
+
+    pub(crate) fn bind_call(&mut self, id: &str) {
+        id.clone_into(&mut self.call_id);
     }
 
     /// Starts the command in the background and says how to follow it; refused past
@@ -60,27 +69,10 @@ impl BackgroundTerminals {
         prepared: Prepared,
         timeout: Option<Duration>,
     ) -> Result<String, String> {
-        let running: Vec<AgentTerminal> = self
-            .terminals
-            .agent_commands(self.thread)
-            .into_iter()
-            .map(|command| command.agent)
-            .filter(|agent| agent.status == AgentTerminalStatus::Running)
-            .collect();
-        if running.len() >= MAX_RUNNING {
-            let mut list = String::new();
-            for agent in &running {
-                let _ = write!(list, "\n- {}: {}", agent.handle, agent.command);
-            }
-            return Err(format!(
-                "This thread already runs {MAX_RUNNING} background terminals. Stop one with \
-                 {{\"session_id\": \"<id>\", \"stop\": true}} before starting another. Running \
-                 terminals:{list}"
-            ));
-        }
         let handle = new_handle();
         let agent = AgentTerminal {
             handle: handle.clone(),
+            call_id: self.call_id.clone(),
             command,
             status: AgentTerminalStatus::Running,
         };
@@ -92,8 +84,7 @@ impl BackgroundTerminals {
             size: SIZE,
         };
         self.terminals
-            .start_agent(self.thread, agent, pty, timeout)
-            .map_err(|error| format!("The command could not start: {error}"))?;
+            .start_agent(self.thread, agent, pty, timeout)?;
         let mut started = format!(
             "Started in the background as terminal `{handle}`. You'll receive a \
              <terminal-notification> when it exits.\nRead its status and output with \
@@ -112,7 +103,10 @@ impl BackgroundTerminals {
 
     /// The command's status and what it wrote so far.
     pub(crate) fn status(&self, handle: &str) -> Result<String, String> {
-        let command = self.find(handle)?;
+        let command = self
+            .terminals
+            .agent_command(self.thread, handle)
+            .ok_or_else(|| unknown_handle(handle))?;
         let agent = &command.agent;
         let state = match agent.status {
             AgentTerminalStatus::Running => {
@@ -129,8 +123,11 @@ impl BackgroundTerminals {
 
     /// Stops the command, or says how it already ended.
     pub(crate) fn stop(&self, handle: &str) -> Result<String, String> {
-        let command = self.find(handle)?;
-        if self.terminals.stop_agent(self.thread, handle) {
+        let status = self
+            .terminals
+            .stop_agent(self.thread, handle)
+            .ok_or_else(|| unknown_handle(handle))?;
+        if status == AgentTerminalStatus::Running {
             Ok(format!(
                 "Asked terminal `{handle}` to stop. You'll receive a <terminal-notification> once \
                  it has."
@@ -138,7 +135,7 @@ impl BackgroundTerminals {
         } else {
             Ok(format!(
                 "Terminal `{handle}` was not running; it {}.",
-                settled(command.agent.status)
+                settled(status)
             ))
         }
     }
@@ -151,8 +148,7 @@ impl BackgroundTerminals {
         }
         commands
             .iter()
-            .map(|command| {
-                let agent = &command.agent;
+            .map(|agent| {
                 let state = match agent.status {
                     AgentTerminalStatus::Running => "running".to_owned(),
                     status => settled(status),
@@ -162,19 +158,25 @@ impl BackgroundTerminals {
             .collect::<Vec<_>>()
             .join("\n")
     }
+}
 
-    fn find(&self, handle: &str) -> Result<AgentCommand, String> {
-        self.terminals
-            .agent_commands(self.thread)
-            .into_iter()
-            .find(|command| command.agent.handle == handle)
-            .ok_or_else(|| {
-                format!(
-                    "no background terminal `{handle}` exists in this thread; list them with \
-                     {{\"list\": true}}"
-                )
-            })
+fn unknown_handle(handle: &str) -> String {
+    format!(
+        "no background terminal `{handle}` exists in this thread; list them with {{\"list\": true}}"
+    )
+}
+
+/// Lists the commands that are holding all available slots in the thread.
+pub fn limit_error(running: &[AgentTerminal]) -> String {
+    let mut list = String::new();
+    for agent in running {
+        let _ = write!(list, "\n- {}: {}", agent.handle, agent.command);
     }
+    format!(
+        "This thread already runs {MAX_RUNNING} background terminals. Stop one with \
+         {{\"session_id\": \"<id>\", \"stop\": true}} before starting another. Running \
+         terminals:{list}"
+    )
 }
 
 /// A new handle: `term_` and 12 lowercase hex digits, unique in this process.
@@ -207,7 +209,7 @@ const fn status_name(status: AgentTerminalStatus) -> &'static str {
         AgentTerminalStatus::Exited(_) => "exited",
         AgentTerminalStatus::TimedOut => "timed_out",
         AgentTerminalStatus::Stopped => "stopped",
-        AgentTerminalStatus::Ended | AgentTerminalStatus::Running => "ended",
+        AgentTerminalStatus::Ended | AgentTerminalStatus::Running => "unavailable",
     }
 }
 
@@ -219,8 +221,13 @@ fn notification(ended: &EndedCommand) -> String {
         _ => String::new(),
     };
     let output = visible(&ended.output);
-    let lines: Vec<&str> = output.trim_end_matches('\n').lines().collect();
-    let last = lines[lines.len().saturating_sub(LAST_LINES)..].join("\n");
+    let output = output.trim_end();
+    let start = output.ceil_char_boundary(output.len().saturating_sub(LAST_BYTES));
+    let tail = &output[start..];
+    let last = tail
+        .rmatch_indices('\n')
+        .nth(LAST_LINES - 1)
+        .map_or(tail, |(index, _)| &tail[index + 1..]);
     let mut text = format!(
         "<{TAG} terminal_id=\"{handle}\" status=\"{}\"{code}>\nBackground terminal `{handle}` \
          {}. Command: {}\nRead its full output with {{\"session_id\": \"{handle}\"}}.\n",
@@ -266,17 +273,17 @@ pub fn terminal_update(text: &str) -> Option<String> {
 /// Records, before the round's request, the notices of the thread's background commands that
 /// ended since the last round, in a `user` message the model reads.
 pub async fn deliver(context: &TurnContext) -> Result<(), RuntimeError> {
-    let ended = context.inner.terminals.take_ended(context.turn.thread_id);
-    if ended.is_empty() {
+    let (thread, turn) = (context.turn.thread_id, context.turn.id);
+    let ended = context.inner.terminals.pending_ended(thread);
+    let Some(last) = ended.last() else {
         return Ok(());
-    }
+    };
     let content: Vec<ContentBlock> = ended
         .iter()
         .map(|ended| ContentBlock::Text {
             text: notification(ended),
         })
         .collect();
-    let (thread, turn) = (context.turn.thread_id, context.turn.id);
     let message = context
         .inner
         .db
@@ -284,6 +291,7 @@ pub async fn deliver(context: &TurnContext) -> Result<(), RuntimeError> {
             db.append_message(turn, Role::User, content.clone(), version)
         })
         .await?;
+    context.inner.terminals.acknowledge_ended(thread, last);
     context.notify(TurnEvent::TerminalUpdates { message });
     Ok(())
 }

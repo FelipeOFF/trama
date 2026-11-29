@@ -40,6 +40,10 @@ pub trait SearchMenuDelegate: 'static {
     fn row_count(&self) -> usize;
     /// Whether the row can be chosen; a header or a note cannot.
     fn selectable(&self, row: usize) -> bool;
+    /// Identifies a selectable row across reloads that can reorder the results.
+    fn row_key(&self, row: usize) -> std::ffi::OsString {
+        row.to_string().into()
+    }
     /// The row the menu selects when its rows change, if it can be chosen.
     fn preferred(&self) -> Option<usize> {
         None
@@ -139,13 +143,16 @@ impl<D: SearchMenuDelegate> SearchMenu<D> {
     /// again, keeping the row the person selected while it can still be chosen; the arrows she
     /// pressed before the rows came back are not undone.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
+        let selected = self.selected.map(|row| self.delegate.row_key(row));
         let query = self.query(cx).split_whitespace().collect::<String>();
         self.delegate.update(&query, cx);
-        let kept = self
-            .selected
-            .filter(|row| *row < self.delegate.row_count() && self.delegate.selectable(*row));
+        let kept = selected.and_then(|key| {
+            (0..self.delegate.row_count())
+                .find(|row| self.delegate.selectable(*row) && self.delegate.row_key(*row) == key)
+        });
         match kept {
             Some(row) => {
+                self.selected = Some(row);
                 if row < self.results_count() {
                     self.scroll.scroll_to_item(row);
                 }

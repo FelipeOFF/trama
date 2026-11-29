@@ -9,12 +9,12 @@ use gpui::{Entity, Focusable as _, Subscription, WeakEntity};
 use ui::prelude::*;
 use ui::{ContextMenu, PopoverMenu, PopoverMenuHandle};
 
-use super::{AVATAR_SIZE, ThreadView};
+use super::{AVATAR_SIZE, CODE_FONT, CODE_FONT_SIZE, ThreadView, rail::message_row};
 use crate::mention_picker::{EXISTING_TERMINALS, NEW_TERMINAL, TerminalChoice};
 use crate::terminal::{
-    HEADER_CENTER, InlineTerminal, InlineTerminalEvent, RUNNING_TERMINALS, Switcher, TERMINAL_ROWS,
-    ThreadTerminals,
+    HEADER_CENTER, InlineTerminal, InlineTerminalEvent, Switcher, TERMINAL_ROWS, ThreadTerminals,
 };
+use crate::transcript::{Block, Entry, located_entries};
 use trama_runtime::TerminalId;
 
 /// Rows of the transcript an inline terminal takes: its screen, its header and the padding.
@@ -35,6 +35,7 @@ pub(super) struct TranscriptTerminals {
     events: HashMap<TerminalId, Subscription>,
     /// The composer bar's menu of the running terminals.
     menu: PopoverMenuHandle<ContextMenu>,
+    pub(super) highlighted_call: Option<String>,
 }
 
 impl TranscriptTerminals {
@@ -45,6 +46,7 @@ impl TranscriptTerminals {
             blocks: HashMap::new(),
             events: HashMap::new(),
             menu: PopoverMenuHandle::default(),
+            highlighted_call: None,
         }
     }
 
@@ -222,11 +224,36 @@ impl ThreadView {
         self.terminals.entity.read(cx).stop_all();
     }
 
-    /// The composer bar's button of the thread's running terminals, with their menu: "Running
-    /// Terminals", each with "Bring Inline" or "Scroll to Terminal" and "Stop Process", and
-    /// "Stop All Terminals". The agent's background commands (#175) come with their command,
-    /// "Spawned by the agent" and "Stop Process". Without a running terminal, the bar has no
-    /// button.
+    fn scroll_to_tool_call(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let entries = located_entries(&self.store.read(cx).turns());
+        let fold = entries.iter().rev().find_map(|(entry, _)| match entry {
+            Entry::Actions { key, actions, .. } if actions.iter().any(|action| action.id == id) => {
+                Some(key)
+            }
+            _ => None,
+        });
+        if let Some(fold) = fold {
+            self.toggled.insert(fold.clone(), true);
+            self.sync_history(window, cx);
+        }
+        let shown = self.shown(cx);
+        if let Some(placed) = shown
+            .blocks
+            .iter()
+            .rev()
+            .find(|placed| matches!(&placed.block, Block::Action(action) if action.id == id))
+        {
+            self.terminals.highlighted_call = Some(id.to_owned());
+            self.editor.update(cx, |editor, cx| {
+                let mut position = editor.scroll_position(cx);
+                position.y = message_row(&editor.display_snapshot(cx), placed.line.start);
+                editor.set_scroll_position(position, window, cx);
+            });
+            cx.notify();
+        }
+    }
+
+    /// The composer bar's terminal count and its menu of commands and shells.
     pub(super) fn render_terminals_button(&self, cx: &Context<Self>) -> AnyElement {
         let running = self.terminals.entity.read(cx).running(cx);
         if running.is_empty() {
@@ -249,7 +276,7 @@ impl ThreadView {
                         (!running.is_empty())
                             .then(|| Self::build_terminal_menu(&running, &view, window, cx))
                     })
-                    .trigger_with_tooltip(button, ui::Tooltip::text("Background Terminals")),
+                    .trigger_with_tooltip(button, ui::Tooltip::text(BACKGROUND_TERMINALS)),
             )
             .into_any_element()
     }
@@ -261,76 +288,47 @@ impl ThreadView {
         cx: &mut App,
     ) -> Entity<ContextMenu> {
         ContextMenu::build(window, cx, |mut menu, _, _| {
-            menu = menu.header(RUNNING_TERMINALS);
-            for info in running {
+            menu = menu.header(BACKGROUND_TERMINALS);
+            for (index, info) in running.iter().enumerate() {
+                if index > 0 {
+                    menu = menu.separator();
+                }
                 let id = info.id;
-                let dir = info.dir.file_name().unwrap_or_default().to_string_lossy();
                 let (title, spawned) = match &info.agent {
-                    Some(agent) => (
-                        format!("{} — {dir}", first_line(&agent.command)),
-                        Some(SPAWNED_BY_AGENT),
-                    ),
-                    None => (format!("{} — {dir}", info.title), None),
+                    Some(agent) => (first_line(&agent.command).to_owned(), SPAWNED_BY_AGENT),
+                    None => (info.title.clone(), "Spawned by you · On this machine"),
                 };
                 menu = menu.custom_row(move |_, _| {
-                    h_flex()
+                    v_flex()
                         .debug_selector(move || format!("background-terminal-{id}"))
-                        .gap_1p5()
+                        .py_1()
                         .child(
-                            Icon::new(IconName::Terminal)
-                                .size(IconSize::XSmall)
-                                .color(Color::Muted),
-                        )
-                        .child(
-                            Label::new(title.clone())
-                                .size(LabelSize::Small)
-                                .color(Color::Muted),
-                        )
-                        .children(spawned.map(|spawned| {
                             div()
-                                .debug_selector(move || format!("background-terminal-{id}-agent"))
+                                .debug_selector({
+                                    let title = title.clone();
+                                    move || format!("background-terminal-title-{title}")
+                                })
+                                .font_family(CODE_FONT)
+                                .text_size(px(CODE_FONT_SIZE))
+                                .max_w(px(360.))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .child(title.clone()),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(move || {
+                                    format!("background-terminal-origin-{spawned}")
+                                })
                                 .child(
                                     Label::new(spawned)
                                         .size(LabelSize::XSmall)
                                         .color(Color::Muted),
-                                )
-                        }))
+                                ),
+                        )
                         .into_any_element()
                 });
-                let thread_view = view.clone();
-                if info.agent.is_some() {
-                    menu = menu.custom_entry(
-                        move |_, _| {
-                            Self::terminal_menu_label(format!("stop-process-{id}"), "Stop Process")
-                        },
-                        move |_, cx| {
-                            thread_view
-                                .update(cx, |this, cx| this.stop_terminal(id, cx))
-                                .ok();
-                        },
-                    );
-                    continue;
-                }
-                let (action, label) = if info.background {
-                    ("bring-inline", "Bring Inline")
-                } else {
-                    ("scroll-to-terminal", "Scroll to Terminal")
-                };
-                let background = info.background;
-                menu = menu.custom_entry(
-                    move |_, _| Self::terminal_menu_label(format!("{action}-{id}"), label),
-                    move |window, cx| {
-                        thread_view
-                            .update(cx, |this, cx| {
-                                if background {
-                                    this.bring_terminal_inline(id, window, cx);
-                                } else {
-                                    this.focus_terminal(id, window, cx);
-                                }
-                            })
-                            .ok();
-                    },
-                );
+                menu = Self::terminal_navigation(menu, info, view);
                 let thread_view = view.clone();
                 menu = menu.custom_entry(
                     move |_, _| {
@@ -353,6 +351,33 @@ impl ThreadView {
                 },
             )
         })
+    }
+
+    fn terminal_navigation(
+        menu: ContextMenu,
+        info: &trama_runtime::TerminalInfo,
+        view: &WeakEntity<Self>,
+    ) -> ContextMenu {
+        let id = info.id;
+        let view = view.clone();
+        let call_id = info.agent.as_ref().map(|agent| agent.call_id.clone());
+        let (selector, label) = match (call_id.is_some(), info.background) {
+            (true, _) => ("scroll-to-tool-call", "Scroll to Tool Call"),
+            (false, true) => ("bring-inline", "Bring Inline"),
+            (false, false) => ("scroll-to-terminal", "Scroll to Terminal"),
+        };
+        let background = info.background;
+        menu.custom_entry(
+            move |_, _| Self::terminal_menu_label(format!("{selector}-{id}"), label),
+            move |window, cx| {
+                view.update(cx, |this, cx| match &call_id {
+                    Some(call_id) => this.scroll_to_tool_call(call_id, window, cx),
+                    None if background => this.bring_terminal_inline(id, window, cx),
+                    None => this.focus_terminal(id, window, cx),
+                })
+                .ok();
+            },
+        )
     }
 
     /// What "Switch Terminal" (⇄) of a terminal's header opens, as the reference's terminal and
@@ -425,8 +450,8 @@ impl ThreadView {
     }
 }
 
-/// What the menu says of a terminal the agent started (#175), as the reference's.
-pub const SPAWNED_BY_AGENT: &str = "Spawned by the agent";
+const BACKGROUND_TERMINALS: &str = "Background Terminals";
+const SPAWNED_BY_AGENT: &str = "Spawned by the agent · On this machine";
 
 /// The first line of a command, for a row of one line.
 fn first_line(command: &str) -> &str {
