@@ -23,7 +23,7 @@ use trama_db::{RequestUsage, TurnRecord};
 
 use super::view::{self, SUMMARY_INTRO};
 use super::{CompactionSettings, NativeApi, flatten, trigger};
-use crate::{Runtime, RuntimeError, Settings, agents, model, pricing};
+use crate::{ModelSpec, Runtime, RuntimeError, Settings, agents, model, pricing, tools};
 
 /// The use of the thread's context window.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -240,6 +240,15 @@ const fn in_context(usage: &TokenUsage) -> u64 {
 impl Runtime {
     /// How much of its model's context window the thread uses now (#151).
     pub async fn context_usage(&self, thread: ThreadId) -> Result<ContextUsage, RuntimeError> {
+        self.context_usage_for_model(thread, None).await
+    }
+
+    /// Uses the composer's choice to estimate tool definitions before the first measured request.
+    pub async fn context_usage_for_model(
+        &self,
+        thread: ThreadId,
+        selected: Option<&ModelSpec>,
+    ) -> Result<ContextUsage, RuntimeError> {
         let (transcript, last, manual, workspace_root) = self
             .inner
             .db
@@ -299,20 +308,13 @@ impl Runtime {
             });
         let (messages, compactions) = flatten(transcript);
         let Some(last) = last else {
-            let prompt = PromptStructure {
-                system_prompt: 0,
-                tool_definitions: self
-                    .estimated_tool_definitions(model.as_ref(), settings.as_ref()),
-            };
+            let tool_definitions =
+                self.estimated_tool_definitions(selected, model.as_ref(), settings.as_ref());
             return Ok(ContextUsage {
                 automatic,
                 soft,
                 model,
-                breakdown: ContextBreakdown::of(
-                    &view::of(messages, &compactions, None).messages,
-                    Some(prompt),
-                    0,
-                ),
+                breakdown: estimated_breakdown(messages, &compactions, tool_definitions),
                 ..ContextUsage::default()
             });
         };
@@ -340,24 +342,42 @@ impl Runtime {
         })
     }
 
-    /// The bytes of the tool definitions before the thread's first measured request (#181): the
-    /// schemas of the native tools a turn offers, with the edit tool of a model without freeform
-    /// tool calls. An external agent's thread carries none of them.
+    /// Estimates the native tool schemas without starting an external agent or connecting to MCP.
     fn estimated_tool_definitions(
         &self,
-        model: Option<&ModelRef>,
+        selected: Option<&ModelSpec>,
+        last_model: Option<&ModelRef>,
         settings: Option<&Settings>,
     ) -> u64 {
-        let external = model.is_some_and(|model| {
-            settings.is_none_or(|settings| {
-                crate::auxiliary::is_external_agent(settings, &model.provider_id).unwrap_or(true)
-            })
+        let configured = settings.and_then(|settings| {
+            settings
+                .get::<ModelSpec>(model::MODEL_SETTING)
+                .ok()
+                .flatten()
+        });
+        let provider = selected
+            .map(|model| model.provider.as_str())
+            .or_else(|| last_model.map(|model| model.provider_id.as_str()))
+            .or_else(|| configured.as_ref().map(|model| model.provider.as_str()));
+        let external = provider.is_some_and(|provider| {
+            provider == crate::CLAUDE_AGENT
+                || settings.is_some_and(|settings| {
+                    crate::auxiliary::is_external_agent(settings, provider).unwrap_or(true)
+                })
         });
         if external {
             return 0;
         }
-        let tools = crate::isolation::tool::offered(Arc::new(self.inner.tools.for_model(false)));
-        serde_json::to_vec(&tools.definitions()).map_or(0, |json| json.len() as u64)
+        // Only OpenAI and ChatGPT offer freeform tool calls (H12).
+        let freeform = matches!(provider, Some("openai" | "chatgpt"));
+        let tools = crate::isolation::tool::offered(Arc::new(self.inner.tools.for_model(freeform)));
+        let mut definitions = tools.definitions();
+        if settings.is_some_and(|settings| {
+            tools::TerminalSettings::read(settings).is_ok_and(|terminal| terminal.sandbox)
+        }) {
+            tools::describe_sandbox(&mut definitions);
+        }
+        serde_json::to_vec(&definitions).map_or(0, |json| json.len() as u64)
     }
 
     /// The context window of the model in its provider's catalog, with the trigger of the
@@ -429,6 +449,22 @@ fn api(request: &RequestUsage) -> Option<NativeApi> {
         "openai" | "chatgpt" => Some(NativeApi::Responses),
         _ => None,
     }
+}
+
+fn estimated_breakdown(
+    messages: Vec<Message>,
+    compactions: &[Compaction],
+    tool_definitions: u64,
+) -> ContextBreakdown {
+    let prompt = PromptStructure {
+        system_prompt: 0,
+        tool_definitions,
+    };
+    ContextBreakdown::of(
+        &view::of(messages, compactions, None).messages,
+        Some(prompt),
+        0,
+    )
 }
 
 fn measured_breakdown(

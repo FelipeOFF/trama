@@ -165,6 +165,29 @@ fn the_saved_image_warning_appears_after_opening_the_thread(cx: &mut gpui::TestA
 }
 
 #[gpui::test]
+fn the_empty_context_breakdown_uses_the_selected_provider(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    let thread = env.without_project();
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, thread, cx);
+
+    click(cx, "context-usage-trigger");
+    click(cx, "context-breakdown-toggle");
+    let definitions = "context-breakdown-Tool Definitions";
+    until(cx, |cx| shows(cx, definitions.to_owned()));
+    let store = view.read_with(cx, |view, _| view.store().clone());
+    store.update(cx, |store, cx| {
+        store.choose_model(
+            trama_runtime::ModelSpec::new(trama_runtime::CLAUDE_AGENT, "default"),
+            cx,
+        );
+    });
+    until(cx, |cx| {
+        shows(cx, "context-breakdown".to_owned()) && !shows(cx, definitions.to_owned())
+    });
+}
+
+#[gpui::test]
 fn the_ring_shows_the_last_request_and_compact_now_lowers_it(cx: &mut gpui::TestAppContext) {
     let env = Env::new();
     env.server.reply(read(&"word ".repeat(400), 300_000));

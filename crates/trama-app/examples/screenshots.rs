@@ -2330,10 +2330,28 @@ fn land_screens(
     })?;
     wait(cx, window, |window, cx| {
         window.thread_view().is_some_and(|view| {
-            let store = view.read(cx).store().read(cx);
-            store.thread() != origin && store.loaded() && !store.is_running()
+            let view = view.read(cx);
+            let store = view.store().read(cx);
+            store.thread() != origin
+                && store.loaded()
+                && !store.is_running()
+                && view.shows_fork_introduction(cx)
+                && view.transcript_text(cx).contains("4f2a9c1")
         })
     })?;
+    window.update(cx, |window, window_cx, cx| {
+        if let Some(view) = window.thread_view() {
+            view.read(cx).editor().clone().update(cx, |editor, cx| {
+                let mut position = editor.scroll_position(cx);
+                let end = f64::from(editor.display_snapshot(cx).max_point().row().0);
+                let visible = editor.visible_line_count().unwrap_or(1.);
+                position.y = (end + 1. - visible).max(0.);
+                editor.set_scroll_position(position, window_cx, cx);
+            });
+        }
+        window_cx.refresh();
+    })?;
+    cx.run_until_parked();
     save(cx, window, &out.join("land-thread.png"))?;
     window.update(cx, |window, _, cx| {
         window

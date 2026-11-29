@@ -583,6 +583,7 @@ impl ThreadStore {
     /// Chooses the model of the next turn (#151); the turn under way keeps its own.
     pub fn choose_model(&mut self, spec: ModelSpec, cx: &mut Context<Self>) {
         self.chosen_model = Some(spec);
+        self.load_context(cx);
         cx.notify();
     }
 
@@ -639,9 +640,12 @@ impl ThreadStore {
         }
         let runtime = self.host.runtime().clone();
         let thread = self.thread;
-        let read = self
-            .host
-            .spawn(async move { runtime.context_usage(thread).await });
+        let selected = self.chosen_model.clone();
+        let read = self.host.spawn(async move {
+            runtime
+                .context_usage_for_model(thread, selected.as_ref())
+                .await
+        });
         let task = cx.spawn(async move |this, cx| {
             let read = flatten(read.await);
             this.update(cx, |this, cx| {

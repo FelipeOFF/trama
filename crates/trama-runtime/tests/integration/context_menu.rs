@@ -13,6 +13,7 @@ use std::pin::pin;
 use common::anthropic::{listed, listing, message_end, message_start, text_block};
 use common::{Env, PATIENCE, Reply, TestServer, finish, tool_use_block};
 use serde_json::{Value, json};
+use trama_core::external::SessionId;
 use trama_core::{CompactionContent, CompactionMethod, ThreadId};
 use trama_runtime::{CompactNowRefusal, InstanceEvent, ModelSpec, Prompt, RuntimeError};
 
@@ -53,6 +54,20 @@ async fn worked(env: &Env, server: &TestServer, reads: usize) -> ThreadId {
 }
 
 async fn worked_and_answered(env: &Env, server: &TestServer, reads: usize, text: &str) -> ThreadId {
+    script_reading(env, server, reads, text);
+    let opened = env.runtime.open_workspace(env.project()).await.unwrap();
+    let prompt = Prompt::text("Read the big files").with_model(ModelSpec::new("anthropic", MODEL));
+    let handle = env
+        .runtime
+        .start_thread(opened.opened.checkout.id, prompt)
+        .await
+        .unwrap();
+    let thread = handle.thread();
+    finish(handle).await;
+    thread
+}
+
+fn script_reading(env: &Env, server: &TestServer, reads: usize, text: &str) {
     server.always("GET", "/v1/models", listing(vec![listed(MODEL, 32_000)]));
     // Each call differs from the others, or the turn stops the repeated ones.
     let line = format!("{}\n", "x".repeat(99));
@@ -69,16 +84,6 @@ async fn worked_and_answered(env: &Env, server: &TestServer, reads: usize, text:
         server.reply(call(&id, "list_directory", &json!({ "path": folder })));
     }
     server.reply(answer(text, 9_000));
-    let opened = env.runtime.open_workspace(env.project()).await.unwrap();
-    let prompt = Prompt::text("Read the big files").with_model(ModelSpec::new("anthropic", MODEL));
-    let handle = env
-        .runtime
-        .start_thread(opened.opened.checkout.id, prompt)
-        .await
-        .unwrap();
-    let thread = handle.thread();
-    finish(handle).await;
-    thread
 }
 
 fn refusal(error: RuntimeError) -> CompactNowRefusal {
@@ -206,6 +211,41 @@ async fn before_the_first_request_the_breakdown_estimates_the_tool_definitions_a
     .await;
     let measured = env.runtime.context_usage(thread).await.unwrap().breakdown;
     assert_eq!(estimated.tool_definitions, measured.tool_definitions);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn soft_compaction_keeps_results_in_the_subagent_budget_but_trims_the_parent() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let parent = worked(&env, &server, 8).await;
+    let child = {
+        let mut db = env.other_connection();
+        let version = db.thread(parent).unwrap().mutation_version;
+        db.child_thread(parent, &SessionId::new("subagent"), version)
+            .unwrap()
+            .id
+    };
+    script_reading(&env, &server, 8, "Read it.");
+    let prompt = Prompt::text("Read the big files").with_model(ModelSpec::new("anthropic", MODEL));
+    let handle = env
+        .runtime
+        .prompt_thread(child, prompt)
+        .await
+        .unwrap()
+        .started()
+        .unwrap();
+    let (_, outcome) = finish(handle).await;
+    assert!(matches!(
+        outcome.turn.state,
+        trama_core::TurnState::Completed { .. }
+    ));
+
+    assert_eq!(
+        env.runtime.soft_compact(parent).await.unwrap(),
+        CompactionMethod::Soft
+    );
+    let child_error = env.runtime.soft_compact(child).await.unwrap_err();
+    assert_eq!(refusal(child_error), CompactNowRefusal::NothingToCompact);
 }
 
 #[tokio::test(flavor = "multi_thread")]
