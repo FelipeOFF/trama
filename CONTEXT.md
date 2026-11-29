@@ -102,6 +102,10 @@ _Avoid_: Cópia da thread, clone, branch da conversa
 Um trecho da conversa que a pessoa marcou numa thread, com uma nota opcional, para achar de novo depois. Na interface, como a referência, é "Highlight".
 _Avoid_: Marcação, bookmark (que guarda a thread inteira)
 
+**Comentário**:
+O que a pessoa escreve sobre um trecho do transcript, selecionado, e que vai ao agente com a próxima mensagem dela, num grupo `<comments>`. O agente responde num `<comment-reply>`, que entra na cadeia do comentário, e não na conversa. Diferente do Destaque, que fica só com a pessoa; "Turn Into Note" passa o comentário para um Destaque com nota. Na interface, como a referência, é "Comment".
+_Avoid_: Nota (que é a do Destaque), anotação
+
 **Status da thread**:
 O estado visível de uma thread, derivado dos seus turnos: `idle`, `running` ou `failed`.
 
