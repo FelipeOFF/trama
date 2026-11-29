@@ -45,6 +45,7 @@ use crate::{RuntimeError, TurnEvent};
 pub use context::{ContextBreakdown, ContextUsage};
 pub use jev::JEV_SETTING;
 pub use manual::CompactNowRefusal;
+pub use settings::adopt_automatic_default;
 pub use settings::{AUTOMATIC_SETTING, CompactionSettings, METHOD_SETTING, SummaryRequest};
 pub use summary::{Summary, fitted};
 pub use view::View;

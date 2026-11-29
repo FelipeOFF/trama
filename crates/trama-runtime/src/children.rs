@@ -321,6 +321,7 @@ impl Children {
             })
             .await?;
         if created {
+            crate::compaction::adopt_automatic_default(&self.inner, thread.id).await;
             crate::inbox::notify(
                 &self.inner,
                 crate::InstanceEvent::ThreadCreated {

@@ -10,7 +10,10 @@ use trama_llm::credentials::Credentials;
 
 use super::Method;
 use super::jev::{self, Jev, JevSettings};
-use super::soft::{DEFAULT_MAX_BYTES, MAX_BYTES_SETTING, Soft};
+use super::soft::{
+    DEFAULT_MAX_BYTES, MAX_BYTES_SETTING, SUBAGENT_DEFAULT_MAX_BYTES, SUBAGENT_MAX_BYTES_SETTING,
+    Soft,
+};
 use crate::{Runtime, RuntimeError, Settings, SettingsError};
 
 /// A setting do método da compactação da thread: `reference`, o padrão, `jev` ou `soft` (#168).
@@ -26,8 +29,10 @@ pub const AVOID_LONG_CONTEXT_SETTING: &str = "compaction.avoid_long_context";
 
 /// The setting that gives the default of the automatic compaction at the trigger (#168, #180).
 ///
-/// Each thread turns its own on and off with the composer bar's "Automatic Compaction", and the
-/// setting gives the mode of the threads that never changed it, on by default. Off, a request no
+/// Each thread turns its own on and off with the composer bar's "Automatic Compaction". A new
+/// thread copies the setting when it is created (#181), so a change reaches only the threads
+/// created after it; a thread from before the copy that never changed its mode follows the
+/// setting. It is on by default. Off, a request no
 /// longer compacts the thread when it reaches the trigger; it still does when the thread does not
 /// fit the model's window, when the request passes the size limit, and before the long context
 /// threshold with [`AVOID_LONG_CONTEXT_SETTING`].
@@ -77,14 +82,44 @@ impl Runtime {
     }
 }
 
+/// Copies the setting of the automatic compaction into a thread just created (#181), as the
+/// reference's `initialize_new_thread_settings`: a later change of the setting reaches only the
+/// threads created after it. A thread whose settings cannot be read keeps following the setting.
+pub async fn adopt_automatic_default(inner: &crate::runtime::Inner, thread: ThreadId) {
+    let adopted = async {
+        let workspace = inner
+            .db
+            .run(move |db| db.workspace_root(db.thread(thread)?.workspace_id))
+            .await?;
+        let settings = inner.live_settings(workspace.as_deref())?;
+        let automatic = CompactionSettings::read(&settings)?.automatic;
+        inner
+            .db
+            .run(move |db| db.adopt_automatic_compaction(thread, automatic))
+            .await?;
+        Ok::<_, RuntimeError>(())
+    };
+    if let Err(error) = adopted.await {
+        tracing::warn!(%thread, %error, "could not copy the default of the automatic compaction");
+    }
+}
+
 /// What the settings and the thread's own modes decide of its compaction (#180).
 pub async fn thread_compaction(
     inner: &crate::runtime::Inner,
     thread: ThreadId,
     settings: &Settings,
 ) -> Result<CompactionSettings, RuntimeError> {
-    let modes = inner.db.run(move |db| db.compaction_modes(thread)).await?;
-    Ok(CompactionSettings::read(settings)?.for_thread(modes))
+    let (modes, subagent) = inner
+        .db
+        .run(move |db| {
+            Ok((
+                db.compaction_modes(thread)?,
+                db.subagent_parent(thread)?.is_some(),
+            ))
+        })
+        .await?;
+    Ok(CompactionSettings::read(settings)?.for_thread(modes, subagent))
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -115,8 +150,11 @@ pub struct CompactionSettings {
     jev: Option<Box<JevSettings>>,
     /// Whether soft compaction is the method: the setting picks it, or the thread turned it on.
     pub soft: bool,
-    /// The budget of soft compaction, in bytes (#180).
+    /// The budget of soft compaction, in bytes (#180): the thread's, once [`Self::for_thread`]
+    /// knows whether it is a subagent's (#181).
     pub soft_max_bytes: usize,
+    /// The budget of soft compaction in a subagent's thread, in bytes (#181).
+    pub subagent_soft_max_bytes: usize,
     /// The [`AUTOMATIC_SETTING`].
     pub automatic: bool,
     /// A [`SUMMARY_REQUEST_SETTING`].
@@ -131,6 +169,7 @@ impl Default for CompactionSettings {
             jev: None,
             soft: false,
             soft_max_bytes: DEFAULT_MAX_BYTES,
+            subagent_soft_max_bytes: SUBAGENT_DEFAULT_MAX_BYTES,
             automatic: true,
             summary_request: SummaryRequest::default(),
             avoid_long_context: false,
@@ -146,9 +185,16 @@ impl CompactionSettings {
         Ok(Self {
             jev: (method == MethodName::Jev).then(|| Box::new(jev)),
             soft: method == MethodName::Soft,
+            // Each budget keeps the reference's ceiling, also when a value given in the moment,
+            // which the schema does not check, passes it.
             soft_max_bytes: settings
-                .get(MAX_BYTES_SETTING)?
-                .unwrap_or(DEFAULT_MAX_BYTES),
+                .get::<usize>(MAX_BYTES_SETTING)?
+                .map_or(DEFAULT_MAX_BYTES, |bytes| bytes.min(DEFAULT_MAX_BYTES)),
+            subagent_soft_max_bytes: settings
+                .get::<usize>(SUBAGENT_MAX_BYTES_SETTING)?
+                .map_or(SUBAGENT_DEFAULT_MAX_BYTES, |bytes| {
+                    bytes.min(SUBAGENT_DEFAULT_MAX_BYTES)
+                }),
             automatic: settings.get(AUTOMATIC_SETTING)?.unwrap_or(true),
             summary_request: settings.get(SUMMARY_REQUEST_SETTING)?.unwrap_or_default(),
             avoid_long_context: settings.get(AVOID_LONG_CONTEXT_SETTING)?.unwrap_or(false),
@@ -156,11 +202,15 @@ impl CompactionSettings {
     }
 
     /// The settings with the modes the thread chose in place of their defaults (#180): soft
-    /// compaction on comes before Jev, and off leaves the reference's method or Jev.
+    /// compaction on comes before Jev, and off leaves the reference's method or Jev. A subagent's
+    /// thread trims to its own budget, as the reference's child thread (#181).
     #[must_use]
-    pub fn for_thread(mut self, modes: CompactionModes) -> Self {
+    pub fn for_thread(mut self, modes: CompactionModes, subagent: bool) -> Self {
         self.automatic = modes.automatic.unwrap_or(self.automatic);
         self.soft = modes.soft.unwrap_or(self.soft);
+        if subagent {
+            self.soft_max_bytes = self.subagent_soft_max_bytes;
+        }
         self
     }
 
@@ -186,3 +236,7 @@ impl CompactionSettings {
             .map(|settings| Jev::new(settings.clone(), credentials))
     }
 }
+
+#[cfg(test)]
+#[path = "settings_tests.rs"]
+mod tests;

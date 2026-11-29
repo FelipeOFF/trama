@@ -141,6 +141,39 @@ async fn the_breakdown_splits_the_prompt_and_the_tool_results_by_tool_in_bytes()
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn before_the_first_request_the_breakdown_estimates_the_tool_definitions_apart() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    server.always("GET", "/v1/models", listing(vec![listed(MODEL, 32_000)]));
+    let opened = env.runtime.open_workspace(env.project()).await.unwrap();
+    let thread = env
+        .runtime
+        .create_thread(opened.opened.workspace.id)
+        .await
+        .unwrap()
+        .id;
+
+    let estimated = env.runtime.context_usage(thread).await.unwrap().breakdown;
+
+    assert_eq!(estimated.system_prompt, 0, "{estimated:?}");
+    assert!(estimated.tool_definitions > 1_000, "{estimated:?}");
+    // The estimate is what the first request carries: the schemas of the tools the turn offers.
+    server.reply(answer("Hello.", 10));
+    let prompt = Prompt::text("Hi").with_model(ModelSpec::new("anthropic", MODEL));
+    finish(
+        env.runtime
+            .prompt_thread(thread, prompt)
+            .await
+            .unwrap()
+            .started()
+            .unwrap(),
+    )
+    .await;
+    let measured = env.runtime.context_usage(thread).await.unwrap().breakdown;
+    assert_eq!(estimated.tool_definitions, measured.tool_definitions);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn soft_compaction_trims_old_results_without_a_model_request_and_keeps_the_messages() {
     let server = TestServer::start().await;
     let env = Env::new(&server).await;
@@ -238,19 +271,21 @@ async fn without_the_automatic_compaction_the_request_does_not_ask_for_it_at_the
     )
     .unwrap();
 
-    finish(
-        env.runtime
-            .prompt_thread(thread, Prompt::text("Again"))
-            .await
-            .unwrap()
-            .started()
-            .unwrap(),
-    )
-    .await;
+    let new = env.start("Hello").await;
+    let new_thread = new.thread();
+    finish(new).await;
 
     let second = conversation(&server).pop().unwrap();
     assert!(second.get("context_management").is_none(), "{second}");
-    assert!(!env.runtime.context_usage(thread).await.unwrap().automatic);
+    assert!(
+        !env.runtime
+            .context_usage(new_thread)
+            .await
+            .unwrap()
+            .automatic
+    );
+    // The thread created before the change keeps the default it copied (#181).
+    assert!(env.runtime.context_usage(thread).await.unwrap().automatic);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -427,8 +462,8 @@ async fn automatic_compaction_is_a_mode_of_each_thread_and_the_setting_gives_its
     );
     assert!(on_request["context_management"].is_object(), "{on_request}");
 
-    // The setting gives the default of the threads that never changed it, and not of the one
-    // that did.
+    // A thread copies the setting when it is created (#181), as the reference's
+    // `initialize_new_thread_settings`: a change of the setting reaches only the new threads.
     fs::write(
         env.runtime.instance().settings(),
         json!({ "compaction": { "automatic": false } }).to_string(),
@@ -446,7 +481,7 @@ async fn automatic_compaction_is_a_mode_of_each_thread_and_the_setting_gives_its
             .automatic
     );
     assert!(
-        !env.runtime
+        env.runtime
             .context_usage(on_thread)
             .await
             .unwrap()

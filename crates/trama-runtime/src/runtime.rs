@@ -553,6 +553,7 @@ impl Runtime {
             // Uma thread que acabou de nascer não tem turno aberto para o prompt entrar na fila.
             .ok_or(RuntimeError::Stopped)?
             .0;
+        crate::compaction::adopt_automatic_default(&self.inner, turn.thread_id).await;
         expanded
             .invocation
             .record(&self.inner, turn.thread_id)

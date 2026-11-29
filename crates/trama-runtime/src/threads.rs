@@ -290,7 +290,8 @@ impl Runtime {
     pub async fn create_thread_without_project(&self) -> Result<Thread, RuntimeError> {
         let managed = self.inner.instance.threads();
         let events = self.inner.events.clone();
-        self.inner
+        let thread = self
+            .inner
             .db
             .run(move |db| {
                 let thread = db.create_thread_without_project(&managed)?;
@@ -300,7 +301,9 @@ impl Runtime {
                 });
                 Ok(thread)
             })
-            .await
+            .await?;
+        crate::compaction::adopt_automatic_default(&self.inner, thread.id).await;
+        Ok(thread)
     }
 
     /// Creates an empty thread in the project (#156, "New Thread in"), with no title and no turn,
@@ -309,7 +312,8 @@ impl Runtime {
     /// is born with its first turn, as a new thread's.
     pub async fn create_thread(&self, workspace: WorkspaceId) -> Result<Thread, RuntimeError> {
         let events = self.inner.events.clone();
-        self.inner
+        let thread = self
+            .inner
             .db
             .run(move |db| {
                 let thread = db.create_project_thread(workspace)?;
@@ -319,7 +323,9 @@ impl Runtime {
                 });
                 Ok(thread)
             })
-            .await
+            .await?;
+        crate::compaction::adopt_automatic_default(&self.inner, thread.id).await;
+        Ok(thread)
     }
 
     /// The project the thread belongs to, or none for a thread without a project.

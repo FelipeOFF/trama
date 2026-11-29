@@ -19,9 +19,16 @@ use super::{Billed, Compacted, Job, Measured, Method, Pending};
 /// The setting of the budget of soft compaction, in bytes (#180).
 pub const MAX_BYTES_SETTING: &str = "compaction.soft_max_bytes";
 
-/// The budget when the setting has none: 64 KiB, as the reference's
+/// The budget of a thread when the setting has none, and its ceiling: 64 KiB, as the reference's
 /// `summary::soft_compaction_maximum_bytes` (`0x10000`).
 pub const DEFAULT_MAX_BYTES: usize = 64 * 1024;
+
+/// The setting of the budget of soft compaction in a subagent's thread, in bytes (#181).
+pub const SUBAGENT_MAX_BYTES_SETTING: &str = "compaction.subagent_soft_max_bytes";
+
+/// The budget of a subagent's thread when the setting has none, and its ceiling: 128,000 bytes,
+/// as the reference gives a child thread (`0x1f400`).
+pub const SUBAGENT_DEFAULT_MAX_BYTES: usize = 128_000;
 
 /// Why soft compaction did not compact: the thread fits the budget, or no old result is left.
 pub const NOTHING_TO_TRIM: &str = "no old tool result is left to trim within the budget";

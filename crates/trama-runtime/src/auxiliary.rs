@@ -9,12 +9,18 @@ use trama_core::{ContentBlock, ModelRef, StopReason, ThreadId, TokenUsage};
 use trama_db::RequestRound;
 use trama_llm::{EventStream, Outcome, Request, StreamEnd, StreamEvent};
 
-use crate::Settings;
 use crate::model::{self, MODEL_SETTING, ModelSpec, TurnModel};
 use crate::providers::{self, DefaultModel};
 use crate::runtime::Inner;
 use crate::usage::{self, Requested};
 use crate::{RuntimeError, thread_title::SentModel};
+use crate::{Settings, SettingsError};
+
+/// Whether the provider is an external agent's (the Claude Agent or one the settings declare,
+/// ACP): its thread's content never goes to another model, so no auxiliary request reads it.
+pub fn is_external_agent(settings: &Settings, provider: &str) -> Result<bool, SettingsError> {
+    crate::agents::external(settings, provider)
+}
 
 /// O modelo do pedido auxiliar de uma thread no modelo `sent`: o dela, se o provider dele aceita
 /// pedido auxiliar; senão, o padrão. `None` quando nenhum modelo aceita, ou quando o modelo da

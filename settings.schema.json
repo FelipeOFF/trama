@@ -136,13 +136,21 @@
         "automatic": {
           "type": ["boolean", "null"],
           "default": true,
-          "description": "Dá o padrão da compactação automática no gatilho, cerca de 75% da janela do modelo, para as threads que nunca mudaram o próprio modo. Cada thread liga e desliga a dela no \"Automatic Compaction\" do menu do anel de contexto, que grava o modo na thread, e não nesta chave, como a referência (`auto_compaction_enabled` da thread). Desligada, o request que chega ao gatilho não compacta a thread nem pede a compactação nativa; a thread ainda é compactada quando não cabe na janela do modelo, quando o request passa do limite de 4 MiB e antes do limiar de contexto longo com `compaction.avoid_long_context`."
+          "description": "Dá o padrão da compactação automática no gatilho, cerca de 75% da janela do modelo: cada thread copia o valor quando é criada, como a referência (`initialize_new_thread_settings`), e uma mudança da chave vale só para as threads criadas depois dela. Uma thread criada antes da cópia, que nunca mudou o próprio modo, segue a chave. Cada thread liga e desliga a dela no \"Automatic Compaction\" do menu do anel de contexto, que grava o modo na thread, e não nesta chave, como a referência (`auto_compaction_enabled` da thread). Desligada, o request que chega ao gatilho não compacta a thread nem pede a compactação nativa; a thread ainda é compactada quando não cabe na janela do modelo, quando o request passa do limite de 4 MiB e antes do limiar de contexto longo com `compaction.avoid_long_context`."
         },
         "soft_max_bytes": {
           "type": ["integer", "null"],
           "minimum": 1,
+          "maximum": 65536,
           "default": 65536,
-          "description": "O orçamento da compactação suave, em bytes do que a thread manda ao modelo (texto, entradas e resultados de tools). A compactação suave corta os resultados de tool mais antigos até a thread caber nele, e não corta nada numa thread que já cabe. O padrão, 65536 (64 KiB), é o da referência (`soft_compaction_maximum_bytes`). Vale no \"Soft Compaction\" ligado na thread, no método `soft` e no próximo request da thread."
+          "description": "O orçamento da compactação suave, em bytes do que a thread manda ao modelo (texto, entradas e resultados de tools). A compactação suave corta os resultados de tool mais antigos até a thread caber nele, e não corta nada numa thread que já cabe. O padrão e o teto, 65536 (64 KiB), são os da referência (`soft_compaction_maximum_bytes`): um valor acima do teto recusa o arquivo, e um valor dado na hora acima dele vale como o teto. A thread de um subagente usa o `compaction.subagent_soft_max_bytes`. Vale no \"Soft Compaction\" ligado na thread, no método `soft` e no próximo request da thread."
+        },
+        "subagent_soft_max_bytes": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "maximum": 128000,
+          "default": 128000,
+          "description": "O orçamento da compactação suave na thread de um subagente, em bytes do que a thread manda ao modelo. O padrão e o teto, 128000, são os que a referência dá a uma thread filha (`soft_compaction_maximum_bytes`): um valor acima do teto recusa o arquivo, e um valor dado na hora acima dele vale como o teto. A thread mãe e as outras threads seguem o `compaction.soft_max_bytes`. Vale no \"Soft Compaction\" ligado na thread, no método `soft` e no próximo request da thread."
         },
         "summary_request": {
           "enum": ["conversation", "transcript", null],

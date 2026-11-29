@@ -218,9 +218,15 @@ async fn ready(
     workspace_root: Option<&Path>,
     asked: Asked,
 ) -> Result<Ready, RuntimeError> {
-    let (transcript, modes) = inner
+    let (transcript, modes, subagent) = inner
         .db
-        .run(move |db| Ok((db.load_transcript(thread)?, db.compaction_modes(thread)?)))
+        .run(move |db| {
+            Ok((
+                db.load_transcript(thread)?,
+                db.compaction_modes(thread)?,
+                db.subagent_parent(thread)?.is_some(),
+            ))
+        })
         .await?;
     let version = transcript.thread.mutation_version;
     let last = transcript
@@ -236,7 +242,7 @@ async fn ready(
     let (messages, compactions) = flatten(transcript);
     let at = cut(&messages).ok_or(CompactNowRefusal::NothingToCompact)?;
     let through = messages[at].id;
-    let settings = super::CompactionSettings::read(&settings)?.for_thread(modes);
+    let settings = super::CompactionSettings::read(&settings)?.for_thread(modes, subagent);
     let soft = asked == Asked::Soft || settings.soft;
     let compacted = view::of(messages[..=at].to_vec(), &compactions, None);
     let can_summarize = compacted.through != Some(through);

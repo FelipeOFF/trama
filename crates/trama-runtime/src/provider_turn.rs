@@ -253,12 +253,18 @@ async fn prepared_round(
     let history = cache_break::history(context).await?;
     let thread = context.turn.thread_id;
     // The thread's own compaction modes, as it has them at this round (#180).
-    let (transcript, modes) = context
+    let (transcript, modes, subagent) = context
         .inner
         .db
-        .run(move |db| Ok((db.load_transcript(thread)?, db.compaction_modes(thread)?)))
+        .run(move |db| {
+            Ok((
+                db.load_transcript(thread)?,
+                db.compaction_modes(thread)?,
+                db.subagent_parent(thread)?.is_some(),
+            ))
+        })
         .await?;
-    let settings = settings.clone().for_thread(modes);
+    let settings = settings.clone().for_thread(modes, subagent);
     let compactor = Compactor::for_turn(context, model, &settings, history.as_ref());
     let prepared = compactor.prepare(context, model, transcript, build).await?;
     Ok((prepared, history))

@@ -4,7 +4,7 @@
 //!
 //! O schema é um JSON Schema 2020-12 restrito às palavras que o Trama confere: `type`, `enum`,
 //! `properties`, `additionalProperties`, `propertyNames`, `required`, `items`, `minimum`,
-//! `pattern`, `format` só com `regex` ou `date`, `not` e `$ref` para `#/$defs/<nome>`, mais as anotações. O `pattern` usa a sintaxe do
+//! `maximum`, `pattern`, `format` só com `regex` ou `date`, `not` e `$ref` para `#/$defs/<nome>`, mais as anotações. O `pattern` usa a sintaxe do
 //! crate `regex` do Rust, e a anotação `x-form` diz em palavras a forma que ele pede. Um schema com outra palavra é recusado, para a conferência do Trama não divergir
 //! da de um editor. Cada objeto declara `additionalProperties`, e as chaves de primeiro nível
 //! declaram o escopo em `x-scope`: `instance`, só no arquivo da instância (H46), ou
@@ -245,6 +245,12 @@ fn mismatch(node: &Value, value: &Value) -> Option<String> {
         && number < minimum
     {
         return Some(format!("precisa ser no mínimo {}", text(&node["minimum"])));
+    }
+    let maximum = node.get("maximum").and_then(Value::as_f64);
+    if let (Some(maximum), Some(number)) = (maximum, value.as_f64())
+        && number > maximum
+    {
+        return Some(format!("precisa ser no máximo {}", text(&node["maximum"])));
     }
     if let Some(refused) = node.get("not")
         && mismatch(refused, value).is_none()
@@ -519,7 +525,7 @@ fn leaf(keyword: &str, value: &Value) -> Option<bool> {
     match keyword {
         "type" => Some(types_of(value).all(|name| TYPES.contains(&name))),
         "enum" => Some(value.is_array()),
-        "minimum" => Some(value.is_number()),
+        "minimum" | "maximum" => Some(value.is_number()),
         "pattern" => Some(
             value
                 .as_str()

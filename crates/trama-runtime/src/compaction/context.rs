@@ -13,6 +13,7 @@
 //! estimate of 4 bytes per token.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use trama_core::{
     Compaction, CompactionId, ContentBlock, Message, ModelRef, NativeCompaction, PromptStructure,
@@ -298,13 +299,18 @@ impl Runtime {
             });
         let (messages, compactions) = flatten(transcript);
         let Some(last) = last else {
+            let prompt = PromptStructure {
+                system_prompt: 0,
+                tool_definitions: self
+                    .estimated_tool_definitions(model.as_ref(), settings.as_ref()),
+            };
             return Ok(ContextUsage {
                 automatic,
                 soft,
                 model,
                 breakdown: ContextBreakdown::of(
                     &view::of(messages, &compactions, None).messages,
-                    None,
+                    Some(prompt),
                     0,
                 ),
                 ..ContextUsage::default()
@@ -332,6 +338,26 @@ impl Runtime {
             model,
             breakdown,
         })
+    }
+
+    /// The bytes of the tool definitions before the thread's first measured request (#181): the
+    /// schemas of the native tools a turn offers, with the edit tool of a model without freeform
+    /// tool calls. An external agent's thread carries none of them.
+    fn estimated_tool_definitions(
+        &self,
+        model: Option<&ModelRef>,
+        settings: Option<&Settings>,
+    ) -> u64 {
+        let external = model.is_some_and(|model| {
+            settings.is_none_or(|settings| {
+                crate::auxiliary::is_external_agent(settings, &model.provider_id).unwrap_or(true)
+            })
+        });
+        if external {
+            return 0;
+        }
+        let tools = crate::isolation::tool::offered(Arc::new(self.inner.tools.for_model(false)));
+        serde_json::to_vec(&tools.definitions()).map_or(0, |json| json.len() as u64)
     }
 
     /// The context window of the model in its provider's catalog, with the trigger of the

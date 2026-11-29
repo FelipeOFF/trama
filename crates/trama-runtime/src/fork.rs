@@ -154,6 +154,7 @@ impl Runtime {
                 .await?;
             self.isolate_fork(thread, fork, source).await?
         };
+        crate::compaction::adopt_automatic_default(&self.inner, fork.id).await;
         crate::inbox::notify(
             &self.inner,
             InstanceEvent::ThreadCreated {
