@@ -36,15 +36,22 @@ use crate::open_requests::{PersonRequest, WeakRequest};
 /// app answers on the socket.
 const RETRY: Duration = Duration::from_millis(500);
 
-/// Whether the app hears the requests of this runtime.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AppState {
-    /// A request opened, and the runtime is still looking for the app on the socket.
+/// The first attempt to deliver this request to the app.
+#[derive(Debug, Clone)]
+enum Delivery {
     Looking,
-    /// The app answered on the socket and hears the requests.
-    Open,
-    /// No app answered, or the one that did closed the connection.
-    Closed,
+    Sent(CancellationToken),
+    Unavailable,
+}
+
+impl Delivery {
+    fn can_remirror(&self) -> bool {
+        match self {
+            Self::Looking => true,
+            Self::Sent(closed) => !closed.is_cancelled(),
+            Self::Unavailable => false,
+        }
+    }
 }
 
 /// The requests of this runtime that the app can answer, and the task that tells the app.
@@ -53,7 +60,6 @@ pub struct Published {
     next: AtomicU64,
     open: Mutex<BTreeMap<u64, Entry>>,
     changed: watch::Sender<()>,
-    app: watch::Sender<AppState>,
     /// Stops the task that tells the app, when the runtime goes away.
     stopped: CancellationToken,
 }
@@ -61,10 +67,13 @@ pub struct Published {
 /// An open request, in the form the app gets, and the handle that answers it.
 #[derive(Debug)]
 struct Entry {
-    note: Arc<PublishedNote>,
+    note: PublishedNote,
     request: WeakRequest,
+    identity: usize,
     agent_id: Option<RequestId>,
     closed: CancellationToken,
+    delivery: watch::Sender<Delivery>,
+    delegated: bool,
 }
 
 impl Published {
@@ -75,7 +84,6 @@ impl Published {
             next: AtomicU64::new(0),
             open: Mutex::new(BTreeMap::new()),
             changed: watch::channel(()).0,
-            app: watch::channel(AppState::Closed).0,
             stopped: CancellationToken::new(),
         });
         tokio::spawn(tell_the_app(Arc::downgrade(&published), instance));
@@ -98,35 +106,32 @@ impl Published {
         if !request.is_pending() {
             return;
         }
-        let key = self.next.fetch_add(1, Ordering::Relaxed);
         let settled = request.answered();
         let agent_id = request.agent_id().cloned();
         let weak = request.downgrade();
+        let mut open = self.lock();
+        let key = self.next.fetch_add(1, Ordering::Relaxed);
         let mut event = WireEvent::for_request(request, key);
         redact_event(&mut event, redactions);
         let closed = CancellationToken::new();
-        // Whoever leaves the request to the app waits until the runtime looked for it again.
-        self.app.send_if_modified(|state| {
-            let looking = *state == AppState::Closed;
-            if looking {
-                *state = AppState::Looking;
-            }
-            looking
-        });
-        self.lock().insert(
+        open.insert(
             key,
             Entry {
-                note: Arc::new(PublishedNote {
+                note: PublishedNote {
                     key,
                     thread,
                     turn,
                     event,
-                }),
+                },
                 request: weak,
+                identity: request.identity(),
                 agent_id,
                 closed: closed.clone(),
+                delivery: watch::channel(Delivery::Looking).0,
+                delegated: false,
             },
         );
+        drop(open);
         self.changed.send_replace(());
         let published = Arc::downgrade(self);
         tokio::spawn(async move {
@@ -176,47 +181,77 @@ impl Published {
     /// and answered as when its reader drops it, once no app answers on the socket. `heard`
     /// learns, once, whether the app heard the request.
     pub(crate) async fn wait_for_app(&self, request: PersonRequest, heard: impl FnOnce(bool)) {
-        let answered = request.answered();
-        let mut app = self.app.subscribe();
-        let mut heard = Some(heard);
-        let mut tell = |open: bool| {
-            if let Some(heard) = heard.take() {
-                heard(open);
-            }
+        let Some(mut delivery) = self.delegate(&request) else {
+            heard(false);
+            return;
         };
-        loop {
-            let state = *app.borrow_and_update();
-            if !request.is_pending() {
-                // Only the app answers a request its reader left to it.
-                tell(true);
-                return;
-            }
-            match state {
-                AppState::Closed => {
-                    tell(false);
-                    return;
-                }
-                AppState::Open => tell(true),
-                AppState::Looking => {}
-            }
-            tokio::select! {
-                () = answered.cancelled() => {}
-                () = self.stopped.cancelled() => return,
-                changed = app.changed() => if changed.is_err() { return },
-            }
+        let state = delivery
+            .wait_for(|state| !matches!(state, Delivery::Looking))
+            .await
+            .ok()
+            .as_deref()
+            .cloned();
+        let Some(Delivery::Sent(disconnected)) = state else {
+            heard(false);
+            return;
+        };
+        heard(true);
+        let answered = request.answered();
+        tokio::select! {
+            () = answered.cancelled() => {},
+            () = disconnected.cancelled() => {},
+            _ = delivery.wait_for(|_| false) => {},
         }
     }
 
-    /// The requests still open, as the app gets them.
-    fn notes(&self) -> Vec<Arc<PublishedNote>> {
-        self.lock()
-            .values()
-            .map(|entry| Arc::clone(&entry.note))
-            .collect()
+    fn delegate(&self, request: &PersonRequest) -> Option<watch::Receiver<Delivery>> {
+        let mut open = self.lock();
+        let entry = open
+            .values_mut()
+            .find(|entry| entry.identity == request.identity())?;
+        entry.delegated = true;
+        let delivery = entry.delivery.subscribe();
+        drop(open);
+        self.changed.send_replace(());
+        Some(delivery)
     }
 
-    fn is_empty(&self) -> bool {
-        self.lock().is_empty()
+    fn unavailable(&self, through: u64) {
+        for entry in self.lock().range(..=through).map(|(_, entry)| entry) {
+            entry.delivery.send_if_modified(|delivery| {
+                if matches!(delivery, Delivery::Looking) {
+                    *delivery = Delivery::Unavailable;
+                    return true;
+                }
+                false
+            });
+        }
+    }
+
+    /// Mirrors the open requests once on this connection. A delegated request belongs to its
+    /// first connection even if the CLI's waiter has not woken up since it closed.
+    fn mirror(&self, client: &Client, told: &mut HashSet<u64>, disconnected: &CancellationToken) {
+        let open = self.lock();
+        for (&key, entry) in open.iter().filter(|(_, entry)| entry.can_remirror()) {
+            if told.insert(key) {
+                entry.delivery.send_if_modified(|delivery| {
+                    if matches!(delivery, Delivery::Looking) {
+                        *delivery = Delivery::Sent(disconnected.clone());
+                        return true;
+                    }
+                    false
+                });
+                client.publish(&entry.note);
+            }
+        }
+        told.retain(|key| {
+            let still = open.get(key).is_some_and(Entry::can_remirror);
+            if !still {
+                client.unpublish(*key);
+            }
+            still
+        });
+        drop(open);
     }
 
     /// Answers the request with the answer the person gave in the app. A request answered here
@@ -225,6 +260,7 @@ impl Published {
         let request = self
             .lock()
             .get(&answered.key)
+            .filter(|entry| entry.can_remirror())
             .and_then(|entry| entry.request.upgrade());
         let Some(request) = request else {
             tracing::debug!(
@@ -241,6 +277,12 @@ impl Published {
             );
         }
         accepted
+    }
+}
+
+impl Entry {
+    fn can_remirror(&self) -> bool {
+        !self.delegated || self.delivery.borrow().can_remirror()
     }
 }
 
@@ -261,27 +303,27 @@ async fn tell_the_app(published: Weak<Published>, instance: Instance) {
     };
     loop {
         // Nothing to tell while no request waits.
-        loop {
+        let through = loop {
             let Some(current) = published.upgrade() else {
                 return;
             };
             changes.borrow_and_update();
-            if !current.is_empty() {
-                break;
+            if let Some((&key, _)) = current.lock().last_key_value() {
+                break key;
             }
             drop(current);
             tokio::select! {
                 () = stopped.cancelled() => return,
                 changed = changes.changed() => if changed.is_err() { return },
             }
-        }
+        };
         let client = tokio::select! {
             () = stopped.cancelled() => return,
             client = Client::connect(&instance) => client,
         };
         let Some(client) = client else {
             if let Some(current) = published.upgrade() {
-                current.app.send_replace(AppState::Closed);
+                current.unavailable(through);
             }
             tokio::select! {
                 () = stopped.cancelled() => return,
@@ -290,14 +332,7 @@ async fn tell_the_app(published: Weak<Published>, instance: Instance) {
             continue;
         };
         tracing::info!("the requests that wait for the person show in the app too");
-        if let Some(current) = published.upgrade() {
-            current.app.send_replace(AppState::Open);
-        }
-        let told = tell(&published, &client, &mut changes, &stopped).await;
-        if let Some(current) = published.upgrade() {
-            current.app.send_replace(AppState::Closed);
-        }
-        if !told {
+        if !tell(&published, &client, &mut changes, &stopped).await {
             return;
         }
         tracing::info!("the app closed the connection; its requests no longer show there");
@@ -314,26 +349,15 @@ async fn tell(
 ) -> bool {
     let mut answers = client.published_answers();
     let mut told = HashSet::new();
+    let disconnected = CancellationToken::new();
+    let _disconnect = disconnected.clone().drop_guard();
     loop {
         let Some(current) = published.upgrade() else {
             return false;
         };
         changes.borrow_and_update();
-        let notes = current.notes();
+        current.mirror(client, &mut told, &disconnected);
         drop(current);
-        let open: HashSet<u64> = notes.iter().map(|note| note.key).collect();
-        for note in notes {
-            if told.insert(note.key) {
-                client.publish(&note);
-            }
-        }
-        told.retain(|key| {
-            let still = open.contains(key);
-            if !still {
-                client.unpublish(*key);
-            }
-            still
-        });
         tokio::select! {
             () = stopped.cancelled() => return false,
             changed = changes.changed() => if changed.is_err() { return false },

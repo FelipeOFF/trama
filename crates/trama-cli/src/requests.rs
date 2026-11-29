@@ -71,6 +71,7 @@ impl LeftToApp {
 
     /// Leaves the request to the app; it shows once the CLI knows whether the app heard it.
     pub fn leave(&mut self, event: TurnEvent) {
+        while self.waiting.try_join_next().is_some() {}
         let key = self.next;
         self.next += 1;
         self.shown.insert(key, event.clone());

@@ -23,6 +23,10 @@ pub struct PermissionPrompt {
 }
 
 impl PermissionPrompt {
+    pub(crate) fn identity(&self) -> usize {
+        Arc::as_ptr(&self.pending).addr()
+    }
+
     pub(crate) fn new(request: PermissionRequest, replies: Replies) -> Self {
         let pending = Pending::new(
             request.id.clone(),
@@ -104,6 +108,10 @@ pub struct ElicitationPrompt {
 }
 
 impl ElicitationPrompt {
+    pub(crate) fn identity(&self) -> usize {
+        Arc::as_ptr(&self.pending).addr()
+    }
+
     pub(crate) fn new(request: ElicitationRequest, replies: Replies) -> Self {
         let pending = Pending::new(
             request.id.clone(),

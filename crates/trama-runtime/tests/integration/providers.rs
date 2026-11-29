@@ -280,7 +280,10 @@ async fn copilot_answers_on_the_endpoint_of_the_account_with_the_api_of_the_mode
 #[tokio::test(flavor = "multi_thread")]
 async fn gemini_answers_with_the_output_limit_of_its_listing() {
     let server = TestServer::start().await;
-    let settings = json!({ "providers": { "google": { "base_url": server.base_url() } } });
+    let settings = json!({
+        "providers": { "google": { "base_url": server.base_url() } },
+        "turn_summary": { "enabled": false },
+    });
     let env = env_with(&server, &[("GEMINI_API_KEY", "chave-gemini")], &settings).await;
     server.reply(Reply::json(
         200,

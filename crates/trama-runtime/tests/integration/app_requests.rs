@@ -410,17 +410,30 @@ async fn with_the_app_open_a_request_left_to_it_waits_for_its_answer() {
     let mut handle = env.start("Change and merge").await;
     let thread = handle.thread();
     let question = asked(&mut handle).await;
-    let waiting = left_to_app(&env, question);
+    let (sent, heard) = tokio::sync::oneshot::channel();
+    let runtime = env.runtime.clone();
+    let waiting = tokio::spawn(async move {
+        runtime
+            .wait_for_app(TurnEvent::Confirmation(question), |open| {
+                let _ = sent.send(open);
+            })
+            .await;
+    });
     opened(&mut events, thread).await;
+    assert!(
+        tokio::time::timeout(PATIENCE, heard)
+            .await
+            .unwrap()
+            .unwrap()
+    );
     assert!(!waiting.is_finished());
 
     assert!(in_app(&app, thread).answer(true));
 
-    let heard = tokio::time::timeout(PATIENCE, waiting)
+    tokio::time::timeout(PATIENCE, waiting)
         .await
         .expect("the wait ends with the app's answer")
         .unwrap();
-    assert_eq!(heard, Some(true));
     closed(&mut events, thread).await;
     assert_eq!(merged(&env, handle).await, "two\n");
 }
@@ -450,10 +463,14 @@ async fn a_request_left_to_the_app_is_cancelled_when_the_app_closes() {
     let mut handle = env.start("Change and merge").await;
     let thread = handle.thread();
     let question = asked(&mut handle).await;
-    let waiting = left_to_app(&env, question);
     opened(&mut events, thread).await;
 
     drop(socket);
+    closed(&mut events, thread).await;
+    let _reopened = Server::start(app.clone()).unwrap().unwrap();
+    // Even a CLI that has not yet started waiting should see the original delivery and
+    // cancellation, instead of waiting again on the replacement app.
+    let waiting = left_to_app(&env, question);
 
     let heard = tokio::time::timeout(PATIENCE, waiting)
         .await

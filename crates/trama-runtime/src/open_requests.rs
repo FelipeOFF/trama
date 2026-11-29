@@ -51,6 +51,16 @@ pub enum PersonRequest {
 }
 
 impl PersonRequest {
+    /// Identifies this occurrence even when two requests have identical contents.
+    pub(crate) fn identity(&self) -> usize {
+        match self {
+            Self::Permission(prompt) => prompt.identity(),
+            Self::Elicitation(prompt) => prompt.identity(),
+            Self::McpElicitation(prompt) => prompt.identity(),
+            Self::Confirmation(prompt) => prompt.identity(),
+        }
+    }
+
     pub(crate) fn of(event: &TurnEvent) -> Option<Self> {
         Some(match event {
             TurnEvent::Permission(prompt) => Self::Permission(Box::new(prompt.clone())),

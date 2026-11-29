@@ -70,6 +70,10 @@ impl WeakMcpElicitation {
 }
 
 impl McpElicitationPrompt {
+    pub(crate) fn identity(&self) -> usize {
+        Arc::as_ptr(&self.reply).addr()
+    }
+
     /// What fires when the question gets its answer, from any clone, or no clone is left.
     pub(crate) fn answered(&self) -> CancellationToken {
         self.reply.settled()

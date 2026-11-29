@@ -42,6 +42,10 @@ pub struct ConfirmationPrompt {
 }
 
 impl ConfirmationPrompt {
+    pub(crate) fn identity(&self) -> usize {
+        Arc::as_ptr(&self.reply).addr()
+    }
+
     /// Um pedido da tool `tool`, e onde chega a resposta: `false` quando o último clone sai de cena
     /// sem resposta.
     pub fn new(tool: &str, question: String) -> (Self, oneshot::Receiver<bool>) {
