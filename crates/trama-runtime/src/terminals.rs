@@ -453,8 +453,22 @@ impl Runtime {
         thread: ThreadId,
         size: TerminalSize,
     ) -> Result<TerminalInfo, RuntimeError> {
+        self.open_terminal_in(thread, None, size).await
+    }
+
+    /// Opens an interactive shell for the thread as [`Runtime::open_terminal`], in the folder of
+    /// one of its projects (#174), as the reference's "New Terminal" offers each project of the
+    /// thread: its checkout, a member of its virtual workspace or a project attached to it. A
+    /// folder that is none of them is refused with [`RuntimeError::TerminalNotStarted`]; `None`
+    /// is the thread's checkout.
+    pub async fn open_terminal_in(
+        &self,
+        thread: ThreadId,
+        project: Option<&Path>,
+        size: TerminalSize,
+    ) -> Result<TerminalInfo, RuntimeError> {
         let _checkout = crate::isolation::lock_checkout(&self.inner, thread)?;
-        let (dir, workspace_root) = self
+        let (folders, start, workspace_root) = self
             .inner
             .db
             .run(move |db| {
@@ -465,9 +479,33 @@ impl Runtime {
                     });
                 }
                 let scope = crate::virtual_workspace::thread_scope(db, thread)?;
-                Ok((scope.start(), db.workspace_root(found.workspace_id)?))
+                let folders: Vec<PathBuf> = std::iter::once(scope.root.clone())
+                    .chain(scope.roots())
+                    .chain(
+                        scope
+                            .attachments
+                            .iter()
+                            .chain(&scope.attached_members)
+                            .map(|member| member.root.clone()),
+                    )
+                    .collect();
+                Ok((
+                    folders,
+                    scope.start(),
+                    db.workspace_root(found.workspace_id)?,
+                ))
             })
             .await?;
+        let dir = match project {
+            None => start,
+            Some(project) => folders
+                .into_iter()
+                .find(|folder| same_folder(folder, project))
+                .ok_or_else(|| RuntimeError::TerminalNotStarted {
+                    thread,
+                    reason: format!("{} is not a project of the thread", project.display()),
+                })?,
+        };
         let settings = self
             .inner
             .settings(workspace_root.as_deref().or(Some(dir.as_path())))?;
@@ -630,4 +668,13 @@ fn environment(vars: Vec<(String, String)>, home: Option<&Path>) -> Vec<(OsStrin
     env.push(("TERM".into(), "xterm-256color".into()));
     env.push(("COLORTERM".into(), "truecolor".into()));
     env
+}
+
+/// Whether the two paths name the same folder, through links and `..`.
+fn same_folder(a: &Path, b: &Path) -> bool {
+    a == b
+        || matches!(
+            (a.canonicalize(), b.canonicalize()),
+            (Ok(a), Ok(b)) if a == b
+        )
 }

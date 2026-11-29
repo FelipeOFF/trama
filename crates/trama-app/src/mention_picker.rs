@@ -7,12 +7,13 @@
 //! every category at once. A file or folder goes into the draft as an exact file mention, which
 //! the runtime turns into a link to the checkout's file; a thread and "Ask about using Trama" go
 //! as their links, which the runtime attaches to the message. A terminal's screen goes as an
-//! attachment, and "New Terminal" opens one. `/` opens the commands and the skills, as the
+//! attachment. "Terminals" (`@terminal:`) lists the thread's projects under "New Terminal", each
+//! opening a shell in its folder, and the open terminals under "Existing Terminals" (#174). `/` opens the commands and the skills, as the
 //! reference's slash picker: the last word before the caret starts with `/` and has no other `/`.
 //! A command runs at once; a skill goes to the start of the draft as `/name`, which the runtime
 //! expands when the message is sent.
 
-use std::{cmp::Reverse, ops::Range};
+use std::{cmp::Reverse, ops::Range, path::PathBuf};
 
 use trama_core::ThreadId;
 use trama_fuzzy::score;
@@ -23,6 +24,8 @@ pub const DOCUMENTATION: &str = "Trama";
 pub const DOCUMENTATION_DETAIL: &str = "Ask about using Trama";
 /// The reference's item that opens a new terminal.
 pub const NEW_TERMINAL: &str = "New Terminal";
+/// The reference's heading of the open terminals in "Terminals".
+pub const EXISTING_TERMINALS: &str = "Existing Terminals";
 /// The reference's texts of a picker with nothing to show.
 pub const NO_MATCHING_MENTIONS: &str = "No matching mentions";
 pub const NO_MATCHING_SLASH_COMMANDS: &str = "No matching slash commands";
@@ -184,6 +187,14 @@ pub struct TerminalChoice {
     pub label: String,
 }
 
+/// A project of the thread a new terminal can open in (#174): its name and its folder, `None`
+/// for the thread's own checkout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectChoice {
+    pub label: String,
+    pub dir: Option<PathBuf>,
+}
+
 /// A thread the person can mention, with the title the sidebar shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThreadChoice {
@@ -201,6 +212,8 @@ pub enum Item {
     Entry(String),
     Thread(ThreadChoice),
     NewTerminal,
+    /// A project of the thread, under "New Terminal": opens a shell in its folder.
+    Project(ProjectChoice),
     Terminal(TerminalChoice),
     Skill(SkillChoice),
     Command(Command),
@@ -234,6 +247,7 @@ impl Item {
             Self::Entry(path) => path,
             Self::Thread(thread) => &thread.title,
             Self::NewTerminal => NEW_TERMINAL,
+            Self::Project(project) => &project.label,
             Self::Terminal(terminal) => &terminal.label,
             Self::Skill(skill) => &skill.name,
             Self::Command(command) => command.name(),
@@ -248,6 +262,7 @@ impl Item {
             Self::Entry(path) => entry_parts(path).1.to_owned(),
             Self::Thread(thread) => thread.title.clone(),
             Self::NewTerminal => NEW_TERMINAL.to_owned(),
+            Self::Project(project) => project.label.clone(),
             Self::Terminal(terminal) => terminal.label.clone(),
             Self::Skill(skill) => format!("/{}", skill.name),
             Self::Command(command) => format!("/{}", command.name()),
@@ -295,6 +310,8 @@ pub struct Sources<'a> {
     /// The files and folders found for the query.
     pub entries: &'a [String],
     pub threads: &'a [ThreadChoice],
+    /// The projects of the thread, its own first, for "New Terminal".
+    pub projects: &'a [ProjectChoice],
     pub terminals: &'a [TerminalChoice],
     pub skills: &'a [SkillChoice],
     /// Whether the person has an account, which the mentions of people need (L14).
@@ -400,17 +417,38 @@ fn threads<'a>(query: &str, sources: Sources<'a>) -> impl Iterator<Item = Item> 
         .map(|thread| Item::Thread(thread.clone()))
 }
 
+/// The thread's projects, under "New Terminal", and then its open terminals.
 fn terminals(query: &str, sources: Sources<'_>) -> Vec<Item> {
-    let mut found = Vec::new();
-    if !ranked(query, &[NEW_TERMINAL], |name| name).is_empty() {
-        found.push(Item::NewTerminal);
+    ranked(query, sources.projects, |project| project.label.as_str())
+        .into_iter()
+        .map(|project| Item::Project(project.clone()))
+        .chain(
+            ranked(query, sources.terminals, |terminal| terminal.label.as_str())
+                .into_iter()
+                .map(|terminal| Item::Terminal(terminal.clone())),
+        )
+        .collect()
+}
+
+/// The heading of the item's section in the picker: the commands' and the skills' in the slash
+/// picker, and "New Terminal" and "Existing Terminals" in "Terminals"; none elsewhere.
+pub fn section(token: &Token, item: &Item) -> Option<&'static str> {
+    match (token.trigger, item) {
+        (Trigger::Slash, _) => item.slash_section(),
+        (Trigger::Mention, Item::Project(_) | Item::Terminal(_))
+            if matches!(
+                Category::of_query(&token.query),
+                Some((Category::Terminals, _))
+            ) =>
+        {
+            Some(if matches!(item, Item::Project(_)) {
+                NEW_TERMINAL
+            } else {
+                EXISTING_TERMINALS
+            })
+        }
+        (Trigger::Mention, _) => None,
     }
-    found.extend(
-        ranked(query, sources.terminals, |terminal| terminal.label.as_str())
-            .into_iter()
-            .map(|terminal| Item::Terminal(terminal.clone())),
-    );
-    found
 }
 
 /// The choices whose names match the query by the fuzzy search of the files, best first; all of

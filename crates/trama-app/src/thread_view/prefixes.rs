@@ -16,8 +16,8 @@ use ui::prelude::*;
 use super::{ThreadView, flatten};
 use crate::composer;
 use crate::mention_picker::{
-    self, Category, Command, Item, MATCH_LIMIT, Picker, SkillChoice, Sources, TerminalChoice,
-    ThreadChoice, Token, Trigger, token_at,
+    self, Category, Command, Item, MATCH_LIMIT, Picker, ProjectChoice, SkillChoice, Sources,
+    TerminalChoice, ThreadChoice, Token, Trigger, token_at,
 };
 use crate::style::{self, color};
 use crate::thread_store::ThreadStoreEvent;
@@ -272,9 +272,11 @@ impl ThreadView {
     pub(super) fn picker_items(&self, cx: &App) -> Option<Vec<Item>> {
         let picker = self.picker.open()?;
         let terminals = self.terminal_choices(cx);
+        let projects = self.project_choices(cx);
         let sources = Sources {
             entries: self.picker.files(),
             threads: self.picker.threads().unwrap_or_default(),
+            projects: &projects,
             terminals: &terminals,
             skills: self.picker.skills().unwrap_or_default(),
             users: self.mention_users,
@@ -286,7 +288,30 @@ impl ThreadView {
         Some(items)
     }
 
-    fn terminal_choices(&self, cx: &App) -> Vec<TerminalChoice> {
+    /// The projects of the thread a new terminal can open in (#174): its own, by the project's
+    /// name or, without a project, its folder's, and the attached ones by their alias.
+    pub(super) fn project_choices(&self, cx: &App) -> Vec<ProjectChoice> {
+        let Some(place) = self.store.read(cx).place() else {
+            return Vec::new();
+        };
+        let own = place.project.clone().unwrap_or_else(|| {
+            place
+                .root
+                .file_name()
+                .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+        });
+        std::iter::once(ProjectChoice {
+            label: own,
+            dir: None,
+        })
+        .chain(place.attached.iter().map(|attached| ProjectChoice {
+            label: attached.alias.clone(),
+            dir: Some(attached.root.clone()),
+        }))
+        .collect()
+    }
+
+    pub(super) fn terminal_choices(&self, cx: &App) -> Vec<TerminalChoice> {
         self.terminals()
             .read(cx)
             .all()
@@ -439,6 +464,10 @@ impl ThreadView {
             Item::NewTerminal => {
                 self.replace_in_draft(range, "", window, cx);
                 self.open_terminal(cx);
+            }
+            Item::Project(project) => {
+                self.replace_in_draft(range, "", window, cx);
+                self.open_terminal_in(project.dir, cx);
             }
             Item::Terminal(terminal) => {
                 self.replace_in_draft(range, "", window, cx);
@@ -704,17 +733,21 @@ impl ThreadView {
         let mut card = card;
         let mut section = None;
         for (index, item) in items.iter().enumerate() {
-            if slash
-                && let Some(heading) = item.slash_section()
+            if let Some(heading) = mention_picker::section(&picker.token, item)
                 && section != Some(heading)
             {
                 section = Some(heading);
                 card = card.child(
-                    div().px_3().pt_1().pb_0p5().child(
-                        Label::new(heading)
-                            .size(LabelSize::XSmall)
-                            .color(Color::Muted),
-                    ),
+                    div()
+                        .debug_selector(move || format!("mention-section-{heading}"))
+                        .px_3()
+                        .pt_1()
+                        .pb_0p5()
+                        .child(
+                            Label::new(heading)
+                                .size(LabelSize::XSmall)
+                                .color(Color::Muted),
+                        ),
                 );
             }
             card = card.child(Self::render_picker_row(
@@ -774,16 +807,9 @@ impl ThreadView {
     ) -> AnyElement {
         let label = item.label();
         let icon = match item {
-            Item::Documentation => IconName::Book,
-            Item::Category(Category::Users) => IconName::Person,
-            Item::Category(Category::Threads) | Item::Thread(_) => IconName::Chat,
-            Item::Category(Category::Terminals) | Item::NewTerminal | Item::Terminal(_) => {
-                IconName::Terminal
-            }
-            Item::Entry(_) if item.is_folder() => IconName::Folder,
-            Item::Category(Category::Files) | Item::Entry(_) => IconName::File,
-            Item::Skill(_) => IconName::Sparkle,
-            Item::Command(_) => IconName::Slash,
+            // As the reference's, a project under "New Terminal" is its name alone.
+            Item::Project(_) => None,
+            _ => Some(Self::picker_icon(item)),
         };
         let selector = format!("mention-item-{}", item.key());
         let detail = item
@@ -802,7 +828,9 @@ impl ThreadView {
             .rounded_sm()
             .when(selected, |row| row.bg(color(style::ROW_SELECTED)))
             .hover(|row| row.bg(color(style::ROW_HOVER)))
-            .child(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
+            .when_some(icon, |row, icon| {
+                row.child(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
+            })
             .child(Label::new(label).size(LabelSize::Small).single_line())
             .when_some(detail, |row, detail| {
                 row.child(
@@ -830,6 +858,23 @@ impl ThreadView {
                 }),
             )
             .into_any_element()
+    }
+
+    /// The icon of a row of the mentions.
+    fn picker_icon(item: &Item) -> IconName {
+        match item {
+            Item::Documentation => IconName::Book,
+            Item::Category(Category::Users) => IconName::Person,
+            Item::Category(Category::Threads) | Item::Thread(_) => IconName::Chat,
+            Item::Category(Category::Terminals) | Item::NewTerminal | Item::Terminal(_) => {
+                IconName::Terminal
+            }
+            Item::Entry(_) if item.is_folder() => IconName::Folder,
+            Item::Category(Category::Files) | Item::Entry(_) => IconName::File,
+            Item::Skill(_) => IconName::Sparkle,
+            Item::Command(_) => IconName::Slash,
+            Item::Project(_) => IconName::Folder,
+        }
     }
 }
 

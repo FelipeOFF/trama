@@ -510,6 +510,91 @@ fn new_terminal_in_the_mentions_opens_a_shell(cx: &mut gpui::TestAppContext) {
     assert_eq!(draft(&view, cx), "Run ");
 }
 
+/// The name the thread's own project goes by in "New Terminal".
+fn project_name(view: &Entity<ThreadView>, cx: &VisualTestContext) -> String {
+    view.read_with(cx, |view, cx| {
+        view.store()
+            .read(cx)
+            .place()
+            .and_then(|place| place.project.clone())
+            .unwrap()
+    })
+}
+
+#[gpui::test]
+fn the_terminals_category_opens_a_shell_in_the_project_chosen_under_new_terminal(
+    cx: &mut gpui::TestAppContext,
+) {
+    let env = with_shell();
+    let api = fs::canonicalize(env.dir.path()).unwrap().join("api");
+    fs::create_dir_all(&api).unwrap();
+    let (_window, view, thread, cx) = opened(&env, cx);
+    let runtime = env.runtime().clone();
+    let dir = api.clone();
+    env.tokio
+        .block_on(
+            env.host
+                .spawn(async move { runtime.attach_project(thread, &dir, None).await }),
+        )
+        .unwrap()
+        .unwrap();
+    view.update(cx, ThreadView::open_terminal);
+    until(cx, |cx| terminals(&view, cx).len() == 1);
+    let existing = terminals(&view, cx).remove(0);
+    let existing_id = existing.read_with(cx, |terminal, _| terminal.id());
+    view.update_in(cx, ThreadView::focus_composer);
+    let own = project_name(&view, cx);
+
+    cx.simulate_input("@terminal:");
+
+    until(cx, |cx| {
+        items(&view, cx)
+            .is_some_and(|items| items.len() == 3 && items[..2] == [own.clone(), "api".to_owned()])
+    });
+    assert!(shows(cx, "mention-section-New Terminal".to_owned()));
+    assert!(shows(cx, "mention-section-Existing Terminals".to_owned()));
+    let heading = bounds(cx, "mention-section-Existing Terminals".to_owned());
+    let api_row = bounds(cx, "mention-item-api".to_owned());
+    assert!(api_row.bottom() <= heading.top());
+    assert!(items(&view, cx).unwrap()[2].starts_with("sh — "));
+
+    cx.simulate_keystrokes("down enter");
+
+    until(cx, |cx| terminals(&view, cx).len() == 2);
+    assert_eq!(draft(&view, cx), "");
+    let opened = terminals(&view, cx)
+        .into_iter()
+        .find(|terminal| terminal.read_with(cx, |terminal, _| terminal.id()) != existing_id)
+        .unwrap();
+    let dir = opened.read_with(cx, |terminal, _| terminal.info().dir.clone());
+    assert_eq!(dir.canonicalize().unwrap(), api);
+}
+
+#[gpui::test]
+fn the_project_of_the_thread_under_new_terminal_opens_a_shell_in_its_checkout(
+    cx: &mut gpui::TestAppContext,
+) {
+    let env = with_shell();
+    let (_window, view, _thread, cx) = opened(&env, cx);
+    let own = project_name(&view, cx);
+
+    cx.simulate_input("@terminal:");
+    until(cx, |cx| {
+        items(&view, cx).is_some_and(|items| items == [own.clone()])
+    });
+    assert!(!shows(cx, "mention-section-Existing Terminals".to_owned()));
+    let at = bounds(cx, format!("mention-item-{own}")).center();
+    cx.simulate_click(at, Modifiers::none());
+
+    until(cx, |cx| terminals(&view, cx).len() == 1);
+    let terminal = terminals(&view, cx).remove(0);
+    let dir = terminal.read_with(cx, |terminal, _| terminal.info().dir.clone());
+    assert_eq!(
+        dir.canonicalize().unwrap(),
+        env.project().canonicalize().unwrap()
+    );
+}
+
 #[gpui::test]
 fn a_terminal_in_the_mentions_reaches_the_agent_as_an_attachment_of_its_screen(
     cx: &mut gpui::TestAppContext,

@@ -110,7 +110,7 @@ fn a_category_lists_only_its_items_and_the_query_after_its_prefix_filters_them()
     assert_eq!(entries_query(&threads_only), None);
     assert_eq!(labels(&items(&threads_only, sources)), ["Write the notes"]);
     let terminal = token_at("@terminal:", 10).unwrap();
-    assert_eq!(labels(&items(&terminal, sources)), ["New Terminal"]);
+    assert!(items(&terminal, sources).is_empty());
     let none = token_at("@terminal:xyz", 13).unwrap();
     assert!(items(&none, sources).is_empty());
     assert_eq!(empty_text(&none), NO_MATCHING_TERMINALS);
@@ -194,4 +194,34 @@ fn the_list_keeps_the_best_fifty_matches() {
     };
     let token = token_at("@file:", 6).unwrap();
     assert_eq!(items(&token, sources).len(), MATCH_LIMIT);
+}
+
+fn project(label: &str, dir: Option<&str>) -> ProjectChoice {
+    ProjectChoice {
+        label: label.to_owned(),
+        dir: dir.map(std::path::PathBuf::from),
+    }
+}
+
+#[test]
+fn the_terminals_category_lists_the_projects_of_the_thread_under_new_terminal() {
+    let projects = [project("trama", None), project("api", Some("/work/api"))];
+    let sources = Sources {
+        projects: &projects,
+        ..Sources::default()
+    };
+
+    let token = token_at("@terminal:", 10).unwrap();
+    let found = items(&token, sources);
+    assert_eq!(labels(&found), ["trama", "api"]);
+    let sections: Vec<_> = found.iter().map(|item| section(&token, item)).collect();
+    assert_eq!(sections, [Some(NEW_TERMINAL), Some(NEW_TERMINAL)]);
+    let filtered = token_at("@terminal:ap", 12).unwrap();
+    assert_eq!(labels(&items(&filtered, sources)), ["api"]);
+    // Outside the category the rows have no headings.
+    assert_eq!(section(&token_at("@tr", 3).unwrap(), &found[0]), None);
+    assert_eq!(
+        section(&token_at("/", 1).unwrap(), &Item::Command(Command::Fork)),
+        Some("Commands")
+    );
 }

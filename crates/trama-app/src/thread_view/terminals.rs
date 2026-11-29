@@ -94,8 +94,20 @@ impl ThreadView {
     /// Opens a shell in the transcript ("Create Inline Terminal", or `!` at the start of a
     /// composer line), which takes the focus once it runs.
     pub fn open_terminal(&mut self, cx: &mut Context<Self>) {
+        self.open_terminal_in(None, cx);
+    }
+
+    /// Opens a shell in the folder of one of the thread's projects (#174), as "New Terminal" of
+    /// `@terminal:` does; `None` is the thread's checkout.
+    pub fn open_terminal_in(
+        &mut self,
+        project: Option<std::path::PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
         self.thread_menu = None;
-        self.terminals.entity.update(cx, ThreadTerminals::open);
+        self.terminals
+            .entity
+            .update(cx, |terminals, cx| terminals.open_in(project, cx));
         cx.notify();
     }
 

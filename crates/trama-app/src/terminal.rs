@@ -13,6 +13,7 @@
 //! `TerminalEscape`.
 
 use std::ops::Range;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use alacritty_terminal::event::{Event as TermEvent, EventListener};
@@ -812,6 +813,12 @@ impl ThreadTerminals {
     /// Opens a shell in the thread's checkout ("Create Inline Terminal"), which takes the focus
     /// once it runs.
     pub fn open(&mut self, cx: &mut Context<Self>) {
+        self.open_in(None, cx);
+    }
+
+    /// Opens a shell in the folder of one of the thread's projects ("New Terminal" of `@terminal:`
+    /// and "Switch Terminal", #174), or in its checkout for `None`.
+    pub fn open_in(&mut self, project: Option<PathBuf>, cx: &mut Context<Self>) {
         self.opening += 1;
         let runtime = self.host.runtime().clone();
         let thread = self.thread;
@@ -819,9 +826,11 @@ impl ThreadTerminals {
             columns: START_COLUMNS,
             rows: TERMINAL_ROWS,
         };
-        let opened = self
-            .host
-            .spawn(async move { runtime.open_terminal(thread, size).await });
+        let opened = self.host.spawn(async move {
+            runtime
+                .open_terminal_in(thread, project.as_deref(), size)
+                .await
+        });
         cx.spawn(async move |this, cx| {
             let opened = opened.await;
             this.update(cx, |this, cx| {
