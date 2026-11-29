@@ -389,7 +389,12 @@ fn an_at_sign_alone_lists_the_categories_and_one_lists_only_its_items(
         items(&view, cx)
             .is_some_and(|items| items == ["Trama", "Files & Directories", "Threads", "Terminals"])
     });
-    cx.simulate_keystrokes("down enter");
+    let documentation = "mention-documentation".to_owned();
+    let picker = bounds(cx, "mention-picker".to_owned());
+    assert!(bounds(cx, documentation.clone()).left() >= picker.right());
+    cx.simulate_keystrokes("down");
+    assert!(!shows(cx, documentation));
+    cx.simulate_keystrokes("enter");
     assert_eq!(draft(&view, cx), "See @file:");
     until(cx, |cx| lists(&view, cx, "docs/guide.md"));
     assert!(lists(&view, cx, "docs/"), "{:?}", items(&view, cx));

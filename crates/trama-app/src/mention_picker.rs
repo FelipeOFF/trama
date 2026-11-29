@@ -12,9 +12,10 @@
 //! A command runs at once; a skill goes to the start of the draft as `/name`, which the runtime
 //! expands when the message is sent.
 
-use std::ops::Range;
+use std::{cmp::Reverse, ops::Range};
 
 use trama_core::ThreadId;
+use trama_fuzzy::score;
 use trama_runtime::{PathIndex, TerminalId};
 
 /// The reference's item that asks about the app, "Delta" there.
@@ -29,6 +30,7 @@ pub const NO_MATCHING_TERMINALS: &str = "No matching terminals";
 
 /// How many items a picker lists, as the reference keeps its best 50 matches.
 pub const MATCH_LIMIT: usize = 50;
+const SLASH_SECTION_LIMIT: usize = 8;
 
 /// A category of the mentions, in the reference's order after "Trama".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -205,6 +207,39 @@ pub enum Item {
 }
 
 impl Item {
+    /// The heading of this item in the slash picker.
+    pub const fn slash_section(&self) -> Option<&'static str> {
+        match self {
+            Self::Command(_) => Some("Commands"),
+            Self::Skill(_) => Some("Skills"),
+            _ => None,
+        }
+    }
+
+    /// The description shown next to the mention picker when this item is selected.
+    pub fn documentation(&self) -> Option<&str> {
+        match self {
+            Self::Documentation => Some(
+                "Use the Trama README and settings reference to answer questions about the app.",
+            ),
+            Self::Skill(skill) if !skill.description.trim().is_empty() => Some(&skill.description),
+            _ => None,
+        }
+    }
+
+    fn search_name(&self) -> &str {
+        match self {
+            Self::Documentation => DOCUMENTATION,
+            Self::Category(category) => category.title(),
+            Self::Entry(path) => path,
+            Self::Thread(thread) => &thread.title,
+            Self::NewTerminal => NEW_TERMINAL,
+            Self::Terminal(terminal) => &terminal.label,
+            Self::Skill(skill) => &skill.name,
+            Self::Command(command) => command.name(),
+        }
+    }
+
     /// The text of the item's row: a file or folder by its name.
     pub fn label(&self) -> String {
         match self {
@@ -302,16 +337,18 @@ pub fn empty_text(token: &Token) -> &'static str {
 /// category entered, every category's matches for a typed query, or the commands and the skills.
 pub fn items(token: &Token, sources: Sources<'_>) -> Vec<Item> {
     let query = token.query.as_str();
-    let skills = || {
-        ranked(query, sources.skills, |skill| skill.name.as_str())
-            .into_iter()
-            .map(|skill| Item::Skill(skill.clone()))
-    };
     let mut found: Vec<Item> = match token.trigger {
         Trigger::Slash => ranked(query, &Command::ALL, |command| command.name())
             .into_iter()
+            .take(SLASH_SECTION_LIMIT)
             .map(|command| Item::Command(*command))
-            .chain(skills())
+            .chain(
+                ranked(query, sources.skills, |skill| skill.name.as_str())
+                    .into_iter()
+                    .take(SLASH_SECTION_LIMIT)
+                    .cloned()
+                    .map(Item::Skill),
+            )
             .collect(),
         Trigger::Mention if query.is_empty() => std::iter::once(Item::Documentation)
             .chain(
@@ -326,20 +363,31 @@ pub fn items(token: &Token, sources: Sources<'_>) -> Vec<Item> {
             Some((Category::Files, _)) => entries(sources).collect(),
             Some((Category::Threads, rest)) => threads(rest, sources).collect(),
             Some((Category::Terminals, rest)) => terminals(rest, sources),
-            None => {
-                let mut found: Vec<Item> = entries(sources).collect();
-                found.extend(threads(query, sources));
-                found.extend(terminals(query, sources));
-                found.extend(skills());
-                if !ranked(query, &[DOCUMENTATION], |name| name).is_empty() {
-                    found.push(Item::Documentation);
-                }
-                found
-            }
+            None => all_matches(query, sources),
         },
     };
     found.truncate(MATCH_LIMIT);
     found
+}
+
+fn all_matches(query: &str, sources: Sources<'_>) -> Vec<Item> {
+    let candidates = entries(sources)
+        .chain(sources.threads.iter().cloned().map(Item::Thread))
+        .chain(sources.terminals.iter().cloned().map(Item::Terminal))
+        .chain(sources.skills.iter().cloned().map(Item::Skill))
+        .chain([Item::NewTerminal, Item::Documentation]);
+    let mut found: Vec<_> = candidates
+        .filter_map(|item| score(query, item.search_name()).map(|score| (score, item)))
+        .collect();
+    found.sort_by(|(a_score, a), (b_score, b)| {
+        let (a, b) = (a.search_name(), b.search_name());
+        (Reverse(*a_score), a.chars().count(), a).cmp(&(Reverse(*b_score), b.chars().count(), b))
+    });
+    found
+        .into_iter()
+        .take(MATCH_LIMIT)
+        .map(|(_, item)| item)
+        .collect()
 }
 
 fn entries(sources: Sources<'_>) -> impl Iterator<Item = Item> + '_ {

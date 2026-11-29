@@ -82,9 +82,13 @@ fn the_files_count_only_for_the_query_they_were_searched_for() {
     assert_eq!(picker.files(), ["a.rs".to_owned()]);
     picker.follow(token("@ab"));
     assert!(picker.files().is_empty());
+    assert!(picker.set_files("ab".to_owned(), || vec!["ab.rs".to_owned()]));
+    assert!(!picker.set_files("a".to_owned(), || vec!["a.rs".to_owned()]));
+    assert_eq!(picker.files(), ["ab.rs".to_owned()]);
+    picker.follow(token("@abc"));
     assert_eq!(
         picker.files_to_search(),
-        Some(("ab".to_owned(), "ab".to_owned()))
+        Some(("abc".to_owned(), "abc".to_owned()))
     );
 }
 

@@ -17,7 +17,7 @@ use super::{ThreadView, flatten};
 use crate::composer;
 use crate::mention_picker::{
     self, Category, Command, Item, MATCH_LIMIT, Picker, SkillChoice, Sources, TerminalChoice,
-    ThreadChoice, Token, token_at,
+    ThreadChoice, Token, Trigger, token_at,
 };
 use crate::style::{self, color};
 use crate::thread_store::ThreadStoreEvent;
@@ -33,6 +33,7 @@ pub const PICKER_CONTEXT: &str = "MentionPickerOpen";
 const PICKER_WIDTH: f32 = 440.0;
 /// The tallest the picker's card grows, as the reference's popover: about 16 rows, then it scrolls.
 const PICKER_MAX_HEIGHT: f32 = 392.0;
+const SLASH_PICKER_MAX_HEIGHT: f32 = 320.0;
 
 /// The view's picker: the one of the word at the caret, the word whose picker the person closed,
 /// and what it reads for its items.
@@ -185,9 +186,13 @@ impl PickerState {
         self.file_search = Some(task);
     }
 
-    /// Takes the files found for the query, while a picker is open; whether one is.
+    /// Takes the files only if their query is still active.
     pub(super) fn set_files(&mut self, query: String, files: impl FnOnce() -> Vec<String>) -> bool {
-        let Some(picker) = &mut self.open else {
+        let Some(picker) = self
+            .open
+            .as_mut()
+            .filter(|picker| picker.token.query == query)
+        else {
             return false;
         };
         picker.files = files();
@@ -658,12 +663,19 @@ impl ThreadView {
     fn render_picker(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let items = self.picker_items(cx)?;
         let picker = self.picker.open()?;
+        let slash = picker.token.trigger == Trigger::Slash;
+        let height = if slash {
+            SLASH_PICKER_MAX_HEIGHT
+        } else {
+            PICKER_MAX_HEIGHT
+        };
         let card = v_flex()
             .id("mention-picker")
             .debug_selector(|| "mention-picker".to_owned())
             .w(px(PICKER_WIDTH))
             .max_w_full()
-            .max_h(px(PICKER_MAX_HEIGHT))
+            .min_w_0()
+            .max_h(px(height))
             .py_1()
             .rounded_md()
             .border_1()
@@ -690,7 +702,21 @@ impl ThreadView {
         }
         let selected = picker.selected_index(&items);
         let mut card = card;
+        let mut section = None;
         for (index, item) in items.iter().enumerate() {
+            if slash
+                && let Some(heading) = item.slash_section()
+                && section != Some(heading)
+            {
+                section = Some(heading);
+                card = card.child(
+                    div().px_3().pt_1().pb_0p5().child(
+                        Label::new(heading)
+                            .size(LabelSize::XSmall)
+                            .color(Color::Muted),
+                    ),
+                );
+            }
             card = card.child(Self::render_picker_row(
                 index,
                 item,
@@ -699,7 +725,44 @@ impl ThreadView {
                 cx,
             ));
         }
-        Some(card.into_any_element())
+        let documented = selected
+            .and_then(|index| items.get(index))
+            .filter(|_| !slash)
+            .and_then(|item| {
+                item.documentation()
+                    .map(|description| (item.label(), description))
+            });
+        Some(match documented {
+            Some((label, description)) => h_flex()
+                .items_start()
+                .gap_2()
+                .child(card)
+                .child(Self::render_mention_documentation(label, description))
+                .into_any_element(),
+            None => card.into_any_element(),
+        })
+    }
+
+    fn render_mention_documentation(label: String, description: &str) -> Div {
+        v_flex()
+            .debug_selector(|| "mention-documentation".to_owned())
+            .w(px(216.))
+            .min_w_0()
+            .max_h(px(224.))
+            .overflow_hidden()
+            .gap_1()
+            .px_3()
+            .py_2()
+            .rounded_md()
+            .border_1()
+            .border_color(color(style::BORDER))
+            .bg(color(style::ELEMENT_BACKGROUND))
+            .child(Label::new(label).size(LabelSize::Small).truncate())
+            .child(
+                Label::new(description.to_owned())
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+            )
     }
 
     fn render_picker_row(
@@ -723,6 +786,10 @@ impl ThreadView {
             Item::Command(_) => IconName::Slash,
         };
         let selector = format!("mention-item-{}", item.key());
+        let detail = item
+            .detail()
+            .filter(|_| token.trigger == Trigger::Slash || !matches!(item, Item::Skill(_)));
+        let detail = detail.map(str::to_owned);
         let item = item.clone();
         let token = token.clone();
         h_flex()
@@ -737,7 +804,7 @@ impl ThreadView {
             .hover(|row| row.bg(color(style::ROW_HOVER)))
             .child(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
             .child(Label::new(label).size(LabelSize::Small).single_line())
-            .when_some(item.detail().map(str::to_owned), |row, detail| {
+            .when_some(detail, |row, detail| {
                 row.child(
                     Label::new(detail)
                         .size(LabelSize::Small)

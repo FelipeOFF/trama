@@ -43,7 +43,7 @@ fn thread(title: &str) -> ThreadChoice {
 fn the_selected_terminal_stays_selected_when_files_arrive() {
     let mut picker = Picker::new(token_at("@n", 2).unwrap());
     picker.selected = Some(Item::NewTerminal);
-    let entries = ["guide.md".to_owned()];
+    let entries = ["notes.md".to_owned()];
     let sources = Sources {
         entries: &entries,
         ..Sources::default()
@@ -145,15 +145,33 @@ fn typing_after_the_at_sign_filters_every_category_at_once() {
     assert!(lists_threads(&token));
     assert_eq!(
         labels(&items(&token, sources)),
-        ["notes", "Write the notes", "/notes"]
+        ["/notes", "notes", "Write the notes"]
     );
-    assert!(items(&token, sources)[0].is_folder());
+    assert!(items(&token, sources)[1].is_folder());
     let trama = token_at("@tram", 5).unwrap();
     let searched = Sources {
         entries: &[],
         ..sources
     };
     assert_eq!(labels(&items(&trama, searched)), ["Trama"]);
+}
+
+#[test]
+fn a_better_thread_match_survives_a_full_page_of_file_matches() {
+    let entries: Vec<_> = (0..MATCH_LIMIT)
+        .map(|index| format!("notes-{index}.md"))
+        .collect();
+    let threads = [thread("Notes")];
+    let sources = Sources {
+        entries: &entries,
+        threads: &threads,
+        ..Sources::default()
+    };
+    let token = token_at("@notes", 6).unwrap();
+
+    let found = items(&token, sources);
+    assert_eq!(found.len(), MATCH_LIMIT);
+    assert_eq!(found[0], Item::Thread(threads[0].clone()));
 }
 
 #[test]
