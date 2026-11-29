@@ -1,18 +1,53 @@
 //! The Mermaid diagrams and the formulas of the document (#148): the ones drawn or being drawn,
-//! and the diagrams the person switched to their source.
+//! and the diagrams the person switched to their source. A diagram sits in a frame with its tabs
+//! and controls, and the person zooms it, pans it and moves over its nodes with the keys (#176).
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use editor::display_map::BlockContext;
-use gpui::{ElementId, HighlightStyle, RenderImage, StyledText, Task, WeakEntity, img};
-use ui::prelude::*;
+use gpui::{
+    Bounds, ClipboardItem, ElementId, HighlightStyle, MouseButton, Point, RenderImage, Size,
+    StyledText, Task, WeakEntity, canvas, img, point, size,
+};
+use ui::{IconButton, Tooltip, prelude::*};
 
 use super::{BlockKind, CODE_FONT, CODE_FONT_SIZE, ThreadView};
-use crate::drawing::{self, DrawingKey, DrawingKind, Drawn};
+use crate::drawing::{self, DrawingKey, DrawingKind, Drawn, PanZoom, ZOOM_IN, ZOOM_OUT};
 use crate::markdown::Preview;
 use crate::style::{self, color};
+use crate::{ExitMermaidDiagram, FocusMermaidDiagram, NextMermaidNode, PreviousMermaidNode};
+
+/// The key context of the transcript while the caret is on a drawn diagram, where ↩ moves to its
+/// nodes, and while a node is focused, where ⇥ and ⇧⇥ move over them and ⎋ leaves (#176).
+pub const DIAGRAM_CONTEXT: &str = "MermaidDiagram";
+pub const NODE_CONTEXT: &str = "MermaidNode";
+
+/// The share of the window's height a diagram's frame takes, as the reference's.
+const FRAME_SHARE: f32 = 0.7;
+/// The space around a diagram in its frame, as the reference's.
+const FRAME_PADDING: f32 = 9.;
+/// What one pixel of ⌘-scroll multiplies the zoom by, past 1.
+const SCROLL_ZOOM: f32 = 0.01;
+
+/// The boxes of a diagram's nodes, as fractions of its image.
+pub(super) type Nodes = Arc<[Bounds<f32>]>;
+
+/// A diagram of the document: its source and which of the identical ones it is.
+pub(super) type DiagramId = (String, usize);
+
+/// The zoom, the pan and the focused node of one diagram (#176). A new view of the thread starts
+/// them over.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct DiagramView {
+    pan_zoom: PanZoom,
+    node: Option<usize>,
+    /// Where the drag that pans the diagram was last.
+    drag: Option<Point<Pixels>>,
+}
 
 /// The view's drawings, by kind and source.
 #[derive(Default)]
@@ -20,6 +55,11 @@ pub(super) struct Drawings {
     drawn: HashMap<DrawingKey, Drawn>,
     /// The occurrences of each diagram source the person switched to Source.
     sources: HashMap<String, HashSet<usize>>,
+    views: HashMap<DiagramId, DiagramView>,
+    /// The drawn diagram the caret is on, in the transcript above the draft.
+    at_caret: Option<DiagramId>,
+    /// The diagram whose nodes the keys move over.
+    focused: Option<DiagramId>,
 }
 
 impl Drawings {
@@ -31,7 +71,7 @@ impl Drawings {
             if keys.contains(key) {
                 return true;
             }
-            if let Drawn::Ready(image) = drawn {
+            if let Drawn::Ready(image, _) = drawn {
                 released.push(image.clone());
             }
             false
@@ -44,7 +84,7 @@ impl Drawings {
         self.drawn
             .drain()
             .filter_map(|(_, drawn)| match drawn {
-                Drawn::Ready(image) => Some(image),
+                Drawn::Ready(image, _) => Some(image),
                 _ => None,
             })
             .collect()
@@ -81,11 +121,40 @@ impl Drawings {
             .count()
     }
 
-    /// The image of the key, once drawn.
-    pub(super) fn ready(&self, key: &DrawingKey) -> Option<&Arc<RenderImage>> {
+    /// The image of the key and its nodes, once drawn.
+    pub(super) fn ready(&self, key: &DrawingKey) -> Option<(&Arc<RenderImage>, &Nodes)> {
         match self.drawn.get(key) {
-            Some(Drawn::Ready(image)) => Some(image),
+            Some(Drawn::Ready(image, nodes)) => Some((image, nodes)),
             _ => None,
+        }
+    }
+
+    /// The zoom, pan and focused node of the diagram.
+    pub(super) fn view(&self, diagram: &DiagramId) -> DiagramView {
+        self.views.get(diagram).copied().unwrap_or_default()
+    }
+
+    fn view_mut(&mut self, diagram: &DiagramId) -> &mut DiagramView {
+        self.views.entry(diagram.clone()).or_default()
+    }
+
+    /// Notes the drawn diagram the caret is on; leaving it lets go of its focused node.
+    pub(super) fn set_at_caret(&mut self, diagram: Option<DiagramId>) {
+        if self.at_caret == diagram {
+            return;
+        }
+        if let Some(focused) = self.focused.take() {
+            self.view_mut(&focused).node = None;
+        }
+        self.at_caret = diagram;
+    }
+
+    /// The key context the drawings add to the transcript's: on a diagram, or on one of its nodes.
+    pub(super) fn key_context(&self) -> Option<&'static str> {
+        if self.focused.is_some() {
+            Some(NODE_CONTEXT)
+        } else {
+            self.at_caret.as_ref().map(|_| DIAGRAM_CONTEXT)
         }
     }
 
@@ -139,15 +208,16 @@ impl ThreadView {
                     .background_spawn(async move {
                         // A source the renderers choke on is shown as code, not a crash.
                         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            drawing::svg(&job, &theme)
-                                .and_then(|svg| drawing::rasterize(&renderer, &svg))
+                            let svg = drawing::svg(&job, &theme)?;
+                            let image = drawing::rasterize(&renderer, &svg)?;
+                            Ok((image, drawing::nodes(&svg).into()))
                         }))
                         .unwrap_or_else(|_| Err("the renderer panicked".to_owned()))
                     })
                     .await;
                 this.update_in(cx, |this, window, cx| {
                     let drawn = match drawn {
-                        Ok(image) => Drawn::Ready(image),
+                        Ok((image, nodes)) => Drawn::Ready(image, nodes),
                         Err(error) => {
                             tracing::debug!(%error, kind = ?key.kind, "a drawing did not render");
                             Drawn::Failed
@@ -196,6 +266,137 @@ impl ThreadView {
         }
     }
 
+    /// Notes the drawn diagram the caret is on, in the transcript above the draft and with nothing
+    /// selected, as the reference's `MermaidDiagram` context.
+    pub(super) fn note_diagram_at_caret(
+        &mut self,
+        text: &str,
+        plan: &Preview,
+        caret: Option<usize>,
+        draft_start: usize,
+    ) {
+        let mut occurrences = HashMap::new();
+        let mut at_caret = None;
+        for block in &plan.code_blocks {
+            if !drawing::is_mermaid(&block.language) {
+                continue;
+            }
+            let source = &text[block.code.clone()];
+            let occurrence = occurrences.entry(source).or_insert(0);
+            let key = DrawingKey {
+                kind: DrawingKind::Mermaid,
+                source: source.to_owned(),
+            };
+            if let Some(caret) = caret
+                && caret < draft_start
+                && block.lines.start <= caret
+                && caret <= block.lines.end
+                && self.drawings.ready(&key).is_some()
+                && !self.drawings.shows_source(source, *occurrence)
+            {
+                at_caret = Some((key.source, *occurrence));
+            }
+            *occurrence += 1;
+        }
+        self.drawings.set_at_caret(at_caret);
+    }
+
+    /// The keys of the diagram at the caret and of its nodes (#176).
+    pub(super) fn with_diagram_actions(element: Div, cx: &Context<Self>) -> Div {
+        element
+            .on_action(cx.listener(|this, _: &FocusMermaidDiagram, _, cx| this.focus_diagram(cx)))
+            .on_action(cx.listener(|this, _: &NextMermaidNode, _, cx| this.step_node(true, cx)))
+            .on_action(cx.listener(|this, _: &PreviousMermaidNode, _, cx| {
+                this.step_node(false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ExitMermaidDiagram, _, cx| this.exit_diagram(cx)))
+    }
+
+    /// ↩ on a diagram: focuses its first node.
+    pub(super) fn focus_diagram(&mut self, cx: &mut Context<Self>) {
+        let Some(diagram) = self.drawings.at_caret.clone() else {
+            cx.propagate();
+            return;
+        };
+        if self.diagram_nodes(&diagram) > 0 {
+            self.drawings.view_mut(&diagram).node = Some(0);
+            self.drawings.focused = Some(diagram);
+            self.repaint_drawings(cx);
+        }
+    }
+
+    /// ⇥ and ⇧⇥ on a node: focuses the next or the previous one, around the diagram.
+    pub(super) fn step_node(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Some(diagram) = self.drawings.focused.clone() else {
+            cx.propagate();
+            return;
+        };
+        let count = self.diagram_nodes(&diagram);
+        let view = self.drawings.view_mut(&diagram);
+        let node = view.node.unwrap_or(0);
+        view.node = Some(if forward {
+            (node + 1) % count
+        } else {
+            (node + count - 1) % count
+        });
+        self.repaint_drawings(cx);
+    }
+
+    /// ⎋ on a node: back to the diagram, with no node focused.
+    pub(super) fn exit_diagram(&mut self, cx: &mut Context<Self>) {
+        let Some(diagram) = self.drawings.focused.take() else {
+            cx.propagate();
+            return;
+        };
+        self.drawings.view_mut(&diagram).node = None;
+        self.repaint_drawings(cx);
+    }
+
+    fn diagram_nodes(&self, diagram: &DiagramId) -> usize {
+        let key = DrawingKey {
+            kind: DrawingKind::Mermaid,
+            source: diagram.0.clone(),
+        };
+        self.drawings
+            .ready(&key)
+            .map_or(0, |(_, nodes)| nodes.len())
+    }
+
+    /// Zooms the diagram by the factor around the point, from its frame's center.
+    fn zoom_diagram(&mut self, diagram: &DiagramId, factor: f32, around: Point<f32>, laid: Laid) {
+        self.drawings
+            .view_mut(diagram)
+            .pan_zoom
+            .zoom_by(factor, around, laid.frame, laid.image);
+    }
+
+    /// Pans the diagram by where the pointer went since the drag's last move.
+    fn drag_diagram(
+        &mut self,
+        diagram: &DiagramId,
+        to: Point<Pixels>,
+        laid: Laid,
+        cx: &mut Context<Self>,
+    ) {
+        let view = self.drawings.view_mut(diagram);
+        let Some(from) = view.drag.replace(to) else {
+            return;
+        };
+        let distance = to - from;
+        view.pan_zoom.pan_by(
+            point(f32::from(distance.x), f32::from(distance.y)),
+            laid.frame,
+            laid.image,
+        );
+        self.repaint_drawings(cx);
+    }
+
+    /// The frames read the drawings' state as they draw, so the editor draws them again.
+    fn repaint_drawings(&self, cx: &mut Context<Self>) {
+        self.editor.update(cx, |_, cx| cx.notify());
+        cx.notify();
+    }
+
     /// The block of a diagram or a formula once it is drawn; before that, or when it does not
     /// draw, the caller shows it as code. `occurrences` counts the drawings of each kind, for
     /// their selectors.
@@ -212,11 +413,12 @@ impl ThreadView {
             kind,
             source: source.to_owned(),
         };
-        let image = self.drawings.ready(&key)?;
+        let (image, nodes) = self.drawings.ready(&key)?;
         let occurrence = occurrences.entry(kind).or_insert(0);
         let block = BlockKind::Drawing(ShownDrawing {
             kind,
             image: image.clone(),
+            nodes: nodes.clone(),
             showing_source: kind == DrawingKind::Mermaid
                 && self.drawings.shows_source(source, source_occurrence),
             source: key.source,
@@ -235,6 +437,8 @@ impl ThreadView {
 pub(super) struct ShownDrawing {
     kind: DrawingKind,
     image: Arc<RenderImage>,
+    /// The boxes of a diagram's nodes, as fractions of the image.
+    nodes: Nodes,
     /// Whether a diagram shows its source, under the "Source" tab.
     showing_source: bool,
     source: String,
@@ -272,16 +476,96 @@ pub(super) fn drawing_keys(text: &str, plan: &Preview) -> HashSet<DrawingKey> {
     diagrams.chain(formulas).collect()
 }
 
-/// A drawn diagram or formula. A diagram has the reference's "Preview" and "Source" tabs.
+/// A drawn diagram or formula. A diagram sits in its frame, with the reference's "Preview" and
+/// "Source" tabs and its controls (#176).
 pub(super) fn render_drawing(shown: &ShownDrawing, cx: &mut BlockContext) -> AnyElement {
+    match shown.kind {
+        DrawingKind::Math => render_formula(shown, cx),
+        DrawingKind::Mermaid => render_diagram(shown, cx),
+    }
+}
+
+fn render_formula(shown: &ShownDrawing, cx: &BlockContext) -> AnyElement {
+    let gutter = cx.margins.gutter.full_width();
+    let right = cx.window.rem_size();
+    let size = drawing::display_size(&shown.image, (cx.max_width - gutter - right).max(px(1.)));
+    div()
+        .pl(gutter)
+        .pr(right)
+        .py(cx.line_height / 4.)
+        .child(
+            img(shown.image.clone())
+                .debug_selector({
+                    let selector = shown.selector("math-formula");
+                    move || selector
+                })
+                .w(size.width)
+                .h(size.height),
+        )
+        .into_any_element()
+}
+
+/// The sizes of a diagram's frame: the area under its header, and the diagram unscaled.
+#[derive(Clone, Copy, Debug)]
+struct Laid {
+    frame: Size<f32>,
+    image: Size<f32>,
+}
+
+fn render_diagram(shown: &ShownDrawing, cx: &mut BlockContext) -> AnyElement {
     let line_height = cx.line_height;
     let gutter = cx.margins.gutter.full_width();
     let right = cx.window.rem_size();
+    // The frame's border takes a pixel on each side.
+    let inside = (cx.max_width - gutter - right - px(2.)).max(px(1.));
+    let frame = size(
+        f32::from(inside),
+        FRAME_SHARE * f32::from(cx.window.viewport_size().height),
+    );
+    let room = |side: f32| px((2.0f32.mul_add(-FRAME_PADDING, side)).max(1.));
+    let image = drawing::fit_size(&shown.image, size(room(frame.width), room(frame.height)));
+    let laid = Laid {
+        frame,
+        image: size(f32::from(image.width), f32::from(image.height)),
+    };
+    let diagram = (shown.source.clone(), shown.source_occurrence);
+    let state = shown
+        .view
+        .upgrade()
+        .map(|view| view.read(cx).drawings.view(&diagram))
+        .unwrap_or_default();
+    let body = if shown.showing_source {
+        render_source(shown, line_height)
+    } else {
+        render_preview(shown, &diagram, state, laid)
+    };
+    div()
+        .pl(gutter)
+        .pr(right)
+        .py(line_height / 4.)
+        .child(
+            v_flex()
+                .debug_selector({
+                    let selector = shown.selector("mermaid-frame");
+                    move || selector
+                })
+                .w(px(laid.frame.width + 2.))
+                .overflow_hidden()
+                .rounded_md()
+                .border_1()
+                .border_color(color(style::BORDER))
+                .bg(color(style::DIAGRAM_BACKGROUND))
+                .child(render_header(shown, &diagram, state, laid))
+                .child(body),
+        )
+        .into_any_element()
+}
+
+/// The tabs on the left and the controls on the right, as the reference's.
+fn render_header(shown: &ShownDrawing, diagram: &DiagramId, state: DiagramView, laid: Laid) -> Div {
     let tab = |label: &'static str, source: bool| {
         let view = shown.view.clone();
-        let diagram = shown.source.clone();
-        let occurrence = shown.source_occurrence;
-        let selected = shown.showing_source == source;
+        let diagram = diagram.clone();
         let name = if source {
             "mermaid-source-tab"
         } else {
@@ -299,67 +583,259 @@ pub(super) fn render_drawing(shown: &ShownDrawing, cx: &mut BlockContext) -> Any
                 )
                 .label_size(LabelSize::Small)
                 .size(ButtonSize::Compact)
-                .toggle_state(selected)
+                .toggle_state(shown.showing_source == source)
                 .on_click(move |_, window, cx| {
                     view.update(cx, |view, cx| {
                         view.show_drawing_occurrence_source(
-                            &diagram, occurrence, source, window, cx,
+                            &diagram.0, diagram.1, source, window, cx,
                         );
                     })
                     .ok();
                 }),
             )
     };
-    let body = if shown.showing_source {
-        div()
-            .debug_selector({
-                let selector = shown.selector("mermaid-source");
-                move || selector
-            })
-            .w_full()
-            .flex_1()
-            .px_3()
-            .py(line_height / 4.)
-            .overflow_hidden()
-            .rounded_md()
-            .border_1()
-            .border_color(color(style::BORDER))
-            .bg(color(style::CODE_BACKGROUND))
-            .font_family(CODE_FONT)
-            .text_size(px(CODE_FONT_SIZE))
-            .line_height(line_height)
-            .text_color(color(style::TEXT))
-            .child(StyledText::new(shown.source.clone()).with_highlights(shown.highlights.clone()))
-            .into_any_element()
-    } else {
-        let size = drawing::display_size(&shown.image, (cx.max_width - gutter - right).max(px(1.)));
-        let name = match shown.kind {
-            DrawingKind::Mermaid => "mermaid-diagram",
-            DrawingKind::Math => "math-formula",
+    h_flex()
+        .justify_between()
+        .px_1()
+        .py_0p5()
+        .child(
+            h_flex()
+                .gap_0p5()
+                .child(tab("Preview", false))
+                .child(tab("Source", true)),
+        )
+        .child(render_controls(shown, diagram, state, laid))
+}
+
+/// "Fit to View" once the diagram moved, "+" and "−" over its preview, and "Copy Source".
+fn render_controls(
+    shown: &ShownDrawing,
+    diagram: &DiagramId,
+    state: DiagramView,
+    laid: Laid,
+) -> Div {
+    let control = |name: &'static str, icon: IconName, tooltip: &'static str| {
+        let button = IconButton::new(
+            ElementId::Name(format!("{name}-{}", shown.occurrence).into()),
+            icon,
+        )
+        .icon_size(IconSize::Small)
+        .icon_color(Color::Muted);
+        let button = if matches!(name, "mermaid-zoom-in" | "mermaid-zoom-out") {
+            button.tooltip(move |_, cx| Tooltip::with_meta(tooltip, None, scroll_hint(), cx))
+        } else {
+            button.tooltip(Tooltip::text(tooltip))
         };
-        img(shown.image.clone())
-            .debug_selector({
+        (
+            div().debug_selector({
                 let selector = shown.selector(name);
                 move || selector
-            })
-            .w(size.width)
-            .h(size.height)
-            .into_any_element()
+            }),
+            button,
+        )
     };
-    v_flex()
-        .pl(gutter)
-        .pr(right)
-        .when(shown.kind == DrawingKind::Mermaid, |this| {
-            this.child(
-                h_flex()
-                    .h(line_height)
-                    .gap_0p5()
-                    .child(tab("Preview", false))
-                    .child(tab("Source", true)),
-            )
+    let update = |change: fn(&mut ThreadView, &DiagramId, Laid)| {
+        let view = shown.view.clone();
+        let diagram = diagram.clone();
+        move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+            view.update(cx, |view, cx| {
+                change(view, &diagram, laid);
+                view.repaint_drawings(cx);
+            })
+            .ok();
+        }
+    };
+    let mut controls = h_flex().gap_0p5();
+    if !shown.showing_source {
+        if !state.pan_zoom.is_default() {
+            let (slot, button) = control("mermaid-reset", IconName::Crosshair, "Fit to View");
+            controls = controls.child(slot.child(button.on_click(update(|view, diagram, _| {
+                view.drawings.view_mut(diagram).pan_zoom = PanZoom::default();
+            }))));
+        }
+        let (slot, button) = control("mermaid-zoom-in", IconName::Plus, "Zoom In");
+        controls = controls.child(slot.child(button.on_click(update(|view, diagram, laid| {
+            view.zoom_diagram(diagram, ZOOM_IN, Point::default(), laid);
+        }))));
+        let (slot, button) = control("mermaid-zoom-out", IconName::Dash, "Zoom Out");
+        controls = controls.child(slot.child(button.on_click(update(|view, diagram, laid| {
+            view.zoom_diagram(diagram, ZOOM_OUT, Point::default(), laid);
+        }))));
+    }
+    let source = shown.source.clone();
+    let (slot, button) = control("mermaid-copy-source", IconName::Copy, "Copy Source");
+    controls = controls.child(slot.child(button.on_click(move |_, _, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string(drawing::fenced_source(&source)));
+    })));
+    controls
+}
+
+/// The meta of the zoom buttons' tooltips, as the reference's.
+const fn scroll_hint() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Holding ⌘ and scrolling also zooms"
+    } else {
+        "Holding Ctrl and scrolling also zooms"
+    }
+}
+
+fn render_source(shown: &ShownDrawing, line_height: Pixels) -> AnyElement {
+    div()
+        .debug_selector({
+            let selector = shown.selector("mermaid-source");
+            move || selector
         })
-        .child(div().py(line_height / 4.).child(body))
+        .w_full()
+        .px_3()
+        .py(line_height / 4.)
+        .overflow_hidden()
+        .font_family(CODE_FONT)
+        .text_size(px(CODE_FONT_SIZE))
+        .line_height(line_height)
+        .text_color(color(style::TEXT))
+        .child(StyledText::new(shown.source.clone()).with_highlights(shown.highlights.clone()))
         .into_any_element()
+}
+
+/// The diagram in the frame, scaled and moved by its zoom and pan, or centered on its focused
+/// node with a ring around it. A drag pans it and ⌘-scroll zooms it at the pointer.
+fn render_preview(
+    shown: &ShownDrawing,
+    diagram: &DiagramId,
+    state: DiagramView,
+    laid: Laid,
+) -> AnyElement {
+    let node = state.node.and_then(|node| shown.nodes.get(node).copied());
+    let pan_zoom = node.map_or(state.pan_zoom, |node| {
+        state.pan_zoom.centered_on(point(
+            (node.center().x - 0.5) * laid.image.width,
+            (node.center().y - 0.5) * laid.image.height,
+        ))
+    });
+    let at = pan_zoom.image_bounds(laid.frame, laid.image);
+    let ring = node.map(|node| {
+        let corner = at.origin
+            + point(
+                node.origin.x * at.size.width,
+                node.origin.y * at.size.height,
+            );
+        Bounds::new(
+            corner,
+            size(
+                node.size.width * at.size.width,
+                node.size.height * at.size.height,
+            ),
+        )
+    });
+    let body = Rc::new(Cell::new(Bounds::<Pixels>::default()));
+    let frame = div()
+        .debug_selector({
+            let selector = shown.selector("mermaid-body");
+            move || selector
+        })
+        .relative()
+        .w(px(laid.frame.width))
+        .h(px(laid.frame.height))
+        .overflow_hidden()
+        .child(
+            canvas(
+                {
+                    let body = body.clone();
+                    move |bounds, _, _| body.set(bounds)
+                },
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .size_full(),
+        )
+        .child(
+            img(shown.image.clone())
+                .debug_selector({
+                    let selector = shown.selector("mermaid-diagram");
+                    move || selector
+                })
+                .absolute()
+                .left(px(at.origin.x))
+                .top(px(at.origin.y))
+                .w(px(at.size.width))
+                .h(px(at.size.height)),
+        )
+        .when_some(ring, |this, ring| {
+            this.child(
+                div()
+                    .debug_selector(|| "mermaid-node-focus".to_owned())
+                    .absolute()
+                    .left(px(ring.origin.x - 2.))
+                    .top(px(ring.origin.y - 2.))
+                    .w(px(ring.size.width + 4.))
+                    .h(px(ring.size.height + 4.))
+                    .rounded_sm()
+                    .border_2()
+                    .border_color(color(style::ACCENT)),
+            )
+        });
+    with_pointer(frame, &shown.view, diagram, laid, body).into_any_element()
+}
+
+/// A drag pans the diagram, and ⌘-scroll zooms it at the pointer.
+fn with_pointer(
+    frame: Div,
+    view: &WeakEntity<ThreadView>,
+    diagram: &DiagramId,
+    laid: Laid,
+    body: Rc<Cell<Bounds<Pixels>>>,
+) -> Div {
+    let view = view.clone();
+    frame
+        .on_mouse_down(MouseButton::Left, {
+            let view = view.clone();
+            let diagram = diagram.clone();
+            move |event, _, cx| {
+                cx.stop_propagation();
+                view.update(cx, |view, _| {
+                    view.drawings.view_mut(&diagram).drag = Some(event.position);
+                })
+                .ok();
+            }
+        })
+        .on_mouse_move({
+            let view = view.clone();
+            let diagram = diagram.clone();
+            move |event, _, cx| {
+                if event.pressed_button == Some(MouseButton::Left) {
+                    view.update(cx, |view, cx| {
+                        view.drag_diagram(&diagram, event.position, laid, cx);
+                    })
+                    .ok();
+                }
+            }
+        })
+        .on_mouse_up(MouseButton::Left, {
+            let view = view.clone();
+            let diagram = diagram.clone();
+            move |_, _, cx| {
+                view.update(cx, |view, _| view.drawings.view_mut(&diagram).drag = None)
+                    .ok();
+            }
+        })
+        .on_scroll({
+            let diagram = diagram.clone();
+            move |event, _, cx| {
+                if !event.modifiers.secondary(cx) {
+                    return;
+                }
+                cx.stop_propagation();
+                let delta = f32::from(event.delta.pixel_delta(px(16.)).y);
+                let factor = SCROLL_ZOOM.mul_add(delta, 1.0).max(0.1);
+                let from = event.position - body.get().center();
+                let around = point(f32::from(from.x), f32::from(from.y));
+                view.update(cx, |view, cx| {
+                    view.zoom_diagram(&diagram, factor, around, laid);
+                    view.repaint_drawings(cx);
+                })
+                .ok();
+            }
+        })
 }
 
 #[cfg(test)]

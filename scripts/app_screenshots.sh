@@ -56,7 +56,9 @@
 # what the parent sent it and the composer closed, and the filter menu as print 25 (#172): its rows
 # with the choice in effect, the Sort by submenu and the Projects submenu, and the agent's
 # background commands (#175): "Received a terminal update" unfolded in the transcript with the
-# sidebar's icon, and the composer bar's menu with the command spawned by the agent, from
+# sidebar's icon, and the composer bar's menu with the command spawned by the agent, and the
+# Mermaid frame (#176): a flowchart as the print of 28/11 with its tabs and controls, and its
+# second node focused with ↩ and ⇥, from
 # sample data in a temporary instance (never
 # ~/.trama). The request comes from a turn on a local
 # fake provider, with no network.

@@ -37,7 +37,7 @@ use crate::composer_settings::{self, ComposerSettings};
 use crate::drawing::{self, DrawingKind};
 use crate::highlight;
 use crate::markdown::{
-    Preview, caret_line, checkout_file_url, is_web_link, link_at, preview_sections,
+    Preview, caret_line, checkout_file_url, is_web_link, link_at, preview_document,
 };
 use crate::request_form::RequestForm;
 use crate::style::{self, color};
@@ -187,8 +187,9 @@ pub struct ThreadView {
     drawings: Drawings,
     paste_attachment_chars: usize,
     blocks: Vec<CustomBlockId>,
-    /// The text and caret line of the last markdown pass, so a pass runs only on a change.
-    rendered: Option<(String, usize)>,
+    /// The text, the caret line and whether text was selected at the last markdown pass, so a
+    /// pass runs only on a change.
+    rendered: Option<(String, usize, bool)>,
     link_press: Option<gpui::Point<gpui::Pixels>>,
     settings_file: PathBuf,
     send_with_modifier: bool,
@@ -798,28 +799,26 @@ impl ThreadView {
     fn render_markdown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let snapshot = self.editor.read(cx).buffer().read(cx).snapshot(cx);
         let text = snapshot.text();
-        let caret = self
-            .editor
-            .read(cx)
-            .selections
-            .newest_anchor()
-            .head()
-            .to_offset(&snapshot)
-            .0;
+        let selection = *self.editor.read(cx).selections.newest_anchor();
+        let caret = selection.head().to_offset(&snapshot).0;
+        let selected = selection.tail().to_offset(&snapshot).0 != caret;
         let line = caret_line(&text, caret);
         if self
             .rendered
             .as_ref()
-            .is_some_and(|(last, previous_line)| *last == text && *previous_line == line)
+            .is_some_and(|(last, previous_line, was_selected)| {
+                *last == text && *previous_line == line && *was_selected == selected
+            })
         {
             return;
         }
         let draft_start = text.len() - self.draft.read(cx).len();
         let document = self.shown(cx);
-        let plan = preview_sections(
+        let plan = preview_document(
             &text,
             caret,
             markdown_sections(&document, draft_start..text.len()),
+            draft_start..text.len(),
         );
         let missing = plan
             .images
@@ -829,6 +828,7 @@ impl ThreadView {
             .collect();
         self.load_images(missing, window, cx);
         self.draw(drawing_keys(&text, &plan), window, cx);
+        self.note_diagram_at_caret(&text, &plan, (!selected).then_some(caret), draft_start);
         let blocks = self.blocks(&document, &text, &plan, draft_start, cx);
         let old_blocks = std::mem::take(&mut self.blocks);
         let muted = document.muted;
@@ -837,7 +837,7 @@ impl ThreadView {
         });
         self.blocks = blocks;
         self.terminals.set_blocks(terminals);
-        self.rendered = Some((text, line));
+        self.rendered = Some((text, line, selected));
     }
 
     fn open_link(&self, cx: &mut Context<Self>) {
@@ -2142,8 +2142,11 @@ impl Render for ThreadView {
         if self.picker_takes_keys(cx) {
             context.add(prefixes::PICKER_CONTEXT);
         }
+        if let Some(diagram) = self.drawings.key_context() {
+            context.add(diagram);
+        }
         let view = Self::with_selector_actions(Self::with_picker_actions(v_flex(), cx), cx);
-        let view = Self::with_vim_search_actions(view, cx)
+        let view = Self::with_diagram_actions(Self::with_vim_search_actions(view, cx), cx)
             .key_context(context)
             .on_action(cx.listener(|this, _: &SendMessage, window, cx| this.send(window, cx)))
             .on_action(cx.listener(|this, _: &SendMessageToFork, window, cx| {

@@ -75,7 +75,7 @@ use trama_db::Db;
 use trama_runtime::{Instance, Options, Prompt};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 84] = [
+const SCREENS: [&str; 86] = [
     "empty-state",
     "user-menu",
     "thread",
@@ -136,6 +136,8 @@ const SCREENS: [&str; 84] = [
     "drawing",
     "drawing-source",
     "drawing-invalid",
+    "mermaid-frame",
+    "mermaid-node",
     "highlights-empty",
     "highlight-menu",
     "highlight-note",
@@ -1571,8 +1573,40 @@ fn drawing_screens(
         settled(window, cx, "So it stays code.")
     })?;
     save(cx, window, &out.join("drawing-invalid.png"))?;
+    server.reply(answer(&format!(
+        "Mermaid diagram — flowchart TD with few nodes:\n\n```mermaid\n{FLOWCHART}\n```\n\nKeep \
+         labels quoted."
+    )));
+    prompt("Draw the turn loop")?;
+    wait(cx, window, |window, cx| {
+        settled(window, cx, "labels quoted.")
+    })?;
+    // The caret on the diagram, with the frame at the top of the view (#176).
+    window.update(cx, |window, native, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| {
+                let text = view.transcript_text(cx);
+                if let Some(fence) = text.rfind("```mermaid") {
+                    view.select_transcript(fence..fence, native, cx);
+                }
+                view.editor().update(cx, |editor, cx| {
+                    editor.request_autoscroll(editor::scroll::Autoscroll::top_relative(2.), cx);
+                });
+            });
+        }
+    })?;
+    cx.run_until_parked();
+    save(cx, window, &out.join("mermaid-frame.png"))?;
+    // ↩ to its first node and ⇥ to the next.
+    cx.simulate_keystrokes(window.into(), "enter tab");
+    cx.run_until_parked();
+    save(cx, window, &out.join("mermaid-node.png"))?;
+    cx.simulate_keystrokes(window.into(), "escape");
     Ok(())
 }
+
+/// A flowchart like the one in the reference's print of 28/11 (#176).
+const FLOWCHART: &str = "flowchart TD\n  P[\"prompt do usuário\"] --> Q[\"prompt_submit / queue                          (trama-db)\"]\n  Q --> O[\"owner: loop de turnos\"]\n  O --> T[\"provider_turn:                          prepara round\"]\n  T --> C[\"Compactor: jev / nativo / resumo\"]\n  T -->                          R[\"Round: stream + tool calls\"]\n  R --> L[\"trama-llm: SSE/WS por                          provider\"]\n  R --> B[\"tool_batch: ferramentas em paralelo\"]\n  B --> R\n                           R --> S[\"recorder: grava no SQLite\"]";
 
 /// The screenshots of the Destaques (#149): the drawer with the empty Highlights panel, the
 /// transcript's menu over a selection, the note of a new highlight, the panel with the thread's

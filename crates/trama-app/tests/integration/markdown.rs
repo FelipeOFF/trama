@@ -1,6 +1,6 @@
 use trama_app::markdown::{
     Decoration, RenderedCode, RenderedHeading, RenderedMath, RenderedTable, checkout_file_url,
-    decorations, preview, preview_outside, preview_sections, web_link_at,
+    decorations, preview, preview_document, preview_outside, preview_sections, web_link_at,
 };
 
 #[test]
@@ -364,4 +364,22 @@ fn a_formula_away_from_the_caret_is_rendered_and_under_it_shows_its_source() {
         }]
     );
     assert!(preview(text, 3).formulas.is_empty());
+}
+
+#[test]
+fn a_diagram_above_the_draft_stays_drawn_with_the_caret_on_it_and_one_in_the_draft_shows_code() {
+    let history = "```mermaid\nflowchart LR\n  A --> B\n```";
+    let text = format!("{history}\n\n```mermaid\nflowchart LR\n  C --> D\n```");
+    let draft = history.len() + 2;
+    let sections = [0..history.len(), draft..text.len()];
+
+    let on_history = preview_document(&text, 0, sections.clone(), draft..text.len());
+    assert_eq!(on_history.code_blocks.len(), 2);
+    assert_eq!(on_history.code_blocks[0].lines, 0..history.len());
+    assert!(on_history.code.is_empty());
+
+    let on_draft = preview_document(&text, text.len(), sections, draft..text.len());
+    assert_eq!(on_draft.code_blocks.len(), 1);
+    assert_eq!(on_draft.code_blocks[0].lines, 0..history.len());
+    assert_eq!(on_draft.code.len(), 1);
 }

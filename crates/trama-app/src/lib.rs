@@ -112,6 +112,19 @@ mod app_actions {
         ]
     );
     gpui::actions!(
+        markdown,
+        [
+            /// Moves from the diagram at the caret to its first node (#176).
+            FocusMermaidDiagram,
+            /// Focuses the next node of the diagram.
+            NextMermaidNode,
+            /// Focuses the previous node of the diagram.
+            PreviousMermaidNode,
+            /// Leaves the diagram's nodes.
+            ExitMermaidDiagram,
+        ]
+    );
+    gpui::actions!(
         thread_view,
         [
             /// Sends the draft: it opens a turn or enters the queue of the one running.
@@ -163,13 +176,14 @@ mod app_actions {
 }
 use app_actions::OpenLinkAtCursor;
 pub use app_actions::{
-    AddProject, CancelGeneration, HighlightSelection, HighlightSelectionWithNote,
-    MarkAllInboxNotificationsRead, MentionPickerCancel, MentionPickerConfirm,
-    MentionPickerConfirmAndSend, MentionPickerInvoke, MentionPickerNext, MentionPickerPrev,
-    NewEmptyThread, OpenInboxNotification, OpenInteractiveShell, OpenKeymap, OpenSettings,
-    OpenSubagentAsPrimary, Quit, ResetForkIntroduction, SendMessage, SendMessageToFork,
-    ShowAllInboxNotifications, ShowUnreadInboxNotifications, ToggleHighlightsPanel, ToggleInbox,
-    ToggleRightSidebar, ToggleSidebar,
+    AddProject, CancelGeneration, ExitMermaidDiagram, FocusMermaidDiagram, HighlightSelection,
+    HighlightSelectionWithNote, MarkAllInboxNotificationsRead, MentionPickerCancel,
+    MentionPickerConfirm, MentionPickerConfirmAndSend, MentionPickerInvoke, MentionPickerNext,
+    MentionPickerPrev, NewEmptyThread, NextMermaidNode, OpenInboxNotification,
+    OpenInteractiveShell, OpenKeymap, OpenSettings, OpenSubagentAsPrimary, PreviousMermaidNode,
+    Quit, ResetForkIntroduction, SendMessage, SendMessageToFork, ShowAllInboxNotifications,
+    ShowUnreadInboxNotifications, ToggleHighlightsPanel, ToggleInbox, ToggleRightSidebar,
+    ToggleSidebar,
 };
 use app_actions::{
     ComposerNextMatch, ComposerPreviousMatch, ComposerSearch, ComposerSearchBackward,
@@ -247,6 +261,20 @@ pub(crate) fn bind_keys(vim: bool, cx: &mut App) {
         KeyBinding::new("down", menu::SelectNext, Some("SearchMenu > Editor")),
         KeyBinding::new("enter", menu::Confirm, Some("SearchMenu > Editor")),
         KeyBinding::new("escape", menu::Cancel, Some("SearchMenu > Editor")),
+        // The diagram at the caret (#176), as the reference's `MermaidDiagram` and `MermaidNode`
+        // contexts: after the send keys and ⎋'s cancel, so they win on a diagram.
+        KeyBinding::new(
+            "enter",
+            FocusMermaidDiagram,
+            Some("MermaidDiagram > Editor"),
+        ),
+        KeyBinding::new("tab", NextMermaidNode, Some("MermaidNode > Editor")),
+        KeyBinding::new(
+            "shift-tab",
+            PreviousMermaidNode,
+            Some("MermaidNode > Editor"),
+        ),
+        KeyBinding::new("escape", ExitMermaidDiagram, Some("MermaidNode > Editor")),
     ]);
     cx.clear_key_bindings();
     cx.bind_keys(bindings);
