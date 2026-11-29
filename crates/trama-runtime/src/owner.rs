@@ -70,17 +70,18 @@ pub async fn run(
 ) -> Result<TurnOutcome, RuntimeError> {
     let ended = runtime.clone();
     let mut current = (turn.thread_id, turn.id);
+    let first = turn.id;
     let outcome = turns(runtime, turn, prepared, cancel, events, &mut current).await;
     // The last turn ends here, with its outcome or with the error that stopped it.
     crate::instance_events::turn_ended(&ended.inner, current.0, current.1).await;
     if let Ok(outcome) = &outcome {
         ended.summarize_turn(&outcome.turn);
-        // A command that ended after the last round wakes the thread again, unless the person
-        // stopped the turn (#175).
-        if outcome.turn.state != trama_core::TurnState::Cancelled {
-            ended.inner.terminals.wake(current.0);
-        }
     }
+    ended.inner.woken.finish(current.0, first);
+    let wake = outcome
+        .as_ref()
+        .is_ok_and(|outcome| outcome.turn.state != trama_core::TurnState::Cancelled);
+    ended.inner.terminals.turn_finished(current.0, first, wake);
     outcome
 }
 

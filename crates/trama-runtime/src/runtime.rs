@@ -881,6 +881,7 @@ impl Runtime {
     ) -> TurnHandle {
         let cancel = TurnCancellation::new(turn.id);
         let (thread, id) = (turn.thread_id, turn.id);
+        self.inner.terminals.turn_started(thread, id);
         let task = tokio::spawn(owner::run(
             self.clone(),
             turn,
@@ -1011,7 +1012,7 @@ impl Runtime {
         &self,
         thread: ThreadId,
         content: Vec<ContentBlock>,
-    ) -> Result<Sent, RuntimeError> {
+    ) -> Result<(), RuntimeError> {
         let found = self.find(thread, true).await?;
         let redactions = refresh_redaction(&self.inner, found.checkout).await?;
         crate::redaction::CURRENT
@@ -1027,7 +1028,7 @@ impl Runtime {
         thread: ThreadId,
         content: Vec<ContentBlock>,
         found: Found,
-    ) -> Result<Sent, RuntimeError> {
+    ) -> Result<(), RuntimeError> {
         let events = mpsc::unbounded_channel();
         self.recovered(&found, &events.0).await;
         let (model, prepared, switched) =
@@ -1039,10 +1040,18 @@ impl Runtime {
         let turn = match (submitted, found.adopted) {
             (Submitted::Started { turn, .. }, _) => *turn,
             (Submitted::Queued(_), Some(adopted)) => adopted,
-            (Submitted::Queued(queued), None) => return Ok(Sent::Queued(queued)),
+            (Submitted::Queued(_), None) => return Ok(()),
         };
-        let prepared = self.ready(&turn, prepared, found.place).await?;
-        Ok(Sent::Started(self.spawn_with(turn, prepared, events)))
+        match self.ready(&turn, prepared, found.place).await {
+            Ok(prepared) => self
+                .inner
+                .woken
+                .start(thread, || self.spawn_with(turn, prepared, events)),
+            Err(error) => {
+                tracing::warn!(%thread, %error, "could not run the turn with terminal notices");
+            }
+        }
+        Ok(())
     }
 
     /// The model of the turn a prompt opened, prepared already, or of the turn it adopted.

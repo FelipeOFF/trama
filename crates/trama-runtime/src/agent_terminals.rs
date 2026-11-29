@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use trama_core::{ContentBlock, Role, ThreadId};
+use trama_core::{ContentBlock, Role, ThreadId, TurnId};
 use trama_tools::terminal::{HANDLE_PREFIX, Prepared, visible};
 
 use crate::round::TurnContext;
@@ -27,7 +27,7 @@ use crate::runtime::Runtime;
 use crate::terminals::{
     AgentTerminal, AgentTerminalStatus, EndedCommand, PtyCommand, TerminalSize, Terminals,
 };
-use crate::{RuntimeError, Sent, TurnEvent, TurnHandle};
+use crate::{RuntimeError, TurnEvent, TurnHandle};
 
 /// How many background commands a thread runs at once, as the reference's.
 pub const MAX_RUNNING: usize = 10;
@@ -284,6 +284,21 @@ impl WokenTurns {
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<ThreadId, TurnHandle>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    pub(crate) fn start(&self, thread: ThreadId, spawn: impl FnOnce() -> TurnHandle) {
+        // The store can react to TurnStarted before spawn returns.
+        self.lock().insert(thread, spawn());
+    }
+
+    pub(crate) fn finish(&self, thread: ThreadId, turn: TurnId) {
+        let mut handles = self.lock();
+        if handles
+            .get(&thread)
+            .is_some_and(|handle| handle.turn() == turn)
+        {
+            handles.remove(&thread);
+        }
+    }
 }
 
 /// Listens to the agent's commands that end, and opens a turn in each idle thread with its
@@ -313,7 +328,7 @@ async fn wake(runtime: &Runtime, thread: ThreadId) {
     if !matches!(open, Ok(false)) {
         return;
     }
-    let ended = inner.terminals.take_ended(thread);
+    let ended = inner.terminals.take_idle_ended(thread);
     if ended.is_empty() {
         return;
     }
@@ -323,15 +338,9 @@ async fn wake(runtime: &Runtime, thread: ThreadId) {
             text: notification(ended),
         })
         .collect();
-    match runtime.wake_thread(thread, content).await {
-        Ok(Sent::Started(handle)) => {
-            inner.woken.lock().insert(thread, handle);
-        }
-        Ok(Sent::Queued(_)) => {}
-        Err(error) => {
-            tracing::info!(%thread, %error, "the background terminal notices opened no turn");
-            inner.terminals.restore_ended(thread, ended);
-        }
+    if let Err(error) = runtime.wake_thread(thread, content).await {
+        tracing::info!(%thread, %error, "the background terminal notices opened no turn");
+        inner.terminals.restore_ended(thread, ended);
     }
 }
 
@@ -352,24 +361,25 @@ impl Runtime {
 /// ended since the last round, in a `user` message the model reads.
 pub async fn deliver(context: &TurnContext) -> Result<(), RuntimeError> {
     let (thread, turn) = (context.turn.thread_id, context.turn.id);
-    let ended = context.inner.terminals.pending_ended(thread);
-    let Some(last) = ended.last() else {
+    let terminals = &context.inner.terminals;
+    let ended = terminals.take_ended(thread);
+    if ended.is_empty() {
         return Ok(());
-    };
+    }
     let content: Vec<ContentBlock> = ended
         .iter()
         .map(|ended| ContentBlock::Text {
             text: notification(ended),
         })
         .collect();
-    let message = context
+    let result = context
         .inner
         .db
         .write(thread, move |db, version| {
             db.append_message(turn, Role::User, content.clone(), version)
         })
-        .await?;
-    context.inner.terminals.acknowledge_ended(thread, last);
+        .await;
+    let message = result.inspect_err(|_| terminals.restore_ended(thread, ended))?;
     context.notify(TurnEvent::TerminalUpdates { message });
     Ok(())
 }
