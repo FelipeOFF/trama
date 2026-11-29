@@ -2424,6 +2424,7 @@ fn rail_screen(
         }
         if index == 1 {
             db.save_turn_summary(
+                thread,
                 turn.id,
                 "The user asked which release steps can wait, and the agent listed the tags and \
                  the build notes as the steps that can move to the next day.",

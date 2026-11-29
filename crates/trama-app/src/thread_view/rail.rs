@@ -13,6 +13,7 @@ use gpui::{
     AnyElement, ClickEvent, Context, DispatchPhase, MouseButton, ScrollDelta, ScrollEvent, Window,
     canvas,
 };
+use trama_runtime::auth::AuthTarget;
 use ui::Tooltip;
 use ui::prelude::*;
 
@@ -328,18 +329,21 @@ impl ThreadView {
             );
         }
         card = card.child(card_divider()).child(
-            card_row(sender_selector, IconName::Person)
+            card_row(sender_selector)
+                .child(crate::account::initials_avatar(person, "rail-card-avatar"))
                 .child(Label::new(person.clone()).size(LabelSize::Small).truncate()),
         );
         if let Some(details) = details {
             card = card.child(model_row(&details)).child(
-                card_row("rail-card-time".to_owned(), IconName::Clock).child(
-                    Label::new(crate::time_label::sent_label(
-                        details.sent_at,
-                        &jiff::Zoned::now(),
-                    ))
-                    .size(LabelSize::Small),
-                ),
+                card_row("rail-card-time".to_owned())
+                    .child(card_icon(IconName::Clock))
+                    .child(
+                        Label::new(crate::time_label::sent_label(
+                            details.sent_at,
+                            &jiff::Zoned::now(),
+                        ))
+                        .size(LabelSize::Small),
+                    ),
             );
         }
         let card = card
@@ -394,29 +398,35 @@ fn card_divider() -> impl IntoElement {
 }
 
 /// A line of the card with its icon.
-fn card_row(selector: String, icon: IconName) -> Div {
+fn card_row(selector: String) -> Div {
     h_flex()
         .debug_selector(move || selector)
         .gap_1p5()
         .min_w_0()
-        .child(Icon::new(icon).size(IconSize::XSmall).color(Color::Muted))
+}
+
+fn card_icon(icon: IconName) -> Icon {
+    Icon::new(icon).size(IconSize::XSmall).color(Color::Muted)
 }
 
 /// The model of the message's turn, and its provider in gray, cut with "…".
 fn model_row(details: &MessageDetails<'_>) -> impl IntoElement {
     let model = details.model;
-    let selector = format!(
-        "rail-card-model-{}-via-{}",
-        model.model_id, model.provider_id
-    );
-    card_row(selector, provider_icon(Some(&model.provider_id)))
+    let provider = match AuthTarget::parse(&model.provider_id) {
+        Some(AuthTarget::Provider(provider)) => provider.to_string(),
+        Some(AuthTarget::ClaudeAgent) => "Claude Agent".to_owned(),
+        _ => model.provider_id.clone(),
+    };
+    let selector = format!("rail-card-model-{}-via-{provider}", model.model_id);
+    card_row(selector)
+        .child(card_icon(provider_icon(Some(&model.provider_id))))
         .child(
             Label::new(model.model_id.clone())
                 .size(LabelSize::Small)
                 .truncate(),
         )
         .child(
-            Label::new(format!("via {}", model.provider_id))
+            Label::new(format!("via {provider}"))
                 .size(LabelSize::Small)
                 .color(Color::Muted)
                 .truncate(),

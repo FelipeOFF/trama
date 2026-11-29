@@ -47,7 +47,7 @@ fn a_fork_keeps_the_compactions_of_the_messages_it_copies() {
         )
         .unwrap();
     env.db
-        .save_turn_summary(turn.id, "The parser was fixed.")
+        .save_turn_summary(thread.id, turn.id, "The parser was fixed.")
         .unwrap();
     env.db.toggle_message_bookmark(thread.id, prompt).unwrap();
     let before = env.db.load_transcript(thread.id).unwrap();

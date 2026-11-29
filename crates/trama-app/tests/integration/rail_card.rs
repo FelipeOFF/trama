@@ -51,6 +51,7 @@ fn hovering_a_dash_shows_the_card_of_its_message(cx: &mut gpui::TestAppContext) 
         vec![(Role::Assistant, text("It is a Rust workspace."))],
     );
     db.save_turn_summary(
+        thread,
         turn,
         "The user asked for an analysis of the repository, and the agent described it.",
     )
@@ -76,7 +77,8 @@ fn hovering_a_dash_shows_the_card_of_its_message(cx: &mut gpui::TestAppContext) 
          described it."
             .to_owned(),
         format!("rail-card-sender-{PERSON}"),
-        "rail-card-model-claude-opus-5-5-via-anthropic".to_owned(),
+        "rail-card-avatar-FO".to_owned(),
+        "rail-card-model-claude-opus-5-5-via-Anthropic".to_owned(),
         "rail-card-time".to_owned(),
         hint("bookmark"),
         "rail-card-scroll-hint".to_owned(),
@@ -111,6 +113,29 @@ fn the_card_leaves_out_the_summary_until_the_turn_has_one(cx: &mut gpui::TestApp
 
     release.notify_one();
     until(cx, |cx| shows(cx, format!("rail-card-summary-{summary}")));
+}
+
+#[gpui::test]
+fn the_card_updates_after_another_process_saves_a_summary(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    let thread = long_thread(&env, ["First question"]);
+    let (window, cx) = env.open(cx);
+    open_thread(&window, thread, cx);
+    until(cx, |cx| shows(cx, "rail-marker-0-current".to_owned()));
+    hover(cx, "rail-marker-0-current");
+    until(cx, |cx| shows(cx, "rail-card".to_owned()));
+    assert!(!shows(cx, "rail-card-summary".to_owned()));
+
+    let mut db = database(&env);
+    let turn = db.load_transcript(thread).unwrap().turns[0].turn.id;
+    let summary = "The agent answered the first question.";
+    assert!(db.save_turn_summary(thread, turn, summary).unwrap());
+
+    until(cx, |cx| {
+        cx.executor()
+            .advance_clock(trama_app::sidebar::REREAD_INTERVAL);
+        shows(cx, format!("rail-card-summary-{summary}"))
+    });
 }
 
 #[gpui::test]
@@ -165,6 +190,36 @@ fn a_bookmark_stays_when_the_thread_opens_again(cx: &mut gpui::TestAppContext) {
     until(cx, |cx| {
         shows(cx, "rail-marker-0-current-bookmarked".to_owned())
     });
+}
+
+#[gpui::test]
+fn a_message_with_multiple_blocks_has_one_marker(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    let mut db = database(&env);
+    let thread = db
+        .create_thread(env.workspace_checkout(), Some("Queued message"))
+        .unwrap()
+        .id;
+    let mut queued = text("First block");
+    queued.extend(text("Second block"));
+    record_turn(
+        &mut db,
+        thread,
+        "First question",
+        vec![
+            (Role::Assistant, text("First answer")),
+            (Role::User, queued),
+            (Role::Assistant, text("Second answer")),
+        ],
+    );
+    drop(db);
+    let (window, cx) = env.open(cx);
+    open_thread(&window, thread, cx);
+
+    until(cx, |cx| shows(cx, "user-message-rail".to_owned()));
+    assert!(shows(cx, "rail-marker-0".to_owned()));
+    assert!(shows(cx, "rail-marker-1-current".to_owned()));
+    assert!(!shows(cx, "rail-marker-2-current".to_owned()));
 }
 
 fn alt_scroll(cx: &mut VisualTestContext, delta: ScrollDelta) {

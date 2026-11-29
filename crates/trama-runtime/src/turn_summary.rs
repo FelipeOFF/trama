@@ -142,7 +142,7 @@ async fn summarize(
     };
     let saved = inner
         .db
-        .run(move |db| db.save_turn_summary(turn, &summary))
+        .run(move |db| db.save_turn_summary(thread, turn, &summary))
         .await?;
     if saved {
         inner.events.send(InstanceEvent::ThreadChanged { thread });

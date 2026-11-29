@@ -9,10 +9,13 @@ use trama_core::{MessageId, ThreadId, TurnId};
 use crate::{Db, DbError};
 
 impl Db {
-    /// Keeps the summary of the turn in place of an earlier one. A blank summary is not kept, and
-    /// a turn that no longer exists, such as one an edit removed while the summary was asked
-    /// for, keeps nothing; both return `false`.
-    pub fn save_turn_summary(&mut self, turn: TurnId, summary: &str) -> Result<bool, DbError> {
+    /// Saves a new or changed summary for a finished turn of the thread.
+    pub fn save_turn_summary(
+        &mut self,
+        thread: ThreadId,
+        turn: TurnId,
+        summary: &str,
+    ) -> Result<bool, DbError> {
         let summary = self.redacted_text(summary.trim());
         if summary.trim().is_empty() {
             return Ok(false);
@@ -20,11 +23,21 @@ impl Db {
         self.write(|tx, clock| {
             let saved = tx.execute(
                 "INSERT INTO turn_summaries (turn_id, summary, created_at)
-                 SELECT id, ?2, ?3 FROM turns WHERE id = ?1
+                 SELECT id, ?3, ?4 FROM turns
+                 WHERE id = ?1 AND thread_id = ?2 AND finished_at IS NOT NULL
                  ON CONFLICT (turn_id) DO UPDATE SET summary = excluded.summary,
-                                                     created_at = excluded.created_at",
-                params![turn.as_bytes(), summary, clock.now().as_millis()],
+                                                     created_at = excluded.created_at
+                 WHERE turn_summaries.summary <> excluded.summary",
+                params![
+                    turn.as_bytes(),
+                    thread.as_bytes(),
+                    summary,
+                    clock.now().as_millis()
+                ],
             )?;
+            if saved == 1 {
+                note_rail_change(tx, thread)?;
+            }
             Ok(saved == 1)
         })
     }
@@ -47,9 +60,19 @@ impl Db {
                     params![message.as_bytes(), clock.now().as_millis()],
                 )?;
             }
-            Ok(())
+            note_rail_change(tx, thread)
         })
     }
+}
+
+/// The desktop polls this version for changes in other processes. Rail metadata does not affect
+/// the order of threads by activity.
+fn note_rail_change(tx: &Transaction<'_>, thread: ThreadId) -> Result<(), DbError> {
+    tx.execute(
+        "UPDATE threads SET mutation_version = mutation_version + 1 WHERE id = ?1",
+        [thread.as_bytes()],
+    )?;
+    Ok(())
 }
 
 fn check_bookmark_message(

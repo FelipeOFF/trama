@@ -792,12 +792,20 @@ impl Document {
     ) -> Self {
         let mut document = Self::default();
         let last = entries.len().checked_sub(1);
+        let mut last_rail_message = None;
         for (index, (entry, message)) in entries.enumerate() {
             let trailing = Some(index) == last && matches!(entry, Entry::Actions { .. });
             let open = entry
                 .key()
                 .is_some_and(|key| toggled.get(key).copied().unwrap_or(trailing));
+            let markers = document.person.len();
             document.entry(entry, open);
+            if document.person.len() != markers {
+                if message.is_some() && last_rail_message == message {
+                    document.person.truncate(markers);
+                }
+                last_rail_message = message;
+            }
             document.message_ends.push((document.text.len(), message));
         }
         for card in requests {

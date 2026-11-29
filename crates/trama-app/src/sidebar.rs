@@ -35,7 +35,7 @@ use trama_core::{MergeIndicator, ThreadId, ThreadStatus, WorkspaceId};
 use trama_runtime::WaitingOn;
 use ui::{ButtonLike, ContextMenu, PopoverMenu, PopoverMenuHandle, prelude::*};
 
-use crate::account::{AccountProvider, initials};
+use crate::account::{AccountProvider, initials_avatar};
 use crate::attention::{self, WAITING_FOR_INPUT};
 use crate::host::Host;
 use crate::sidebar_data::{SidebarData, ThreadRow};
@@ -1121,7 +1121,6 @@ impl Sidebar {
     /// The footer: the avatar and the name, which open the account menu (#167), and "Sign In".
     fn render_footer(&self) -> impl IntoElement {
         let name = self.account.display_name();
-        let letters = initials(&name);
         let note = self.account.sign_in_note();
         let menu_width = px(self.width() - USER_MENU_MARGIN);
         let (account, host) = (Arc::clone(&self.account), Arc::clone(&self.host));
@@ -1137,22 +1136,7 @@ impl Sidebar {
                     .w_full()
                     .gap_1p5()
                     .min_w_0()
-                    .child(
-                        div()
-                            .debug_selector(move || format!("footer-initials-{letters}"))
-                            .size(px(18.))
-                            .flex_none()
-                            .rounded_full()
-                            .bg(color(style::ELEMENT_BACKGROUND))
-                            .border_1()
-                            .border_color(color(style::BORDER))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(px(8.))
-                            .text_color(color(style::TEXT_MUTED))
-                            .child(initials(&name)),
-                    )
+                    .child(initials_avatar(&name, "footer-initials"))
                     .child(
                         div()
                             .debug_selector({
