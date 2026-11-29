@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{OptionalExtension, ToSql, Transaction, params};
 use trama_core::{
     Availability, CacheWriteSplit, Compaction, CompactionId, ContentBlock, Decoded, LeaseOwnerId,
     Message, MessageId, ModelRef, MutationVersion, QueuedMessage, Role, Runner, RunnerId,
@@ -32,6 +32,13 @@ pub struct Transcript {
     pub thread: Thread,
     /// Os turnos, pela posição na thread.
     pub turns: Vec<TurnRecord>,
+}
+
+/// The title and ordered messages of a thread mentioned in a prompt.
+#[derive(Debug)]
+pub struct MentionedConversation {
+    pub title: Option<String>,
+    pub messages: Vec<Message>,
 }
 
 /// Um turno, as suas mensagens e os marcadores das compactações feitas nele, em ordem.
@@ -997,6 +1004,51 @@ impl Db {
     pub fn load_transcript(&self, thread: ThreadId) -> Result<Transcript, DbError> {
         self.transcript_snapshot(thread, |_| Ok(()))
             .map(|(transcript, ())| transcript)
+    }
+
+    /// Reads the mentioned conversations in one snapshot. Missing threads are left out.
+    pub fn mentioned_conversations(
+        &self,
+        threads: &[ThreadId],
+    ) -> Result<HashMap<ThreadId, MentionedConversation>, DbError> {
+        let bytes: Vec<_> = threads.iter().map(ThreadId::as_bytes).collect();
+        let values: Vec<&dyn ToSql> = bytes.iter().map(|id| id as &dyn ToSql).collect();
+        self.read(|tx| {
+            let mut conversations = HashMap::new();
+            let titles = crate::batch::select(
+                tx,
+                "SELECT id, title FROM threads WHERE id IN ({list})",
+                &[],
+                &values,
+                |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get(1)?)),
+            )?;
+            for (id, title) in titles {
+                conversations.insert(
+                    ThreadId::from_bytes(&id)?,
+                    MentionedConversation {
+                        title,
+                        messages: Vec::new(),
+                    },
+                );
+            }
+            let messages = crate::batch::select(
+                tx,
+                &format!(
+                    "SELECT {MESSAGE_COLUMNS} FROM messages WHERE thread_id IN ({{list}})
+                     ORDER BY thread_id, (SELECT turn_index FROM turns WHERE id = messages.turn_id), seq"
+                ),
+                &[],
+                &values,
+                read_message,
+            )?;
+            for raw in messages {
+                let message = raw.into_message()?.value;
+                if let Some(conversation) = conversations.get_mut(&message.thread_id) {
+                    conversation.messages.push(message);
+                }
+            }
+            Ok(conversations)
+        })
     }
 
     /// Reads the messages of one turn in order, decoding earlier content versions in memory.

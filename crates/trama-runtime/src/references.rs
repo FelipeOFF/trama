@@ -16,8 +16,7 @@
 //!   melhores pela ordem do fuzzy, e um `@x` só parecido fica como texto.
 //!
 //! - **Folder of the checkout:** `@file:<path/>`, the exact path ending with `/`, as the mention
-//!   picker inserts it (#173), cites a folder that holds an indexed file and becomes the same
-//!   `worktree://` link.
+//!   picker inserts it (#173), cites an indexed folder and becomes the same `worktree://` link.
 //!
 //! `@env:` e `@file:` forçam o tipo. `@file:<caminho codificado>` exige o caminho exato no
 //! checkout, como numa escolha do seletor. Um forçado sem correspondência recusa o prompt.
@@ -448,7 +447,7 @@ pub async fn attached(
         typed,
     };
     let servers = Box::pin(attach(inner, thread, places, &mut prompt.content)).await?;
-    crate::mention_links::attach(inner, &mut prompt.content).await?;
+    crate::mention_links::attach(inner, &prompt.typed, &mut prompt.content).await?;
     Ok((prompt, servers))
 }
 

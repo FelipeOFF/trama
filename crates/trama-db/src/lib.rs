@@ -98,7 +98,7 @@ pub use trama_sync::{Heads, PackError, PostponeReason};
 pub use trees::{FileContent, TimelineFile};
 pub use turn_checkout_threads::TurnCheckoutThreads;
 pub use turn_environments::TurnEnvironments;
-pub use turns::{Submitted, Transcript, TurnRecord, TurnReply};
+pub use turns::{MentionedConversation, Submitted, Transcript, TurnRecord, TurnReply};
 pub use usage::{
     CacheStamp, DailyUsage, MeasuredConversation, RequestRound, RequestUsage, UsageState,
 };

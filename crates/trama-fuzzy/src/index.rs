@@ -16,7 +16,7 @@ pub const CANDIDATES: usize = 5;
 pub struct PathIndex {
     root: PathBuf,
     paths: Vec<String>,
-    /// The folders that hold the indexed files, in order.
+    /// The indexed folders, in order.
     directories: Vec<String>,
 }
 
@@ -58,16 +58,24 @@ impl PathIndex {
             })
             .build();
         let mut paths = Vec::new();
+        let mut directories = Vec::new();
         for entry in walk.flatten() {
-            if !entry.file_type().is_some_and(|kind| kind.is_file()) {
+            let (Some(kind), Some(path)) = (entry.file_type(), relative(root, entry.path())) else {
                 continue;
-            }
-            if let Some(path) = relative(root, entry.path()) {
+            };
+            if kind.is_file() {
                 paths.push(path);
+            } else if kind.is_dir() {
+                directories.push(path);
             }
         }
         paths.sort();
-        Ok(Self::with_paths(root.to_path_buf(), paths))
+        directories.sort();
+        Ok(Self {
+            root: root.to_path_buf(),
+            paths,
+            directories,
+        })
     }
 
     /// Um índice com estes caminhos relativos, como o de um checkout que já foi percorrido.
@@ -78,10 +86,6 @@ impl PathIndex {
         let mut paths: Vec<String> = paths.into_iter().map(str::to_owned).collect();
         paths.sort();
         paths.dedup();
-        Self::with_paths(root.into(), paths)
-    }
-
-    fn with_paths(root: PathBuf, paths: Vec<String>) -> Self {
         let mut directories: Vec<String> = paths
             .iter()
             .flat_map(|path| {
@@ -92,7 +96,7 @@ impl PathIndex {
         directories.sort();
         directories.dedup();
         Self {
-            root,
+            root: root.into(),
             paths,
             directories,
         }
@@ -115,7 +119,7 @@ impl PathIndex {
         found
     }
 
-    /// Whether the relative path is a folder that holds an indexed file.
+    /// Whether the relative path is an indexed folder.
     pub fn is_directory(&self, path: &str) -> bool {
         self.directories
             .binary_search_by(|each| each.as_str().cmp(path))

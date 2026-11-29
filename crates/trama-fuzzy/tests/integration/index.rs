@@ -28,6 +28,7 @@ fn the_index_holds_the_files_the_gitignore_does_not_ignore() {
     write(root, "erro.log", "");
     write(root, ".github/workflows/ci.yml", "");
     write(root, ".git/config", "");
+    fs::create_dir(root.join("empty")).unwrap();
 
     let index = PathIndex::build(root).unwrap();
 
@@ -42,6 +43,9 @@ fn the_index_holds_the_files_the_gitignore_does_not_ignore() {
         ]
     );
     assert_eq!(index.root(), root);
+    assert!(index.is_directory("empty"));
+    assert!(!index.is_directory("target"));
+    assert_eq!(index.search_entries("empty", 1)[0].path, "empty/");
 }
 
 #[test]

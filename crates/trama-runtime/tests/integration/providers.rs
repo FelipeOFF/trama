@@ -321,13 +321,18 @@ async fn openrouter_answers_on_chat_completions_with_a_model_id_that_has_a_slash
     let server = TestServer::start().await;
     let settings = json!({ "providers": { "openrouter": { "base_url": server.base_url() } } });
     let env = env_with(&server, &[("OPENROUTER_API_KEY", "chave-or")], &settings).await;
-    server.reply(Reply::json(
-        200,
-        json!({ "data": [{
-            "id": "anthropic/claude-opus-5.5", "name": "Claude Opus 5.5",
-            "context_length": 1_000_000, "top_provider": { "max_completion_tokens": 50_000 }
-        }] }),
-    ));
+    // The auxiliary requests may also look up the model while the turn runs.
+    server.always(
+        "GET",
+        "/models",
+        Reply::json(
+            200,
+            json!({ "data": [{
+                "id": "anthropic/claude-opus-5.5", "name": "Claude Opus 5.5",
+                "context_length": 1_000_000, "top_provider": { "max_completion_tokens": 50_000 }
+            }] }),
+        ),
+    );
     server.reply(chat_answer("Oi"));
 
     let (text, outcome) = turn(&env, "openrouter/anthropic/claude-opus-5.5").await;
@@ -335,10 +340,11 @@ async fn openrouter_answers_on_chat_completions_with_a_model_id_that_has_a_slash
     assert_completed(&outcome);
     assert_eq!(text, "Oi");
     let requests = server.requests();
-    assert_eq!(paths(&requests), ["/models", "/chat/completions"]);
-    assert_eq!(requests[1].header("authorization"), Some("Bearer chave-or"));
-    assert_eq!(requests[1].json()["model"], "anthropic/claude-opus-5.5");
-    assert_eq!(requests[1].json()["max_tokens"], 50_000);
+    assert_eq!(paths(&requests), ["/chat/completions"]);
+    assert!(server.fixed_requests()[0].received_at <= requests[0].received_at);
+    assert_eq!(requests[0].header("authorization"), Some("Bearer chave-or"));
+    assert_eq!(requests[0].json()["model"], "anthropic/claude-opus-5.5");
+    assert_eq!(requests[0].json()["max_tokens"], 50_000);
 }
 
 /// As settings do `OpenCode` no servidor de teste.

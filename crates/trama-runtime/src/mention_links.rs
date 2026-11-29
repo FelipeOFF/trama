@@ -9,8 +9,10 @@
 //! tool and loads its documentation as the built-in `delta-help` skill; Trama has neither, so the
 //! attachment carries the text.
 
+use std::collections::HashSet;
+
+use pulldown_cmark::{Event, Parser, Tag};
 use trama_core::{Attachment, ContentBlock, ThreadId};
-use trama_db::DbError;
 
 use crate::RuntimeError;
 use crate::runtime::Inner;
@@ -24,21 +26,25 @@ const DOCUMENTATION_LABEL: &str = "Trama";
 
 /// The name the documentation is attached under.
 const DOCUMENTATION_NAME: &str = "trama-documentation.md";
+const DOCUMENTATION_INTRO: &str =
+    "The person asks about using Trama. Answer from this documentation:";
+const THREAD_INTRO: &str = "The conversation of the Trama thread the person mentioned.";
 
 const README: &str = include_str!("../../../README.md");
 const SETTINGS: &str = include_str!("../../../docs/settings.md");
-
-/// The length of a thread id in its text form.
-const ID_LENGTH: usize = 36;
 
 /// The mention of the thread, with its title as the link's label.
 pub fn thread_mention(thread: ThreadId, title: &str) -> String {
     let mut label = String::with_capacity(title.len());
     for character in title.chars() {
-        if matches!(character, '[' | ']' | '\\') {
+        if matches!(character, '[' | ']' | '\\' | '`' | '<' | '>') {
             label.push('\\');
         }
-        label.push(character);
+        label.push(if matches!(character, '\r' | '\n') {
+            ' '
+        } else {
+            character
+        });
     }
     format!("[{label}]({THREAD_LINK}{thread})")
 }
@@ -50,59 +56,77 @@ pub fn documentation_mention() -> String {
 
 /// What the prompt's links point to: the threads, in order and without repeats, and whether it
 /// mentions the documentation.
-fn mentioned(content: &[ContentBlock]) -> (Vec<String>, bool) {
-    let mut threads: Vec<String> = Vec::new();
+fn mentioned(content: &[ContentBlock]) -> (Vec<ThreadId>, bool) {
+    let mut threads = Vec::new();
+    let mut seen = HashSet::new();
     let mut documentation = false;
     for block in content {
         let ContentBlock::Text { text } = block else {
             continue;
         };
-        for (at, _) in text.match_indices(THREAD_LINK) {
-            let id = text[at + THREAD_LINK.len()..]
-                .chars()
-                .take_while(|character| character.is_ascii_hexdigit() || *character == '-')
-                .collect::<String>();
-            if id.len() == ID_LENGTH && !threads.contains(&id) {
-                threads.push(id);
+        if !text.contains("trama://") {
+            continue;
+        }
+        for event in Parser::new(text) {
+            let Event::Start(Tag::Link { dest_url, .. }) = event else {
+                continue;
+            };
+            if dest_url.as_ref() == DOCUMENTATION_LINK {
+                documentation = true;
+            }
+            if let Some(id) = dest_url.strip_prefix(THREAD_LINK)
+                && let Ok(thread) = id.parse::<ThreadId>()
+                && seen.insert(thread)
+            {
+                threads.push(thread);
             }
         }
-        documentation |= text.contains(&format!("({DOCUMENTATION_LINK})"));
     }
     (threads, documentation)
 }
 
 /// Attaches to the prompt the conversation of each thread it mentions and the documentation, when
 /// it mentions it. A thread that does not exist gets a note instead.
-pub async fn attach(inner: &Inner, content: &mut Vec<ContentBlock>) -> Result<(), RuntimeError> {
-    let (threads, documentation) = mentioned(content);
-    for id in threads {
-        let Ok(thread) = id.parse::<ThreadId>() else {
-            continue;
-        };
-        let read = inner
+pub async fn attach(
+    inner: &Inner,
+    written: &[ContentBlock],
+    content: &mut Vec<ContentBlock>,
+) -> Result<(), RuntimeError> {
+    let (mut threads, documentation) = mentioned(written);
+    let kept = kept_attachments(written);
+    threads.retain(|thread| !kept.contains(thread_attachment_name(*thread).as_str()));
+    if !threads.is_empty() {
+        let attached = inner
             .db
-            .run(move |db| match db.load_transcript(thread) {
-                Ok(transcript) => Ok(Some(transcript)),
-                Err(DbError::NotFound { .. }) => Ok(None),
-                Err(error) => Err(error),
+            .run(move |db| {
+                let mut conversations = db.mentioned_conversations(&threads)?;
+                Ok(threads
+                    .into_iter()
+                    .map(|thread| (thread, conversations.remove(&thread)))
+                    .collect::<Vec<_>>())
             })
             .await?;
-        content.push(match read {
-            Some(transcript) => ContentBlock::Attachment(Attachment::new(
-                format!("thread-{thread}.md"),
-                format!(
-                    "# Thread \"{}\" ({thread})\n\nThe conversation of the Trama thread the \
-                     person mentioned.\n\n{}",
-                    transcript.thread.title.as_deref().unwrap_or("Untitled"),
-                    crate::thread_title::conversation(&transcript, &[]),
-                ),
-            )),
-            None => ContentBlock::Text {
-                text: format!("The thread `{thread}` that the person mentioned does not exist."),
-            },
-        });
+        content.extend(
+            attached
+                .into_iter()
+                .map(|(thread, conversation)| match conversation {
+                    Some(conversation) => ContentBlock::Attachment(Attachment::new(
+                        thread_attachment_name(thread),
+                        format!(
+                            "# Thread \"{}\" ({thread})\n\n{THREAD_INTRO}\n\n{}",
+                            conversation.title.as_deref().unwrap_or("Untitled"),
+                            crate::thread_title::conversation_text(conversation.messages.iter()),
+                        ),
+                    )),
+                    None => ContentBlock::Text {
+                        text: format!(
+                            "The thread `{thread}` that the person mentioned does not exist."
+                        ),
+                    },
+                }),
+        );
     }
-    if documentation {
+    if documentation && !kept.contains(DOCUMENTATION_NAME) {
         content.push(ContentBlock::Attachment(Attachment::new(
             DOCUMENTATION_NAME,
             documentation_text(),
@@ -111,11 +135,37 @@ pub async fn attach(inner: &Inner, content: &mut Vec<ContentBlock>) -> Result<()
     Ok(())
 }
 
+fn thread_attachment_name(thread: ThreadId) -> String {
+    format!("thread-{thread}.md")
+}
+
+/// An edited prompt can carry the attachment already created for a link.
+fn kept_attachments(written: &[ContentBlock]) -> HashSet<&str> {
+    written
+        .iter()
+        .filter_map(|block| {
+            let ContentBlock::Attachment(attachment) = block else {
+                return None;
+            };
+            let name = attachment.name.as_str();
+            let text = attachment.text.as_str();
+            let generated = if name == DOCUMENTATION_NAME {
+                text.starts_with(DOCUMENTATION_INTRO)
+            } else {
+                name.starts_with("thread-")
+                    && text.starts_with("# Thread ")
+                    && text.contains(THREAD_INTRO)
+            };
+            generated.then_some(name)
+        })
+        .collect()
+}
+
 /// Trama's documentation as the agent reads it to answer how to use the app.
 fn documentation_text() -> String {
     format!(
-        "The person asks about using Trama. Answer from this documentation: the README and the \
-         reference of the settings, which hold every configuration of Trama.\n\n\
+        "{DOCUMENTATION_INTRO} the README and the reference of the settings, which hold every \
+         configuration of Trama.\n\n\
          # README.md\n\n{README}\n\n# docs/settings.md\n\n{SETTINGS}"
     )
 }

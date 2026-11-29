@@ -146,9 +146,14 @@ fn the_transcript_menu_creates_an_inline_terminal(cx: &mut gpui::TestAppContext)
     let env = env();
     let (_window, view, _thread, cx) = opened(&env, cx);
 
+    // The checkout arrives separately from the transcript and can move the menu item.
+    until(cx, |cx| {
+        view.read_with(cx, |view, cx| view.store().read(cx).can_start_review())
+    });
     let at = bounds(cx, "transcript-editor".to_owned()).center();
     view.update(cx, |view, cx| view.open_thread_menu(0, at, cx));
     click(cx, "thread-menu-create-inline-terminal".to_owned());
+    assert!(!view.read_with(cx, |view, _| view.thread_menu_open()));
 
     let terminal = first_terminal(&view, cx);
     assert!(terminal.read_with(cx, |terminal, _| terminal.info().running));

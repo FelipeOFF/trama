@@ -284,8 +284,16 @@ fn name(root: &Path, path: &Path) -> Option<String> {
 /// A conversa em texto, com quem disse cada trecho: o texto da pessoa e do agente e as tools que
 /// o agente chamou, sem as saídas delas nem o raciocínio. As mensagens da fila vêm no fim.
 pub fn conversation(transcript: &Transcript, queued: &[QueuedMessage]) -> String {
-    let mut text = String::new();
     let messages = transcript.turns.iter().flat_map(|record| &record.messages);
+    let mut text = conversation_text(messages);
+    for queued in queued {
+        said(&mut text, "USER", &queued.content);
+    }
+    text
+}
+
+pub fn conversation_text<'a>(messages: impl Iterator<Item = &'a Message>) -> String {
+    let mut text = String::new();
     for message in messages.filter(|message| !crate::checkout_path::is_block(&message.content)) {
         let speaker = match message.role {
             Role::User => "USER",
@@ -293,9 +301,6 @@ pub fn conversation(transcript: &Transcript, queued: &[QueuedMessage]) -> String
             Role::System => continue,
         };
         said(&mut text, speaker, &message.content);
-    }
-    for queued in queued {
-        said(&mut text, "USER", &queued.content);
     }
     text
 }
