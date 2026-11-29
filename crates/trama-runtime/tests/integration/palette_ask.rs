@@ -32,6 +32,33 @@ fn commands() -> Vec<PaletteCommand> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_question_and_answer_use_the_instances_redaction_rules() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    std::fs::write(
+        env.runtime.instance().settings(),
+        serde_json::json!({
+            "redaction": { "patterns": [{"type": "demo", "regex": "DEMO_[0-9]{4}"}] }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    server.reply(reply("To continue, use DEMO_4321.\nCOMMANDS: NONE"));
+
+    let answer = env
+        .runtime
+        .ask_palette(None, "What is DEMO_1234?", &commands())
+        .await
+        .unwrap();
+    assert_eq!(answer.text, "To continue, use [redacted:demo].");
+    let request = server.requests().last().unwrap().json();
+    assert_eq!(
+        request["messages"][0]["content"][0]["text"],
+        "What is [redacted:demo]?"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_question_is_answered_by_the_model_of_the_open_thread_with_the_commands_it_names() {
     let server = TestServer::start().await;
     server.reply(reply("Done."));

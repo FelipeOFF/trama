@@ -67,8 +67,10 @@ fn listed(scope: Scope, query: &str, contents: &Contents, files: &[File]) -> Vec
 }
 
 #[test]
-fn the_empty_palette_shows_three_recent_files_the_quick_actions_and_the_threads_by_activity() {
-    let contents = contents(["a.md", "b.md", "c.md", "d.md"].map(file).to_vec());
+fn the_empty_palette_shows_three_recent_files_quick_actions_and_four_recent_threads() {
+    let mut contents = contents(["a.md", "b.md", "c.md", "d.md"].map(file).to_vec());
+    contents.threads.push(thread("The newest thread", 4 * DAY));
+    contents.threads.push(thread("The oldest thread", 0));
 
     let rows = listed(Scope::All, "", &contents, &[]);
 
@@ -83,9 +85,28 @@ fn the_empty_palette_shows_three_recent_files_the_quick_actions_and_the_threads_
             Row::Command(0),
             Row::Command(1),
             Row::Header(RECENT_THREADS),
+            Row::Thread(3),
             Row::Thread(1),
             Row::Thread(0),
             Row::Thread(2),
+        ]
+    );
+    assert_eq!(
+        listed(Scope::Threads, "", &contents, &[]),
+        [
+            Row::Thread(3),
+            Row::Thread(1),
+            Row::Thread(0),
+            Row::Thread(2)
+        ]
+    );
+    assert_eq!(
+        listed(Scope::Files, "", &contents, &[]),
+        [
+            Row::Header(RECENT_FILES),
+            Row::File(0),
+            Row::File(1),
+            Row::File(2)
         ]
     );
 }

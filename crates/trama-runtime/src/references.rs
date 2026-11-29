@@ -539,6 +539,33 @@ impl Runtime {
             .search(query, limit))
     }
 
+    /// Returns file matches with the root of the checkout or virtual workspace member that
+    /// contains each match. The index and paths use the same thread scope.
+    pub async fn search_thread_file_paths(
+        &self,
+        thread: ThreadId,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<(PathBuf, String)>, RuntimeError> {
+        let scope = self
+            .inner
+            .db
+            .run(move |db| crate::virtual_workspace::thread_scope(db, thread))
+            .await?;
+        let files = self.inner.files.get(&scope.root).await.search(query, limit);
+        Ok(files
+            .into_iter()
+            .filter_map(|file| {
+                if scope.members.is_empty() {
+                    return Some((scope.root.clone(), file.path));
+                }
+                let (alias, path) = file.path.split_once('/')?;
+                let member = scope.members.iter().find(|member| member.alias == alias)?;
+                Some((member.root.clone(), path.to_owned()))
+            })
+            .collect())
+    }
+
     /// The files and folders of the thread's current checkout that best match `query`, for the
     /// mention picker's "Files & Directories" (#173); a folder's path ends with `/`.
     pub async fn search_thread_entries(

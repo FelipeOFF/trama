@@ -8,6 +8,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::fs;
+use std::sync::{Arc, Mutex, mpsc};
 
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use trama_app::TramaWindow;
@@ -16,8 +17,9 @@ use trama_app::command_palette::{
     rows::{NO_THREADS, QUICK_ACTIONS, RECENT_FILES, RECENT_THREADS},
 };
 use trama_core::ThreadId;
+use trama_fuzzy::PathIndex;
 
-use crate::common::{Env, answer, bounds, open_thread, shows, until};
+use crate::common::{Env, answer, bounds, held, open_thread, shows, until};
 
 fn modifier(key: &str) -> String {
     let modifier = if cfg!(target_os = "macos") {
@@ -234,9 +236,36 @@ fn the_quick_actions_create_and_archive_threads(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_add_project_quick_action_opens_the_folder_picker(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let (window, cx) = env.open(cx);
+    open(&window, cx);
+    cx.simulate_keystrokes("down enter");
+    until(cx, |cx| cx.did_prompt_for_paths());
+    assert!(current_palette(&window, cx).is_none());
+
+    let project = env.project();
+    cx.simulate_path_prompt_response(move |options| {
+        assert!(options.directories);
+        assert!(!options.files);
+        Some(vec![project])
+    });
+    until(cx, |cx| {
+        window.read_with(cx, |window, cx| {
+            !window.sidebar().read(cx).data().projects.is_empty()
+        })
+    });
+
+    cx.simulate_keystrokes(&modifier("o"));
+    until(cx, |cx| cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|_| None);
+}
+
+#[gpui::test]
 fn a_file_of_the_open_thread_opens_and_stays_among_the_recent_files(cx: &mut TestAppContext) {
     let env = Env::new();
-    fs::write(env.project().join("notes.md"), "# Notes\n").unwrap();
+    let file = env.project().join("notes #2%23.md");
+    fs::write(&file, "# Notes\n").unwrap();
     env.server.reply(answer("Done."));
     let thread = env.answered("Fix the parser");
     let (window, cx) = env.open(cx);
@@ -246,16 +275,17 @@ fn a_file_of_the_open_thread_opens_and_stays_among_the_recent_files(cx: &mut Tes
     cx.simulate_keystrokes(&modifier("4"));
     cx.simulate_input("notes");
     until(cx, |cx| {
-        shows(cx, "command-palette-file-notes.md".to_owned())
+        shows(cx, "command-palette-file-notes #2%23.md".to_owned())
     });
-    assert_eq!(labels(&palette, cx), ["notes.md"]);
+    assert_eq!(labels(&palette, cx), ["notes #2%23.md"]);
     cx.simulate_keystrokes("enter");
     until(cx, |cx| cx.opened_url().is_some());
-    assert!(cx.opened_url().unwrap().ends_with("/notes.md"));
+    let opened = url::Url::parse(&cx.opened_url().unwrap()).unwrap();
+    assert_eq!(opened.to_file_path().unwrap(), file.canonicalize().unwrap());
 
     let palette = open(&window, cx);
     let shown = labels(&palette, cx);
-    assert_eq!(shown[..2], [RECENT_FILES, "notes.md"]);
+    assert_eq!(shown[..2], [RECENT_FILES, "notes #2%23.md"]);
     assert_eq!(
         palette.read_with(cx, |palette, _| {
             palette
@@ -265,6 +295,76 @@ fn a_file_of_the_open_thread_opens_and_stays_among_the_recent_files(cx: &mut Tes
         Some("New Thread".to_owned()),
         "the first quick action, not the recent file"
     );
+}
+
+#[gpui::test]
+fn a_file_from_a_virtual_workspace_opens_in_its_member(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let member = env.project();
+    let file = member.join("service-notes.md");
+    fs::write(&file, "# Notes\n").unwrap();
+    let thread = env.tokio.block_on(async {
+        let runtime = env.runtime();
+        let workspace = runtime
+            .create_virtual_workspace("Services", &[("api".to_owned(), member)])
+            .await
+            .unwrap();
+        runtime
+            .create_thread(workspace.opened.workspace.id)
+            .await
+            .unwrap()
+            .id
+    });
+    let (window, cx) = env.open(cx);
+    open_thread(&window, thread, cx);
+    open(&window, cx);
+    cx.simulate_keystrokes(&modifier("4"));
+    cx.simulate_input("service-notes");
+    until(cx, |cx| {
+        shows(cx, "command-palette-file-service-notes.md".to_owned())
+    });
+    cx.simulate_keystrokes("enter");
+    until(cx, |cx| cx.opened_url().is_some());
+    let opened = url::Url::parse(&cx.opened_url().unwrap()).unwrap();
+    assert_eq!(opened.to_file_path().unwrap(), file.canonicalize().unwrap());
+}
+
+#[gpui::test]
+fn arriving_file_matches_keep_the_command_selected_with_the_arrow_keys(cx: &mut TestAppContext) {
+    let (ready, gate) = mpsc::channel();
+    let gate = Arc::new(Mutex::new(gate));
+    let env = Env::with(|options| {
+        options.with_file_index(move |root| {
+            let _ = gate.lock().unwrap().recv();
+            PathIndex::build(root)
+        })
+    });
+    fs::write(env.project().join("toggle.md"), "").unwrap();
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Fix the parser");
+    let (window, cx) = env.open(cx);
+    open_thread(&window, thread, cx);
+    let palette = open(&window, cx);
+    cx.simulate_input("toggle");
+    until(cx, |cx| labels(&palette, cx).len() >= 3);
+    let selected = |cx: &VisualTestContext| {
+        palette.read_with(cx, |palette, _| {
+            palette
+                .selected()
+                .map(|row| palette.row_label(&palette.rows()[row]))
+        })
+    };
+    let first = selected(cx);
+    cx.simulate_keystrokes("down");
+    let chosen = selected(cx);
+    assert_ne!(first, chosen);
+    ready.send(()).unwrap();
+    until(cx, |cx| {
+        shows(cx, "command-palette-file-toggle.md".to_owned())
+    });
+    assert_eq!(selected(cx), chosen);
+    cx.simulate_keystrokes("up");
+    assert_eq!(selected(cx), first);
 }
 
 #[gpui::test]
@@ -309,6 +409,30 @@ fn the_ask_mode_answers_in_the_palette_with_the_commands_it_names(cx: &mut TestA
         "{request}"
     );
 
+    cx.simulate_keystrokes(&modifier("a"));
+    cx.simulate_input("What else can I do?");
+    until(cx, |cx| ask(cx) == Some(Ask::Question));
+    let (stale_reply, release) = held("Old answer.\nCOMMANDS: trama_app::ToggleSidebar");
+    let request_count = env.server.requests().len();
+    env.server.reply(stale_reply);
+    cx.simulate_keystrokes("enter");
+    until(cx, |_| env.server.requests().len() > request_count);
+    assert_eq!(ask(cx), Some(Ask::Thinking));
+
+    env.server
+        .reply(answer("Press ⌘N.\nCOMMANDS: trama_app::NewThread"));
+    cx.update(|window, cx| {
+        palette.update(cx, |palette, cx| {
+            palette.set_query("How do I open a different thread?", window, cx);
+            palette.confirm(cx);
+        });
+    });
+    release.notify_one();
+    until(
+        cx,
+        |cx| matches!(ask(cx), Some(Ask::Answered(answer)) if answer.text == "Press ⌘N."),
+    );
+    assert_eq!(labels(&palette, cx), ["Suggested Commands", "New Thread"]);
     cx.simulate_keystrokes("enter");
     until(cx, |cx| {
         opened(&window, cx).is_some_and(|opened| opened != thread)

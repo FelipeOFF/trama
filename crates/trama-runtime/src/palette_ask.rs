@@ -7,11 +7,12 @@
 //! counts on the thread; without one, the default auxiliary model answers.
 
 use trama_core::{ContentBlock, Message, MessageId, Purpose, Role, ThreadId, TurnId};
+use trama_db::ThreadModelContext;
 use trama_llm::Request;
 
 use crate::auxiliary::{self, Origin};
 use crate::model::TurnModel;
-use crate::runtime::Inner;
+use crate::runtime::{Inner, refresh_redaction_for};
 use crate::thread_title::SentModel;
 use crate::{Runtime, RuntimeError};
 
@@ -55,8 +56,21 @@ impl Runtime {
         question: &str,
         commands: &[PaletteCommand],
     ) -> Result<PaletteAnswer, RuntimeError> {
-        let refused = |reason: String| RuntimeError::PaletteNotAnswered { reason };
-        let model = choose(&self.inner, thread)
+        let context = match thread {
+            Some(thread) => Some(
+                self.inner
+                    .db
+                    .run(move |db| db.thread_model_context(thread))
+                    .await?,
+            ),
+            None => None,
+        };
+        let checkout = context.as_ref().map(|context| context.checkout);
+        let redactions = refresh_redaction_for(&self.inner, checkout).await?;
+        let refused = |reason: String| RuntimeError::PaletteNotAnswered {
+            reason: redactions.text(&reason).into_owned(),
+        };
+        let model = choose(&self.inner, context)
             .await?
             .map_err(refused)?
             .ok_or_else(|| refused(NO_MODEL.to_owned()))?;
@@ -67,7 +81,7 @@ impl Runtime {
             seq: 0,
             role: Role::User,
             content: vec![ContentBlock::Text {
-                text: question.trim().to_owned(),
+                text: redactions.text(question.trim()).into_owned(),
             }],
             created_at: self.inner.clock.now(),
         };
@@ -84,35 +98,22 @@ impl Runtime {
         let content = auxiliary::answer(&self.inner, origin, &model, request)
             .await
             .map_err(refused)?;
-        Ok(parse(&auxiliary::text(&content), commands))
+        let mut answer = parse(&auxiliary::text(&content), commands);
+        answer.text = redactions.text(&answer.text).into_owned();
+        Ok(answer)
     }
 }
 
 /// The model of the open thread's title, or else the default auxiliary model.
 async fn choose(
     inner: &Inner,
-    thread: Option<ThreadId>,
+    context: Option<ThreadModelContext>,
 ) -> Result<Result<Option<TurnModel>, String>, RuntimeError> {
-    let place = match thread {
-        Some(thread) => {
-            inner
-                .db
-                .run(move |db| {
-                    let transcript = db.load_transcript(thread)?;
-                    let root = db.workspace_root(transcript.thread.workspace_id)?;
-                    let sent = transcript
-                        .turns
-                        .last()
-                        .map(|record| record.turn.model.clone());
-                    Ok((root, sent))
-                })
-                .await?
-        }
-        None => (None, None),
-    };
-    let (root, sent) = place;
-    let settings = inner.live_settings(root.as_deref())?;
-    if let Some(sent) = sent
+    let root = context
+        .as_ref()
+        .and_then(|context| context.workspace_root.as_deref());
+    let settings = inner.live_settings(root)?;
+    if let Some(sent) = context.and_then(|context| context.latest_model)
         && sent.provider_id != crate::claude_agent::PROVIDER
         && !crate::agents::external(&settings, &sent.provider_id)?
     {

@@ -324,4 +324,13 @@ fn command_clicking_a_relative_link_opens_the_file_of_the_checkout(cx: &mut gpui
         opened.to_file_path().unwrap(),
         notes.canonicalize().unwrap()
     );
+
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-k"
+    } else {
+        "ctrl-k"
+    });
+    until(cx, |cx| {
+        shows(cx, "command-palette-file-notes.md".to_owned())
+    });
 }

@@ -28,8 +28,8 @@ use crate::style::{self, color};
 use crate::{
     AddProject, ArchiveThread, NewEmptyThread, NewThread, OpenInteractiveShell, OpenKeymap,
     OpenProject, OpenSettings, Quit, ResetForkIntroduction, SearchAllPaletteItems,
-    SearchPaletteCommands, SearchPaletteFiles, SearchPaletteThreads, ToggleHighlightsPanel,
-    ToggleInbox, TogglePaletteAskMode, ToggleRightSidebar, ToggleSidebar,
+    SearchPaletteCommands, SearchPaletteFiles, SearchPaletteThreads, SendMessageToFork,
+    ToggleHighlightsPanel, ToggleInbox, TogglePaletteAskMode, ToggleRightSidebar, ToggleSidebar,
 };
 
 pub use rows::{Row, Sources, day_label, rows};
@@ -104,7 +104,7 @@ pub struct Thread {
     pub title: String,
     /// Its project; none for a thread without a project.
     pub project: Option<String>,
-    /// Its last activity: the last prompt or answer, or else its creation.
+    /// When it last received a prompt, or when it was created if it has no prompt yet.
     pub active_at: Timestamp,
 }
 
@@ -169,7 +169,7 @@ impl std::fmt::Debug for Command {
 /// account, L14), then the others. The commands of the open thread show only while one is open.
 /// `keys` gives a command's key binding as text, for the Ask request.
 pub fn commands(thread_open: bool, keys: impl Fn(&dyn Action) -> Option<String>) -> Vec<Command> {
-    let listed: [(&'static str, Box<dyn Action>, bool, bool); 14] = [
+    let listed: [(&'static str, Box<dyn Action>, bool, bool); 15] = [
         ("New Thread", Box::new(NewThread), true, false),
         ("Add Project", Box::new(OpenProject), true, false),
         ("Archive Thread", Box::new(ArchiveThread), true, true),
@@ -180,6 +180,12 @@ pub fn commands(thread_open: bool, keys: impl Fn(&dyn Action) -> Option<String>)
             false,
         ),
         ("Add Project to Thread", Box::new(AddProject), false, true),
+        (
+            "Send Message to Fork",
+            Box::new(SendMessageToFork),
+            false,
+            true,
+        ),
         (
             "Create Inline Terminal",
             Box::new(OpenInteractiveShell),
@@ -224,7 +230,9 @@ pub fn commands(thread_open: bool, keys: impl Fn(&dyn Action) -> Option<String>)
 
 /// Whether the command acts on the open thread's view, which takes the focus before it runs.
 pub fn acts_on_thread_view(action: &dyn Action) -> bool {
-    action.partial_eq(&AddProject) || action.partial_eq(&OpenInteractiveShell)
+    action.partial_eq(&AddProject)
+        || action.partial_eq(&OpenInteractiveShell)
+        || action.partial_eq(&SendMessageToFork)
 }
 
 /// What the palette was opened with.
@@ -232,7 +240,7 @@ pub fn acts_on_thread_view(action: &dyn Action) -> bool {
 pub struct Contents {
     pub threads: Vec<Thread>,
     pub commands: Vec<Command>,
-    /// The files opened from the palette, the last first.
+    /// The files opened from the window, the last first.
     pub recent_files: Vec<File>,
     /// The open thread, whose checkout the files come from and whose model answers.
     pub thread: Option<ThreadId>,
@@ -272,7 +280,7 @@ pub struct CommandPalette {
     scroll: ScrollHandle,
     now: jiff::Zoned,
     search: Option<Task<()>>,
-    asking: Option<Task<()>>,
+    asking: Option<(String, Task<()>)>,
     _query: Subscription,
 }
 
@@ -311,6 +319,7 @@ impl CommandPalette {
         window.focus(&editor.focus_handle(cx), cx);
         let query = cx.subscribe(&editor, |this, _, event: &EditorEvent, cx| {
             if matches!(event, EditorEvent::BufferEdited) {
+                this.clear_edited_question(cx);
                 this.refresh(cx);
             }
         });
@@ -406,12 +415,28 @@ impl CommandPalette {
         });
     }
 
+    fn clear_edited_question(&mut self, cx: &App) {
+        if self
+            .asking
+            .as_ref()
+            .is_some_and(|(asked, _)| *asked != self.query(cx))
+        {
+            self.ask = Some(Ask::Question);
+            // The runtime request still records its usage when the UI discards its answer.
+            self.asking = None;
+        }
+    }
+
     /// Lists the rows again for the query, scope and mode.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let query = self.query(cx);
         if self.ask.is_none() {
             self.search_files(&query, cx);
         }
+        self.refresh_rows(&query, None, cx);
+    }
+
+    fn refresh_rows(&mut self, query: &str, selected: Option<Row>, cx: &mut Context<Self>) {
         let commands = match &self.ask {
             Some(Ask::Answered(answer)) => Some(answer.commands.as_slice()),
             Some(_) => Some(&[][..]),
@@ -419,20 +444,22 @@ impl CommandPalette {
         };
         self.rows = rows(&Sources {
             scope: self.scope,
-            query: &query,
+            query,
             contents: &self.contents,
-            files: self.files_for(&query),
+            files: self.files_for(query),
             answer: commands,
         });
         // The empty palette selects its first quick action, as the reference's print.
-        let quick = query.is_empty() && self.ask.is_none() && self.scope == Scope::All;
-        self.selected = quick
-            .then(|| {
-                self.rows
-                    .iter()
-                    .position(|row| matches!(row, Row::Command(_)))
-            })
-            .flatten()
+        let quick = if query.is_empty() && self.ask.is_none() && self.scope == Scope::All {
+            self.rows
+                .iter()
+                .position(|row| matches!(row, Row::Command(_)))
+        } else {
+            None
+        };
+        self.selected = selected
+            .and_then(|selected| self.rows.iter().position(|row| *row == selected))
+            .or(quick)
             .or_else(|| self.rows.iter().position(Row::selectable));
         self.scroll.scroll_to_item(self.selected.unwrap_or(0));
         cx.notify();
@@ -458,17 +485,13 @@ impl CommandPalette {
         let runtime = self.host.runtime().clone();
         let searched = query.to_owned();
         let found = self.host.spawn(async move {
-            let root = runtime.thread_checkout(thread).await?.root;
             let found = runtime
-                .search_thread_files(thread, &searched, FILE_RESULTS)
+                .search_thread_file_paths(thread, &searched, FILE_RESULTS)
                 .await?;
             Ok::<_, trama_runtime::RuntimeError>(
                 found
                     .into_iter()
-                    .map(|found| File {
-                        root: root.clone(),
-                        path: found.path,
-                    })
+                    .map(|(root, path)| File { root, path })
                     .collect::<Vec<_>>(),
             )
         });
@@ -486,9 +509,13 @@ impl CommandPalette {
                 }
             };
             this.update(cx, |this, cx| {
-                this.files = found;
-                this.files_query = Some(searched);
-                this.refresh(cx);
+                let query = this.query(cx);
+                if this.ask.is_none() && query == searched {
+                    let selected = this.selected.map(|row| this.rows[row]);
+                    this.files = found;
+                    this.files_query = Some(searched);
+                    this.refresh_rows(&query, selected, cx);
+                }
             })
             .ok();
         }));
@@ -512,6 +539,7 @@ impl CommandPalette {
 
     /// Runs the selected item, or asks the question in the Ask mode (↩).
     pub fn confirm(&mut self, cx: &mut Context<Self>) {
+        self.clear_edited_question(cx);
         if matches!(self.ask, Some(Ask::Question | Ask::Failed(_))) {
             self.submit_ask(cx);
             return;
@@ -551,12 +579,14 @@ impl CommandPalette {
             .collect();
         let runtime = self.host.runtime().clone();
         let thread = self.contents.thread;
-        let answered = self
-            .host
-            .spawn(async move { runtime.ask_palette(thread, &question, &manifest).await });
+        let answered = {
+            let question = question.clone();
+            self.host
+                .spawn(async move { runtime.ask_palette(thread, &question, &manifest).await })
+        };
         self.ask = Some(Ask::Thinking);
         self.refresh(cx);
-        self.asking = Some(cx.spawn(async move |this, cx| {
+        let task = cx.spawn(async move |this, cx| {
             let state = match answered.await {
                 Ok(Ok(answer)) => Ask::Answered(answer),
                 Ok(Err(error)) => Ask::Failed(error.to_string()),
@@ -569,7 +599,8 @@ impl CommandPalette {
                 }
             })
             .ok();
-        }));
+        });
+        self.asking = Some((question, task));
     }
 
     fn render_header(&self, cx: &Context<Self>) -> impl IntoElement {

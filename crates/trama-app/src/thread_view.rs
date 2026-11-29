@@ -25,8 +25,9 @@ use editor::{
     scroll::Autoscroll,
 };
 use gpui::{
-    Entity, ExternalPaths, Focusable as _, FontStyle, FontWeight, Global, HighlightStyle, Image,
-    KeyContext, StyledText, Subscription, TextStyleRefinement, UnderlineStyle, WeakEntity,
+    Entity, EventEmitter, ExternalPaths, Focusable as _, FontStyle, FontWeight, Global,
+    HighlightStyle, Image, KeyContext, StyledText, Subscription, TextStyleRefinement,
+    UnderlineStyle, WeakEntity,
 };
 use language::{Buffer, Capability, Point, language_settings::SoftWrap};
 use ui::prelude::*;
@@ -49,6 +50,13 @@ use crate::{
     OpenInteractiveShell, OpenLinkAtCursor, OpenSubagentAsPrimary, SendMessage, SendMessageToFork,
     ViewComment,
 };
+
+pub(crate) struct CheckoutFileOpened {
+    pub root: PathBuf,
+    pub url: url::Url,
+}
+
+impl EventEmitter<CheckoutFileOpened> for ThreadView {}
 
 mod attached_projects;
 mod comments;
@@ -898,7 +906,7 @@ impl ThreadView {
         }
     }
 
-    fn open_link_at_caret(&self, cx: &Context<Self>) -> bool {
+    fn open_link_at_caret(&self, cx: &mut Context<Self>) -> bool {
         let editor = self.editor.read(cx);
         let snapshot = editor.buffer().read(cx).snapshot(cx);
         let caret = editor
@@ -922,13 +930,17 @@ impl ThreadView {
         })
     }
 
-    fn open_link_target(&self, target: &str, cx: &Context<Self>) {
+    fn open_link_target(&self, target: &str, cx: &mut Context<Self>) {
         if is_web_link(target) {
             cx.open_url(target);
         } else if let Some(place) = self.store.read(cx).place()
             && let Some(url) = checkout_file_url(&place.root, target)
         {
             cx.open_url(url.as_str());
+            cx.emit(CheckoutFileOpened {
+                root: place.root.clone(),
+                url,
+            });
         }
     }
 

@@ -100,13 +100,21 @@ pub fn checkout_file_url(root: &Path, target: &str) -> Option<url::Url> {
     }
     let root = root.canonicalize().ok()?;
     let base = url::Url::from_directory_path(&root).ok()?;
-    let file = base
-        .join(target)
-        .ok()?
-        .to_file_path()
-        .ok()?
-        .canonicalize()
-        .ok()?;
+    let file = base.join(target).ok()?.to_file_path().ok()?;
+    file_url_in_checkout(&root, &file)
+}
+
+/// Resolves a literal path from the checkout's file index, without interpreting URL syntax.
+pub(crate) fn checkout_path_url(root: &Path, path: &Path) -> Option<url::Url> {
+    if !path.is_relative() {
+        return None;
+    }
+    let root = root.canonicalize().ok()?;
+    file_url_in_checkout(&root, &root.join(path))
+}
+
+fn file_url_in_checkout(root: &Path, file: &Path) -> Option<url::Url> {
+    let file = file.canonicalize().ok()?;
     if !file.starts_with(root) || !file.is_file() {
         return None;
     }

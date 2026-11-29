@@ -22,7 +22,7 @@ use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::sidebar_data::ThreadRow;
 use crate::style::{self, color};
 use crate::thread_store::{ThreadStore, ThreadStoreEvent};
-use crate::thread_view::ThreadView;
+use crate::thread_view::{CheckoutFileOpened, ThreadView};
 use crate::user_menu::{self, UserMenuItem};
 use crate::vim_mode;
 use crate::{
@@ -33,9 +33,6 @@ use crate::{
 
 /// How far below the window's top the command palette floats, as the reference's.
 const PALETTE_TOP: f32 = 88.0;
-/// How many files opened from the palette the window remembers.
-const RECENT_FILES_KEPT: usize = 20;
-
 /// The open command palette (#178), and where the focus goes back when it closes.
 struct OpenPalette {
     view: Entity<CommandPalette>,
@@ -73,6 +70,7 @@ struct OpenThread {
     view: Entity<ThreadView>,
     read: ReadTranscript,
     _observer: Subscription,
+    _file_opened: Subscription,
 }
 
 #[derive(PartialEq, Eq)]
@@ -251,10 +249,7 @@ impl TramaWindow {
             id: row.id,
             title: row.title.clone(),
             project: project.map(str::to_owned),
-            active_at: [row.times.last_prompted, row.times.last_response]
-                .into_iter()
-                .flatten()
-                .fold(row.times.created, std::cmp::max),
+            active_at: row.times.last_prompted.unwrap_or(row.times.created),
         };
         let threads = data
             .projects
@@ -280,11 +275,14 @@ impl TramaWindow {
 
     fn on_palette_event(
         &mut self,
-        _: &Entity<CommandPalette>,
+        view: &Entity<CommandPalette>,
         event: &PaletteEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.command_palette() != Some(view) {
+            return;
+        }
         self.close_command_palette(window, cx);
         match event {
             PaletteEvent::Dismissed => {}
@@ -309,7 +307,7 @@ impl TramaWindow {
     /// Opens a file of a checkout in the system's app for it, as the transcript's links do, and
     /// keeps it first among the palette's recent files.
     fn open_file(&mut self, file: command_palette::File, cx: &Context<Self>) {
-        let Some(url) = crate::markdown::checkout_file_url(&file.root, &file.path) else {
+        let Some(url) = crate::markdown::checkout_path_url(&file.root, file.path.as_ref()) else {
             tracing::warn!(path = %file.path, "the file could not be opened");
             return;
         };
@@ -321,7 +319,21 @@ impl TramaWindow {
     pub fn remember_recent_file(&mut self, file: command_palette::File) {
         self.recent_files.retain(|kept| *kept != file);
         self.recent_files.insert(0, file);
-        self.recent_files.truncate(RECENT_FILES_KEPT);
+        self.recent_files
+            .truncate(command_palette::rows::RECENT_FILES_SHOWN);
+    }
+
+    fn remember_transcript_file(&mut self, event: &CheckoutFileOpened) {
+        let (Ok(root), Ok(file)) = (event.root.canonicalize(), event.url.to_file_path()) else {
+            return;
+        };
+        let Some(path) = file.strip_prefix(root).ok().and_then(|path| path.to_str()) else {
+            return;
+        };
+        self.remember_recent_file(command_palette::File {
+            root: event.root.clone(),
+            path: path.to_owned(),
+        });
     }
 
     /// "New Thread" (⌘N): a new thread in the open thread's project, or one without a project.
@@ -555,11 +567,15 @@ impl TramaWindow {
             view
         });
         let observer = cx.observe(&store, Self::record_read);
+        let file_opened = cx.subscribe(&view, |this, _, event, _| {
+            this.remember_transcript_file(event);
+        });
         self.thread = Some(OpenThread {
             row,
             view,
             read: ReadTranscript::Loading,
             _observer: observer,
+            _file_opened: file_opened,
         });
         self.sync_highlights(cx);
         self.record_read(store, cx);

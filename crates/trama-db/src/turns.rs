@@ -1,12 +1,14 @@
 //! Turnos, mensagens e o runner local.
 
 use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
 
 use rusqlite::{OptionalExtension, ToSql, Transaction, params};
 use trama_core::{
-    Availability, CacheWriteSplit, Compaction, CompactionId, ContentBlock, Decoded, LeaseOwnerId,
-    Message, MessageId, ModelRef, MutationVersion, QueuedMessage, Role, Runner, RunnerId,
-    RunnerKind, Thread, ThreadId, ThreadStatus, Timestamp, TokenUsage, Turn, TurnId, TurnState,
+    Availability, CacheWriteSplit, CheckoutId, Compaction, CompactionId, ContentBlock, Decoded,
+    LeaseOwnerId, Message, MessageId, ModelRef, MutationVersion, QueuedMessage, Role, Runner,
+    RunnerId, RunnerKind, Thread, ThreadId, ThreadStatus, Timestamp, TokenUsage, Turn, TurnId,
+    TurnState,
 };
 
 use crate::compactions::{self, load_compactions};
@@ -39,6 +41,14 @@ pub struct Transcript {
 pub struct MentionedConversation {
     pub title: Option<String>,
     pub messages: Vec<Message>,
+}
+
+/// The checkout and model to use when preparing an auxiliary request for a thread.
+#[derive(Debug)]
+pub struct ThreadModelContext {
+    pub checkout: CheckoutId,
+    pub workspace_root: Option<PathBuf>,
+    pub latest_model: Option<ModelRef>,
 }
 
 /// Um turno, as suas mensagens e os marcadores das compactações feitas nele, em ordem.
@@ -1183,6 +1193,31 @@ impl Db {
         duration_ms: u64,
     ) -> Result<(), DbError> {
         self.write(|tx, _| store_tool_duration(tx, turn, tool_use_id, duration_ms))
+    }
+
+    /// Reads the workspace root and last turn's model without loading the transcript.
+    pub fn thread_model_context(&self, thread: ThreadId) -> Result<ThreadModelContext, DbError> {
+        self.read(|tx| {
+            let thread = load_thread(tx, thread)?;
+            let workspace_root = crate::repositories::workspace_root(tx, thread.workspace_id)?;
+            let latest_model = tx
+                .query_row(
+                    &format!(
+                        "SELECT {TURN_COLUMNS} FROM turns WHERE thread_id = ?1
+                         ORDER BY turn_index DESC LIMIT 1"
+                    ),
+                    [thread.id.as_bytes()],
+                    RawModel::read,
+                )
+                .optional()?
+                .map(RawModel::into_model)
+                .transpose()?;
+            Ok(ThreadModelContext {
+                checkout: thread.checkout_id,
+                workspace_root,
+                latest_model,
+            })
+        })
     }
 
     /// O status da thread, derivado do último turno.

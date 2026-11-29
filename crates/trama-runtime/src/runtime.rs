@@ -1386,11 +1386,21 @@ pub async fn refresh_redaction(
     inner: &Inner,
     checkout: CheckoutId,
 ) -> Result<trama_core::Redactions, RuntimeError> {
+    refresh_redaction_for(inner, Some(checkout)).await
+}
+
+pub async fn refresh_redaction_for(
+    inner: &Inner,
+    checkout: Option<CheckoutId>,
+) -> Result<trama_core::Redactions, RuntimeError> {
     if let Err(error) = inner.secrets.refresh().await {
         tracing::warn!(%error, "the secret vault could not be read for redaction");
     }
     let live = inner.secrets.redactions();
-    let (dirs, workspace_root) = inner.db.run(move |db| checkout_place(db, checkout)).await?;
+    let (dirs, workspace_root) = match checkout {
+        Some(checkout) => inner.db.run(move |db| checkout_place(db, checkout)).await?,
+        None => (Vec::new(), None),
+    };
     let rules = crate::redaction::rules(&inner.live_settings(workspace_root.as_deref())?)?;
     let sources = Arc::clone(&inner.disk_sources);
     let read_checkout = rules.covers(Source::Checkout);

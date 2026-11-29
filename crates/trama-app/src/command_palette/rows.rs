@@ -26,6 +26,8 @@ pub const TYPE_TO_SEARCH_FILES: &str = "Type to search files.";
 
 /// How many recent files the empty palette shows, as the reference's three.
 pub const RECENT_FILES_SHOWN: usize = 3;
+/// How many threads the empty palette shows in Recent Threads.
+const RECENT_THREADS_SHOWN: usize = 4;
 /// How many items of each kind "All" lists for a query.
 const PER_SECTION: usize = 6;
 
@@ -99,13 +101,13 @@ fn or_empty(rows: Vec<Row>, text: &'static str) -> Vec<Row> {
 
 fn empty_query(sources: &Sources<'_>) -> Vec<Row> {
     let contents = sources.contents;
-    let recent = (0..contents.recent_files.len()).map(Row::File);
+    let recent = (0..contents.recent_files.len().min(RECENT_FILES_SHOWN)).map(Row::File);
     match sources.scope {
         Scope::All => {
             let mut rows = Vec::new();
             if !contents.recent_files.is_empty() {
                 rows.push(Row::Header(RECENT_FILES));
-                rows.extend(recent.take(RECENT_FILES_SHOWN));
+                rows.extend(recent);
             }
             let quick: Vec<Row> = contents
                 .commands
@@ -138,7 +140,11 @@ fn empty_query(sources: &Sources<'_>) -> Vec<Row> {
 fn recent_threads(contents: &Contents) -> Vec<Row> {
     let mut threads: Vec<usize> = (0..contents.threads.len()).collect();
     threads.sort_by_key(|index| Reverse(contents.threads[*index].active_at));
-    threads.into_iter().map(Row::Thread).collect()
+    threads
+        .into_iter()
+        .take(RECENT_THREADS_SHOWN)
+        .map(Row::Thread)
+        .collect()
 }
 
 fn matching_threads(sources: &Sources<'_>) -> Vec<Row> {
