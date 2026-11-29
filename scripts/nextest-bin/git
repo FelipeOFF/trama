@@ -1,0 +1,19 @@
+#!/bin/sh
+# The runtime discards GIT_* and may set a fixture HOME with its own Git configuration.
+# Remove this shim from the search path before running the Git selected by the caller.
+shim_dir=${0%/*}
+search_path=:$PATH:
+before=${search_path%%":$shim_dir:"*}
+after=${search_path#*":$shim_dir:"}
+if [ "$after" = "$search_path" ]; then
+    printf '%s\n' 'The nextest Git shim must be on PATH' >&2
+    exit 1
+fi
+search_path=$before:$after
+search_path=${search_path#:}
+
+if [ -n "${TRAMA_NEXTEST_HOME:-}" ] && [ "${HOME:-}" = "$TRAMA_NEXTEST_HOME" ]; then
+    export GIT_CONFIG_GLOBAL=/dev/null
+fi
+# EMAIL is Git's fallback when neither a fixture nor the caller provides an identity.
+PATH=${search_path%:} GIT_CONFIG_NOSYSTEM=1 EMAIL=trama@example.invalid exec git "$@"

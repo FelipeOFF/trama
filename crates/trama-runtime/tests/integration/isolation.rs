@@ -275,33 +275,35 @@ async fn in_a_git_repository_the_thread_works_in_a_worktree_and_the_merge_brings
 #[tokio::test(flavor = "multi_thread")]
 async fn the_merge_commit_follows_the_gitconfig_of_the_home_folder_and_its_signer() {
     let scene = Scene::new(isolated()).await;
-    repository(&scene.project());
+    let project = scene.project();
+    repository(&project);
     let home = scene.env.home();
     let signer = home.join("signer.sh");
     let calls = home.join("signer-calls");
     fs::write(
         &signer,
-        format!(
-            "#!/bin/sh\nfor last; do :; done\necho signed >> '{}'\n\
-             printf '%s\\n' '-----BEGIN SSH SIGNATURE-----' fake '-----END SSH SIGNATURE-----' \
-             > \"$last.sig\"\n",
-            calls.display()
-        ),
+        "#!/bin/sh\nfor last; do :; done\necho signed >> \"${0%/*}/signer-calls\"\n\
+         printf '%s\\n' '-----BEGIN SSH SIGNATURE-----' fake '-----END SSH SIGNATURE-----' \
+         > \"$last.sig\"\n",
     )
     .unwrap();
     fs::set_permissions(&signer, fs::Permissions::from_mode(0o755)).unwrap();
-    fs::write(home.join("signing-key"), "not a key\n").unwrap();
-    fs::write(
-        home.join(".gitconfig"),
-        format!(
-            "[user]\n\tname = Pessoa Dona\n\temail = pessoa@example.invalid\n\
-             \tsigningkey = {}\n[commit]\n\tgpgsign = true\n[gpg]\n\tformat = ssh\n\
-             [gpg \"ssh\"]\n\tprogram = {}\n",
-            home.join("signing-key").display(),
-            signer.display()
-        ),
-    )
-    .unwrap();
+    let key = home.join("signing-key");
+    let config = home.join(".gitconfig");
+    fs::write(&key, "not a key\n").unwrap();
+    for (name, value) in [
+        ("user.name", "Pessoa Dona"),
+        ("user.email", "pessoa@example.invalid"),
+        ("user.signingkey", key.to_str().unwrap()),
+        ("commit.gpgsign", "true"),
+        ("gpg.format", "ssh"),
+        ("gpg.ssh.program", signer.to_str().unwrap()),
+    ] {
+        git(
+            &project,
+            &["config", "--file", config.to_str().unwrap(), name, value],
+        );
+    }
     let commit = "git add a.txt && git commit -q -m 'muda o a.txt'";
     scene.server.reply(editing("a.txt", "um\n", "dois\n"));
     scene
@@ -317,7 +319,7 @@ async fn the_merge_commit_follows_the_gitconfig_of_the_home_folder_and_its_signe
     let report = scene.env.runtime.merge_thread(thread).await.unwrap();
 
     assert!(!report.incomplete(), "{report:?}");
-    let merge = git(&scene.project(), &["cat-file", "-p", "HEAD"]);
+    let merge = git(&project, &["cat-file", "-p", "HEAD"]);
     assert!(
         merge.contains("\nauthor Pessoa Dona <pessoa@example.invalid> "),
         "{merge}"
