@@ -181,6 +181,19 @@ fn create_merge_skill_opens_a_fork_that_asks_for_the_skill(cx: &mut TestAppConte
         document(&fork, cx).contains("How should the skill work?")
     });
     assert!(document(&fork, cx).contains("Help me create a merge skill for this project."));
+
+    // A merge thread offers no Start Review (L48), as it offers no Merge: the reference's
+    // `can_start_review_or_land`.
+    until(cx, |cx| {
+        fork.read_with(cx, |view, cx| view.store().read(cx).place().is_some())
+    });
+    fork.update_in(cx, |view, _, cx| {
+        view.open_thread_menu(0, gpui::point(gpui::px(200.), gpui::px(120.)), cx);
+    });
+    until(cx, |cx| {
+        shows(cx, "thread-menu-create-inline-terminal".to_owned())
+    });
+    assert!(!shows(cx, "thread-menu-start-review".to_owned()));
 }
 
 #[gpui::test]

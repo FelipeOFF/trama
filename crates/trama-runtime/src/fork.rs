@@ -122,7 +122,7 @@ impl Runtime {
                 }
                 Ok(matches!(
                     db.fork_origin(thread)?,
-                    None | Some((_, ForkKind::Plain | ForkKind::MergeSkill))
+                    None | Some((_, ForkKind::Plain))
                 ))
             })
             .await

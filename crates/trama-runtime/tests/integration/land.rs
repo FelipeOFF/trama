@@ -499,6 +499,15 @@ async fn create_merge_skill_opens_a_fork_that_asks_how_the_skill_should_work() {
             .unwrap(),
         Some((origin, ForkKind::MergeSkill))
     );
+    // A merge thread offers no Start Review (L48), as the reference's `can_start_review_or_land`.
+    assert!(
+        !scene
+            .env
+            .runtime
+            .can_start_review(created.thread.id)
+            .await
+            .unwrap()
+    );
     let requests = sent(&scene);
     assert!(requests.contains("Help me create a merge skill for this project."));
     assert!(CREATE_MERGE_SKILL_PROMPT.contains("trama-action: land"));
