@@ -227,7 +227,7 @@ fn build_add_project_menu(
         menu.update(cx, |_, cx| {
             cx.spawn(async move |menu, cx| {
                 reloaded.await;
-                menu.update(cx, SearchMenu::refresh).ok();
+                menu.update(cx, SearchMenu::reload).ok();
             })
             .detach();
         });

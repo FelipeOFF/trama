@@ -135,6 +135,26 @@ impl<D: SearchMenuDelegate> SearchMenu<D> {
         cx.notify();
     }
 
+    /// Lists the rows again for the same query, as when the rows the delegate reads were read
+    /// again, keeping the row the person selected while it can still be chosen; the arrows she
+    /// pressed before the rows came back are not undone.
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        let query = self.query(cx).split_whitespace().collect::<String>();
+        self.delegate.update(&query, cx);
+        let kept = self
+            .selected
+            .filter(|row| *row < self.delegate.row_count() && self.delegate.selectable(*row));
+        match kept {
+            Some(row) => {
+                if row < self.results_count() {
+                    self.scroll.scroll_to_item(row);
+                }
+            }
+            None => self.select_first(),
+        }
+        cx.notify();
+    }
+
     /// The row the menu has selected.
     pub const fn selected(&self) -> Option<usize> {
         self.selected

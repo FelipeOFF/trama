@@ -232,15 +232,28 @@ fn the_arrows_scroll_the_selected_project_into_view(cx: &mut gpui::TestAppContex
     let env = Env::new();
     env.server.reply(answer("Done."));
     let thread = env.answered("Look at both");
-    let first = other_project(&env, "project-first");
+    other_project(&env, "project-first");
     for index in 0..18 {
         other_project(&env, &format!("project-{index:02}"));
     }
+    // The menu lists the most recently opened first; projects opened in the same millisecond
+    // come in any order, so the last row is whichever the runtime lists last.
+    let runtime = env.runtime().clone();
+    let bottom = env
+        .tokio
+        .block_on(
+            env.host
+                .spawn(async move { runtime.attachable_projects(thread).await }),
+        )
+        .unwrap()
+        .unwrap()
+        .pop()
+        .unwrap();
     let (window, cx) = env.open(cx);
     open_thread(&window, thread, cx);
 
     cx.simulate_keystrokes("cmd-shift-a");
-    let last = "add-project-project-first".to_owned();
+    let last = format!("add-project-{}", bottom.name);
     until(cx, |cx| shows(cx, last.clone()));
     let list = bounds(cx, "search-menu-rows".to_owned());
     assert!(bounds(cx, last.clone()).top() >= list.bottom());
@@ -253,6 +266,6 @@ fn the_arrows_scroll_the_selected_project_into_view(cx: &mut gpui::TestAppContex
         selected.top() >= list.top() && selected.bottom() <= list.bottom()
     });
     cx.simulate_keystrokes("enter");
-    until(cx, |cx| shows(cx, "bar-attached-project-first".to_owned()));
-    assert_eq!(attached(&env, thread), [first]);
+    until(cx, |cx| shows(cx, format!("bar-attached-{}", bottom.name)));
+    assert_eq!(attached(&env, thread), [bottom.root]);
 }

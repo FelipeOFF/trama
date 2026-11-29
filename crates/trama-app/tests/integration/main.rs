@@ -26,6 +26,7 @@ mod new_thread_in;
 mod prefixes;
 mod project_menu;
 mod rail_card;
+mod search_menu;
 mod sidebar;
 mod sidebar_groupings;
 mod sidebar_settings;
