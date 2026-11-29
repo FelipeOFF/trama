@@ -67,6 +67,35 @@ fn used(view: &Entity<ThreadView>, cx: &VisualTestContext) -> Option<u64> {
 }
 
 #[gpui::test]
+fn tab_moves_focus_from_read_only_transcript_text(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Check the build");
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, thread, cx);
+    until(cx, |cx| {
+        view.read_with(cx, ThreadView::transcript_text)
+            .contains("Check the build")
+    });
+    let editor = view.read_with(cx, |view, _| view.editor().clone());
+    let text = view.read_with(cx, ThreadView::transcript_text);
+    let inside_prompt = text.find("Check the build").unwrap() + 3;
+    for keys in ["tab", "shift-tab"] {
+        view.update_in(cx, |view, window, cx| {
+            view.move_caret_to(inside_prompt, window, cx);
+            window.focus(&editor.focus_handle(cx), cx);
+        });
+        cx.update(gpui::Window::simulate_next_frame);
+        cx.simulate_keystrokes(keys);
+        assert!(
+            cx.update(|window, cx| !editor.focus_handle(cx).is_focused(window)),
+            "{keys} moves focus out of the read-only transcript"
+        );
+        assert!(!shows(cx, "edit-warning".to_owned()));
+    }
+}
+
+#[gpui::test]
 fn the_selector_lists_models_and_agents_and_the_next_turn_runs_on_the_chosen_one(
     cx: &mut gpui::TestAppContext,
 ) {

@@ -18,7 +18,7 @@ use std::{any::TypeId, ops::Range, sync::Arc};
 use editor::{
     Editor, EditorEvent, EditorMode, FoldPlaceholder, HighlightKey, MultiBuffer, MultiBufferOffset,
     PathKey, SelectionEffects, SizingBehavior, ToOffset as _,
-    actions::MoveToEnd,
+    actions::{Backtab, MoveToEnd, Tab},
     display_map::{
         BlockContext, BlockPlacement, BlockProperties, BlockStyle, Crease, CustomBlockId,
     },
@@ -794,6 +794,33 @@ impl ThreadView {
             .0;
         let draft_start = snapshot.len().0 - self.draft.read(cx).len();
         caret.checked_sub(draft_start)
+    }
+
+    fn caret_in_read_only_excerpt(&self, window: &Window, cx: &App) -> bool {
+        if !self.editor.focus_handle(cx).is_focused(window) {
+            return false;
+        }
+        let editor = self.editor.read(cx);
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        snapshot
+            .anchor_to_buffer_anchor(editor.selections.newest_anchor().head())
+            .is_some_and(|(_, buffer)| !buffer.capability.editable())
+    }
+
+    fn with_transcript_tab_navigation(element: Div, cx: &Context<Self>) -> Div {
+        element
+            .capture_action(cx.listener(|this, _: &Tab, window, cx| {
+                if this.caret_in_read_only_excerpt(window, cx) {
+                    cx.stop_propagation();
+                    window.focus_next(cx);
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &Backtab, window, cx| {
+                if this.caret_in_read_only_excerpt(window, cx) {
+                    cx.stop_propagation();
+                    window.focus_prev(cx);
+                }
+            }))
     }
 
     /// The selection's endpoints relative to the draft, in the order it was made.
@@ -2235,7 +2262,8 @@ impl Render for ThreadView {
             context.add(prefixes::PICKER_CONTEXT);
         }
         let view = Self::with_selector_actions(Self::with_picker_actions(v_flex(), cx), cx);
-        let view = Self::with_diagram_actions(Self::with_vim_search_actions(view, cx), cx)
+        let view = Self::with_diagram_actions(Self::with_vim_search_actions(view, cx), cx);
+        let view = Self::with_transcript_tab_navigation(view, cx)
             .key_context(context)
             .on_action(cx.listener(|this, _: &SendMessage, window, cx| this.send(window, cx)))
             .on_action(cx.listener(|this, _: &SendMessageToFork, window, cx| {

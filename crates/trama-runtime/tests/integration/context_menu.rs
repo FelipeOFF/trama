@@ -157,7 +157,8 @@ async fn soft_compaction_trims_old_results_without_a_model_request_and_keeps_the
     )
     .unwrap();
 
-    let method = env.runtime.soft_compact(thread).await.unwrap();
+    env.runtime.toggle_soft_compaction(thread).await.unwrap();
+    let method = env.runtime.compact_now(thread).await.unwrap();
 
     assert_eq!(method, CompactionMethod::Soft);
     assert_eq!(conversation(&server).len(), requests, "no model request");
@@ -265,18 +266,18 @@ async fn soft_compaction_on_in_the_thread_compacts_at_the_trigger_without_a_summ
         .breakdown
         .total()
         / 4;
-    // The thread turns soft compaction on for itself (#180), with a budget below the results.
+    // The existing history fits the budget. The new prompt and the history together exceed it.
     env.runtime.toggle_soft_compaction(thread).await.unwrap();
     assert!(env.runtime.context_usage(thread).await.unwrap().soft);
     fs::write(
         env.runtime.instance().settings(),
-        json!({ "compaction": { "soft_max_bytes": 4_000 } }).to_string(),
+        json!({ "compaction": { "soft_max_bytes": LONG * 4 } }).to_string(),
     )
     .unwrap();
     // A window the thread no longer fits, and fits once the three long results are trimmed; a
     // runtime of its own reads the catalog with it.
     let mut small = listed(MODEL, 1_000);
-    small["max_input_tokens"] = json!(tokens - 4_000);
+    small["max_input_tokens"] = json!(tokens + 4_500);
     server.always("GET", "/v1/models", listing(vec![small]));
     let runtime = env.other_runtime(&server, |options| options).await;
     server.reply(answer("Done.", 12));
@@ -284,7 +285,7 @@ async fn soft_compaction_on_in_the_thread_compacts_at_the_trigger_without_a_summ
 
     finish(
         runtime
-            .prompt_thread(thread, Prompt::text("Go on"))
+            .prompt_thread(thread, Prompt::text("Go on.".repeat(2 * LONG / 6)))
             .await
             .unwrap()
             .started()

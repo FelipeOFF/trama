@@ -413,13 +413,9 @@ impl Compactor {
             return Ok(Ran::Skipped);
         };
         let through = pass.messages[cut].id;
-        let api = if method.method() == CompactionMethod::Soft {
-            self.native
-        } else {
-            None
-        };
-        let compacted = view::of(pass.messages[..=cut].to_vec(), &pass.compactions, api);
-        if compacted.through == Some(through) && !refit {
+        let soft = method.method() == CompactionMethod::Soft;
+        let compacted = pass.compaction_view(cut, soft, self.native);
+        if compacted.through == Some(through) && !refit && !soft {
             // O último marcador já cobre tudo até o corte.
             return Ok(Ran::Skipped);
         }
@@ -551,6 +547,14 @@ struct Pass {
 }
 
 impl Pass {
+    fn compaction_view(&self, cut: usize, soft: bool, native: Option<NativeApi>) -> View {
+        if soft {
+            view::of(self.messages.clone(), &self.compactions, native)
+        } else {
+            view::of(self.messages[..=cut].to_vec(), &self.compactions, None)
+        }
+    }
+
     fn new(
         messages: Vec<Message>,
         compactions: Vec<Compaction>,

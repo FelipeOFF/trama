@@ -374,10 +374,10 @@ fn editing_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(secondary("cmd-x", "ctrl-x"), Cut, editor),
         KeyBinding::new(secondary("cmd-v", "ctrl-v"), Paste, editor),
         KeyBinding::new("shift-enter", Newline, editor),
-        // ⇥ and ⇧⇥ indent in the composer, as the reference's, and do not move the window's focus
-        // (#180); a single-line field passes them on to the window.
-        KeyBinding::new("tab", Tab, editor),
-        KeyBinding::new("shift-tab", Backtab, editor),
+        // ⇥ and ⇧⇥ indent in the composer. The transcript routes them to focus navigation
+        // when the caret sits in a read-only excerpt (#180).
+        KeyBinding::new("tab", Tab, Some("ThreadView > Editor")),
+        KeyBinding::new("shift-tab", Backtab, Some("ThreadView > Editor")),
         KeyBinding::new("escape", CancelGeneration, Some("ThreadView > Editor")),
     ]
 }

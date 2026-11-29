@@ -8,7 +8,7 @@ As settings do Trama ficam em dois arquivos JSON (H31, H44):
 O item **Keymap** do menu da conta (⌘/) abre o `keymap.json` no diretório da instância e cria uma lista JSON vazia (`[]`) quando o arquivo falta. O app desktop lê esse arquivo de atalhos quando a janela abre, no formato do `keymap.json` do Zed (comentários `//` valem). O escopo é a instância, e a mudança vale na próxima abertura do app:
 
 - **Formato:** uma lista de seções. Cada seção tem `context` (opcional), o contexto de teclas em que os atalhos valem, como `TramaWindow`, `ThreadView > Editor` ou `HighlightsPanel`, e `bindings`, um objeto que liga as teclas ao nome da ação, como `"cmd-alt-b": "trama_app::ToggleSidebar"`. As teclas seguem o GPUI (`cmd`, `ctrl`, `alt`, `shift` e a tecla, separados por `-`).
-- **Efeito:** os atalhos do arquivo entram depois dos padrões, então uma tecla ligada no arquivo sobrescreve o atalho padrão dela no mesmo contexto, e uma tecla nova passa a disparar a ação. Uma seção com contexto ou ação que não existe fica de fora e as outras valem; um arquivo que não é JSON válido fica de fora inteiro, com um aviso no log, e valem só os atalhos padrão.
+- **Efeito:** os atalhos do arquivo entram depois dos padrões, então uma tecla ligada no arquivo sobrescreve o atalho padrão dela no mesmo contexto, e uma tecla nova passa a disparar a ação. Um erro de sintaxe no contexto invalida a seção. Um contexto válido só ativa os atalhos quando corresponde ao foco. Uma ação inválida invalida só o atalho dela. Se o arquivo não puder ser interpretado, o app registra um aviso e carrega os atalhos padrão.
 
 ```js
 // keymap.json

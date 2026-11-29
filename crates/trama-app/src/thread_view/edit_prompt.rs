@@ -296,7 +296,7 @@ pub(super) fn after<'a>(text: &'a str, range: &Range<usize>) -> &'a str {
 fn edits_text(event: &KeystrokeEvent) -> bool {
     let keystroke = &event.keystroke;
     let modifiers = &keystroke.modifiers;
-    if modifiers.platform || modifiers.control || modifiers.function {
+    if keystroke.key == "tab" || modifiers.platform || modifiers.control || modifiers.function {
         return false;
     }
     keystroke.key_char.is_some() || matches!(keystroke.key.as_str(), "backspace" | "delete")

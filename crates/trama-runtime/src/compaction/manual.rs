@@ -1,21 +1,22 @@
 //! "Compact Now" (#151): the compaction of the thread the person asks for in the composer bar,
 //! between turns, as the reference's `compact_now` does on an idle thread.
 //!
-//! It is the compaction a round does, on demand: Jev when the settings pick it, the summary
-//! otherwise and when Jev does not compact, on the thread's model. The `PreCompact` and the
+//! It is the compaction a round does, on demand, with the thread's preferred method and a
+//! summary as a fallback. The `PreCompact` and the
 //! `PostCompact` hooks fire with `trigger: "manual"`, and a `PreCompact` block stops it. The
 //! marker goes on the thread's last turn, and the next turn opens from it: it fires the
 //! `SessionStart` with `compact` and resends the state blocks, as the round after a compaction.
 //!
 //! "Soft Compaction" (#168) is the same, with soft compaction alone: no model request, and
-//! nothing to compact when no old tool result is long enough to trim.
+//! nothing to compact when the thread fits its budget or no old tool result can be trimmed.
 
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 use tokio::sync::mpsc;
 use trama_core::{
-    Compaction, CompactionMethod, HookEvent, Message, MessageId, MutationVersion, ThreadId, Turn,
+    Compaction, CompactionMethod, HookEvent, Message, MessageId, ModelRef, MutationVersion,
+    ThreadId, Turn,
 };
 use trama_db::DbError;
 use trama_hooks::{Firing, Outcome};
@@ -110,12 +111,8 @@ impl Runtime {
         .await?;
         let ready = ready(inner, thread, workspace_root.as_deref(), asked).await?;
         let chosen: Option<Box<dyn Method>> = match asked {
-            Asked::Now => super::settings::thread_compaction(inner, thread, &ready.settings)
-                .await?
-                .first(inner.providers.credentials()),
-            Asked::Soft => Some(Box::new(
-                super::CompactionSettings::read(&ready.settings)?.soft_method(),
-            )),
+            Asked::Now => ready.settings.first(inner.providers.credentials()),
+            Asked::Soft => Some(Box::new(ready.settings.soft_method())),
         };
         let cancel = CancellationToken::new();
         let first = chosen
@@ -125,16 +122,20 @@ impl Runtime {
             Some(hooks) => pre_compact(hooks, first, &cancel).await?,
             None => None,
         };
-        let job = || Job {
+        let job = |method| Job {
             model: &ready.model,
             turn: &ready.turn,
-            messages: &ready.messages,
+            messages: if method == CompactionMethod::Soft {
+                &ready.soft_messages
+            } else {
+                &ready.messages
+            },
             cancel: &cancel,
             instructions: instructions.as_deref(),
             conversation: None,
             long_context: None,
         };
-        let fallback = asked == Asked::Now;
+        let fallback = asked == Asked::Now && ready.can_summarize;
         let (method, compacted) =
             compact_with_fallback(inner, chosen.as_deref(), fallback, job).await?;
         let marker = record(inner, thread, ready.through, ready.version, compacted).await?;
@@ -158,10 +159,10 @@ async fn compact_with_fallback<'a>(
     inner: &Inner,
     chosen: Option<&dyn Method>,
     fallback: bool,
-    job: impl Fn() -> Job<'a>,
+    job: impl Fn(CompactionMethod) -> Job<'a>,
 ) -> Result<(CompactionMethod, Compacted), RuntimeError> {
     if let Some(chosen) = chosen {
-        let compacted = billed(inner, chosen, job()).await?;
+        let compacted = billed(inner, chosen, job(chosen.method())).await?;
         match &compacted {
             Compacted::Failed { message, .. } if fallback => {
                 tracing::info!(%message, method = chosen.method().as_str(), "the method did not compact; the summary does");
@@ -169,7 +170,8 @@ async fn compact_with_fallback<'a>(
             _ => return Ok((chosen.method(), compacted)),
         }
     }
-    Ok((Summary.method(), billed(inner, &Summary, job()).await?))
+    let method = Summary.method();
+    Ok((method, billed(inner, &Summary, job(method)).await?))
 }
 
 /// Finds the checkout and settings root before running the hooks of an idle thread.
@@ -198,11 +200,13 @@ async fn idle_place(
 /// What "Compact Now" compacts: the idle thread's messages through the cut, as the last markers
 /// leave them, on the thread's model.
 struct Ready {
-    settings: Settings,
+    settings: super::CompactionSettings,
     model: TurnModel,
     /// The thread's last turn on the model, which the summary request is billed to.
     turn: Turn,
     messages: Vec<Message>,
+    soft_messages: Vec<Message>,
+    can_summarize: bool,
     through: MessageId,
     version: MutationVersion,
 }
@@ -214,7 +218,10 @@ async fn ready(
     workspace_root: Option<&Path>,
     asked: Asked,
 ) -> Result<Ready, RuntimeError> {
-    let transcript = inner.db.run(move |db| db.load_transcript(thread)).await?;
+    let (transcript, modes) = inner
+        .db
+        .run(move |db| Ok((db.load_transcript(thread)?, db.compaction_modes(thread)?)))
+        .await?;
     let version = transcript.thread.mutation_version;
     let last = transcript
         .turns
@@ -225,36 +232,52 @@ async fn ready(
         return Err(CompactNowRefusal::TurnRunning.into());
     }
     let settings = inner.live_settings(workspace_root)?;
-    let chosen = model::choose(&inner.providers, &settings, Some(last.model.clone()), None).await?;
-    if agents::external(&settings, &chosen.spec.provider)? {
-        return Err(CompactNowRefusal::Agent.into());
-    }
-    let prepared = model::prepare(&inner.providers, &settings, &chosen.spec, chosen.listed).await?;
-    let model = prepared.map_err(|failure| CompactNowRefusal::Failed {
-        message: failure.message,
-    })?;
+    let (selected, model) = prepare_model(inner, &settings, last.model.clone()).await?;
     let (messages, compactions) = flatten(transcript);
     let at = cut(&messages).ok_or(CompactNowRefusal::NothingToCompact)?;
     let through = messages[at].id;
-    let api = (asked == Asked::Soft
-        || settings.get::<String>(super::METHOD_SETTING)?.as_deref() == Some("soft"))
-    .then(|| super::NativeApi::of(&chosen.spec.provider, &model.model))
-    .flatten();
-    let compacted = view::of(messages[..=at].to_vec(), &compactions, api);
-    if compacted.through == Some(through) {
+    let settings = super::CompactionSettings::read(&settings)?.for_thread(modes);
+    let soft = asked == Asked::Soft || settings.soft;
+    let compacted = view::of(messages[..=at].to_vec(), &compactions, None);
+    let can_summarize = compacted.through != Some(through);
+    if !can_summarize && !soft {
         return Err(CompactNowRefusal::NothingToCompact.into());
     }
+    let soft_messages = if soft {
+        let api = super::NativeApi::of(&selected.provider_id, &model.model);
+        view::of(messages, &compactions, api).messages
+    } else {
+        Vec::new()
+    };
     Ok(Ready {
         settings,
         model,
         turn: Turn {
-            model: chosen.spec.model_ref(),
+            model: selected,
             ..last
         },
         messages: compacted.messages,
+        soft_messages,
+        can_summarize,
         through,
         version,
     })
+}
+
+async fn prepare_model(
+    inner: &Inner,
+    settings: &Settings,
+    last: ModelRef,
+) -> Result<(ModelRef, TurnModel), RuntimeError> {
+    let chosen = model::choose(&inner.providers, settings, Some(last), None).await?;
+    if agents::external(settings, &chosen.spec.provider)? {
+        return Err(CompactNowRefusal::Agent.into());
+    }
+    let prepared = model::prepare(&inner.providers, settings, &chosen.spec, chosen.listed).await?;
+    let model = prepared.map_err(|failure| CompactNowRefusal::Failed {
+        message: failure.message,
+    })?;
+    Ok((chosen.spec.model_ref(), model))
 }
 
 /// The hook firing of a compaction the person asked for, with the method that runs.
