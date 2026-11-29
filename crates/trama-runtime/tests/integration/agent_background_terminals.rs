@@ -82,23 +82,12 @@ impl Session {
     /// The `<terminal-notification>`s the thread's transcript holds, in order.
     async fn notices(&self) -> Vec<String> {
         let transcript = self.env.runtime.transcript(self.thread()).await.unwrap();
-        transcript
-            .turns
-            .iter()
-            .flat_map(|record| &record.messages)
-            .filter(|message| message.role == Role::User)
-            .flat_map(|message| &message.content)
-            .filter_map(|block| match block {
-                ContentBlock::Text { text } if text.starts_with("<terminal-notification") => {
-                    Some(text.clone())
-                }
-                _ => None,
-            })
-            .collect()
+        notices_in(&transcript)
     }
 
     /// Waits until the thread holds the notice of the command with the handle and has no open
-    /// turn, so the next prompt opens a turn; returns the notice.
+    /// turn, so the next prompt opens a turn; returns the notice. Both come from one read of the
+    /// transcript, or a turn opened between two reads would go unseen.
     async fn delivered(&self, handle: &str) -> String {
         wait_until("the notice reaching the agent", async || {
             let transcript = self.env.runtime.transcript(self.thread()).await.ok()?;
@@ -109,8 +98,7 @@ impl Session {
             {
                 return None;
             }
-            self.notices()
-                .await
+            notices_in(&transcript)
                 .into_iter()
                 .find(|notice| notice.contains(&format!("terminal_id=\"{handle}\"")))
         })
@@ -166,6 +154,23 @@ impl Session {
     }
 }
 
+/// The `<terminal-notification>`s the transcript holds, in order.
+fn notices_in(transcript: &trama_db::Transcript) -> Vec<String> {
+    transcript
+        .turns
+        .iter()
+        .flat_map(|record| &record.messages)
+        .filter(|message| message.role == Role::User)
+        .flat_map(|message| &message.content)
+        .filter_map(|block| match block {
+            ContentBlock::Text { text } if text.starts_with("<terminal-notification") => {
+                Some(text.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// The scripted model's reply that ends a turn.
 fn ended() -> Reply {
     Reply::sse(
@@ -174,7 +179,8 @@ fn ended() -> Reply {
 }
 
 /// Whether the request is the first of a turn the runtime opened for notices: its last message is
-/// the person's side with only notices, after an answer of the agent that called no tool.
+/// the person's side with only notices, after an answer of the agent that called no tool or, when
+/// another command ended before the turn's first round, after the notices the turn opened with.
 fn woken(request: &Recorded) -> bool {
     let body: Value = serde_json::from_slice(&request.body).unwrap_or_default();
     let Some(messages) = body["messages"].as_array() else {
@@ -184,19 +190,23 @@ fn woken(request: &Recorded) -> bool {
         return false;
     };
     let blocks = |message: &Value| message["content"].as_array().cloned().unwrap_or_default();
+    let notice = |block: &Value| {
+        block["text"]
+            .as_str()
+            .is_some_and(|text| text.starts_with("<terminal-notification"))
+    };
+    let only_notices =
+        |message: &Value| !blocks(message).is_empty() && blocks(message).iter().all(notice);
     last["role"] == "user"
-        && blocks(last).iter().any(|block| {
-            block["text"]
-                .as_str()
-                .is_some_and(|text| text.starts_with("<terminal-notification"))
-        })
+        && blocks(last).iter().any(notice)
         && !blocks(last)
             .iter()
             .any(|block| block["type"] == "tool_result")
-        && before["role"] == "assistant"
-        && !blocks(before)
-            .iter()
-            .any(|block| block["type"] == "tool_use")
+        && ((before["role"] == "assistant"
+            && !blocks(before)
+                .iter()
+                .any(|block| block["type"] == "tool_use"))
+            || (before["role"] == "user" && only_notices(before)))
 }
 
 /// A command that waits for the file `gate`, out of the checkout, before it prints `done`.
@@ -271,6 +281,15 @@ async fn a_background_command_returns_its_handle_at_once_and_outlives_the_turn()
             .get(&session.thread()),
         Some(&1)
     );
+    // The status reads the output so far, so it waits for the command's first line.
+    let runtime = session.env.runtime.clone();
+    wait_until("the command's first line", async || {
+        let written = runtime.terminal_output(info.id)?.written;
+        String::from_utf8_lossy(&written)
+            .contains("começou")
+            .then_some(())
+    })
+    .await;
 
     let (status, failed, _) = session.terminal(json!({ "session_id": handle })).await;
 
