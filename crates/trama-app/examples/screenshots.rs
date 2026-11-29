@@ -24,7 +24,7 @@
 //! menu with "Highlight Selection", the note of a new highlight, and the right-side drawer with
 //! the Highlights panel, empty and then with the thread's highlights tinted in the transcript;
 //! and the filter menu as print 25 (#172): its rows with the choice in effect, and the Sort by
-//! and Projects submenus.
+//! and Projects submenus; and the command palette (#178): empty, filtering and in the Ask mode.
 //!
 //! It opens a temporary instance, never the person's `~/.trama`, fills it with sample projects
 //! and threads straight in the database, and renders the main window off screen with GPUI's
@@ -75,7 +75,7 @@ use trama_db::Db;
 use trama_runtime::{Instance, Options, Prompt};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 88] = [
+const SCREENS: [&str; 91] = [
     "empty-state",
     "user-menu",
     "thread",
@@ -164,6 +164,9 @@ const SCREENS: [&str; 88] = [
     "subagents-list",
     "comment-writing",
     "comment-sent",
+    "command-palette",
+    "command-palette-filtering",
+    "command-palette-ask",
 ];
 
 /// How long the script waits for the window before giving up.
@@ -274,6 +277,7 @@ fn run() -> Result<()> {
     subagent_screens(&mut cx, window, &host, &seeded, &out)?;
     agent_terminal_screens(&mut cx, window, &host, &tokio, &server, &out)?;
     comment_screens(&mut cx, window, &host, &tokio, &server, &seeded, &out)?;
+    palette_screens(&mut cx, window, &server, &seeded, dir.path(), &out)?;
     drop(handle);
     for name in SCREENS {
         println!("{}", out.join(format!("{name}.png")).display());
@@ -1422,6 +1426,87 @@ fn background_calls(commands: &[&str]) -> Reply {
     );
     body += &event("message_stop", &json!({ "type": "message_stop" }));
     Reply::sse(body)
+}
+
+/// The command palette (#178), as the print of 28/11: empty over the open thread, with the recent
+/// files, the quick actions and the recent threads; filtering commands, threads and files by a
+/// typed text; and in the Ask mode, with the answer of the model and the command it names.
+fn palette_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    server: &TestServer,
+    seeded: &Seeded,
+    dir: &Path,
+    out: &Path,
+) -> Result<()> {
+    use trama_app::command_palette::{Ask, File, Row};
+    let open = seeded.open;
+    window.update(cx, |window, _, cx| {
+        window
+            .sidebar()
+            .update(cx, |sidebar, cx| sidebar.select(open, cx));
+        // Opened before, as from the palette: the last first.
+        for path in ["src/routes.rs", "Cargo.toml", "README.md"] {
+            window.remember_recent_file(File {
+                root: dir.join("cortex"),
+                path: path.to_owned(),
+            });
+        }
+    })?;
+    wait(cx, window, |window, cx| {
+        window
+            .thread_view()
+            .is_some_and(|view| view.read(cx).store().read(cx).thread() == open)
+    })?;
+    window.update(cx, |window, native, cx| {
+        window.toggle_command_palette(native, cx);
+    })?;
+    wait(cx, window, |window, _| window.command_palette().is_some())?;
+    save(cx, window, &out.join("command-palette.png"))?;
+    let palette = |cx: &mut VisualTestAppContext,
+                   change: &dyn Fn(
+        &mut trama_app::command_palette::CommandPalette,
+        &mut gpui::Window,
+        &mut gpui::Context<trama_app::command_palette::CommandPalette>,
+    )| {
+        window.update(cx, |window, native, cx| {
+            if let Some(palette) = window.command_palette() {
+                palette.update(cx, |palette, cx| change(palette, native, cx));
+            }
+        })
+    };
+    palette(cx, &|palette, native, cx| {
+        palette.set_query("rout", native, cx);
+    })?;
+    wait(cx, window, |window, cx| {
+        window.command_palette().is_some_and(|palette| {
+            palette
+                .read(cx)
+                .rows()
+                .iter()
+                .any(|row| matches!(row, Row::File(_)))
+        })
+    })?;
+    save(cx, window, &out.join("command-palette-filtering.png"))?;
+    server.reply(answer(
+        "Use Add Project (⌘O) to add a folder as a project; its threads then show under it in the \
+         sidebar.\nCOMMANDS: trama_app::OpenProject",
+    ));
+    palette(cx, &|palette, native, cx| {
+        palette.toggle_ask(native, cx);
+        palette.set_query("How do I add a folder?", native, cx);
+        palette.confirm(cx);
+    })?;
+    wait(cx, window, |window, cx| {
+        window
+            .command_palette()
+            .is_some_and(|palette| matches!(palette.read(cx).ask(), Some(Ask::Answered(_))))
+    })?;
+    save(cx, window, &out.join("command-palette-ask.png"))?;
+    window.update(cx, |window, native, cx| {
+        window.toggle_command_palette(native, cx);
+    })?;
+    Ok(())
 }
 
 /// A skill of the sample person and files of the sample project, for the pickers of the

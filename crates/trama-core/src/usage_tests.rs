@@ -101,7 +101,8 @@ fn the_names_round_trip() {
             "commit_message",
             "jev",
             "auto_tag",
-            "turn_summary"
+            "turn_summary",
+            "palette_ask"
         ]
     );
     for tier in PricingTier::ALL {

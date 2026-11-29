@@ -5,6 +5,7 @@
 pub mod account;
 pub mod assets;
 pub mod attention;
+pub mod command_palette;
 pub mod composer;
 pub mod composer_settings;
 pub mod drawing;
@@ -81,6 +82,30 @@ mod app_actions {
             OpenKeymap,
             FocusNextControl,
             FocusPreviousControl,
+            /// Creates a new thread associated with the current project.
+            NewThread,
+            /// Adds a folder to Trama as a project.
+            OpenProject,
+            /// Moves the current thread to the archive.
+            ArchiveThread,
+            /// Opens or closes the command palette (#178).
+            ToggleCommandPalette,
+        ]
+    );
+    // In the reference's `command_palette` namespace, as its keymap names them (#178).
+    gpui::actions!(
+        command_palette,
+        [
+            /// Searches all command palette categories.
+            SearchAllPaletteItems,
+            /// Searches only threads in the command palette.
+            SearchPaletteThreads,
+            /// Searches only commands in the command palette.
+            SearchPaletteCommands,
+            /// Searches only files in the command palette.
+            SearchPaletteFiles,
+            /// Switches the command palette between command search and Ask Trama.
+            TogglePaletteAskMode,
         ]
     );
     gpui::actions!(
@@ -207,6 +232,10 @@ pub use app_actions::{
     ShowUnreadInboxNotifications, ToggleHighlightsPanel, ToggleInbox, ToggleRightSidebar,
     ToggleSidebar,
 };
+pub use app_actions::{
+    ArchiveThread, NewThread, OpenProject, SearchAllPaletteItems, SearchPaletteCommands,
+    SearchPaletteFiles, SearchPaletteThreads, ToggleCommandPalette, TogglePaletteAskMode,
+};
 use app_actions::{
     ComposerNextMatch, ComposerPreviousMatch, ComposerSearch, ComposerSearchBackward,
     FocusNextControl, FocusNextRequestField, FocusPreviousControl, FocusPreviousRequestField,
@@ -273,6 +302,7 @@ pub(crate) fn bind_keys(vim: bool, cx: &mut App) {
     }
     bindings.extend(app_bindings());
     bindings.extend(user_menu_bindings());
+    bindings.extend(palette_bindings());
     bindings.extend(composer_selector_bindings());
     // Last, so ↩ in these fields does not send the draft, whatever key sends it.
     bindings.extend([
@@ -283,6 +313,12 @@ pub(crate) fn bind_keys(vim: bool, cx: &mut App) {
         KeyBinding::new("down", menu::SelectNext, Some("SearchMenu > Editor")),
         KeyBinding::new("enter", menu::Confirm, Some("SearchMenu > Editor")),
         KeyBinding::new("escape", menu::Cancel, Some("SearchMenu > Editor")),
+        // The command palette's field (#178), as the reference's `CommandPalette` context.
+        KeyBinding::new("up", menu::SelectPrevious, Some("CommandPalette > Editor")),
+        KeyBinding::new("down", menu::SelectNext, Some("CommandPalette > Editor")),
+        KeyBinding::new("enter", menu::Confirm, Some("CommandPalette > Editor")),
+        KeyBinding::new("escape", menu::Cancel, Some("CommandPalette > Editor")),
+        KeyBinding::new("tab", TogglePaletteAskMode, Some("CommandPalette > Editor")),
         // The diagram at the caret (#176), as the reference's `MermaidDiagram` and `MermaidNode`
         // contexts: after the send keys and ⎋'s cancel, so they win on a diagram.
         KeyBinding::new(
@@ -299,6 +335,12 @@ pub(crate) fn bind_keys(vim: bool, cx: &mut App) {
         KeyBinding::new("escape", ExitMermaidDiagram, Some("Editor && MermaidNode")),
     ]);
     bindings.extend(comment_bindings());
+    // Last, so the "Ask Trama" button shows ⌘0, as the reference's, and not the field's ⇥.
+    bindings.push(KeyBinding::new(
+        secondary("cmd-0", "ctrl-0"),
+        TogglePaletteAskMode,
+        Some(command_palette::KEY_CONTEXT),
+    ));
     cx.clear_key_bindings();
     cx.bind_keys(bindings);
 }
@@ -478,6 +520,30 @@ fn app_bindings() -> Vec<KeyBinding> {
     // Last, so they win in the composer while the picker has items.
     bindings.extend(picker_bindings());
     bindings
+}
+
+/// The command palette's keys (#178), as the reference's: ⌘K and ⌃K (`ToggleCommandPalette`), ⇧⌘P
+/// ("Command Palette…"), the quick actions' ⌘N, ⌘O and ⌘W, and inside it ⌘1 to ⌘4 for the tabs and
+/// ⌘0 for the Ask mode.
+fn palette_bindings() -> Vec<KeyBinding> {
+    let window = Some("TramaWindow");
+    let palette = Some(command_palette::KEY_CONTEXT);
+    vec![
+        KeyBinding::new(secondary("cmd-k", "ctrl-k"), ToggleCommandPalette, window),
+        KeyBinding::new("ctrl-k", ToggleCommandPalette, window),
+        KeyBinding::new(
+            secondary("cmd-shift-p", "ctrl-shift-p"),
+            ToggleCommandPalette,
+            window,
+        ),
+        KeyBinding::new(secondary("cmd-n", "ctrl-n"), NewThread, window),
+        KeyBinding::new(secondary("cmd-o", "ctrl-o"), OpenProject, window),
+        KeyBinding::new(secondary("cmd-w", "ctrl-w"), ArchiveThread, window),
+        KeyBinding::new(secondary("cmd-1", "ctrl-1"), SearchAllPaletteItems, palette),
+        KeyBinding::new(secondary("cmd-2", "ctrl-2"), SearchPaletteThreads, palette),
+        KeyBinding::new(secondary("cmd-3", "ctrl-3"), SearchPaletteCommands, palette),
+        KeyBinding::new(secondary("cmd-4", "ctrl-4"), SearchPaletteFiles, palette),
+    ]
 }
 
 /// The account menu's Settings and Keymap (#167), which work with the menu closed too.

@@ -73,6 +73,9 @@ pub enum RuntimeError {
     /// The summary of a turn of the thread was not generated (#171).
     #[error("the turn of thread {thread} was not summarized: {reason}")]
     TurnNotSummarized { thread: ThreadId, reason: String },
+    /// The command palette's question was not answered (#178); the reason is for the person.
+    #[error("{reason}")]
+    PaletteNotAnswered { reason: String },
     /// The model did not tag the thread ("Auto-tag Thread", #145).
     #[error("Could not auto-tag this thread: {reason}.")]
     TagsNotApplied { thread: ThreadId, reason: String },

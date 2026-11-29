@@ -13,6 +13,7 @@ use trama_runtime::ChildKind;
 use ui::prelude::*;
 
 use crate::account::AccountProvider;
+use crate::command_palette::{self, CommandPalette, PaletteEvent};
 use crate::composer::Draft;
 use crate::highlights_panel::{HIGHLIGHTS_DESCRIPTION, HighlightsPanel};
 use crate::host::Host;
@@ -25,9 +26,22 @@ use crate::thread_view::ThreadView;
 use crate::user_menu::{self, UserMenuItem};
 use crate::vim_mode;
 use crate::{
-    FocusNextControl, FocusPreviousControl, NewEmptyThread, OpenKeymap, OpenSettings,
-    ResetForkIntroduction, ToggleHighlightsPanel, ToggleInbox, ToggleRightSidebar, ToggleSidebar,
+    ArchiveThread, FocusNextControl, FocusPreviousControl, NewEmptyThread, NewThread, OpenKeymap,
+    OpenProject, OpenSettings, ResetForkIntroduction, ToggleCommandPalette, ToggleHighlightsPanel,
+    ToggleInbox, ToggleRightSidebar, ToggleSidebar,
 };
+
+/// How far below the window's top the command palette floats, as the reference's.
+const PALETTE_TOP: f32 = 88.0;
+/// How many files opened from the palette the window remembers.
+const RECENT_FILES_KEPT: usize = 20;
+
+/// The open command palette (#178), and where the focus goes back when it closes.
+struct OpenPalette {
+    view: Entity<CommandPalette>,
+    previous_focus: Option<FocusHandle>,
+    _events: Subscription,
+}
 
 /// The height of the title bars, as the reference: `max(1.75 rem, 34 px)`.
 pub const TITLE_BAR_HEIGHT: f32 = 34.0;
@@ -86,6 +100,10 @@ pub struct TramaWindow {
     person: SharedString,
     /// Whether the account lets the person mention people (L14): only with a handle.
     mention_users: bool,
+    /// The command palette, while it is open (#178).
+    palette: Option<OpenPalette>,
+    /// The files opened from the palette, the last first: its "Recent Files".
+    recent_files: Vec<command_palette::File>,
     focus: FocusHandle,
     _subscription: Subscription,
     _sidebar_observer: Subscription,
@@ -139,6 +157,8 @@ impl TramaWindow {
             drafts: HashMap::new(),
             person,
             mention_users,
+            palette: None,
+            recent_files: Vec::new(),
             focus,
             _subscription: subscription,
             _sidebar_observer: sidebar_observer,
@@ -187,6 +207,177 @@ impl TramaWindow {
         if let InboxEvent::Open(thread) = *event {
             self.sidebar
                 .update(cx, |sidebar, cx| sidebar.open_linked_thread(thread, cx));
+        }
+    }
+
+    /// The command palette, while it is open.
+    pub fn command_palette(&self) -> Option<&Entity<CommandPalette>> {
+        self.palette.as_ref().map(|open| &open.view)
+    }
+
+    /// Opens the command palette, or closes it (⌘K, ⌃K, ⇧⌘P and the sidebar's magnifying glass).
+    pub fn toggle_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.is_some() {
+            self.close_command_palette(window, cx);
+            return;
+        }
+        self.set_inbox_open(false, window, cx);
+        let previous_focus = window.focused(cx);
+        let contents = self.palette_contents(window, cx);
+        let host = Arc::clone(&self.host);
+        let view = cx.new(|cx| CommandPalette::new(host, contents, window, cx));
+        let events = cx.subscribe_in(&view, window, Self::on_palette_event);
+        self.palette = Some(OpenPalette {
+            view,
+            previous_focus,
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    fn close_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = self.palette.take() else {
+            return;
+        };
+        let focus = open.previous_focus.unwrap_or_else(|| self.focus.clone());
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    /// What the palette lists now: the sidebar's threads, the commands and the recent files.
+    fn palette_contents(&self, window: &Window, cx: &App) -> command_palette::Contents {
+        let data = self.sidebar.read(cx).data();
+        let thread = |row: &ThreadRow, project: Option<&str>| command_palette::Thread {
+            id: row.id,
+            title: row.title.clone(),
+            project: project.map(str::to_owned),
+            active_at: [row.times.last_prompted, row.times.last_response]
+                .into_iter()
+                .flatten()
+                .fold(row.times.created, std::cmp::max),
+        };
+        let threads = data
+            .projects
+            .iter()
+            .flat_map(|project| {
+                project
+                    .threads
+                    .iter()
+                    .map(|row| thread(row, Some(&project.name)))
+            })
+            .chain(data.threads.iter().map(|row| thread(row, None)))
+            .collect();
+        let open = self.thread.as_ref().map(|open| open.row.id);
+        command_palette::Contents {
+            threads,
+            commands: command_palette::commands(open.is_some(), |action| {
+                ui::text_for_action(action, window, cx)
+            }),
+            recent_files: self.recent_files.clone(),
+            thread: open,
+        }
+    }
+
+    fn on_palette_event(
+        &mut self,
+        _: &Entity<CommandPalette>,
+        event: &PaletteEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_command_palette(window, cx);
+        match event {
+            PaletteEvent::Dismissed => {}
+            PaletteEvent::OpenThread(thread) => {
+                let thread = *thread;
+                self.sidebar
+                    .update(cx, |sidebar, cx| sidebar.open_linked_thread(thread, cx));
+            }
+            PaletteEvent::OpenFile(file) => self.open_file(file.clone(), cx),
+            PaletteEvent::Run(action) => {
+                if command_palette::acts_on_thread_view(action.as_ref())
+                    && let Some(view) = self.thread_view()
+                {
+                    let editor = view.read(cx).editor().focus_handle(cx);
+                    window.focus(&editor, cx);
+                }
+                window.dispatch_action(action.boxed_clone(), cx);
+            }
+        }
+    }
+
+    /// Opens a file of a checkout in the system's app for it, as the transcript's links do, and
+    /// keeps it first among the palette's recent files.
+    fn open_file(&mut self, file: command_palette::File, cx: &Context<Self>) {
+        let Some(url) = crate::markdown::checkout_file_url(&file.root, &file.path) else {
+            tracing::warn!(path = %file.path, "the file could not be opened");
+            return;
+        };
+        cx.open_url(url.as_str());
+        self.remember_recent_file(file);
+    }
+
+    /// Keeps the file first among the palette's recent files.
+    pub fn remember_recent_file(&mut self, file: command_palette::File) {
+        self.recent_files.retain(|kept| *kept != file);
+        self.recent_files.insert(0, file);
+        self.recent_files.truncate(RECENT_FILES_KEPT);
+    }
+
+    /// "New Thread" (⌘N): a new thread in the open thread's project, or one without a project.
+    fn new_thread(&self, cx: &mut Context<Self>) {
+        let project = self.thread.as_ref().and_then(|open| {
+            self.sidebar
+                .read(cx)
+                .data()
+                .projects
+                .iter()
+                .find(|project| project.threads.iter().any(|row| row.id == open.row.id))
+                .map(|project| project.id)
+        });
+        self.sidebar.update(cx, |sidebar, cx| match project {
+            Some(project) => sidebar.new_thread_in(project, cx),
+            None => sidebar.new_thread_without_project(cx),
+        });
+    }
+
+    /// "Add Project" (⌘O): asks the system for a folder and adds it as a project.
+    fn open_project(&self, cx: &Context<Self>) {
+        let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Add".into()),
+        });
+        let host = Arc::clone(&self.host);
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            let Some(dir) = paths.into_iter().next() else {
+                return;
+            };
+            let runtime = host.runtime().clone();
+            let opened = host.spawn(async move { runtime.open_workspace(dir).await });
+            match opened.await {
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) => tracing::warn!(%error, "the project could not be added"),
+                Err(error) => tracing::warn!(%error, "adding the project stopped"),
+            }
+            this.update(cx, |this, cx| {
+                this.sidebar.update(cx, Sidebar::reload);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// "Archive Thread" (⌘W): archives the open thread.
+    fn archive_open_thread(&self, cx: &mut Context<Self>) {
+        if let Some(open) = &self.thread {
+            let thread = open.row.id;
+            self.sidebar
+                .update(cx, |sidebar, cx| sidebar.archive_thread(thread, cx));
         }
     }
 
@@ -468,6 +659,7 @@ impl TramaWindow {
 
     fn render_sidebar_title_bar(&self, cx: &Context<Self>) -> impl IntoElement {
         let inbox_open = self.inbox_open;
+        let palette_open = self.palette.is_some();
         let icon = |id: &'static str, name: IconName| {
             IconButton::new(id, name)
                 .icon_size(IconSize::Small)
@@ -489,8 +681,31 @@ impl TramaWindow {
                             cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx)),
                         ),
                     )
-                    // The command palette comes with M6c.
-                    .child(icon("open-command-palette", IconName::MagnifyingGlass).disabled(true)),
+                    // The command palette (#178), whose toggle stays lit while it is open.
+                    .child(
+                        div()
+                            .debug_selector(|| "open-command-palette".to_owned())
+                            .child(
+                                icon("open-command-palette", IconName::MagnifyingGlass)
+                                    .toggle_state(palette_open)
+                                    .tooltip(|_, cx| {
+                                        ui::Tooltip::for_action(
+                                            "Command Palette",
+                                            &ToggleCommandPalette,
+                                            cx,
+                                        )
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        // The click outside may have closed it on mouse down.
+                                        if palette_open {
+                                            this.close_command_palette(window, cx);
+                                        } else if this.palette.is_none() {
+                                            this.toggle_command_palette(window, cx);
+                                        }
+                                    })),
+                            ),
+                    ),
             )
             .child(
                 h_flex()
@@ -626,6 +841,35 @@ impl TramaWindow {
     }
 }
 
+impl TramaWindow {
+    /// The window's commands: the account menu's, the new threads, and the command palette's
+    /// toggle and quick actions (#178), which work with the palette closed too.
+    fn window_actions(element: gpui::Div, cx: &Context<Self>) -> gpui::Div {
+        element
+            .on_action(cx.listener(|this, _: &ResetForkIntroduction, _, cx| {
+                let settings = this.host.runtime().instance().settings();
+                crate::thread_view::set_fork_introduction(&settings, false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
+                user_menu::open(UserMenuItem::Settings, &this.host, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenKeymap, _, cx| {
+                user_menu::open(UserMenuItem::Keymap, &this.host, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NewEmptyThread, _, cx| {
+                this.sidebar.update(cx, Sidebar::new_thread_without_project);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleCommandPalette, window, cx| {
+                this.toggle_command_palette(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NewThread, _, cx| this.new_thread(cx)))
+            .on_action(cx.listener(|this, _: &OpenProject, _, cx| this.open_project(cx)))
+            .on_action(cx.listener(|this, _: &ArchiveThread, _, cx| {
+                this.archive_open_thread(cx);
+            }))
+    }
+}
+
 /// The reference's `parent-thread-navigation`: the "←" before the title of a subagent's thread,
 /// "Back to Parent Thread", which opens the parent (#169).
 fn parent_navigation(parent: ThreadId, cx: &Context<TramaWindow>) -> impl IntoElement {
@@ -687,8 +931,18 @@ fn empty_state() -> impl IntoElement {
 }
 
 impl Render for TramaWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width = self.sidebar.read(cx).width();
+        let palette = self.palette.as_ref().map(|open| {
+            // Centered on the window, as the reference's.
+            let left = (f32::from(window.viewport_size().width) - command_palette::WIDTH) / 2.;
+            gpui::deferred(
+                gpui::anchored()
+                    .position(gpui::point(px(left.max(0.)), px(PALETTE_TOP)))
+                    .child(open.view.clone()),
+            )
+            .with_priority(2)
+        });
         h_flex()
             .key_context("TramaWindow")
             .track_focus(&self.focus)
@@ -706,19 +960,7 @@ impl Render for TramaWindow {
             .on_action(cx.listener(|this, _: &ToggleHighlightsPanel, window, cx| {
                 this.toggle_highlights(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ResetForkIntroduction, _, cx| {
-                let settings = this.host.runtime().instance().settings();
-                crate::thread_view::set_fork_introduction(&settings, false, cx);
-            }))
-            .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
-                user_menu::open(UserMenuItem::Settings, &this.host, cx);
-            }))
-            .on_action(cx.listener(|this, _: &OpenKeymap, _, cx| {
-                user_menu::open(UserMenuItem::Keymap, &this.host, cx);
-            }))
-            .on_action(cx.listener(|this, _: &NewEmptyThread, _, cx| {
-                this.sidebar.update(cx, Sidebar::new_thread_without_project);
-            }))
+            .map(|this| Self::window_actions(this, cx))
             .size_full()
             .bg(color(style::CONTENT_BACKGROUND))
             .text_color(color(style::TEXT))
@@ -785,5 +1027,6 @@ impl Render for TramaWindow {
                     .child(div().flex_1().min_h_0().child(self.render_content())),
             )
             .when(self.drawer.open, |this| this.child(self.render_drawer(cx)))
+            .children(palette)
     }
 }

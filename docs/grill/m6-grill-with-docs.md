@@ -26,7 +26,7 @@ A descrição detalhada das sete telas que o Felipe mandou está no fim deste do
 | L06 `merge-land-flow` | O botão Merge segue o fluxo da referência: abre uma thread filha que roda a skill de land do projeto (commit, push, PR e CI) e, sem skill, oferece "Create Merge Skill" (`m6-reference-product-flows.md`). |
 | L07 `keep-queue` | A Fila do Trama fica, como melhoria sobre a referência. Lá, mandar uma mensagem durante um turno interrompe o turno (`m6-reference-thread-view.md`). |
 | L08 `english-texts` | Os textos da interface são iguais aos da referência, em inglês, só com "Delta" trocado por "Trama". A seção continua "Projects", que na tela é o Workspace. O português do código pode passar para o inglês, num marco próprio se for muito. |
-| L09 `split-m6` | O M6 se divide em três marcos: M6a (janela, sidebar, thread e compositor), M6b (árvore de arquivos, editor, diff e comentários) e M6c (settings, keymap, paleta de comandos e notificações). |
+| L09 `split-m6` | O M6 se divide em três marcos: M6a (janela, sidebar, thread e compositor), M6b (árvore de arquivos, editor, diff e comentários) e M6c (settings, keymap, paleta de comandos e notificações). **Decisão do Felipe (28/11), no #178:** a paleta de comandos sai do M6c e entra no M6a, depois da alfa, com as abas, as ações rápidas e o Ask; o M6c fica com settings, keymap e notificações. |
 | L10 `theme-and-logo` | O tema se chama "Trama One Dark" e usa as mesmas cores da referência. As fontes são IBM Plex Sans e Lilex, e os ícones são os do Zed. O logo do estado vazio é o τ (tau). |
 
 ## Rodada 2: licença, editor, mobile, conta, Runners, land e estados

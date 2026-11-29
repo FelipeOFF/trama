@@ -53,7 +53,8 @@ impl Intent {
             | Purpose::CompactionSummary
             | Purpose::Jev
             | Purpose::AutoTag
-            | Purpose::TurnSummary => Self::Summary,
+            | Purpose::TurnSummary
+            | Purpose::PaletteAsk => Self::Summary,
         }
     }
 }

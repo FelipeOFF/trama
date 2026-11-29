@@ -76,6 +76,7 @@ mod nested_instructions;
 mod new_thread_in;
 mod no_project;
 mod open_requests;
+mod palette_ask;
 mod plugins;
 mod prompt_cache;
 mod prompt_cache_providers;

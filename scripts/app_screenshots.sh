@@ -60,8 +60,10 @@
 # Mermaid frame (#176): a flowchart as the print of 28/11 with its tabs and controls, and its
 # second node focused with ↩ and ⇥, and the comments on the transcript (#177): a comment being
 # written under its excerpt, with the edit and "Turn Into Note" icons, and the message sent with
-# "1 comment" open on the excerpt and the comment, under the card with the agent's reply, from
-# sample data in a temporary instance (never
+# "1 comment" open on the excerpt and the comment, under the card with the agent's reply, and the
+# command palette (#178): empty with the recent files, the quick actions and the recent threads,
+# filtering commands, threads and files, and in the Ask mode with the answer and the command it
+# names, from sample data in a temporary instance (never
 # ~/.trama). The request comes from a turn on a local
 # fake provider, with no network.
 #

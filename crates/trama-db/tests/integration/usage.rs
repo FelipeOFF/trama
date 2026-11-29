@@ -575,3 +575,33 @@ fn rebuilding_the_usage_tables_for_the_auto_tag_purpose_keeps_every_row() {
         "the held tokens still point at their request"
     );
 }
+
+#[test]
+fn a_command_palette_question_is_recorded_and_summed_under_its_own_purpose() {
+    let mut env = env();
+    let (thread, turn) = env.streaming();
+    let asked = RequestUsage {
+        purpose: Purpose::PaletteAsk,
+        round: None,
+        ..request(&thread, &turn, 0, tokens(120, 30, 0, 0, 0))
+    };
+    let without_thread = RequestUsage {
+        thread: None,
+        ..asked.clone()
+    };
+
+    env.db
+        .record_requests(&[asked.clone(), without_thread])
+        .unwrap();
+
+    assert_eq!(env.db.request_usage(thread.id).unwrap(), [asked]);
+    assert_eq!(
+        env.db.daily_usage().unwrap(),
+        [day(
+            "2025-11-16",
+            Purpose::PaletteAsk,
+            2,
+            tokens(240, 60, 0, 0, 0)
+        )]
+    );
+}

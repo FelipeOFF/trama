@@ -184,6 +184,7 @@ mod nested;
 mod open_requests;
 mod options;
 mod owner;
+mod palette_ask;
 mod plugins;
 mod pricing;
 mod projection;
@@ -274,6 +275,7 @@ pub use model::{
 pub use model_catalog::{AGENT_CONFIGURED_MODEL, CatalogModel, CatalogSource, ModelCatalog};
 pub use open_requests::{OpenRequest, PersonRequest, RequestKey};
 pub use options::Options;
+pub use palette_ask::{PaletteAnswer, PaletteCommand};
 pub use plugins::ENABLED_PLUGINS_SETTING;
 pub use pricing::{ModelPrice, PriceOrigin};
 pub use provider_turn::AUTO_RESUME_SETTING;
