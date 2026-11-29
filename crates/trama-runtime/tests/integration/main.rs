@@ -67,6 +67,7 @@ mod mcp_prompts;
 mod mcp_resources;
 mod mcp_secrets;
 mod mcp_sources;
+mod mention_links;
 mod model;
 mod model_input_redaction;
 mod nested_instructions;

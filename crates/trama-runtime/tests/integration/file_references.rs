@@ -517,3 +517,36 @@ async fn user_prompt_submit_sees_the_prompt_as_typed_without_the_links() {
         )
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_mention_search_lists_folders_and_a_chosen_folder_becomes_a_worktree_link() {
+    let server = TestServer::start().await;
+    server.reply(done());
+    let env = Env::new(&server).await;
+    files(&env);
+    let (checkout, _) = checkout(&env).await;
+    let start = env.start("Hi").await;
+    let thread = start.thread();
+    finish(start).await;
+
+    let found: Vec<String> = env
+        .runtime
+        .search_thread_entries(thread, "docs", 2)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|found| found.path)
+        .collect();
+    let text = resolved(
+        &env,
+        &format!("Look in {}", trama_runtime::exact_file_mention("crates/a/")),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(found, ["docs/", "docs/guia.md"]);
+    assert_eq!(
+        text,
+        format!("Look in [crates/a/](worktree://{checkout}/crates/a/)")
+    );
+}

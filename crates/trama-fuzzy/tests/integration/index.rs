@@ -130,3 +130,22 @@ fn the_search_ranks_the_whole_index_up_to_the_limit() {
     assert!(found.len() <= 3, "{found:?}");
     assert_eq!(index().search("main", 2).len(), 2);
 }
+
+#[test]
+fn the_directories_of_the_files_are_searched_with_them_ending_with_a_slash() {
+    let index = index();
+    assert!(index.is_directory("crates/a/src"));
+    assert!(index.is_directory("docs"));
+    assert!(!index.is_directory("doc"));
+    assert!(!index.is_directory("docs/guia.md"));
+
+    let found: Vec<String> = index
+        .search_entries("docs", 3)
+        .into_iter()
+        .map(|found| found.path)
+        .collect();
+    assert_eq!(found, ["docs/", "docs/guia.md"]);
+    let all = index.search_entries("", 100);
+    assert_eq!(all.len(), 9 + 15, "{all:?}");
+    assert_eq!(all[0].path, "src/");
+}

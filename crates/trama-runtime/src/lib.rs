@@ -174,6 +174,7 @@ mod mcp;
 mod mcp_elicitation;
 mod mcp_prompt;
 mod mcp_servers;
+mod mention_links;
 mod model;
 mod model_catalog;
 mod model_switch;
@@ -262,6 +263,7 @@ pub use machine_sampler::{
 pub use mcp::{DISABLED_MCPJSON_SERVERS_SETTING, McpList, SECTION as MCP_SETTING};
 pub use mcp_elicitation::McpElicitationPrompt;
 pub use mcp_servers::McpTest;
+pub use mention_links::{documentation_mention, thread_mention};
 pub use model::{
     ChosenModel, DEFAULT_MODEL, DEFAULT_PROVIDER, MODEL_SETTING, ModelSource, ModelSpec,
     ModelSpecError,
