@@ -6,14 +6,11 @@
 //! turno não depende dele. A thread de um agente externo, o Claude Agent ou um declarado nas
 //! settings, não pede: o título vem do agente.
 
-use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use serde::Deserialize;
-use tokio::sync::watch;
-use tokio::task::{Id, JoinSet};
 use trama_core::external::{ExternalBlock, ExternalContent, MessageKind};
 use trama_core::{
     ContentBlock, Message, MessageId, ModelRef, Purpose, QueuedMessage, Role, ThreadId,
@@ -22,8 +19,7 @@ use trama_core::{
 use trama_db::{Db, DbError, Transcript};
 use trama_llm::Request;
 
-use crate::agents;
-use crate::auxiliary::{self, Origin};
+use crate::auxiliary::{self, AuxiliaryRequests, Origin};
 use crate::compaction;
 use crate::model::TurnModel;
 use crate::runtime::Inner;
@@ -56,19 +52,6 @@ pub enum SentModel {
     Unprepared,
 }
 
-/// The auxiliary requests under way in the runtime, beside the turns: the thread titles (H19)
-/// and the turn summaries (#171), each set on its own.
-#[derive(Debug, Default)]
-pub struct AuxiliaryRequests {
-    tasks: Mutex<TitleTasks>,
-}
-
-#[derive(Debug, Default)]
-struct TitleTasks {
-    running: JoinSet<()>,
-    pending: HashMap<Id, (ThreadId, watch::Receiver<()>)>,
-}
-
 impl AuxiliaryRequests {
     /// Começa o pedido de título da thread que acabou de receber um envio no modelo `model`.
     pub fn start(&self, inner: Arc<Inner>, thread: ThreadId, model: ModelRef, sent: SentModel) {
@@ -78,54 +61,6 @@ impl AuxiliaryRequests {
                 tracing::warn!(%thread, %error, "failed to generate the thread title");
             }
         });
-    }
-
-    /// Runs the request of the thread, under the redaction of the runtime, until it ends or the
-    /// last clone of the runtime goes.
-    pub fn spawn(
-        &self,
-        redactions: trama_core::Redactions,
-        thread: ThreadId,
-        request: impl Future<Output = ()> + Send + 'static,
-    ) {
-        let mut tasks = self.lock();
-        while let Some(result) = tasks.running.try_join_next_with_id() {
-            let id = result.map_or_else(|error| error.id(), |(id, ())| id);
-            tasks.pending.remove(&id);
-        }
-        let (done, finished) = watch::channel(());
-        let task = tasks
-            .running
-            .spawn(crate::redaction::CURRENT.scope(redactions, async move {
-                request.await;
-                drop(done);
-            }));
-        tasks.pending.insert(task.id(), (thread, finished));
-    }
-
-    /// Espera os pedidos em andamento, inclusive os que começarem durante a espera.
-    pub async fn wait(&self, thread: Option<ThreadId>) {
-        loop {
-            let pending: Vec<_> = self
-                .lock()
-                .pending
-                .values()
-                .filter(|(owner, done)| {
-                    thread.is_none_or(|thread| thread == *owner) && done.has_changed().is_ok()
-                })
-                .map(|(_, done)| done.clone())
-                .collect();
-            if pending.is_empty() {
-                return;
-            }
-            for mut done in pending {
-                let _ = done.changed().await;
-            }
-        }
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, TitleTasks> {
-        self.tasks.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -148,7 +83,7 @@ async fn generate(
 ) -> Result<(), Failed> {
     let material = inner.db.run(move |db| gather(db, thread)).await?;
     let settings = inner.live_settings(material.workspace_root.as_deref())?;
-    if agents::external(&settings, &sent.provider_id).map_err(RuntimeError::from)? {
+    if auxiliary::is_external_agent(&settings, &sent.provider_id).map_err(RuntimeError::from)? {
         tracing::debug!(%thread, "the agent of the thread gives its title");
         return Ok(());
     }
@@ -184,13 +119,11 @@ pub async fn regenerate(inner: &Inner, thread: ThreadId) -> Result<String, Runti
     };
     let material = inner.db.run(move |db| gather(db, thread)).await?;
     let Some(sent) = &material.last_model else {
-        return Err(refused("the thread has no conversation yet"));
+        return Err(refused("a thread ainda não tem conversa"));
     };
     let settings = inner.live_settings(material.workspace_root.as_deref())?;
-    if sent.provider_id == crate::claude_agent::PROVIDER
-        || agents::external(&settings, &sent.provider_id)?
-    {
-        return Err(refused("the agent of the thread gives its title"));
+    if auxiliary::is_external_agent(&settings, &sent.provider_id)? {
+        return Err(refused("o agente da thread dá o título dela"));
     }
     let failed = |error: Failed| match error {
         Failed::Runtime(error) => error,
@@ -199,7 +132,7 @@ pub async fn regenerate(inner: &Inner, thread: ThreadId) -> Result<String, Runti
     let model = choose(inner, &settings, sent, SentModel::Unprepared)
         .await
         .map_err(failed)?
-        .ok_or_else(|| refused("no model accepts the title request"))?;
+        .ok_or_else(|| refused("nenhum modelo aceita o pedido de título"))?;
     let (title, metadata) = ask(inner, thread, &model, &material)
         .await
         .map_err(failed)?;
@@ -212,9 +145,7 @@ pub async fn regenerate(inner: &Inner, thread: ThreadId) -> Result<String, Runti
         })
         .await?;
     if saved.is_none() {
-        return Err(refused(
-            "the title was updated while the model was generating it",
-        ));
+        return Err(refused("o título mudou enquanto o modelo o gerava"));
     }
     inner
         .events

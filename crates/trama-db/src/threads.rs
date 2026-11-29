@@ -69,9 +69,35 @@ const LAST_RESPONSE: &str = "(SELECT max(finished_at) FROM turns
       AND EXISTS (SELECT 1 FROM messages
            WHERE messages.turn_id = turns.id AND messages.role = 'assistant'))";
 
-/// The status of the thread's last turn, the usage limit it waits for and whether it was
-/// cancelled.
-type LastTurn = (ThreadStatus, Option<Timestamp>, bool);
+/// What the sidebar reads of the thread's last turn: the status it gives the thread, the usage
+/// limit it waits for, whether there is one and whether it was cancelled.
+struct LastTurn {
+    status: ThreadStatus,
+    resume_at: Option<Timestamp>,
+    started: bool,
+    stopped: bool,
+}
+
+impl LastTurn {
+    /// The state of the thread whose last turn is `turn`, or of one with no turn yet.
+    fn of(turn: Option<&RawTurn>) -> Result<Self, DbError> {
+        let Some(turn) = turn else {
+            return Ok(Self {
+                status: ThreadStatus::Idle,
+                resume_at: None,
+                started: false,
+                stopped: false,
+            });
+        };
+        let (status, resume_at) = turn.thread_status()?.1;
+        Ok(Self {
+            status,
+            resume_at,
+            started: true,
+            stopped: turn.cancelled(),
+        })
+    }
+}
 type InstanceThreadLists = (Vec<Workspace>, Vec<ListedThread>, Vec<ListedThread>);
 
 enum ReadThrough {
@@ -97,9 +123,7 @@ fn latest_statuses(
     )?;
     rows.map(|row| {
         let row = row?;
-        let stopped = row.cancelled();
-        let (thread, (status, resume_at)) = row.thread_status()?;
-        Ok((thread, (status, resume_at, stopped)))
+        Ok((row.thread()?, LastTurn::of(Some(&row))?))
     })
     .collect()
 }
@@ -144,16 +168,17 @@ fn listed_threads(
     rows.map(|row| {
         let (raw, parent, unread, without_project, last_response, child_kind, marks) = row?;
         let thread = raw.into_thread()?;
-        let last = statuses.remove(&thread.id);
-        let started = last.is_some();
-        let (status, resume_at, stopped) = last.unwrap_or((ThreadStatus::Idle, None, false));
+        let last = match statuses.remove(&thread.id) {
+            Some(last) => last,
+            None => LastTurn::of(None)?,
+        };
         let parent = parent.as_deref().map(ThreadId::from_bytes).transpose()?;
         Ok(ListedThread {
             thread,
             parent,
             state: ThreadState {
-                status,
-                resume_at,
+                status: last.status,
+                resume_at: last.resume_at,
                 unread,
                 marks,
                 last_response_at: last_response.map(Timestamp::from_millis),
@@ -161,8 +186,8 @@ fn listed_threads(
                     .as_deref()
                     .map(crate::ChildKind::parse)
                     .transpose()?,
-                started,
-                stopped,
+                started: last.started,
+                stopped: last.stopped,
             },
             without_project,
         })
@@ -430,12 +455,7 @@ impl Db {
                     read_turn,
                 )
                 .optional()?;
-            let started = last.is_some();
-            let stopped = last.as_ref().is_some_and(RawTurn::cancelled);
-            let (status, resume_at) = match last {
-                Some(turn) => turn.thread_status()?.1,
-                None => (ThreadStatus::Idle, None),
-            };
+            let last = LastTurn::of(last.as_ref())?;
             let (unread, last_response, child_kind, marks) = tx.query_row(
                 &format!(
                     "SELECT {}, {}, {}, {}",
@@ -455,8 +475,8 @@ impl Db {
                 },
             )?;
             Ok(ThreadState {
-                status,
-                resume_at,
+                status: last.status,
+                resume_at: last.resume_at,
                 unread,
                 marks,
                 last_response_at: last_response.map(Timestamp::from_millis),
@@ -464,8 +484,8 @@ impl Db {
                     .as_deref()
                     .map(crate::ChildKind::parse)
                     .transpose()?,
-                started,
-                stopped,
+                started: last.started,
+                stopped: last.stopped,
             })
         })
     }

@@ -33,7 +33,7 @@ pub(super) struct TranscriptTerminals {
     blocks: TerminalBlocks,
     /// The view's subscription to the events of each open terminal.
     events: HashMap<TerminalId, Subscription>,
-    /// The composer bar's menu of the running terminals.
+    /// The composer bar's "Background Terminals" menu.
     menu: PopoverMenuHandle<ContextMenu>,
     pub(super) highlighted_call: Option<String>,
 }

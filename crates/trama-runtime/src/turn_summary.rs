@@ -113,16 +113,13 @@ async fn summarize(
     turn: TurnId,
     sent: &ModelRef,
 ) -> Result<(), RuntimeError> {
-    if sent.provider_id == crate::claude_agent::PROVIDER {
-        return Ok(());
-    }
     let root = inner
         .db
         .run(move |db| db.workspace_root(db.thread(thread)?.workspace_id))
         .await?;
     let settings = inner.live_settings(root.as_deref())?;
     if !settings.get::<bool>(ENABLED_SETTING)?.unwrap_or(true)
-        || crate::agents::external(&settings, &sent.provider_id)?
+        || auxiliary::is_external_agent(&settings, &sent.provider_id)?
     {
         return Ok(());
     }

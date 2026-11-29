@@ -10,6 +10,7 @@ use std::fs;
 use std::path::Path;
 
 use common::anthropic::{listed, listed_thinking, listing, message_end, message_start, text_block};
+use common::server::{is_title_request, is_turn_summary_request};
 use common::{Env, KEY, Reply, TestServer, finish};
 use serde_json::{Value, json};
 use trama_core::{ModelRef, StopReason, TurnState};
@@ -33,6 +34,12 @@ async fn the_request_asks_for_the_output_limit_of_the_model_in_the_catalog() {
             listed("outro-modelo", 8_000),
         ]),
     );
+    // The title and the summary of the turn run beside it, and may reach the server before the
+    // test reads it: they go apart, so only the turn's request counts.
+    server.side(
+        |request| is_title_request(request) || is_turn_summary_request(request),
+        hello(),
+    );
     server.reply(hello());
 
     let (_, outcome) = finish(env.start("Oi").await).await;
@@ -47,13 +54,11 @@ async fn the_request_asks_for_the_output_limit_of_the_model_in_the_catalog() {
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].json()["max_tokens"], 128_000);
     let catalog = server.fixed_requests();
-    assert_eq!(catalog.len(), 1);
-    assert!(
-        catalog[0].path.starts_with("/v1/models"),
-        "{}",
-        catalog[0].path
-    );
-    assert_eq!(catalog[0].header("x-api-key"), Some(KEY));
+    assert!(!catalog.is_empty());
+    for listing in &catalog {
+        assert!(listing.path.starts_with("/v1/models"), "{}", listing.path);
+        assert_eq!(listing.header("x-api-key"), Some(KEY));
+    }
 }
 
 /// Abre o projeto como workspace.

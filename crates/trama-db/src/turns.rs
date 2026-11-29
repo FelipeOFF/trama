@@ -218,17 +218,22 @@ fn read_usage(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<RawUsage>> {
 }
 
 impl RawTurn {
-    /// The thread's status from this turn, its last, and when the usage limit it waits for
-    /// resets, if it waits.
+    /// The thread of the turn.
+    pub(crate) fn thread(&self) -> Result<ThreadId, DbError> {
+        Ok(ThreadId::from_bytes(&self.thread_id)?)
+    }
+
     /// Whether the turn ended cancelled.
     pub(crate) fn cancelled(&self) -> bool {
         self.state == "cancelled"
     }
 
+    /// The thread's status from this turn, its last, and when the usage limit it waits for
+    /// resets, if it waits.
     pub(crate) fn thread_status(
         &self,
     ) -> Result<(ThreadId, (ThreadStatus, Option<Timestamp>)), DbError> {
-        let thread = ThreadId::from_bytes(&self.thread_id)?;
+        let thread = self.thread()?;
         let state = self.state()?;
         let resume_at = match state {
             TurnState::Waiting { resume_at } => Some(resume_at),
@@ -999,9 +1004,7 @@ impl Db {
                     .pop()
                     .ok_or_else(|| unknown("messages", "nenhuma mensagem gravada"))?
             };
-            for (call, duration) in durations {
-                store_tool_duration(tx, turn.id, call, *duration)?;
-            }
+            store_tool_durations(tx, turn.id, durations)?;
             Ok(message)
         })
     }
@@ -1192,7 +1195,7 @@ impl Db {
         tool_use_id: &str,
         duration_ms: u64,
     ) -> Result<(), DbError> {
-        self.write(|tx, _| store_tool_duration(tx, turn, tool_use_id, duration_ms))
+        self.write(|tx, _| store_tool_durations(tx, turn, &[(tool_use_id.to_owned(), duration_ms)]))
     }
 
     /// Reads the workspace root and last turn's model without loading the transcript.
@@ -1241,19 +1244,28 @@ impl Db {
     }
 }
 
-fn store_tool_duration(
+/// Keeps how long each tool call of the turn ran, in one statement per block of rows.
+fn store_tool_durations(
     tx: &Transaction<'_>,
     turn: TurnId,
-    tool_use_id: &str,
-    duration_ms: u64,
+    durations: &[(String, u64)],
 ) -> Result<(), DbError> {
-    let duration = i64::try_from(duration_ms).unwrap_or(i64::MAX);
-    tx.execute(
-        "INSERT INTO tool_durations (turn_id, tool_use_id, duration_ms) VALUES (?1, ?2, ?3)
-         ON CONFLICT (turn_id, tool_use_id) DO UPDATE SET duration_ms = excluded.duration_ms",
-        params![turn.as_bytes(), tool_use_id, duration],
-    )?;
-    Ok(())
+    let turn = turn.as_bytes();
+    let values: Vec<(&str, i64)> = durations
+        .iter()
+        .map(|(call, duration)| (call.as_str(), i64::try_from(*duration).unwrap_or(i64::MAX)))
+        .collect();
+    let rows: Vec<[&dyn ToSql; 3]> = values
+        .iter()
+        .map(|(call, duration)| [&turn as &dyn ToSql, call, duration])
+        .collect();
+    crate::batch::insert(
+        tx,
+        "tool_durations",
+        ["turn_id", "tool_use_id", "duration_ms"],
+        "ON CONFLICT (turn_id, tool_use_id) DO UPDATE SET duration_ms = excluded.duration_ms",
+        &rows,
+    )
 }
 
 /// How long each tool call of the thread's turns ran, by turn and `tool_use_id`.

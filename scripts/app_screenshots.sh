@@ -22,7 +22,7 @@
 # the menu with the projects and "No Project", the project's menu with "New Thread in…" and the
 # empty thread it opens in the project, and the inline terminal (#146): the `@terminal:` picker
 # with the project under "New Terminal" and a shell in place of the draft, beside the avatar, with
-# its header (#174), then in the background with the composer bar's "Running Terminals" menu and the
+# its header (#174), then in the background with the composer bar's "Background Terminals" menu and the
 # count in the sidebar, and the composer's prefixes (#147, #173): the `@` picker with its
 # categories, the mentions filtered by a typed letter with the checkout's folders and files, and
 # the `/` picker with the commands and the skills, and
@@ -44,7 +44,8 @@
 # (#162): the "18ms" of the command's card in the thread above, and the rail of the person's
 # messages in a thread of three questions scrolled to the second, with the card of its dash: the
 # prompt, the summary of its turn, who sent it, the model, when and the keys (#171), and the draft of the empty
-# thread (#166): the avatar beside its first line and ⌘A selecting only the draft, and the
+# thread (#166): the avatar beside its first line and ⌘A selecting only the draft, and its context
+# breakdown before the first request with Tool Definitions apart (#181), and the
 # parity after the alpha (#160): the Inbox under the header of each day, with a notification
 # selected and marked read alone, the "Work In" menu of the empty thread, "Search projects…" and
 # the model selector's search with a query, and the search of Vim mode with `/`, the stars of the

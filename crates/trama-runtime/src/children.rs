@@ -44,10 +44,35 @@ struct Child {
     parent: ThreadId,
     title: Option<String>,
     turn: Option<ChildTurn>,
-    fresh: bool,
-    accepts_stop: bool,
-    stop_sent: bool,
+    stop: StopState,
     message_sources: HashMap<String, ThreadId>,
+}
+
+/// Whether "Stop Subagent" reaches the subagent's session (#169).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StopState {
+    /// The subagent was just announced and has not reported a state yet.
+    Fresh,
+    /// The subagent does not run: there is nothing to stop.
+    Idle,
+    /// The subagent runs and takes a stop; `sent` once one went to its session.
+    Running { sent: bool },
+}
+
+impl StopState {
+    /// The state once the subagent reports whether it runs, keeping a stop already sent while it
+    /// still runs.
+    const fn reported(self, running: bool) -> Self {
+        match (self, running) {
+            (Self::Running { sent }, true) => Self::Running { sent },
+            (_, true) => Self::Running { sent: false },
+            (_, false) => Self::Idle,
+        }
+    }
+
+    const fn accepts_stop(self) -> bool {
+        matches!(self, Self::Running { .. })
+    }
 }
 
 struct ChildTurn {
@@ -91,9 +116,7 @@ impl Children {
                                 parent,
                                 title: thread.title,
                                 turn: None,
-                                fresh: false,
-                                accepts_stop: false,
-                                stop_sent: false,
+                                stop: StopState::Idle,
                                 message_sources: HashMap::new(),
                             },
                         );
@@ -167,12 +190,12 @@ impl Children {
 
     pub(crate) fn stop(&mut self, request: StopRequest, session: &trama_acp::Session) {
         let result = match self.known.get_mut(&request.session) {
-            Some(child) if child.accepts_stop => {
-                if child.stop_sent {
+            Some(child) if child.stop.accepts_stop() => {
+                if child.stop == (StopState::Running { sent: true }) {
                     Ok(true)
                 } else {
                     session.cancel_subagent(&request.session).map(|()| {
-                        child.stop_sent = true;
+                        child.stop = StopState::Running { sent: true };
                         true
                     })
                 }
@@ -272,7 +295,10 @@ impl Children {
             return self.finish(session, state).await;
         }
         if patch.state != Patch::Unchanged
-            || self.known.get(session).is_some_and(|child| child.fresh)
+            || self
+                .known
+                .get(session)
+                .is_some_and(|child| child.stop == StopState::Fresh)
         {
             self.route_stop(session, true);
         }
@@ -288,8 +314,7 @@ impl Children {
         let Some(child) = self.known.get_mut(session) else {
             return;
         };
-        child.fresh = false;
-        child.accepts_stop = accepts_stop;
+        child.stop = child.stop.reported(accepts_stop);
         if let Some(sender) = &self.stop_sender {
             if accepts_stop {
                 self.inner
@@ -297,7 +322,6 @@ impl Children {
                     .register(child.thread, session.clone(), sender.clone());
             } else {
                 self.inner.subagent_stops.forget(child.thread, sender);
-                child.stop_sent = false;
             }
         }
     }
@@ -338,9 +362,7 @@ impl Children {
                 parent,
                 title: thread.title,
                 turn: None,
-                fresh: true,
-                accepts_stop: false,
-                stop_sent: false,
+                stop: StopState::Fresh,
                 message_sources: HashMap::new(),
             },
         );
@@ -382,10 +404,9 @@ impl Children {
     async fn finish(&mut self, session: &SessionId, state: TurnState) -> Result<(), RuntimeError> {
         // A queued delegation can fail or stop without ever reporting that it ran.
         if !matches!(state, TurnState::Completed { .. })
-            && self
-                .known
-                .get(session)
-                .is_some_and(|child| child.fresh || child.accepts_stop)
+            && self.known.get(session).is_some_and(|child| {
+                matches!(child.stop, StopState::Fresh | StopState::Running { .. })
+            })
         {
             self.open(session).await?;
         }
@@ -494,7 +515,11 @@ fn unrecorded(session: &SessionId, result: Result<(), RuntimeError>) {
 impl Drop for Children {
     fn drop(&mut self) {
         if let Some(sender) = &self.stop_sender {
-            for child in self.known.values().filter(|child| child.accepts_stop) {
+            for child in self
+                .known
+                .values()
+                .filter(|child| child.stop.accepts_stop())
+            {
                 self.inner.subagent_stops.forget(child.thread, sender);
             }
         }

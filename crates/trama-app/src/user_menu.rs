@@ -3,9 +3,10 @@
 //! The avatar and the name open it above the footer, as wide as the sidebar. It has the person,
 //! then Settings (⌘,), Keymap (⌘/), Documentation, What's New and Send Feedback.
 //!
-//! Without an account (L14) the person is the one of `git config`, with no `@handle`. Settings and
-//! Keymap open the instance's `settings.json` until the Settings window of the M6c exists, and
-//! the other items open the repository's pages in the browser. The reference's "Delta Status" and
+//! Without an account (L14) the person is the one of `git config`, with no `@handle`. Settings
+//! opens the instance's `settings.json` until the Settings window of the M6c exists, Keymap opens
+//! the instance's `keymap.json`, which the app reads (L74), and the other items open the
+//! repository's pages in the browser. The reference's "Delta Status" and
 //! "Sign Out" come with the account and server milestone, and its organization entries with #165.
 
 use std::cell::Cell;

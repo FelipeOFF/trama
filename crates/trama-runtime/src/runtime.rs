@@ -15,6 +15,7 @@ use trama_db::{Db, DbError, Opened, SendNowRequest, Submitted, WorkspaceAvailabi
 
 use crate::TurnCancellation;
 use crate::agents::Agents;
+use crate::auxiliary::AuxiliaryRequests;
 use crate::bridge::Bridge;
 use crate::claude_agent;
 use crate::environments;
@@ -36,7 +37,7 @@ use crate::session::Sessions;
 use crate::settings::{self, LiveSettings};
 use crate::skill_command::{self, Target};
 use crate::thread_settings::{Barred, Checks};
-use crate::thread_title::{AuxiliaryRequests, SentModel};
+use crate::thread_title::SentModel;
 use crate::tools::ToolSet;
 use crate::transcript::Transcripts;
 use crate::turn_end;

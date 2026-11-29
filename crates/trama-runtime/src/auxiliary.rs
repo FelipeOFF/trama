@@ -5,6 +5,11 @@
 //! `ChatGPT` e os providers custom, usa o modelo padrão: o da setting `model`, se o provider dele
 //! aceita, senão o do catálogo do primeiro provider com credencial que aceita.
 
+use std::collections::HashMap;
+use std::sync::{Mutex, PoisonError};
+
+use tokio::sync::watch;
+use tokio::task::{Id, JoinSet};
 use trama_core::{ContentBlock, ModelRef, StopReason, ThreadId, TokenUsage};
 use trama_db::RequestRound;
 use trama_llm::{EventStream, Outcome, Request, StreamEnd, StreamEvent};
@@ -15,6 +20,69 @@ use crate::runtime::Inner;
 use crate::usage::{self, Requested};
 use crate::{RuntimeError, thread_title::SentModel};
 use crate::{Settings, SettingsError};
+
+/// The auxiliary requests under way in the runtime, beside the turns: the thread titles (H19)
+/// and the turn summaries (#171), each set on its own.
+#[derive(Debug, Default)]
+pub struct AuxiliaryRequests {
+    tasks: Mutex<Tasks>,
+}
+
+#[derive(Debug, Default)]
+struct Tasks {
+    running: JoinSet<()>,
+    pending: HashMap<Id, (ThreadId, watch::Receiver<()>)>,
+}
+
+impl AuxiliaryRequests {
+    /// Runs the request of the thread, under the redaction of the runtime, until it ends or the
+    /// last clone of the runtime goes.
+    pub fn spawn(
+        &self,
+        redactions: trama_core::Redactions,
+        thread: ThreadId,
+        request: impl Future<Output = ()> + Send + 'static,
+    ) {
+        let mut tasks = self.lock();
+        while let Some(result) = tasks.running.try_join_next_with_id() {
+            let id = result.map_or_else(|error| error.id(), |(id, ())| id);
+            tasks.pending.remove(&id);
+        }
+        let (done, finished) = watch::channel(());
+        let task = tasks
+            .running
+            .spawn(crate::redaction::CURRENT.scope(redactions, async move {
+                request.await;
+                drop(done);
+            }));
+        tasks.pending.insert(task.id(), (thread, finished));
+    }
+
+    /// Espera os pedidos em andamento, inclusive os que começarem durante a espera.
+    pub async fn wait(&self, thread: Option<ThreadId>) {
+        loop {
+            let pending: Vec<_> = self
+                .lock()
+                .pending
+                .values()
+                .filter(|(owner, done)| {
+                    thread.is_none_or(|thread| thread == *owner) && done.has_changed().is_ok()
+                })
+                .map(|(_, done)| done.clone())
+                .collect();
+            if pending.is_empty() {
+                return;
+            }
+            for mut done in pending {
+                let _ = done.changed().await;
+            }
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Tasks> {
+        self.tasks.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
 
 /// Whether the provider is an external agent's (the Claude Agent or one the settings declare,
 /// ACP): its thread's content never goes to another model, so no auxiliary request reads it.

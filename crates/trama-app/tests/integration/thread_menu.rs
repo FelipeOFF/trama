@@ -601,7 +601,7 @@ fn a_refused_change_says_why_in_a_notice(cx: &mut gpui::TestAppContext) {
     assert!(matches!(
         dialog(&window, cx),
         Some(Dialog::Notice { title, message })
-            if title == "Could not regenerate the title" && message.contains("no conversation")
+            if title == "Could not regenerate the title" && message.contains("não tem conversa")
     ));
     click(cx, "dialog-cancel");
     until(cx, |cx| !shows(cx, "thread-notice".to_owned()));

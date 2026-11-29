@@ -18,7 +18,7 @@
 //! projects and "No Project", the project's menu with "New Thread in…" and the empty thread it
 //! opens in the project; and the inline terminal (#146): the `@terminal:` picker with the
 //! project under "New Terminal" (#174), a shell in place of the draft, beside the avatar, with
-//! its header, and then in the background, with the composer bar's "Running Terminals" menu; and the composer's prefixes
+//! its header, and then in the background, with the composer bar's "Background Terminals" menu; and the composer's prefixes
 //! (#147, #173): the `@` picker with its categories, the mentions filtered by a typed letter with
 //! the folders and files of the checkout, and the `/` picker with the commands and the skills; and the Destaques (#149): the transcript's
 //! menu with "Highlight Selection", the note of a new highlight, and the right-side drawer with
@@ -75,7 +75,7 @@ use trama_db::Db;
 use trama_runtime::{Instance, Options, Prompt};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 94] = [
+const SCREENS: [&str; 95] = [
     "empty-state",
     "user-menu",
     "thread",
@@ -125,6 +125,7 @@ const SCREENS: [&str; 94] = [
     "work-in-menu",
     "empty-thread-draft",
     "empty-thread-select-all",
+    "empty-thread-context-breakdown",
     "terminal-picker",
     "inline-terminal",
     "background-terminals-menu",
@@ -1145,7 +1146,8 @@ fn project_actions_screens(
 }
 
 /// The draft of the empty thread (#166): the avatar beside its first line, and ⌘A selecting only
-/// the draft. The draft is emptied again for the screens that follow.
+/// the draft, and the context breakdown before its first request, with Tool Definitions apart
+/// (#181). The draft is emptied again for the screens that follow.
 fn empty_draft_screens(
     cx: &mut VisualTestAppContext,
     window: WindowHandle<TramaWindow>,
@@ -1178,11 +1180,51 @@ fn empty_draft_screens(
             view.update(cx, |view, cx| view.set_draft("", window_cx, cx));
         }
     })?;
+    empty_breakdown_screen(cx, window, out)
+}
+
+/// The context breakdown of the empty thread, whose tool definitions are estimated before its
+/// first request (#181). The menu closes again for the screens that follow.
+fn empty_breakdown_screen(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    out: &Path,
+) -> Result<()> {
+    let toggle = |cx: &mut VisualTestAppContext| {
+        window.update(cx, |window, _, cx| {
+            if let Some(view) = window.thread_view() {
+                view.update(cx, |view, cx| {
+                    view.toggle_context_menu(cx);
+                    view.toggle_context_breakdown(cx);
+                });
+            }
+        })
+    };
+    window.update(cx, |window, _, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| {
+                view.store()
+                    .update(cx, trama_app::ThreadStore::load_context);
+            });
+        }
+    })?;
+    toggle(cx)?;
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            view.read(cx)
+                .store()
+                .read(cx)
+                .context_usage()
+                .is_some_and(|usage| usage.breakdown.tool_definitions > 0)
+        })
+    })?;
+    save(cx, window, &out.join("empty-thread-context-breakdown.png"))?;
+    toggle(cx)?;
     Ok(())
 }
 
 /// The inline terminal (#146): a shell open in the empty thread's transcript, which ran what the
-/// person typed, and then the same shell in the background, with the composer bar's "Running
+/// person typed, and then the same shell in the background, with the composer bar's "Background
 /// Terminals" menu and the count in the sidebar.
 fn terminal_screens(
     cx: &mut VisualTestAppContext,

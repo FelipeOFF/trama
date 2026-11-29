@@ -6,7 +6,7 @@
 //! The shell runs in the runtime, on its pty ([`trama_runtime::Runtime::open_terminal`]); the app
 //! keeps an emulator per terminal, fed by the terminal's output, and draws its screen. A terminal
 //! can go to the background, out of the transcript, and come back inline from the composer bar's
-//! "Running Terminals" menu, which also stops one or all of them.
+//! "Background Terminals" menu, which also stops one or all of them.
 //!
 //! ⎋ goes to the program when it owns the screen (an alternate screen, as a pager or an editor
 //! uses); otherwise it hands the focus back to the composer, as the reference's
