@@ -387,3 +387,110 @@ async fn an_mcp_servers_question_takes_the_apps_answer() {
         json!({"action": "accept", "content": {"nome": "Bia"}})
     );
 }
+
+/// Leaves the request to the app, as the CLI that cannot ask does (#180): the wait ends with
+/// whether the app heard it.
+fn left_to_app(env: &Env, question: ConfirmationPrompt) -> tokio::task::JoinHandle<Option<bool>> {
+    let runtime = env.runtime.clone();
+    tokio::spawn(async move {
+        let mut heard = None;
+        runtime
+            .wait_for_app(TurnEvent::Confirmation(question), |open| heard = Some(open))
+            .await;
+        heard
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn with_the_app_open_a_request_left_to_it_waits_for_its_answer() {
+    let server = TestServer::start().await;
+    let env = cli(&server).await;
+    let (app, _socket) = app(&env, &server).await;
+    let mut events = app.subscribe();
+    let mut handle = env.start("Change and merge").await;
+    let thread = handle.thread();
+    let question = asked(&mut handle).await;
+    let waiting = left_to_app(&env, question);
+    opened(&mut events, thread).await;
+    assert!(!waiting.is_finished());
+
+    assert!(in_app(&app, thread).answer(true));
+
+    let heard = tokio::time::timeout(PATIENCE, waiting)
+        .await
+        .expect("the wait ends with the app's answer")
+        .unwrap();
+    assert_eq!(heard, Some(true));
+    closed(&mut events, thread).await;
+    assert_eq!(merged(&env, handle).await, "two\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_the_app_a_request_left_to_it_is_cancelled() {
+    let server = TestServer::start().await;
+    let env = cli(&server).await;
+    let mut handle = env.start("Change and merge").await;
+    let question = asked(&mut handle).await;
+
+    let heard = tokio::time::timeout(PATIENCE, left_to_app(&env, question))
+        .await
+        .expect("no app answers, so the wait ends")
+        .unwrap();
+
+    assert_eq!(heard, Some(false));
+    assert_eq!(merged(&env, handle).await, "one\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_left_to_the_app_is_cancelled_when_the_app_closes() {
+    let server = TestServer::start().await;
+    let env = cli(&server).await;
+    let (app, socket) = app(&env, &server).await;
+    let mut events = app.subscribe();
+    let mut handle = env.start("Change and merge").await;
+    let thread = handle.thread();
+    let question = asked(&mut handle).await;
+    let waiting = left_to_app(&env, question);
+    opened(&mut events, thread).await;
+
+    drop(socket);
+
+    let heard = tokio::time::timeout(PATIENCE, waiting)
+        .await
+        .expect("the app closed, so the wait ends")
+        .unwrap();
+    assert_eq!(heard, Some(true));
+    assert_eq!(merged(&env, handle).await, "one\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runtime_that_does_not_tell_the_app_cancels_a_request_left_to_it() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    fs::write(
+        env.runtime.instance().settings(),
+        json!({ "workspace": { "new_thread_checkout": "isolated" } }).to_string(),
+    )
+    .unwrap();
+    fs::write(env.project().join("a.txt"), "one\n").unwrap();
+    server.reply(tool_round(
+        "edit_file",
+        &json!({ "path": "a.txt", "edits": [{ "old_string": "one\n", "new_string": "two\n" }] }),
+    ));
+    server.reply(tool_round("merge_checkout", &json!({})));
+    server.reply(answer("Done."));
+    let mut handle = env.start("Change and merge").await;
+    let question = asked(&mut handle).await;
+
+    let heard = tokio::time::timeout(PATIENCE, left_to_app(&env, question))
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(heard, Some(false));
+    assert_eq!(merged(&env, handle).await, "one\n");
+    // An event that is not a request ends the wait without telling anything.
+    env.runtime
+        .wait_for_app(TurnEvent::Resumed, |_| panic!("the event is no request"))
+        .await;
+}

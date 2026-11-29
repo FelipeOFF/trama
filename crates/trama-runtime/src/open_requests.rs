@@ -320,6 +320,25 @@ fn observe(inner: &Arc<Inner>, thread: ThreadId, turn: TurnId, event: &TurnEvent
 }
 
 impl Runtime {
+    /// Leaves the request of the event to the open app, for a reader that cannot ask the person,
+    /// as the CLI without a terminal or with `--json` (#180), and returns when the wait ends.
+    ///
+    /// The request stays open while the app hears it, until the app answers it. With no app on
+    /// the socket, or when the app closes, the request is dropped and answered as before:
+    /// `cancelled` for the agent, `decline` for an MCP server, and the tool does not run. `heard`
+    /// learns, once, whether the app heard the request. An event that is not a request, or a
+    /// runtime opened without [`crate::Options::with_requests_to_app`], drops it at once.
+    pub async fn wait_for_app(&self, event: TurnEvent, heard: impl FnOnce(bool)) {
+        let Some(request) = PersonRequest::of(&event) else {
+            return;
+        };
+        drop(event);
+        match &self.inner.published {
+            Some(published) => published.wait_for_app(request, heard).await,
+            None => heard(false),
+        }
+    }
+
     /// The requests open in the thread, the oldest first, for a view to answer (#138). Only a
     /// runtime opened with [`crate::Options::with_open_requests`] keeps them.
     pub fn open_requests(&self, thread: ThreadId) -> Vec<OpenRequest> {

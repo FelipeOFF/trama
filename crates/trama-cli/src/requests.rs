@@ -6,7 +6,12 @@
 //! agente desiste, ou que o fim do turno interrompe, deixa de ser perguntado. Sem terminal, ou
 //! com `--json`, quem mostra o pedido é o [`Output`](crate::output::Output), e ele vai ao agente
 //! como `cancelled`, ou ao servidor MCP como `decline`.
+//!
+//! Running alone without a terminal, the CLI leaves each request to the open app instead (#180),
+//! as the reference does when the CLI is a client of its app: the request waits for the app's
+//! answer, the first answer counts, and with no app open it is cancelled as before.
 
+use std::collections::HashMap;
 use std::io::{self, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,7 +19,8 @@ use std::sync::mpsc;
 use std::thread::JoinHandle;
 
 use trama_runtime::{
-    ConfirmationPrompt, ElicitationPrompt, McpElicitationPrompt, PermissionPrompt, TurnEvent,
+    ConfirmationPrompt, ElicitationPrompt, McpElicitationPrompt, PermissionPrompt, Runtime,
+    TurnEvent,
 };
 
 use crate::output::Output;
@@ -27,6 +33,71 @@ pub enum Request {
     Elicitation(Box<ElicitationPrompt>),
     McpElicitation(Box<McpElicitationPrompt>),
     Confirmation(Box<ConfirmationPrompt>),
+}
+
+/// Whether the event is a request that waits for the person.
+pub const fn is_request(event: &TurnEvent) -> bool {
+    matches!(
+        event,
+        TurnEvent::Permission(_)
+            | TurnEvent::Elicitation(_)
+            | TurnEvent::McpElicitation(_)
+            | TurnEvent::Confirmation(_)
+    )
+}
+
+/// The requests this process left to the app, while it waits for their answers there (#180).
+pub struct LeftToApp {
+    runtime: Runtime,
+    next: u64,
+    shown: HashMap<u64, TurnEvent>,
+    heard: tokio::sync::mpsc::UnboundedSender<(u64, bool)>,
+    hearing: tokio::sync::mpsc::UnboundedReceiver<(u64, bool)>,
+    waiting: tokio::task::JoinSet<()>,
+}
+
+impl LeftToApp {
+    pub fn new(runtime: Runtime) -> Self {
+        let (heard, hearing) = tokio::sync::mpsc::unbounded_channel();
+        Self {
+            runtime,
+            next: 0,
+            shown: HashMap::new(),
+            heard,
+            hearing,
+            waiting: tokio::task::JoinSet::new(),
+        }
+    }
+
+    /// Leaves the request to the app; it shows once the CLI knows whether the app heard it.
+    pub fn leave(&mut self, event: TurnEvent) {
+        let key = self.next;
+        self.next += 1;
+        self.shown.insert(key, event.clone());
+        let runtime = self.runtime.clone();
+        let heard = self.heard.clone();
+        self.waiting.spawn(async move {
+            runtime
+                .wait_for_app(event, move |open| {
+                    let _ = heard.send((key, open));
+                })
+                .await;
+        });
+    }
+
+    /// The next request the CLI can show, with whether the app heard it.
+    pub async fn heard(&mut self) -> (TurnEvent, bool) {
+        loop {
+            match self.hearing.recv().await {
+                Some((key, open)) => {
+                    if let Some(event) = self.shown.remove(&key) {
+                        return (event, open);
+                    }
+                }
+                None => std::future::pending().await,
+            }
+        }
+    }
 }
 
 impl Request {
@@ -126,13 +197,7 @@ pub fn show<O: Write, E: Write>(
 ) {
     let event = match asker {
         Some(asker) => {
-            if matches!(
-                event,
-                TurnEvent::Permission(_)
-                    | TurnEvent::Elicitation(_)
-                    | TurnEvent::McpElicitation(_)
-                    | TurnEvent::Confirmation(_)
-            ) {
+            if is_request(&event) {
                 output.break_lines();
             }
             asker.take(event)

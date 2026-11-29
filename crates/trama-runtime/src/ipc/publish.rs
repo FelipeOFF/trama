@@ -11,6 +11,10 @@
 //! that the CLI's reader drops is answered as before, and closes in the app too. Both processes
 //! can answer the same request, and the prompt takes one answer only: the first one wins, and the
 //! other finds the request no longer open.
+//!
+//! A reader that cannot ask the person, as the CLI without a terminal or with `--json`, leaves the
+//! request to the app with [`crate::Runtime::wait_for_app`] (#180): it stays open while the app
+//! answers on the socket, and is dropped, `cancelled` for the agent, once no app does.
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -32,12 +36,24 @@ use crate::open_requests::{PersonRequest, WeakRequest};
 /// app answers on the socket.
 const RETRY: Duration = Duration::from_millis(500);
 
+/// Whether the app hears the requests of this runtime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AppState {
+    /// A request opened, and the runtime is still looking for the app on the socket.
+    Looking,
+    /// The app answered on the socket and hears the requests.
+    Open,
+    /// No app answered, or the one that did closed the connection.
+    Closed,
+}
+
 /// The requests of this runtime that the app can answer, and the task that tells the app.
 #[derive(Debug)]
 pub struct Published {
     next: AtomicU64,
     open: Mutex<BTreeMap<u64, Entry>>,
     changed: watch::Sender<()>,
+    app: watch::Sender<AppState>,
     /// Stops the task that tells the app, when the runtime goes away.
     stopped: CancellationToken,
 }
@@ -59,6 +75,7 @@ impl Published {
             next: AtomicU64::new(0),
             open: Mutex::new(BTreeMap::new()),
             changed: watch::channel(()).0,
+            app: watch::channel(AppState::Closed).0,
             stopped: CancellationToken::new(),
         });
         tokio::spawn(tell_the_app(Arc::downgrade(&published), instance));
@@ -88,6 +105,14 @@ impl Published {
         let mut event = WireEvent::for_request(request, key);
         redact_event(&mut event, redactions);
         let closed = CancellationToken::new();
+        // Whoever leaves the request to the app waits until the runtime looked for it again.
+        self.app.send_if_modified(|state| {
+            let looking = *state == AppState::Closed;
+            if looking {
+                *state = AppState::Looking;
+            }
+            looking
+        });
         self.lock().insert(
             key,
             Entry {
@@ -145,6 +170,41 @@ impl Published {
             entry.closed.cancel();
         }
         self.changed.send_replace(());
+    }
+
+    /// Keeps the request open while the app hears it, until someone answers it; it is dropped,
+    /// and answered as when its reader drops it, once no app answers on the socket. `heard`
+    /// learns, once, whether the app heard the request.
+    pub(crate) async fn wait_for_app(&self, request: PersonRequest, heard: impl FnOnce(bool)) {
+        let answered = request.answered();
+        let mut app = self.app.subscribe();
+        let mut heard = Some(heard);
+        let mut tell = |open: bool| {
+            if let Some(heard) = heard.take() {
+                heard(open);
+            }
+        };
+        loop {
+            let state = *app.borrow_and_update();
+            if !request.is_pending() {
+                // Only the app answers a request its reader left to it.
+                tell(true);
+                return;
+            }
+            match state {
+                AppState::Closed => {
+                    tell(false);
+                    return;
+                }
+                AppState::Open => tell(true),
+                AppState::Looking => {}
+            }
+            tokio::select! {
+                () = answered.cancelled() => {}
+                () = self.stopped.cancelled() => return,
+                changed = app.changed() => if changed.is_err() { return },
+            }
+        }
     }
 
     /// The requests still open, as the app gets them.
@@ -220,6 +280,9 @@ async fn tell_the_app(published: Weak<Published>, instance: Instance) {
             client = Client::connect(&instance) => client,
         };
         let Some(client) = client else {
+            if let Some(current) = published.upgrade() {
+                current.app.send_replace(AppState::Closed);
+            }
             tokio::select! {
                 () = stopped.cancelled() => return,
                 () = tokio::time::sleep(RETRY) => {}
@@ -227,7 +290,14 @@ async fn tell_the_app(published: Weak<Published>, instance: Instance) {
             continue;
         };
         tracing::info!("the requests that wait for the person show in the app too");
-        if !tell(&published, &client, &mut changes, &stopped).await {
+        if let Some(current) = published.upgrade() {
+            current.app.send_replace(AppState::Open);
+        }
+        let told = tell(&published, &client, &mut changes, &stopped).await;
+        if let Some(current) = published.upgrade() {
+            current.app.send_replace(AppState::Closed);
+        }
+        if !told {
             return;
         }
         tracing::info!("the app closed the connection; its requests no longer show there");

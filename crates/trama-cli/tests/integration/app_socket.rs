@@ -522,3 +522,51 @@ async fn a_request_of_the_cli_running_alone_shows_in_the_app_that_opens_and_take
     .expect("the app did not close the request in time");
     assert!(app.runtime.open_requests(open.thread).is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn running_alone_with_json_a_request_waits_for_the_answer_of_the_open_app() {
+    let cli = Cli::new();
+    let server = TestServer::start().await;
+    let app = App::open(&cli, &server).await;
+    fs::write(
+        app.runtime.instance().settings(),
+        json!({ "workspace": { "new_thread_checkout": "isolated" } }).to_string(),
+    )
+    .unwrap();
+    fs::write(cli.project().join("a.txt"), "one\n").unwrap();
+    server.reply(tool_round(
+        "edit_file",
+        &json!({ "path": "a.txt", "edits": [{ "old_string": "one\n", "new_string": "two\n" }] }),
+    ));
+    server.reply(tool_round("merge_checkout", &json!({})));
+    server.reply(answer("Merged."));
+    let mut events = app.runtime.subscribe_inbox();
+    // `--sandbox` runs alone even with the app open (L44), and `--json` cannot ask (#180).
+    let mut child = cli
+        .trama(&server)
+        .args(["run", "--json", "--sandbox", "Change and merge"])
+        .spawn()
+        .unwrap();
+    let mut err = child.stderr.take().unwrap();
+
+    read_until(
+        &mut err,
+        "com --json, it waits for an answer in the Trama app",
+    )
+    .await;
+    let open = open_in(&app, &mut events).await;
+    let PersonRequest::Confirmation(prompt) = &open.request else {
+        panic!("the merge asks for a confirmation: {open:?}");
+    };
+    assert!(prompt.answer(true));
+
+    let ran = tokio::time::timeout(PATIENCE, child.wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(ran.status.success());
+    assert_eq!(
+        fs::read_to_string(cli.project().join("a.txt")).unwrap(),
+        "two\n"
+    );
+}

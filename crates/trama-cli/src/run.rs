@@ -24,7 +24,8 @@
 //! CLI still waits for the thread's title. A request the
 //! CLI does not answer stays open in the app. With no app, or one that does not answer, and with
 //! `--sandbox`, which changes the settings of the process that runs the turn, the CLI opens its
-//! own runtime, as before.
+//! own runtime, as before. Running alone without a terminal or with `--json`, it leaves each
+//! request to the app that is open, which answers it, and cancels it with no app (#180).
 
 use std::future::Future;
 use std::io;
@@ -42,7 +43,7 @@ use crate::extensions::{self, CurrentDirError};
 use crate::interrupts::Interrupts;
 use crate::output::{self, Output, QueuedFlags};
 use crate::redacting::{Redacting, Shared};
-use crate::requests::{self, Asker};
+use crate::requests::{self, Asker, LeftToApp};
 
 /// Por que o `trama run` parou antes do fim do turno.
 #[derive(Debug, thiserror::Error)]
@@ -271,14 +272,23 @@ async fn drive(
         turn.cancel();
     }
     let mut asker = Asker::for_turn(args.json);
+    // Without a terminal, the CLI running alone leaves the requests to the open app (#180).
+    let mut left = match (engine, &asker) {
+        (Engine::Own(runtime), None) => Some(LeftToApp::new(runtime.clone())),
+        _ => None,
+    };
     follow(
         &mut turn,
-        asker.as_mut(),
+        Ask {
+            asker: asker.as_mut(),
+            left: left.as_mut(),
+        },
         interrupts,
         output,
         &mut cancelled,
     )
     .await?;
+    drop(left);
     drop(asker);
     wait_with_interrupts(
         async { Ok(Ran::Turn(turn.outcome().await?)) },
@@ -353,12 +363,19 @@ async fn last_thread(engine: &Engine, only_here: bool) -> Result<ThreadId, RunEr
     thread.ok_or(RunError::NothingToContinue(dir))
 }
 
+/// Who answers the requests of the turn: the person in the terminal, or the open app.
+struct Ask<'a> {
+    asker: Option<&'a mut Asker>,
+    left: Option<&'a mut LeftToApp>,
+}
+
 /// Mostra os eventos do turno, e dos que a fila abrir depois dele, até o último terminar, com os
-/// pedidos do agente perguntados à pessoa quando há quem pergunte (H23). O primeiro Ctrl-C cancela
-/// o turno em curso; o segundo desiste de esperar o cancelamento.
+/// pedidos do agente perguntados à pessoa quando há quem pergunte (H23), ou deixados ao app aberto
+/// (#180). O primeiro Ctrl-C cancela o turno em curso; o segundo desiste de esperar o
+/// cancelamento.
 async fn follow(
     turn: &mut TurnHandle,
-    mut asker: Option<&mut Asker>,
+    mut ask: Ask<'_>,
     interrupts: &mut Interrupts,
     output: &mut Shown,
     cancelled: &mut bool,
@@ -367,7 +384,7 @@ async fn follow(
         tokio::select! {
             biased;
             request = async {
-                match asker.as_mut() {
+                match ask.asker.as_mut() {
                     Some(asker) => asker.interrupted().await,
                     None => std::future::pending().await,
                 }
@@ -376,6 +393,12 @@ async fn follow(
                 interrupted(cancelled, output)?;
                 drop(request);
             },
+            (event, heard) = async {
+                match ask.left.as_mut() {
+                    Some(left) => left.heard().await,
+                    None => std::future::pending().await,
+                }
+            } => output.left_to_app(&event, heard),
             () = interrupts.next() => {
                 interrupted(cancelled, output)?;
                 turn.cancel();
@@ -386,7 +409,10 @@ async fn follow(
                     if matches!(event, TurnEvent::NextTurn { .. }) {
                         *cancelled = false;
                     }
-                    requests::show(asker.as_deref(), output, event);
+                    match ask.left.as_mut() {
+                        Some(left) if requests::is_request(&event) => left.leave(event),
+                        _ => requests::show(ask.asker.as_deref(), output, event),
+                    }
                 }
                 None => return Ok(()),
             },
