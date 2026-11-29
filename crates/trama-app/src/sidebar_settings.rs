@@ -299,21 +299,28 @@ impl SidebarSettings {
 
     /// Adds or removes a tag in the sidebar's filter.
     pub fn toggle_tag_filter(&mut self, tag: TagId) {
-        if self.list.tags.contains(&tag) {
-            self.list.tags.retain(|id| *id != tag);
-        } else {
-            self.list.tags.push(tag);
+        let selected = !self.list.tags.contains(&tag);
+        match edit_settings_file(&self.file, |root| {
+            let list = object(root, "thread_list");
+            let mut tags = read_ids(list.get(TAGS_KEY));
+            if selected {
+                if !tags.contains(&tag) {
+                    tags.push(tag);
+                }
+            } else {
+                tags.retain(|id| *id != tag);
+            }
+            list.insert(
+                TAGS_KEY.to_owned(),
+                tags.iter().map(|id| Value::from(id.to_string())).collect(),
+            );
+        }) {
+            Ok(root) => {
+                self.list.tags =
+                    read_ids(root.get("thread_list").and_then(|list| list.get(TAGS_KEY)));
+            }
+            Err(error) => tracing::warn!(%error, "the thread list tags could not be saved"),
         }
-        self.save_list(
-            TAGS_KEY,
-            Value::Array(
-                self.list
-                    .tags
-                    .iter()
-                    .map(|id| Value::from(id.to_string()))
-                    .collect(),
-            ),
-        );
     }
 
     fn save_list(&self, key: &str, value: Value) {

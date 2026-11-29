@@ -6,7 +6,10 @@
 // Assertions and fixture setup fail the test right away.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use gpui::{Entity, Modifiers, VisualTestContext};
+use gpui::{
+    Entity, Modifiers, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, VisualTestContext,
+    point, px, size,
+};
 use trama_app::TramaWindow;
 use trama_app::sidebar::{FilterMenuItem, FilterSubmenu, NO_VISIBLE_PROJECTS};
 use trama_app::sidebar_settings::SidebarSettings;
@@ -154,15 +157,63 @@ fn a_submenu_opens_beside_its_row_and_keeps_the_choice(cx: &mut gpui::TestAppCon
     });
     assert!(shows(cx, "thread-list-filter-menu".to_owned()));
 
-    // Closing the menu closes the submenu, and it opens again without it.
-    window.update(cx, |window, cx| {
-        window
-            .sidebar()
-            .update(cx, trama_app::Sidebar::toggle_filter_menu);
-    });
+    // The empty area beside the main menu is outside both panels.
+    let options = bounds(cx, "filter-sort-by-submenu".to_owned());
+    let menu = bounds(cx, "thread-list-filter-menu".to_owned());
+    cx.simulate_click(
+        point(options.center().x, menu.top() + px(10.)),
+        Modifiers::none(),
+    );
     until(cx, |cx| !shows(cx, "thread-list-filter-menu".to_owned()));
     open_filter_menu(cx);
     assert!(!shows(cx, "filter-sort-by-submenu".to_owned()));
+
+    click(cx, "filter-tags");
+    click(cx, "filter-manage-tags");
+    until(cx, |cx| shows(cx, "tag-manager".to_owned()));
+    assert!(!shows(cx, "thread-list-filter-menu".to_owned()));
+}
+
+#[gpui::test]
+fn all_choices_are_reachable_after_scrolling_the_filter_in_a_short_window(
+    cx: &mut gpui::TestAppContext,
+) {
+    let env = Env::new();
+    env.server.reply(answer("Done."));
+    env.answered("Project thread");
+    std::fs::write(
+        env.settings_file(),
+        r#"{"thread_list":{"subthreads_per_thread":10}}"#,
+    )
+    .unwrap();
+    let (_window, cx) = env.open(cx);
+    let height = px(245.);
+    cx.simulate_resize(size(px(800.), height));
+    open_filter_menu(cx);
+
+    let menu = bounds(cx, "thread-list-filter-menu".to_owned());
+    cx.simulate_event(ScrollEvent {
+        position: menu.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-200.))),
+        modifiers: Modifiers::none(),
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::Pointer,
+    });
+    let row = "filter-subthreads-per-thread";
+    until(cx, |cx| {
+        bounds(cx, row.to_owned()).bottom() <= menu.bottom()
+    });
+    click(cx, row);
+    let all = "filter-subthreads-per-thread-all";
+    until(cx, |cx| shows(cx, all.to_owned()));
+    assert!(bounds(cx, all.to_owned()).bottom() <= height);
+    click(cx, all);
+    until(cx, |_| {
+        SidebarSettings::load(env.settings_file())
+            .list
+            .subthreads_per_thread
+            .is_none()
+    });
 }
 
 #[gpui::test]

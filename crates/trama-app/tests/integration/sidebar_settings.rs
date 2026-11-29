@@ -143,6 +143,24 @@ fn the_favorite_tags_come_again_from_the_file_and_a_broken_file_keeps_the_color_
 }
 
 #[test]
+fn changing_a_tag_filter_keeps_other_changes_since_the_sidebar_loaded() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("settings.json");
+    let first_tag = trama_core::TagId::new();
+    let second_tag = trama_core::TagId::new();
+    let mut first = SidebarSettings::load(file.clone());
+    let mut second = SidebarSettings::load(file.clone());
+
+    first.toggle_tag_filter(first_tag);
+    second.toggle_tag_filter(second_tag);
+    assert_eq!(second.list.tags, [first_tag, second_tag]);
+
+    first.toggle_tag_filter(first_tag);
+    assert_eq!(first.list.tags, [second_tag]);
+    assert_eq!(SidebarSettings::load(file).list.tags, [second_tag]);
+}
+
+#[test]
 fn each_choice_of_the_thread_list_is_saved_under_its_serde_name_and_read_back() {
     use trama_app::thread_list::{GroupBy, Owners, SortBy, SubthreadFilter, setting_text};
 

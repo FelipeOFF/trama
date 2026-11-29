@@ -6,7 +6,13 @@
 //! but the last opens a submenu beside it, on click or hover, and shows the choice in effect on
 //! its right. The reference also has Group by and Sort by in its settings window (L51).
 
-use gpui::{ClickEvent, Stateful, anchored, deferred};
+use std::cell::Cell;
+use std::rc::Rc;
+
+use gpui::{
+    Anchor, AnchoredPositionMode, Bounds, ClickEvent, Stateful, anchored, canvas, deferred, point,
+    size,
+};
 use ui::prelude::*;
 
 use super::tags::{NO_TAGS, manage_tags_entry};
@@ -78,16 +84,6 @@ pub enum FilterMenuItem {
         label: &'static str,
         checked: bool,
     },
-}
-
-impl FilterMenuItem {
-    const fn height(&self) -> f32 {
-        match self {
-            Self::Heading(_) => HEADING_HEIGHT,
-            Self::Separator => SEPARATOR_HEIGHT,
-            Self::Submenu { .. } | Self::Toggle { .. } => ROW_HEIGHT,
-        }
-    }
 }
 
 impl Sidebar {
@@ -254,49 +250,38 @@ impl Sidebar {
         if !self.filter_menu_open() {
             return None;
         }
-        let items = self.filter_menu_items();
         let open = self.filter_submenu();
-        // The submenu's first choice lines up with its row, as the reference's.
-        let offset: f32 = items
-            .iter()
-            .take_while(|item| {
-                !matches!(item, FilterMenuItem::Submenu { submenu, .. } if Some(*submenu) == open)
-            })
-            .map(FilterMenuItem::height)
-            .sum();
+        let max_height = (window_height - px(FILTER_MENU_TOP + FILTER_MENU_MARGIN)).max(px(0.));
+        let submenu_bounds = Rc::new(Cell::new(None::<Bounds<Pixels>>));
         let menu = v_flex()
             .id("thread-list-filter-menu")
             .debug_selector(|| "thread-list-filter-menu".to_owned())
             .occlude()
-            .p_1()
+            .p(px(MENU_PADDING))
             .w(px(FILTER_MENU_WIDTH))
-            .max_h((window_height - px(FILTER_MENU_TOP + FILTER_MENU_MARGIN)).max(px(120.)))
+            .max_h(max_height)
             .overflow_y_scroll()
             .rounded_md()
             .bg(color(style::ELEMENT_BACKGROUND))
             .border_1()
             .border_color(color(style::BORDER_VARIANT))
-            .children(
-                items
-                    .into_iter()
-                    .map(|item| Self::render_filter_item(item, open, cx)),
-            );
-        let menus = h_flex()
-            .items_start()
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                if this.filter_menu_open() {
-                    this.header_menu = None;
+            .on_mouse_down_out(cx.listener({
+                let submenu_bounds = submenu_bounds.clone();
+                move |this, event: &gpui::MouseDownEvent, _, cx| {
+                    if this.filter_menu_open()
+                        && !submenu_bounds.get().is_some_and(|bounds| bounds.contains(&event.position))
+                    {
+                        this.header_menu = None;
+                        cx.notify();
+                    }
                 }
-                cx.notify();
             }))
-            .child(menu)
-            .when_some(open, |this, submenu| {
-                this.child(
-                    submenu_panel(submenu)
-                        .mt(px(offset))
-                        .child(self.render_submenu(submenu, cx)),
-                )
-            });
+            .children(self.filter_menu_items().into_iter().map(|item| {
+                let panel = open
+                    .filter(|active| matches!(&item, FilterMenuItem::Submenu { submenu, .. } if submenu == active))
+                    .map(|submenu| self.render_submenu_panel(submenu, max_height, submenu_bounds.clone(), cx));
+                Self::render_filter_item(item, panel, cx)
+            }));
         Some(
             deferred(
                 anchored()
@@ -304,7 +289,7 @@ impl Sidebar {
                         px(self.settings.width - FILTER_MENU_INSET),
                         px(FILTER_MENU_TOP),
                     ))
-                    .child(menus),
+                    .child(menu),
             )
             .with_priority(1)
             .into_any_element(),
@@ -313,7 +298,7 @@ impl Sidebar {
 
     fn render_filter_item(
         item: FilterMenuItem,
-        open: Option<FilterSubmenu>,
+        panel: Option<AnyElement>,
         cx: &Context<Self>,
     ) -> AnyElement {
         match item {
@@ -323,7 +308,9 @@ impl Sidebar {
                 submenu,
                 label,
                 value,
-            } => submenu_row(submenu, label, value, open == Some(submenu))
+            } => submenu_row(submenu, label, value, panel.is_some())
+                .relative()
+                .children(panel)
                 .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                     if *hovered {
                         this.open_filter_submenu(Some(submenu), cx);
@@ -350,6 +337,61 @@ impl Sidebar {
                     .into_any_element()
             }
         }
+    }
+
+    fn render_submenu_panel(
+        &self,
+        submenu: FilterSubmenu,
+        max_height: Pixels,
+        bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let id = submenu.panel();
+        let panel = v_flex()
+            .id(id)
+            .debug_selector(move || id.to_owned())
+            .relative()
+            .occlude()
+            .min_w(px(160.))
+            .child(
+                canvas(move |area, _, _| bounds.set(Some(area)), |_, (), _, _| {})
+                    .absolute()
+                    .inset_0(),
+            )
+            .child(
+                v_flex()
+                    .id("filter-submenu-options")
+                    .p(px(MENU_PADDING))
+                    .max_h(max_height)
+                    .overflow_y_scroll()
+                    .rounded_md()
+                    .bg(color(style::ELEMENT_BACKGROUND))
+                    .border_1()
+                    .border_color(color(style::BORDER_VARIANT))
+                    .child(self.render_submenu(submenu, cx)),
+            );
+        // Anchor to the scrolled row, with the panel's first choice level with it.
+        let inset = px(MENU_PADDING + 1.);
+        let target = Bounds::new(
+            point(-inset, -inset),
+            size(px(FILTER_MENU_WIDTH), px(ROW_HEIGHT)),
+        );
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_0()
+            .child(
+                deferred(
+                    anchored()
+                        .position_mode(AnchoredPositionMode::Local)
+                        .attach(target, Anchor::TopRight)
+                        .snap_to_window_with_margin(px(FILTER_MENU_MARGIN))
+                        .child(panel),
+                )
+                .with_priority(2),
+            )
+            .into_any_element()
     }
 
     /// The choices of the submenu, each with a check on the one in effect.
@@ -516,7 +558,7 @@ const FILTER_MENU_TOP: f32 = 28.;
 const FILTER_MENU_MARGIN: f32 = 8.;
 const FILTER_MENU_INSET: f32 = 60.;
 const FILTER_MENU_WIDTH: f32 = 216.;
-/// The heights of the menu's entries, fixed so that a submenu lines up with its row.
+const MENU_PADDING: f32 = 4.;
 const ROW_HEIGHT: f32 = 24.;
 const HEADING_HEIGHT: f32 = 22.;
 const SEPARATOR_HEIGHT: f32 = 9.;
@@ -572,20 +614,6 @@ fn muted(id: &'static str, text: &'static str) -> impl IntoElement {
                 .size(LabelSize::Small)
                 .color(Color::Disabled),
         )
-}
-
-fn submenu_panel(submenu: FilterSubmenu) -> Stateful<Div> {
-    let id = submenu.panel();
-    v_flex()
-        .id(id)
-        .debug_selector(move || id.to_owned())
-        .occlude()
-        .p_1()
-        .min_w(px(160.))
-        .rounded_md()
-        .bg(color(style::ELEMENT_BACKGROUND))
-        .border_1()
-        .border_color(color(style::BORDER_VARIANT))
 }
 
 /// A row that opens a submenu: its label, the choice in effect in gray and the ›.

@@ -251,6 +251,12 @@ fn a_removed_project_hides_and_comes_back_from_all_projects(cx: &mut TestAppCont
     });
     until(cx, |cx| shows(cx, format!("project-{other}")));
     assert!(!shows(cx, "projects-removed".to_owned()));
+    click(cx, &format!("filter-project-{other}-checked"));
+    until(cx, |cx| shows(cx, "projects-removed".to_owned()));
+    assert_eq!(
+        settings(&env).pointer("/thread_list/hidden_projects"),
+        Some(&serde_json::json!([project.to_string(), other.to_string()]))
+    );
     click(cx, "filter-all-projects");
     until(cx, |cx| shows(cx, "filter-all-projects-checked".to_owned()));
     until(cx, |cx| shows(cx, format!("project-{project}")));
