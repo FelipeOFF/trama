@@ -147,6 +147,15 @@ async fn soft_compaction_trims_old_results_without_a_model_request_and_keeps_the
     let thread = worked(&env, &server, 1).await;
     let before = env.runtime.context_usage(thread).await.unwrap().breakdown;
     let requests = conversation(&server).len();
+    // Within the default budget of 64 KiB, as the reference's, the thread has nothing to trim.
+    let within = env.runtime.soft_compact(thread).await.unwrap_err();
+    assert_eq!(refusal(within), CompactNowRefusal::NothingToCompact);
+    // A budget below the long result trims it, and only it (#180).
+    fs::write(
+        env.runtime.instance().settings(),
+        json!({ "compaction": { "soft_max_bytes": 8_000 } }).to_string(),
+    )
+    .unwrap();
 
     let method = env.runtime.soft_compact(thread).await.unwrap();
 
@@ -244,7 +253,7 @@ async fn without_the_automatic_compaction_the_request_does_not_ask_for_it_at_the
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn soft_compaction_as_the_method_compacts_at_the_trigger_without_a_summary() {
+async fn soft_compaction_on_in_the_thread_compacts_at_the_trigger_without_a_summary() {
     let server = TestServer::start().await;
     let env = Env::new(&server).await;
     let thread = worked(&env, &server, 3).await;
@@ -256,9 +265,12 @@ async fn soft_compaction_as_the_method_compacts_at_the_trigger_without_a_summary
         .breakdown
         .total()
         / 4;
+    // The thread turns soft compaction on for itself (#180), with a budget below the results.
+    env.runtime.toggle_soft_compaction(thread).await.unwrap();
+    assert!(env.runtime.context_usage(thread).await.unwrap().soft);
     fs::write(
         env.runtime.instance().settings(),
-        json!({ "compaction": { "method": "soft" } }).to_string(),
+        json!({ "compaction": { "soft_max_bytes": 4_000 } }).to_string(),
     )
     .unwrap();
     // A window the thread no longer fits, and fits once the three long results are trimmed; a
@@ -311,7 +323,7 @@ async fn soft_compaction_falls_back_if_it_cannot_get_below_the_long_context_limi
     fs::write(
         env.runtime.instance().settings(),
         json!({
-            "compaction": { "method": "soft", "avoid_long_context": true },
+            "compaction": { "method": "soft", "avoid_long_context": true, "soft_max_bytes": 4_000 },
             "models": {
                 format!("anthropic/{MODEL}"): {
                     "pricing": { "input": 1, "output": 2, "long_context_threshold": threshold }
@@ -355,4 +367,99 @@ async fn soft_compaction_falls_back_if_it_cannot_get_below_the_long_context_limi
             .to_string()
             .contains("Already read the requested file.")
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn automatic_compaction_is_a_mode_of_each_thread_and_the_setting_gives_its_default() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    server.always(
+        "GET",
+        "/v1/models",
+        listing(vec![listed("claude-opus-5-5", 32_000)]),
+    );
+    for text in ["One", "Two", "Three", "Four", "Five"] {
+        server.reply(answer(text, 12));
+    }
+    let off = env.start("Hi").await;
+    let off_thread = off.thread();
+    finish(off).await;
+    let on = env.start("Hello").await;
+    let on_thread = on.thread();
+    finish(on).await;
+
+    // "Automatic Compaction" off in one thread (#180) leaves the other on.
+    env.runtime
+        .toggle_automatic_compaction(off_thread)
+        .await
+        .unwrap();
+    assert!(
+        !env.runtime
+            .context_usage(off_thread)
+            .await
+            .unwrap()
+            .automatic
+    );
+    assert!(
+        env.runtime
+            .context_usage(on_thread)
+            .await
+            .unwrap()
+            .automatic
+    );
+    for thread in [off_thread, on_thread] {
+        finish(
+            env.runtime
+                .prompt_thread(thread, Prompt::text("Again"))
+                .await
+                .unwrap()
+                .started()
+                .unwrap(),
+        )
+        .await;
+    }
+    let sent = conversation(&server);
+    let (off_request, on_request) = (&sent[sent.len() - 2], &sent[sent.len() - 1]);
+    assert!(
+        off_request.get("context_management").is_none(),
+        "{off_request}"
+    );
+    assert!(on_request["context_management"].is_object(), "{on_request}");
+
+    // The setting gives the default of the threads that never changed it, and not of the one
+    // that did.
+    fs::write(
+        env.runtime.instance().settings(),
+        json!({ "compaction": { "automatic": false } }).to_string(),
+    )
+    .unwrap();
+    env.runtime
+        .toggle_automatic_compaction(off_thread)
+        .await
+        .unwrap();
+    assert!(
+        env.runtime
+            .context_usage(off_thread)
+            .await
+            .unwrap()
+            .automatic
+    );
+    assert!(
+        !env.runtime
+            .context_usage(on_thread)
+            .await
+            .unwrap()
+            .automatic
+    );
+    let new = env.start("New").await;
+    let new_thread = new.thread();
+    finish(new).await;
+    assert!(
+        !env.runtime
+            .context_usage(new_thread)
+            .await
+            .unwrap()
+            .automatic
+    );
+    assert!(!env.runtime.context_usage(new_thread).await.unwrap().soft);
 }

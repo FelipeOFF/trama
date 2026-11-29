@@ -36,8 +36,10 @@ pub struct ContextUsage {
     pub window: Option<u64>,
     /// The tokens at which a request compacts the thread, from the model's window (#168).
     pub compact_at: Option<u64>,
-    /// Whether the automatic compaction at the trigger is on (#168).
+    /// Whether the automatic compaction at the trigger is on for the thread (#168, #180).
     pub automatic: bool,
+    /// Whether the thread compacts by soft compaction ("Soft Compaction", #180).
+    pub soft: bool,
     /// The model of the thread's last turn.
     pub model: Option<ModelRef>,
     pub breakdown: ContextBreakdown,
@@ -50,6 +52,7 @@ impl Default for ContextUsage {
             window: None,
             compact_at: None,
             automatic: true,
+            soft: false,
             model: None,
             breakdown: ContextBreakdown::default(),
         }
@@ -250,10 +253,18 @@ impl Runtime {
             .last()
             .map(|record| record.turn.model.clone());
         let settings = self.inner.live_settings(workspace_root.as_deref()).ok();
-        let automatic = settings
+        let compaction = match &settings {
+            Some(settings) => super::settings::thread_compaction(&self.inner, thread, settings)
+                .await
+                .ok(),
+            None => None,
+        };
+        let automatic = compaction
             .as_ref()
-            .and_then(|settings| CompactionSettings::read(settings).ok())
-            .is_none_or(|settings| settings.automatic);
+            .is_none_or(|compaction| compaction.automatic);
+        let soft = compaction
+            .as_ref()
+            .is_some_and(|compaction| compaction.soft);
         if let Some(context) = agent_context(&transcript.turns) {
             let messages = flatten(transcript).0;
             let tokens = Tokens::of(&messages).within(context.used);
@@ -261,6 +272,7 @@ impl Runtime {
                 used: Some(context.used),
                 window: Some(context.size),
                 automatic,
+                soft,
                 model,
                 breakdown: ContextBreakdown::of(&messages, None, tokens.system_and_tools),
                 ..ContextUsage::default()
@@ -288,6 +300,7 @@ impl Runtime {
         let Some(last) = last else {
             return Ok(ContextUsage {
                 automatic,
+                soft,
                 model,
                 breakdown: ContextBreakdown::of(
                     &view::of(messages, &compactions, None).messages,
@@ -315,6 +328,7 @@ impl Runtime {
             window,
             compact_at,
             automatic,
+            soft,
             model,
             breakdown,
         })

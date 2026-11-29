@@ -288,6 +288,13 @@ enum CompactNow {
     Running { _task: Task<()> },
 }
 
+/// A compaction mode of the thread, from the context menu (#180).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CompactionMode {
+    Automatic,
+    Soft,
+}
+
 /// The compaction the ring's menu asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Compaction {
@@ -351,7 +358,7 @@ pub struct ThreadStore {
     /// The use of the context window the ring shows, and "Compact Now" under way.
     context: Option<ContextUsage>,
     loading_context: Option<ContextRead>,
-    changing_automatic_compaction: Option<Task<()>>,
+    changing_compaction_mode: Option<Task<()>>,
     compacting: Option<CompactNow>,
     /// The skills the Merge button can run (#153), and their search under way.
     merge_skills: MergeSkills,
@@ -456,7 +463,7 @@ impl ThreadStore {
             catalog: Catalog::default(),
             context: None,
             loading_context: None,
-            changing_automatic_compaction: None,
+            changing_compaction_mode: None,
             compacting: None,
             merge_skills: MergeSkills::Unknown,
             finding_merge_skills: None,
@@ -641,23 +648,38 @@ impl ThreadStore {
         self.compacting.is_some()
     }
 
-    pub const fn changing_automatic_compaction(&self) -> bool {
-        self.changing_automatic_compaction.is_some()
+    /// Whether "Automatic Compaction" or "Soft Compaction" is changing the thread's mode.
+    pub const fn changing_compaction_mode(&self) -> bool {
+        self.changing_compaction_mode.is_some()
     }
 
+    /// "Automatic Compaction" (#168): turns the compaction at the trigger on or off, for this
+    /// thread alone (#180).
     pub fn toggle_automatic_compaction(&mut self, cx: &mut Context<Self>) {
-        if self.changing_automatic_compaction() {
+        self.toggle_compaction_mode(CompactionMode::Automatic, cx);
+    }
+
+    /// "Soft Compaction" (#180): turns the thread's soft compaction on or off.
+    pub fn toggle_soft_compaction(&mut self, cx: &mut Context<Self>) {
+        self.toggle_compaction_mode(CompactionMode::Soft, cx);
+    }
+
+    fn toggle_compaction_mode(&mut self, mode: CompactionMode, cx: &mut Context<Self>) {
+        if self.changing_compaction_mode() {
             return;
         }
         let runtime = self.host.runtime().clone();
         let thread = self.thread;
-        let changed = self
-            .host
-            .spawn(async move { runtime.toggle_automatic_compaction(thread).await });
-        self.changing_automatic_compaction = Some(cx.spawn(async move |this, cx| {
+        let changed = self.host.spawn(async move {
+            match mode {
+                CompactionMode::Automatic => runtime.toggle_automatic_compaction(thread).await,
+                CompactionMode::Soft => runtime.toggle_soft_compaction(thread).await,
+            }
+        });
+        self.changing_compaction_mode = Some(cx.spawn(async move |this, cx| {
             let changed = flatten(changed.await);
             this.update(cx, |this, cx| {
-                this.changing_automatic_compaction = None;
+                this.changing_compaction_mode = None;
                 if let Err(error) = changed {
                     this.fail(&error, cx);
                 }

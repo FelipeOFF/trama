@@ -476,11 +476,6 @@ impl ThreadView {
         self.store.update(cx, ThreadStore::compact_now);
     }
 
-    /// "Soft Compaction" (#168): trims the old tool results, without a model request.
-    pub fn soft_compact(&mut self, cx: &mut Context<Self>) {
-        self.store.update(cx, ThreadStore::soft_compact);
-    }
-
     /// Whether the automatic compaction is on, as "Automatic Compaction" shows it.
     pub fn automatic_compaction(&self, cx: &App) -> bool {
         self.store
@@ -489,11 +484,25 @@ impl ThreadView {
             .is_none_or(|usage| usage.automatic)
     }
 
-    /// "Automatic Compaction" (#168): turns the compaction at the trigger on or off, in the
-    /// effective settings file.
+    /// Whether the thread compacts by soft compaction, as "Soft Compaction" shows it (#180).
+    pub fn soft_compaction(&self, cx: &App) -> bool {
+        self.store
+            .read(cx)
+            .context_usage()
+            .is_some_and(|usage| usage.soft)
+    }
+
+    /// "Automatic Compaction" (#168): turns the compaction at the trigger on or off, for the
+    /// thread alone (#180).
     pub fn toggle_automatic_compaction(&mut self, cx: &mut Context<Self>) {
         self.store
             .update(cx, ThreadStore::toggle_automatic_compaction);
+    }
+
+    /// "Soft Compaction" (#180): turns the thread's soft compaction on or off, as the
+    /// reference's `toggle_soft_compaction`.
+    pub fn toggle_soft_compaction(&mut self, cx: &mut Context<Self>) {
+        self.store.update(cx, ThreadStore::toggle_soft_compaction);
     }
 
     /// Whether the model selector is open.
@@ -598,11 +607,12 @@ impl ThreadView {
             .children(self.compaction_actions(usage.is_some(), cx))
     }
 
-    /// "Compact Now", "Soft Compaction" and "Automatic Compaction", with its check when on.
+    /// "Compact Now", and "Soft Compaction" and "Automatic Compaction", the thread's modes, each
+    /// with its check when on (#180).
     fn compaction_actions(&self, measured: bool, cx: &Context<Self>) -> [Stateful<Div>; 3] {
         let compacting = self.store.read(cx).compacting();
         let can_compact = !compacting && self.editing.is_none() && measured;
-        let automatic = self.automatic_compaction(cx);
+        let can_change = measured && !self.store.read(cx).changing_compaction_mode();
         [
             if compacting {
                 menu_item("bottom-bar-compacting", COMPACTING).opacity(0.6)
@@ -612,30 +622,26 @@ impl ThreadView {
             } else {
                 menu_item("bottom-bar-compact-now-disabled", COMPACT_NOW).opacity(0.5)
             },
-            if can_compact {
-                menu_action("bottom-bar-soft-compaction", SOFT_COMPACTION)
-                    .on_click(cx.listener(|this, _, _, cx| this.soft_compact(cx)))
-            } else {
-                menu_item("bottom-bar-soft-compaction-disabled", SOFT_COMPACTION).opacity(0.5)
-            },
-            if !measured || self.store.read(cx).changing_automatic_compaction() {
-                menu_item("bottom-bar-auto-compaction", AUTOMATIC_COMPACTION)
-            } else {
-                menu_action("bottom-bar-auto-compaction", AUTOMATIC_COMPACTION)
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_automatic_compaction(cx)))
-            }
-            .justify_between()
-            .when(automatic, |this| {
-                this.child(
-                    div()
-                        .debug_selector(|| "bottom-bar-auto-compaction-check".to_owned())
-                        .child(
-                            Icon::new(IconName::Check)
-                                .size(IconSize::Small)
-                                .color(Color::Accent),
-                        ),
-                )
-            }),
+            mode_item(
+                "bottom-bar-soft-compaction",
+                SOFT_COMPACTION,
+                self.soft_compaction(cx),
+                can_change.then(|| {
+                    cx.listener(|this: &mut Self, _: &gpui::ClickEvent, _, cx| {
+                        this.toggle_soft_compaction(cx);
+                    })
+                }),
+            ),
+            mode_item(
+                "bottom-bar-auto-compaction",
+                AUTOMATIC_COMPACTION,
+                self.automatic_compaction(cx),
+                can_change.then(|| {
+                    cx.listener(|this: &mut Self, _: &gpui::ClickEvent, _, cx| {
+                        this.toggle_automatic_compaction(cx);
+                    })
+                }),
+            ),
         ]
     }
 
@@ -666,6 +672,30 @@ impl ThreadView {
             )
             .into_any_element()
     }
+}
+
+/// A mode of the thread in the context menu, with its check when on; it changes on a click while
+/// `toggle` is there.
+fn mode_item(
+    id: &'static str,
+    label: &'static str,
+    on: bool,
+    toggle: Option<impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static>,
+) -> Stateful<Div> {
+    match toggle {
+        Some(toggle) => menu_action(id, label).on_click(toggle),
+        None => menu_item(id, label),
+    }
+    .justify_between()
+    .when(on, |this| {
+        this.child(
+            div().debug_selector(move || format!("{id}-check")).child(
+                Icon::new(IconName::Check)
+                    .size(IconSize::Small)
+                    .color(Color::Accent),
+            ),
+        )
+    })
 }
 
 /// The icon of the provider or agent of a model, as the model selector shows it.

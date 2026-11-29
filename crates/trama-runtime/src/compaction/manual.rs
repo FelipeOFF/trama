@@ -21,7 +21,7 @@ use trama_db::DbError;
 use trama_hooks::{Firing, Outcome};
 use trama_llm::CancellationToken;
 
-use super::soft::{NOTHING_TO_TRIM, Soft};
+use super::soft::NOTHING_TO_TRIM;
 use super::{Compacted, Job, Measured, Method, Summary, cut, flatten, view};
 use crate::instance_events::InstanceEvent;
 use crate::model::{self, TurnModel};
@@ -83,9 +83,10 @@ impl Runtime {
         self.compact_idle(thread, Asked::Now).await
     }
 
-    /// Compacts the thread now with soft compaction ("Soft Compaction", #168), without a model
-    /// request: the old tool results keep their head, and the messages stay. It is refused as
-    /// "Compact Now" is, and with nothing to compact when no old result is long enough to trim.
+    /// Compacts the thread now with soft compaction (#168), without a model request: the oldest
+    /// tool results are trimmed to the budget of bytes (#180), and the messages stay. It is
+    /// refused as "Compact Now" is, and with nothing to compact when the thread fits the budget or
+    /// no old result is left to trim.
     pub async fn soft_compact(&self, thread: ThreadId) -> Result<CompactionMethod, RuntimeError> {
         self.compact_idle(thread, Asked::Soft).await
     }
@@ -109,9 +110,12 @@ impl Runtime {
         .await?;
         let ready = ready(inner, thread, workspace_root.as_deref(), asked).await?;
         let chosen: Option<Box<dyn Method>> = match asked {
-            Asked::Now => super::CompactionSettings::read(&ready.settings)?
+            Asked::Now => super::settings::thread_compaction(inner, thread, &ready.settings)
+                .await?
                 .first(inner.providers.credentials()),
-            Asked::Soft => Some(Box::new(Soft)),
+            Asked::Soft => Some(Box::new(
+                super::CompactionSettings::read(&ready.settings)?.soft_method(),
+            )),
         };
         let cancel = CancellationToken::new();
         let first = chosen

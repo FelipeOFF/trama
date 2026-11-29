@@ -418,94 +418,62 @@ fn the_menu_shows_the_bar_the_trigger_and_the_breakdown_by_tool(cx: &mut gpui::T
 }
 
 #[gpui::test]
-fn soft_compaction_trims_without_a_request_and_automatic_compaction_toggles_the_setting(
-    cx: &mut gpui::TestAppContext,
-) {
+fn soft_and_automatic_compaction_are_modes_of_the_open_thread(cx: &mut gpui::TestAppContext) {
     let env = Env::new();
+    env.server.reply(answer("Hello."));
+    let other = env.answered("Another thread");
     let thread = worked(&env);
     let (window, cx) = env.open(cx);
     let view = open_thread(&window, thread, cx);
     until(cx, |cx| used(&view, cx).is_some());
-    let tool_outputs = |view: &Entity<ThreadView>, cx: &VisualTestContext| {
+    let usage = |view: &Entity<ThreadView>, cx: &VisualTestContext| {
         view.read_with(cx, |view, cx| {
             view.store()
                 .read(cx)
                 .context_usage()
-                .map(|usage| usage.breakdown.tool_output_bytes())
+                .map(|usage| (usage.soft, usage.automatic))
         })
     };
-    let before = tool_outputs(&view, cx).unwrap();
+    let settings = || std::fs::read_to_string(env.settings_file()).unwrap_or_default();
+    let kept = settings();
     let requests = conversation_requests(&env);
 
     click(cx, "context-usage-trigger");
+    assert!(!shows(cx, "bottom-bar-soft-compaction-check".to_owned()));
+    assert!(shows(cx, "bottom-bar-auto-compaction-check".to_owned()));
+    // "Soft Compaction" turns the thread's mode on, as the reference's, without compacting now.
     click(cx, "bottom-bar-soft-compaction");
-
     until(cx, |cx| {
-        tool_outputs(&view, cx).is_some_and(|bytes| bytes < before)
-            && !view.read_with(cx, |view, cx| view.store().read(cx).compacting())
+        shows(cx, "bottom-bar-soft-compaction-check".to_owned())
     });
+    assert_eq!(usage(&view, cx), Some((true, true)));
+    click(cx, "bottom-bar-auto-compaction");
+    until(cx, |cx| {
+        !shows(cx, "bottom-bar-auto-compaction-check".to_owned())
+    });
+    assert_eq!(usage(&view, cx), Some((true, false)));
     assert_eq!(conversation_requests(&env), requests, "no model request");
+    assert_eq!(
+        settings(),
+        kept,
+        "the thread keeps its modes, not the settings"
+    );
+
+    // The other thread keeps its own modes (#180).
+    let other_view = open_thread(&window, other, cx);
+    until(cx, |cx| usage(&other_view, cx) == Some((false, true)));
+    click(cx, "context-usage-trigger");
+    until(cx, |cx| {
+        shows(cx, "bottom-bar-auto-compaction-check".to_owned())
+    });
+    assert!(!shows(cx, "bottom-bar-soft-compaction-check".to_owned()));
+
+    let view = open_thread(&window, thread, cx);
+    until(cx, |cx| usage(&view, cx) == Some((true, false)));
+    click(cx, "context-usage-trigger");
     click(cx, "bottom-bar-soft-compaction");
-    until(cx, |cx| shows(cx, "thread-error".to_owned()));
-    assert_eq!(
-        view.read_with(cx, |view, cx| view
-            .store()
-            .read(cx)
-            .error()
-            .map(str::to_owned))
-            .as_deref(),
-        Some("There are no messages available to compact.")
-    );
-
-    let automatic = |env: &Env| {
-        let text = std::fs::read_to_string(env.settings_file()).unwrap_or_default();
-        serde_json::from_str::<serde_json::Value>(&text)
-            .ok()
-            .and_then(|settings| settings["compaction"]["automatic"].as_bool())
-    };
-    click(cx, "bottom-bar-auto-compaction");
     until(cx, |cx| {
-        !shows(cx, "bottom-bar-auto-compaction-check".to_owned())
+        !shows(cx, "bottom-bar-soft-compaction-check".to_owned())
     });
-    assert_eq!(automatic(&env), Some(false));
-    until(cx, |cx| {
-        view.read_with(cx, |view, cx| {
-            view.store()
-                .read(cx)
-                .context_usage()
-                .is_some_and(|usage| !usage.automatic)
-        })
-    });
-
-    click(cx, "bottom-bar-auto-compaction");
-    until(cx, |cx| {
-        shows(cx, "bottom-bar-auto-compaction-check".to_owned())
-    });
-    assert_eq!(automatic(&env), Some(true));
-
-    let workspace = env.project().join(".trama").join("settings.json");
-    std::fs::create_dir_all(workspace.parent().unwrap()).unwrap();
-    std::fs::write(
-        &workspace,
-        r#"{"compaction":{"automatic":false,"method":"soft"}}"#,
-    )
-    .unwrap();
-    view.update(cx, |view, cx| {
-        view.toggle_context_menu(cx);
-        view.toggle_context_menu(cx);
-    });
-    until(cx, |cx| {
-        !shows(cx, "bottom-bar-auto-compaction-check".to_owned())
-    });
-    click(cx, "bottom-bar-auto-compaction");
-    until(cx, |cx| {
-        shows(cx, "bottom-bar-auto-compaction-check".to_owned())
-    });
-    let saved: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(workspace).unwrap()).unwrap();
-    assert_eq!(
-        saved["compaction"],
-        json!({"automatic":true,"method":"soft"})
-    );
-    assert_eq!(automatic(&env), Some(true));
+    assert_eq!(usage(&view, cx), Some((false, false)));
 }

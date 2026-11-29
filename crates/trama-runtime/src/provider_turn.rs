@@ -251,13 +251,15 @@ async fn prepared_round(
     build: impl Fn(View) -> Request + Sync,
 ) -> Result<(Prepared, Option<CacheHistory>), RuntimeError> {
     let history = cache_break::history(context).await?;
-    let compactor = Compactor::for_turn(context, model, settings, history.as_ref());
     let thread = context.turn.thread_id;
-    let transcript = context
+    // The thread's own compaction modes, as it has them at this round (#180).
+    let (transcript, modes) = context
         .inner
         .db
-        .run(move |db| db.load_transcript(thread))
+        .run(move |db| Ok((db.load_transcript(thread)?, db.compaction_modes(thread)?)))
         .await?;
+    let settings = settings.clone().for_thread(modes);
+    let compactor = Compactor::for_turn(context, model, &settings, history.as_ref());
     let prepared = compactor.prepare(context, model, transcript, build).await?;
     Ok((prepared, history))
 }

@@ -8,6 +8,7 @@ mod common;
 
 mod archive_compact;
 mod children;
+mod compaction_modes;
 mod edit_message;
 mod environments;
 mod evolution;

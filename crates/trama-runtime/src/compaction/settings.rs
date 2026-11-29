@@ -4,15 +4,13 @@
 use std::sync::Arc;
 
 use serde::Deserialize;
-use serde_json::{Map, Value};
 use trama_core::ThreadId;
+use trama_db::{CompactionMode, CompactionModes};
 use trama_llm::credentials::Credentials;
 
 use super::Method;
 use super::jev::{self, Jev, JevSettings};
-use super::soft::Soft;
-use crate::settings::Origin;
-use crate::tools::settings_file;
+use super::soft::{DEFAULT_MAX_BYTES, MAX_BYTES_SETTING, Soft};
 use crate::{Runtime, RuntimeError, Settings, SettingsError};
 
 /// A setting do método da compactação da thread: `reference`, o padrão, `jev` ou `soft` (#168).
@@ -26,54 +24,67 @@ pub const SUMMARY_REQUEST_SETTING: &str = "compaction.summary_request";
 /// preço do modelo (J42), desligada por padrão.
 pub const AVOID_LONG_CONTEXT_SETTING: &str = "compaction.avoid_long_context";
 
-/// The setting that turns the automatic compaction at the trigger on and off (#168).
+/// The setting that gives the default of the automatic compaction at the trigger (#168, #180).
 ///
-/// It is on by default, as the composer bar's "Automatic Compaction". Off, a request no longer compacts the
-/// thread when it reaches the trigger; it still does when the thread does not fit the model's
-/// window, when the request passes the size limit, and before the long context threshold with
-/// [`AVOID_LONG_CONTEXT_SETTING`].
+/// Each thread turns its own on and off with the composer bar's "Automatic Compaction", and the
+/// setting gives the mode of the threads that never changed it, on by default. Off, a request no
+/// longer compacts the thread when it reaches the trigger; it still does when the thread does not
+/// fit the model's window, when the request passes the size limit, and before the long context
+/// threshold with [`AVOID_LONG_CONTEXT_SETTING`].
 pub const AUTOMATIC_SETTING: &str = "compaction.automatic";
 
 impl Runtime {
-    /// Toggles the automatic trigger in the file that controls it for this thread.
+    /// Turns the automatic compaction of the thread on or off, for this thread alone (#180).
     pub async fn toggle_automatic_compaction(&self, thread: ThreadId) -> Result<(), RuntimeError> {
+        self.toggle_compaction_mode(thread, CompactionMode::Automatic)
+            .await
+    }
+
+    /// Turns the soft compaction of the thread on or off ("Soft Compaction", #180): on, the
+    /// thread compacts by trimming old tool results to the budget, at the trigger and with
+    /// "Compact Now".
+    pub async fn toggle_soft_compaction(&self, thread: ThreadId) -> Result<(), RuntimeError> {
+        self.toggle_compaction_mode(thread, CompactionMode::Soft)
+            .await
+    }
+
+    async fn toggle_compaction_mode(
+        &self,
+        thread: ThreadId,
+        mode: CompactionMode,
+    ) -> Result<(), RuntimeError> {
         let workspace = self
             .inner
             .db
             .run(move |db| db.workspace_root(db.thread(thread)?.workspace_id))
             .await?;
         let inner = self.inner.clone();
-        tokio::task::spawn_blocking(move || -> Result<(), RuntimeError> {
+        let defaults = tokio::task::spawn_blocking(move || -> Result<_, RuntimeError> {
             let settings = inner.live_settings(workspace.as_deref())?;
-            let file = match settings.origin_of(|root| {
-                root.get("compaction")
-                    .is_some_and(|value| value.is_null() || value.get("automatic").is_some())
-            }) {
-                Some(Origin::File(_, path)) => path,
-                Some(Origin::Given) => {
-                    return Err(SettingsError::Write {
-                        message: "Automatic compaction is overridden for this instance.".to_owned(),
-                    }
-                    .into());
-                }
-                None => inner.instance.settings(),
-            };
-            settings_file::edit(&file, |root| {
-                let compaction = root.entry("compaction").or_insert(Value::Null);
-                if !compaction.is_object() {
-                    *compaction = Value::Object(Map::new());
-                }
-                if let Value::Object(compaction) = compaction {
-                    let active = compaction.get("automatic").and_then(Value::as_bool);
-                    compaction.insert("automatic".to_owned(), Value::Bool(!active.unwrap_or(true)));
-                }
-            })
-            .map_err(|message| SettingsError::Write { message })?;
-            Ok(())
+            Ok(CompactionSettings::read(&settings)?)
         })
         .await
-        .map_err(|_| RuntimeError::Stopped)?
+        .map_err(|_| RuntimeError::Stopped)??;
+        let default = match mode {
+            CompactionMode::Automatic => defaults.automatic,
+            CompactionMode::Soft => defaults.soft,
+        };
+        self.inner
+            .db
+            .run(move |db| db.toggle_compaction_mode(thread, mode, default))
+            .await?;
+        Ok(())
     }
+}
+
+/// What the settings and the thread's own modes decide of its compaction (#180).
+pub async fn thread_compaction(
+    inner: &crate::runtime::Inner,
+    thread: ThreadId,
+    settings: &Settings,
+) -> Result<CompactionSettings, RuntimeError> {
+    let modes = inner.db.run(move |db| db.compaction_modes(thread)).await?;
+    Ok(CompactionSettings::read(settings)?.for_thread(modes))
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -102,8 +113,10 @@ pub enum SummaryRequest {
 pub struct CompactionSettings {
     /// Os parâmetros do Jev, quando ele é o método.
     jev: Option<Box<JevSettings>>,
-    /// Whether soft compaction is the method.
-    soft: bool,
+    /// Whether soft compaction is the method: the setting picks it, or the thread turned it on.
+    pub soft: bool,
+    /// The budget of soft compaction, in bytes (#180).
+    pub soft_max_bytes: usize,
     /// The [`AUTOMATIC_SETTING`].
     pub automatic: bool,
     /// A [`SUMMARY_REQUEST_SETTING`].
@@ -117,6 +130,7 @@ impl Default for CompactionSettings {
         Self {
             jev: None,
             soft: false,
+            soft_max_bytes: DEFAULT_MAX_BYTES,
             automatic: true,
             summary_request: SummaryRequest::default(),
             avoid_long_context: false,
@@ -132,17 +146,34 @@ impl CompactionSettings {
         Ok(Self {
             jev: (method == MethodName::Jev).then(|| Box::new(jev)),
             soft: method == MethodName::Soft,
+            soft_max_bytes: settings
+                .get(MAX_BYTES_SETTING)?
+                .unwrap_or(DEFAULT_MAX_BYTES),
             automatic: settings.get(AUTOMATIC_SETTING)?.unwrap_or(true),
             summary_request: settings.get(SUMMARY_REQUEST_SETTING)?.unwrap_or_default(),
             avoid_long_context: settings.get(AVOID_LONG_CONTEXT_SETTING)?.unwrap_or(false),
         })
     }
 
-    /// The method that compacts before the reference's when the settings pick one: Jev, with
-    /// the key of the credentials, or soft compaction.
+    /// The settings with the modes the thread chose in place of their defaults (#180): soft
+    /// compaction on comes before Jev, and off leaves the reference's method or Jev.
+    #[must_use]
+    pub fn for_thread(mut self, modes: CompactionModes) -> Self {
+        self.automatic = modes.automatic.unwrap_or(self.automatic);
+        self.soft = modes.soft.unwrap_or(self.soft);
+        self
+    }
+
+    /// Soft compaction, to the budget of the settings.
+    pub const fn soft_method(&self) -> Soft {
+        Soft::new(self.soft_max_bytes)
+    }
+
+    /// The method that compacts before the reference's when the settings pick one: soft
+    /// compaction, or Jev, with the key of the credentials.
     pub fn first(&self, credentials: Arc<Credentials>) -> Option<Box<dyn Method>> {
         if self.soft {
-            return Some(Box::new(Soft));
+            return Some(Box::new(self.soft_method()));
         }
         self.jev(credentials)
             .map(|jev| Box::new(jev) as Box<dyn Method>)

@@ -311,6 +311,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "palette_ask_usage",
         sql: include_str!("../migrations/0058_palette_ask_usage.sql"),
     },
+    Migration {
+        version: 59,
+        name: "thread_compaction_modes",
+        sql: include_str!("../migrations/0059_thread_compaction_modes.sql"),
+    },
 ];
 
 /// A versão de schema mais nova que este binário conhece.

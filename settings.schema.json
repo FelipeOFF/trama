@@ -131,12 +131,18 @@
         "method": {
           "enum": ["reference", "jev", "soft", null],
           "default": "reference",
-          "description": "O método da compactação. `reference` usa a compactação nativa na Anthropic e na OpenAI e um resumo nos outros providers. `jev` usa o fast-jev-compaction em todos os providers e cai no `reference` quando o Jev falha, a chave da TypeSafe falta, o estado não cabe ou a redução fica abaixo de 25%. A chave vem de TYPESAFE_API_KEY ou de `trama auth login typesafe`. `soft`, a compactação suave, corta os resultados antigos de tools e mantém as mensagens da pessoa e do agente, sem request ao modelo: os resultados fora das 6 mensagens mais novas e com mais de 600 caracteres ficam com os 300 primeiros e uma nota do corte; quando não há o que cortar, a compactação segue pelo `reference`. É o \"Default Compaction Method\" da referência (Soft ou Provider)."
+          "description": "O método da compactação. `reference` usa a compactação nativa na Anthropic e na OpenAI e um resumo nos outros providers. `jev` usa o fast-jev-compaction em todos os providers e cai no `reference` quando o Jev falha, a chave da TypeSafe falta, o estado não cabe ou a redução fica abaixo de 25%. A chave vem de TYPESAFE_API_KEY ou de `trama auth login typesafe`. `soft`, a compactação suave, corta os resultados antigos de tools e mantém as mensagens da pessoa e do agente, sem request ao modelo: enquanto o que a thread manda passa de `compaction.soft_max_bytes`, o resultado mais antigo que sobra vira uma nota do corte, e os resultados da mensagem mais nova ficam inteiros; quando não há o que cortar, a compactação segue pelo `reference`. O método dá também o padrão do \"Soft Compaction\" do menu do anel de contexto, que cada thread liga e desliga para si. É o \"Default Compaction Method\" da referência (Soft ou Provider)."
         },
         "automatic": {
           "type": ["boolean", "null"],
           "default": true,
-          "description": "Liga a compactação automática no gatilho, cerca de 75% da janela do modelo. Desligada, o request que chega ao gatilho não compacta a thread nem pede a compactação nativa; a thread ainda é compactada quando não cabe na janela do modelo, quando o request passa do limite de 4 MiB e antes do limiar de contexto longo com `compaction.avoid_long_context`. É o \"Automatic Compaction\" do menu do anel de contexto, que grava esta chave no arquivo que a define ou no arquivo da instância quando ela está ausente."
+          "description": "Dá o padrão da compactação automática no gatilho, cerca de 75% da janela do modelo, para as threads que nunca mudaram o próprio modo. Cada thread liga e desliga a dela no \"Automatic Compaction\" do menu do anel de contexto, que grava o modo na thread, e não nesta chave, como a referência (`auto_compaction_enabled` da thread). Desligada, o request que chega ao gatilho não compacta a thread nem pede a compactação nativa; a thread ainda é compactada quando não cabe na janela do modelo, quando o request passa do limite de 4 MiB e antes do limiar de contexto longo com `compaction.avoid_long_context`."
+        },
+        "soft_max_bytes": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "default": 65536,
+          "description": "O orçamento da compactação suave, em bytes do que a thread manda ao modelo (texto, entradas e resultados de tools). A compactação suave corta os resultados de tool mais antigos até a thread caber nele, e não corta nada numa thread que já cabe. O padrão, 65536 (64 KiB), é o da referência (`soft_compaction_maximum_bytes`). Vale no \"Soft Compaction\" ligado na thread, no método `soft` e no próximo request da thread."
         },
         "summary_request": {
           "enum": ["conversation", "transcript", null],

@@ -10,6 +10,7 @@ mod availability;
 mod batch;
 mod children;
 mod compaction;
+mod compaction_modes;
 mod compactions;
 mod content;
 mod db;
@@ -65,6 +66,7 @@ pub use availability::ActionAvailability;
 pub use compaction::{
     ArchiveAvailability, ArchiveUnavailable, CompactAvailability, CompactUnavailable,
 };
+pub use compaction_modes::{CompactionMode, CompactionModes};
 pub use db::{ConnectionSettings, DatabaseInfo, Db};
 pub use environments::EnvironmentState;
 pub use error::DbError;

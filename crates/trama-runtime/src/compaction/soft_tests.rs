@@ -5,7 +5,7 @@ use trama_core::{
     CompactionContent, ContentBlock, Message, MessageId, Role, ThreadId, Timestamp, TurnId,
 };
 
-use super::{HEAD_CHARS, PRESERVE_RECENT_MESSAGES, trimmed};
+use super::trimmed;
 
 fn message(role: Role, content: Vec<ContentBlock>) -> Message {
     Message {
@@ -41,69 +41,85 @@ fn result(id: &str, content: &str) -> Message {
     )
 }
 
-/// Messages enough after the old results that they fall out of the preserved ones.
-fn recent() -> Vec<Message> {
-    (0..PRESERVE_RECENT_MESSAGES)
-        .map(|index| {
-            message(
-                Role::Assistant,
-                vec![ContentBlock::Text {
-                    text: format!("Step {index}"),
-                }],
+fn text(role: Role, text: &str) -> Message {
+    message(
+        role,
+        vec![ContentBlock::Text {
+            text: text.to_owned(),
+        }],
+    )
+}
+
+fn calls(content: &CompactionContent) -> Vec<(&str, &str, &str)> {
+    let CompactionContent::Soft { truncated } = content else {
+        panic!("a soft marker: {content:?}");
+    };
+    truncated
+        .iter()
+        .map(|call| {
+            (
+                call.tool_use_id.as_str(),
+                call.tool.as_str(),
+                call.content.as_str(),
             )
         })
         .collect()
 }
 
 #[test]
-fn old_long_results_keep_their_head_and_short_or_recent_ones_stay_whole() {
-    let long = "x".repeat(HEAD_CHARS * 3);
-    let mut messages = vec![
+fn the_oldest_results_are_trimmed_until_the_thread_fits_the_budget() {
+    let messages = vec![
+        text(Role::User, "Look"),
         call("toolu_1", "terminal"),
-        result("toolu_1", &long),
+        result("toolu_1", &"a".repeat(1_000)),
         call("toolu_2", "read_file"),
-        result("toolu_2", "short"),
+        result("toolu_2", &"b".repeat(1_000)),
+        call("toolu_3", "grep"),
+        result("toolu_3", &"c".repeat(1_000)),
+        text(Role::Assistant, "Done"),
     ];
-    messages.extend(recent());
-    messages.push(call("toolu_3", "grep"));
-    messages.push(result("toolu_3", &long));
 
-    let Some(CompactionContent::Soft { truncated }) = trimmed(&messages) else {
-        panic!("the old long result is trimmed");
-    };
-
-    assert_eq!(truncated.len(), 1);
-    assert_eq!(truncated[0].tool_use_id, "toolu_1");
-    assert_eq!(truncated[0].tool, "terminal");
-    assert!(truncated[0].content.starts_with(&"x".repeat(HEAD_CHARS)));
-    assert!(
-        truncated[0].content.ends_with(
-            "[Trimmed by soft compaction: 600 more characters of this tool result were removed.]"
-        ),
-        "{}",
-        truncated[0].content
+    // About 3 KB, of which the first result is enough to cut below 2.5 KB.
+    let one = trimmed(&messages, 2_500).unwrap();
+    assert_eq!(
+        calls(&one),
+        [(
+            "toolu_1",
+            "terminal",
+            "[Trimmed by soft compaction: 1000 bytes of this tool result were removed.]"
+        )]
     );
+    // Below 1.5 KB, the first two go.
+    let two = trimmed(&messages, 1_500).unwrap();
+    let ids: Vec<&str> = calls(&two).iter().map(|call| call.0).collect();
+    assert_eq!(ids, ["toolu_1", "toolu_2"]);
+    // Within the budget, nothing is trimmed.
+    assert_eq!(trimmed(&messages, 64 * 1024), None);
 }
 
 #[test]
-fn nothing_is_trimmed_when_no_old_result_is_long() {
-    let mut messages = vec![call("toolu_1", "terminal"), result("toolu_1", "ok")];
-    messages.extend(recent());
+fn the_results_of_the_newest_message_stay_whole() {
+    let messages = vec![
+        call("toolu_1", "terminal"),
+        result("toolu_1", &"a".repeat(1_000)),
+    ];
 
-    assert_eq!(trimmed(&messages), None);
+    assert_eq!(trimmed(&messages, 10), None);
 }
 
 #[test]
-fn a_trimmed_result_is_not_trimmed_again() {
+fn a_trimmed_or_short_result_is_not_trimmed_again() {
     let mut messages = vec![
         call("toolu_1", "terminal"),
-        result("toolu_1", &"y".repeat(HEAD_CHARS * 4)),
+        result("toolu_1", &"y".repeat(4_000)),
+        call("toolu_2", "terminal"),
+        result("toolu_2", "ok"),
+        text(Role::Assistant, &"z".repeat(500)),
     ];
-    messages.extend(recent());
-    let Some(CompactionContent::Soft { truncated }) = trimmed(&messages) else {
-        panic!("the old long result is trimmed");
-    };
-    messages[1] = result("toolu_1", &truncated[0].content);
+    let first = trimmed(&messages, 100).unwrap();
+    let kept = calls(&first)[0].2.to_owned();
+    messages[1] = result("toolu_1", &kept);
 
-    assert_eq!(trimmed(&messages), None);
+    // The thread is still over the budget, but only its text and short results are left.
+    assert_eq!(trimmed(&messages, 100), None);
 }
