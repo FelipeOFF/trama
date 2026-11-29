@@ -103,6 +103,7 @@ impl TurnContext {
                 self.turn.thread_id,
             )),
             pages: Pages::new(self.inner.db.clone(), self.turn.thread_id, self.turn.id),
+            threads: Some(self.inner.db.clone()),
             instructions: self.instructions.clone(),
             cancel: CancellationToken::new(),
             terminal: TerminalContext {

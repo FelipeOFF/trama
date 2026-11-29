@@ -6,7 +6,8 @@
 //! prefix, as the reference's `@file:`, and lists only its items; typing after the `@` filters
 //! every category at once. A file or folder goes into the draft as an exact file mention, which
 //! the runtime turns into a link to the checkout's file; a thread and "Ask about using Trama" go
-//! as their links, which the runtime attaches to the message. A terminal's screen goes as an
+//! as their links, with nothing attached: the agent reads the thread with `read_thread` and loads
+//! the built-in `trama-help` skill the link points to (L84, L85). A terminal's screen goes as an
 //! attachment. "Terminals" (`@terminal:`) lists the thread's projects under "New Terminal", each
 //! opening a shell in its folder, and the open terminals under "Existing Terminals" (#174). `/` opens the commands and the skills, as the
 //! reference's slash picker: the last word before the caret starts with `/` and has no other `/`.
@@ -205,7 +206,7 @@ pub struct ThreadChoice {
 /// An item of a picker.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Item {
-    /// "Trama", "Ask about using Trama": the app's documentation for the agent.
+    /// "Trama", "Ask about using Trama": the link to the built-in `trama-help` skill.
     Documentation,
     Category(Category),
     /// A file of the checkout, or a folder, whose path ends with `/`.

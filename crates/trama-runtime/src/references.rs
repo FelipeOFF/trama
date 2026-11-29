@@ -447,7 +447,6 @@ pub async fn attached(
         typed,
     };
     let servers = Box::pin(attach(inner, thread, places, &mut prompt.content)).await?;
-    crate::mention_links::attach(inner, &prompt.typed, &mut prompt.content).await?;
     Ok((prompt, servers))
 }
 

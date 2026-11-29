@@ -75,6 +75,11 @@ pub async fn run(
     crate::instance_events::turn_ended(&ended.inner, current.0, current.1).await;
     if let Ok(outcome) = &outcome {
         ended.summarize_turn(&outcome.turn);
+        // A command that ended after the last round wakes the thread again, unless the person
+        // stopped the turn (#175).
+        if outcome.turn.state != trama_core::TurnState::Cancelled {
+            ended.inner.terminals.wake(current.0);
+        }
     }
     outcome
 }

@@ -131,6 +131,28 @@ pub struct Inner {
     pub background_terminals: bool,
     /// Where "Stop Subagent" reaches the agent turns of this process (#169).
     pub subagent_stops: crate::children::SubagentStops,
+    /// The turns this runtime opened by itself for the agent's background commands (#175), for a
+    /// view to follow.
+    pub woken: crate::agent_terminals::WokenTurns,
+}
+
+/// A [`Runtime`] that does not keep it open: its background tasks end with the last clone.
+#[derive(Debug, Clone)]
+pub struct WeakRuntime {
+    inner: std::sync::Weak<Inner>,
+    titles: std::sync::Weak<AuxiliaryRequests>,
+    summaries: std::sync::Weak<AuxiliaryRequests>,
+}
+
+impl WeakRuntime {
+    /// The runtime, while a clone of it is open.
+    pub fn upgrade(&self) -> Option<Runtime> {
+        Some(Runtime {
+            inner: self.inner.upgrade()?,
+            titles: self.titles.upgrade()?,
+            summaries: self.summaries.upgrade()?,
+        })
+    }
 }
 
 /// O workspace aberto num diretório.
@@ -236,7 +258,7 @@ impl Runtime {
         let published = options
             .requests_to_app
             .then(|| crate::ipc::Published::start(instance.clone()));
-        Ok(Self {
+        let runtime = Self {
             titles: Arc::default(),
             summaries: Arc::default(),
             inner: Arc::new(Inner {
@@ -277,8 +299,22 @@ impl Runtime {
                 terminals,
                 background_terminals: options.background_terminals,
                 subagent_stops: crate::children::SubagentStops::default(),
+                woken: crate::agent_terminals::WokenTurns::default(),
             }),
-        })
+        };
+        if runtime.inner.background_terminals {
+            crate::agent_terminals::listen(&runtime);
+        }
+        Ok(runtime)
+    }
+
+    /// A handle to this runtime that does not keep it open, for its own background tasks.
+    pub(crate) fn downgrade(&self) -> WeakRuntime {
+        WeakRuntime {
+            inner: Arc::downgrade(&self.inner),
+            titles: Arc::downgrade(&self.titles),
+            summaries: Arc::downgrade(&self.summaries),
+        }
     }
 
     /// O cofre de segredos da instância, com o conjunto de redação que o runtime aplica ao
@@ -964,6 +1000,48 @@ impl Runtime {
         .await?;
         let prepared = self.ready(&turn, prepared, found.place).await?;
         self.sent(thread, turn.model.clone(), Some(&prepared));
+        Ok(Sent::Started(self.spawn_with(turn, prepared, events)))
+    }
+
+    /// Opens a turn in the thread with the content, the notices of the agent's background
+    /// commands that ended while the thread was idle (#175, L86), as the reference wakes the
+    /// thread. The content goes as it is: no references, prompt hooks or title request, as no
+    /// person wrote it. With a turn open meanwhile, it waits in the queue for that turn to read.
+    pub(crate) async fn wake_thread(
+        &self,
+        thread: ThreadId,
+        content: Vec<ContentBlock>,
+    ) -> Result<Sent, RuntimeError> {
+        let found = self.find(thread, true).await?;
+        let redactions = refresh_redaction(&self.inner, found.checkout).await?;
+        crate::redaction::CURRENT
+            .scope(
+                redactions,
+                Box::pin(self.wake_in_checkout(thread, content, found)),
+            )
+            .await
+    }
+
+    async fn wake_in_checkout(
+        &self,
+        thread: ThreadId,
+        content: Vec<ContentBlock>,
+        found: Found,
+    ) -> Result<Sent, RuntimeError> {
+        let events = mpsc::unbounded_channel();
+        self.recovered(&found, &events.0).await;
+        let (model, prepared, switched) =
+            self.prompt_model(&found, thread, None, &events.0).await?;
+        let content = with_notices(content, switched);
+        let submitted = self
+            .submit(thread, content, model, (Vec::new(), Vec::new()), false)
+            .await?;
+        let turn = match (submitted, found.adopted) {
+            (Submitted::Started { turn, .. }, _) => *turn,
+            (Submitted::Queued(_), Some(adopted)) => adopted,
+            (Submitted::Queued(queued), None) => return Ok(Sent::Queued(queued)),
+        };
+        let prepared = self.ready(&turn, prepared, found.place).await?;
         Ok(Sent::Started(self.spawn_with(turn, prepared, events)))
     }
 

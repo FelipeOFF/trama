@@ -327,6 +327,8 @@ struct Entry {
     started: Instant,
     /// Why an agent's command is being ended, once someone ends it.
     ending: Option<AgentTerminalStatus>,
+    /// Whether its end wakes no turn: the thread or the app is going away (#175).
+    quiet: bool,
     closed: watch::Receiver<()>,
 }
 
@@ -377,6 +379,9 @@ pub struct Terminals {
     events: InstanceEvents,
     state: Mutex<State>,
     agent_start: Mutex<()>,
+    /// Where an agent's command that ends tells the runtime, which opens a turn in the thread
+    /// when it is idle (#175); `None` until the runtime listens.
+    wakes: Mutex<Option<mpsc::UnboundedSender<ThreadId>>>,
 }
 
 #[derive(Default)]
@@ -403,6 +408,7 @@ impl Terminals {
             events,
             state: Mutex::default(),
             agent_start: Mutex::default(),
+            wakes: Mutex::default(),
         })
     }
 
@@ -453,6 +459,7 @@ impl Terminals {
                     position: 0,
                     started: Instant::now(),
                     ending: None,
+                    quiet: false,
                     closed,
                 },
             );
@@ -510,7 +517,23 @@ impl Terminals {
         }
     }
 
+    /// Tells `wakes` of each agent's command that ends, from now on.
+    pub(crate) fn wake_with(&self, wakes: mpsc::UnboundedSender<ThreadId>) {
+        *self.wakes.lock().unwrap_or_else(PoisonError::into_inner) = Some(wakes);
+    }
+
+    /// Asks the runtime to open a turn in the thread for the notices it has not delivered yet.
+    pub(crate) fn wake(&self, thread: ThreadId) {
+        if self.state().ended.get(&thread).is_none_or(Vec::is_empty) {
+            return;
+        }
+        if let Some(wakes) = &*self.wakes.lock().unwrap_or_else(PoisonError::into_inner) {
+            let _ = wakes.send(thread);
+        }
+    }
+
     fn ended(&self, id: TerminalId, code: Option<i32>) {
+        let mut wakes = false;
         let thread = {
             let mut state = self.state();
             let Some(entry) = state.entries.get_mut(&id) else {
@@ -533,6 +556,7 @@ impl Terminals {
                     status: agent.status,
                     output: entry.written.iter().copied().collect(),
                 };
+                wakes = !entry.quiet && !state.agent_shutting_down;
                 state.ended.entry(thread).or_default().push(ended);
             } else if entry.info.background {
                 state.entries.remove(&id);
@@ -540,6 +564,9 @@ impl Terminals {
             thread
         };
         self.changed(thread);
+        if wakes {
+            self.wake(thread);
+        }
     }
 
     /// Starts the agent's command in the background under the handle; past `timeout`, it is
@@ -629,6 +656,20 @@ impl Terminals {
         self.state().ended.get(&thread).cloned().unwrap_or_default()
     }
 
+    /// Takes the notices the thread has not delivered yet, for a turn that opens with them.
+    pub(crate) fn take_ended(&self, thread: ThreadId) -> Vec<EndedCommand> {
+        self.state().ended.remove(&thread).unwrap_or_default()
+    }
+
+    /// Puts back, before any that came meanwhile, the notices a turn could not open with.
+    pub(crate) fn restore_ended(&self, thread: ThreadId, mut taken: Vec<EndedCommand>) {
+        let mut state = self.state();
+        let pending = state.ended.entry(thread).or_default();
+        taken.append(pending);
+        *pending = taken;
+        drop(state);
+    }
+
     /// Acknowledge the notices just committed, preserving any that arrived meanwhile.
     pub(crate) fn acknowledge_ended(&self, thread: ThreadId, last: &EndedCommand) {
         let mut state = self.state();
@@ -659,6 +700,7 @@ impl Terminals {
                         && entry.info.agent.is_some()
                         && thread.is_none_or(|thread| entry.info.thread == thread)
                     {
+                        entry.quiet = true;
                         entry.kill(AgentTerminalStatus::Stopped);
                         Some(entry.closed.clone())
                     } else {

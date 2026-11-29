@@ -112,29 +112,19 @@ fn the_sidebar_and_menu_count_and_stop_both_kinds_of_terminal(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn the_transcript_shows_the_terminal_update_the_agent_received(cx: &mut TestAppContext) {
+fn the_transcript_shows_the_terminal_update_of_the_turn_it_opened(cx: &mut TestAppContext) {
     let env = Env::new();
     // The command waits for the test, so it ends after the turn that started it.
     let thread = started_in_background(&env, "while [ ! -f go ]; do sleep 0.05; done; echo pronto");
-    std::fs::write(env.project().join("go"), "").unwrap();
-    env.tokio.block_on(async {
-        tokio::time::timeout(crate::common::PATIENCE, async {
-            while agent_terminal(&env, thread).agent.unwrap().status == AgentTerminalStatus::Running
-            {
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .expect("the background command did not end in time");
-    });
     env.server.reply(answer("It printed pronto."));
-    env.prompt(thread, "Did it finish?");
+    std::fs::write(env.project().join("go"), "").unwrap();
     let (window, cx) = env.open(cx);
 
     let view = open_thread(&window, thread, cx);
 
     until(cx, |cx| {
-        document(&view, cx).contains("Received a terminal update")
+        let text = document(&view, cx);
+        text.contains("Received a terminal update") && text.contains("It printed pronto.")
     });
     let text = document(&view, cx);
     assert!(!text.contains("<terminal-notification"), "{text}");
@@ -145,4 +135,32 @@ fn the_transcript_shows_the_terminal_update_the_agent_received(cx: &mut TestAppC
              pronto",
         )
     });
+}
+
+#[gpui::test]
+fn the_open_thread_streams_the_turn_a_notice_opened(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let thread = started_in_background(&env, "while [ ! -f go ]; do sleep 0.05; done; echo pronto");
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, thread, cx);
+    until(cx, |cx| document(&view, cx).contains("Started it."));
+    let release = std::sync::Arc::new(tokio::sync::Notify::new());
+    env.server.reply(
+        Reply::sse(
+            anthropic::message_start("msg_2", 12) + &anthropic::text_block(0, &["Saw it end."]),
+        )
+        .then(crate::common::Piece::Wait(std::sync::Arc::clone(&release)))
+        .then(crate::common::Piece::Bytes(
+            anthropic::message_end("end_turn", 3).into_bytes(),
+        )),
+    );
+
+    std::fs::write(env.project().join("go"), "").unwrap();
+
+    until(cx, |cx| {
+        crate::common::running(&view, cx) && document(&view, cx).contains("Saw it end.")
+    });
+    release.notify_one();
+    until(cx, |cx| !crate::common::running(&view, cx));
+    assert!(document(&view, cx).contains("Received a terminal update"));
 }

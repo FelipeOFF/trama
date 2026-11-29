@@ -18,6 +18,7 @@ mod markdown;
 mod mcp;
 mod pages;
 mod pointer;
+mod read_thread;
 mod read_tool_output;
 mod sandbox;
 pub mod settings_file;
@@ -116,6 +117,9 @@ pub struct ToolContext {
     pub instructions: NestedInstructions,
     /// As saídas longas guardadas na thread.
     pub pages: Pages,
+    /// The database the `read_thread` tool reads the instance's threads from; `None` outside a
+    /// provider turn.
+    pub threads: Option<crate::bridge::Bridge>,
     /// Cancelado quando o turno é cancelado com a chamada rodando.
     pub cancel: CancellationToken,
     /// O que os comandos do terminal enxergam além do checkout.
@@ -300,6 +304,7 @@ impl ToolSet {
             Arc::new(checkout::ListDirectory),
             Arc::new(checkout::Grep),
             Arc::new(read_tool_output::ReadToolOutput),
+            Arc::new(read_thread::ReadThread),
             Arc::new(fetch::Fetch),
             Arc::new(checkout::EditFile),
             Arc::new(checkout::ApplyPatch),

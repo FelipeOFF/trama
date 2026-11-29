@@ -385,6 +385,11 @@ impl TurnHandle {
         self.cancel.clone()
     }
 
+    /// Whether the turn ended, with the ones the queue opened after it.
+    pub(crate) fn is_finished(&self) -> bool {
+        self.task.is_finished()
+    }
+
     /// Espera o turno terminar, com os que a fila abriu depois dele, e devolve o desfecho do último.
     /// Os eventos que ainda não foram lidos são descartados.
     pub async fn outcome(self) -> Result<TurnOutcome, RuntimeError> {

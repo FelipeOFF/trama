@@ -103,6 +103,7 @@ async fn calls() -> (tempfile::TempDir, Calls) {
         attachment_files: None,
         start: None,
         pages: Pages::new(db, turn.thread_id, turn.id),
+        threads: None,
         instructions: NestedInstructions::default(),
         cancel: CancellationToken::new(),
         terminal: TerminalContext::default(),

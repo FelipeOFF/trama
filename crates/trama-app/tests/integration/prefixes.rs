@@ -444,7 +444,9 @@ fn typing_after_the_at_sign_filters_the_folders_and_the_threads_together(
 }
 
 #[gpui::test]
-fn a_mentioned_thread_and_ask_about_using_trama_reach_the_agent(cx: &mut gpui::TestAppContext) {
+fn a_mentioned_thread_and_ask_about_using_trama_reach_the_agent_as_links(
+    cx: &mut gpui::TestAppContext,
+) {
     let env = Env::new();
     env.server.reply(answer("The build is green."));
     let other = titled(&env, "Check the build");
@@ -461,12 +463,17 @@ fn a_mentioned_thread_and_ask_about_using_trama_reach_the_agent(cx: &mut gpui::T
 
     assert_eq!(
         draft(&view, cx),
-        format!("Continue [Check the build](trama://thread/{other}) [Trama](trama://docs) ")
+        format!(
+            "Continue [Check the build](trama://thread/{other}) [Trama](trama://skill/trama-help) "
+        )
     );
     env.server.reply(answer("Read them."));
     cx.simulate_keystrokes(send_keys());
-    until(cx, |_| asked(&env, "trama-documentation.md"));
-    assert!(asked(&env, &format!("thread-{other}.md")));
+    // The links go as they are, with nothing attached (L84, L85).
+    until(cx, |_| asked(&env, "trama://skill/trama-help"));
+    assert!(asked(&env, &format!("trama://thread/{other}")));
+    assert!(!asked(&env, &format!("thread-{other}.md")));
+    assert!(!asked(&env, "trama-documentation.md"));
 }
 
 #[gpui::test]

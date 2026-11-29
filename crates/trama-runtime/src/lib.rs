@@ -216,6 +216,7 @@ mod thread_title;
 mod threads;
 mod tool_batch;
 mod tools;
+mod trama_help;
 mod transcript;
 mod turn;
 mod turn_end;

@@ -8,6 +8,8 @@
 //!
 //! A turn the app runs for the CLI, through the instance's socket (#139), is followed the same
 //! way, through the socket's [`Watch`] of the thread: from its first event, as it comes.
+//! A turn the runtime opened by itself for the agent's background commands that ended (#175) is
+//! followed through the handle the runtime keeps for it, [`trama_runtime::Runtime::take_woken_turn`].
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -1616,6 +1618,12 @@ impl ThreadStore {
     /// store follows no turn of its own.
     fn attach(&mut self, cx: &mut Context<Self>) {
         if self.is_running() {
+            return;
+        }
+        // A turn the runtime opened by itself for the agent's background commands (#175); its
+        // recorded turn holds the notices.
+        if let Some(handle) = self.host.runtime().take_woken_turn(self.thread) {
+            self.follow(handle, String::new(), cx);
             return;
         }
         let Some(watch) = self.host.watch(self.thread) else {

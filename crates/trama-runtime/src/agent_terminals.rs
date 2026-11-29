@@ -3,26 +3,31 @@
 //! outlives the turn, and the agent reads its status and output, stops it or lists the thread's.
 //!
 //! When one ends, by itself, by its `timeout_ms` or stopped, the agent gets a
-//! `<terminal-notification>` in a `user` message before the next request: the next round of the
-//! open turn, or the first of the next turn. A thread runs at most [`MAX_RUNNING`] of them at once.
+//! `<terminal-notification>` in a `user` message before the next request of the open turn. With
+//! the thread idle, the runtime opens a turn by itself with the notices, as the reference wakes the
+//! thread (L86); a turn that ends with notices still to deliver does the same, unless the person
+//! cancelled it. A command that ends because its thread or the app goes away wakes nothing. A
+//! thread runs at most [`MAX_RUNNING`] of them at once.
 //! The commands live in the registry of the thread's terminals ([`crate::terminals`]), so the
 //! sidebar and the composer bar count them, and archiving or deleting the thread stops them.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::hash::{BuildHasher as _, Hasher as _};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use trama_core::{ContentBlock, Role, ThreadId};
 use trama_tools::terminal::{HANDLE_PREFIX, Prepared, visible};
 
 use crate::round::TurnContext;
+use crate::runtime::Runtime;
 use crate::terminals::{
     AgentTerminal, AgentTerminalStatus, EndedCommand, PtyCommand, TerminalSize, Terminals,
 };
-use crate::{RuntimeError, TurnEvent};
+use crate::{RuntimeError, Sent, TurnEvent, TurnHandle};
 
 /// How many background commands a thread runs at once, as the reference's.
 pub const MAX_RUNNING: usize = 10;
@@ -268,6 +273,79 @@ pub fn terminal_update(text: &str) -> Option<String> {
         _ => "Background terminal ended".to_owned(),
     };
     Some(format!("{summary}: {command}"))
+}
+
+/// The turns the runtime opened by itself for the notices (#175), by thread, until a view takes
+/// one to follow it.
+#[derive(Debug, Default)]
+pub struct WokenTurns(Mutex<HashMap<ThreadId, TurnHandle>>);
+
+impl WokenTurns {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<ThreadId, TurnHandle>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Listens to the agent's commands that end, and opens a turn in each idle thread with its
+/// notices. The listener ends with the runtime's last clone.
+pub fn listen(runtime: &Runtime) {
+    let (wakes, mut woken) = tokio::sync::mpsc::unbounded_channel();
+    runtime.inner.terminals.wake_with(wakes);
+    let weak = runtime.downgrade();
+    tokio::spawn(async move {
+        while let Some(thread) = woken.recv().await {
+            let Some(runtime) = weak.upgrade() else {
+                break;
+            };
+            wake(&runtime, thread).await;
+        }
+    });
+}
+
+/// Opens a turn in the thread with the notices it has not delivered, when it has no open turn:
+/// an open turn delivers them in its next round, and wakes the thread again when it ends.
+async fn wake(runtime: &Runtime, thread: ThreadId) {
+    let inner = &runtime.inner;
+    let open = inner
+        .db
+        .run(move |db| Ok(db.open_turn(thread)?.is_some()))
+        .await;
+    if !matches!(open, Ok(false)) {
+        return;
+    }
+    let ended = inner.terminals.take_ended(thread);
+    if ended.is_empty() {
+        return;
+    }
+    let content = ended
+        .iter()
+        .map(|ended| ContentBlock::Text {
+            text: notification(ended),
+        })
+        .collect();
+    match runtime.wake_thread(thread, content).await {
+        Ok(Sent::Started(handle)) => {
+            inner.woken.lock().insert(thread, handle);
+        }
+        Ok(Sent::Queued(_)) => {}
+        Err(error) => {
+            tracing::info!(%thread, %error, "the background terminal notices opened no turn");
+            inner.terminals.restore_ended(thread, ended);
+        }
+    }
+}
+
+impl Runtime {
+    /// The turn this runtime opened by itself in the thread for the agent's background commands
+    /// that ended (#175), for a view to follow while it runs; `None` when there is none, or it
+    /// already ended and the transcript holds it.
+    pub fn take_woken_turn(&self, thread: ThreadId) -> Option<TurnHandle> {
+        self.inner
+            .woken
+            .lock()
+            .remove(&thread)
+            .filter(|handle| !handle.is_finished())
+    }
 }
 
 /// Records, before the round's request, the notices of the thread's background commands that
