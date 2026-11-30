@@ -56,6 +56,53 @@ pub struct LeftToApp {
     waiting: tokio::task::JoinSet<()>,
 }
 
+/// Reads requests from the subagents and the turns their reports wake in the local CLI.
+pub struct Background {
+    runtime: Runtime,
+    changes: tokio::sync::broadcast::Receiver<trama_runtime::InstanceEvent>,
+    send: tokio::sync::mpsc::UnboundedSender<TurnEvent>,
+    events: tokio::sync::mpsc::UnboundedReceiver<TurnEvent>,
+    following: tokio::task::JoinSet<()>,
+}
+
+impl Background {
+    pub fn new(runtime: Runtime) -> Self {
+        let changes = runtime.subscribe();
+        let (send, events) = tokio::sync::mpsc::unbounded_channel();
+        Self {
+            runtime,
+            changes,
+            send,
+            events,
+            following: tokio::task::JoinSet::new(),
+        }
+    }
+
+    pub async fn next(&mut self) -> TurnEvent {
+        loop {
+            while self.following.try_join_next().is_some() {}
+            for mut turn in self.runtime.take_native_turns() {
+                let send = self.send.clone();
+                self.following.spawn(async move {
+                    while let Some(event) = turn.next_event().await {
+                        if is_request(&event) {
+                            let _ = send.send(event);
+                        }
+                    }
+                });
+            }
+            tokio::select! {
+                Some(event) = self.events.recv() => return event,
+                result = self.changes.recv() => {
+                    if matches!(result, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
+                        return std::future::pending().await;
+                    }
+                }
+            }
+        }
+    }
+}
+
 impl LeftToApp {
     pub fn new(runtime: Runtime) -> Self {
         let (heard, hearing) = tokio::sync::mpsc::unbounded_channel();

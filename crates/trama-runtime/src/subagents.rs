@@ -14,13 +14,14 @@
 //! the native tools, and `subagents.delegation` (L108) says whether it shows and which policy the
 //! system prompt carries.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
-use trama_core::{ContentBlock, Role, ThreadId, TurnState};
+use trama_core::{ContentBlock, Message, Role, ThreadId, Turn, TurnState};
 use trama_db::{Isolation, NativeChild};
 use trama_llm::ToolDefinition;
 
@@ -182,40 +183,61 @@ impl Spawned {
     }
 }
 
-/// A native subagent of a thread and how far its work went.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct NativeSubagent {
-    pub thread: ThreadId,
-    pub title: Option<String>,
-    pub status: trama_core::ThreadStatus,
-    /// Whether a turn of it ever started.
-    pub started: bool,
-    /// Whether its last turn was cancelled.
-    pub stopped: bool,
-}
+pub use trama_db::NativeSubagent;
 
 /// The native subagents this runtime started, by parent, for [`Runtime::wait_subagents`].
 #[derive(Debug, Default)]
-pub struct Started(Mutex<Vec<(ThreadId, ThreadId)>>);
+pub struct Started(Mutex<HashMap<ThreadId, (ThreadId, bool)>>);
 
 impl Started {
     fn add(&self, parent: ThreadId, child: ThreadId) {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push((parent, child));
+            .insert(child, (parent, true));
     }
 
-    fn all(&self) -> Vec<(ThreadId, ThreadId)> {
+    pub(crate) fn finish(&self, child: ThreadId) {
+        if let Some((_, pending)) = self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_mut(&child)
+        {
+            *pending = false;
+        }
+    }
+
+    fn all(&self) -> Vec<(ThreadId, bool)> {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+            .values()
+            .copied()
+            .collect()
+    }
+
+    fn threads(&self) -> std::collections::HashSet<ThreadId> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .flat_map(|(child, (parent, _))| [*child, *parent])
+            .collect()
     }
 }
 
 impl Runtime {
+    /// Hands the local CLI the turns it must follow for requests from delegated work.
+    pub fn take_native_turns(&self) -> Vec<crate::TurnHandle> {
+        self.inner
+            .native_started
+            .threads()
+            .into_iter()
+            .filter_map(|thread| self.take_woken_turn(thread))
+            .collect()
+    }
+
     /// Starts a native subagent of `parent` (#184): a child thread with the profile, in its own
     /// isolated copy of the parent's checkout (L103), whose first turn runs the request's prompt
     /// in this runtime. Returns once the child exists: when its copy or its turn could not start,
@@ -228,10 +250,9 @@ impl Runtime {
     ) -> Result<Spawned, RuntimeError> {
         let profile = profile(request.profile.as_deref())
             .map_err(|reason| RuntimeError::SubagentRefused { reason })?;
-        let model = match request.model.as_deref() {
-            Some(selector) => Some(self.subagent_model(parent, selector).await?),
-            None => None,
-        };
+        let model = self
+            .subagent_model(parent, request.model.as_deref())
+            .await?;
         let inner = Arc::clone(&self.inner);
         let title = request.title.clone();
         let (child, source) = self
@@ -247,14 +268,6 @@ impl Runtime {
                 Ok((child, source))
             })
             .await?;
-        crate::inbox::notify(
-            &self.inner,
-            InstanceEvent::ThreadCreated {
-                thread: child.id,
-                workspace: child.workspace_id,
-            },
-        )
-        .await;
         self.inner.native_started.add(parent, child.id);
         let start_failed = match self.isolate_child(&child, source).await {
             Ok(()) => self
@@ -265,7 +278,19 @@ impl Runtime {
         };
         if let Some(reason) = &start_failed {
             self.record_start_failure(parent, child.id, reason).await;
+            self.inner.native_started.finish(child.id);
         }
+        crate::inbox::notify(
+            &self.inner,
+            InstanceEvent::ThreadCreated {
+                thread: child.id,
+                workspace: child.workspace_id,
+            },
+        )
+        .await;
+        self.inner
+            .events
+            .send(InstanceEvent::ThreadChanged { thread: parent });
         Ok(Spawned {
             thread: child.id,
             start_failed,
@@ -314,21 +339,7 @@ impl Runtime {
     ) -> Result<Vec<NativeSubagent>, RuntimeError> {
         self.inner
             .db
-            .run(move |db| {
-                db.native_children(parent)?
-                    .into_iter()
-                    .map(|thread| {
-                        let state = db.thread_state(thread)?;
-                        Ok(NativeSubagent {
-                            thread,
-                            title: db.thread(thread)?.title,
-                            status: state.status,
-                            started: state.started,
-                            stopped: state.stopped,
-                        })
-                    })
-                    .collect()
-            })
+            .run(move |db| db.native_subagents(parent))
             .await
     }
 
@@ -337,23 +348,46 @@ impl Runtime {
     async fn subagent_model(
         &self,
         parent: ThreadId,
-        selector: &str,
+        selector: Option<&str>,
     ) -> Result<ModelSpec, RuntimeError> {
         let refused = |reason: String| RuntimeError::SubagentRefused { reason };
-        let selector = selector.trim();
-        let full = if selector.split('[').next().unwrap_or_default().contains('/') {
-            selector.to_owned()
+        let context = self
+            .inner
+            .db
+            .run(move |db| db.thread_model_context(parent))
+            .await?;
+        let model = if let Some(selector) = selector.map(str::trim) {
+            let full = if let Some(parent) = &context.latest_model
+                && !selector.split('[').next().unwrap_or_default().contains('/')
+            {
+                format!("{}/{selector}", parent.provider_id)
+            } else {
+                selector.to_owned()
+            };
+            full.parse::<ModelSpec>().map_err(|error| {
+                refused(format!("`{selector}` is not a model selector: {error}"))
+            })?
         } else {
-            let provider = self
-                .inner
-                .thread_model(parent)
-                .await?
-                .map(|model| model.provider_id)
+            let parent = context
+                .latest_model
                 .ok_or_else(|| refused("the parent thread has no model yet".to_owned()))?;
-            format!("{provider}/{selector}")
+            ModelSpec {
+                provider: parent.provider_id,
+                model: parent.model_id,
+                effort: parent.effort,
+            }
         };
-        full.parse()
-            .map_err(|error| refused(format!("`{selector}` is not a model selector: {error}")))
+        let settings = self
+            .inner
+            .live_settings(context.workspace_root.as_deref())?;
+        if model.provider == crate::claude_agent::PROVIDER
+            || crate::agents::declared(&settings, &model.provider)?.is_some()
+        {
+            return Err(refused(
+                "a native subthread requires a provider model".to_owned(),
+            ));
+        }
+        Ok(model)
     }
 
     /// Gives the child its copy of the parent's checkout, from where the parent works now, or
@@ -390,34 +424,16 @@ impl Runtime {
         &self,
         child: ThreadId,
         task: String,
-        model: Option<ModelSpec>,
+        model: ModelSpec,
     ) -> Result<(), String> {
-        let expected = self
-            .inner
-            .db
-            .run(move |db| db.expect_native_report(child))
-            .await;
-        if let Err(error) = expected {
-            return Err(error.to_string());
-        }
-        let mut prompt = Prompt::text(task);
-        if let Some(model) = model {
-            prompt = prompt.with_model(model);
-        }
-        match self.prompt_thread(child, prompt).await {
+        let prompt = Prompt::text(task).with_model(model);
+        match self.prompt_native_task(child, prompt).await {
             Ok(Sent::Started(handle)) => {
                 self.inner.woken.start(child, || handle);
                 Ok(())
             }
             Ok(Sent::Queued(_)) => Ok(()),
-            Err(error) => {
-                let _ = self
-                    .inner
-                    .db
-                    .run(move |db| db.take_native_report(child))
-                    .await;
-                Err(error.to_string())
-            }
+            Err(error) => Err(error.to_string()),
         }
     }
 
@@ -435,11 +451,8 @@ impl Runtime {
                 .inner
                 .db
                 .run(move |db| {
-                    for (parent, child) in &started {
-                        if db.open_turn(*child)?.is_some()
-                            || db.open_turn(*parent)?.is_some()
-                            || db.native_report_pending(*child)?
-                        {
+                    for (parent, pending) in &started {
+                        if *pending || db.open_turn(*parent)?.is_some() {
                             return Ok(true);
                         }
                     }
@@ -471,26 +484,27 @@ fn profile(named: Option<&str>) -> Result<&'static str, String> {
     }
 }
 
-/// Delivers the report of a native subagent whose work the parent asked for, once its thread
-/// has no turn left to run: the last assistant message of its last turn, or why there is none,
-/// in a `<subagent-completion>` for the parent (L105). A thread whose parent waits for nothing
-/// delivers nothing.
-pub async fn turn_ended(runtime: &Runtime, thread: ThreadId) {
+/// Delivers the delegated turn's last assistant message before running any following turns.
+pub async fn turn_ended(runtime: &Runtime, turn: &Turn) {
+    if turn.index != 0 {
+        return;
+    }
     let inner = &runtime.inner;
-    let taken = inner
+    let thread = turn.thread_id;
+    let id = turn.id;
+    let report = inner
         .db
         .run(move |db| {
-            if db.open_turn(thread)?.is_some() {
+            if !db.native_report_pending(thread)? {
                 return Ok(None);
             }
-            let Some(parent) = db.take_native_report(thread)? else {
+            let Some(link) = db.native_child(thread)? else {
                 return Ok(None);
             };
-            let transcript = db.load_transcript(thread)?;
-            Ok(Some((parent, completion(thread, &transcript))))
+            Ok(Some((link.parent, db.turn_messages(id)?)))
         })
         .await;
-    let (parent, report) = match taken {
+    let (parent, messages) = match report {
         Ok(Some(found)) => found,
         Ok(None) => return,
         Err(error) => {
@@ -498,24 +512,23 @@ pub async fn turn_ended(runtime: &Runtime, thread: ThreadId) {
             return;
         }
     };
-    let content = vec![ContentBlock::Text { text: report }];
-    if let Err(error) = runtime.wake_thread(parent, content).await {
+    let content = vec![ContentBlock::Text {
+        text: completion(thread, &turn.state, &messages),
+    }];
+    if let Err(error) = runtime
+        .wake_with_native_report(parent, thread, content)
+        .await
+    {
         tracing::warn!(%thread, %parent, %error, "the report of the subthread was not delivered");
-        let _ = inner
-            .db
-            .run(move |db| db.expect_native_report(thread))
-            .await;
     }
 }
 
-/// The `<subagent-completion>` of the child's last turn.
-fn completion(child: ThreadId, transcript: &trama_db::Transcript) -> String {
-    let last = transcript.turns.last();
-    let state = last.map(|record| &record.turn.state);
+/// The `<subagent-completion>` of the child's delegated turn.
+fn completion(child: ThreadId, state: &TurnState, messages: &[Message]) -> String {
     let (status, body) = match state {
-        Some(TurnState::Cancelled) => ("cancelled", STOPPED_BY_USER.to_owned()),
-        Some(TurnState::Failed { .. }) => ("failed", final_message(last)),
-        _ => ("completed", final_message(last)),
+        TurnState::Cancelled => ("cancelled", STOPPED_BY_USER.to_owned()),
+        TurnState::Failed { .. } => ("failed", final_message(messages)),
+        _ => ("completed", final_message(messages)),
     };
     let mut text = format!("<{COMPLETION_TAG} from=\"{child}\" status=\"{status}\">\n");
     let _ = write!(text, "{}\n</{COMPLETION_TAG}>", body.trim_end());
@@ -523,27 +536,24 @@ fn completion(child: ThreadId, transcript: &trama_db::Transcript) -> String {
 }
 
 /// The text of the last assistant message of the turn, or [`NO_FINAL_MESSAGE`].
-fn final_message(turn: Option<&trama_db::TurnRecord>) -> String {
-    turn.and_then(|record| {
-        record
-            .messages
-            .iter()
-            .rev()
-            .find(|message| message.role == Role::Assistant)
-    })
-    .map(|message| {
-        message
-            .content
-            .iter()
-            .filter_map(|block| match block {
-                ContentBlock::Text { text } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n\n")
-    })
-    .filter(|text| !text.trim().is_empty())
-    .unwrap_or_else(|| NO_FINAL_MESSAGE.to_owned())
+fn final_message(messages: &[Message]) -> String {
+    messages
+        .iter()
+        .rev()
+        .find(|message| message.role == Role::Assistant)
+        .map(|message| {
+            message
+                .content
+                .iter()
+                .filter_map(|block| match block {
+                    ContentBlock::Text { text } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n\n")
+        })
+        .filter(|text| !text.trim().is_empty())
+        .unwrap_or_else(|| NO_FINAL_MESSAGE.to_owned())
 }
 
 /// What the transcript shows of a `<subagent-completion>`: "Subthread completed", "Subthread
@@ -644,7 +654,12 @@ async fn spawn(input: Value, access: Option<IsolationAccess>) -> Result<String, 
         profile: input.profile,
         model: input.model.filter(|model| !model.trim().is_empty()),
     };
-    match runtime.spawn_subagent(access.thread, request).await {
+    // Once accepted, the spawn must finish preparing the child even if its caller stops.
+    let accepted =
+        tokio::spawn(async move { runtime.spawn_subagent(access.thread, request).await })
+            .await
+            .map_err(|error| format!("The subthread could not be started: {error}"))?;
+    match accepted {
         Ok(spawned) => Ok(spawned.for_model()),
         Err(RuntimeError::SubagentRefused { reason }) => Err(reason),
         Err(error) => Err(format!("The subthread was not created: {error}")),
@@ -685,7 +700,7 @@ replacement.\nUse the returned URL unchanged to link to the child.";
 const PROMPT_DESCRIPTION: &str = "Complete, self-contained task for the child, including the \
 context needed to carry it out. Format the task so people monitoring the delegation can scan it \
 easily. Use paragraphs, lists, or sections when they improve readability, and do not compress a \
-complex assignment into a dense paragraph.";
+complex assignment into a dense paragraph. Refer to checkouts by name, never by UUID or link.";
 
 const TITLE_DESCRIPTION: &str = "Optional 3-7 word title phrased like a git commit subject line: \
 imperative mood (\"Audit API retry handling\", not \"Auditing Retry Handling\"), sentence case \

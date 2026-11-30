@@ -749,6 +749,16 @@ impl Db {
         thread: ThreadId,
         label: &str,
     ) -> Result<TimelineMerge, DbError> {
+        self.merge_isolated_into(thread, label, None)
+    }
+
+    /// Merges a subthread's timeline into a piece of its parent's live checkout.
+    pub fn merge_isolated_into(
+        &mut self,
+        thread: ThreadId,
+        label: &str,
+        destination: Option<CheckoutId>,
+    ) -> Result<TimelineMerge, DbError> {
         let piece = self
             .read(|tx| pieces(tx, thread))?
             .into_iter()
@@ -757,7 +767,11 @@ impl Db {
                 entity: "peça do checkout isolado",
                 id: label.to_owned(),
             })?;
-        for checkout in piece.checkout.into_iter().chain([piece.origin]) {
+        for checkout in piece
+            .checkout
+            .into_iter()
+            .chain([destination.unwrap_or(piece.origin)])
+        {
             // Um checkout indisponível fica de fora, e o merge avisa.
             let _ = self.sync_only(checkout);
         }
@@ -765,7 +779,11 @@ impl Db {
         // edição que chega no meio não passa a contar como mesclada.
         self.write(|tx, clock| {
             let (fork, origin) = timelines_of(tx, thread, label)?;
-            let origin = origin.ok_or_else(|| DbError::NotFound {
+            let origin = match destination {
+                Some(checkout) => trees::mounted(tx, checkout)?.map(|timeline| timeline.id),
+                None => origin,
+            }
+            .ok_or_else(|| DbError::NotFound {
                 entity: "linha do tempo do checkout de origem",
                 id: label.to_owned(),
             })?;
@@ -777,16 +795,18 @@ impl Db {
             )?;
             let both = both_changed(tx, (fork, origin), fork_mark, origin_mark)?;
             let merged = crate::merge::merge_in(tx, clock, fork, origin)?;
-            tx.execute(
-                "UPDATE isolated_checkouts SET fork_mark = ?3, origin_mark = ?4
+            if destination.is_none() {
+                tx.execute(
+                    "UPDATE isolated_checkouts SET fork_mark = ?3, origin_mark = ?4
                  WHERE thread_id = ?1 AND label = ?2",
-                params![
-                    thread.as_bytes(),
-                    label,
-                    trees::heads(tx, fork)?.to_bytes(),
-                    trees::heads(tx, origin)?.to_bytes()
-                ],
-            )?;
+                    params![
+                        thread.as_bytes(),
+                        label,
+                        trees::heads(tx, fork)?.to_bytes(),
+                        trees::heads(tx, origin)?.to_bytes()
+                    ],
+                )?;
+            }
             Ok(TimelineMerge { merged, both })
         })
     }

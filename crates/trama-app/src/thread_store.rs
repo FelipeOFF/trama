@@ -1206,6 +1206,7 @@ impl ThreadStore {
     /// own thread has now (#184).
     fn settled(&self, pieces: Vec<Piece>, state: &TurnState) -> Vec<Piece> {
         let subagent = self.subagent_parent.is_some();
+        let mut spawns = HashSet::new();
         let mut settled = Vec::with_capacity(pieces.len());
         for piece in pieces {
             match piece {
@@ -1218,9 +1219,20 @@ impl ThreadStore {
                     card.state = card_state(card.state.session(), state);
                     settled.push(Piece::Subagent(card));
                 }
-                Piece::Output { ref content, .. } => {
+                Piece::Tool {
+                    ref id, ref name, ..
+                } if name == trama_runtime::SPAWN_SUBTHREAD => {
+                    spawns.insert(id.clone());
+                    settled.push(piece);
+                }
+                Piece::Output {
+                    ref id,
+                    ref content,
+                    failed: false,
+                    ..
+                } if spawns.remove(id) => {
                     let card = crate::transcript::spawned_child(content)
-                        .map(|(thread, failed)| self.native_card(thread, failed));
+                        .and_then(|(thread, failed)| self.native_card(thread, failed));
                     settled.push(piece);
                     settled.extend(card.map(Piece::Subagent));
                 }
@@ -1232,20 +1244,21 @@ impl ThreadStore {
 
     /// The card of the native subagent of the thread, as its thread stands when the store read
     /// it, or as its start went before that.
-    fn native_card(&self, thread: ThreadId, failed: bool) -> SubagentCard {
-        let native = self.natives.get(&thread);
-        let state = match native {
-            Some(native) => crate::transcript::native_card_state(native),
-            None if failed => SubagentState::Failed,
-            None => SubagentState::Running,
+    fn native_card(&self, thread: ThreadId, failed: bool) -> Option<SubagentCard> {
+        let native = self.natives.get(&thread)?;
+        let state = if failed && !native.started {
+            SubagentState::Failed
+        } else {
+            crate::transcript::native_card_state(native)
         };
-        SubagentCard {
+        Some(SubagentCard {
             key: SubagentKey::Thread(thread),
             title: native
-                .and_then(|native| native.title.clone())
+                .title
+                .clone()
                 .unwrap_or_else(|| crate::transcript::UNTITLED_SUBAGENT.to_owned()),
             state,
-        }
+        })
     }
 
     /// Reads again how the native subagents of the thread stand (#184).
@@ -2120,14 +2133,9 @@ impl ThreadStore {
                     Err(RecvError::Closed) => break,
                 };
                 let Some(change) = change else {
-                    // A native subagent of the thread that changed, or a new thread that may be one.
+                    // A known native subagent of the thread changed.
                     let child = this.update(cx, |this, cx| {
-                        let concerned = match &event_thread {
-                            Some((_, true)) => true,
-                            Some((changed, false)) => this.natives.contains_key(changed),
-                            None => false,
-                        };
-                        if concerned {
+                        if event_thread.is_some_and(|changed| this.natives.contains_key(&changed)) {
                             this.reload_natives(cx);
                         }
                     });
@@ -2172,15 +2180,14 @@ enum Change {
     Place,
 }
 
-/// The thread an event of the instance is about, for the cards of native subagents (#184), and
-/// whether it is a new thread.
-const fn other_thread(event: &InstanceEvent) -> Option<(ThreadId, bool)> {
+/// The thread whose native subagent card may have changed.
+const fn other_thread(event: &InstanceEvent) -> Option<ThreadId> {
     match event {
-        InstanceEvent::ThreadCreated { thread, .. } => Some((*thread, true)),
         InstanceEvent::ThreadChanged { thread }
+        | InstanceEvent::ThreadDeleted { thread }
         | InstanceEvent::TurnStarted { thread, .. }
         | InstanceEvent::TurnEnded { thread, .. }
-        | InstanceEvent::StatusChanged { thread, .. } => Some((*thread, false)),
+        | InstanceEvent::StatusChanged { thread, .. } => Some(*thread),
         _ => None,
     }
 }

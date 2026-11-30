@@ -214,14 +214,16 @@ impl Tool for MergeCheckout {
                 Ok(thread) => thread,
                 Err(refusal) => return ToolOutput::error(refusal),
             };
+            let parent = (thread != access.thread).then_some(access.thread);
             let origin = access
                 .inner
                 .db
                 .run(move |db| {
                     let isolation = db.isolation(thread)?.filter(Isolation::is_live);
                     isolation
-                        .map(|isolation| {
-                            db.checkout(isolation.origin).map(|checkout| checkout.root)
+                        .map(|isolation| match parent {
+                            Some(parent) => merge::parent_root(db, parent),
+                            None => db.checkout(isolation.origin).map(|checkout| checkout.root),
                         })
                         .transpose()
                 })
@@ -260,7 +262,9 @@ impl Tool for MergeCheckout {
                     );
                 }
             }
-            match merge::merge(&access.inner, thread).await {
+            match merge::merge_into(&access.inner, thread, parent.map(|parent| (parent, origin)))
+                .await
+            {
                 Ok(report) => {
                     let text = format!("Merge of the isolated checkout:\n{}", report.for_agent());
                     if report.incomplete() {

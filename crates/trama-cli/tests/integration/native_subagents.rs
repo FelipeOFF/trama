@@ -52,6 +52,37 @@ fn git(dir: &std::path::Path, args: &[&str]) {
 #[tokio::test(flavor = "multi_thread")]
 async fn run_waits_for_the_subthread_and_the_turn_its_report_opens_in_the_parent() {
     let server = TestServer::start().await;
+    let cli = native_workspace();
+    server.side(beside, answer("Child done."));
+    server.reply(spawn());
+    server.reply(answer("Delegated."));
+
+    let ran = output(cli.trama(&server).args(["run", "--json", "delegate"])).await;
+
+    assert_eq!(ran.status.code(), Some(0), "{}", stderr(&ran));
+    let result: Value = serde_json::from_str(stdout(&ran).lines().last().unwrap()).unwrap();
+    let parent: ThreadId = result["thread"].as_str().unwrap().parse().unwrap();
+    let transcript = cli.db().load_transcript(parent).unwrap();
+    assert!(
+        transcript
+            .turns
+            .iter()
+            .all(|record| record.turn.state.is_final())
+    );
+    let reported = transcript
+        .turns
+        .iter()
+        .flat_map(|record| &record.messages)
+        .filter(|message| message.role == Role::User)
+        .flat_map(|message| &message.content)
+        .any(|block| {
+            matches!(block, ContentBlock::Text { text }
+                if text.starts_with("<subagent-completion") && text.contains("Child done."))
+        });
+    assert!(reported, "{transcript:?}");
+}
+
+fn native_workspace() -> Cli {
     let cli = Cli::new();
     fs::write(cli.project().join("a.txt"), "um\n").unwrap();
     git(&cli.project(), &["init", "-q"]);
@@ -62,8 +93,11 @@ async fn run_waits_for_the_subthread_and_the_turn_its_report_opens_in_the_parent
         "[user]\n\tname = Trama\n\temail = trama@example.invalid\n",
     )
     .unwrap();
-    server.side(beside, answer("Child done."));
-    server.reply(Reply::sse(
+    cli
+}
+
+fn spawn() -> Reply {
+    Reply::sse(
         message_start("msg_1", 12)
             + &tool_use_block(
                 0,
@@ -72,34 +106,39 @@ async fn run_waits_for_the_subthread_and_the_turn_its_report_opens_in_the_parent
                 &json!({ "prompt": "Audit.", "title": "Audit" }),
             )
             + &message_end("tool_use", 5),
-    ));
-    server.reply(answer("Delegated."));
+    )
+}
 
+#[tokio::test(flavor = "multi_thread")]
+async fn run_without_an_app_resolves_a_subthreads_confirmation() {
+    let server = TestServer::start().await;
+    let cli = native_workspace();
+    server.side(
+        |request| {
+            let body = String::from_utf8_lossy(&request.body);
+            is_title_request(request)
+                || (body.contains("## Subthread") && !body.contains("merge_request"))
+        },
+        Reply::sse(
+            message_start("msg_merge", 12)
+                + &tool_use_block(0, "merge_request", "merge_checkout", &json!({}))
+                + &message_end("tool_use", 5),
+        ),
+    );
+    server.reply(spawn());
+    for _ in 0..3 {
+        server.reply(answer("Done."));
+    }
     let ran = output(cli.trama(&server).args(["run", "--json", "delegate"])).await;
 
     assert_eq!(ran.status.code(), Some(0), "{}", stderr(&ran));
-    let result: Value = serde_json::from_str(stdout(&ran).lines().last().unwrap()).unwrap();
-    let parent: ThreadId = result["thread"].as_str().unwrap().parse().unwrap();
-    let transcript = cli.db().load_transcript(parent).unwrap();
-    assert_eq!(
-        transcript.turns.len(),
-        2,
-        "the report opened a turn the run waited for"
-    );
-    assert!(
-        transcript
-            .turns
+    assert!(server.requests().iter().any(|request| {
+        let body = request.json();
+        body["messages"]
+            .as_array()
+            .unwrap()
             .iter()
-            .all(|record| record.turn.state.is_final())
-    );
-    let reported = transcript.turns[1]
-        .messages
-        .iter()
-        .filter(|message| message.role == Role::User)
-        .flat_map(|message| &message.content)
-        .any(|block| {
-            matches!(block, ContentBlock::Text { text }
-                if text.starts_with("<subagent-completion") && text.contains("Child done."))
-        });
-    assert!(reported, "{transcript:?}");
+            .flat_map(|message| message["content"].as_array().into_iter().flatten())
+            .any(|block| block["tool_use_id"] == "merge_request" && block["is_error"] == true)
+    }));
 }

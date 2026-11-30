@@ -43,7 +43,7 @@ use crate::extensions::{self, CurrentDirError};
 use crate::interrupts::Interrupts;
 use crate::output::{self, Output, QueuedFlags};
 use crate::redacting::{Redacting, Shared};
-use crate::requests::{self, Asker, LeftToApp};
+use crate::requests::{self, Asker, Background, LeftToApp};
 
 /// Por que o `trama run` parou antes do fim do turno.
 #[derive(Debug, thiserror::Error)]
@@ -168,18 +168,20 @@ async fn execute(
         Engine::Own(runtime)
     };
     let mut interrupts = Interrupts::listen().map_err(RunError::Interrupts)?;
-    let status = match drive(&engine, &args, prompt, &mut interrupts, output).await {
+    let mut ask = Ask::new(&engine, args.json);
+    let status = match drive(&engine, &args, prompt, &mut ask, &mut interrupts, output).await {
         Ok(ran) => {
             let thread = match &ran {
                 Ran::Turn(outcome) => outcome.turn.thread_id,
                 Ran::Queued { message, .. } => message.thread_id,
             };
             let status = shown(output, ran, flags);
-            wait_auxiliary(&engine, thread, &mut interrupts).await;
+            wait_auxiliary(&engine, thread, &mut ask, &mut interrupts, output).await;
             Ok(status)
         }
         Err(error) => Err(error),
     };
+    drop(ask);
     if let Engine::Own(runtime) = &engine {
         close(runtime, &mut interrupts, output).await;
     }
@@ -232,7 +234,13 @@ fn shown(output: &mut Shown, ran: Ran, flags: QueuedFlags) -> u8 {
 /// Mantém o runtime local vivo até o título e o resumo terminarem, e até os subagentes nativos que
 /// ele abriu entregarem o relatório e a mãe terminar o turno que o relatório abre (#184). Um
 /// Ctrl-C interrompe a espera.
-async fn wait_auxiliary(engine: &Engine, thread: ThreadId, interrupts: &mut Interrupts) {
+async fn wait_auxiliary(
+    engine: &Engine,
+    thread: ThreadId,
+    ask: &mut Ask,
+    interrupts: &mut Interrupts,
+    output: &mut Shown,
+) {
     let requests = async {
         match engine {
             Engine::Own(runtime) => {
@@ -242,9 +250,15 @@ async fn wait_auxiliary(engine: &Engine, thread: ThreadId, interrupts: &mut Inte
             Engine::App(client) => client.wait_title(thread).await,
         }
     };
-    tokio::select! {
-        () = requests => {}
-        () = interrupts.next() => {}
+    tokio::pin!(requests);
+    loop {
+        tokio::select! {
+            () = &mut requests => break,
+            () = interrupts.next() => break,
+            _ = ask_interrupted(&mut ask.asker) => break,
+            (event, heard) = left_heard(&mut ask.left) => output.left_to_app(&event, heard),
+            event = background_event(&mut ask.background) => ask.show(output, event),
+        }
     }
 }
 
@@ -253,6 +267,7 @@ async fn drive(
     engine: &Engine,
     args: &RunArgs,
     prompt: Prompt,
+    ask: &mut Ask,
     interrupts: &mut Interrupts,
     output: &mut Shown,
 ) -> Result<Ran, RunError> {
@@ -274,25 +289,7 @@ async fn drive(
     if cancelled {
         turn.cancel();
     }
-    let mut asker = Asker::for_turn(args.json);
-    // Without a terminal, the CLI running alone leaves the requests to the open app (#180).
-    let mut left = match (engine, &asker) {
-        (Engine::Own(runtime), None) => Some(LeftToApp::new(runtime.clone())),
-        _ => None,
-    };
-    follow(
-        &mut turn,
-        Ask {
-            asker: asker.as_mut(),
-            left: left.as_mut(),
-        },
-        interrupts,
-        output,
-        &mut cancelled,
-    )
-    .await?;
-    drop(left);
-    drop(asker);
+    follow(&mut turn, ask, interrupts, output, &mut cancelled).await?;
     wait_with_interrupts(
         async { Ok(Ran::Turn(turn.outcome().await?)) },
         interrupts,
@@ -367,9 +364,58 @@ async fn last_thread(engine: &Engine, only_here: bool) -> Result<ThreadId, RunEr
 }
 
 /// Who answers the requests of the turn: the person in the terminal, or the open app.
-struct Ask<'a> {
-    asker: Option<&'a mut Asker>,
-    left: Option<&'a mut LeftToApp>,
+struct Ask {
+    asker: Option<Asker>,
+    left: Option<LeftToApp>,
+    background: Option<Background>,
+}
+
+impl Ask {
+    fn new(engine: &Engine, json: bool) -> Self {
+        let asker = Asker::for_turn(json);
+        let Engine::Own(runtime) = engine else {
+            return Self {
+                asker,
+                left: None,
+                background: None,
+            };
+        };
+        let left = asker.is_none().then(|| LeftToApp::new(runtime.clone()));
+        let background = Some(Background::new(runtime.clone()));
+        Self {
+            asker,
+            left,
+            background,
+        }
+    }
+
+    fn show(&mut self, output: &mut Shown, event: TurnEvent) {
+        match self.left.as_mut() {
+            Some(left) if requests::is_request(&event) => left.leave(event),
+            _ => requests::show(self.asker.as_ref(), output, event),
+        }
+    }
+}
+
+async fn background_event(background: &mut Option<Background>) -> TurnEvent {
+    match background {
+        Some(background) => background.next().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn ask_interrupted(asker: &mut Option<Asker>) -> requests::Request {
+    match asker {
+        Some(asker) => asker.interrupted().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn left_heard(left: &mut Option<LeftToApp>) -> (TurnEvent, bool) {
+    match left {
+        Some(left) => left.heard().await,
+        None => std::future::pending().await,
+    }
 }
 
 /// Mostra os eventos do turno, e dos que a fila abrir depois dele, até o último terminar, com os
@@ -378,7 +424,7 @@ struct Ask<'a> {
 /// cancelamento.
 async fn follow(
     turn: &mut TurnHandle,
-    mut ask: Ask<'_>,
+    ask: &mut Ask,
     interrupts: &mut Interrupts,
     output: &mut Shown,
     cancelled: &mut bool,
@@ -386,22 +432,13 @@ async fn follow(
     loop {
         tokio::select! {
             biased;
-            request = async {
-                match ask.asker.as_mut() {
-                    Some(asker) => asker.interrupted().await,
-                    None => std::future::pending().await,
-                }
-            } => {
+            request = ask_interrupted(&mut ask.asker) => {
                 turn.cancel();
                 interrupted(cancelled, output)?;
                 drop(request);
             },
-            (event, heard) = async {
-                match ask.left.as_mut() {
-                    Some(left) => left.heard().await,
-                    None => std::future::pending().await,
-                }
-            } => output.left_to_app(&event, heard),
+            (event, heard) = left_heard(&mut ask.left) => output.left_to_app(&event, heard),
+            event = background_event(&mut ask.background) => ask.show(output, event),
             () = interrupts.next() => {
                 interrupted(cancelled, output)?;
                 turn.cancel();
@@ -412,10 +449,7 @@ async fn follow(
                     if matches!(event, TurnEvent::NextTurn { .. }) {
                         *cancelled = false;
                     }
-                    match ask.left.as_mut() {
-                        Some(left) if requests::is_request(&event) => left.leave(event),
-                        _ => requests::show(ask.asker.as_deref(), output, event),
-                    }
+                    ask.show(output, event);
                 }
                 None => return Ok(()),
             },

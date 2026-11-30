@@ -93,7 +93,11 @@ impl std::fmt::Display for SubagentKey {
 /// The child a `spawn_subthread` result names and whether its start failed (#184), from the
 /// result the tool gives the model; `None` for any other output.
 pub fn spawned_child(content: &str) -> Option<(ThreadId, bool)> {
-    let result: serde_json::Value = serde_json::from_str(content).ok()?;
+    // Tool execution may append hook context or a machine notice to the result.
+    let result = serde_json::Deserializer::from_str(content)
+        .into_iter::<serde_json::Value>()
+        .next()?
+        .ok()?;
     let url = result["url"].as_str()?;
     let thread: ThreadId = result["thread_id"].as_str()?.parse().ok()?;
     if url != format!("{}{thread}", trama_runtime::THREAD_LINK) {

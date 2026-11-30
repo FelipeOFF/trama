@@ -71,16 +71,16 @@ const LAST_RESPONSE: &str = "(SELECT max(finished_at) FROM turns
 
 /// What the sidebar reads of the thread's last turn: the status it gives the thread, the usage
 /// limit it waits for, whether there is one and whether it was cancelled.
-struct LastTurn {
-    status: ThreadStatus,
+pub struct LastTurn {
+    pub status: ThreadStatus,
     resume_at: Option<Timestamp>,
-    started: bool,
-    stopped: bool,
+    pub started: bool,
+    pub stopped: bool,
 }
 
 impl LastTurn {
     /// The state of the thread whose last turn is `turn`, or of one with no turn yet.
-    fn of(turn: Option<&RawTurn>) -> Result<Self, DbError> {
+    pub fn of(turn: Option<&RawTurn>) -> Result<Self, DbError> {
         let Some(turn) = turn else {
             return Ok(Self {
                 status: ThreadStatus::Idle,

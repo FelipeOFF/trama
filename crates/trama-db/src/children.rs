@@ -5,14 +5,17 @@
 //! profile it was started with instead of a session, and with whether its parent still waits for
 //! the report of the work it asked for (L105).
 
+use std::collections::HashMap;
+
 use rusqlite::{OptionalExtension, Transaction, params};
 use trama_core::external::SessionId;
 use trama_core::{
-    ChildLink, ModelRef, MutationVersion, Thread, ThreadId, Turn, TurnState, WorkspaceId,
+    ChildLink, ModelRef, MutationVersion, Thread, ThreadId, ThreadStatus, Turn, TurnState,
+    WorkspaceId,
 };
 
-use crate::threads::{claim_version, load_thread};
-use crate::turns::{advance_in, open_turn_with};
+use crate::threads::{LastTurn, claim_version, load_thread};
+use crate::turns::{TURN_COLUMNS, advance_in, open_turn_with, read_turn};
 use crate::{Db, DbError};
 
 /// A filha da mãe para a sessão, se ela já existe.
@@ -40,6 +43,17 @@ pub struct NativeChild {
     pub parent: ThreadId,
     /// The profile it was started with, such as `worker`.
     pub profile: String,
+}
+
+/// The card data of a native child.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct NativeSubagent {
+    pub thread: ThreadId,
+    pub title: Option<String>,
+    pub status: ThreadStatus,
+    pub started: bool,
+    pub stopped: bool,
 }
 
 impl Db {
@@ -234,6 +248,50 @@ impl Db {
             )?;
             let rows = statement.query_map([parent.as_bytes()], |row| row.get::<_, Vec<u8>>(0))?;
             rows.map(|id| Ok(ThreadId::from_bytes(&id?)?)).collect()
+        })
+    }
+
+    /// Reads every native child's title and latest turn in one snapshot.
+    pub fn native_subagents(&self, parent: ThreadId) -> Result<Vec<NativeSubagent>, DbError> {
+        self.read(|tx| {
+            let bind = [parent.as_bytes()];
+            let mut turns = tx.prepare(&format!(
+                "SELECT {TURN_COLUMNS} FROM turns WHERE id IN (
+                    SELECT (SELECT id FROM turns WHERE thread_id = c.thread_id
+                            ORDER BY turn_index DESC LIMIT 1)
+                    FROM thread_children c WHERE c.parent_thread_id = ?1 AND c.profile IS NOT NULL
+                 )"
+            ))?;
+            let mut latest: HashMap<_, _> = turns
+                .query_map(bind, read_turn)?
+                .map(|row| {
+                    let turn = row?;
+                    Ok::<_, DbError>((turn.thread()?, LastTurn::of(Some(&turn))?))
+                })
+                .collect::<Result<_, _>>()?;
+            let mut children = tx.prepare(
+                "SELECT t.id, t.title FROM thread_children c JOIN threads t ON t.id = c.thread_id
+                 WHERE c.parent_thread_id = ?1 AND c.profile IS NOT NULL
+                 ORDER BY t.created_at, t.id",
+            )?;
+            children
+                .query_map(bind, |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get(1)?)))?
+                .map(|row| {
+                    let (id, title) = row?;
+                    let thread = ThreadId::from_bytes(&id)?;
+                    let state = match latest.remove(&thread) {
+                        Some(state) => state,
+                        None => LastTurn::of(None)?,
+                    };
+                    Ok(NativeSubagent {
+                        thread,
+                        title,
+                        status: state.status,
+                        started: state.started,
+                        stopped: state.stopped,
+                    })
+                })
+                .collect()
         })
     }
 

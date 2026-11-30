@@ -11,17 +11,19 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::fs;
+use std::sync::Arc;
 
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 use trama_core::{ContentBlock, Role, ThreadId};
 use trama_runtime::{
     AUTOMATIC_POLICY, ChildKind, MachineSample, NO_FINAL_MESSAGE, ON_REQUEST_POLICY, Prompt,
     STOPPED_BY_USER, SpawnRequest, ThreadSummary, subagent_update,
 };
 
-use crate::common::anthropic::{message_end, message_start, text_block};
+use crate::common::anthropic::{listed, listing, message_end, message_start, text_block};
 use crate::common::machine::FakeMachine;
-use crate::common::server::is_title_request;
+use crate::common::server::{Piece, is_title_request};
 use crate::common::{Recorded, Reply, finish, system_text, wait_until};
 use crate::isolation::{Scene, done, git, repository, tool_call};
 
@@ -65,6 +67,26 @@ async fn scene(settings: Value, side: Reply) -> Scene {
         side,
     );
     scene
+}
+
+async fn paused_scene() -> (Scene, Arc<Notify>) {
+    let release = Arc::new(Notify::new());
+    let mut blocked = answer(CHILD_ANSWER);
+    blocked.body.insert(0, Piece::Wait(Arc::clone(&release)));
+    (scene(json!({}), blocked).await, release)
+}
+
+async fn release_child(scene: &Scene, release: &Notify, child: ThreadId) {
+    scene.server.side(
+        |request| is_title_request(request) || is_child(request) || has_report(request),
+        answer(CHILD_ANSWER),
+    );
+    wait_until("the child finishing after the idle parent", async || {
+        release.notify_waiters();
+        let transcript = scene.env.runtime.transcript(child).await.ok()?;
+        transcript.turns.last()?.turn.state.is_final().then_some(())
+    })
+    .await;
 }
 
 fn spawn(input: &Value) -> Reply {
@@ -199,7 +221,7 @@ async fn the_model_sees_spawn_subthread_and_the_delegation_policy_unless_delegat
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_spawn_returns_at_once_and_the_child_reports_to_the_idle_parent_in_a_new_turn() {
-    let scene = scene(json!({}), answer(CHILD_ANSWER)).await;
+    let (scene, release) = paused_scene().await;
     scene.server.reply(spawn(
         &json!({ "prompt": "Audit the retry handling.", "title": "Audit retry handling" }),
     ));
@@ -219,6 +241,9 @@ async fn a_spawn_returns_at_once_and_the_child_reports_to_the_idle_parent_in_a_n
     let copy = scene.copy(child).await;
     assert_ne!(copy, scene.project(), "the child works in its own copy");
 
+    // Keep the child's reply blocked until the parent's turn closes. The spawn must already
+    // have returned by then. Replies arriving after the release need no gate.
+    release_child(&scene, &release, child).await;
     let reports = reports(&scene, parent).await;
     assert_eq!(
         reports,
@@ -276,6 +301,101 @@ async fn a_child_without_a_final_message_reports_that_it_had_none() {
              </subagent-completion>"
         )]
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subthread_inherits_the_parents_provider_model_and_rejects_acp() {
+    let scene = scene(
+        json!({ "model": "anthropic/claude-opus-5-5" }),
+        answer(CHILD_ANSWER),
+    )
+    .await;
+    scene.server.always(
+        "GET",
+        "/v1/models",
+        listing(vec![
+            listed("claude-opus-5-5", 32_000),
+            listed("claude-haiku-4-5", 32_000),
+        ]),
+    );
+    scene
+        .server
+        .reply(spawn(&json!({ "prompt": "Audit.", "title": "Audit" })));
+    scene.server.reply(done());
+    let model = trama_runtime::ModelSpec::new("anthropic", "claude-haiku-4-5");
+    let (parent, _) = scene.run(Prompt::text("Delegate").with_model(model)).await;
+    reports(&scene, parent).await;
+    let child = scene
+        .server
+        .side_requests()
+        .into_iter()
+        .find(is_child)
+        .unwrap()
+        .json();
+    assert_eq!(child["model"], "claude-haiku-4-5");
+
+    let mut request = SpawnRequest::new("Audit.");
+    request.model = Some("claude-agent/default".to_owned());
+    let refused = scene
+        .env
+        .runtime
+        .spawn_subagent(parent, request)
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("requires a provider model"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_provider_turn_reports_failure_to_the_parent() {
+    let scene = scene(json!({}), Reply::json(400, json!({
+        "type": "error", "error": { "type": "invalid_request_error", "message": "Failed in fixture" }
+    }))).await;
+    scene
+        .server
+        .reply(spawn(&json!({ "prompt": "Audit.", "title": "Audit" })));
+    scene.server.reply(done());
+    let (parent, _) = scene.run(Prompt::text("delegate")).await;
+    let report = reports(&scene, parent).await;
+    assert_eq!(report.len(), 1);
+    assert!(report[0].contains("status=\"failed\""));
+    assert!(report[0].contains(NO_FINAL_MESSAGE));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_report_stays_queued_if_the_parent_is_archived_before_the_child_finishes() {
+    let (scene, release) = paused_scene().await;
+    scene
+        .server
+        .reply(spawn(&json!({ "prompt": "Audit.", "title": "Audit" })));
+    scene.server.reply(done());
+    let (parent, _) = scene.run(Prompt::text("delegate")).await;
+    let child: ThreadId = spawn_result(&requests(&scene)[1])["thread_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let runtime = &scene.env.runtime;
+    runtime.archive_thread(parent).await.unwrap();
+    release_child(&scene, &release, child).await;
+    wait_until(
+        "the archived parent receiving a queued report",
+        async || {
+            let queued = runtime.queue(parent).await.ok()?;
+            (queued.len() == 1).then_some(())
+        },
+    )
+    .await;
+    assert_eq!(runtime.transcript(parent).await.unwrap().turns.len(), 1);
+    runtime.unarchive_thread(parent).await.unwrap();
+    scene.server.reply(done());
+    let handle = runtime
+        .prompt_thread(parent, Prompt::text("continue"))
+        .await
+        .unwrap()
+        .started()
+        .unwrap();
+    finish(handle).await;
+    assert_eq!(reports(&scene, parent).await.len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -402,15 +522,48 @@ async fn a_child_whose_copy_cannot_be_made_exists_and_the_spawn_says_start_faile
         trama_core::ThreadStatus::Failed,
         "it shows as failed"
     );
+    let refused = scene
+        .env
+        .runtime
+        .prompt_thread(child, Prompt::text("Continue"))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(refused, trama_runtime::RuntimeError::NotIsolated { thread } if thread == child)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn merge_checkout_naming_the_child_brings_its_changes_back_to_the_parent() {
-    let scene = scene(
-        json!({ "permissions": { "allow": ["merge_checkout"] } }),
-        answer(CHILD_ANSWER),
-    )
-    .await;
+    merge_child(false, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn merge_checkout_naming_the_child_targets_the_parents_isolated_worktree() {
+    merge_child(true, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn merge_checkout_naming_the_child_targets_the_parents_isolated_timeline() {
+    merge_child(true, false).await;
+}
+
+async fn merge_child(isolated_parent: bool, uses_git: bool) {
+    let settings = json!({
+        "permissions": { "allow": ["merge_checkout"] },
+        "workspace": { "new_thread_checkout": if isolated_parent { "isolated" } else { "local" } }
+    });
+    let scene = if uses_git {
+        scene(settings, answer(CHILD_ANSWER)).await
+    } else {
+        let scene = Scene::new(settings).await;
+        fs::write(scene.project().join("a.txt"), "um\n").unwrap();
+        scene.server.side(
+            |request| is_title_request(request) || is_child(request) || has_report(request),
+            answer(CHILD_ANSWER),
+        );
+        scene
+    };
     scene.server.reply(spawn(
         &json!({ "prompt": "Change a.txt.", "title": "Change a" }),
     ));
@@ -425,7 +578,9 @@ async fn merge_checkout_naming_the_child_brings_its_changes_back_to_the_parent()
     // The child's work, committed on its branch as its prompt asks.
     let copy = scene.copy(child).await;
     fs::write(copy.join("a.txt"), "from the child\n").unwrap();
-    git(&copy, &["commit", "-qam", "child work"]);
+    if uses_git {
+        git(&copy, &["commit", "-qam", "child work"]);
+    }
 
     scene.server.reply(tool_call(
         "merge_checkout",
@@ -451,10 +606,21 @@ async fn merge_checkout_naming_the_child_brings_its_changes_back_to_the_parent()
             .starts_with("Merge of the isolated checkout:"),
         "{merged}"
     );
+    let destination = if isolated_parent {
+        scene.copy(parent).await
+    } else {
+        scene.project()
+    };
     assert_eq!(
-        fs::read_to_string(scene.project().join("a.txt")).unwrap(),
+        fs::read_to_string(destination.join("a.txt")).unwrap(),
         "from the child\n"
     );
+    if isolated_parent {
+        assert_eq!(
+            fs::read_to_string(scene.project().join("a.txt")).unwrap(),
+            "um\n"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

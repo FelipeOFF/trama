@@ -470,6 +470,35 @@ pub enum TurnReply {
     },
 }
 
+fn submit_in(
+    tx: &Transaction<'_>,
+    thread: ThreadId,
+    content: Vec<ContentBlock>,
+    model: &ModelRef,
+    expected: MutationVersion,
+    owner: Option<LeaseOwnerId>,
+    now: Timestamp,
+) -> Result<Submitted, DbError> {
+    let current = load_thread(tx, thread)?;
+    ensure_accepts_prompt(tx, &current)?;
+    let has_open_turn = open_turn_id(tx, thread)?.is_some();
+    claim_version(tx, thread, expected, now)?;
+    if has_open_turn {
+        return Ok(Submitted::Queued(enqueue(tx, thread, &content, now)?));
+    }
+    let (turn, mut messages) = open_turn_after_queue(tx, thread, model, content, now)?;
+    if let Some(owner) = owner {
+        write_lease(tx, turn.id, owner, after(now, UNCLAIMED_LEASE))?;
+    }
+    let message = messages
+        .pop()
+        .ok_or_else(|| unknown("messages", "o prompt não gerou mensagem"))?;
+    Ok(Submitted::Started {
+        turn: Box::new(turn),
+        message: Box::new(message),
+    })
+}
+
 impl Db {
     /// A resposta sem os segredos do conjunto de redação.
     /// O estado com a mensagem de uma falha redigida: a do provider pode citar o que o request
@@ -826,26 +855,71 @@ impl Db {
         owner: Option<LeaseOwnerId>,
     ) -> Result<Submitted, DbError> {
         let content = self.redacted(content);
+        self.write(|tx, clock| submit_in(tx, thread, content, &model, expected, owner, clock.now()))
+    }
+
+    /// Delivers the report of a finished task exactly once. Without a model and owner, it
+    /// stays queued for the parent's next turn even when the parent cannot be woken now.
+    pub fn submit_native_report(
+        &mut self,
+        (parent, child): (ThreadId, ThreadId),
+        content: Vec<ContentBlock>,
+        wake: Option<(&ModelRef, LeaseOwnerId)>,
+        expected: MutationVersion,
+    ) -> Result<Option<Submitted>, DbError> {
+        let content = self.redacted(content);
         self.write(|tx, clock| {
+            let claimed = tx.execute(
+                "UPDATE thread_children SET report_pending = 0
+                 WHERE thread_id = ?1 AND parent_thread_id = ?2 AND report_pending = 1
+                   AND EXISTS (SELECT 1 FROM turns
+                               WHERE thread_id = ?1 AND turn_index = 0 AND finished_at IS NOT NULL)",
+                params![child.as_bytes(), parent.as_bytes()],
+            )?;
+            if claimed == 0 {
+                return Ok(None);
+            }
             let now = clock.now();
-            let current = load_thread(tx, thread)?;
-            ensure_accepts_prompt(tx, &current)?;
-            let has_open_turn = open_turn_id(tx, thread)?.is_some();
-            claim_version(tx, thread, expected, now)?;
-            if has_open_turn {
-                return Ok(Submitted::Queued(enqueue(tx, thread, &content, now)?));
+            let submitted = if let Some((model, owner)) = wake {
+                submit_in(tx, parent, content, model, expected, Some(owner), now)?
+            } else {
+                claim_version(tx, parent, expected, now)?;
+                Submitted::Queued(enqueue(tx, parent, &content, now)?)
+            };
+            Ok(Some(submitted))
+        })
+    }
+
+    /// Opens the delegated turn and marks its report as pending in the same transaction.
+    pub fn submit_native_task(
+        &mut self,
+        child: ThreadId,
+        content: Vec<ContentBlock>,
+        model: &ModelRef,
+        expected: MutationVersion,
+        owner: LeaseOwnerId,
+    ) -> Result<Option<Submitted>, DbError> {
+        let content = self.redacted(content);
+        self.write(|tx, clock| {
+            let first = tx.execute(
+                "UPDATE thread_children SET report_pending = 1
+                 WHERE thread_id = ?1 AND profile IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM turns WHERE thread_id = ?1)",
+                [child.as_bytes()],
+            )?;
+            if first == 0 {
+                return Ok(None);
             }
-            let (turn, mut messages) = open_turn_after_queue(tx, thread, &model, content, now)?;
-            if let Some(owner) = owner {
-                write_lease(tx, turn.id, owner, after(now, UNCLAIMED_LEASE))?;
-            }
-            let message = messages
-                .pop()
-                .ok_or_else(|| unknown("messages", "o prompt não gerou mensagem"))?;
-            Ok(Submitted::Started {
-                turn: Box::new(turn),
-                message: Box::new(message),
-            })
+            submit_in(
+                tx,
+                child,
+                content,
+                model,
+                expected,
+                Some(owner),
+                clock.now(),
+            )
+            .map(Some)
         })
     }
 

@@ -6,9 +6,107 @@
 
 use crate::common::{env, model};
 
-use trama_core::TurnState;
 use trama_core::external::SessionId;
+use trama_core::{ContentBlock, LeaseOwnerId, TurnState};
 use trama_db::ChildKind;
+
+#[test]
+fn a_native_report_is_consumed_only_when_the_parent_receives_it() {
+    check_report_delivery(true);
+}
+
+#[test]
+fn a_native_report_can_stay_queued_when_the_parent_cannot_run() {
+    check_report_delivery(false);
+}
+
+fn check_report_delivery(wake_parent: bool) {
+    let mut env = env();
+    let (parent, _) = env.streaming();
+    let version = env.version(&parent);
+    let child = env
+        .db
+        .create_native_child(parent.id, "worker", None, version, None)
+        .unwrap();
+    let text = |message: &str| {
+        vec![ContentBlock::Text {
+            text: message.to_owned(),
+        }]
+    };
+    let owner = LeaseOwnerId::new();
+    let model = model();
+    let wake = wake_parent.then_some((&model, owner));
+    let version = env.version(&child);
+    let task = env
+        .db
+        .submit_native_task(child.id, text("Task"), &model, version, owner)
+        .unwrap()
+        .unwrap()
+        .turn()
+        .unwrap()
+        .0;
+    let version = env.version(&child);
+    assert!(
+        env.db
+            .submit_native_task(child.id, text("Duplicate task"), &model, version, owner)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        env.db.native_subagents(parent.id).unwrap()[0].status,
+        trama_core::ThreadStatus::Running
+    );
+    let parent_version = env.version(&parent);
+    assert!(
+        env.db
+            .submit_native_report(
+                (parent.id, child.id),
+                text("Too soon"),
+                wake,
+                parent_version
+            )
+            .unwrap()
+            .is_none()
+    );
+    env.db
+        .advance_turn(task.id, TurnState::Streaming, None, version)
+        .unwrap();
+    let version = env.version(&child);
+    env.db
+        .close_turn(task.id, None, TurnState::Cancelled, None, version)
+        .unwrap();
+
+    assert!(env.db.native_report_pending(child.id).unwrap());
+    let failed = env.db.submit_native_report(
+        (parent.id, child.id),
+        text("Report"),
+        wake,
+        parent.mutation_version,
+    );
+    assert!(matches!(failed, Err(trama_db::DbError::Conflict { .. })));
+    assert!(env.db.native_report_pending(child.id).unwrap());
+
+    let version = env.version(&parent);
+    let submitted = env
+        .db
+        .submit_native_report((parent.id, child.id), text("Report"), wake, version)
+        .unwrap();
+    assert!(matches!(submitted, Some(trama_db::Submitted::Queued(_))));
+    assert!(!env.db.native_report_pending(child.id).unwrap());
+    let version = env.version(&parent);
+    assert!(
+        env.db
+            .submit_native_report(
+                (parent.id, child.id),
+                text("Duplicate report"),
+                wake,
+                version,
+            )
+            .unwrap()
+            .is_none()
+    );
+    assert!(env.db.native_subagents(parent.id).unwrap()[0].stopped);
+}
 
 #[test]
 fn a_subagent_thread_says_whether_it_started_and_whether_its_last_turn_was_stopped() {

@@ -54,11 +54,18 @@ fn spawned(env: &Env, child_end: TurnState) -> (ThreadId, ThreadId) {
     db.append_message(
         turn.id,
         Role::Assistant,
-        vec![ContentBlock::ToolUse {
-            id: "toolu_1".to_owned(),
-            name: "spawn_subthread".to_owned(),
-            input: json!({ "prompt": "Audit the retry handling.", "title": TITLE }),
-        }],
+        vec![
+            ContentBlock::ToolUse {
+                id: "toolu_1".to_owned(),
+                name: "spawn_subthread".to_owned(),
+                input: json!({ "prompt": "Audit the retry handling.", "title": TITLE }),
+            },
+            ContentBlock::ToolUse {
+                id: "toolu_2".to_owned(),
+                name: "read_file".to_owned(),
+                input: json!({ "path": "status.json" }),
+            },
+        ],
         version,
     )
     .unwrap();
@@ -71,11 +78,23 @@ fn spawned(env: &Env, child_end: TurnState) -> (ThreadId, ThreadId) {
     db.append_message(
         turn.id,
         Role::User,
-        vec![ContentBlock::ToolResult {
-            tool_use_id: "toolu_1".to_owned(),
-            content: result.to_string(),
-            is_error: false,
-        }],
+        vec![
+            ContentBlock::ToolResult {
+                tool_use_id: "toolu_1".to_owned(),
+                content: format!("{result}\n\nA machine notice"),
+                is_error: false,
+            },
+            ContentBlock::ToolResult {
+                tool_use_id: "toolu_2".to_owned(),
+                content: json!({
+                    "thread_id": parent.to_string(),
+                    "url": format!("trama://thread/{parent}"),
+                    "status": "started",
+                })
+                .to_string(),
+                is_error: false,
+            },
+        ],
         version,
     )
     .unwrap();

@@ -919,12 +919,29 @@ impl Runtime {
         thread: ThreadId,
         prompt: Prompt,
     ) -> Result<Sent, RuntimeError> {
+        self.prompt_existing(thread, prompt, false).await
+    }
+
+    pub(crate) async fn prompt_native_task(
+        &self,
+        child: ThreadId,
+        prompt: Prompt,
+    ) -> Result<Sent, RuntimeError> {
+        self.prompt_existing(child, prompt, true).await
+    }
+
+    async fn prompt_existing(
+        &self,
+        thread: ThreadId,
+        prompt: Prompt,
+        native_task: bool,
+    ) -> Result<Sent, RuntimeError> {
         let found = self.find(thread, true).await?;
         let redactions = refresh_redaction(&self.inner, found.checkout).await?;
         crate::redaction::CURRENT
             .scope(
                 redactions,
-                Box::pin(self.submit_in_checkout(thread, prompt, found)),
+                Box::pin(self.submit_in_checkout(thread, prompt, found, native_task)),
             )
             .await
     }
@@ -934,6 +951,7 @@ impl Runtime {
         thread: ThreadId,
         prompt: Prompt,
         found: Found,
+        native_task: bool,
     ) -> Result<Sent, RuntimeError> {
         let requested = prompt.model().cloned();
         let mode = prompt.checkout();
@@ -980,7 +998,7 @@ impl Runtime {
                 content,
                 model.clone(),
                 (cited, checked.divergences),
-                found.first,
+                (found.first, native_task),
             )
             .await?;
         expanded.invocation.record(&self.inner, thread).await?;
@@ -1021,12 +1039,39 @@ impl Runtime {
         thread: ThreadId,
         content: Vec<ContentBlock>,
     ) -> Result<(), RuntimeError> {
+        self.wake(thread, content, None).await
+    }
+
+    pub(crate) async fn wake_with_native_report(
+        &self,
+        parent: ThreadId,
+        child: ThreadId,
+        content: Vec<ContentBlock>,
+    ) -> Result<(), RuntimeError> {
+        if let Err(error) = self.wake(parent, content.clone(), Some(child)).await {
+            self.inner
+                .db
+                .write(parent, move |db, version| {
+                    db.submit_native_report((parent, child), content.clone(), None, version)
+                })
+                .await?;
+            tracing::warn!(%parent, %child, %error, "queued the subthread report without waking the parent");
+        }
+        Ok(())
+    }
+
+    async fn wake(
+        &self,
+        thread: ThreadId,
+        content: Vec<ContentBlock>,
+        reporting_child: Option<ThreadId>,
+    ) -> Result<(), RuntimeError> {
         let found = self.find(thread, true).await?;
         let redactions = refresh_redaction(&self.inner, found.checkout).await?;
         crate::redaction::CURRENT
             .scope(
                 redactions,
-                Box::pin(self.wake_in_checkout(thread, content, found)),
+                Box::pin(self.wake_in_checkout(thread, content, found, reporting_child)),
             )
             .await
     }
@@ -1036,15 +1081,41 @@ impl Runtime {
         thread: ThreadId,
         content: Vec<ContentBlock>,
         found: Found,
+        reporting_child: Option<ThreadId>,
     ) -> Result<(), RuntimeError> {
         let events = mpsc::unbounded_channel();
         self.recovered(&found, &events.0).await;
         let (model, prepared, switched) =
             self.prompt_model(&found, thread, None, &events.0).await?;
         let content = with_notices(content, switched);
-        let submitted = self
-            .submit(thread, content, model, (Vec::new(), Vec::new()), false)
-            .await?;
+        let submitted = if let Some(child) = reporting_child {
+            let owner = self.inner.owner;
+            let submitted = self
+                .inner
+                .db
+                .write(thread, move |db, version| {
+                    db.submit_native_report(
+                        (thread, child),
+                        content.clone(),
+                        Some((&model, owner)),
+                        version,
+                    )
+                })
+                .await?;
+            let Some(submitted) = submitted else {
+                return Ok(());
+            };
+            submitted
+        } else {
+            self.submit(
+                thread,
+                content,
+                model,
+                (Vec::new(), Vec::new()),
+                (false, false),
+            )
+            .await?
+        };
         let turn = match (submitted, found.adopted) {
             (Submitted::Started { turn, .. }, _) => *turn,
             (Submitted::Queued(_), Some(adopted)) => adopted,
@@ -1056,7 +1127,7 @@ impl Runtime {
                 .woken
                 .start(thread, || self.spawn_with(turn, prepared, events)),
             Err(error) => {
-                tracing::warn!(%thread, %error, "could not run the turn with terminal notices");
+                tracing::warn!(%thread, %error, "could not run the turn from an agent notification");
             }
         }
         Ok(())
@@ -1351,22 +1422,33 @@ impl Runtime {
         content: Vec<ContentBlock>,
         model: ModelRef,
         (cited, divergences): (Vec<environments::TurnEnvironment>, Vec<String>),
-        first: bool,
+        (first, native_task): (bool, bool),
     ) -> Result<Submitted, RuntimeError> {
-        let owner = first.then_some(self.inner.owner);
+        let owner = self.inner.owner;
         self.inner
             .db
             .write(thread, move |db, version| {
                 if let Some(refusal) = refusal(db, thread)? {
                     return Ok(Err(refusal));
                 }
-                let submitted = db.submit_prompt_with_owner(
-                    thread,
-                    content.clone(),
-                    model.clone(),
-                    version,
-                    owner,
-                )?;
+                let submitted = if native_task {
+                    let Some(submitted) =
+                        db.submit_native_task(thread, content.clone(), &model, version, owner)?
+                    else {
+                        return Ok(Err(RuntimeError::SubagentRefused {
+                            reason: "the subthread already has a turn".to_owned(),
+                        }));
+                    };
+                    submitted
+                } else {
+                    db.submit_prompt_with_owner(
+                        thread,
+                        content.clone(),
+                        model.clone(),
+                        version,
+                        first.then_some(owner),
+                    )?
+                };
                 match &submitted {
                     Submitted::Started { turn, .. } => {
                         environments::record(db, turn.id, &cited, &divergences)?;
@@ -1464,6 +1546,13 @@ fn refusal(db: &Db, id: ThreadId) -> Result<Option<RuntimeError>, DbError> {
     let thread = db.thread(id)?;
     if thread.archived {
         return Ok(Some(RuntimeError::ThreadArchived { thread: id }));
+    }
+    if db
+        .native_child(id)?
+        .is_some_and(|child| child.profile == crate::subagents::WORKER)
+        && !db.isolation(id)?.is_some_and(|copy| copy.is_live())
+    {
+        return Ok(Some(RuntimeError::NotIsolated { thread: id }));
     }
     if db.checkout_availability(thread.checkout_id)? == Availability::Unavailable {
         let root = db.checkout(thread.checkout_id)?.root;
