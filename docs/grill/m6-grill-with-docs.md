@@ -215,6 +215,23 @@ A referência está em `docs/research/m6-reference-native-subagents.md`. Os text
 | L113 `global-subagent-queue` | **Decisão do Felipe (30/11), no #186, revê o rodízio da L104:** a fila dos subagentes nativos vira uma só na instância, coordenada pelo banco. O app e os `trama run` admitem da mesma fila, com o rodízio entre mães da referência (`admit_turns`), e uma filha "Queued" não depende do processo que a criou. A referência tem uma fila por processo. Entra no #189, junto com a retomada da entrega e da fila depois de uma queda, a falha ao iniciar, a retomada do H10 pela admissão e a espera de vaga em todos os turnos da filha. |
 | L114 `stop-subagent-only-on-card` | **Decisão do Felipe (30/11), no #187, como a referência:** o "Stop Subagent" de uma filha nativa fica no cartão do transcript da mãe e no cabeçalho da filha, e não no menu de contexto da sidebar, que a revisão tinha acrescentado. Na referência, o `stop-subagent` só aparece no cartão e nos controles do cabeçalho (`subagent-header-controls`). |
 
+## Rodada 19: as correções da revisão dos subagentes nativos (#190)
+
+A revisão do #170 teve dois eixos, padrões e spec. As decisões abaixo fecham os pontos que mudavam comportamento. A referência não dispara hooks nos turnos do motor dela (L110), então as L115 a L118 tomam o Claude Code como base.
+
+| Id | Decisão |
+|---|---|
+| L115 `subagent-stop-replaces-stop` | **Decisão do Felipe (30/11), no #190, como o Claude Code:** numa filha nativa, o `SubagentStop` dispara no lugar do `Stop`. Um hook `Stop` roda só na mãe e nas threads que não são subagente. |
+| L116 `subagent-session-start` | **Decisão do Felipe (30/11), no #190, diverge do Claude Code pela I08:** a filha nativa dispara o `SessionStart`, porque cada thread é uma sessão. O contexto do `SessionStart` entra antes do contexto do `SubagentStart`. |
+| L117 `subagent-start-every-turn` | **Decisão do Felipe (30/11), no #190, diverge do Claude Code:** o `SubagentStart` dispara a cada turno novo da filha, venha ele da mãe, de um `send_agent_message` ou da pessoa. O `additionalContext` não se repete no contexto. |
+| L118 `subagent-hook-session-id` | **Decisão do Felipe (30/11), no #190, pela I08 e pela I20:** nos hooks da filha, `session_id` e `transcript_path` apontam para a própria filha, e o id da mãe vai num campo à parte. No Claude Code, apontam para a sessão principal. |
+| L119 `send-now-respects-limit` | **Decisão do Felipe (30/11), no #190:** quando a reserva de uma filha vence com um "Enviar agora" pendente, o turno substituto passa pela admissão, respeita o limite de vagas e entra na frente da fila global (L113). |
+| L120 `crash-during-isolation` | **Decisão do Felipe (30/11), no #190:** se o processo cai enquanto o checkout da filha é criado, a retomada fecha a filha como `failed`, com o motivo, e a mãe recebe o relatório. A retomada não recria um checkout pela metade. |
+| L121 `trama-run-recovers-own-children` | **Decisão do Felipe (30/11), no #190:** um `trama run` retoma só as filhas órfãs descendentes da própria thread. O app retoma todas. Um `trama run` não espera o trabalho de outra thread para sair. |
+| L122 `edit-and-send-now-queue` | **Decisão do Felipe (30/11), no #190, pela L104:** editar uma mensagem ou usar o "Enviar agora" numa filha, com as vagas cheias ou com a primeira tarefa ainda na fila, entra na fila e mostra "Queued", sem falhar. |
+| L123 `cancelled-only-for-native-children` | **Decisão do Felipe (30/11), no #190:** um turno que termina `Completed` depois do Stop é gravado `Cancelled` só nas filhas nativas, onde isso decide o status do relatório à mãe. Nas outras threads, a resposta completa vale como `Completed`. A referência não mostrou esse caso. |
+| L124 `stop-subthread-native-only` | **Decisão do Felipe (30/11), no #190, restringe a L102:** o `stop_subthread` para só descendentes nativos. O subagente do Claude Agent fica fora do alcance da tool, que recusa com uma mensagem clara. O Stop do #169 continua com a pessoa. |
+
 ## Apêndice: as sete telas, descritas em detalhe
 
 Cópia de `docs/research/m6-screenshots.md`, incluída aqui a pedido do Felipe.
