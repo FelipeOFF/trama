@@ -10,6 +10,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use serde_json::json;
+use trama_core::external::SessionId;
 use trama_core::{ContentBlock, Role, ThreadId, TurnState};
 use trama_runtime::{AGENT_STOPPED, Progress, Prompt, Runtime, STOPPED_BY_USER};
 
@@ -301,6 +302,68 @@ async fn stop_subthread_reaches_a_grandchild_but_refuses_a_thread_outside_the_fa
             .await
             .contains(&cancelled(grandchild, AGENT_STOPPED)),
         "the report goes to the grandchild's immediate parent"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_subthread_refuses_a_subagent_of_the_external_agent() {
+    let (scene, _gate) = gated(json!({})).await;
+    let runtime = &scene.env.runtime;
+    let parent = parent(&scene).await;
+    let mut db = scene.env.other_connection();
+    let version = db.thread(parent).unwrap().mutation_version;
+    let external = db
+        .child_thread(parent, &SessionId::new("claude-subagent"), version)
+        .unwrap()
+        .id;
+    scene.server.reply(tool_call(
+        "stop_subthread",
+        &json!({ "thread": external.to_string() }),
+    ));
+    scene.server.reply(done());
+
+    let handle = runtime
+        .prompt_thread(parent, Prompt::text("stop the Claude subagent"))
+        .await
+        .unwrap()
+        .started()
+        .unwrap();
+    finish(handle).await;
+
+    let (result, failed) = tool_result(runtime, parent).await;
+    assert!(failed, "{result}");
+    assert_eq!(
+        result,
+        format!(
+            "`{external}` is a subagent run by an external agent, not a subthread, so \
+             stop_subthread cannot stop it; the person can stop it with Stop Subagent."
+        ),
+        "only native descendants stop with the tool (L124)"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fork_has_no_parent_to_message() {
+    let scene = scene(json!({}), answer(CHILD_ANSWER)).await;
+    let runtime = &scene.env.runtime;
+    let origin = parent(&scene).await;
+    let fork = runtime.fork_thread(origin, None).await.unwrap().id;
+    let before = runtime.transcript(origin).await.unwrap().turns.len();
+
+    let (result, failed) = sending(
+        &scene,
+        fork,
+        &json!({ "recipient": "parent", "message": "Hello." }),
+        0,
+    )
+    .await;
+
+    assert!(failed, "{result}");
+    assert_eq!(result, "this thread has no parent to message");
+    assert_eq!(
+        runtime.transcript(origin).await.unwrap().turns.len(),
+        before,
+        "the fork's origin is not its parent (L109)"
     );
 }
 

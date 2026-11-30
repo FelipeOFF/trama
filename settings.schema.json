@@ -38,7 +38,7 @@
         "delegation": {
           "enum": ["never", "on_request", "automatic", null],
           "default": "automatic",
-          "description": "Quão pronto o agente entrega trabalho a subagentes, como o \"Delegation\" da referência. `never` tira as tools `spawn_subthread` e `list_subagent_models` dos turnos. `on_request` mostra a tool e põe no prompt de sistema \"Use subagent tools only when the user's current request explicitly asks for delegation. Otherwise, complete the work yourself.\". `automatic` mostra a tool e põe \"You may use subagent tools proactively when delegation would help; an explicit user request is not required.\". O `trama run` que roda sozinho espera os subagentes que abriu, e o turno que o relatório deles abre na mãe, antes de sair. Vale no próximo turno; um turno que já começou e vê a delegação em `never` recusa o spawn com \"subagent delegation changed during this turn; retry the request in a new turn\"."
+          "description": "Quão pronto o agente entrega trabalho a subagentes, como o \"Delegation\" da referência. `never` tira as tools `spawn_subthread`, `list_subagent_models` e `stop_subthread` dos turnos. `on_request` mostra a tool e põe no prompt de sistema \"Use subagent tools only when the user's current request explicitly asks for delegation. Otherwise, complete the work yourself.\". `automatic` mostra a tool e põe \"You may use subagents proactively when delegation would help; an explicit user request is not required.\". O `trama run` que roda sozinho espera os subagentes que abriu, e o turno que o relatório deles abre na mãe, antes de sair. Vale no próximo turno; um turno que já começou e vê a delegação em `never` recusa o spawn com \"subagent delegation changed during this turn; retry the request in a new turn\"."
         },
         "max_per_thread": {
           "type": ["integer", "null"],
@@ -366,7 +366,7 @@
         },
         "SessionStart": {
           "$ref": "#/$defs/hook_event",
-          "description": "Quando o processo começa a executar uma thread num turno de provider, uma vez por thread em cada processo, com o `source`, que o matcher casa (`startup` no primeiro turno da thread e `resume` nos outros), e o `model`; e depois de cada compactação da thread, com `compact`. O `additionalContext` e o texto puro com exit 0 entram numa mensagem `user` que o request seguinte leva: no começo do turno, logo depois do marcador da compactação ou, na compactação nativa, no começo da rodada seguinte. O contexto de um hook em segundo plano que a thread já tem não entra de novo. Numa thread de agente externo, os hooks são do agente."
+          "description": "Quando o processo começa a executar uma thread num turno de provider, uma vez por thread em cada processo, com o `source`, que o matcher casa (`startup` no primeiro turno da thread e `resume` nos outros), e o `model`; e depois de cada compactação da thread, com `compact`. O `additionalContext` e o texto puro com exit 0 entram numa mensagem `user` que o request seguinte leva: no começo do turno, logo depois do marcador da compactação ou, na compactação nativa, no começo da rodada seguinte. O contexto de um hook em segundo plano que a thread já tem não entra de novo. Uma filha nativa também dispara, como sessão própria, com o contexto antes do contexto do `SubagentStart`. Numa thread de agente externo, os hooks são do agente."
         },
         "SessionEnd": {
           "$ref": "#/$defs/hook_event",
@@ -382,7 +382,7 @@
         },
         "SubagentStart": {
           "$ref": "#/$defs/hook_event",
-          "description": "Quando uma filha nativa criada pelo `spawn_subthread` começa ou retoma um turno de provider, com o `agent_id`, o id da filha, e o `agent_type`, o id do perfil dela, como `worker`, que o matcher casa. O `additionalContext` entra numa mensagem `user` antes do prompt do turno se o contexto da filha ainda não tem esse lembrete. Não bloqueia: o exit 2 só avisa a pessoa. A filha de um agente externo não dispara, porque quem roda os hooks dela é o agente."
+          "description": "A cada turno novo de provider de uma filha nativa criada pelo `spawn_subthread`, venha ele da mãe, de um `send_agent_message` ou da pessoa, depois do `SessionStart` da filha, com o `agent_id`, o id da filha, e o `agent_type`, o id do perfil dela, como `worker`, que o matcher casa. O `additionalContext` entra numa mensagem `user` antes do prompt do turno se o contexto da filha ainda não tem esse lembrete. Não bloqueia: o exit 2 só avisa a pessoa. A filha de um agente externo não dispara, porque quem roda os hooks dela é o agente."
         },
         "SubagentStop": {
           "$ref": "#/$defs/hook_event",

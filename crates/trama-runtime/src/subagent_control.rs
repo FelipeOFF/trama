@@ -6,7 +6,8 @@
 //! subagent's thread, cancels the turn in the child, or takes the child out of
 //! the queue while it waits for a slot; the parent gets the report with `status="cancelled"`. The
 //! parent's agent does the same with `stop_subthread`, a tool the reference does not have, for a
-//! descendant of its own only (L102).
+//! native descendant of its own only (L102, L124): the subagent of an external agent stays with
+//! the person's Stop.
 //!
 //! `send_agent_message` delivers a message to `parent`, a child or any thread of the workspace,
 //! by its ID or link, and wakes it: the message opens a turn in an idle recipient, or joins its
@@ -66,8 +67,8 @@ fn turn_of(access: Option<IsolationAccess>, tool: &str) -> Result<(ThreadId, Run
     Ok((access.thread, runtime))
 }
 
-/// The tool `stop_subthread` (L102): the agent stops the turn under way of a descendant of its
-/// thread.
+/// The tool `stop_subthread` (L102, L124): the agent stops the turn under way of a native
+/// descendant of its thread.
 pub struct StopSubthread;
 
 #[derive(Debug, Deserialize)]
@@ -125,12 +126,14 @@ async fn stop(input: Value, access: Option<IsolationAccess>) -> Result<String, S
             "`{target}` is not a subthread of this thread, so it is not stopped here."
         ));
     }
-    let stopped = if native {
-        runtime.stop_native_subagent(target, true).await
-    } else {
-        runtime.stop_subagent(target).await
-    };
-    match stopped {
+    // The external agent runs its own subagents, which the person stops (L124).
+    if !native {
+        return Err(format!(
+            "`{target}` is a subagent run by an external agent, not a subthread, so \
+             stop_subthread cannot stop it; the person can stop it with Stop Subagent."
+        ));
+    }
+    match runtime.stop_native_subagent(target, true).await {
         Ok(true) => Ok(json!({ "thread_id": target.to_string(), "status": "stopped" }).to_string()),
         Ok(false) => Err(format!("`{target}` has no active subagent work to stop.")),
         Err(error) => Err(format!("The subthread was not stopped: {error}")),
@@ -212,7 +215,8 @@ async fn send(input: Value, access: Option<IsolationAccess>) -> Result<String, S
         .run(move |db| {
             let recipient = match named {
                 Some(recipient) => recipient,
-                None => match db.subagent_parent(sender)?.or(db.fork_parent(sender)?) {
+                // Only a subthread has a parent to message (L109); a fork does not.
+                None => match db.subagent_parent(sender)? {
                     Some(parent) => parent,
                     None => return Ok(Err("this thread has no parent to message".to_owned())),
                 },

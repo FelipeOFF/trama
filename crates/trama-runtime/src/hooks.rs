@@ -486,6 +486,8 @@ pub struct Hooks {
     spent: Arc<Mutex<HashSet<(i64, usize)>>>,
     /// O MCP da thread que os hooks veem.
     mcp: HookMcp,
+    /// The parent of a native child, which every hook of the child gets apart (L118).
+    parent: Option<ThreadId>,
 }
 
 impl Hooks {
@@ -526,6 +528,7 @@ impl Hooks {
                 thread,
                 spent: Arc::default(),
                 mcp: HookMcp::default(),
+                parent: None,
             }
         })
     }
@@ -535,6 +538,14 @@ impl Hooks {
     pub fn with_mcp(mut self, mcp: HookMcp) -> Self {
         self.session.mcp = Some(mcp.source());
         self.mcp = mcp;
+        self
+    }
+
+    /// The same hooks in a native child of `parent`, whose session each input names apart
+    /// (L118).
+    #[must_use]
+    pub const fn in_child_of(mut self, parent: Option<ThreadId>) -> Self {
+        self.parent = parent;
         self
     }
 
@@ -571,6 +582,19 @@ impl Hooks {
                 .iter()
                 .filter(|sourced| once(sourced).is_none_or(|key| !spent.contains(&key)))
                 .collect()
+        };
+        let with_parent;
+        let firing = match self.parent {
+            Some(parent) => {
+                let mut extended = firing.clone();
+                extended.fields.insert(
+                    crate::subagents::PARENT_SESSION_FIELD.to_owned(),
+                    parent.to_string().into(),
+                );
+                with_parent = extended;
+                &with_parent
+            }
+            None => firing,
         };
         let tracked = self
             .engine

@@ -111,6 +111,14 @@ async fn subagent_start_fires_for_the_childs_profile_and_its_context_precedes_th
     assert_eq!(input["session_id"], child.to_string());
     assert_ne!(input["session_id"], parent.to_string());
     assert!(
+        input["transcript_path"]
+            .as_str()
+            .unwrap()
+            .ends_with(&format!("{child}.jsonl")),
+        "the child's hooks point at its own transcript (L118)"
+    );
+    assert_eq!(input["trama_parent_session_id"], parent.to_string());
+    assert!(
         inputs(&scouted).is_empty(),
         "the scout matcher does not match a worker"
     );
@@ -174,6 +182,84 @@ async fn resuming_a_native_child_fires_start_without_duplicating_its_context() {
     let request = texts(&next).join("\n");
     assert!(request.contains("Now review the timeouts."));
     assert_eq!(request.matches("Check the request logs.").count(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_child_fires_session_start_whose_context_precedes_the_subagent_starts() {
+    let scratch = tempfile::tempdir().unwrap();
+    let sessions = scratch.path().join("sessions.jsonl");
+    let session = r#"{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"Session rules."}}"#;
+    let start = r#"{"hookSpecificOutput":{"hookEventName":"SubagentStart","additionalContext":"Subagent rules."}}"#;
+    let settings = json!({ "hooks": {
+        "SessionStart": [{ "hooks": [command(
+            &scratch,
+            "session.sh",
+            &format!("{}\necho '{session}'", append_input(&sessions)),
+        )] }],
+        "SubagentStart": [{ "hooks": [command(&scratch, "start.sh", &format!("echo '{start}'"))] }],
+    } });
+    let scene = scene(settings, answer(CHILD_ANSWER)).await;
+
+    let (parent, child) = delegate(&scene, "Audit the retry handling.").await;
+
+    let fired: Vec<Value> = inputs(&sessions)
+        .into_iter()
+        .filter(|input| input["session_id"] == child.to_string())
+        .collect();
+    assert_eq!(fired.len(), 1, "the child is a session of its own (L116)");
+    assert_eq!(fired[0]["source"], "startup");
+    assert_eq!(fired[0]["trama_parent_session_id"], parent.to_string());
+    let first = texts(&child_requests(&scene)[0]).join("\n");
+    let session_at = first
+        .find("Session rules.")
+        .expect("the SessionStart context");
+    let start_at = first
+        .find("Subagent rules.")
+        .expect("the SubagentStart context");
+    let prompt_at = first.find("Audit the retry handling.").unwrap();
+    assert!(
+        session_at < start_at && start_at < prompt_at,
+        "SessionStart, then SubagentStart, then the prompt: {first}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prompt_of_the_person_to_the_child_fires_subagent_start_again() {
+    let scratch = tempfile::tempdir().unwrap();
+    let started = scratch.path().join("started.jsonl");
+    let context = r#"{"hookSpecificOutput":{"hookEventName":"SubagentStart","additionalContext":"Check the request logs."}}"#;
+    let settings = json!({ "hooks": { "SubagentStart": [
+        { "hooks": [command(
+            &scratch,
+            "start.sh",
+            &format!("{}\necho '{context}'", append_input(&started)),
+        )] },
+    ] } });
+    let scene = scene(settings, answer(CHILD_ANSWER)).await;
+    let (_, child) = delegate(&scene, "Audit the retry handling.").await;
+
+    let handle = scene
+        .env
+        .runtime
+        .prompt_thread(child, Prompt::text("Now look at the timeouts."))
+        .await
+        .unwrap()
+        .started()
+        .unwrap();
+    finish(handle).await;
+
+    assert_eq!(
+        inputs(&started).len(),
+        2,
+        "every new turn of the child fires SubagentStart (L117)"
+    );
+    let next = texts(&child_requests(&scene)[1]).join("\n");
+    assert!(next.contains("Now look at the timeouts."));
+    assert_eq!(
+        next.matches("Check the request logs.").count(),
+        1,
+        "the context does not repeat"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -278,6 +364,8 @@ async fn subagent_stop_gets_the_last_message_and_a_block_keeps_the_child_working
         assert_eq!(input["last_assistant_message"], message);
         assert_eq!(input["stop_hook_active"], active);
         assert_eq!(input["agent_transcript_path"], input["transcript_path"]);
+        assert_eq!(input["session_id"], child.to_string());
+        assert_eq!(input["trama_parent_session_id"], parent.to_string());
         assert!(
             input["agent_transcript_path"]
                 .as_str()
@@ -293,7 +381,14 @@ async fn subagent_stop_gets_the_last_message_and_a_block_keeps_the_child_working
         Some("SubagentStop hook feedback:\nAlso check the timeouts.")
     );
 
-    let sessions: Vec<Value> = inputs(&stops)
+    let stopped_parent = inputs(&stops);
+    assert!(
+        stopped_parent
+            .iter()
+            .all(|input| input.get("trama_parent_session_id").is_none()),
+        "a thread that is not a subagent has no parent field: {stopped_parent:?}"
+    );
+    let sessions: Vec<Value> = stopped_parent
         .into_iter()
         .map(|input| input["session_id"].clone())
         .collect();
@@ -350,4 +445,44 @@ async fn cancelling_while_subagent_stop_runs_closes_the_child_turn_as_cancelled(
     let (_, outcome) = finish(handle).await;
     assert_eq!(outcome.turn.state, TurnState::Cancelled);
     assert_eq!(child_requests(&scene).len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelling_while_stop_runs_keeps_a_completed_reply_outside_native_children() {
+    let scratch = tempfile::tempdir().unwrap();
+    let block = scratch.path().join("block");
+    let running = scratch.path().join("running");
+    let settings = json!({ "hooks": { "Stop": [
+        { "hooks": [command(
+            &scratch,
+            "stop.sh",
+            &format!(
+                "if [ -f '{}' ]; then touch '{}'; while :; do sleep 1; done; fi",
+                block.display(),
+                running.display(),
+            ),
+        )] },
+    ] } });
+    let scene = scene(settings, answer(CHILD_ANSWER)).await;
+    fs::write(&block, "").unwrap();
+    scene.server.reply(done());
+    let checkout = scene.checkout().await;
+    let handle = scene
+        .env
+        .runtime
+        .start_thread(checkout, Prompt::text("Say it is ready."))
+        .await
+        .unwrap();
+    wait_until("the thread running Stop", async || {
+        running.is_file().then_some(())
+    })
+    .await;
+    handle.cancel();
+    let (_, outcome) = finish(handle).await;
+
+    assert!(
+        matches!(outcome.turn.state, TurnState::Completed { .. }),
+        "a reply that completed before the cancel stays completed (L123): {:?}",
+        outcome.turn.state
+    );
 }

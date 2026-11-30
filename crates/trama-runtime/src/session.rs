@@ -10,8 +10,9 @@
 //! contexto não ficar no meio da resposta. Numa thread de agente externo, os hooks são do agente
 //! (I49).
 //!
-//! Numa filha nativa (#188, L110), o início e cada retomada disparam o `SubagentStart`, com o
-//! id do perfil como matcher. O contexto novo entra antes do prompt do turno.
+//! Numa filha nativa (#188, L110), cada turno novo dispara o `SubagentStart` (L117), com o id
+//! do perfil como matcher, e o contexto novo entra antes do prompt do turno. A filha é uma sessão
+//! própria e dispara também o `SessionStart` (L116), cujo contexto vem antes do dela.
 //!
 //! O `SessionEnd` dispara no fechamento do runtime ([`Runtime::close`]), com o `reason` `other`,
 //! para cada thread em que o processo disparou o `SessionStart`, com o orçamento curto do Claude

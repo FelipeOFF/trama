@@ -103,6 +103,9 @@ pub struct TurnSubagents {
     pub delegation: Delegation,
     /// The profile of the thread, when it is a native subagent.
     profile: Option<String>,
+    /// The parent of the thread, when it is a native subagent, which its hooks name apart from
+    /// its own session (L118).
+    parent: Option<ThreadId>,
     /// The catalog of the `profile` parameter of `spawn_subthread`.
     catalog: String,
 }
@@ -114,6 +117,7 @@ impl TurnSubagents {
         Ok(Self {
             delegation: Delegation::read(settings)?,
             profile: child.map(|child| child.profile.clone()),
+            parent: child.map(|child| child.parent),
             catalog: Profiles::read(settings).unwrap_or_default().catalog(),
         })
     }
@@ -123,7 +127,16 @@ impl TurnSubagents {
     pub fn profile(&self) -> Option<&str> {
         self.profile.as_deref()
     }
+
+    /// The parent of the thread when it is a native subagent.
+    pub const fn parent(&self) -> Option<ThreadId> {
+        self.parent
+    }
 }
+
+/// The field of the hook input with the session of a native child's parent (L118): the child's
+/// hooks have their own `session_id` and `transcript_path`, as each thread is a session (I08).
+pub const PARENT_SESSION_FIELD: &str = "trama_parent_session_id";
 
 /// The native child identity used by `SubagentStart` and `SubagentStop` (L110).
 pub fn agent_fields(thread: ThreadId, profile: &str) -> Map<String, Value> {

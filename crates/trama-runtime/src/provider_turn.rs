@@ -154,7 +154,7 @@ async fn rounds(
         Ok(model) => model,
         Err(failure) => {
             let state = round::final_state(Outcome::Failed(failure));
-            return close(&inner, &turn, None, state, None, &cancel).await;
+            return close(&inner, &turn, None, state, None, None).await;
         }
     };
     let begun = TurnStart {
@@ -766,32 +766,33 @@ async fn closing(
     usage: Option<TokenUsage>,
 ) -> Result<TurnOutcome, RuntimeError> {
     machine::record(context, None).await?;
-    close(
-        &context.inner,
-        &context.turn,
-        reply,
-        state,
-        usage,
-        &context.cancel,
-    )
-    .await
+    // Only a native child's Stop decides its report to the parent (L123): elsewhere a reply that
+    // completed is kept as completed.
+    let stop = context
+        .subagents
+        .profile()
+        .is_some()
+        .then_some(&context.cancel);
+    close(&context.inner, &context.turn, reply, state, usage, stop).await
 }
 
-/// Fecha o turno: a resposta final, o estado e o uso de todas as rodadas numa transação só.
+/// Fecha o turno: a resposta final, o estado e o uso de todas as rodadas numa transação só. With
+/// `stop`, a turn that completed after that cancellation fired is recorded cancelled.
 async fn close(
     inner: &Inner,
     turn: &Turn,
     reply: Option<TurnReply>,
     state: TurnState,
     usage: Option<TokenUsage>,
-    cancel: &CancellationToken,
+    stop: Option<&CancellationToken>,
 ) -> Result<TurnOutcome, RuntimeError> {
     let id = turn.id;
-    let cancel = cancel.clone();
+    let stop = stop.cloned();
     let closed = inner
         .db
         .write(turn.thread_id, move |db, version| {
-            let state = if cancel.is_cancelled() && matches!(state, TurnState::Completed { .. }) {
+            let stopped = stop.as_ref().is_some_and(CancellationToken::is_cancelled);
+            let state = if stopped && matches!(state, TurnState::Completed { .. }) {
                 TurnState::Cancelled
             } else {
                 state.clone()

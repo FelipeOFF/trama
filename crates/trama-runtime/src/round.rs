@@ -159,7 +159,12 @@ impl TurnContext {
             self.events.clone(),
             Arc::clone(&self.hook_warnings),
         )
-        .map(|hooks| hooks.with_mcp(self.mcp.clone()).with_model(&model))
+        .map(|hooks| {
+            hooks
+                .with_mcp(self.mcp.clone())
+                .with_model(&model)
+                .in_child_of(self.subagents.parent())
+        })
     }
 
     /// A rodada em curso no registro de uso.
