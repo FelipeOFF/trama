@@ -84,6 +84,9 @@ pub async fn run(
         .as_ref()
         .is_ok_and(|outcome| outcome.turn.state != trama_core::TurnState::Cancelled);
     ended.inner.terminals.turn_finished(current.0, first, wake);
+    // The prompts a native child's turn left wait for a slot in the queue, which this runtime
+    // claims (#189).
+    ended.drive_subagents();
     outcome
 }
 

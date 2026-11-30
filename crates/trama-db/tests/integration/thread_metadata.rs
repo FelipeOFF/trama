@@ -214,6 +214,8 @@ fn upgrading_from_version_sixteen_keeps_the_titles_and_starts_without_metadata()
          ALTER TABLE turns DROP COLUMN native_report_pending;
          ALTER TABLE turns DROP COLUMN native_stop_by_agent;
          ALTER TABLE queued_messages DROP COLUMN native_report_pending;
+         DROP TABLE subagent_queue_parents;
+         DROP TABLE subagent_queue;
          DELETE FROM schema_migrations WHERE version > 16;
          PRAGMA user_version = 16;",
     )

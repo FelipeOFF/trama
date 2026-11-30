@@ -142,6 +142,8 @@ pub struct Inner {
     pub(crate) native_started: crate::subagents::Started,
     /// The native subagents waiting for a slot of the limits (#186, L104).
     pub(crate) subagent_queue: crate::subagent_queue::Queue,
+    /// Which native subagents the runtime watches (#189).
+    pub(crate) subagent_watch: crate::subagent_queue::Watch,
 }
 
 /// A [`Runtime`] that does not keep it open: its background tasks end with the last clone.
@@ -310,11 +312,15 @@ impl Runtime {
                 woken: crate::agent_terminals::WokenTurns::default(),
                 native_started: crate::subagents::Started::default(),
                 subagent_queue: crate::subagent_queue::Queue::default(),
+                subagent_watch: options.subagent_watch,
             }),
         };
 
         if runtime.inner.background_terminals {
             crate::agent_terminals::listen(&runtime);
+        }
+        if runtime.inner.subagent_watch == crate::subagent_queue::Watch::Instance {
+            runtime.drive_subagents();
         }
         Ok(runtime)
     }
@@ -785,6 +791,9 @@ impl Runtime {
     async fn recovered(&self, found: &Found, events: &mpsc::UnboundedSender<crate::TurnEvent>) {
         if let Some(turn) = &found.recovered {
             turn_end::expired(&self.inner, turn, events.clone()).await;
+            // A native child's turn owes its parent the report, and its prompts left wait for a
+            // slot (#189).
+            self.report_recovered(turn.clone());
         }
     }
 
@@ -845,7 +854,7 @@ impl Runtime {
     /// Escolhe o modelo do turno e o prepara: o provider com o modelo do catálogo, ou o agente
     /// externo, o Claude Agent ou um declarado nas settings, de pé com o modelo entre os que ele
     /// oferece.
-    async fn prepare(
+    pub(crate) async fn prepare(
         &self,
         (checkout_root, workspace_root): (PathBuf, Option<PathBuf>),
         thread_model: Option<ModelRef>,
@@ -1256,8 +1265,8 @@ impl Runtime {
         let Some((submitted, deferred)) = delivered else {
             return Ok(None);
         };
-        if let Some(parent) = deferred {
-            self.queue_subagent_resume(thread, parent, root.map(Path::to_path_buf));
+        if deferred.is_some() {
+            self.drive_subagents();
         }
         Ok(Some(submitted))
     }
@@ -1614,18 +1623,24 @@ impl Runtime {
                 Ok(Ok((submitted, deferred)))
             })
             .await??;
-        if let Some(parent) = deferred {
-            self.queue_subagent_resume(thread, parent, settings_root);
+        if deferred.is_some() {
+            self.drive_subagents();
         }
         Ok(submitted)
     }
 
+    /// Opens the turn of the prompts waiting in a native child's queue, in a slot of the limits,
+    /// and runs it here; `None` when nothing waits any more. A start that opened the turn and
+    /// could not run it says which turn it opened.
     pub(crate) async fn resume_subagent_turn(
         &self,
         child: ThreadId,
         parent: ThreadId,
-    ) -> Result<Option<TurnHandle>, RuntimeError> {
-        let found = self.find(child, false).await?;
+    ) -> Result<Option<TurnHandle>, (RuntimeError, Option<TurnId>)> {
+        let found = self
+            .find(child, false)
+            .await
+            .map_err(|error| (error, None))?;
         let inner = Arc::clone(&self.inner);
         let root = found.place.1.clone();
         let resumed = self
@@ -1642,15 +1657,30 @@ impl Runtime {
                     limits,
                 )?))
             })
-            .await??;
+            .await
+            .and_then(|resumed| resumed)
+            .map_err(|error| (error, None))?;
         match resumed {
             NativeResume::Started(turn) => {
-                let prepared = self.prepare_adopted(&turn, found.place).await?;
+                let prepared = self
+                    .prepare_adopted(&turn, found.place)
+                    .await
+                    .map_err(|error| (error, Some(turn.id)))?;
                 Ok(Some(self.spawn(*turn, prepared)))
             }
-            NativeResume::Full => Err(RuntimeError::SubagentSlotsFull),
+            NativeResume::Full => Err((RuntimeError::SubagentSlotsFull, None)),
             NativeResume::Taken => Ok(None),
         }
+    }
+
+    /// The model of a native child's first task that another process queued, prepared here.
+    pub(crate) async fn prepare_model(
+        &self,
+        thread: ThreadId,
+        model: ModelRef,
+    ) -> Result<(ModelRef, Prepared), RuntimeError> {
+        let found = self.find(thread, false).await?;
+        self.prepare(found.place, Some(model), None).await
     }
 
     /// Prepara o modelo de um turno assumido com a reserva segurada: a preparação pode levar mais
@@ -1818,12 +1848,6 @@ pub struct PreparedPrompt {
     named: Option<String>,
     mode: Option<crate::CheckoutMode>,
     redactions: trama_core::Redactions,
-}
-
-impl PreparedPrompt {
-    pub(crate) const fn model(&self) -> &ModelRef {
-        &self.model
-    }
 }
 
 /// Where the thread works: its checkout, the root of its workspace and whether its first turn

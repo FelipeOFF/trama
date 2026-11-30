@@ -270,7 +270,20 @@ fn a_follow_up_queued_after_the_last_round_reports_from_the_next_turn() {
     env.db
         .close_turn(first.id, None, TurnState::Cancelled, None, version)
         .unwrap();
-    let second = env.db.open_turn(child.id).unwrap().unwrap();
+    // Every turn of a native child waits for a slot (#189): the follow-up waits in the queue.
+    assert_eq!(env.db.open_turn(child.id).unwrap(), None);
+    let queued = env.db.subagent_queue().unwrap();
+    assert_eq!(queued.len(), 1);
+    assert_eq!((queued[0].child, queued[0].task.as_ref()), (child.id, None));
+    let version = env.version(&child);
+    let NativeResume::Started(second) = env
+        .db
+        .resume_queued_subagent((child.id, parent.id), (version, owner), LIMITS)
+        .unwrap()
+    else {
+        panic!("the follow-up takes the free slot");
+    };
+    assert!(env.db.subagent_queue().unwrap().is_empty());
 
     assert_eq!(env.db.native_report_parent(first.id).unwrap(), None);
     assert_eq!(
@@ -358,7 +371,9 @@ fn the_migration_keeps_a_first_turn_report_pending() {
          DROP INDEX thread_children_native_start_stops;
          ALTER TABLE thread_children DROP COLUMN native_start_stop_by_agent;
          ALTER TABLE thread_children ADD COLUMN report_pending INTEGER NOT NULL DEFAULT 0;
-         DELETE FROM schema_migrations WHERE version = 63;
+         DROP TABLE subagent_queue_parents;
+         DROP TABLE subagent_queue;
+         DELETE FROM schema_migrations WHERE version >= 63;
          PRAGMA user_version = 62;",
     )
     .unwrap();
@@ -403,6 +418,8 @@ fn the_migration_keeps_the_children_of_the_external_agent() {
              ALTER TABLE turns DROP COLUMN native_report_pending;
              ALTER TABLE turns DROP COLUMN native_stop_by_agent;
              ALTER TABLE queued_messages DROP COLUMN native_report_pending;
+             DROP TABLE subagent_queue_parents;
+             DROP TABLE subagent_queue;
              DELETE FROM schema_migrations WHERE version >= 61;
              PRAGMA user_version = 60;",
         )

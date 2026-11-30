@@ -130,6 +130,15 @@ pub fn enqueue(
     })
 }
 
+/// Whether the thread has messages waiting in its queue.
+pub fn has_queue(tx: &Transaction<'_>, thread: ThreadId) -> Result<bool, DbError> {
+    Ok(tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM queued_messages WHERE thread_id = ?1)",
+        [thread.as_bytes()],
+        |row| row.get(0),
+    )?)
+}
+
 /// Tira todas as mensagens da fila da thread e devolve o conteúdo delas, na ordem da fila.
 pub fn take_queue(
     tx: &Transaction<'_>,

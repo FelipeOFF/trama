@@ -76,6 +76,7 @@ mod native_subagent_control;
 mod native_subagent_hooks;
 mod native_subagent_limits;
 mod native_subagent_profiles;
+mod native_subagent_recovery;
 mod native_subagents;
 mod nested_instructions;
 mod new_thread_in;

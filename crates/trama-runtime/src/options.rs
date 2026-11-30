@@ -111,6 +111,8 @@ pub struct Options {
     pub(crate) pty_host: Arc<dyn crate::PtyHost>,
     /// Whether the agent can run commands in the background (#175).
     pub(crate) background_terminals: bool,
+    /// Which native subagents the runtime watches (#189).
+    pub(crate) subagent_watch: crate::subagent_queue::Watch,
 }
 
 impl Default for Options {
@@ -138,6 +140,7 @@ impl Default for Options {
             inbox_page: crate::inbox::INBOX_PAGE,
             pty_host: Arc::new(crate::LocalPty),
             background_terminals: false,
+            subagent_watch: crate::subagent_queue::Watch::Own,
         }
     }
 }
@@ -271,6 +274,21 @@ impl Options {
     #[must_use]
     pub const fn with_background_terminals(mut self, on: bool) -> Self {
         self.background_terminals = on;
+        self
+    }
+
+    /// Watches the native subagents of the whole instance while the runtime lives (#189, L113),
+    /// for a runtime that runs turns, as the app's and the `trama run`'s: it admits the children
+    /// that a process that went down left queued, delivers the reports it left pending and closes
+    /// the turns it left open, from the moment the runtime opens. Without it, the runtime admits
+    /// only while children it queued wait.
+    #[must_use]
+    pub const fn with_subagent_recovery(mut self, on: bool) -> Self {
+        self.subagent_watch = if on {
+            crate::subagent_queue::Watch::Instance
+        } else {
+            crate::subagent_queue::Watch::Own
+        };
         self
     }
 

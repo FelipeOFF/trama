@@ -269,10 +269,11 @@ impl Spawned {
 
 pub use trama_db::NativeSubagent;
 
-/// The native subagents this runtime started, by parent, for [`Runtime::wait_subagents`].
+/// The native subagents this runtime started or took over from a process that went down, with
+/// their parents, for [`Runtime::wait_subagents`].
 #[derive(Debug, Default)]
 pub struct Started {
-    children: Mutex<HashMap<ThreadId, (ThreadId, bool)>>,
+    children: Mutex<HashMap<ThreadId, ThreadId>>,
     resumes: Mutex<HashSet<ThreadId>>,
     wakes: Mutex<HashMap<TurnId, ThreadId>>,
     finished: Notify,
@@ -283,16 +284,17 @@ impl Started {
         self.children
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(child, (parent, true));
+            .insert(child, parent);
     }
 
+    /// Tells [`Runtime::wait_subagents`] that work of the child ended here; the database says
+    /// whether the child still owes its parent anything.
     pub(crate) fn finish(&self, child: ThreadId) {
         let tracked = self
             .children
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get_mut(&child)
-            .is_some_and(|(_, pending)| std::mem::replace(pending, false));
+            .contains_key(&child);
         if self.remove_resume(child) || tracked {
             self.finished.notify_waiters();
         }
@@ -350,12 +352,12 @@ impl Started {
                 .is_empty()
     }
 
-    fn all(&self) -> Vec<(ThreadId, bool)> {
+    fn all(&self) -> Vec<(ThreadId, ThreadId)> {
         self.children
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .values()
-            .copied()
+            .iter()
+            .map(|(child, parent)| (*child, *parent))
             .collect()
     }
 
@@ -365,7 +367,7 @@ impl Started {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
-            .flat_map(|(child, (parent, _))| [*child, *parent])
+            .flat_map(|(child, parent)| [*child, *parent])
             .collect();
         threads.extend(
             self.resumes
@@ -452,7 +454,6 @@ impl Runtime {
         let inner = Arc::clone(&self.inner);
         let title = request.title.clone();
         let (id, shared) = (profile.id.clone(), profile.shared());
-        let settings_root = root.clone();
         let (child, source) = self
             .inner
             .db
@@ -483,18 +484,7 @@ impl Runtime {
             self.isolate_child(&child, source).await
         };
         let started = match isolated {
-            Ok(()) => {
-                self.enqueue_subagent(crate::subagent_queue::Waiting {
-                    child: child.id,
-                    parent,
-                    task: Some(crate::subagent_queue::DelegatedTask::New {
-                        prompt: request.prompt,
-                        model: Box::new(model),
-                    }),
-                    root: settings_root,
-                })
-                .await
-            }
+            Ok(()) => self.enqueue_subagent(child.id, request.prompt, model).await,
             Err(reason) => Err(reason),
         };
         let queued = matches!(started, Ok(false));
@@ -597,25 +587,34 @@ impl Runtime {
         }
     }
 
-    /// Waits until the native subagents this runtime started have ended the work their parents
-    /// asked for, and the parents have no turn open, as the one a report opens: what `trama run`
-    /// waits for before it leaves.
+    /// Waits until the native subagents this runtime started, or took over from a process that
+    /// went down, have ended the work their parents asked for, and the parents have no turn
+    /// open, as the one a report opens: what `trama run` waits for before it leaves. The
+    /// database says what a child still owes, whichever process ended its work (#189), and the
+    /// children this runtime queued are admitted meanwhile.
     pub async fn wait_subagents(&self) {
         let mut events = self.inner.events.subscribe();
         loop {
             let finished = self.inner.native_started.finished.notified();
             let started = self.inner.native_started.all();
             let pending_turns = self.inner.native_started.has_pending_turns();
-            if started.is_empty() && !pending_turns {
-                return;
-            }
+            let owner = self.inner.owner;
             let busy = pending_turns
                 || matches!(
                     self.inner
                         .db
                         .run(move |db| {
-                            for (parent, pending) in &started {
-                                if *pending || db.open_turn(*parent)?.is_some() {
+                            if db
+                                .subagent_queue()?
+                                .iter()
+                                .any(|waiting| waiting.owner == Some(owner))
+                            {
+                                return Ok(true);
+                            }
+                            for (child, parent) in &started {
+                                if db.native_work_pending(*child)?
+                                    || db.open_turn(*parent)?.is_some()
+                                {
                                     return Ok(true);
                                 }
                             }
@@ -627,6 +626,7 @@ impl Runtime {
             if !busy {
                 return;
             }
+            self.drive_subagents();
             tokio::select! {
                 () = finished => {}
                 () = tokio::time::sleep(crate::subagent_queue::RECHECK) => {}

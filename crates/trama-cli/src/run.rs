@@ -154,7 +154,11 @@ async fn execute(
     }
     // Running alone, the CLI still shows its open requests in the app, for the app to answer them
     // too (#138).
-    let mut options = Options::default().with_requests_to_app(true);
+    // A run that owns its runtime also resumes the native subagents a process that went down
+    // left (#189), and waits for them as for its own.
+    let mut options = Options::default()
+        .with_requests_to_app(true)
+        .with_subagent_recovery(true);
     if args.sandbox {
         options = options.with_setting(SANDBOX_SETTING, true);
     }

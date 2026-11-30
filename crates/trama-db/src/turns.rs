@@ -509,6 +509,39 @@ fn clear_queued_native_stop(tx: &Transaction<'_>, thread: ThreadId) -> Result<()
     Ok(())
 }
 
+/// Opens a native child's first turn with its task, reserved for `owner`, owing its parent the
+/// report and with any stop requested while it waited.
+fn open_native_task(
+    tx: &Transaction<'_>,
+    child: ThreadId,
+    content: Vec<ContentBlock>,
+    model: &ModelRef,
+    (expected, owner, now): (MutationVersion, LeaseOwnerId, Timestamp),
+) -> Result<Submitted, DbError> {
+    let current = load_thread(tx, child)?;
+    ensure_accepts_prompt(tx, &current)?;
+    claim_version(tx, child, expected, now)?;
+    // The first assignment precedes messages queued while the child waited.
+    let (turn, mut messages) = open_turn_with(tx, child, model, &[content], now)?;
+    let message = messages
+        .pop()
+        .ok_or_else(|| unknown("messages", "the task has no prompt"))?;
+    write_lease(tx, turn.id, owner, after(now, UNCLAIMED_LEASE))?;
+    expect_native_report(tx, turn.id)?;
+    // A stop can arrive after the scheduler inspected the queue, before this transaction.
+    tx.execute(
+        "UPDATE turns SET native_stop_by_agent = (
+            SELECT native_start_stop_by_agent FROM thread_children WHERE thread_id = ?1
+         ) WHERE id = ?2",
+        params![child.as_bytes(), turn.id.as_bytes()],
+    )?;
+    clear_queued_native_stop(tx, child)?;
+    Ok(Submitted::Started {
+        turn: Box::new(turn),
+        message: Box::new(message),
+    })
+}
+
 struct NativePromptWrite {
     thread: ThreadId,
     content: Vec<ContentBlock>,
@@ -518,12 +551,16 @@ struct NativePromptWrite {
 }
 
 impl NativePromptWrite {
+    /// Leaves the prompt in the child's queue when it cannot open the child's turn now: the
+    /// child has no first turn yet, or a slot of the limits is not free for it, as when the
+    /// running children fill a limit or other children wait in the queue before it (L113). A
+    /// deferred prompt queues the child for a slot, claimed by `owner`.
     fn defer(
         &self,
         tx: &Transaction<'_>,
         parent: ThreadId,
         limits: SubagentLimits,
-        agent_message: bool,
+        (agent_message, owner): (bool, LeaseOwnerId),
     ) -> Result<Option<NativePrompt>, DbError> {
         if open_turn_id(tx, self.thread)?.is_some() {
             return Ok(None);
@@ -537,8 +574,18 @@ impl NativePromptWrite {
                 Ok(Some(NativePrompt::FirstTaskPending))
             };
         }
-        if !crate::children::running_subagents(tx, self.now)?.admits(parent, limits) {
-            return Ok(Some(NativePrompt::Deferred(self.enqueue(tx)?)));
+        if !crate::children::running_subagents(tx, self.now)?.admits(parent, limits)
+            || crate::subagent_queue::others_waiting(tx, self.thread)?
+        {
+            let message = self.enqueue(tx)?;
+            crate::subagent_queue::queue_in(
+                tx,
+                (self.thread, parent),
+                None,
+                Some((owner, after(self.now, UNCLAIMED_LEASE))),
+                self.now,
+            )?;
+            return Ok(Some(NativePrompt::Deferred(message)));
         }
         Ok(None)
     }
@@ -812,6 +859,19 @@ pub fn has_turns(tx: &Transaction<'_>, thread: ThreadId) -> Result<bool, DbError
     )?)
 }
 
+/// The thread's last turn, if it has one.
+fn last_turn_id(tx: &Transaction<'_>, thread: ThreadId) -> Result<Option<TurnId>, DbError> {
+    tx.query_row(
+        "SELECT id FROM turns WHERE thread_id = ?1 ORDER BY turn_index DESC LIMIT 1",
+        [thread.as_bytes()],
+        |row| row.get::<_, Vec<u8>>(0),
+    )
+    .optional()?
+    .map(|id| TurnId::from_bytes(&id))
+    .transpose()
+    .map_err(DbError::from)
+}
+
 fn open_resumed_subagent(
     tx: &Transaction<'_>,
     thread: ThreadId,
@@ -821,6 +881,7 @@ fn open_resumed_subagent(
     ensure_accepts_prompt(tx, &load_thread(tx, thread)?)?;
     let cited = crate::turn_environments::queued_environments(tx, thread)?;
     let (queue, report) = take_queue(tx, thread)?;
+    crate::subagent_queue::settle_in(tx, thread, !queue.is_empty())?;
     if queue.is_empty() {
         return Ok(NativeResume::Taken);
     }
@@ -968,6 +1029,9 @@ fn open_queued_turn(tx: &Transaction<'_>, ended: &Turn, now: Timestamp) -> Resul
     if prompt_refusal(tx, &load_thread(tx, ended.thread_id)?)?.is_some() {
         return Ok(());
     }
+    if queue_native_follow_up(tx, ended, now)? {
+        return Ok(());
+    }
     let cited = crate::turn_environments::queued_environments(tx, ended.thread_id)?;
     let (queue, report) = take_queue(tx, ended.thread_id)?;
     if !queue.is_empty() {
@@ -981,6 +1045,57 @@ fn open_queued_turn(tx: &Transaction<'_>, ended: &Turn, now: Timestamp) -> Resul
         pass_lease(tx, ended.id, opened.id, now)?;
     }
     Ok(())
+}
+
+/// Every turn of a native child waits for a slot (#189): the prompts its ended turn left wait in
+/// the queue of the instance instead of opening the next turn. Returns whether the thread is a
+/// native child.
+fn queue_native_follow_up(
+    tx: &Transaction<'_>,
+    ended: &Turn,
+    now: Timestamp,
+) -> Result<bool, DbError> {
+    let Some(parent) = crate::children::native_parent(tx, ended.thread_id)? else {
+        return Ok(false);
+    };
+    if crate::queue::has_queue(tx, ended.thread_id)? {
+        crate::subagent_queue::queue_resume_in(tx, (ended.thread_id, parent), ended.id, now)?;
+    }
+    Ok(true)
+}
+
+/// The parent of `thread` when a report must wait to wake it: `thread` is a native child with no
+/// open turn, and the running children fill a limit or other children wait before it (L113).
+fn report_deferral(
+    tx: &Transaction<'_>,
+    thread: ThreadId,
+    limits: Option<(ThreadId, SubagentLimits)>,
+    now: Timestamp,
+) -> Result<Option<ThreadId>, DbError> {
+    let Some((grandparent, limits)) = limits else {
+        return Ok(None);
+    };
+    if open_turn_id(tx, thread)?.is_some() {
+        return Ok(None);
+    }
+    let full = !crate::children::running_subagents(tx, now)?.admits(grandparent, limits)
+        || crate::subagent_queue::others_waiting(tx, thread)?;
+    Ok(full.then_some(grandparent))
+}
+
+/// Claims the report of the child's finished turn for `parent`; `false` when it was delivered.
+fn claim_native_report(
+    tx: &Transaction<'_>,
+    parent: ThreadId,
+    child_turn: TurnId,
+) -> Result<bool, DbError> {
+    Ok(tx.execute(
+        "UPDATE turns SET native_report_pending = 0
+         WHERE id = ?1 AND native_report_pending = 1 AND finished_at IS NOT NULL
+           AND EXISTS (SELECT 1 FROM thread_children
+                       WHERE thread_id = turns.thread_id AND parent_thread_id = ?2)",
+        params![child_turn.as_bytes(), parent.as_bytes()],
+    )? > 0)
 }
 
 /// Records that this native subagent turn owes a report to its parent.
@@ -1123,7 +1238,7 @@ impl Db {
                 report: sender == Some(parent),
                 now: clock.now(),
             };
-            if let Some(deferred) = input.defer(tx, parent, limits, sender.is_some())? {
+            if let Some(deferred) = input.defer(tx, parent, limits, (sender.is_some(), owner))? {
                 return Ok(deferred);
             }
             input.submit(tx, model, owner).map(NativePrompt::Submitted)
@@ -1138,29 +1253,19 @@ impl Db {
         limits: SubagentLimits,
     ) -> Result<NativeResume, DbError> {
         self.write(|tx, clock| {
-            if open_turn_id(tx, thread)?.is_some() {
-                return Ok(NativeResume::Taken);
-            }
-            let Some(previous) = tx
-                .query_row(
-                    "SELECT id FROM turns WHERE thread_id = ?1 ORDER BY turn_index DESC LIMIT 1",
-                    [thread.as_bytes()],
-                    |row| row.get::<_, Vec<u8>>(0),
-                )
-                .optional()?
-            else {
+            let previous = match open_turn_id(tx, thread)? {
+                Some(_) => None,
+                None => last_turn_id(tx, thread)?,
+            };
+            let Some(previous) = previous else {
+                crate::subagent_queue::drop_in(tx, thread)?;
                 return Ok(NativeResume::Taken);
             };
             let now = clock.now();
             if !crate::children::running_subagents(tx, now)?.admits(parent, limits) {
                 return Ok(NativeResume::Full);
             }
-            open_resumed_subagent(
-                tx,
-                thread,
-                TurnId::from_bytes(&previous)?,
-                (expected, owner, now),
-            )
+            open_resumed_subagent(tx, thread, previous, (expected, owner, now))
         })
     }
 
@@ -1188,31 +1293,22 @@ impl Db {
     ) -> Result<Option<(Submitted, bool)>, DbError> {
         let content = self.redacted(content);
         self.write(|tx, clock| {
-            let claimed = tx.execute(
-                "UPDATE turns SET native_report_pending = 0
-                 WHERE id = ?1 AND native_report_pending = 1 AND finished_at IS NOT NULL
-                   AND EXISTS (SELECT 1 FROM thread_children
-                               WHERE thread_id = turns.thread_id AND parent_thread_id = ?2)",
-                params![child_turn.as_bytes(), parent.as_bytes()],
-            )?;
-            if claimed == 0 {
+            if !claim_native_report(tx, parent, child_turn)? {
                 return Ok(None);
             }
             let now = clock.now();
-            let deferred = match limits {
-                Some((grandparent, limits)) if open_turn_id(tx, parent)?.is_none() => {
-                    !crate::children::running_subagents(tx, now)?.admits(grandparent, limits)
-                }
-                _ => false,
-            };
-            let wake = wake.filter(|_| !deferred);
-            let submitted = if let Some((model, owner)) = wake {
+            let deferred = report_deferral(tx, parent, limits, now)?;
+            let claim = wake.map(|(_, owner)| (owner, after(now, UNCLAIMED_LEASE)));
+            let submitted = if let Some((model, owner)) = wake.filter(|_| deferred.is_none()) {
                 submit_in(tx, parent, content, model, expected, Some(owner), now)?
             } else {
                 claim_version(tx, parent, expected, now)?;
                 Submitted::Queued(enqueue(tx, parent, &content, now)?)
             };
-            Ok(Some((submitted, deferred)))
+            if let Some(grandparent) = deferred {
+                crate::subagent_queue::queue_in(tx, (parent, grandparent), None, claim, now)?;
+            }
+            Ok(Some((submitted, deferred.is_some())))
         })
     }
 
@@ -1234,35 +1330,16 @@ impl Db {
                 return Ok(NativeTask::Taken);
             };
             if has_turns(tx, child)? {
+                crate::subagent_queue::drop_in(tx, child)?;
                 return Ok(NativeTask::Taken);
             }
             let now = clock.now();
             if !crate::children::running_subagents(tx, now)?.admits(parent, limits) {
                 return Ok(NativeTask::Full);
             }
-            let current = load_thread(tx, child)?;
-            ensure_accepts_prompt(tx, &current)?;
-            claim_version(tx, child, expected, now)?;
-            // The first assignment precedes messages queued while the child waited.
-            let (turn, mut messages) = open_turn_with(tx, child, model, &[content], now)?;
-            let message = messages
-                .pop()
-                .ok_or_else(|| unknown("messages", "the task has no prompt"))?;
-            write_lease(tx, turn.id, owner, after(now, UNCLAIMED_LEASE))?;
-            expect_native_report(tx, turn.id)?;
-            // A stop can arrive after the scheduler inspected the queue, before this transaction.
-            tx.execute(
-                "UPDATE turns SET native_stop_by_agent = (
-                    SELECT native_start_stop_by_agent FROM thread_children WHERE thread_id = ?1
-                 ) WHERE id = ?2",
-                params![child.as_bytes(), turn.id.as_bytes()],
-            )?;
-            clear_queued_native_stop(tx, child)?;
-            let submitted = Submitted::Started {
-                turn: Box::new(turn),
-                message: Box::new(message),
-            };
-            Ok(NativeTask::Submitted(submitted))
+            crate::subagent_queue::take_in(tx, child)?;
+            open_native_task(tx, child, content, model, (expected, owner, now))
+                .map(NativeTask::Submitted)
         })
     }
 
@@ -1312,6 +1389,7 @@ impl Db {
             let (turn, _) = open_turn_with(tx, child, model, &[], now)?;
             set_turn_state(tx, turn.id, state, None, now)?;
             clear_queued_native_stop(tx, child)?;
+            crate::subagent_queue::drop_in(tx, child)?;
             if report_pending {
                 expect_native_report(tx, turn.id)?;
             }

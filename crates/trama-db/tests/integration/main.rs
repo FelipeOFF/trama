@@ -32,6 +32,7 @@ mod repository_search;
 mod send_now;
 mod sessions;
 mod skill_invocations;
+mod subagent_queue;
 mod sync;
 mod thread_compactions;
 mod thread_metadata;
