@@ -190,7 +190,7 @@ const NOT_CHAT: [&str; 8] = [
 ];
 
 /// Se o modelo conversa, pelo id dele.
-fn chats(id: &str) -> bool {
+pub fn chats(id: &str) -> bool {
     !NOT_CHAT.iter().any(|mark| id.contains(mark))
 }
 

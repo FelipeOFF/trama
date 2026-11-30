@@ -9,10 +9,12 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 use trama_core::{Effort, ModelRef, ThreadId};
-use trama_llm::ToolDefinition;
+use trama_llm::{Model, ToolDefinition};
 
 use crate::isolation::tool::IsolationAccess;
-use crate::model::ModelSpec;
+use crate::model::{ModelSpec, TurnModel};
+use crate::owner::Prepared;
+use crate::provider_turn::TurnSettings;
 use crate::subagent_profiles::{OVERRIDE_SETTING, Profile};
 use crate::tools::{Tool, ToolContext, ToolFuture, ToolOutput, parse};
 use crate::{Runtime, RuntimeError, Settings};
@@ -130,7 +132,7 @@ impl Runtime {
         requested: Option<&str>,
         profile: &Profile,
         settings: &Settings,
-    ) -> Result<ModelSpec, RuntimeError> {
+    ) -> Result<(ModelRef, Prepared), RuntimeError> {
         let refused = |reason: String| RuntimeError::SubagentRefused { reason };
         let latest = self
             .inner
@@ -140,10 +142,9 @@ impl Runtime {
             .latest_model;
         let allowed = parent_may_choose(settings)?;
         let choice = choose(latest.as_ref(), requested, allowed, profile).map_err(refused)?;
-        let (spec, requested) = match choice {
-            Choice::Parent(spec) => (spec, None),
-            Choice::Requested(spec) => (spec, Some(true)),
-            Choice::Configured(spec) => (spec, Some(false)),
+        let (spec, configured) = match choice {
+            Choice::Parent(spec) | Choice::Requested(spec) => (spec, false),
+            Choice::Configured(spec) => (spec, true),
         };
         if spec.provider == crate::claude_agent::PROVIDER
             || crate::agents::declared(settings, &spec.provider)?.is_some()
@@ -152,40 +153,44 @@ impl Runtime {
                 "a native subthread requires a provider model".to_owned(),
             ));
         }
-        if let Some(requested) = requested {
-            self.check_subagent_model(&spec, requested, settings)
-                .await
-                .map_err(refused)?;
-        }
-        Ok(spec)
+        let prepared = self
+            .prepare_subagent_model(&spec, configured, settings)
+            .await
+            .map_err(refused)?;
+        Ok((
+            spec.model_ref(),
+            Prepared::Provider(Box::new(Ok(prepared)), TurnSettings::read(settings)?),
+        ))
     }
 
-    /// Refuses a model its provider does not list, or an effort the model does not take.
-    async fn check_subagent_model(
+    /// Uses the same catalog entry to validate the selector and run the child's first turn.
+    async fn prepare_subagent_model(
         &self,
         spec: &ModelSpec,
-        requested: bool,
+        configured: bool,
         settings: &Settings,
-    ) -> Result<(), String> {
+    ) -> Result<TurnModel, String> {
         let unavailable = || {
-            if requested {
-                REQUESTED_MODEL_UNAVAILABLE.to_owned()
-            } else {
+            if configured {
                 format!(
                     "subagent model `{}/{}` is unavailable",
                     spec.provider, spec.model
                 )
+            } else {
+                REQUESTED_MODEL_UNAVAILABLE.to_owned()
             }
         };
-        let models = self
+        let provider = self
             .inner
             .providers
-            .chat_models(&spec.provider, settings)
-            .await
+            .build(&spec.provider, settings)
             .map_err(|_| unavailable())?;
-        let model = models
-            .iter()
-            .find(|model| model.id == spec.model)
+        let model = provider
+            .models()
+            .await
+            .map_err(|_| unavailable())?
+            .into_iter()
+            .find(|model| model.id == spec.model && crate::providers::chats(&model.id))
             .ok_or_else(unavailable)?;
         match spec.effort {
             Some(level) if model.efforts.is_empty() => Err(format!(
@@ -204,7 +209,12 @@ impl Runtime {
                     levels.join(", ")
                 ))
             }
-            _ => Ok(()),
+            _ => Ok(TurnModel {
+                provider_id: spec.provider.as_str().into(),
+                provider,
+                model,
+                effort: spec.effort,
+            }),
         }
     }
 
@@ -233,16 +243,19 @@ impl Runtime {
             .chat_models(&current.provider_id, &settings)
             .await
             .map_err(|failure| refused(format!("{LISTING_UNAVAILABLE}: {failure}")))?;
-        let family = models
+        let current_entry = models
             .iter()
             .find(|model| model.id == current.model_id)
-            .and_then(|model| model.line.clone());
+            .ok_or_else(|| refused(LISTING_UNAVAILABLE.to_owned()))?;
+        let family = model_family(&current.provider_id, current_entry).map(str::to_owned);
         let mut listed: Vec<(u8, SubagentModel)> = models
             .into_iter()
             .map(|model| {
                 let rank = if model.id == current.model_id {
                     0
-                } else if family.is_some() && model.line == family {
+                } else if family.is_some()
+                    && model_family(&current.provider_id, &model) == family.as_deref()
+                {
                     1
                 } else {
                     2
@@ -260,6 +273,13 @@ impl Runtime {
         listed.sort_by_key(|(rank, _)| *rank);
         Ok(listed.into_iter().map(|(_, model)| model).collect())
     }
+}
+
+fn model_family<'a>(provider: &str, model: &'a Model) -> Option<&'a str> {
+    if provider == "openrouter" {
+        return model.id.split_once('/').map(|(upstream, _)| upstream);
+    }
+    model.line.as_deref()
 }
 
 /// The tool `list_subagent_models`, offered with `spawn_subthread`.
@@ -404,5 +424,19 @@ mod tests {
     fn a_selector_that_is_not_one_is_refused_with_it() {
         let refused = choose(Some(&parent()), Some("x[effort=huge]"), true, &worker()).unwrap_err();
         assert!(refused.contains("`x[effort=huge]`"), "{refused}");
+    }
+
+    #[test]
+    fn openrouter_groups_models_by_upstream_provider() {
+        let current = Model::new("anthropic/claude-opus-5.5");
+        let same_upstream = Model::new("anthropic/claude-sonnet-5");
+        let other_upstream = Model::new("openai/gpt-6");
+
+        assert_eq!(model_family("openrouter", &current), Some("anthropic"));
+        assert_eq!(
+            model_family("openrouter", &same_upstream),
+            Some("anthropic")
+        );
+        assert_eq!(model_family("openrouter", &other_upstream), Some("openai"));
     }
 }

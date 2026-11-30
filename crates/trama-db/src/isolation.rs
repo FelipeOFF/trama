@@ -438,6 +438,11 @@ impl Db {
             if let CopyTarget::FirstTurn(turn, owner) = target {
                 check_turn_lease(tx, turn, owner, now)?;
             }
+            if crate::children::shared_checkout_working(tx, thread, now)? {
+                return Err(DbError::ThreadRunning {
+                    thread: thread.to_string(),
+                });
+            }
             if matches!(target, CopyTarget::Remount) {
                 crate::threads::claim_version(tx, thread, found.mutation_version, now)?;
                 tx.execute(
@@ -447,10 +452,7 @@ impl Db {
             }
             let now = now.as_millis();
             if let Some(checkout) = works_in {
-                tx.execute(
-                    "UPDATE threads SET checkout_id = ?2 WHERE id = ?1",
-                    params![thread.as_bytes(), checkout.as_bytes()],
-                )?;
+                crate::children::move_checkout(tx, thread, checkout)?;
             }
             tx.execute(
                 "INSERT INTO thread_isolations
@@ -524,6 +526,14 @@ impl Db {
     /// O checkout isolado da thread, vivo ou recolhido, se ela já teve um.
     pub fn isolation(&self, thread: ThreadId) -> Result<Option<Isolation>, DbError> {
         self.read(|tx| isolation_of(tx, thread))
+    }
+
+    /// The live copy the thread works in, including the copy it shares with its parent.
+    pub fn working_isolation(&self, thread: ThreadId) -> Result<Option<Isolation>, DbError> {
+        self.read(|tx| {
+            let owner = crate::children::checkout_owner(tx, thread)?;
+            Ok(isolation_of(tx, owner)?.filter(Isolation::is_live))
+        })
     }
 
     /// The isolated checkouts, live or removed, of the thread and of the threads deleting it
@@ -626,10 +636,7 @@ impl Db {
                 .filter_map(|piece| piece.checkout)
                 .collect();
             if pieces_checkouts.contains(&current) {
-                tx.execute(
-                    "UPDATE threads SET checkout_id = ?2 WHERE id = ?1",
-                    params![thread.as_bytes(), isolation.origin.as_bytes()],
-                )?;
+                crate::children::move_checkout(tx, thread, isolation.origin)?;
             }
             drop_checkouts_in(tx, &pieces_checkouts)?;
             tx.execute(

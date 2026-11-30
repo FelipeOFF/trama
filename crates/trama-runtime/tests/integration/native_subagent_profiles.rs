@@ -7,14 +7,18 @@
 // Assertions and fixture setup fail the test right away.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::fs;
+use std::sync::Arc;
+
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 use trama_core::{Effort, ThreadId};
 use trama_runtime::{
     LIST_SUBAGENT_MODELS, Prompt, REQUESTED_MODEL_UNAVAILABLE, RuntimeError, SpawnRequest,
 };
 
 use crate::common::anthropic::{listed, listed_thinking, listing};
-use crate::common::{system_text, wait_until};
+use crate::common::{Reply, finish, system_text, wait_until};
 use crate::isolation::{Scene, done, isolated, tool_call};
 use crate::native_subagents::{
     CHILD_ANSWER, answer, last_result, offered, reports, requests, rows, scene, spawn, spawn_result,
@@ -40,6 +44,20 @@ fn child_request(scene: &Scene, parent: ThreadId) -> Value {
         .map(crate::common::Recorded::json)
         .find(|body| system_text(body).is_some_and(|text| text.contains(&marker)))
         .expect("the child sent a request")
+}
+
+fn reply_to_child(scene: &Scene, first: Reply) {
+    scene.server.side(
+        |request| {
+            crate::native_subagents::is_child(request)
+                && !crate::common::server::is_title_request(request)
+        },
+        answer(CHILD_ANSWER),
+    );
+    scene
+        .server
+        .always("POST", "/v1/messages", answer(CHILD_ANSWER));
+    scene.server.side_reply(first);
 }
 
 /// A parent that spawned one child with the profile and got its report: the scene, the parent,
@@ -137,6 +155,132 @@ async fn the_scout_of_an_isolated_parent_works_in_the_parents_copy() {
         scene.env.runtime.thread_isolation(child).await.unwrap(),
         None
     );
+
+    let error = scene.env.runtime.isolate_thread(child).await.unwrap_err();
+    assert!(matches!(error, RuntimeError::IsolationRefused { .. }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shared_child_follows_the_parents_remounted_checkout() {
+    let (scene, parent, child, _) = delegated(isolated(), "scout").await;
+    let runtime = &scene.env.runtime;
+    wait_until("the parent's report turn finishing", async || {
+        let transcript = runtime.transcript(parent).await.ok()?;
+        transcript.turns.last()?.turn.state.is_final().then_some(())
+    })
+    .await;
+    runtime.archive_thread(parent).await.unwrap();
+    runtime.unarchive_thread(parent).await.unwrap();
+
+    let copy = runtime.thread_isolation(parent).await.unwrap().unwrap();
+    assert!(copy.is_live());
+    let threads = rows(&scene).await;
+    let checkout = |id| {
+        threads
+            .iter()
+            .find(|row| row.thread.id == id)
+            .unwrap()
+            .thread
+            .checkout_id
+    };
+    assert_eq!(checkout(child), checkout(parent));
+    assert!(
+        runtime
+            .prompt_thread(child, Prompt::text("Look again."))
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_parents_checkout_cannot_move_while_a_shared_child_is_using_it() {
+    let (scene, parent) = parent_with(json!({})).await;
+    let runtime = &scene.env.runtime;
+    let release = Arc::new(Notify::new());
+    let mut blocked = answer(CHILD_ANSWER);
+    blocked
+        .body
+        .insert(0, crate::common::server::Piece::Wait(Arc::clone(&release)));
+    reply_to_child(&scene, blocked);
+    let child = runtime
+        .spawn_subagent(parent, SpawnRequest::new("Read").with_profile("scout"))
+        .await
+        .unwrap();
+    assert!(child.start_failed.is_none(), "{child:?}");
+    wait_until("the scout using the checkout", async || {
+        scene
+            .server
+            .side_requests()
+            .iter()
+            .any(crate::native_subagents::is_child)
+            .then_some(())
+    })
+    .await;
+
+    let error = runtime.isolate_thread(parent).await.unwrap_err();
+    assert!(matches!(
+        error,
+        RuntimeError::Db(trama_db::DbError::ThreadRunning { .. })
+    ));
+    assert!(runtime.thread_isolation(parent).await.unwrap().is_none());
+    release.notify_one();
+    reports(&scene, parent).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scout_reads_its_virtual_parents_worktree() {
+    let scene = scene(isolated(), answer(CHILD_ANSWER)).await;
+    let runtime = &scene.env.runtime;
+    let member = fs::canonicalize(scene.project()).unwrap();
+    let workspace = runtime
+        .create_virtual_workspace("virtual", &[("repo".to_owned(), member.clone())])
+        .await
+        .unwrap();
+    scene.server.reply(done());
+    let handle = runtime
+        .start_thread(workspace.opened.checkout.id, Prompt::text("start"))
+        .await
+        .unwrap();
+    let parent = handle.thread();
+    finish(handle).await;
+    runtime.wait_titles().await;
+    let copy = scene.copy(parent).await.join("repo");
+    fs::write(
+        copy.join("only-in-copy.txt"),
+        "found only in parent's worktree",
+    )
+    .unwrap();
+
+    let reading = tool_call("read_file", &json!({ "path": "repo/only-in-copy.txt" }));
+    reply_to_child(&scene, reading);
+    let child = runtime
+        .spawn_subagent(
+            parent,
+            SpawnRequest::new("read")
+                .with_profile("scout")
+                .with_title("Read file"),
+        )
+        .await
+        .unwrap();
+    assert!(child.start_failed.is_none(), "{child:?}");
+    let result = wait_until("the scout's read_file result", async || {
+        scene.server.side_requests().iter().find_map(|request| {
+            let request = request.json();
+            let result = request["messages"]
+                .as_array()?
+                .iter()
+                .filter_map(|message| message["content"].as_array())
+                .flatten()
+                .find(|block| block["type"] == "tool_result")?;
+            result["content"].as_str().map(str::to_owned)
+        })
+    })
+    .await;
+    assert!(
+        result.contains("found only in parent's worktree"),
+        "{result}"
+    );
+    assert!(!member.join("only-in-copy.txt").exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -335,6 +479,36 @@ async fn a_profile_id_that_is_not_one_refuses_the_file() {
     );
 }
 
+#[tokio::test]
+async fn workspace_thinking_can_override_an_instance_profiles_model_effort() {
+    let scene = Scene::new(json!({ "subagents": { "profiles": {
+        "worker": { "overrides": { "anthropic": { "model": "claude-opus-5-5" } } },
+    } } }))
+    .await;
+    let runtime = &scene.env.runtime;
+    let file = scene.project().join(".trama/settings.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(
+        file,
+        json!({ "subagents": { "profiles": {
+        "worker": { "overrides": { "anthropic": { "thinking": "high" } } },
+    } } })
+        .to_string(),
+    )
+    .unwrap();
+    let workspace = runtime
+        .open_workspace(scene.project())
+        .await
+        .unwrap()
+        .opened
+        .workspace
+        .id;
+
+    let check = runtime.check_settings(Some(workspace)).await.unwrap();
+
+    assert!(check.problems.is_empty(), "{:?}", check.problems);
+}
+
 /// The parent's provider lists two Opus models, with effort levels, and a Haiku without them.
 fn models(scene: &Scene) {
     let line = |mut model: Value, line: &str| {
@@ -502,6 +676,49 @@ async fn an_unavailable_model_or_effort_refuses_the_spawn_before_any_child() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_first_child_request_uses_the_effort_from_a_single_catalog_lookup() {
+    let (scene, parent) = parent_with(json!({ "model": "anthropic/claude-opus-5-5" })).await;
+    let runtime = &scene.env.runtime;
+    runtime.wait_titles().await;
+    runtime.wait_turn_summaries().await;
+    models(&scene);
+
+    let release = Arc::new(Notify::new());
+    let mut blocked = answer(CHILD_ANSWER);
+    blocked
+        .body
+        .insert(0, crate::common::server::Piece::Wait(Arc::clone(&release)));
+    reply_to_child(&scene, blocked);
+    let catalog_requests = || {
+        scene
+            .server
+            .fixed_requests()
+            .iter()
+            .filter(|request| request.path.starts_with("/v1/models"))
+            .count()
+    };
+    let before = catalog_requests();
+    let request = requesting("claude-opus-5-5[effort=high]").with_title("Audit retries");
+    let child = runtime.spawn_subagent(parent, request).await.unwrap();
+    assert!(child.start_failed.is_none(), "{child:?}");
+    let first_request = wait_until("the first child request", async || {
+        scene
+            .server
+            .side_requests()
+            .iter()
+            .find(|request| crate::native_subagents::is_child(request))
+            .map(crate::common::Recorded::json)
+    })
+    .await;
+
+    let after = catalog_requests();
+    release.notify_one();
+    assert_eq!(after - before, 1);
+    assert_eq!(first_request["output_config"]["effort"], "high");
+    reports(&scene, parent).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn without_the_parent_override_the_requested_model_is_ignored() {
     let (scene, parent) = parent_with(json!({
         "model": "anthropic/claude-opus-5-5",
@@ -514,6 +731,27 @@ async fn without_the_parent_override_the_requested_model_is_ignored() {
         spawned_model(&scene, parent, requesting("claude-haiku-4-5")).await,
         Ok(("anthropic/claude-opus-5-5".to_owned(), None))
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_the_parents_model_from_the_catalog_refuses_the_spawn_and_the_list() {
+    let (scene, parent) = parent_with(json!({ "model": "anthropic/claude-opus-5-5" })).await;
+    scene.server.always(
+        "GET",
+        "/v1/models",
+        listing(vec![listed("claude-haiku-4-5", 32_000)]),
+    );
+    let runtime = &scene.env.runtime;
+    let error = runtime
+        .spawn_subagent(parent, SpawnRequest::new("Audit."))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, RuntimeError::SubagentRefused { reason } if reason == REQUESTED_MODEL_UNAVAILABLE)
+    );
+    assert!(runtime.native_subagents(parent).await.unwrap().is_empty());
+    let error = runtime.subagent_models(parent).await.unwrap_err();
+    assert!(matches!(error, RuntimeError::SubagentRefused { .. }));
 }
 
 #[tokio::test(flavor = "multi_thread")]

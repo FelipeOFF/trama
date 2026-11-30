@@ -29,7 +29,6 @@ use trama_llm::ToolDefinition;
 use crate::TurnEvent;
 use crate::isolation::tool::IsolationAccess;
 use crate::mention_links::THREAD_LINK;
-use crate::model::ModelSpec;
 use crate::subagent_models::ListSubagentModels;
 use crate::subagent_profiles::{EDITING_TOOLS, Profile, Profiles};
 use crate::tools::{Tool, ToolContext, ToolFuture, ToolOutput, ToolSet, parse};
@@ -343,7 +342,11 @@ impl Runtime {
                 let mother = db.thread(parent)?;
                 let root = db.workspace_root(mother.workspace_id)?;
                 let automatic = crate::compaction::automatic_default(&inner, root.as_deref());
-                let source = db.isolation(parent)?.filter(Isolation::is_live);
+                let source = if shared {
+                    None
+                } else {
+                    db.working_isolation(parent)?
+                };
                 let child = db.create_native_child(
                     parent,
                     &id,
@@ -469,10 +472,12 @@ impl Runtime {
         &self,
         child: ThreadId,
         task: String,
-        model: ModelSpec,
+        model: (trama_core::ModelRef, crate::owner::Prepared),
     ) -> Result<(), String> {
-        let prompt = Prompt::text(task).with_model(model);
-        match self.prompt_native_task(child, prompt).await {
+        match self
+            .prompt_native_task(child, Prompt::text(task), model)
+            .await
+        {
             Ok(Sent::Started(handle)) => {
                 self.inner.woken.start(child, || handle);
                 Ok(())

@@ -919,29 +919,30 @@ impl Runtime {
         thread: ThreadId,
         prompt: Prompt,
     ) -> Result<Sent, RuntimeError> {
-        self.prompt_existing(thread, prompt, false).await
+        self.prompt_existing(thread, prompt, None).await
     }
 
     pub(crate) async fn prompt_native_task(
         &self,
         child: ThreadId,
         prompt: Prompt,
+        model: (ModelRef, Prepared),
     ) -> Result<Sent, RuntimeError> {
-        self.prompt_existing(child, prompt, true).await
+        self.prompt_existing(child, prompt, Some(model)).await
     }
 
     async fn prompt_existing(
         &self,
         thread: ThreadId,
         prompt: Prompt,
-        native_task: bool,
+        native_model: Option<(ModelRef, Prepared)>,
     ) -> Result<Sent, RuntimeError> {
         let found = self.find(thread, true).await?;
         let redactions = refresh_redaction(&self.inner, found.checkout).await?;
         crate::redaction::CURRENT
             .scope(
                 redactions,
-                Box::pin(self.submit_in_checkout(thread, prompt, found, native_task)),
+                Box::pin(self.submit_in_checkout(thread, prompt, found, native_model)),
             )
             .await
     }
@@ -951,7 +952,7 @@ impl Runtime {
         thread: ThreadId,
         prompt: Prompt,
         found: Found,
-        native_task: bool,
+        native_model: Option<(ModelRef, Prepared)>,
     ) -> Result<Sent, RuntimeError> {
         let requested = prompt.model().cloned();
         let mode = prompt.checkout();
@@ -971,9 +972,13 @@ impl Runtime {
             Box::pin(self.preflight(found.checkout, &found.place.0, &attached.environments))
                 .await?;
         notify(&events.0, &checked);
-        let (model, prepared, switched) = self
-            .prompt_model(&found, thread, requested, &events.0)
-            .await?;
+        let native_task = native_model.is_some();
+        let (model, prepared, switched) = if let Some((model, prepared)) = native_model {
+            (model, Some(prepared), Vec::new())
+        } else {
+            self.prompt_model(&found, thread, requested, &events.0)
+                .await?
+        };
         let provider = self.on_provider(&found, prepared.as_ref())?;
         let target = Target {
             thread,

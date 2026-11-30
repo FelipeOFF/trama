@@ -10,8 +10,8 @@ use std::collections::HashMap;
 use rusqlite::{OptionalExtension, Transaction, params};
 use trama_core::external::SessionId;
 use trama_core::{
-    ChildLink, ModelRef, MutationVersion, Thread, ThreadId, ThreadStatus, Turn, TurnState,
-    WorkspaceId,
+    CheckoutId, ChildLink, ModelRef, MutationVersion, Thread, ThreadId, ThreadStatus, Timestamp,
+    Turn, TurnState, WorkspaceId,
 };
 
 use crate::threads::{LastTurn, claim_version, load_thread};
@@ -57,6 +57,57 @@ pub struct NativeSubagent {
     pub status: ThreadStatus,
     pub started: bool,
     pub stopped: bool,
+}
+
+/// The thread whose checkout supplies the working tree, through any chain of shared subagents.
+pub fn checkout_owner(tx: &Transaction<'_>, thread: ThreadId) -> Result<ThreadId, DbError> {
+    let id: Vec<u8> = tx.query_row(
+        "WITH RECURSIVE owners (id, depth) AS (
+             SELECT ?1, 0
+             UNION ALL
+             SELECT c.parent_thread_id, owners.depth + 1 FROM thread_children c
+             JOIN owners ON c.thread_id = owners.id WHERE c.shared_checkout = 1
+         ) SELECT id FROM owners ORDER BY depth DESC LIMIT 1",
+        [thread.as_bytes()],
+        |row| row.get(0),
+    )?;
+    Ok(ThreadId::from_bytes(&id)?)
+}
+
+const SHARED_DESCENDANTS: &str = "WITH RECURSIVE shared (id) AS (
+    SELECT ?1
+    UNION ALL
+    SELECT c.thread_id FROM thread_children c
+    JOIN shared ON c.parent_thread_id = shared.id WHERE c.shared_checkout = 1
+)";
+
+/// Change the checkout of its owner and of the subagents sharing it, in the same transaction.
+pub fn move_checkout(
+    tx: &Transaction<'_>,
+    thread: ThreadId,
+    checkout: CheckoutId,
+) -> Result<(), DbError> {
+    tx.execute(
+        &format!("{SHARED_DESCENDANTS} UPDATE threads SET checkout_id = ?2 WHERE id IN (SELECT id FROM shared)"),
+        params![thread.as_bytes(), checkout.as_bytes()],
+    )?;
+    Ok(())
+}
+
+/// Whether a shared descendant is using the checkout with a live turn reservation.
+pub fn shared_checkout_working(
+    tx: &Transaction<'_>,
+    thread: ThreadId,
+    now: Timestamp,
+) -> Result<bool, DbError> {
+    let mut statement = tx.prepare(&format!(
+        "{SHARED_DESCENDANTS} SELECT id FROM shared WHERE id <> ?1"
+    ))?;
+    let rows = statement.query_map([thread.as_bytes()], |row| row.get::<_, Vec<u8>>(0))?;
+    let threads = rows
+        .map(|row| Ok(ThreadId::from_bytes(&row?)?))
+        .collect::<Result<Vec<_>, DbError>>()?;
+    crate::open_turns::any_working(tx, &threads, now)
 }
 
 impl Db {

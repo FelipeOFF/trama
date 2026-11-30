@@ -439,7 +439,8 @@ fn isolated_members(
     if !scope.folders().is_virtual() {
         return Ok(());
     }
-    let Some(isolation) = crate::isolation::isolation_of(tx, thread)? else {
+    let owner = crate::children::checkout_owner(tx, thread)?;
+    let Some(isolation) = crate::isolation::isolation_of(tx, owner)? else {
         return Ok(());
     };
     if !isolation.is_live() {

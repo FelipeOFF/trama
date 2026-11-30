@@ -87,7 +87,6 @@
                 "additionalProperties": {
                   "type": ["object", "null"],
                   "additionalProperties": false,
-                  "required": ["model"],
                   "description": "O modelo deste provider.",
                   "properties": {
                     "model": {

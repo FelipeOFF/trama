@@ -214,7 +214,7 @@ impl Runtime {
     /// não pôde nascer, a thread fica em `local`, e o motivo vem nos avisos.
     pub async fn isolate_thread(&self, thread: ThreadId) -> Result<Isolated, RuntimeError> {
         let _lock = lock_checkout(&self.inner, thread)?;
-        let (found, open, isolation) = self
+        let (found, open, isolation, shared) = self
             .inner
             .db
             .run(move |db| {
@@ -222,9 +222,16 @@ impl Runtime {
                     db.thread(thread)?,
                     db.open_turn(thread)?,
                     db.isolation(thread)?,
+                    db.native_child(thread)?.is_some_and(|child| child.shared),
                 ))
             })
             .await?;
+        if shared {
+            return Err(RuntimeError::IsolationRefused {
+                thread,
+                reason: "ela compartilha o checkout da thread mãe".to_owned(),
+            });
+        }
         if open.is_some() {
             return Err(RuntimeError::IsolationRefused {
                 thread,
