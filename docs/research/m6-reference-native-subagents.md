@@ -277,3 +277,5 @@ Parâmetros (`str@0xac9c594-0xac9ce1c`):
 - Se, na 0.28, o resultado de uma subthread entra no meio de um turno em curso da mãe (para mensagens de agente, o texto diz que sim).
 
 As decisões tomadas a partir desta pesquisa estão na Rodada 18 de `docs/grill/m6-grill-with-docs.md` (L101 a L112).
+
+As correções da revisão do #170 (#190) estão na Rodada 19 (L115 a L124): o Stop só na mãe, a filha como sessão própria nos hooks, o SubagentStart a cada turno, a fila também para a edição e o Send now, a retomada de uma cópia pela metade, a retomada do `trama run` só da própria thread e o `stop_subthread` só para filhas nativas.
