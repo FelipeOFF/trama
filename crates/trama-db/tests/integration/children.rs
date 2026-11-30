@@ -349,48 +349,6 @@ fn a_follow_up_delivered_between_rounds_reports_from_the_current_turn() {
 }
 
 #[test]
-fn the_migration_keeps_a_first_turn_report_pending() {
-    let mut env = env();
-    let (parent, _) = env.streaming();
-    let version = env.version(&parent);
-    let child = env
-        .db
-        .create_native_child(parent.id, "worker", true, None, version, None)
-        .unwrap();
-    let version = env.version(&child);
-    let turn = env
-        .db
-        .start_child_turn(child.id, &model(), version)
-        .unwrap();
-
-    let conn = rusqlite::Connection::open(env.db_path()).unwrap();
-    conn.execute_batch(
-        "ALTER TABLE turns DROP COLUMN native_report_pending;
-         ALTER TABLE turns DROP COLUMN native_stop_by_agent;
-         ALTER TABLE queued_messages DROP COLUMN native_report_pending;
-         DROP INDEX thread_children_native_start_stops;
-         ALTER TABLE thread_children DROP COLUMN native_start_stop_by_agent;
-         ALTER TABLE thread_children ADD COLUMN report_pending INTEGER NOT NULL DEFAULT 0;
-         ALTER TABLE turns DROP COLUMN native_start_failed;
-         DROP TABLE subagent_queue_parents;
-         DROP TABLE subagent_queue;
-         DELETE FROM schema_migrations WHERE version >= 63;
-         PRAGMA user_version = 62;",
-    )
-    .unwrap();
-    conn.execute(
-        "UPDATE thread_children SET report_pending = 1 WHERE thread_id = ?1",
-        [child.id.as_bytes()],
-    )
-    .unwrap();
-    env.reopen();
-    assert_eq!(
-        env.db.native_report_parent(turn.id).unwrap(),
-        Some(parent.id)
-    );
-}
-
-#[test]
 fn the_migration_keeps_the_children_of_the_external_agent() {
     let mut env = env();
     let (parent, _) = env.streaming();

@@ -326,26 +326,6 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "native_subagents",
         sql: include_str!("../migrations/0061_native_subagents.sql"),
     },
-    Migration {
-        version: 62,
-        name: "subagent_checkout",
-        sql: include_str!("../migrations/0062_subagent_checkout.sql"),
-    },
-    Migration {
-        version: 63,
-        name: "native_turn_reports",
-        sql: include_str!("../migrations/0063_native_turn_reports.sql"),
-    },
-    Migration {
-        version: 64,
-        name: "subagent_queue",
-        sql: include_str!("../migrations/0064_subagent_queue.sql"),
-    },
-    Migration {
-        version: 65,
-        name: "native_start_failures",
-        sql: include_str!("../migrations/0065_native_start_failures.sql"),
-    },
 ];
 
 /// A versão de schema mais nova que este binário conhece.
