@@ -137,6 +137,8 @@ pub struct Inner {
     pub woken: crate::agent_terminals::WokenTurns,
     /// The native subagents this runtime started (#184), which `trama run` waits for.
     pub(crate) native_started: crate::subagents::Started,
+    /// The native subagents waiting for a slot of the limits (#186, L104).
+    pub(crate) subagent_queue: crate::subagent_queue::Queue,
 }
 
 /// A [`Runtime`] that does not keep it open: its background tasks end with the last clone.
@@ -304,6 +306,7 @@ impl Runtime {
                 subagent_stops: crate::children::SubagentStops::default(),
                 woken: crate::agent_terminals::WokenTurns::default(),
                 native_started: crate::subagents::Started::default(),
+                subagent_queue: crate::subagent_queue::Queue::default(),
             }),
         };
 
@@ -922,20 +925,24 @@ impl Runtime {
         self.prompt_existing(thread, prompt, None).await
     }
 
+    /// Sends a native subagent its delegated task, which opens its first turn only within the
+    /// limits (L104); [`RuntimeError::SubagentSlotsFull`] when the running subagents fill one.
     pub(crate) async fn prompt_native_task(
         &self,
         child: ThreadId,
         prompt: Prompt,
-        model: (ModelRef, Prepared),
+        (model, prepared): (ModelRef, Prepared),
+        limits: trama_db::SubagentLimits,
     ) -> Result<Sent, RuntimeError> {
-        self.prompt_existing(child, prompt, Some(model)).await
+        self.prompt_existing(child, prompt, Some((model, prepared, limits)))
+            .await
     }
 
     async fn prompt_existing(
         &self,
         thread: ThreadId,
         prompt: Prompt,
-        native_model: Option<(ModelRef, Prepared)>,
+        native_model: Option<(ModelRef, Prepared, trama_db::SubagentLimits)>,
     ) -> Result<Sent, RuntimeError> {
         let found = self.find(thread, true).await?;
         let redactions = refresh_redaction(&self.inner, found.checkout).await?;
@@ -952,7 +959,7 @@ impl Runtime {
         thread: ThreadId,
         prompt: Prompt,
         found: Found,
-        native_model: Option<(ModelRef, Prepared)>,
+        native_model: Option<(ModelRef, Prepared, trama_db::SubagentLimits)>,
     ) -> Result<Sent, RuntimeError> {
         let requested = prompt.model().cloned();
         let mode = prompt.checkout();
@@ -972,8 +979,8 @@ impl Runtime {
             Box::pin(self.preflight(found.checkout, &found.place.0, &attached.environments))
                 .await?;
         notify(&events.0, &checked);
-        let native_task = native_model.is_some();
-        let (model, prepared, switched) = if let Some((model, prepared)) = native_model {
+        let native_task = native_model.as_ref().map(|(_, _, limits)| *limits);
+        let (model, prepared, switched) = if let Some((model, prepared, _)) = native_model {
             (model, Some(prepared), Vec::new())
         } else {
             self.prompt_model(&found, thread, requested, &events.0)
@@ -1117,7 +1124,7 @@ impl Runtime {
                 content,
                 model,
                 (Vec::new(), Vec::new()),
-                (false, false),
+                (false, None),
             )
             .await?
         };
@@ -1427,7 +1434,7 @@ impl Runtime {
         content: Vec<ContentBlock>,
         model: ModelRef,
         (cited, divergences): (Vec<environments::TurnEnvironment>, Vec<String>),
-        (first, native_task): (bool, bool),
+        (first, native_task): (bool, Option<trama_db::SubagentLimits>),
     ) -> Result<Submitted, RuntimeError> {
         let owner = self.inner.owner;
         self.inner
@@ -1436,15 +1443,19 @@ impl Runtime {
                 if let Some(refusal) = refusal(db, thread)? {
                     return Ok(Err(refusal));
                 }
-                let submitted = if native_task {
-                    let Some(submitted) =
-                        db.submit_native_task(thread, content.clone(), &model, version, owner)?
-                    else {
-                        return Ok(Err(RuntimeError::SubagentRefused {
-                            reason: "the subthread already has a turn".to_owned(),
-                        }));
-                    };
-                    submitted
+                let submitted = if let Some(limits) = native_task {
+                    let task = content.clone();
+                    match db.submit_native_task(thread, task, &model, (version, owner), limits)? {
+                        trama_db::NativeTask::Submitted(submitted) => submitted,
+                        trama_db::NativeTask::Taken => {
+                            return Ok(Err(RuntimeError::SubagentRefused {
+                                reason: "the subthread already has a turn".to_owned(),
+                            }));
+                        }
+                        trama_db::NativeTask::Full => {
+                            return Ok(Err(RuntimeError::SubagentSlotsFull));
+                        }
+                    }
                 } else {
                     db.submit_prompt_with_owner(
                         thread,

@@ -64,7 +64,7 @@ pub use agent_usage::{
 };
 pub use attachments::alias_refusal;
 pub use availability::ActionAvailability;
-pub use children::{NativeChild, NativeSubagent};
+pub use children::{NativeChild, NativeSubagent, RunningSubagents, SubagentLimits};
 pub use compaction::{
     ArchiveAvailability, ArchiveUnavailable, CompactAvailability, CompactUnavailable,
 };
@@ -103,7 +103,8 @@ pub use trees::{FileContent, TimelineFile};
 pub use turn_checkout_threads::TurnCheckoutThreads;
 pub use turn_environments::TurnEnvironments;
 pub use turns::{
-    MentionedConversation, Submitted, ThreadModelContext, Transcript, TurnRecord, TurnReply,
+    MentionedConversation, NativeTask, Submitted, ThreadModelContext, Transcript, TurnRecord,
+    TurnReply,
 };
 pub use usage::{
     CacheStamp, DailyUsage, MeasuredConversation, RequestRound, RequestUsage, UsageState,

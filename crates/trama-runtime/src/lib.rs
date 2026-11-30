@@ -210,6 +210,7 @@ mod stop_hook;
 mod stream_redaction;
 mod subagent_models;
 mod subagent_profiles;
+mod subagent_queue;
 mod subagents;
 mod system_prompt;
 mod terminals;
@@ -300,6 +301,10 @@ pub use subagent_profiles::{
     MAX_PROFILES, OVERRIDE_SETTING as SUBAGENT_OVERRIDE_SETTING,
     PROFILES_SETTING as SUBAGENT_PROFILES_SETTING, Profile, ProfileCheckout, Profiles, REVIEWER,
     SCOUT, WORKER,
+};
+pub use subagent_queue::{
+    MAX_PER_THREAD_SETTING as SUBAGENT_MAX_PER_THREAD_SETTING,
+    MAX_TOTAL_SETTING as SUBAGENT_MAX_TOTAL_SETTING, SPAWNING_PAUSED,
 };
 pub use subagents::{
     AUTOMATIC_POLICY, DELEGATION_SETTING, Delegation, NO_FINAL_MESSAGE, NativeSubagent,

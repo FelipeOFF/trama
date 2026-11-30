@@ -8,7 +8,12 @@ use crate::common::{env, model};
 
 use trama_core::external::SessionId;
 use trama_core::{ContentBlock, LeaseOwnerId, TurnState};
-use trama_db::ChildKind;
+use trama_db::{ChildKind, NativeTask, SubagentLimits};
+
+const LIMITS: SubagentLimits = SubagentLimits {
+    per_thread: 4,
+    total: 8,
+};
 
 #[test]
 fn a_native_report_is_consumed_only_when_the_parent_receives_it() {
@@ -39,18 +44,25 @@ fn check_report_delivery(wake_parent: bool) {
     let version = env.version(&child);
     let task = env
         .db
-        .submit_native_task(child.id, text("Task"), &model, version, owner)
+        .submit_native_task(child.id, text("Task"), &model, (version, owner), LIMITS)
         .unwrap()
+        .submitted()
         .unwrap()
         .turn()
         .unwrap()
         .0;
     let version = env.version(&child);
-    assert!(
+    assert_eq!(
         env.db
-            .submit_native_task(child.id, text("Duplicate task"), &model, version, owner)
-            .unwrap()
-            .is_none()
+            .submit_native_task(
+                child.id,
+                text("Duplicate task"),
+                &model,
+                (version, owner),
+                LIMITS
+            )
+            .unwrap(),
+        NativeTask::Taken
     );
     assert_eq!(
         env.db.native_subagents(parent.id).unwrap()[0].status,
@@ -304,5 +316,67 @@ fn a_native_subagent_of_a_shared_profile_works_in_the_parents_checkout() {
     assert!(
         native.shared,
         "the scout works in the parent's live checkout"
+    );
+}
+
+#[test]
+fn a_native_task_opens_only_within_the_limits_of_the_running_subagents() {
+    let mut env = env();
+    let limits = SubagentLimits {
+        per_thread: 1,
+        total: 2,
+    };
+    let owner = LeaseOwnerId::new();
+    let model = model();
+    let parents = [env.thread(), env.thread(), env.thread()];
+    let child = |env: &mut crate::common::Env, parent: &trama_core::Thread| {
+        let version = env.version(parent);
+        env.db
+            .create_native_child(parent.id, "worker", false, None, version, None)
+            .unwrap()
+    };
+    let children: Vec<_> = [0, 0, 1, 2]
+        .into_iter()
+        .map(|at| child(&mut env, &parents[at]))
+        .collect();
+    let submit = |env: &mut crate::common::Env, child: &trama_core::Thread| {
+        let version = env.version(child);
+        let task = vec![ContentBlock::Text {
+            text: "Task".to_owned(),
+        }];
+        env.db
+            .submit_native_task(child.id, task, &model, (version, owner), limits)
+            .unwrap()
+    };
+
+    let first = submit(&mut env, &children[0]).submitted().unwrap();
+    assert_eq!(
+        submit(&mut env, &children[1]),
+        NativeTask::Full,
+        "the first parent runs one already"
+    );
+    assert!(submit(&mut env, &children[2]).submitted().is_some());
+    assert_eq!(
+        submit(&mut env, &children[3]),
+        NativeTask::Full,
+        "two run in the instance"
+    );
+    let running = env.db.running_subagents().unwrap();
+    assert_eq!(running.total(), 2);
+    assert_eq!(running.of(parents[0].id), 1);
+
+    let (turn, _) = first.turn().unwrap();
+    let version = env.version(&children[0]);
+    env.db
+        .advance_turn(turn.id, TurnState::Streaming, None, version)
+        .unwrap();
+    let version = env.version(&children[0]);
+    env.db
+        .close_turn(turn.id, None, TurnState::Cancelled, None, version)
+        .unwrap();
+
+    assert!(
+        submit(&mut env, &children[1]).submitted().is_some(),
+        "the ended turn freed its slot"
     );
 }

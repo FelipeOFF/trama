@@ -11,6 +11,7 @@ use trama_core::{
     TurnState,
 };
 
+use crate::children::SubagentLimits;
 use crate::compactions::{self, load_compactions};
 use crate::content::{self, Evolved};
 use crate::leases::{UNCLAIMED_LEASE, after, pass_lease, write_lease};
@@ -639,6 +640,27 @@ impl Submitted {
     }
 }
 
+/// What became of a native subagent's delegated task (L104, L105).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NativeTask {
+    /// The task opened the child's first turn.
+    Submitted(Submitted),
+    /// The child already has a turn, or is not a native subagent: nothing was opened.
+    Taken,
+    /// The running subagents fill a limit: the child waits for a slot.
+    Full,
+}
+
+impl NativeTask {
+    /// What the task submitted, when it opened the child's turn.
+    pub fn submitted(self) -> Option<Submitted> {
+        match self {
+            Self::Submitted(submitted) => Some(submitted),
+            Self::Taken | Self::Full => None,
+        }
+    }
+}
+
 /// Abre um turno `pending` na thread, com uma mensagem `user` para cada conteúdo, em ordem.
 pub fn open_turn_with(
     tx: &Transaction<'_>,
@@ -890,36 +912,39 @@ impl Db {
         })
     }
 
-    /// Opens the delegated turn and marks its report as pending in the same transaction.
+    /// Opens the delegated turn and marks its report as pending in the same transaction, when
+    /// the native subagents running in the instance leave the child a slot within `limits`
+    /// (L104): the count and the turn it opens are one write, so two processes cannot both take
+    /// the last slot.
     pub fn submit_native_task(
         &mut self,
         child: ThreadId,
         content: Vec<ContentBlock>,
         model: &ModelRef,
-        expected: MutationVersion,
-        owner: LeaseOwnerId,
-    ) -> Result<Option<Submitted>, DbError> {
+        (expected, owner): (MutationVersion, LeaseOwnerId),
+        limits: SubagentLimits,
+    ) -> Result<NativeTask, DbError> {
         let content = self.redacted(content);
         self.write(|tx, clock| {
-            let first = tx.execute(
-                "UPDATE thread_children SET report_pending = 1
-                 WHERE thread_id = ?1 AND profile IS NOT NULL
-                   AND NOT EXISTS (SELECT 1 FROM turns WHERE thread_id = ?1)",
+            let started: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM turns WHERE thread_id = ?1)",
+                [child.as_bytes()],
+                |row| row.get(0),
+            )?;
+            let parent = crate::children::native_parent(tx, child)?;
+            let Some(parent) = parent.filter(|_| !started) else {
+                return Ok(NativeTask::Taken);
+            };
+            let now = clock.now();
+            if !crate::children::running_subagents(tx, now)?.admits(parent, limits) {
+                return Ok(NativeTask::Full);
+            }
+            tx.execute(
+                "UPDATE thread_children SET report_pending = 1 WHERE thread_id = ?1",
                 [child.as_bytes()],
             )?;
-            if first == 0 {
-                return Ok(None);
-            }
-            submit_in(
-                tx,
-                child,
-                content,
-                model,
-                expected,
-                Some(owner),
-                clock.now(),
-            )
-            .map(Some)
+            submit_in(tx, child, content, model, expected, Some(owner), now)
+                .map(NativeTask::Submitted)
         })
     }
 

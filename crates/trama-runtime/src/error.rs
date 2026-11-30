@@ -46,6 +46,10 @@ pub enum RuntimeError {
     /// not exist or a model selector that is not one; the reason goes to the model as it is.
     #[error("the subthread was not created: {reason}")]
     SubagentRefused { reason: String },
+    /// The native subagents running in the instance fill a limit (L104), so the child waits in
+    /// the queue for a slot.
+    #[error("the subagent limits leave no slot for the subthread now")]
+    SubagentSlotsFull,
     /// The Merge button asked for a skill that is not a land skill of the thread's checkout.
     #[error(
         "`{name}` is not a merge skill of this thread: its frontmatter needs `metadata: {{ trama-action: land }}`"

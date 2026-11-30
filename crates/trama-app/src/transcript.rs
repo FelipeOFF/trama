@@ -91,7 +91,8 @@ impl std::fmt::Display for SubagentKey {
 }
 
 /// The child a `spawn_subthread` result names and whether its start failed (#184), from the
-/// result the tool gives the model; `None` for any other output.
+/// result the tool gives the model, also when the child waits for a slot (#186); `None` for any
+/// other output.
 pub fn spawned_child(content: &str) -> Option<(ThreadId, bool)> {
     // Tool execution may append hook context or a machine notice to the result.
     let result = serde_json::Deserializer::from_str(content)
@@ -104,7 +105,7 @@ pub fn spawned_child(content: &str) -> Option<(ThreadId, bool)> {
         return None;
     }
     match result["status"].as_str()? {
-        "started" => Some((thread, false)),
+        "started" | "queued" => Some((thread, false)),
         "start_failed" => Some((thread, true)),
         _ => None,
     }

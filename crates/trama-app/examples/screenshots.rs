@@ -2519,8 +2519,9 @@ enum Work {
 /// A parent in cortex whose open turn started five subagents, as print 21, and the one that
 /// finished first.
 /// The native subagents (#184): the parent unfolded with the child the agent's `spawn_subthread`
-/// started, its card after the call in the transcript and the line of the report it sent back,
-/// and the child's thread, which the person can continue.
+/// started and the one that waits for a slot of the limits, "Queued" (#186), their cards after
+/// the calls in the transcript and the line of the report the first sent back, and the child's
+/// thread, which the person can continue.
 fn native_subagent_screens(
     cx: &mut VisualTestAppContext,
     window: WindowHandle<TramaWindow>,
@@ -2529,7 +2530,7 @@ fn native_subagent_screens(
     seeded: &Seeded,
     out: &Path,
 ) -> Result<()> {
-    let (parent, child) = seed_native_subagent(host, seeded)?;
+    let (parent, child, queued) = seed_native_subagent(host, seeded)?;
     let runtime = host.runtime().clone();
     let copy = tokio.block_on(host.spawn(async move { runtime.isolate_thread(child).await }))??;
     if copy.isolation.is_none() {
@@ -2539,7 +2540,8 @@ fn native_subagent_screens(
         window.sidebar().update(cx, trama_app::Sidebar::reload);
     })?;
     wait(cx, window, |window, cx| {
-        window.sidebar().read(cx).listed_thread(child).is_some()
+        let sidebar = window.sidebar().read(cx);
+        sidebar.listed_thread(child).is_some() && sidebar.listed_thread(queued).is_some()
     })?;
     window.update(cx, |window, _, cx| {
         window.sidebar().update(cx, |sidebar, cx| {
@@ -2555,6 +2557,10 @@ fn native_subagent_screens(
                 && store.subagents().iter().any(|card| {
                     card.title == NATIVE_TITLE
                         && card.state == trama_app::transcript::SubagentState::Done
+                })
+                && store.subagents().iter().any(|card| {
+                    card.title == NATIVE_QUEUED_TITLE
+                        && card.state == trama_app::transcript::SubagentState::Queued
                 })
                 && view.document().text.contains("Received a subthread report")
         })
@@ -2578,11 +2584,16 @@ fn native_subagent_screens(
 }
 
 const NATIVE_TITLE: &str = "Audit retry handling";
+const NATIVE_QUEUED_TITLE: &str = "Profile the upload path";
 const NATIVE_ANSWER: &str = "All three retry paths back off exponentially; the upload path \
     retries without a cap, so I added a limit of five attempts on its branch.";
 
-/// A thread whose agent delegated an audit to a native subagent, which finished and reported.
-fn seed_native_subagent(host: &Arc<Host>, seeded: &Seeded) -> Result<(ThreadId, ThreadId)> {
+/// A thread whose agent delegated an audit to a native subagent, which finished and reported,
+/// and a profile to another, which waits for a slot of the limits.
+fn seed_native_subagent(
+    host: &Arc<Host>,
+    seeded: &Seeded,
+) -> Result<(ThreadId, ThreadId, ThreadId)> {
     let mut db = Db::open(&host.runtime().instance().database(), SystemClock)?;
     let parent = db
         .create_thread(seeded.cortex, Some("Harden the API retries"))?
@@ -2591,39 +2602,41 @@ fn seed_native_subagent(host: &Arc<Host>, seeded: &Seeded) -> Result<(ThreadId, 
     let child = db
         .create_native_child(parent, "worker", false, Some(NATIVE_TITLE), version, None)?
         .id;
+    let version = db.thread(parent)?.mutation_version;
+    let queued = db
+        .create_native_child(
+            parent,
+            "worker",
+            false,
+            Some(NATIVE_QUEUED_TITLE),
+            version,
+            None,
+        )?
+        .id;
     let model = ModelRef::new("anthropic", "claude-opus-5-5");
-    let result = json!({
-        "thread_id": child.to_string(),
-        "url": format!("trama://thread/{child}"),
-        "status": "started",
-    });
+    let [audit_call, audit_result] = native_spawn(
+        "toolu_spawn",
+        child,
+        "Audit the retry handling of the API client.",
+        "started",
+    );
+    let [profile_call, profile_result] = native_spawn(
+        "toolu_spawn_2",
+        queued,
+        "Profile the upload path of the API client.",
+        "queued",
+    );
+    let mut first = vec![text("I'll hand the audit to a subthread.")];
+    first.extend(audit_call.1);
     sample_turn(
         &mut db,
         parent,
         "Audit the retry handling of the API in a subthread while I keep the docs going.",
         vec![
-            (
-                Role::Assistant,
-                vec![
-                    text("I'll hand the audit to a subthread."),
-                    ContentBlock::ToolUse {
-                        id: "toolu_spawn".to_owned(),
-                        name: "spawn_subthread".to_owned(),
-                        input: json!({
-                            "prompt": "Audit the retry handling of the API client.",
-                            "title": NATIVE_TITLE,
-                        }),
-                    },
-                ],
-            ),
-            (
-                Role::User,
-                vec![ContentBlock::ToolResult {
-                    tool_use_id: "toolu_spawn".to_owned(),
-                    content: result.to_string(),
-                    is_error: false,
-                }],
-            ),
+            (Role::Assistant, first),
+            audit_result,
+            profile_call,
+            profile_result,
             (
                 Role::Assistant,
                 vec![text(
@@ -2655,7 +2668,45 @@ fn seed_native_subagent(host: &Arc<Host>, seeded: &Seeded) -> Result<(ThreadId, 
         )],
         &model,
     )?;
-    Ok((parent, child))
+    Ok((parent, child, queued))
+}
+
+/// The `spawn_subthread` call of a native subagent with the title the database gave it, and the
+/// result with its status: `started`, or `queued` while it waits for a slot (#186).
+fn native_spawn(
+    id: &str,
+    child: ThreadId,
+    prompt: &str,
+    status: &str,
+) -> [(Role, Vec<ContentBlock>); 2] {
+    let title = if status == "queued" {
+        NATIVE_QUEUED_TITLE
+    } else {
+        NATIVE_TITLE
+    };
+    let result = json!({
+        "thread_id": child.to_string(),
+        "url": format!("trama://thread/{child}"),
+        "status": status,
+    });
+    [
+        (
+            Role::Assistant,
+            vec![ContentBlock::ToolUse {
+                id: id.to_owned(),
+                name: "spawn_subthread".to_owned(),
+                input: json!({ "prompt": prompt, "title": title }),
+            }],
+        ),
+        (
+            Role::User,
+            vec![ContentBlock::ToolResult {
+                tool_use_id: id.to_owned(),
+                content: result.to_string(),
+                is_error: false,
+            }],
+        ),
+    ]
 }
 
 /// A finished turn of the thread: the prompt and then the messages.

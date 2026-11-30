@@ -23,8 +23,10 @@ fn db(env: &Env) -> Db {
     .unwrap()
 }
 
-/// A parent whose last turn spawned a native subagent, which ended its own turn as `child_end`.
-fn spawned(env: &Env, child_end: TurnState) -> (ThreadId, ThreadId) {
+/// A parent whose last turn spawned a native subagent, which ended its own turn as `child_end`
+/// or, with `None`, still waits in the queue for a slot (#186).
+fn spawned(env: &Env, child_end: impl Into<Option<TurnState>>) -> (ThreadId, ThreadId) {
+    let child_end = child_end.into();
     env.server.reply(answer("Delegating."));
     let parent = env.answered("Audit the retries");
     let mut db = db(env);
@@ -72,7 +74,7 @@ fn spawned(env: &Env, child_end: TurnState) -> (ThreadId, ThreadId) {
     let result = json!({
         "thread_id": child.to_string(),
         "url": format!("trama://thread/{child}"),
-        "status": "started",
+        "status": if child_end.is_some() { "started" } else { "queued" },
     });
     let version = db.thread(parent).unwrap().mutation_version;
     db.append_message(
@@ -109,6 +111,9 @@ fn spawned(env: &Env, child_end: TurnState) -> (ThreadId, ThreadId) {
         version,
     )
     .unwrap();
+    let Some(child_end) = child_end else {
+        return (parent, child);
+    };
     let version = db.thread(child).unwrap().mutation_version;
     let turn = db.start_child_turn(child, &model, version).unwrap();
     let version = db.thread(child).unwrap().mutation_version;
@@ -243,4 +248,20 @@ fn the_report_of_a_native_subagent_shows_as_one_line_in_the_parent(cx: &mut Test
         document(&view, cx).contains("Received a subthread report")
     });
     assert!(!document(&view, cx).contains("<subagent-completion"));
+}
+
+#[gpui::test]
+fn a_native_subagent_waiting_for_a_slot_shows_queued_in_its_card_and_row(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let (parent, child) = spawned(&env, None::<TurnState>);
+    let (window, cx) = env.open(cx);
+
+    click(cx, format!("thread-children-{parent}"));
+    until(cx, |cx| {
+        shows(cx, format!("subagent-status-queued-{child}"))
+    });
+    assert!(shows(cx, format!("subagent-icon-queued-{child}")));
+
+    open_thread(&window, parent, cx);
+    until(cx, |cx| shows(cx, format!("subagent-state-{child}-queued")));
 }

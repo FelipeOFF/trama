@@ -40,6 +40,18 @@
           "default": "automatic",
           "description": "Quão pronto o agente entrega trabalho a subagentes, como o \"Delegation\" da referência. `never` tira as tools `spawn_subthread` e `list_subagent_models` dos turnos. `on_request` mostra a tool e põe no prompt de sistema \"Use subagent tools only when the user's current request explicitly asks for delegation. Otherwise, complete the work yourself.\". `automatic` mostra a tool e põe \"You may use subagent tools proactively when delegation would help; an explicit user request is not required.\". O `trama run` que roda sozinho espera os subagentes que abriu, e o turno que o relatório deles abre na mãe, antes de sair. Vale no próximo turno; um turno que já começou e vê a delegação em `never` recusa o spawn com \"subagent delegation changed during this turn; retry the request in a new turn\"."
         },
+        "max_per_thread": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "default": 4,
+          "description": "Quantos subagentes de uma mesma thread rodam ao mesmo tempo, sem contar a mãe, como o \"Max Agents Per Thread\" da referência. Conta só os subagentes com turno rodando, não os que existem: um subagente que já entregou o relatório não ocupa vaga. Acima do limite, o subagente novo não falha: espera numa fila, com o status \"Queued\" no cartão e na sidebar, e as vagas giram entre as mães. 0 pausa: o `spawn_subthread` recusa com \"subagent spawning is paused by the concurrency settings\", e os que esperam ficam na fila. Vale na hora: uma vaga nova admite a fila."
+        },
+        "max_total": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "default": 8,
+          "description": "Quantos subagentes rodam ao mesmo tempo na instância inteira, como o \"Max Agents Overall\" da referência, que conta por processo. O Trama conta pelos turnos vivos no banco, então o app e cada `trama run` dividem as vagas; o turno de um processo que caiu sai da conta quando a reserva dele vence. Conta só os subagentes com turno rodando. Acima do limite, o subagente novo espera na fila, com o status \"Queued\". 0 pausa: o `spawn_subthread` recusa com \"subagent spawning is paused by the concurrency settings\". Vale na hora: uma vaga nova admite a fila."
+        },
         "profiles": {
           "type": ["object", "null"],
           "x-key": "id",

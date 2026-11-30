@@ -32,7 +32,7 @@ use crate::mention_links::THREAD_LINK;
 use crate::subagent_models::ListSubagentModels;
 use crate::subagent_profiles::{EDITING_TOOLS, Profile, Profiles};
 use crate::tools::{Tool, ToolContext, ToolFuture, ToolOutput, ToolSet, parse};
-use crate::{InstanceEvent, Prompt, Runtime, RuntimeError, Sent, Settings, SettingsError};
+use crate::{InstanceEvent, Runtime, RuntimeError, Settings, SettingsError};
 
 /// The setting of how readily the agent hands work to subagents (L108).
 pub const DELEGATION_SETTING: &str = "subagents.delegation";
@@ -219,8 +219,11 @@ impl SpawnRequest {
 #[non_exhaustive]
 pub struct Spawned {
     pub thread: ThreadId,
-    /// `None` once the child's turn started; otherwise why it did not, with the child in place.
+    /// `None` once the child's turn started or while it waits for a slot; otherwise why it did
+    /// not, with the child in place.
     pub start_failed: Option<String>,
+    /// Whether the child waits in the queue for a slot of the limits (L104), shown as "Queued".
+    pub queued: bool,
 }
 
 impl Spawned {
@@ -230,7 +233,11 @@ impl Spawned {
         let mut result = json!({
             "thread_id": self.thread.to_string(),
             "url": format!("{THREAD_LINK}{}", self.thread),
-            "status": if self.start_failed.is_some() { "start_failed" } else { "started" },
+            "status": match (&self.start_failed, self.queued) {
+                (Some(_), _) => "start_failed",
+                (None, true) => "queued",
+                (None, false) => "started",
+            },
         });
         if let Some(error) = &self.start_failed {
             result["error"] = json!(error);
@@ -324,6 +331,7 @@ impl Runtime {
             )));
         }
         let settings = self.inner.live_settings(root.as_deref())?;
+        crate::subagent_queue::refuse_paused(&settings)?;
         let profiles = Profiles::read(&settings).map_err(|error| refused(error.to_string()))?;
         let profile = profiles
             .get(request.profile.as_deref())
@@ -335,6 +343,7 @@ impl Runtime {
         let inner = Arc::clone(&self.inner);
         let title = request.title.clone();
         let (id, shared) = (profile.id.clone(), profile.shared());
+        let settings_root = root.clone();
         let (child, source) = self
             .inner
             .db
@@ -364,13 +373,21 @@ impl Runtime {
         } else {
             self.isolate_child(&child, source).await
         };
-        let start_failed = match isolated {
-            Ok(()) => self
-                .start_child(child.id, request.prompt, model)
+        let started = match isolated {
+            Ok(()) => {
+                self.enqueue_subagent(crate::subagent_queue::Waiting {
+                    child: child.id,
+                    parent,
+                    task: request.prompt,
+                    model,
+                    root: settings_root,
+                })
                 .await
-                .err(),
-            Err(reason) => Some(reason),
+            }
+            Err(reason) => Err(reason),
         };
+        let queued = matches!(started, Ok(false));
+        let start_failed = started.err();
         if let Some(reason) = &start_failed {
             self.record_start_failure(parent, child.id, reason).await;
             self.inner.native_started.finish(child.id);
@@ -389,12 +406,18 @@ impl Runtime {
         Ok(Spawned {
             thread: child.id,
             start_failed,
+            queued,
         })
     }
 
     /// Leaves in the child that did not start a failed turn with the reason, so it shows as
     /// failed rather than waiting, unless a turn of it ran already.
-    async fn record_start_failure(&self, parent: ThreadId, child: ThreadId, reason: &str) {
+    pub(crate) async fn record_start_failure(
+        &self,
+        parent: ThreadId,
+        child: ThreadId,
+        reason: &str,
+    ) {
         let Ok(Some(model)) = self.inner.thread_model(parent).await else {
             return;
         };
@@ -463,27 +486,6 @@ impl Runtime {
             Err(error) => Err(format!(
                 "the isolated checkout of the subthread could not be made: {error}"
             )),
-        }
-    }
-
-    /// Sends the child its task, in a turn this runtime runs, and records that the parent waits
-    /// for its report. The turn is kept for a view to follow, as a woken turn.
-    async fn start_child(
-        &self,
-        child: ThreadId,
-        task: String,
-        model: (trama_core::ModelRef, crate::owner::Prepared),
-    ) -> Result<(), String> {
-        match self
-            .prompt_native_task(child, Prompt::text(task), model)
-            .await
-        {
-            Ok(Sent::Started(handle)) => {
-                self.inner.woken.start(child, || handle);
-                Ok(())
-            }
-            Ok(Sent::Queued(_)) => Ok(()),
-            Err(error) => Err(error.to_string()),
         }
     }
 
@@ -573,6 +575,11 @@ fn completion(child: ThreadId, state: &TurnState, messages: &[Message]) -> Strin
     let mut text = format!("<{COMPLETION_TAG} from=\"{child}\" status=\"{status}\">\n");
     let _ = write!(text, "{}\n</{COMPLETION_TAG}>", body.trim_end());
     text
+}
+
+/// The `<subagent-completion>` of a child from the queue whose turn could not start.
+pub fn failed_start(child: ThreadId, reason: &str) -> String {
+    format!("<{COMPLETION_TAG} from=\"{child}\" status=\"failed\">\n{reason}\n</{COMPLETION_TAG}>")
 }
 
 /// The text of the last assistant message of the turn, or [`NO_FINAL_MESSAGE`].
