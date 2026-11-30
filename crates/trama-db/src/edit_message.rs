@@ -11,7 +11,7 @@ use crate::turns::{
     MESSAGE_COLUMNS, ensure_accepts_prompt, load_message, open_turn_id, open_turn_with,
     read_message,
 };
-use crate::{Db, DbError};
+use crate::{Db, DbError, SubagentLimits};
 
 /// What the thread loses with any removed turn, first, as the session refers to its turns.
 const RESET: [&str; 2] = [
@@ -65,6 +65,19 @@ impl Db {
         model: ModelRef,
         expected: MutationVersion,
     ) -> Result<(Turn, Message), DbError> {
+        self.edit_message_in_limits(thread, message, content, model, expected, None)
+    }
+
+    /// Edits a message only if the replacement turn fits the native subagent limits.
+    pub fn edit_message_in_limits(
+        &mut self,
+        thread: ThreadId,
+        message: MessageId,
+        content: Vec<ContentBlock>,
+        model: ModelRef,
+        expected: MutationVersion,
+        limits: Option<SubagentLimits>,
+    ) -> Result<(Turn, Message), DbError> {
         let content = self.redacted(content);
         self.write(|tx, clock| {
             let now = clock.now();
@@ -76,6 +89,7 @@ impl Db {
                 });
             }
             let (index, mut contents) = editable(tx, thread, message)?;
+            crate::children::require_subagent_slot(tx, thread, limits, now)?;
             claim_version(tx, thread, expected, now)?;
             remove_turns_from(tx, thread, index)?;
             contents.push(content);

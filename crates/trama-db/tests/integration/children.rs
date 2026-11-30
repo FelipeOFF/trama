@@ -8,7 +8,7 @@ use crate::common::{env, model};
 
 use trama_core::external::SessionId;
 use trama_core::{ContentBlock, LeaseOwnerId, TurnState};
-use trama_db::{ChildKind, NativeTask, SubagentLimits};
+use trama_db::{ChildKind, NativeResume, NativeTask, SubagentLimits, Submitted};
 
 const LIMITS: SubagentLimits = SubagentLimits {
     per_thread: 4,
@@ -379,4 +379,74 @@ fn a_native_task_opens_only_within_the_limits_of_the_running_subagents() {
         submit(&mut env, &children[1]).submitted().is_some(),
         "the ended turn freed its slot"
     );
+}
+
+#[test]
+fn a_native_task_report_waits_for_its_parents_slot_and_is_delivered_once() {
+    let mut env = env();
+    let root = env.thread();
+    let owner = LeaseOwnerId::new();
+    let model = model();
+    let paused = SubagentLimits {
+        total: 0,
+        per_thread: 4,
+    };
+    let child = |env: &mut crate::common::Env, parent: &trama_core::Thread| {
+        let version = env.version(parent);
+        env.db
+            .create_native_child(parent.id, "worker", true, None, version, None)
+            .unwrap()
+    };
+    let parent = child(&mut env, &root);
+    let child = child(&mut env, &parent);
+    let finish = |env: &mut crate::common::Env, thread: &trama_core::Thread| {
+        let version = env.version(thread);
+        let turn = env.db.start_child_turn(thread.id, &model, version).unwrap();
+        let version = env.version(thread);
+        env.db
+            .close_turn(turn.id, None, TurnState::Cancelled, None, version)
+            .unwrap();
+    };
+    finish(&mut env, &parent);
+    finish(&mut env, &child);
+    env.db.expect_native_report(child.id).unwrap();
+    let version = env.version(&parent);
+    let text = vec![ContentBlock::Text {
+        text: "Child's report".to_owned(),
+    }];
+    let (submitted, deferred) = env
+        .db
+        .submit_native_report_in_limits(
+            (parent.id, child.id),
+            text.clone(),
+            Some((&model, owner)),
+            version,
+            Some((root.id, paused)),
+        )
+        .unwrap()
+        .unwrap();
+    assert!(deferred && matches!(submitted, Submitted::Queued(_)));
+    assert!(!env.db.native_report_pending(child.id).unwrap());
+    let version = env.version(&parent);
+    assert!(matches!(
+        env.db
+            .resume_queued_subagent((parent.id, root.id), (version, owner), paused)
+            .unwrap(),
+        NativeResume::Full
+    ));
+    let resumed = env
+        .db
+        .resume_queued_subagent((parent.id, root.id), (version, owner), LIMITS)
+        .unwrap();
+    let NativeResume::Started(turn) = resumed else {
+        panic!("the report should have opened a turn");
+    };
+    assert_eq!(env.db.turn_messages(turn.id).unwrap()[0].content, text);
+    let version = env.version(&parent);
+    assert!(matches!(
+        env.db
+            .resume_queued_subagent((parent.id, root.id), (version, owner), LIMITS)
+            .unwrap(),
+        NativeResume::Taken
+    ));
 }

@@ -103,8 +103,8 @@ pub use trees::{FileContent, TimelineFile};
 pub use turn_checkout_threads::TurnCheckoutThreads;
 pub use turn_environments::TurnEnvironments;
 pub use turns::{
-    MentionedConversation, NativeTask, Submitted, ThreadModelContext, Transcript, TurnRecord,
-    TurnReply,
+    MentionedConversation, NativePrompt, NativeResume, NativeTask, Submitted, ThreadModelContext,
+    Transcript, TurnRecord, TurnReply,
 };
 pub use usage::{
     CacheStamp, DailyUsage, MeasuredConversation, RequestRound, RequestUsage, UsageState,

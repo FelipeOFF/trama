@@ -28,6 +28,7 @@ use trama_core::{ContentBlock, ModelRef, ThreadId};
 use trama_db::SubagentLimits;
 
 use crate::owner::Prepared;
+use crate::runtime::PreparedPrompt;
 use crate::{InstanceEvent, Runtime, RuntimeError, Settings, SettingsError};
 
 /// The setting of how many subagents of one parent may run at once.
@@ -44,39 +45,62 @@ const DEFAULT_TOTAL: u32 = 8;
 
 /// How long the queue waits before it reads the database again, for what no event tells this
 /// runtime: a turn of another process that ended, or a setting that changed.
-const RECHECK: Duration = Duration::from_millis(250);
+pub const RECHECK: Duration = Duration::from_millis(250);
 
 /// The limits of the settings; a value of the wrong type is refused with its key.
-pub fn limits(settings: &Settings) -> Result<SubagentLimits, SettingsError> {
-    Ok(SubagentLimits {
-        per_thread: settings
-            .get(MAX_PER_THREAD_SETTING)?
-            .unwrap_or(DEFAULT_PER_THREAD),
-        total: settings.get(MAX_TOTAL_SETTING)?.unwrap_or(DEFAULT_TOTAL),
-    })
+fn per_thread(settings: &Settings) -> Result<u32, SettingsError> {
+    Ok(settings
+        .get(MAX_PER_THREAD_SETTING)?
+        .unwrap_or(DEFAULT_PER_THREAD))
+}
+
+fn total(settings: &Settings) -> Result<u32, SettingsError> {
+    Ok(settings.get(MAX_TOTAL_SETTING)?.unwrap_or(DEFAULT_TOTAL))
 }
 
 /// Refuses a spawn while a limit is 0, or while the limits do not hold, with why.
-pub fn refuse_paused(settings: &Settings) -> Result<(), RuntimeError> {
-    let refused = |reason: String| RuntimeError::SubagentRefused { reason };
-    if limits(settings)
-        .map_err(|error| refused(error.to_string()))?
-        .paused()
-    {
-        return Err(refused(SPAWNING_PAUSED.to_owned()));
+pub fn refuse_paused(limits: SubagentLimits) -> Result<(), RuntimeError> {
+    if limits.paused() {
+        return Err(RuntimeError::SubagentRefused {
+            reason: SPAWNING_PAUSED.to_owned(),
+        });
     }
     Ok(())
 }
 
+impl crate::runtime::Inner {
+    fn subagent_total(&self) -> Result<u32, RuntimeError> {
+        Ok(total(&self.live_settings(None)?)?)
+    }
+
+    pub(crate) fn subagent_limits(
+        &self,
+        root: Option<&std::path::Path>,
+    ) -> Result<SubagentLimits, RuntimeError> {
+        Ok(SubagentLimits {
+            per_thread: per_thread(&self.live_settings(root)?)?,
+            total: self.subagent_total()?,
+        })
+    }
+}
+
 /// A child waiting for a slot, with what its first turn needs.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Waiting {
     pub child: ThreadId,
     pub parent: ThreadId,
-    pub task: String,
-    pub model: (ModelRef, Prepared),
+    pub task: Option<DelegatedTask>,
     /// The root of the parent's workspace, whose settings hold the limits.
     pub root: Option<PathBuf>,
+}
+
+#[derive(Debug)]
+pub enum DelegatedTask {
+    New {
+        prompt: String,
+        model: Box<(ModelRef, Prepared)>,
+    },
+    Prepared(Box<PreparedPrompt>),
 }
 
 /// The children of this runtime waiting for a slot.
@@ -107,19 +131,23 @@ impl Queue {
         if !state.parents.contains(&parent) {
             state.parents.push_back(parent);
         }
-        state.waiting.entry(parent).or_default().push_back(waiting);
+        let children = state.waiting.entry(parent).or_default();
+        if !children.iter().any(|child| child.child == waiting.child) {
+            children.push_back(waiting);
+        }
+        drop(state);
     }
 
     /// Takes the oldest child of the first parent whose oldest child `fits`, and moves the
     /// parents after it to the front.
-    fn next(&self, fits: impl Fn(&Waiting) -> bool) -> Option<Waiting> {
+    fn next(&self, mut fits: impl FnMut(&Waiting) -> bool) -> Option<Waiting> {
         let mut state = self.lock();
         let at = state.parents.iter().position(|parent| {
             state
                 .waiting
                 .get(parent)
                 .and_then(VecDeque::front)
-                .is_some_and(&fits)
+                .is_some_and(&mut fits)
         })?;
         let parent = state.parents[at];
         let children = state.waiting.get_mut(&parent)?;
@@ -172,6 +200,22 @@ impl Runtime {
         outcome.unwrap_or(Ok(false))
     }
 
+    pub(crate) fn queue_subagent_resume(
+        &self,
+        child: ThreadId,
+        parent: ThreadId,
+        root: Option<PathBuf>,
+    ) {
+        self.inner.native_started.add_resume(child);
+        self.inner.subagent_queue.push(Waiting {
+            child,
+            parent,
+            task: None,
+            root,
+        });
+        self.drive_subagents();
+    }
+
     /// Starts the waiting children while the limits leave slots.
     async fn admit_subagents(&self) {
         let _one = self.inner.subagent_queue.admitting.lock().await;
@@ -184,6 +228,8 @@ impl Runtime {
     async fn admit_locked(&self, spawning: Option<ThreadId>) -> Option<Result<bool, String>> {
         let queue = &self.inner.subagent_queue;
         let mut spawned = None;
+        let mut by_root = HashMap::new();
+        let total = self.inner.subagent_total().unwrap_or(0);
         loop {
             let running = match self.inner.db.run(|db| db.running_subagents()).await {
                 Ok(running) => running,
@@ -192,19 +238,24 @@ impl Runtime {
                     return spawned;
                 }
             };
-            let Some(waiting) = queue.next(|waiting| {
-                running.admits(
-                    waiting.parent,
-                    self.subagent_limits(waiting.root.as_deref()),
-                )
+            if running.total() >= total {
+                return spawned;
+            }
+            let Some(mut waiting) = queue.next(|waiting| {
+                let limit = by_root.entry(waiting.root.clone()).or_insert_with(|| {
+                    self.inner
+                        .live_settings(waiting.root.as_deref())
+                        .ok()
+                        .and_then(|settings| per_thread(&settings).ok())
+                        .unwrap_or(0)
+                });
+                running.of(waiting.parent) < *limit
             }) else {
                 return spawned;
             };
-            let limits = self.subagent_limits(waiting.root.as_deref());
             let child = waiting.child;
-            let started = self
-                .start_child(child, waiting.task.clone(), waiting.model.clone(), limits)
-                .await;
+            let delegated = waiting.task.is_some();
+            let started = self.start_waiting(&mut waiting).await;
             let outcome = match started {
                 Ok(Start::Started) => Ok(true),
                 Ok(Start::Full) => {
@@ -212,7 +263,9 @@ impl Runtime {
                     return spawned;
                 }
                 Err(reason) => {
-                    if Some(child) != spawning {
+                    if !delegated {
+                        tracing::warn!(%child, %reason, "the queued subthread prompts could not start");
+                    } else if Some(child) != spawning {
                         self.queued_start_failed(&waiting, &reason).await;
                     }
                     Err(reason)
@@ -222,19 +275,6 @@ impl Runtime {
                 spawned = Some(outcome);
             }
         }
-    }
-
-    /// The limits for a child of the workspace at the root; settings that do not hold leave the
-    /// defaults, and the spawn says why.
-    fn subagent_limits(&self, root: Option<&std::path::Path>) -> SubagentLimits {
-        self.inner
-            .live_settings(root)
-            .ok()
-            .and_then(|settings| limits(&settings).ok())
-            .unwrap_or(SubagentLimits {
-                per_thread: DEFAULT_PER_THREAD,
-                total: DEFAULT_TOTAL,
-            })
     }
 
     /// Admits the queue in the background while anything waits: when a turn of this runtime
@@ -248,6 +288,9 @@ impl Runtime {
         let weak = self.downgrade();
         let mut events = self.inner.events.subscribe();
         tokio::spawn(async move {
+            let mut recheck =
+                tokio::time::interval_at(tokio::time::Instant::now() + RECHECK, RECHECK);
+            recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 tokio::select! {
                     heard = events.recv() => {
@@ -263,7 +306,7 @@ impl Runtime {
                             continue;
                         }
                     }
-                    () = tokio::time::sleep(RECHECK) => {}
+                    _ = recheck.tick() => {}
                 }
                 let Some(runtime) = weak.upgrade() else {
                     driving.store(false, Ordering::Release);
@@ -284,24 +327,51 @@ impl Runtime {
 
     /// Sends the child its task, in a turn this runtime runs, and records that the parent waits
     /// for its report. The turn is kept for a view to follow, as a woken turn.
-    async fn start_child(
-        &self,
-        child: ThreadId,
-        task: String,
-        model: (ModelRef, Prepared),
-        limits: SubagentLimits,
-    ) -> Result<Start, String> {
-        match self
-            .prompt_native_task(child, crate::Prompt::text(task), model, limits)
-            .await
-        {
+    async fn start_waiting(&self, waiting: &mut Waiting) -> Result<Start, String> {
+        let child = waiting.child;
+        let Some(task) = waiting.task.take() else {
+            return self.resume_subagent(child, waiting.parent).await;
+        };
+        let prepared = match task {
+            DelegatedTask::New { prompt, model } => self
+                .prepare_existing(child, crate::Prompt::text(prompt), Some(*model))
+                .await
+                .map_err(|error| error.to_string())?,
+            DelegatedTask::Prepared(prompt) => *prompt,
+        };
+        let submitted = match self.submit_prepared(&prepared, true).await {
+            Ok(submitted) => submitted,
+            Err(RuntimeError::SubagentSlotsFull) => {
+                waiting.task = Some(DelegatedTask::Prepared(Box::new(prepared)));
+                return Ok(Start::Full);
+            }
+            Err(error) => return Err(error.to_string()),
+        };
+        match self.finish_prepared(prepared, submitted).await {
             Ok(crate::Sent::Started(handle)) => {
                 self.inner.woken.start(child, || handle);
                 Ok(Start::Started)
             }
             Ok(crate::Sent::Queued(_)) => Ok(Start::Started),
-            Err(RuntimeError::SubagentSlotsFull) => Ok(Start::Full),
             Err(error) => Err(error.to_string()),
+        }
+    }
+
+    async fn resume_subagent(&self, child: ThreadId, parent: ThreadId) -> Result<Start, String> {
+        match self.resume_subagent_turn(child, parent).await {
+            Ok(Some(handle)) => {
+                self.inner.woken.start(child, || handle);
+                Ok(Start::Started)
+            }
+            Ok(None) => {
+                self.inner.native_started.finish_resume(child);
+                Ok(Start::Started)
+            }
+            Err(RuntimeError::SubagentSlotsFull) => Ok(Start::Full),
+            Err(error) => {
+                self.inner.native_started.finish_resume(child);
+                Err(error.to_string())
+            }
         }
     }
 
@@ -309,77 +379,18 @@ impl Runtime {
     /// and reports the failure to its parent, which learned at the spawn only that it waited.
     async fn queued_start_failed(&self, waiting: &Waiting, reason: &str) {
         let (parent, child) = (waiting.parent, waiting.child);
-        if let Err(error) = self
-            .inner
-            .db
-            .write(child, move |db, _| db.expect_native_report(child))
-            .await
-        {
-            tracing::warn!(%child, %error, "the failed start of the subthread was not recorded");
-        }
-        self.record_start_failure(parent, child, reason).await;
-        let content = vec![ContentBlock::Text {
-            text: crate::subagents::failed_start(child, reason),
-        }];
-        if let Err(error) = self.wake_with_native_report(parent, child, content).await {
-            tracing::warn!(%child, %parent, %error, "the failed start was not reported");
+        if self.record_start_failure(parent, child, reason, true).await {
+            let content = vec![ContentBlock::Text {
+                text: crate::subagents::failed_start(child, reason),
+            }];
+            if let Err(error) = self.wake_with_native_report(parent, child, content).await {
+                tracing::warn!(%child, %parent, %error, "the failed start was not reported");
+            }
         }
         self.inner.native_started.finish(child);
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn waiting(parent: ThreadId) -> Waiting {
-        Waiting {
-            child: ThreadId::new(),
-            parent,
-            task: String::new(),
-            model: (
-                ModelRef::new("anthropic", "claude-opus-5-5"),
-                Prepared::Agent(Err(trama_acp::Failure::new(
-                    trama_core::FailureCategory::Internal,
-                    "unused",
-                ))),
-            ),
-            root: None,
-        }
-    }
-
-    #[test]
-    fn the_slots_go_to_the_parents_in_turn() {
-        let queue = Queue::default();
-        let (first, second) = (ThreadId::new(), ThreadId::new());
-        let a = [waiting(first), waiting(first)];
-        let b = waiting(second);
-        let order = [a[0].child, b.child, a[1].child];
-        for one in [a[0].clone(), a[1].clone(), b] {
-            queue.push(one);
-        }
-
-        let taken: Vec<ThreadId> =
-            std::iter::from_fn(|| queue.next(|_| true).map(|one| one.child)).collect();
-
-        assert_eq!(taken, order);
-        assert!(queue.is_empty());
-    }
-
-    #[test]
-    fn a_parent_at_its_limit_lets_the_next_one_through() {
-        let queue = Queue::default();
-        let (first, second) = (ThreadId::new(), ThreadId::new());
-        let blocked = waiting(first);
-        let free = waiting(second);
-        let expected = free.child;
-        queue.push(blocked);
-        queue.push(free);
-
-        let taken = queue.next(|one| one.parent == second).unwrap();
-
-        assert_eq!(taken.child, expected);
-        assert!(queue.next(|one| one.parent == second).is_none());
-        assert!(!queue.is_empty());
-    }
-}
+#[path = "subagent_queue_tests.rs"]
+mod tests;

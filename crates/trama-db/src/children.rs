@@ -135,6 +135,28 @@ pub fn native_parent(tx: &Transaction<'_>, thread: ThreadId) -> Result<Option<Th
     .map_err(DbError::from)
 }
 
+/// Checks a new turn for a native child, for operations that require a turn immediately.
+pub fn require_subagent_slot(
+    tx: &Transaction<'_>,
+    thread: ThreadId,
+    limits: Option<SubagentLimits>,
+    now: Timestamp,
+) -> Result<(), DbError> {
+    let Some(limits) = limits else {
+        return Ok(());
+    };
+    let Some(parent) = native_parent(tx, thread)? else {
+        return Ok(());
+    };
+    if !crate::turns::has_turns(tx, thread)? {
+        return Err(DbError::SubagentTaskPending);
+    }
+    if !running_subagents(tx, now)?.admits(parent, limits) {
+        return Err(DbError::SubagentSlotsFull);
+    }
+    Ok(())
+}
+
 /// The thread whose checkout supplies the working tree, through any chain of shared subagents.
 pub fn checkout_owner(tx: &Transaction<'_>, thread: ThreadId) -> Result<ThreadId, DbError> {
     let id: Vec<u8> = tx.query_row(

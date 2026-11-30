@@ -15,13 +15,13 @@
 //! the native tools, and `subagents.delegation` (L108) says whether it shows and which policy the
 //! system prompt carries.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use trama_core::{ContentBlock, Message, Role, ThreadId, Turn, TurnState};
 use trama_db::{Isolation, NativeChild};
 use trama_llm::ToolDefinition;
@@ -250,29 +250,62 @@ pub use trama_db::NativeSubagent;
 
 /// The native subagents this runtime started, by parent, for [`Runtime::wait_subagents`].
 #[derive(Debug, Default)]
-pub struct Started(Mutex<HashMap<ThreadId, (ThreadId, bool)>>);
+pub struct Started {
+    children: Mutex<HashMap<ThreadId, (ThreadId, bool)>>,
+    resumes: Mutex<HashSet<ThreadId>>,
+    finished: Notify,
+}
 
 impl Started {
     fn add(&self, parent: ThreadId, child: ThreadId) {
-        self.0
+        self.children
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(child, (parent, true));
     }
 
     pub(crate) fn finish(&self, child: ThreadId) {
-        if let Some((_, pending)) = self
-            .0
+        let tracked = self
+            .children
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get_mut(&child)
-        {
-            *pending = false;
+            .is_some_and(|(_, pending)| std::mem::replace(pending, false));
+        if self.remove_resume(child) || tracked {
+            self.finished.notify_waiters();
         }
     }
 
+    pub(crate) fn add_resume(&self, child: ThreadId) {
+        self.resumes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(child);
+    }
+
+    pub(crate) fn finish_resume(&self, child: ThreadId) {
+        if self.remove_resume(child) {
+            self.finished.notify_waiters();
+        }
+    }
+
+    fn remove_resume(&self, child: ThreadId) -> bool {
+        self.resumes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&child)
+    }
+
+    fn has_resumes(&self) -> bool {
+        !self
+            .resumes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty()
+    }
+
     fn all(&self) -> Vec<(ThreadId, bool)> {
-        self.0
+        self.children
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .values()
@@ -280,13 +313,22 @@ impl Started {
             .collect()
     }
 
-    fn threads(&self) -> std::collections::HashSet<ThreadId> {
-        self.0
+    fn threads(&self) -> HashSet<ThreadId> {
+        let mut threads: HashSet<_> = self
+            .children
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
             .flat_map(|(child, (parent, _))| [*child, *parent])
-            .collect()
+            .collect();
+        threads.extend(
+            self.resumes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .copied(),
+        );
+        threads
     }
 }
 
@@ -313,6 +355,20 @@ impl Runtime {
         parent: ThreadId,
         request: SpawnRequest,
     ) -> Result<Spawned, RuntimeError> {
+        // A cancelled caller must not interrupt an admission already taken from the queue.
+        let runtime = self.clone();
+        tokio::spawn(async move { runtime.spawn_subagent_in_background(parent, request).await })
+            .await
+            .map_err(|error| RuntimeError::SubagentRefused {
+                reason: format!("The subthread could not be started: {error}"),
+            })?
+    }
+
+    async fn spawn_subagent_in_background(
+        &self,
+        parent: ThreadId,
+        request: SpawnRequest,
+    ) -> Result<Spawned, RuntimeError> {
         let refused = |reason: String| RuntimeError::SubagentRefused { reason };
         let (root, mother) = self
             .inner
@@ -331,7 +387,7 @@ impl Runtime {
             )));
         }
         let settings = self.inner.live_settings(root.as_deref())?;
-        crate::subagent_queue::refuse_paused(&settings)?;
+        crate::subagent_queue::refuse_paused(self.inner.subagent_limits(root.as_deref())?)?;
         let profiles = Profiles::read(&settings).map_err(|error| refused(error.to_string()))?;
         let profile = profiles
             .get(request.profile.as_deref())
@@ -378,8 +434,10 @@ impl Runtime {
                 self.enqueue_subagent(crate::subagent_queue::Waiting {
                     child: child.id,
                     parent,
-                    task: request.prompt,
-                    model,
+                    task: Some(crate::subagent_queue::DelegatedTask::New {
+                        prompt: request.prompt,
+                        model: Box::new(model),
+                    }),
                     root: settings_root,
                 })
                 .await
@@ -389,7 +447,8 @@ impl Runtime {
         let queued = matches!(started, Ok(false));
         let start_failed = started.err();
         if let Some(reason) = &start_failed {
-            self.record_start_failure(parent, child.id, reason).await;
+            self.record_start_failure(parent, child.id, reason, false)
+                .await;
             self.inner.native_started.finish(child.id);
         }
         crate::inbox::notify(
@@ -417,35 +476,31 @@ impl Runtime {
         parent: ThreadId,
         child: ThreadId,
         reason: &str,
-    ) {
+        report_pending: bool,
+    ) -> bool {
         let Ok(Some(model)) = self.inner.thread_model(parent).await else {
-            return;
+            return false;
         };
         let message = reason.to_owned();
         let recorded = self
             .inner
             .db
             .write(child, move |db, version| {
-                if !db.load_transcript(child)?.turns.is_empty() {
-                    return Ok(());
-                }
-                let turn = db.start_child_turn(child, &model, version)?;
-                let version = db.thread(child)?.mutation_version;
-                let failed = TurnState::Failed {
-                    category: trama_core::FailureCategory::Internal,
-                    message: message.clone(),
-                    resume_at: None,
-                };
-                db.close_turn(turn.id, None, failed, None, version)?;
-                Ok(())
+                db.fail_native_start(child, &model, &message, report_pending, version)
             })
             .await;
         match recorded {
-            Ok(()) => self
-                .inner
-                .events
-                .send(InstanceEvent::ThreadChanged { thread: child }),
-            Err(error) => tracing::warn!(%child, %error, "the failed start was not recorded"),
+            Ok(true) => {
+                self.inner
+                    .events
+                    .send(InstanceEvent::ThreadChanged { thread: child });
+                true
+            }
+            Ok(false) => false,
+            Err(error) => {
+                tracing::warn!(%child, %error, "the failed start was not recorded");
+                false
+            }
         }
     }
 
@@ -495,33 +550,50 @@ impl Runtime {
     pub async fn wait_subagents(&self) {
         let mut events = self.inner.events.subscribe();
         loop {
+            let finished = self.inner.native_started.finished.notified();
             let started = self.inner.native_started.all();
-            if started.is_empty() {
+            let resuming = self.inner.native_started.has_resumes();
+            if started.is_empty() && !resuming {
                 return;
             }
-            let busy = self
-                .inner
-                .db
-                .run(move |db| {
-                    for (parent, pending) in &started {
-                        if *pending || db.open_turn(*parent)?.is_some() {
-                            return Ok(true);
-                        }
+            let busy = resuming
+                || matches!(
+                    self.inner
+                        .db
+                        .run(move |db| {
+                            for (parent, pending) in &started {
+                                if *pending || db.open_turn(*parent)?.is_some() {
+                                    return Ok(true);
+                                }
+                            }
+                            Ok(false)
+                        })
+                        .await,
+                    Ok(true)
+                );
+            if !busy {
+                return;
+            }
+            tokio::select! {
+                () = finished => {}
+                () = tokio::time::sleep(crate::subagent_queue::RECHECK) => {}
+                turn_ended = wait_for_turn_end(&mut events) => {
+                    if !turn_ended {
+                        return;
                     }
-                    Ok(false)
-                })
-                .await;
-            if !matches!(busy, Ok(true)) {
-                return;
-            }
-            loop {
-                match events.recv().await {
-                    Ok(InstanceEvent::TurnEnded { .. })
-                    | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => break,
-                    Ok(_) => {}
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
                 }
             }
+        }
+    }
+}
+
+async fn wait_for_turn_end(events: &mut tokio::sync::broadcast::Receiver<InstanceEvent>) -> bool {
+    loop {
+        match events.recv().await {
+            Ok(InstanceEvent::TurnEnded { .. })
+            | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => return true,
+            Ok(_) => {}
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => return false,
         }
     }
 }
@@ -706,12 +778,7 @@ async fn spawn(input: Value, access: Option<IsolationAccess>) -> Result<String, 
         profile: input.profile,
         model: input.model.filter(|model| !model.trim().is_empty()),
     };
-    // Once accepted, the spawn must finish preparing the child even if its caller stops.
-    let accepted =
-        tokio::spawn(async move { runtime.spawn_subagent(access.thread, request).await })
-            .await
-            .map_err(|error| format!("The subthread could not be started: {error}"))?;
-    match accepted {
+    match runtime.spawn_subagent(access.thread, request).await {
         Ok(spawned) => Ok(spawned.for_model()),
         Err(RuntimeError::SubagentRefused { reason }) => Err(reason),
         Err(error) => Err(format!("The subthread was not created: {error}")),

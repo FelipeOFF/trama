@@ -137,6 +137,17 @@ impl Db {
         request: &SendNowRequest,
         expected: MutationVersion,
     ) -> Result<Option<Turn>, DbError> {
+        self.request_send_now_in_limits(thread, request, expected, None)
+    }
+
+    /// Requests a handoff, enforcing the limits if this native child needs a new slot.
+    pub fn request_send_now_in_limits(
+        &mut self,
+        thread: ThreadId,
+        request: &SendNowRequest,
+        expected: MutationVersion,
+        limits: Option<crate::SubagentLimits>,
+    ) -> Result<Option<Turn>, DbError> {
         let request = &SendNowRequest {
             turn: request.turn,
             owner: request.owner,
@@ -156,9 +167,13 @@ impl Db {
             }
             let now = clock.now();
             let Some(open) = open_turn_id(tx, thread)? else {
+                crate::children::require_subagent_slot(tx, thread, limits, now)?;
                 claim_version(tx, thread, expected, now)?;
                 return open_requested(tx, thread, request, now).map(Some);
             };
+            if limits.is_some() && !occupies_slot(tx, open, now)? {
+                crate::children::require_subagent_slot(tx, thread, limits, now)?;
+            }
             cancel_for_request(tx, (thread, open), request, expected, now)
         })
     }
@@ -167,6 +182,14 @@ impl Db {
     pub fn turn_cancel_requested(&self, turn: TurnId) -> Result<bool, DbError> {
         self.read(|tx| requested(tx, turn))
     }
+}
+
+fn occupies_slot(tx: &Transaction<'_>, turn: TurnId, now: Timestamp) -> Result<bool, DbError> {
+    let expiry = match lease_of(tx, turn)? {
+        Some(lease) => lease.expires_at,
+        None => after(load_turn(tx, turn)?.started_at, UNCLAIMED_LEASE),
+    };
+    Ok(now <= expiry)
 }
 
 /// Reserva o cancelamento para o primeiro pedido, ou conclui o de um executor sem reserva viva.

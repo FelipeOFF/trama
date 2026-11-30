@@ -18,6 +18,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 use trama_core::ThreadId;
+use trama_db::DbError;
 use trama_runtime::{
     Progress, Prompt, Runtime, RuntimeError, SPAWNING_PAUSED, SpawnRequest, Spawned,
 };
@@ -198,29 +199,157 @@ async fn the_total_counts_the_running_children_of_every_runtime_of_the_instance(
         .other_runtime(&scene.server, |options| options)
         .await;
 
-    let mine = spawned(app, first, "app").await;
-    started(app, mine.thread).await;
-    let theirs = spawned(&run, second, "run").await;
+    let (mine, theirs) = tokio::join!(spawned(app, first, "app"), spawned(&run, second, "run"));
 
-    assert!(!mine.queued);
-    assert!(
-        theirs.queued,
-        "the other runtime's child takes the only slot of the instance"
+    assert_ne!(
+        mine.queued, theirs.queued,
+        "only one runtime can take the last slot"
     );
-    assert!(waiting(&run, theirs.thread).await);
+    let queued = if mine.queued {
+        mine.thread
+    } else {
+        theirs.thread
+    };
+    assert!(waiting(app, queued).await);
+    open_gate(&scene, &gate, app, &[mine.thread, theirs.thread]).await;
+}
 
-    scene.server.side(side, answer(CHILD_ANSWER));
-    wait_until("the other runtime admitting its child", async || {
-        gate.notify_waiters();
-        let transcript = run.transcript(theirs.thread).await.ok()?;
-        transcript
-            .turns
-            .last()
-            .is_some_and(|record| record.turn.state.is_final())
-            .then_some(())
+#[tokio::test(flavor = "multi_thread")]
+async fn interactive_prompts_keep_the_first_task_and_share_slots_across_runtimes() {
+    let (scene, gate) = gated(json!({ "subagents": { "max_total": 1 } })).await;
+    let first = parent(&scene).await;
+    let second = parent(&scene).await;
+    let app = &scene.env.runtime;
+    let run = scene
+        .env
+        .other_runtime(&scene.server, |options| options)
+        .await;
+    let a = spawned(app, first, "interactive-a").await;
+    let b = spawned(app, second, "interactive-b").await;
+    assert!(b.queued);
+
+    let premature = run
+        .prompt_thread(b.thread, Prompt::text("Do not replace the task"))
+        .await;
+    assert!(matches!(
+        premature,
+        Err(RuntimeError::Db(DbError::SubagentTaskPending))
+    ));
+    let send_now = run
+        .send_now(b.thread, Prompt::text("Do not replace the task"))
+        .await;
+    assert!(matches!(
+        send_now,
+        Err(RuntimeError::Db(DbError::SubagentTaskPending))
+    ));
+    assert!(waiting(app, b.thread).await);
+
+    wait_until("A reaches the provider", async || {
+        (!start_order(&scene, &["interactive-a"]).is_empty()).then_some(())
     })
     .await;
-    open_gate(&scene, &gate, app, &[mine.thread, theirs.thread]).await;
+    let b_gate = Arc::new(Notify::new());
+    let mut blocked = answer(CHILD_ANSWER);
+    blocked.body.insert(0, Piece::Wait(Arc::clone(&b_gate)));
+    scene.server.side(side, blocked);
+    wait_until("A ends and B takes its slot", async || {
+        gate.notify_waiters();
+        let transcript = app.transcript(b.thread).await.ok()?;
+        (!transcript.turns.is_empty()).then_some(())
+    })
+    .await;
+
+    let sent = run
+        .prompt_thread(a.thread, Prompt::text("Task follow-up."))
+        .await
+        .unwrap();
+    assert!(sent.queued().is_some());
+    let turns = app.transcript(a.thread).await.unwrap().turns;
+    assert_eq!(turns.len(), 1);
+    assert!(turns[0].turn.state.is_final());
+    let edit = run
+        .edit_message(
+            a.thread,
+            turns[0].messages[0].id,
+            Prompt::text("Edited task"),
+        )
+        .await;
+    assert!(matches!(
+        edit,
+        Err(RuntimeError::Db(DbError::SubagentSlotsFull))
+    ));
+    let send_now = run
+        .send_now(a.thread, Prompt::text("Task right now."))
+        .await;
+    assert!(matches!(
+        send_now,
+        Err(RuntimeError::Db(DbError::SubagentSlotsFull))
+    ));
+
+    scene.server.side(side, answer(CHILD_ANSWER));
+    wait_until("A resumes after B releases its slot", async || {
+        b_gate.notify_waiters();
+        let transcript = app.transcript(a.thread).await.ok()?;
+        transcript.turns.get(1)?.turn.state.is_final().then_some(())
+    })
+    .await;
+    let transcript = app.transcript(b.thread).await.unwrap();
+    assert!(transcript.turns[0].messages.iter().any(|message| {
+        message.content.iter().any(|block| {
+            matches!(block, trama_core::ContentBlock::Text { text }
+            if text == "Task interactive-b.")
+        })
+    }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn turning_the_limit_to_zero_during_preparation_keeps_the_same_prompt_queued() {
+    let (scene, gate) = gated(json!({})).await;
+    let parent = parent(&scene).await;
+    let runtime = &scene.env.runtime;
+    let scratch = tempfile::tempdir().unwrap();
+    let hook = scratch.path().join("hold.sh");
+    let called = scratch.path().join("called");
+    let release = scratch.path().join("release");
+    fs::write(
+        &hook,
+        format!(
+            "cat >/dev/null\nprintf 'called\\n' >> '{}'\nwhile [ ! -f '{}' ]; do sleep 0.1; done\n",
+            called.display(),
+            release.display(),
+        ),
+    )
+    .unwrap();
+    let write_limit = |max| {
+        fs::write(
+            runtime.instance().settings(),
+            json!({
+                "subagents": { "max_total": max },
+                "hooks": { "UserPromptSubmit": [{ "hooks": [{
+                    "type": "command", "command": crate::common::xprotect::bash(&hook)
+                }] }] }
+            })
+            .to_string(),
+        )
+        .unwrap();
+    };
+    write_limit(1);
+    let driving = runtime.clone();
+    let spawning = tokio::spawn(async move { spawned(&driving, parent, "paused").await });
+    wait_until("the prompt hook to report that it entered", async || {
+        called.is_file().then_some(())
+    })
+    .await;
+    write_limit(0);
+    fs::write(release, "").unwrap();
+    let child = spawning.await.unwrap();
+    assert!(child.queued);
+    assert!(waiting(runtime, child.thread).await);
+
+    write_limit(1);
+    started(runtime, child.thread).await;
+    assert_eq!(fs::read_to_string(called).unwrap(), "called\n");
+    open_gate(&scene, &gate, runtime, &[child.thread]).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -358,5 +487,85 @@ async fn a_queued_child_that_cannot_start_fails_and_tells_its_parent_why() {
             })
             .then_some(())
     })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn waiting_for_subagents_ends_when_the_last_queued_child_cannot_wake_its_parent() {
+    let (scene, gate) = gated(json!({ "subagents": { "max_total": 1 } })).await;
+    let first = parent(&scene).await;
+    let second = parent(&scene).await;
+    let app = &scene.env.runtime;
+    let run = scene
+        .env
+        .other_runtime(&scene.server, |options| options)
+        .await;
+    let running = spawned(app, first, "holds-slot").await;
+    let queued = spawned(&run, second, "cannot-start").await;
+    assert!(queued.queued);
+    run.archive_thread(second).await.unwrap();
+    fs::remove_dir_all(scene.copy(queued.thread).await).unwrap();
+
+    let wait = tokio::spawn(async move { run.wait_subagents().await });
+    open_gate(&scene, &gate, app, &[running.thread, queued.thread]).await;
+    tokio::time::timeout(crate::common::PATIENCE, wait)
+        .await
+        .expect("the local run finished waiting")
+        .unwrap();
+    let entries = app.queue(second).await.unwrap();
+    assert_eq!(entries.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_nested_report_cannot_wake_its_parent_while_new_work_is_paused() {
+    let (scene, first_gate) = gated(json!({ "subagents": { "max_total": 1 } })).await;
+    let root = parent(&scene).await;
+    let runtime = &scene.env.runtime;
+    let child = spawned(runtime, root, "middle").await;
+    let grandchild = spawned(runtime, child.thread, "nested").await;
+    assert!(grandchild.queued);
+    wait_until("the first child reaching its provider", async || {
+        (!start_order(&scene, &["middle"]).is_empty()).then_some(())
+    })
+    .await;
+
+    let second_gate = Arc::new(Notify::new());
+    let mut blocked = answer(CHILD_ANSWER);
+    blocked
+        .body
+        .insert(0, Piece::Wait(Arc::clone(&second_gate)));
+    scene.server.side(side, blocked);
+    wait_until("the grandchild taking the freed slot", async || {
+        first_gate.notify_waiters();
+        (!start_order(&scene, &["nested"]).is_empty()).then_some(())
+    })
+    .await;
+    let write_limit = |max| {
+        fs::write(
+            runtime.instance().settings(),
+            json!({
+                "subagents": { "max_total": max },
+            })
+            .to_string(),
+        )
+        .unwrap();
+    };
+    write_limit(0);
+    open_gate(&scene, &second_gate, runtime, &[grandchild.thread]).await;
+    wait_until(
+        "the grandchild's report being queued for its parent",
+        async || (!runtime.queue(child.thread).await.ok()?.is_empty()).then_some(()),
+    )
+    .await;
+    assert_eq!(
+        runtime.transcript(child.thread).await.unwrap().turns.len(),
+        1
+    );
+
+    write_limit(1);
+    wait_until(
+        "the parent taking a slot and receiving just one report",
+        async || (reports(runtime, child.thread).await == 1).then_some(()),
+    )
     .await;
 }

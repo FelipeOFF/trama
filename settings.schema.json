@@ -43,12 +43,15 @@
         "max_per_thread": {
           "type": ["integer", "null"],
           "minimum": 0,
+          "maximum": 4294967295,
           "default": 4,
           "description": "Quantos subagentes de uma mesma thread rodam ao mesmo tempo, sem contar a mãe, como o \"Max Agents Per Thread\" da referência. Conta só os subagentes com turno rodando, não os que existem: um subagente que já entregou o relatório não ocupa vaga. Acima do limite, o subagente novo não falha: espera numa fila, com o status \"Queued\" no cartão e na sidebar, e as vagas giram entre as mães. 0 pausa: o `spawn_subthread` recusa com \"subagent spawning is paused by the concurrency settings\", e os que esperam ficam na fila. Vale na hora: uma vaga nova admite a fila."
         },
         "max_total": {
           "type": ["integer", "null"],
           "minimum": 0,
+          "maximum": 4294967295,
+          "x-scope": "instance",
           "default": 8,
           "description": "Quantos subagentes rodam ao mesmo tempo na instância inteira, como o \"Max Agents Overall\" da referência, que conta por processo. O Trama conta pelos turnos vivos no banco, então o app e cada `trama run` dividem as vagas; o turno de um processo que caiu sai da conta quando a reserva dele vence. Conta só os subagentes com turno rodando. Acima do limite, o subagente novo espera na fila, com o status \"Queued\". 0 pausa: o `spawn_subthread` recusa com \"subagent spawning is paused by the concurrency settings\". Vale na hora: uma vaga nova admite a fila."
         },
