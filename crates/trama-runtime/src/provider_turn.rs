@@ -154,7 +154,7 @@ async fn rounds(
         Ok(model) => model,
         Err(failure) => {
             let state = round::final_state(Outcome::Failed(failure));
-            return close(&inner, &turn, None, state, None).await;
+            return close(&inner, &turn, None, state, None, &cancel).await;
         }
     };
     let begun = TurnStart {
@@ -374,7 +374,7 @@ async fn begin_round(
             .db
             .run(move |db| db.follows_manual_compaction(thread, index))
             .await?;
-    session::start(context, compacted_between_turns).await?;
+    session::start(context, opening, compacted_between_turns).await?;
     if opening {
         opened(context, compacted_between_turns).await?;
     } else if after_compaction {
@@ -766,7 +766,15 @@ async fn closing(
     usage: Option<TokenUsage>,
 ) -> Result<TurnOutcome, RuntimeError> {
     machine::record(context, None).await?;
-    close(&context.inner, &context.turn, reply, state, usage).await
+    close(
+        &context.inner,
+        &context.turn,
+        reply,
+        state,
+        usage,
+        &context.cancel,
+    )
+    .await
 }
 
 /// Fecha o turno: a resposta final, o estado e o uso de todas as rodadas numa transação só.
@@ -776,12 +784,19 @@ async fn close(
     reply: Option<TurnReply>,
     state: TurnState,
     usage: Option<TokenUsage>,
+    cancel: &CancellationToken,
 ) -> Result<TurnOutcome, RuntimeError> {
     let id = turn.id;
+    let cancel = cancel.clone();
     let closed = inner
         .db
         .write(turn.thread_id, move |db, version| {
-            db.close_turn(id, reply.clone(), state.clone(), usage, version)
+            let state = if cancel.is_cancelled() && matches!(state, TurnState::Completed { .. }) {
+                TurnState::Cancelled
+            } else {
+                state.clone()
+            };
+            db.close_turn(id, reply.clone(), state, usage, version)
         })
         .await?;
     Ok(TurnOutcome { turn: closed })

@@ -20,7 +20,7 @@ use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::sync::{Notify, mpsc};
 use trama_core::{ContentBlock, Message, Role, ThreadId, Turn, TurnId, TurnState};
 use trama_db::{Isolation, NativeChild};
@@ -123,6 +123,14 @@ impl TurnSubagents {
     pub fn profile(&self) -> Option<&str> {
         self.profile.as_deref()
     }
+}
+
+/// The native child identity used by `SubagentStart` and `SubagentStop` (L110).
+pub fn agent_fields(thread: ThreadId, profile: &str) -> Map<String, Value> {
+    Map::from_iter([
+        ("agent_id".to_owned(), thread.to_string().into()),
+        ("agent_type".to_owned(), profile.into()),
+    ])
 }
 
 /// The turn's tools for the thread's profile (#185, L106): without the editing tools in a scout

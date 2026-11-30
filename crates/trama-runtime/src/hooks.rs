@@ -727,6 +727,20 @@ pub async fn deliver_later(context: &TurnContext) -> Result<bool, RuntimeError> 
         .inner
         .hooks
         .take_later(&context.turn.thread_id.to_string());
+    if later
+        .context
+        .iter()
+        .any(|(event, _)| *event == HookEvent::SubagentStart)
+    {
+        let history = subagent_start_history(context).await?;
+        later.context.retain(|(event, text)| {
+            if *event != HookEvent::SubagentStart {
+                return true;
+            }
+            let wrapped = reminder(*event, text);
+            !history.iter().any(|known| known.contains(&wrapped))
+        });
+    }
     drop_repeated_starts(context, &mut later).await?;
     let redactions = context.inner.redactions();
     later.notices = std::mem::take(&mut later.notices)
@@ -757,6 +771,34 @@ pub async fn deliver_later(context: &TurnContext) -> Result<bool, RuntimeError> 
         })
         .await?;
     Ok(true)
+}
+
+/// The user text still visible to a resumed subagent, including its earlier hook reminders.
+pub async fn subagent_start_history(context: &TurnContext) -> Result<Vec<String>, RuntimeError> {
+    let thread = context.turn.thread_id;
+    let transcript = context
+        .inner
+        .db
+        .run(move |db| db.load_transcript(thread))
+        .await?;
+    Ok(
+        crate::compaction::visible_messages(transcript, &context.model)
+            .into_iter()
+            .filter(|message| {
+                message.role == Role::User
+                    && message.content.iter().any(|block| {
+                        matches!(block, ContentBlock::Hook(notice)
+                            if notice.event == HookEvent::SubagentStart
+                                && notice.kind == HookNoticeKind::Context)
+                    })
+            })
+            .flat_map(|message| message.content)
+            .filter_map(|block| match block {
+                ContentBlock::Text { text } => Some(text),
+                _ => None,
+            })
+            .collect(),
+    )
 }
 
 /// Tira do que os hooks em segundo plano deixaram o contexto de um `SessionStart` que a thread já

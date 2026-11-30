@@ -382,7 +382,7 @@
         },
         "SubagentStart": {
           "$ref": "#/$defs/hook_event",
-          "description": "Quando uma filha nativa, criada pelo `spawn_subthread`, começa o primeiro turno dela no processo, com o `agent_id`, o id da filha, e o `agent_type`, o id do perfil dela, como `worker`, que o matcher casa. O `additionalContext` entra numa mensagem `user` antes do primeiro prompt da filha. Não bloqueia: o exit 2 só avisa a pessoa. A filha de um agente externo não dispara, porque quem roda os hooks dela é o agente."
+          "description": "Quando uma filha nativa criada pelo `spawn_subthread` começa ou retoma um turno de provider, com o `agent_id`, o id da filha, e o `agent_type`, o id do perfil dela, como `worker`, que o matcher casa. O `additionalContext` entra numa mensagem `user` antes do prompt do turno se o contexto da filha ainda não tem esse lembrete. Não bloqueia: o exit 2 só avisa a pessoa. A filha de um agente externo não dispara, porque quem roda os hooks dela é o agente."
         },
         "SubagentStop": {
           "$ref": "#/$defs/hook_event",
@@ -523,7 +523,7 @@
       "x-scope": "instance_and_workspace",
       "minimum": 0,
       "default": 8,
-      "description": "Quantas vezes seguidas um hook `Stop` continua o turno de provider, contadas desde a última rodada com tools. Na seguinte, o turno fecha mesmo com o bloqueio, e o stderr avisa. 0 tira o limite; o freio de repetição continua valendo."
+      "description": "Quantas vezes seguidas `Stop` ou `SubagentStop` podem continuar o turno de provider, contando desde a última rodada com tools. Na seguinte, o turno fecha mesmo com o bloqueio, e o stderr avisa. 0 tira o limite; o freio de repetição continua valendo."
     },
     "mcp": {
       "type": ["object", "null"],

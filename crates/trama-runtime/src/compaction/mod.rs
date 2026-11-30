@@ -646,6 +646,17 @@ fn same_thread_previous(history: Option<&CacheHistory>) -> Option<CacheRequest> 
         .and_then(|history| history.same_model.clone())
 }
 
+/// The messages still visible to this model after applying the saved compaction markers.
+pub fn visible_messages(transcript: Transcript, model: &TurnModel) -> Vec<Message> {
+    let (messages, compactions) = flatten(transcript);
+    view::of(
+        messages,
+        &compactions,
+        NativeApi::of(&model.provider_id, &model.model),
+    )
+    .messages
+}
+
 /// As mensagens e os marcadores da thread, em ordem.
 fn flatten(transcript: Transcript) -> (Vec<Message>, Vec<Compaction>) {
     let mut messages = Vec::new();

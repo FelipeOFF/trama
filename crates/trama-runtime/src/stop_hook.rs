@@ -12,7 +12,7 @@
 //! o `agent_id`, o `agent_type` e o `agent_transcript_path`, e um bloqueio mantém a filha rodando,
 //! com o `reason` como a próxima instrução, sob o mesmo limite.
 
-use serde_json::{Map, Value};
+use serde_json::Map;
 use trama_core::{
     ContentBlock, HookEvent, HookNotice, HookNoticeKind, Role, TurnEndHook, TurnState,
 };
@@ -70,6 +70,7 @@ impl Stops {
         let event = end_event(context);
         if TurnEndHook::for_state(state) != Some(TurnEndHook::Stop)
             || !declares(&context.hooks, event)
+            || context.cancel.is_cancelled()
         {
             return Ok(Ending::Close(reply));
         }
@@ -136,7 +137,7 @@ impl Stops {
     fn firing(&self, context: &TurnContext, last: String) -> Firing {
         let profile = context.subagents.profile();
         let mut fields = profile.map_or_else(Map::new, |profile| {
-            let mut fields = agent_fields(context, profile);
+            let mut fields = crate::subagents::agent_fields(context.turn.thread_id, profile);
             let transcript = context.inner.instance.transcript(context.turn.thread_id);
             fields.insert(
                 "agent_transcript_path".to_owned(),
@@ -163,18 +164,6 @@ fn end_event(context: &TurnContext) -> HookEvent {
     } else {
         HookEvent::Stop
     }
-}
-
-/// The fields every hook of a native child gets (L110): the child's id as the `agent_id` and its
-/// profile id as the `agent_type`, which the matcher matches.
-pub fn agent_fields(context: &TurnContext, profile: &str) -> Map<String, Value> {
-    let mut fields = Map::new();
-    fields.insert(
-        "agent_id".to_owned(),
-        context.turn.thread_id.to_string().into(),
-    );
-    fields.insert("agent_type".to_owned(), profile.into());
-    fields
 }
 
 /// Acorda o turno que ia fechar quando um hook `asyncRewake` da thread saiu com 2 enquanto ele
