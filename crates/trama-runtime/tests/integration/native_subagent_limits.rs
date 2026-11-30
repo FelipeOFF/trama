@@ -76,7 +76,7 @@ pub fn task(name: &str) -> SpawnRequest {
 
 pub async fn spawned(runtime: &Runtime, parent: ThreadId, name: &str) -> Spawned {
     let spawned = runtime.spawn_subagent(parent, task(name)).await.unwrap();
-    assert_eq!(spawned.start_failed, None, "{name}");
+    assert_eq!(spawned.start_failed(), None, "{name}");
     spawned
 }
 
@@ -134,12 +134,12 @@ async fn a_child_over_the_per_thread_limit_waits_queued_until_its_sibling_ends()
     let a2 = spawned(runtime, first, "a2").await;
     let b1 = spawned(runtime, second, "b1").await;
 
-    assert!(!a1.queued);
+    assert!(!a1.queued());
     assert!(
-        a2.queued,
+        a2.queued(),
         "the parent already runs as many as the limit lets it"
     );
-    assert!(!b1.queued, "the limit counts the children of each parent");
+    assert!(!b1.queued(), "the limit counts the children of each parent");
     started(runtime, b1.thread).await;
     assert!(waiting(runtime, a2.thread).await);
     let listed = rows(&scene).await;
@@ -201,10 +201,11 @@ async fn the_total_counts_the_running_children_of_every_runtime_of_the_instance(
     let (mine, theirs) = tokio::join!(spawned(app, first, "app"), spawned(&run, second, "run"));
 
     assert_ne!(
-        mine.queued, theirs.queued,
+        mine.queued(),
+        theirs.queued(),
         "only one runtime can take the last slot"
     );
-    let queued = if mine.queued {
+    let queued = if mine.queued() {
         mine.thread
     } else {
         theirs.thread
@@ -259,7 +260,7 @@ async fn prompts_edits_and_send_now_wait_queued_for_the_first_task_and_for_a_slo
         .await;
     let a = spawned(app, first, "interactive-a").await;
     let b = spawned(app, second, "interactive-b").await;
-    assert!(b.queued);
+    assert!(b.queued());
 
     let prompted = run
         .prompt_thread(b.thread, Prompt::text("Wait for the task."))
@@ -387,7 +388,7 @@ async fn turning_the_limit_to_zero_during_preparation_keeps_the_same_prompt_queu
     write_limit(0);
     fs::write(release, "").unwrap();
     let child = spawning.await.unwrap();
-    assert!(child.queued);
+    assert!(child.queued());
     assert!(waiting(runtime, child.thread).await);
 
     write_limit(1);
@@ -408,7 +409,7 @@ async fn the_slots_rotate_between_the_parents() {
     let p2 = spawned(runtime, first, "p2").await;
     let p3 = spawned(runtime, first, "p3").await;
     let q1 = spawned(runtime, second, "q1").await;
-    assert!(p2.queued && p3.queued && q1.queued);
+    assert!(p2.queued() && p3.queued() && q1.queued());
 
     open_gate(
         &scene,
@@ -475,7 +476,7 @@ async fn raising_the_limit_admits_the_queue_at_once() {
     let running = spawned(runtime, first, "r1").await;
     started(runtime, running.thread).await;
     let queued = spawned(runtime, first, "r2").await;
-    assert!(queued.queued);
+    assert!(queued.queued());
 
     fs::write(
         runtime.instance().settings(),
@@ -500,7 +501,7 @@ async fn a_queued_child_that_cannot_start_fails_and_tells_its_parent_why() {
     let running = spawned(runtime, first, "f1").await;
     started(runtime, running.thread).await;
     let queued = spawned(runtime, first, "f2").await;
-    assert!(queued.queued);
+    assert!(queued.queued());
     let copy = scene.copy(queued.thread).await;
     fs::remove_dir_all(&copy).unwrap();
 
@@ -546,7 +547,7 @@ async fn waiting_for_subagents_ends_when_the_last_queued_child_cannot_wake_its_p
         .await;
     let running = spawned(app, first, "holds-slot").await;
     let queued = spawned(&run, second, "cannot-start").await;
-    assert!(queued.queued);
+    assert!(queued.queued());
     run.archive_thread(second).await.unwrap();
     fs::remove_dir_all(scene.copy(queued.thread).await).unwrap();
 
@@ -567,7 +568,7 @@ async fn a_nested_report_cannot_wake_its_parent_while_new_work_is_paused() {
     let runtime = &scene.env.runtime;
     let child = spawned(runtime, root, "middle").await;
     let grandchild = spawned(runtime, child.thread, "nested").await;
-    assert!(grandchild.queued);
+    assert!(grandchild.queued());
     wait_until("the first child reaching its provider", async || {
         (!start_order(&scene, &["middle"]).is_empty()).then_some(())
     })

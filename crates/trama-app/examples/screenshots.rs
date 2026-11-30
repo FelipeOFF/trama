@@ -75,7 +75,7 @@ use trama_db::Db;
 use trama_runtime::{Instance, Options, Prompt, SpawnRequest};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 99] = [
+const SCREENS: [&str; 100] = [
     "empty-state",
     "user-menu",
     "thread",
@@ -167,6 +167,7 @@ const SCREENS: [&str; 99] = [
     "native-subagent-card",
     "native-subagent-thread",
     "native-subagent-running",
+    "native-subagent-header-stop",
     "native-subagent-stopped",
     "comment-writing",
     "comment-draft-restored",
@@ -2634,6 +2635,17 @@ fn native_subagent_control_screens(
             })
     })?;
     save(cx, window, &out.join("native-subagent-running.png"))?;
+    // The child's own thread, with "Stop Subagent" in its header (L114).
+    select(cx, window, child)?;
+    wait(cx, window, |window, cx| {
+        window
+            .sidebar()
+            .read(cx)
+            .listed_thread(child)
+            .is_some_and(|row| row.status == trama_core::ThreadStatus::Running)
+    })?;
+    save(cx, window, &out.join("native-subagent-header-stop.png"))?;
+    select(cx, window, parent)?;
     // The turn the report of the stopped child opens in the parent.
     server.side(control_request, answer(CONTROL_REPLY));
     window.update(cx, |window, _, cx| {
@@ -2660,6 +2672,25 @@ fn native_subagent_control_screens(
             })
     })?;
     save(cx, window, &out.join("native-subagent-stopped.png"))
+}
+
+/// Opens the thread in the window and waits until its view loaded it.
+fn select(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    thread: ThreadId,
+) -> Result<()> {
+    window.update(cx, |window, _, cx| {
+        window
+            .sidebar()
+            .update(cx, |sidebar, cx| sidebar.select(thread, cx));
+    })?;
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            let store = view.read(cx).store().read(cx);
+            store.thread() == thread && store.loaded()
+        })
+    })
 }
 
 /// A thread whose agent delegated a changelog check to a native subagent, which this runtime

@@ -192,7 +192,7 @@ async fn the_persons_stop_takes_a_native_subagent_out_of_another_runtimes_queue(
     let parent = parent(&scene).await;
     let first = spawned(runtime, parent, "a1").await.thread;
     let queued = spawned(runtime, parent, "a2").await;
-    assert!(queued.queued);
+    assert!(queued.queued());
     assert!(waiting(runtime, queued.thread).await);
 
     let other = scene
@@ -644,7 +644,7 @@ async fn a_parent_can_message_its_child_before_the_first_slot_opens() {
     let parent = parent(&scene).await;
     let first = spawned(runtime, parent, "first").await.thread;
     let queued = spawned(runtime, parent, "queued").await;
-    assert!(queued.queued);
+    assert!(queued.queued());
     let (result, failed) = sending(
         &scene,
         parent,

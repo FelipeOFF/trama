@@ -111,7 +111,7 @@ async fn the_slots_rotate_between_the_parents_of_two_runtimes() {
     let a2 = spawned(app, first, "a2").await;
     let a3 = spawned(app, first, "a3").await;
     let b1 = spawned(&run, second, "b1").await;
-    assert!(a2.queued && a3.queued && b1.queued);
+    assert!(a2.queued() && a3.queued() && b1.queued());
 
     open_gate(
         &scene,
@@ -138,7 +138,7 @@ async fn a_queued_child_of_a_runtime_that_went_down_is_admitted_by_another() {
     started(app, holder.thread).await;
     let run = other(&scene).await;
     let orphan = spawned(&run, second, "orphan").await;
-    assert!(orphan.queued);
+    assert!(orphan.queued());
 
     drop(run);
     open_gate(&scene, &gate, app, &[holder.thread]).await;
@@ -184,7 +184,7 @@ async fn a_run_takes_over_only_the_orphans_that_descend_from_its_thread() {
     let gone = other(&scene).await;
     let own_orphan = spawned(&gone, mine, "own").await;
     let other_orphan = spawned(&gone, theirs, "other").await;
-    assert!(own_orphan.queued && other_orphan.queued);
+    assert!(own_orphan.queued() && other_orphan.queued());
     drop(gone);
     open_gate(&scene, &gate, app, &[holder.thread]).await;
     settled(app, theirs).await;
@@ -503,7 +503,7 @@ async fn an_orphan_that_cannot_start_tells_its_parent_why() {
     started(app, holder.thread).await;
     let run = other(&scene).await;
     let broken = spawned(&run, second, "broken").await;
-    assert!(broken.queued);
+    assert!(broken.queued());
     fs::remove_dir_all(scene.copy(broken.thread).await).unwrap();
     drop(run);
     open_gate(&scene, &gate, app, &[holder.thread]).await;

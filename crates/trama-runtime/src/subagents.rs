@@ -252,36 +252,92 @@ impl SpawnRequest {
     }
 }
 
+/// Where a new child works: in the parent's live checkout, or in a copy of where the parent
+/// works, made from its isolation if it has one (L103).
+enum ChildCheckout {
+    Shared,
+    Copy(Option<Isolation>),
+}
+
+/// How the start of a child a spawn created went, the `status` the tool gives the model (L105).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SpawnStatus {
+    /// The child's turn started.
+    Started,
+    /// The child waits in the queue for a slot of the limits (L104), shown as "Queued".
+    Queued,
+    /// The child exists, but its copy or its turn could not start, for this reason.
+    StartFailed(String),
+}
+
+impl SpawnStatus {
+    const fn name(&self) -> &'static str {
+        match self {
+            Self::Started => "started",
+            Self::Queued => "queued",
+            Self::StartFailed(_) => "start_failed",
+        }
+    }
+}
+
 /// The child a spawn created and how its start went.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Spawned {
     pub thread: ThreadId,
-    /// `None` once the child's turn started or while it waits for a slot; otherwise why it did
-    /// not, with the child in place.
-    pub start_failed: Option<String>,
-    /// Whether the child waits in the queue for a slot of the limits (L104), shown as "Queued".
-    pub queued: bool,
+    pub status: SpawnStatus,
 }
 
 impl Spawned {
+    /// Whether the child waits in the queue for a slot of the limits (L104).
+    pub const fn queued(&self) -> bool {
+        matches!(self.status, SpawnStatus::Queued)
+    }
+
+    /// Why the child did not start, if it did not.
+    pub fn start_failed(&self) -> Option<&str> {
+        match &self.status {
+            SpawnStatus::StartFailed(reason) => Some(reason),
+            SpawnStatus::Started | SpawnStatus::Queued => None,
+        }
+    }
+
     /// What the tool gives back to the model: the id, the link and the status, as the
     /// reference's.
     fn for_model(&self) -> String {
         let mut result = json!({
             "thread_id": self.thread.to_string(),
             "url": format!("{THREAD_LINK}{}", self.thread),
-            "status": match (&self.start_failed, self.queued) {
-                (Some(_), _) => "start_failed",
-                (None, true) => "queued",
-                (None, false) => "started",
-            },
+            "status": self.status.name(),
         });
-        if let Some(error) = &self.start_failed {
+        if let SpawnStatus::StartFailed(error) = &self.status {
             result["error"] = json!(error);
         }
         result.to_string()
     }
+}
+
+/// The child and the status a `spawn_subthread` result names, from the text the tool gave the
+/// model, which hooks or a notice may follow; `None` for any other output.
+pub fn spawn_result(content: &str) -> Option<(ThreadId, SpawnStatus)> {
+    let result = serde_json::Deserializer::from_str(content)
+        .into_iter::<Value>()
+        .next()?
+        .ok()?;
+    let url = result["url"].as_str()?;
+    let thread: ThreadId = result["thread_id"].as_str()?.parse().ok()?;
+    if url != format!("{THREAD_LINK}{thread}") {
+        return None;
+    }
+    let status = match result["status"].as_str()? {
+        "started" => SpawnStatus::Started,
+        "queued" => SpawnStatus::Queued,
+        "start_failed" => {
+            SpawnStatus::StartFailed(result["error"].as_str().unwrap_or_default().to_owned())
+        }
+        _ => return None,
+    };
+    Some((thread, status))
 }
 
 pub use trama_db::NativeSubagent;
@@ -468,12 +524,46 @@ impl Runtime {
         let model = self
             .subagent_model(parent, request.model.as_deref(), &profile, &settings)
             .await?;
+        let (child, checkout) = self
+            .create_child(parent, &request, &profile, &model)
+            .await?;
+        self.inner.native_started.add(parent, child.id);
+        let status = self
+            .start_child(&child, checkout, request.prompt, model)
+            .await;
+        crate::inbox::notify(
+            &self.inner,
+            InstanceEvent::ThreadCreated {
+                thread: child.id,
+                workspace: child.workspace_id,
+            },
+        )
+        .await;
+        self.inner
+            .events
+            .send(InstanceEvent::ThreadChanged { thread: parent });
+        Ok(Spawned {
+            thread: child.id,
+            status,
+        })
+    }
+
+    /// Creates the child's thread with the profile: in the parent's live checkout for a shared
+    /// one, or with its task queued as `isolating` while its copy is made, so a process that goes
+    /// down meanwhile leaves the child for the recovery to end (L120). Returns where the copy
+    /// comes from, when the child needs one.
+    async fn create_child(
+        &self,
+        parent: ThreadId,
+        request: &SpawnRequest,
+        profile: &Profile,
+        model: &(ModelRef, crate::owner::Prepared),
+    ) -> Result<(trama_core::Thread, ChildCheckout), RuntimeError> {
         let inner = Arc::clone(&self.inner);
         let title = request.title.clone();
         let (id, shared) = (profile.id.clone(), profile.shared());
         let (task, chosen) = (request.prompt.clone(), model.0.clone());
-        let (child, source) = self
-            .inner
+        self.inner
             .db
             .write(parent, move |db, version| {
                 let mother = db.thread(parent)?;
@@ -488,11 +578,9 @@ impl Runtime {
                         version,
                         automatic,
                     )?;
-                    return Ok((child, None));
+                    return Ok((child, ChildCheckout::Shared));
                 }
                 let source = db.working_isolation(parent)?;
-                // The task waits while the copy is made, so a process that goes down meanwhile
-                // leaves the child for the recovery to end (L120).
                 let child = db.create_isolating_native_child(
                     (parent, &id, title.as_deref()),
                     (&task, &chosen),
@@ -500,46 +588,43 @@ impl Runtime {
                     version,
                     automatic,
                 )?;
-                Ok((child, Some(source)))
+                Ok((child, ChildCheckout::Copy(source)))
             })
-            .await?;
-        self.inner.native_started.add(parent, child.id);
-        let isolated = match source {
-            None => Ok(()),
-            Some(source) => {
+            .await
+    }
+
+    /// Makes the child's copy, when it needs one, and queues its task for a slot; a child that
+    /// cannot start keeps a failed turn with why.
+    async fn start_child(
+        &self,
+        child: &trama_core::Thread,
+        checkout: ChildCheckout,
+        prompt: String,
+        model: (ModelRef, crate::owner::Prepared),
+    ) -> SpawnStatus {
+        let isolated = match checkout {
+            ChildCheckout::Shared => Ok(()),
+            ChildCheckout::Copy(source) => {
                 // Keeps the claim on the child alive while the copy takes.
                 self.drive_subagents();
-                self.isolate_child(&child, source).await
+                self.isolate_child(child, source).await
             }
         };
         let chosen = model.0.clone();
         let started = match isolated {
-            Ok(()) => self.enqueue_subagent(child.id, request.prompt, model).await,
+            Ok(()) => self.enqueue_subagent(child.id, prompt, model).await,
             Err(reason) => Err(reason),
         };
-        let queued = matches!(started, Ok(false));
-        let start_failed = started.err();
-        if let Some(reason) = &start_failed {
-            self.record_start_failure(child.id, chosen, reason, false)
-                .await;
-            self.inner.native_started.finish(child.id);
+        match started {
+            Ok(true) => SpawnStatus::Started,
+            Ok(false) => SpawnStatus::Queued,
+            Err(reason) => {
+                self.record_start_failure(child.id, chosen, &reason, false)
+                    .await;
+                self.inner.native_started.finish(child.id);
+                SpawnStatus::StartFailed(reason)
+            }
         }
-        crate::inbox::notify(
-            &self.inner,
-            InstanceEvent::ThreadCreated {
-                thread: child.id,
-                workspace: child.workspace_id,
-            },
-        )
-        .await;
-        self.inner
-            .events
-            .send(InstanceEvent::ThreadChanged { thread: parent });
-        Ok(Spawned {
-            thread: child.id,
-            start_failed,
-            queued,
-        })
     }
 
     /// Leaves in the child that did not start a failed turn with the reason, so it shows as

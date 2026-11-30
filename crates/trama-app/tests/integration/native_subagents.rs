@@ -316,6 +316,88 @@ fn stop_subagent_on_the_card_stops_a_running_native_subagent(cx: &mut TestAppCon
     });
 }
 
+#[gpui::test]
+fn a_later_turn_waiting_for_a_slot_shows_queued_in_the_card_the_row_and_the_header(
+    cx: &mut TestAppContext,
+) {
+    let env = Env::new();
+    let (parent, child) = spawned(
+        &env,
+        TurnState::Completed {
+            stop: StopReason::EndTurn,
+        },
+    );
+    // The parent gives the child more work while the limits leave no slot for it (L104).
+    let mut db = db(&env);
+    let version = db.thread(child).unwrap().mutation_version;
+    let full = trama_db::SubagentLimits {
+        per_thread: 1,
+        total: 0,
+    };
+    let deferred = db
+        .submit_subagent_prompt(
+            (child, parent),
+            vec![ContentBlock::Text {
+                text: "Now check the timeouts.".to_owned(),
+            }],
+            &ModelRef::new("anthropic", "claude-opus-5-5"),
+            (version, trama_core::LeaseOwnerId::new()),
+            (full, Some(parent)),
+        )
+        .unwrap();
+    assert!(matches!(deferred, trama_db::NativePrompt::Deferred(_)));
+    let (window, cx) = env.open(cx);
+
+    click(cx, format!("thread-children-{parent}"));
+    until(cx, |cx| {
+        shows(cx, format!("subagent-status-queued-{child}"))
+    });
+    let view = open_thread(&window, parent, cx);
+    until(cx, |cx| shows(cx, format!("subagent-state-{child}-queued")));
+    drop(view);
+    open_thread(&window, child, cx);
+    until(cx, |cx| shows(cx, format!("stop-subagent-header-{child}")));
+}
+
+#[gpui::test]
+fn stop_subagent_in_the_header_stops_the_native_subagent(cx: &mut TestAppContext) {
+    let env = Env::new();
+    env.server.side(
+        |request| {
+            crate::common::server::is_title_request(request)
+                || String::from_utf8_lossy(&request.body).contains("## Subthread")
+        },
+        crate::common::hanging("Looking at the retries"),
+    );
+    env.server.reply(calling(
+        "spawn_subthread",
+        &json!({ "prompt": "Audit the retry handling.", "title": TITLE }),
+    ));
+    env.server.reply(answer("Delegated."));
+    env.server.reply(answer("Noted."));
+    let parent = env.answered("Audit the retries");
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, parent, cx);
+    let child = until_child(&view, cx);
+    until(cx, |cx| {
+        shows(cx, format!("subagent-state-{child}-running"))
+    });
+    click(cx, format!("thread-children-{parent}"));
+    open_thread(&window, child, cx);
+    until(cx, |cx| shows(cx, "subagent-header-controls".to_owned()));
+
+    click(cx, format!("stop-subagent-header-{child}"));
+
+    until(cx, |cx| !shows(cx, format!("stop-subagent-header-{child}")));
+    let view = open_thread(&window, parent, cx);
+    until(cx, |cx| {
+        shows(cx, format!("subagent-state-{child}-stopped"))
+    });
+    until(cx, |cx| {
+        document(&view, cx).contains("Received a subthread report")
+    });
+}
+
 /// The native subagent whose card the parent's view shows.
 fn until_child(view: &gpui::Entity<trama_app::ThreadView>, cx: &mut VisualTestContext) -> ThreadId {
     let mut found = None;

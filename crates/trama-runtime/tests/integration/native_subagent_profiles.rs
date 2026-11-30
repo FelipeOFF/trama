@@ -206,7 +206,7 @@ async fn the_parents_checkout_cannot_move_while_a_shared_child_is_using_it() {
         .spawn_subagent(parent, SpawnRequest::new("Read").with_profile("scout"))
         .await
         .unwrap();
-    assert!(child.start_failed.is_none(), "{child:?}");
+    assert!(child.start_failed().is_none(), "{child:?}");
     wait_until("the scout using the checkout", async || {
         scene
             .server
@@ -262,7 +262,7 @@ async fn a_scout_reads_its_virtual_parents_worktree() {
         )
         .await
         .unwrap();
-    assert!(child.start_failed.is_none(), "{child:?}");
+    assert!(child.start_failed().is_none(), "{child:?}");
     let result = wait_until("the scout's read_file result", async || {
         scene.server.side_requests().iter().find_map(|request| {
             let request = request.json();
@@ -700,7 +700,7 @@ async fn the_first_child_request_uses_the_effort_from_a_single_catalog_lookup() 
     let before = catalog_requests();
     let request = requesting("claude-opus-5-5[effort=high]").with_title("Audit retries");
     let child = runtime.spawn_subagent(parent, request).await.unwrap();
-    assert!(child.start_failed.is_none(), "{child:?}");
+    assert!(child.start_failed().is_none(), "{child:?}");
     let first_request = wait_until("the first child request", async || {
         scene
             .server

@@ -311,7 +311,7 @@ pub use subagent_queue::{
 pub use subagents::{
     AGENT_STOPPED, AUTOMATIC_POLICY, DELEGATION_SETTING, Delegation, ISOLATION_INTERRUPTED,
     NO_FINAL_MESSAGE, NativeSubagent, ON_REQUEST_POLICY, SPAWN_SUBTHREAD, STOPPED_BY_USER,
-    SpawnRequest, Spawned, subagent_update,
+    SpawnRequest, SpawnStatus, Spawned, spawn_result, subagent_update,
 };
 pub use terminals::{
     AgentTerminal, AgentTerminalStatus, LocalPty, PtyChannels, PtyCommand, PtyHost, PtyInput,

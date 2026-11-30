@@ -92,25 +92,15 @@ impl std::fmt::Display for SubagentKey {
     }
 }
 
-/// The child a `spawn_subthread` result names and whether its start failed (#184), from the
-/// result the tool gives the model, also when the child waits for a slot (#186); `None` for any
+/// The child a `spawn_subthread` result names and whether its start failed (#184), by the
+/// runtime's reading of the result, also when the child waits for a slot (#186); `None` for any
 /// other output.
 pub fn spawned_child(content: &str) -> Option<(ThreadId, bool)> {
-    // Tool execution may append hook context or a machine notice to the result.
-    let result = serde_json::Deserializer::from_str(content)
-        .into_iter::<serde_json::Value>()
-        .next()?
-        .ok()?;
-    let url = result["url"].as_str()?;
-    let thread: ThreadId = result["thread_id"].as_str()?.parse().ok()?;
-    if url != format!("{}{thread}", trama_runtime::THREAD_LINK) {
-        return None;
-    }
-    match result["status"].as_str()? {
-        "started" | "queued" => Some((thread, false)),
-        "start_failed" => Some((thread, true)),
-        _ => None,
-    }
+    let (thread, status) = trama_runtime::spawn_result(content)?;
+    Some((
+        thread,
+        matches!(status, trama_runtime::SpawnStatus::StartFailed(_)),
+    ))
 }
 
 /// The card of a native subagent as its thread stands now (#184).

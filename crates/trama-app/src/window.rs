@@ -784,6 +784,9 @@ impl TramaWindow {
                 this.child(Label::new(title.to_owned()).color(Color::Muted).truncate())
             })
             .child(div().flex_1())
+            .when_some(self.stoppable_subagent(), |this, (child, view)| {
+                this.child(stop_subagent_header(child, view))
+            })
             .when_some(
                 // A thread without a project has nothing to merge (L42), and Merge hides where
                 // Start Review does (#160): the reference's `can_start_review_or_land` leaves out
@@ -797,6 +800,19 @@ impl TramaWindow {
             .when(!self.drawer.open, |this| {
                 this.child(drawer_toggle(false, cx))
             })
+    }
+
+    /// The open thread when it is a native subagent that runs or waits for a slot, which its
+    /// header can stop (L114), with its view.
+    fn stoppable_subagent(&self) -> Option<(ThreadId, Entity<ThreadView>)> {
+        self.thread
+            .as_ref()
+            .filter(|open| {
+                open.row.kind == Some(ChildKind::NativeSubagent)
+                    && (open.row.progress == trama_runtime::Progress::Queued
+                        || open.row.status == trama_core::ThreadStatus::Running)
+            })
+            .map(|open| (open.row.id, open.view.clone()))
     }
 
     /// The parent of the open thread when it is a subagent's (#169, #184), for the way back.
@@ -913,6 +929,26 @@ fn parent_navigation(parent: ThreadId, cx: &Context<TramaWindow>) -> impl IntoEl
                     this.sidebar
                         .update(cx, |sidebar, cx| sidebar.open_linked_thread(parent, cx));
                 })),
+        )
+}
+
+/// "Stop Subagent" in the header of a native subagent's thread (L114), as the reference's
+/// `subagent-header-controls`: it stops the child as the card in its parent does.
+fn stop_subagent_header(child: ThreadId, view: Entity<ThreadView>) -> impl IntoElement {
+    div()
+        .debug_selector(|| "subagent-header-controls".to_owned())
+        .child(
+            div()
+                .debug_selector(move || format!("stop-subagent-header-{child}"))
+                .child(
+                    Button::new("stop-subagent-header", crate::thread_view::STOP_SUBAGENT)
+                        .size(ButtonSize::Compact)
+                        .start_icon(Icon::new(IconName::Stop).size(IconSize::XSmall))
+                        .on_click(move |_, _, cx| {
+                            let key = crate::transcript::SubagentKey::Thread(child);
+                            view.update(cx, |view, cx| view.stop_subagent(key, cx));
+                        }),
+                ),
         )
 }
 
