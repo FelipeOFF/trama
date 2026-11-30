@@ -281,7 +281,7 @@ fn run() -> Result<()> {
     vim_screens(&mut cx, window, &out)?;
     rail_screen(&mut cx, window, &host, &seeded, &out)?;
     subagent_screens(&mut cx, window, &host, &seeded, &out)?;
-    native_subagent_screens(&mut cx, window, &host, &seeded, &out)?;
+    native_subagent_screens(&mut cx, window, &host, &tokio, &seeded, &out)?;
     agent_terminal_screens(&mut cx, window, &host, &tokio, &server, &out)?;
     comment_screens(&mut cx, window, &host, &tokio, &server, &seeded, &out)?;
     palette_screens(&mut cx, window, &server, &seeded, dir.path(), &out)?;
@@ -2525,10 +2525,16 @@ fn native_subagent_screens(
     cx: &mut VisualTestAppContext,
     window: WindowHandle<TramaWindow>,
     host: &Arc<Host>,
+    tokio: &tokio::runtime::Runtime,
     seeded: &Seeded,
     out: &Path,
 ) -> Result<()> {
     let (parent, child) = seed_native_subagent(host, seeded)?;
+    let runtime = host.runtime().clone();
+    let copy = tokio.block_on(host.spawn(async move { runtime.isolate_thread(child).await }))??;
+    if copy.isolation.is_none() {
+        return Err(copy.notices.join("\n").into());
+    }
     window.update(cx, |window, _, cx| {
         window.sidebar().update(cx, trama_app::Sidebar::reload);
     })?;
