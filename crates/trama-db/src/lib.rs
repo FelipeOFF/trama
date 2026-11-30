@@ -64,6 +64,7 @@ pub use agent_usage::{
 };
 pub use attachments::alias_refusal;
 pub use availability::ActionAvailability;
+pub use children::NativeChild;
 pub use compaction::{
     ArchiveAvailability, ArchiveUnavailable, CompactAvailability, CompactUnavailable,
 };

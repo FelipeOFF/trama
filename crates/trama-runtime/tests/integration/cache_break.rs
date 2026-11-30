@@ -175,6 +175,7 @@ async fn each_conversation_request_stores_a_print_of_names_and_hashes_without_it
             "Rules",
             "Environment",
             "External edits",
+            "Subagents",
             "Skills"
         ]
     );

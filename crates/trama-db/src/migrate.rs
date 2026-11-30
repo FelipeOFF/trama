@@ -321,6 +321,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "comment_drafts",
         sql: include_str!("../migrations/0060_comment_drafts.sql"),
     },
+    Migration {
+        version: 61,
+        name: "native_subagents",
+        sql: include_str!("../migrations/0061_native_subagents.sql"),
+    },
 ];
 
 /// A versão de schema mais nova que este binário conhece.

@@ -1,5 +1,9 @@
 //! As threads filhas (H11): a thread de cada subagente do agente externo, ligada à thread mãe pela
 //! sessão do subagente, e os turnos em que ele trabalha.
+//!
+//! A native subagent of the Trama agent (#184) is a child too, with its own thread id and the
+//! profile it was started with instead of a session, and with whether its parent still waits for
+//! the report of the work it asked for (L105).
 
 use rusqlite::{OptionalExtension, Transaction, params};
 use trama_core::external::SessionId;
@@ -26,6 +30,16 @@ fn find_child(
         )
         .optional()?;
     Ok(found.map(|id| ThreadId::from_bytes(&id)).transpose()?)
+}
+
+/// A native subagent's link to its parent (#184).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct NativeChild {
+    /// The thread that started it, which gets its reports.
+    pub parent: ThreadId,
+    /// The profile it was started with, such as `worker`.
+    pub profile: String,
 }
 
 impl Db {
@@ -89,7 +103,8 @@ impl Db {
             let mut statement = tx.prepare(
                 "SELECT c.thread_id, c.parent_thread_id, c.session_id FROM thread_children c
                  JOIN threads t ON t.id = c.thread_id
-                 WHERE t.workspace_id = ?1 ORDER BY t.created_at, t.id",
+                 WHERE t.workspace_id = ?1 AND c.session_id IS NOT NULL
+                 ORDER BY t.created_at, t.id",
             )?;
             let rows = statement.query_map([workspace.as_bytes()], |row| {
                 Ok((
@@ -141,13 +156,126 @@ impl Db {
     ) -> Result<Option<(ThreadId, SessionId)>, DbError> {
         self.read(|tx| {
             tx.query_row(
-                "SELECT parent_thread_id, session_id FROM thread_children WHERE thread_id = ?1",
+                "SELECT parent_thread_id, session_id FROM thread_children
+                 WHERE thread_id = ?1 AND session_id IS NOT NULL",
                 [thread.as_bytes()],
                 |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, String>(1)?)),
             )
             .optional()?
             .map(|(parent, session)| Ok((ThreadId::from_bytes(&parent)?, SessionId::new(session))))
             .transpose()
+        })
+    }
+
+    /// Creates the thread of a native subagent of `parent` (#184): a new thread in the parent's
+    /// workspace and checkout, with the title, linked to the parent with the profile it starts
+    /// with. Creating it counts as a mutation of the parent.
+    pub fn create_native_child(
+        &mut self,
+        parent: ThreadId,
+        profile: &str,
+        title: Option<&str>,
+        expected: MutationVersion,
+        automatic: Option<bool>,
+    ) -> Result<Thread, DbError> {
+        self.write(|tx, clock| {
+            let now = clock.now();
+            let mother = load_thread(tx, parent)?;
+            claim_version(tx, parent, expected, now)?;
+            let id = ThreadId::new();
+            tx.execute(
+                "INSERT INTO threads (id, workspace_id, checkout_id, title, archived,
+                 mutation_version, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, 0, 0, ?5, ?5)",
+                params![
+                    id.as_bytes(),
+                    mother.workspace_id.as_bytes(),
+                    mother.checkout_id.as_bytes(),
+                    title,
+                    now.as_millis()
+                ],
+            )?;
+            tx.execute(
+                "INSERT INTO thread_children (thread_id, parent_thread_id, profile, created_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![id.as_bytes(), parent.as_bytes(), profile, now.as_millis()],
+            )?;
+            crate::compaction_modes::store_automatic_default(tx, id, automatic)?;
+            load_thread(tx, id)
+        })
+    }
+
+    /// The parent and the profile of a native subagent's thread, or `None` for any other thread.
+    pub fn native_child(&self, thread: ThreadId) -> Result<Option<NativeChild>, DbError> {
+        self.read(|tx| {
+            tx.query_row(
+                "SELECT parent_thread_id, profile FROM thread_children
+                 WHERE thread_id = ?1 AND profile IS NOT NULL",
+                [thread.as_bytes()],
+                |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()?
+            .map(|(parent, profile)| {
+                Ok(NativeChild {
+                    parent: ThreadId::from_bytes(&parent)?,
+                    profile,
+                })
+            })
+            .transpose()
+        })
+    }
+
+    /// The threads of the native subagents of `parent`, the oldest first.
+    pub fn native_children(&self, parent: ThreadId) -> Result<Vec<ThreadId>, DbError> {
+        self.read(|tx| {
+            let mut statement = tx.prepare(
+                "SELECT c.thread_id FROM thread_children c JOIN threads t ON t.id = c.thread_id
+                 WHERE c.parent_thread_id = ?1 AND c.profile IS NOT NULL
+                 ORDER BY t.created_at, t.id",
+            )?;
+            let rows = statement.query_map([parent.as_bytes()], |row| row.get::<_, Vec<u8>>(0))?;
+            rows.map(|id| Ok(ThreadId::from_bytes(&id?)?)).collect()
+        })
+    }
+
+    /// Records that the parent waits for the report of the work it just asked the native
+    /// subagent for (L105); nothing for any other thread.
+    pub fn expect_native_report(&mut self, thread: ThreadId) -> Result<(), DbError> {
+        self.write(|tx, _| {
+            tx.execute(
+                "UPDATE thread_children SET report_pending = 1
+                 WHERE thread_id = ?1 AND profile IS NOT NULL",
+                [thread.as_bytes()],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Whether the parent of the native subagent still waits for its report.
+    pub fn native_report_pending(&self, thread: ThreadId) -> Result<bool, DbError> {
+        self.read(|tx| {
+            Ok(tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM thread_children
+                 WHERE thread_id = ?1 AND report_pending = 1)",
+                [thread.as_bytes()],
+                |row| row.get(0),
+            )?)
+        })
+    }
+
+    /// Takes the report the parent waits for in one statement, so only one taker delivers it:
+    /// the parent, when it still waited, or `None`.
+    pub fn take_native_report(&mut self, thread: ThreadId) -> Result<Option<ThreadId>, DbError> {
+        self.write(|tx, _| {
+            tx.query_row(
+                "UPDATE thread_children SET report_pending = 0
+                 WHERE thread_id = ?1 AND report_pending = 1 RETURNING parent_thread_id",
+                [thread.as_bytes()],
+                |row| row.get::<_, Vec<u8>>(0),
+            )
+            .optional()?
+            .map(|parent| ThreadId::from_bytes(&parent))
+            .transpose()
+            .map_err(DbError::from)
         })
     }
 

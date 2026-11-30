@@ -1,0 +1,700 @@
+//! The native subagents of the Trama agent (#170, #184), as the reference's subthreads.
+//!
+//! In a provider turn, the agent delegates work with `spawn_subthread`: the tool creates a child
+//! thread of kind [`trama_db::ChildKind::NativeSubagent`] in its own isolated copy of the
+//! parent's checkout (L103), sends it the prompt and returns at once, with the child's id, link and
+//! status (L105). The child works in a provider turn of its own, which the person can open and
+//! continue. When the work the parent asked for ends, the child's last assistant message goes to
+//! the parent as `<subagent-completion from="…" status="…">`, through the parent's prompt queue:
+//! with the parent idle it opens a turn, and with a turn of the parent under way that turn reads
+//! it between rounds. The child's changes go back to the parent only through an explicit
+//! `merge_checkout` naming the child.
+//!
+//! The tool enters each turn as `merge_checkout` does (L112, ADR 0007), and not the fixed list of
+//! the native tools, and `subagents.delegation` (L108) says whether it shows and which policy the
+//! system prompt carries.
+
+use std::fmt::Write as _;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+use trama_core::{ContentBlock, Role, ThreadId, TurnState};
+use trama_db::{Isolation, NativeChild};
+use trama_llm::ToolDefinition;
+
+use crate::TurnEvent;
+use crate::isolation::tool::IsolationAccess;
+use crate::mention_links::THREAD_LINK;
+use crate::model::ModelSpec;
+use crate::tools::{Tool, ToolContext, ToolFuture, ToolOutput, ToolSet, parse};
+use crate::{InstanceEvent, Prompt, Runtime, RuntimeError, Sent, Settings, SettingsError};
+
+/// The setting of how readily the agent hands work to subagents (L108).
+pub const DELEGATION_SETTING: &str = "subagents.delegation";
+
+/// The name of the tool.
+pub const SPAWN_SUBTHREAD: &str = "spawn_subthread";
+
+/// The profile a subthread starts with when the parent names none, as the reference's.
+pub const WORKER: &str = "worker";
+
+/// The policy `automatic` puts in the system prompt, the reference's text.
+pub const AUTOMATIC_POLICY: &str = "You may use subagents proactively when delegation would \
+help; an explicit user request is not required.";
+
+/// The policy `on_request` puts in the system prompt, the reference's text.
+pub const ON_REQUEST_POLICY: &str = "Use subagent tools only when the user's current request \
+explicitly asks for delegation. Otherwise, complete the work yourself.";
+
+/// What the parent gets from a child that ended its work with no final assistant message (L105).
+pub const NO_FINAL_MESSAGE: &str = "The subagent finished without a final assistant message.";
+
+/// What the parent gets from a child the person stopped before it returned (L101).
+pub const STOPPED_BY_USER: &str = "The user stopped this subthread before it returned a result. \
+Open the subthread to review its progress.";
+
+/// The refusal of a spawn in a turn that began before the delegation was turned off.
+const DELEGATION_CHANGED: &str =
+    "subagent delegation changed during this turn; retry the request in a new turn";
+
+/// The tag of the report a child sends its parent.
+const COMPLETION_TAG: &str = "subagent-completion";
+
+/// How readily the agent hands work to subagents (`subagents.delegation`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Delegation {
+    /// The subagent tools are left out.
+    Never,
+    /// Only when the person's request asks for it.
+    OnRequest,
+    /// Whenever delegation would help, the default.
+    #[default]
+    Automatic,
+}
+
+impl Delegation {
+    /// The delegation of the settings; a value of the wrong type is refused with its key.
+    pub fn read(settings: &Settings) -> Result<Self, SettingsError> {
+        Ok(settings.get(DELEGATION_SETTING)?.unwrap_or_default())
+    }
+
+    const fn policy(self) -> Option<&'static str> {
+        match self {
+            Self::Never => None,
+            Self::OnRequest => Some(ON_REQUEST_POLICY),
+            Self::Automatic => Some(AUTOMATIC_POLICY),
+        }
+    }
+}
+
+/// The turn's tools with `spawn_subthread`, unless the delegation is `never`.
+pub fn offered(tools: Arc<ToolSet>, delegation: Delegation) -> Arc<ToolSet> {
+    if delegation == Delegation::Never {
+        return tools;
+    }
+    Arc::new(tools.plus(vec![Arc::new(SpawnSubthread)]))
+}
+
+/// The sections of the system prompt about subagents: the delegation policy and, in a native
+/// subagent's thread, where it stands and how its result reaches its parent. Both stay the same
+/// within the thread, so the cache prefix does not change (ADR 0007).
+pub fn sections(delegation: Delegation, child: Option<&NativeChild>) -> Vec<String> {
+    let mut sections = Vec::new();
+    if let Some(policy) = delegation.policy() {
+        sections.push(format!("## Subagents\n\n{policy}"));
+    }
+    if let Some(child) = child {
+        sections.push(format!(
+            "## Subthread\n\nYou are working in a Trama subthread. Its parent thread ID is `{}`. \
+             You work in an isolated copy of the parent's checkout: your edits do not reach the \
+             parent's folder until the parent merges them with `merge_checkout`. In a git \
+             repository, commit your work on this checkout's branch before you finish, so the \
+             merge takes it.\n\nFor agent-requested work, your final assistant message is \
+             delivered to your parent automatically, so make it a self-contained account of the \
+             result.",
+            child.parent
+        ));
+    }
+    sections
+}
+
+/// What the parent asks of a new subthread.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct SpawnRequest {
+    /// The child's task, with the context it needs.
+    pub prompt: String,
+    /// The child's title; without one, the title comes from the task as any thread's.
+    pub title: Option<String>,
+    /// The profile, `worker` when `None`.
+    pub profile: Option<String>,
+    /// The exact model selector the person asked for, or `None` for the parent's model.
+    pub model: Option<String>,
+}
+
+impl SpawnRequest {
+    /// A request for the task.
+    pub fn new(prompt: impl Into<String>) -> Self {
+        Self {
+            prompt: prompt.into(),
+            ..Self::default()
+        }
+    }
+
+    #[must_use]
+    pub fn with_title(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    #[must_use]
+    pub fn with_profile(mut self, profile: impl Into<String>) -> Self {
+        self.profile = Some(profile.into());
+        self
+    }
+}
+
+/// The child a spawn created and how its start went.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Spawned {
+    pub thread: ThreadId,
+    /// `None` once the child's turn started; otherwise why it did not, with the child in place.
+    pub start_failed: Option<String>,
+}
+
+impl Spawned {
+    /// What the tool gives back to the model: the id, the link and the status, as the
+    /// reference's.
+    fn for_model(&self) -> String {
+        let mut result = json!({
+            "thread_id": self.thread.to_string(),
+            "url": format!("{THREAD_LINK}{}", self.thread),
+            "status": if self.start_failed.is_some() { "start_failed" } else { "started" },
+        });
+        if let Some(error) = &self.start_failed {
+            result["error"] = json!(error);
+        }
+        result.to_string()
+    }
+}
+
+/// A native subagent of a thread and how far its work went.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct NativeSubagent {
+    pub thread: ThreadId,
+    pub title: Option<String>,
+    pub status: trama_core::ThreadStatus,
+    /// Whether a turn of it ever started.
+    pub started: bool,
+    /// Whether its last turn was cancelled.
+    pub stopped: bool,
+}
+
+/// The native subagents this runtime started, by parent, for [`Runtime::wait_subagents`].
+#[derive(Debug, Default)]
+pub struct Started(Mutex<Vec<(ThreadId, ThreadId)>>);
+
+impl Started {
+    fn add(&self, parent: ThreadId, child: ThreadId) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((parent, child));
+    }
+
+    fn all(&self) -> Vec<(ThreadId, ThreadId)> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+impl Runtime {
+    /// Starts a native subagent of `parent` (#184): a child thread with the profile, in its own
+    /// isolated copy of the parent's checkout (L103), whose first turn runs the request's prompt
+    /// in this runtime. Returns once the child exists: when its copy or its turn could not start,
+    /// the child stays, and [`Spawned::start_failed`] says why (L105). A profile other than
+    /// `worker` or a model selector that is not one refuses before any child is made.
+    pub async fn spawn_subagent(
+        &self,
+        parent: ThreadId,
+        request: SpawnRequest,
+    ) -> Result<Spawned, RuntimeError> {
+        let profile = profile(request.profile.as_deref())
+            .map_err(|reason| RuntimeError::SubagentRefused { reason })?;
+        let model = match request.model.as_deref() {
+            Some(selector) => Some(self.subagent_model(parent, selector).await?),
+            None => None,
+        };
+        let inner = Arc::clone(&self.inner);
+        let title = request.title.clone();
+        let (child, source) = self
+            .inner
+            .db
+            .write(parent, move |db, version| {
+                let mother = db.thread(parent)?;
+                let root = db.workspace_root(mother.workspace_id)?;
+                let automatic = crate::compaction::automatic_default(&inner, root.as_deref());
+                let source = db.isolation(parent)?.filter(Isolation::is_live);
+                let child =
+                    db.create_native_child(parent, profile, title.as_deref(), version, automatic)?;
+                Ok((child, source))
+            })
+            .await?;
+        crate::inbox::notify(
+            &self.inner,
+            InstanceEvent::ThreadCreated {
+                thread: child.id,
+                workspace: child.workspace_id,
+            },
+        )
+        .await;
+        self.inner.native_started.add(parent, child.id);
+        let start_failed = match self.isolate_child(&child, source).await {
+            Ok(()) => self
+                .start_child(child.id, request.prompt, model)
+                .await
+                .err(),
+            Err(reason) => Some(reason),
+        };
+        if let Some(reason) = &start_failed {
+            self.record_start_failure(parent, child.id, reason).await;
+        }
+        Ok(Spawned {
+            thread: child.id,
+            start_failed,
+        })
+    }
+
+    /// Leaves in the child that did not start a failed turn with the reason, so it shows as
+    /// failed rather than waiting, unless a turn of it ran already.
+    async fn record_start_failure(&self, parent: ThreadId, child: ThreadId, reason: &str) {
+        let Ok(Some(model)) = self.inner.thread_model(parent).await else {
+            return;
+        };
+        let message = reason.to_owned();
+        let recorded = self
+            .inner
+            .db
+            .write(child, move |db, version| {
+                if !db.load_transcript(child)?.turns.is_empty() {
+                    return Ok(());
+                }
+                let turn = db.start_child_turn(child, &model, version)?;
+                let version = db.thread(child)?.mutation_version;
+                let failed = TurnState::Failed {
+                    category: trama_core::FailureCategory::Internal,
+                    message: message.clone(),
+                    resume_at: None,
+                };
+                db.close_turn(turn.id, None, failed, None, version)?;
+                Ok(())
+            })
+            .await;
+        match recorded {
+            Ok(()) => self
+                .inner
+                .events
+                .send(InstanceEvent::ThreadChanged { thread: child }),
+            Err(error) => tracing::warn!(%child, %error, "the failed start was not recorded"),
+        }
+    }
+
+    /// The native subagents of the thread (#184), the oldest first, with how far each went, for
+    /// the cards of the parent's transcript.
+    pub async fn native_subagents(
+        &self,
+        parent: ThreadId,
+    ) -> Result<Vec<NativeSubagent>, RuntimeError> {
+        self.inner
+            .db
+            .run(move |db| {
+                db.native_children(parent)?
+                    .into_iter()
+                    .map(|thread| {
+                        let state = db.thread_state(thread)?;
+                        Ok(NativeSubagent {
+                            thread,
+                            title: db.thread(thread)?.title,
+                            status: state.status,
+                            started: state.started,
+                            stopped: state.stopped,
+                        })
+                    })
+                    .collect()
+            })
+            .await
+    }
+
+    /// The model the parent asked for: `provider/model-id`, or a `model-id` of the parent's
+    /// provider, with an optional `[effort=<level>]`.
+    async fn subagent_model(
+        &self,
+        parent: ThreadId,
+        selector: &str,
+    ) -> Result<ModelSpec, RuntimeError> {
+        let refused = |reason: String| RuntimeError::SubagentRefused { reason };
+        let selector = selector.trim();
+        let full = if selector.split('[').next().unwrap_or_default().contains('/') {
+            selector.to_owned()
+        } else {
+            let provider = self
+                .inner
+                .thread_model(parent)
+                .await?
+                .map(|model| model.provider_id)
+                .ok_or_else(|| refused("the parent thread has no model yet".to_owned()))?;
+            format!("{provider}/{selector}")
+        };
+        full.parse()
+            .map_err(|error| refused(format!("`{selector}` is not a model selector: {error}")))
+    }
+
+    /// Gives the child its copy of the parent's checkout, from where the parent works now, or
+    /// says why it could not.
+    async fn isolate_child(
+        &self,
+        child: &trama_core::Thread,
+        source: Option<Isolation>,
+    ) -> Result<(), String> {
+        let (events, mut notices) = mpsc::unbounded_channel();
+        let made = crate::isolation::fork_copy(&self.inner, child, source, &events).await;
+        drop(events);
+        let mut shown = Vec::new();
+        while let Some(event) = notices.recv().await {
+            if let TurnEvent::IsolationNotice { notice } = event {
+                shown.push(notice);
+            }
+        }
+        match made {
+            Ok(Some(_)) => Ok(()),
+            Ok(None) => Err(format!(
+                "the isolated checkout of the subthread could not be made: {}",
+                shown.join("; ")
+            )),
+            Err(error) => Err(format!(
+                "the isolated checkout of the subthread could not be made: {error}"
+            )),
+        }
+    }
+
+    /// Sends the child its task, in a turn this runtime runs, and records that the parent waits
+    /// for its report. The turn is kept for a view to follow, as a woken turn.
+    async fn start_child(
+        &self,
+        child: ThreadId,
+        task: String,
+        model: Option<ModelSpec>,
+    ) -> Result<(), String> {
+        let expected = self
+            .inner
+            .db
+            .run(move |db| db.expect_native_report(child))
+            .await;
+        if let Err(error) = expected {
+            return Err(error.to_string());
+        }
+        let mut prompt = Prompt::text(task);
+        if let Some(model) = model {
+            prompt = prompt.with_model(model);
+        }
+        match self.prompt_thread(child, prompt).await {
+            Ok(Sent::Started(handle)) => {
+                self.inner.woken.start(child, || handle);
+                Ok(())
+            }
+            Ok(Sent::Queued(_)) => Ok(()),
+            Err(error) => {
+                let _ = self
+                    .inner
+                    .db
+                    .run(move |db| db.take_native_report(child))
+                    .await;
+                Err(error.to_string())
+            }
+        }
+    }
+
+    /// Waits until the native subagents this runtime started have ended the work their parents
+    /// asked for, and the parents have no turn open, as the one a report opens: what `trama run`
+    /// waits for before it leaves.
+    pub async fn wait_subagents(&self) {
+        let mut events = self.inner.events.subscribe();
+        loop {
+            let started = self.inner.native_started.all();
+            if started.is_empty() {
+                return;
+            }
+            let busy = self
+                .inner
+                .db
+                .run(move |db| {
+                    for (parent, child) in &started {
+                        if db.open_turn(*child)?.is_some()
+                            || db.open_turn(*parent)?.is_some()
+                            || db.native_report_pending(*child)?
+                        {
+                            return Ok(true);
+                        }
+                    }
+                    Ok(false)
+                })
+                .await;
+            if !matches!(busy, Ok(true)) {
+                return;
+            }
+            loop {
+                match events.recv().await {
+                    Ok(InstanceEvent::TurnEnded { .. })
+                    | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => break,
+                    Ok(_) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                }
+            }
+        }
+    }
+}
+
+/// The profile the parent named, among the ones this runtime has.
+fn profile(named: Option<&str>) -> Result<&'static str, String> {
+    match named.map(str::trim) {
+        None | Some(WORKER) => Ok(WORKER),
+        Some(other) => Err(format!(
+            "the subagent profile `{other}` is not available; use `{WORKER}`"
+        )),
+    }
+}
+
+/// Delivers the report of a native subagent whose work the parent asked for, once its thread
+/// has no turn left to run: the last assistant message of its last turn, or why there is none,
+/// in a `<subagent-completion>` for the parent (L105). A thread whose parent waits for nothing
+/// delivers nothing.
+pub async fn turn_ended(runtime: &Runtime, thread: ThreadId) {
+    let inner = &runtime.inner;
+    let taken = inner
+        .db
+        .run(move |db| {
+            if db.open_turn(thread)?.is_some() {
+                return Ok(None);
+            }
+            let Some(parent) = db.take_native_report(thread)? else {
+                return Ok(None);
+            };
+            let transcript = db.load_transcript(thread)?;
+            Ok(Some((parent, completion(thread, &transcript))))
+        })
+        .await;
+    let (parent, report) = match taken {
+        Ok(Some(found)) => found,
+        Ok(None) => return,
+        Err(error) => {
+            tracing::warn!(%thread, %error, "the report of the subthread could not be read");
+            return;
+        }
+    };
+    let content = vec![ContentBlock::Text { text: report }];
+    if let Err(error) = runtime.wake_thread(parent, content).await {
+        tracing::warn!(%thread, %parent, %error, "the report of the subthread was not delivered");
+        let _ = inner
+            .db
+            .run(move |db| db.expect_native_report(thread))
+            .await;
+    }
+}
+
+/// The `<subagent-completion>` of the child's last turn.
+fn completion(child: ThreadId, transcript: &trama_db::Transcript) -> String {
+    let last = transcript.turns.last();
+    let state = last.map(|record| &record.turn.state);
+    let (status, body) = match state {
+        Some(TurnState::Cancelled) => ("cancelled", STOPPED_BY_USER.to_owned()),
+        Some(TurnState::Failed { .. }) => ("failed", final_message(last)),
+        _ => ("completed", final_message(last)),
+    };
+    let mut text = format!("<{COMPLETION_TAG} from=\"{child}\" status=\"{status}\">\n");
+    let _ = write!(text, "{}\n</{COMPLETION_TAG}>", body.trim_end());
+    text
+}
+
+/// The text of the last assistant message of the turn, or [`NO_FINAL_MESSAGE`].
+fn final_message(turn: Option<&trama_db::TurnRecord>) -> String {
+    turn.and_then(|record| {
+        record
+            .messages
+            .iter()
+            .rev()
+            .find(|message| message.role == Role::Assistant)
+    })
+    .map(|message| {
+        message
+            .content
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    })
+    .filter(|text| !text.trim().is_empty())
+    .unwrap_or_else(|| NO_FINAL_MESSAGE.to_owned())
+}
+
+/// What the transcript shows of a `<subagent-completion>`: "Subthread completed", "Subthread
+/// failed" or "Subthread stopped"; `None` for any other text.
+pub fn subagent_update(text: &str) -> Option<&'static str> {
+    let text = text.trim();
+    let rest = text.strip_prefix(&format!("<{COMPLETION_TAG} "))?;
+    if !text.ends_with(&format!("</{COMPLETION_TAG}>")) {
+        return None;
+    }
+    let (attributes, _) = rest.split_once('>')?;
+    let status = attributes.split_once("status=\"")?.1.split_once('"')?.0;
+    match status {
+        "completed" => Some("Subthread completed"),
+        "failed" => Some("Subthread failed"),
+        "cancelled" => Some("Subthread stopped"),
+        _ => None,
+    }
+}
+
+/// The tool `spawn_subthread`.
+pub struct SpawnSubthread;
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Input {
+    prompt: String,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    profile: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+}
+
+impl Tool for SpawnSubthread {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: SPAWN_SUBTHREAD.to_owned(),
+            description: SPAWN_DESCRIPTION.to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "prompt": { "type": "string", "description": PROMPT_DESCRIPTION },
+                    "title": { "type": "string", "description": TITLE_DESCRIPTION },
+                    "profile": { "type": "string", "description": PROFILE_DESCRIPTION },
+                    "model": { "type": "string", "description": MODEL_DESCRIPTION },
+                },
+                "required": ["prompt"],
+                "additionalProperties": false,
+            }),
+        }
+    }
+
+    fn summary(&self, input: &Value) -> String {
+        input["title"]
+            .as_str()
+            .or_else(|| input["prompt"].as_str())
+            .unwrap_or_default()
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .to_owned()
+    }
+
+    fn pages_long_output(&self) -> bool {
+        false
+    }
+
+    fn run(&self, input: Value, context: ToolContext) -> ToolFuture {
+        Box::pin(async move { ToolOutput::from(spawn(input, context.isolation).await) })
+    }
+}
+
+async fn spawn(input: Value, access: Option<IsolationAccess>) -> Result<String, String> {
+    let input: Input = parse(input)?;
+    let access = access.ok_or_else(|| "spawn_subthread runs only in a turn.".to_owned())?;
+    let runtime = access
+        .runtime
+        .as_ref()
+        .and_then(crate::runtime::WeakRuntime::upgrade)
+        .ok_or_else(|| "subagent spawning is unavailable in this turn".to_owned())?;
+    let delegation = access
+        .inner
+        .live_settings(access.settings_root.as_deref())
+        .ok()
+        .and_then(|settings| Delegation::read(&settings).ok())
+        .unwrap_or_default();
+    if delegation == Delegation::Never {
+        return Err(DELEGATION_CHANGED.to_owned());
+    }
+    if input.prompt.trim().is_empty() {
+        return Err("`prompt` must hold the task for the subthread.".to_owned());
+    }
+    let request = SpawnRequest {
+        prompt: input.prompt,
+        title: input.title.filter(|title| !title.trim().is_empty()),
+        profile: input.profile,
+        model: input.model.filter(|model| !model.trim().is_empty()),
+    };
+    match runtime.spawn_subagent(access.thread, request).await {
+        Ok(spawned) => Ok(spawned.for_model()),
+        Err(RuntimeError::SubagentRefused { reason }) => Err(reason),
+        Err(error) => Err(format!("The subthread was not created: {error}")),
+    }
+}
+
+/// The reference's description of `spawn_subthread`, with Trama's `merge_checkout` in place of
+/// the reference's `merge_worktrees`.
+const SPAWN_DESCRIPTION: &str = "Starts an independent background subthread for delegated \
+work.\nDelegate when the work splits into independent parts that can run at the same time, or \
+when a fresh context is the point: reviewing your own change, or exploring a large unfamiliar \
+area whose details you do not need in this thread. Keep the work here when the next step depends \
+on the result, when it needs the context already in this thread, or when doing it yourself would \
+take less effort than writing a self-contained task. Handing off the next dependent step is not \
+parallelism; it only adds a round trip.\nFollow any stricter subthread delegation policy in the \
+system prompt; in on-request mode, do not delegate unless the user explicitly asks.\nThis call \
+returns when the task is accepted, not when it finishes. The child owns the assignment until its \
+final message arrives automatically. Continue other independent work without duplicating its \
+assignment. If no other work remains, end your turn. The subthread will wake you when it \
+finishes. Do not sleep, poll, or send messages asking for status.\nThe child is an interactive \
+thread with a fresh conversation. It does not inherit this conversation; include the task \
+context in the prompt.\nIts profile determines whether it receives separate worktrees \
+(`isolated`) or uses your live worktrees and checkout (`shared`).\nFor separate worktrees, use \
+`merge_checkout` to pull the child's changes. Shared-worktree changes are already visible here; \
+stopping or failing does not undo them.\nHumans can open the child and continue the \
+conversation. Use `send_agent_message` with its thread ID to communicate or give it follow-up \
+work after its final response. Follow-up messages start another turn in the same conversation, \
+retaining its context. Spawning does not change which thread the user is viewing.\nPick \
+`profile` by the work: `worker` implements changes, `scout` gathers information, and `reviewer` \
+verifies work already in the worktrees. Profiles supply tool permissions and configured models; \
+omit `model` unless the user requests one. Scout and Reviewer have terminal and web access but \
+no file-editing tools.\nSubthreads can create children, whose reports go to their immediate \
+parent. Within a subthread, do the work directly unless another subthread provides meaningful \
+parallelization or isolation. Avoid recursively subdividing small tasks.\nIf status is \
+`start_failed`, the child exists: report its ID and error rather than creating a \
+replacement.\nUse the returned URL unchanged to link to the child.";
+
+const PROMPT_DESCRIPTION: &str = "Complete, self-contained task for the child, including the \
+context needed to carry it out. Format the task so people monitoring the delegation can scan it \
+easily. Use paragraphs, lists, or sections when they improve readability, and do not compress a \
+complex assignment into a dense paragraph.";
+
+const TITLE_DESCRIPTION: &str = "Optional 3-7 word title phrased like a git commit subject line: \
+imperative mood (\"Audit API retry handling\", not \"Auditing Retry Handling\"), sentence case \
+(capitalize only the first word and proper nouns or identifiers), and no trailing period or \
+other punctuation outside identifiers. Omit it when the task itself is descriptive.";
+
+const PROFILE_DESCRIPTION: &str = "Which kind of subthread to start: `worker`, `scout`, \
+`reviewer`, or a user-defined profile. Omit to use `worker`.";
+
+const MODEL_DESCRIPTION: &str = "Exact model selector only when the user requests one; otherwise \
+use the profile's configured model. Accepts `model-id`, `provider/model-id`, and an optional \
+`[effort=<level>]` suffix.";

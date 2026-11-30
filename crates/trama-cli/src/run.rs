@@ -229,11 +229,14 @@ fn shown(output: &mut Shown, ran: Ran, flags: QueuedFlags) -> u8 {
     }
 }
 
-/// Mantém o runtime local vivo até o título e o resumo terminarem. Um Ctrl-C interrompe a espera.
+/// Mantém o runtime local vivo até o título e o resumo terminarem, e até os subagentes nativos que
+/// ele abriu entregarem o relatório e a mãe terminar o turno que o relatório abre (#184). Um
+/// Ctrl-C interrompe a espera.
 async fn wait_auxiliary(engine: &Engine, thread: ThreadId, interrupts: &mut Interrupts) {
     let requests = async {
         match engine {
             Engine::Own(runtime) => {
+                runtime.wait_subagents().await;
                 tokio::join!(runtime.wait_titles(), runtime.wait_turn_summaries());
             }
             Engine::App(client) => client.wait_title(thread).await,

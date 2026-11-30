@@ -135,6 +135,8 @@ pub struct Inner {
     /// The turns this runtime opened by itself for the agent's background commands (#175), for a
     /// view to follow.
     pub woken: crate::agent_terminals::WokenTurns,
+    /// The native subagents this runtime started (#184), which `trama run` waits for.
+    pub(crate) native_started: crate::subagents::Started,
 }
 
 /// A [`Runtime`] that does not keep it open: its background tasks end with the last clone.
@@ -301,8 +303,10 @@ impl Runtime {
                 background_terminals: options.background_terminals,
                 subagent_stops: crate::children::SubagentStops::default(),
                 woken: crate::agent_terminals::WokenTurns::default(),
+                native_started: crate::subagents::Started::default(),
             }),
         };
+
         if runtime.inner.background_terminals {
             crate::agent_terminals::listen(&runtime);
         }

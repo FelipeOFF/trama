@@ -432,7 +432,10 @@ pub(super) fn render_action(
 ) -> AnyElement {
     let line_height = cx.line_height;
     let selector = format!("action-{}", action.id);
-    if action.kind == ActionKind::TerminalUpdate {
+    if matches!(
+        action.kind,
+        ActionKind::TerminalUpdate | ActionKind::SubagentReport
+    ) {
         return h_flex()
             .debug_selector(move || selector)
             .pl(cx.margins.gutter.full_width())
@@ -451,9 +454,10 @@ pub(super) fn render_action(
             ActionKind::Search => "Searched",
             ActionKind::List => "Listed",
             ActionKind::Other if action.tool == "read_tool_output" => "Read:",
-            ActionKind::Command | ActionKind::TerminalUpdate | ActionKind::Other => {
-                action.tool.as_str()
-            }
+            ActionKind::Command
+            | ActionKind::TerminalUpdate
+            | ActionKind::SubagentReport
+            | ActionKind::Other => action.tool.as_str(),
         };
         return h_flex()
             .debug_selector(move || selector)

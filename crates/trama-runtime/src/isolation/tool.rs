@@ -1,5 +1,6 @@
 //! A tool `merge_checkout` (K11): o agente de uma thread isolada leva a cópia de volta à pasta
-//! original. Ela segue as permissões: pede confirmação à pessoa por padrão e roda sozinha quando
+//! original. With `thread`, the agent of a parent brings back the copy of a native subagent it
+//! started (#184, L102, L103). Ela segue as permissões: pede confirmação à pessoa por padrão e roda sozinha quando
 //! `permissions.allow` a lista, que é como um loop do agente mescla sem a pessoa.
 
 use std::path::PathBuf;
@@ -28,6 +29,8 @@ pub struct IsolationAccess {
     pub(crate) thread: ThreadId,
     pub(crate) events: mpsc::UnboundedSender<TurnEvent>,
     pub(crate) settings_root: Option<PathBuf>,
+    /// The runtime that runs the turn, where `spawn_subthread` starts a child (#184).
+    pub(crate) runtime: Option<crate::runtime::WeakRuntime>,
 }
 
 /// Uma tool que pede a confirmação da pessoa antes de rodar, à espera da resposta de quem lê o
@@ -169,32 +172,48 @@ impl Tool for MergeCheckout {
                           runs `git merge --no-ff` into the original's current branch, and a \
                           conflict stays as git leaves it. In a copy without git, the edits are \
                           joined with the original's and the files both sides changed are listed \
-                          for review. The person confirms the merge unless the settings allow it."
+                          for review. The person confirms the merge unless the settings allow it. \
+                          With `thread`, it merges instead the isolated checkout of a subthread \
+                          this thread started with `spawn_subthread`: that is how the \
+                          subthread's changes come back here."
                 .to_owned(),
             input_schema: json!({
                 "type": "object",
-                "properties": {},
+                "properties": {
+                    "thread": {
+                        "type": "string",
+                        "description": "The thread ID or `trama://thread/` link of a subthread \
+                                        this thread started, whose isolated checkout to merge. \
+                                        Omit it to merge this thread's own."
+                    }
+                },
                 "additionalProperties": false
             }),
         }
     }
 
-    fn summary(&self, _input: &Value) -> String {
-        "isolated checkout".to_owned()
+    fn summary(&self, input: &Value) -> String {
+        input["thread"].as_str().map_or_else(
+            || "isolated checkout".to_owned(),
+            |thread| format!("subthread {thread}"),
+        )
     }
 
     fn pages_long_output(&self) -> bool {
         false
     }
 
-    fn run(&self, _input: Value, context: ToolContext) -> ToolFuture {
+    fn run(&self, input: Value, context: ToolContext) -> ToolFuture {
         Box::pin(async move {
             let Some(access) = context.isolation.clone() else {
                 return ToolOutput::error(
                     "merge_checkout runs only in a turn of an isolated thread.",
                 );
             };
-            let thread = access.thread;
+            let thread = match merged_thread(&access, &input).await {
+                Ok(thread) => thread,
+                Err(refusal) => return ToolOutput::error(refusal),
+            };
             let origin = access
                 .inner
                 .db
@@ -222,8 +241,13 @@ impl Tool for MergeCheckout {
                 .and_then(|settings| allowed(&settings).ok())
                 .unwrap_or_default();
             if !allowed.iter().any(|name| name == NAME) {
+                let whose = if thread == access.thread {
+                    "this thread's isolated checkout".to_owned()
+                } else {
+                    format!("the isolated checkout of the subthread {thread}")
+                };
                 let question = format!(
-                    "The agent wants to merge this thread's isolated checkout into {}.",
+                    "The agent wants to merge {whose} into {}.",
                     origin.display()
                 );
                 let (prompt, answer) = ConfirmationPrompt::new(NAME, question);
@@ -236,7 +260,7 @@ impl Tool for MergeCheckout {
                     );
                 }
             }
-            match merge::merge(&access.inner, access.thread).await {
+            match merge::merge(&access.inner, thread).await {
                 Ok(report) => {
                     let text = format!("Merge of the isolated checkout:\n{}", report.for_agent());
                     if report.incomplete() {
@@ -248,6 +272,37 @@ impl Tool for MergeCheckout {
                 Err(error) => ToolOutput::error(format!("The merge did not run: {error}")),
             }
         })
+    }
+}
+
+/// The thread whose copy the call merges: the turn's own, or the subthread it names, which must
+/// be a native subagent the turn's thread started.
+async fn merged_thread(access: &IsolationAccess, input: &Value) -> Result<ThreadId, String> {
+    let Some(named) = input.get("thread").filter(|value| !value.is_null()) else {
+        return Ok(access.thread);
+    };
+    let named = named
+        .as_str()
+        .ok_or_else(|| "`thread` must be a thread ID or link.".to_owned())?;
+    let id = named.trim();
+    let id = id
+        .strip_prefix(crate::mention_links::THREAD_LINK)
+        .unwrap_or(id);
+    let child: ThreadId = id
+        .parse()
+        .map_err(|_| format!("`{named}` is not a thread ID or `trama://thread/` link."))?;
+    let parent = access.thread;
+    let link = access
+        .inner
+        .db
+        .run(move |db| db.native_child(child))
+        .await
+        .map_err(|error| format!("The subthread could not be read: {error}"))?;
+    match link {
+        Some(link) if link.parent == parent => Ok(child),
+        _ => Err(format!(
+            "`{child}` is not a subthread this thread started, so its checkout is not merged here."
+        )),
     }
 }
 

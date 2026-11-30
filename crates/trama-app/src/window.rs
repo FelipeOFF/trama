@@ -799,11 +799,11 @@ impl TramaWindow {
             })
     }
 
-    /// The parent of the open thread when it is a subagent's (#169), for the way back.
+    /// The parent of the open thread when it is a subagent's (#169, #184), for the way back.
     fn subagent_parent(&self) -> Option<ThreadId> {
         self.thread
             .as_ref()
-            .filter(|open| open.row.kind == Some(ChildKind::Subagent))
+            .filter(|open| open.row.kind.is_some_and(ChildKind::is_subagent))
             .and_then(|open| open.row.parent)
     }
 

@@ -87,7 +87,10 @@ impl Reload {
                 });
             }
         }
-        let tools = crate::isolation::tool::offered(mcp.tools);
+        let tools = crate::subagents::offered(
+            crate::isolation::tool::offered(mcp.tools),
+            context.delegation,
+        );
         context.tools = context.skills.tools(tools);
         context.mcp = mcp.hooks;
         let thread = context.turn.thread_id;

@@ -208,6 +208,7 @@ mod skills;
 mod state_block;
 mod stop_hook;
 mod stream_redaction;
+mod subagents;
 mod system_prompt;
 mod terminals;
 mod thread_settings;
@@ -268,7 +269,7 @@ pub use machine_sampler::{
 pub use mcp::{DISABLED_MCPJSON_SERVERS_SETTING, McpList, SECTION as MCP_SETTING};
 pub use mcp_elicitation::McpElicitationPrompt;
 pub use mcp_servers::McpTest;
-pub use mention_links::{documentation_mention, thread_mention};
+pub use mention_links::{THREAD_LINK, documentation_mention, thread_mention};
 pub use model::{
     ChosenModel, DEFAULT_MODEL, DEFAULT_PROVIDER, MODEL_SETTING, ModelSource, ModelSpec,
     ModelSpecError,
@@ -292,6 +293,10 @@ pub use skills::{
 };
 pub use state_block::is_context_notice;
 pub use stop_hook::MAX_STOP_CONTINUATIONS_SETTING;
+pub use subagents::{
+    AUTOMATIC_POLICY, DELEGATION_SETTING, Delegation, NO_FINAL_MESSAGE, NativeSubagent,
+    ON_REQUEST_POLICY, SPAWN_SUBTHREAD, STOPPED_BY_USER, SpawnRequest, Spawned, subagent_update,
+};
 pub use terminals::{
     AgentTerminal, AgentTerminalStatus, LocalPty, PtyChannels, PtyCommand, PtyHost, PtyInput,
     SHELL_SETTING as TERMINAL_SHELL_SETTING, TerminalId, TerminalInfo, TerminalOutput,

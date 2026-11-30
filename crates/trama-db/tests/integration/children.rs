@@ -8,6 +8,7 @@ use crate::common::{env, model};
 
 use trama_core::TurnState;
 use trama_core::external::SessionId;
+use trama_db::ChildKind;
 
 #[test]
 fn a_subagent_thread_says_whether_it_started_and_whether_its_last_turn_was_stopped() {
@@ -79,4 +80,110 @@ fn the_child_of_a_session_is_found_below_its_parent() {
         Some((parent.id, SessionId::new("child-1")))
     );
     assert_eq!(env.db.subagent_session(parent.id).unwrap(), None);
+}
+
+#[test]
+fn a_native_subagent_is_a_child_with_its_own_kind_and_no_session() {
+    let mut env = env();
+    let (parent, _) = env.streaming();
+    let version = env.version(&parent);
+    let child = env
+        .db
+        .create_native_child(
+            parent.id,
+            "worker",
+            Some("Audit the retries"),
+            version,
+            None,
+        )
+        .unwrap();
+
+    assert_eq!(child.title.as_deref(), Some("Audit the retries"));
+    assert_eq!(child.workspace_id, parent.workspace_id);
+    let native = env.db.native_child(child.id).unwrap().unwrap();
+    assert_eq!(native.parent, parent.id);
+    assert_eq!(native.profile, "worker");
+    assert_eq!(env.db.native_child(parent.id).unwrap(), None);
+    assert_eq!(env.db.subagent_parent(child.id).unwrap(), Some(parent.id));
+    assert_eq!(env.db.subagent_session(child.id).unwrap(), None);
+    assert!(
+        env.db.child_links(parent.workspace_id).unwrap().is_empty(),
+        "the links of the external agent's subagents leave it out"
+    );
+    let (_, visible, _) = env.db.instance_threads_with_archive().unwrap();
+    let row = visible
+        .iter()
+        .find(|row| row.thread.id == child.id)
+        .unwrap();
+    assert_eq!(row.parent, Some(parent.id));
+    assert_eq!(row.state.child_kind, Some(ChildKind::NativeSubagent));
+    assert_eq!(env.db.native_children(parent.id).unwrap(), vec![child.id]);
+}
+
+#[test]
+fn the_report_of_a_native_subagent_is_taken_once() {
+    let mut env = env();
+    let (parent, _) = env.streaming();
+    let version = env.version(&parent);
+    let child = env
+        .db
+        .create_native_child(parent.id, "worker", None, version, None)
+        .unwrap();
+
+    assert_eq!(env.db.take_native_report(child.id).unwrap(), None);
+    assert!(!env.db.native_report_pending(child.id).unwrap());
+    env.db.expect_native_report(child.id).unwrap();
+    assert!(env.db.native_report_pending(child.id).unwrap());
+    assert_eq!(
+        env.db.take_native_report(child.id).unwrap(),
+        Some(parent.id)
+    );
+    assert_eq!(env.db.take_native_report(child.id).unwrap(), None);
+    assert!(!env.db.native_report_pending(child.id).unwrap());
+    assert_eq!(env.db.take_native_report(parent.id).unwrap(), None);
+}
+
+#[test]
+fn the_migration_keeps_the_children_of_the_external_agent() {
+    let mut env = env();
+    let (parent, _) = env.streaming();
+    let version = env.version(&parent);
+    let child = env
+        .db
+        .child_thread(parent.id, &SessionId::new("kept"), version)
+        .unwrap();
+    // The table as version 60 had it, with the child in it, so opening the database migrates it.
+    rusqlite::Connection::open(env.db_path())
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE old_children AS SELECT thread_id, parent_thread_id, session_id,
+                    created_at FROM thread_children;
+             DROP TABLE thread_children;
+             CREATE TABLE thread_children (
+                 thread_id        BLOB    PRIMARY KEY REFERENCES threads (id),
+                 parent_thread_id BLOB    NOT NULL REFERENCES threads (id),
+                 session_id       TEXT    NOT NULL CHECK (length(session_id) > 0),
+                 created_at       INTEGER NOT NULL,
+                 UNIQUE (parent_thread_id, session_id),
+                 CHECK (thread_id <> parent_thread_id)
+             ) STRICT;
+             INSERT INTO thread_children SELECT * FROM old_children;
+             DROP TABLE old_children;
+             DELETE FROM schema_migrations WHERE version = 61;
+             PRAGMA user_version = 60;",
+        )
+        .unwrap();
+    env.reopen();
+
+    assert_eq!(
+        env.db.subagent_session(child.id).unwrap(),
+        Some((parent.id, SessionId::new("kept")))
+    );
+    assert_eq!(env.db.native_child(child.id).unwrap(), None);
+    let version = env.version(&parent);
+    let native = env
+        .db
+        .create_native_child(parent.id, "worker", None, version, None)
+        .unwrap();
+    assert_eq!(env.db.native_children(parent.id).unwrap(), vec![native.id]);
 }

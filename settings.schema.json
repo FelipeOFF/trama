@@ -24,6 +24,19 @@
       "default": true,
       "description": "Num limite de uso com horário de volta, o turno espera em `waiting` e retoma no horário. Desligada, o turno termina `failed` com o horário da volta."
     },
+    "subagents": {
+      "type": ["object", "null"],
+      "x-scope": "instance_and_workspace",
+      "additionalProperties": false,
+      "description": "Os subagentes nativos do agente do Trama (#170): as threads filhas que o turno de provider abre com a tool `spawn_subthread`, como a seção Subagents da referência.",
+      "properties": {
+        "delegation": {
+          "enum": ["never", "on_request", "automatic", null],
+          "default": "automatic",
+          "description": "Quão pronto o agente entrega trabalho a subagentes, como o \"Delegation\" da referência. `never` tira a tool `spawn_subthread` dos turnos. `on_request` mostra a tool e põe no prompt de sistema \"Use subagent tools only when the user's current request explicitly asks for delegation. Otherwise, complete the work yourself.\". `automatic` mostra a tool e põe \"You may use subagent tools proactively when delegation would help; an explicit user request is not required.\". O `trama run` que roda sozinho espera os subagentes que abriu, e o turno que o relatório deles abre na mãe, antes de sair. Vale no próximo turno; um turno que já começou e vê a delegação em `never` recusa o spawn com \"subagent delegation changed during this turn; retry the request in a new turn\"."
+        }
+      }
+    },
     "sandbox": {
       "type": ["object", "null"],
       "x-scope": "instance_and_workspace",

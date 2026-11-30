@@ -42,6 +42,10 @@ pub enum RuntimeError {
         "thread {thread} was not forked: the fork's isolated checkout was not created ({reason})"
     )]
     ForkNotIsolated { thread: ThreadId, reason: String },
+    /// A native subagent was refused before its thread was made (#184), as a profile that does
+    /// not exist or a model selector that is not one; the reason goes to the model as it is.
+    #[error("the subthread was not created: {reason}")]
+    SubagentRefused { reason: String },
     /// The Merge button asked for a skill that is not a land skill of the thread's checkout.
     #[error(
         "`{name}` is not a merge skill of this thread: its frontmatter needs `metadata: {{ trama-action: land }}`"

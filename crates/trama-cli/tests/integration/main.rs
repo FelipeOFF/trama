@@ -31,6 +31,7 @@ mod mcp;
 mod mcp_cli;
 mod mcp_elicitation;
 mod model;
+mod native_subagents;
 mod output_redaction;
 mod plugins;
 mod prompt_hooks;

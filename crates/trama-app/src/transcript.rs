@@ -15,7 +15,8 @@ use trama_core::external::{
     ExternalBlock, ExternalContent, MessageKind, SessionId, SessionState, ToolKind,
 };
 use trama_core::{
-    Comments, ContentBlock, LandOutcome, LandReport, Message, MessageId, Reasoning, Role, TurnState,
+    Comments, ContentBlock, LandOutcome, LandReport, Message, MessageId, Reasoning, Role, ThreadId,
+    TurnState,
 };
 pub(crate) use trama_runtime::is_context_notice as is_notice;
 
@@ -59,14 +60,61 @@ pub enum Piece {
     /// A `<terminal-notification>` the agent received (#175): what the transcript says of it, as
     /// the reference's "Background terminal exited with code 0: npm test".
     TerminalUpdate { id: String, summary: String },
+    /// A `<subagent-completion>` a native subagent sent its parent (#184): what the transcript
+    /// says of it, such as "Subthread completed".
+    SubagentReport { id: String, summary: String },
 }
 
-/// A subagent of the turn (#169): its session, its title and its state.
+/// A subagent of the turn (#169): which one, its title and its state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubagentCard {
-    pub session: SessionId,
+    pub key: SubagentKey,
     pub title: String,
     pub state: SubagentState,
+}
+
+/// Which subagent a card is: the external agent's, by its session (#169), or a native one of the
+/// Trama agent, by its own thread (#184).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum SubagentKey {
+    Session(SessionId),
+    Thread(ThreadId),
+}
+
+impl std::fmt::Display for SubagentKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Session(session) => write!(f, "{session}"),
+            Self::Thread(thread) => write!(f, "{thread}"),
+        }
+    }
+}
+
+/// The child a `spawn_subthread` result names and whether its start failed (#184), from the
+/// result the tool gives the model; `None` for any other output.
+pub fn spawned_child(content: &str) -> Option<(ThreadId, bool)> {
+    let result: serde_json::Value = serde_json::from_str(content).ok()?;
+    let url = result["url"].as_str()?;
+    let thread: ThreadId = result["thread_id"].as_str()?.parse().ok()?;
+    if url != format!("{}{thread}", trama_runtime::THREAD_LINK) {
+        return None;
+    }
+    match result["status"].as_str()? {
+        "started" => Some((thread, false)),
+        "start_failed" => Some((thread, true)),
+        _ => None,
+    }
+}
+
+/// The card of a native subagent as its thread stands now (#184).
+pub const fn native_card_state(native: &trama_runtime::NativeSubagent) -> SubagentState {
+    match native.status {
+        trama_core::ThreadStatus::Running => SubagentState::Running,
+        trama_core::ThreadStatus::Failed => SubagentState::Failed,
+        trama_core::ThreadStatus::Idle if !native.started => SubagentState::Queued,
+        trama_core::ThreadStatus::Idle if native.stopped => SubagentState::Stopped,
+        trama_core::ThreadStatus::Idle => SubagentState::Done,
+    }
 }
 
 /// The state a subagent's card shows, as the reference's "Queued", "Running", "Failed" and
@@ -209,18 +257,7 @@ pub(crate) fn content_pieces(
         .iter()
         .enumerate()
         .filter_map(move |(index, block)| match (role, block) {
-            (Role::User, ContentBlock::Text { text })
-                if let Some(summary) = trama_runtime::terminal_update(text) =>
-            {
-                let message = message.map_or_else(String::new, |message| message.to_string());
-                Some(Piece::TerminalUpdate {
-                    id: format!("terminal-update-{message}-{index}"),
-                    summary,
-                })
-            }
-            (Role::User, ContentBlock::Text { text }) if !is_notice(text) => {
-                Some(Piece::User(text.clone()))
-            }
+            (Role::User, ContentBlock::Text { text }) => user_text(text, message, index),
             (Role::User, ContentBlock::Image(image)) => {
                 Some(Piece::User(crate::composer::image_line(&image.asset)))
             }
@@ -260,6 +297,25 @@ pub(crate) fn content_pieces(
         })
 }
 
+/// A text of the person's side: a background command's notice (#175) or a native subagent's
+/// report (#184) as one line, nothing for another notice for the agent, or the text itself.
+fn user_text(text: &str, message: Option<MessageId>, index: usize) -> Option<Piece> {
+    let at = || message.map_or_else(String::new, |message| message.to_string());
+    if let Some(summary) = trama_runtime::subagent_update(text) {
+        return Some(Piece::SubagentReport {
+            id: format!("subagent-report-{}-{index}", at()),
+            summary: summary.to_owned(),
+        });
+    }
+    if let Some(summary) = trama_runtime::terminal_update(text) {
+        return Some(Piece::TerminalUpdate {
+            id: format!("terminal-update-{}-{index}", at()),
+            summary,
+        });
+    }
+    (!is_notice(text)).then(|| Piece::User(text.to_owned()))
+}
+
 fn external_text(content: &[ExternalContent]) -> String {
     content
         .iter()
@@ -292,7 +348,7 @@ fn external_piece(block: &ExternalBlock) -> Option<Piece> {
             recipient: message.recipient_session_id.clone(),
         }),
         ExternalBlock::Subagent(subagent) => Some(Piece::Subagent(SubagentCard {
-            session: subagent.session_id.clone(),
+            key: SubagentKey::Session(subagent.session_id.clone()),
             title: subagent
                 .title
                 .clone()
@@ -347,6 +403,8 @@ pub enum ActionKind {
     List,
     /// A `<terminal-notification>` the agent received (#175).
     TerminalUpdate,
+    /// A `<subagent-completion>` the agent received (#184).
+    SubagentReport,
     Other,
 }
 
@@ -371,6 +429,7 @@ impl ActionKind {
             Self::Search => ("searched", "once", "times"),
             Self::List => ("listed", "a directory", "directories"),
             Self::TerminalUpdate => ("received", "a terminal update", "terminal updates"),
+            Self::SubagentReport => ("received", "a subthread report", "subthread reports"),
             Self::Other => ("used", "a tool", "tools"),
         }
     }
@@ -608,6 +667,15 @@ impl Run {
                 id: id.clone(),
                 kind: ActionKind::TerminalUpdate,
                 tool: "terminal".to_owned(),
+                title: summary.clone(),
+                output: None,
+                failed: false,
+                duration_ms: None,
+            }),
+            Piece::SubagentReport { id, summary } => self.actions.push(Action {
+                id: id.clone(),
+                kind: ActionKind::SubagentReport,
+                tool: trama_runtime::SPAWN_SUBTHREAD.to_owned(),
                 title: summary.clone(),
                 output: None,
                 failed: false,

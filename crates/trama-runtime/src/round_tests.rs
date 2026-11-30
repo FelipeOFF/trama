@@ -128,7 +128,8 @@ async fn a_tool_call_runs_and_the_next_round_sends_the_result_until_the_model_st
             "terminal",
             "trama_settings",
             "skill",
-            "merge_checkout"
+            "merge_checkout",
+            "spawn_subthread"
         ]
     );
     assert_eq!(

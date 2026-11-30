@@ -59,6 +59,9 @@ pub const AUTO_RESUME_SETTING: &str = "auto_resume";
 pub struct TurnStart {
     pub settings: TurnSettings,
     pub environments: TurnEnvironments,
+    /// The runtime that runs the turn, for what its tools start beside it, as a native
+    /// subagent's turn (#184); `None` leaves those tools refusing.
+    pub runtime: Option<crate::runtime::WeakRuntime>,
 }
 
 /// O que as settings do workspace decidem num turno de provider.
@@ -142,6 +145,7 @@ async fn rounds(
     TurnStart {
         settings,
         environments,
+        runtime,
     }: TurnStart,
     cancel: CancellationToken,
     events: mpsc::UnboundedSender<TurnEvent>,
@@ -156,6 +160,7 @@ async fn rounds(
     let begun = TurnStart {
         environments: environments.with_events(events.clone()),
         settings,
+        runtime,
     };
     let (context, system, settings) =
         Box::pin(start(inner, turn, &model, begun, cancel, events)).await?;
@@ -423,6 +428,7 @@ async fn start(
     TurnStart {
         settings,
         environments,
+        runtime,
     }: TurnStart,
     cancel: CancellationToken,
     events: mpsc::UnboundedSender<TurnEvent>,
@@ -463,7 +469,14 @@ async fn start(
     let skill_settings = SkillSettings::read(&inner.live_settings(settings_root.as_deref())?)?;
     let window = model.model.context_window;
     let (skills, listing) = skills::for_turn(&inner, &turn, &skill_settings, window).await?;
-    let tools = skills.tools(crate::isolation::tool::offered(tools));
+    let delegation =
+        crate::subagents::Delegation::read(&inner.live_settings(settings_root.as_deref())?)?;
+    let tools = skills.tools(crate::subagents::offered(
+        crate::isolation::tool::offered(tools),
+        delegation,
+    ));
+    let native = inner.db.run(move |db| db.native_child(thread)).await?;
+    sections.extend(crate::subagents::sections(delegation, native.as_ref()));
     sections.extend(listing);
     let system = SystemPrompt {
         text: system_prompt::joined(&sections),
@@ -497,6 +510,8 @@ async fn start(
         round: Arc::default(),
         external_edits,
         images_noticed: AtomicBool::new(false),
+        delegation,
+        runtime,
     };
     Ok((context, system, settings))
 }

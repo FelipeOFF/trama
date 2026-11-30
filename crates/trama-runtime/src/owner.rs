@@ -82,6 +82,7 @@ pub async fn run(
         .as_ref()
         .is_ok_and(|outcome| outcome.turn.state != trama_core::TurnState::Cancelled);
     ended.inner.terminals.turn_finished(current.0, first, wake);
+    crate::subagents::turn_ended(&ended, current.0).await;
     outcome
 }
 
@@ -123,6 +124,7 @@ async fn turns(
                                 provider_turn::TurnStart {
                                     settings: settings.clone(),
                                     environments,
+                                    runtime: Some(runtime.downgrade()),
                                 },
                                 stop,
                                 events.clone(),

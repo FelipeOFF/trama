@@ -75,7 +75,7 @@ use trama_db::Db;
 use trama_runtime::{Instance, Options, Prompt};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 95] = [
+const SCREENS: [&str; 97] = [
     "empty-state",
     "user-menu",
     "thread",
@@ -164,6 +164,8 @@ const SCREENS: [&str; 95] = [
     "subagents-sidebar",
     "subagent-thread",
     "subagents-list",
+    "native-subagent-card",
+    "native-subagent-thread",
     "comment-writing",
     "comment-draft-restored",
     "comment-reply-streaming",
@@ -279,6 +281,7 @@ fn run() -> Result<()> {
     vim_screens(&mut cx, window, &out)?;
     rail_screen(&mut cx, window, &host, &seeded, &out)?;
     subagent_screens(&mut cx, window, &host, &seeded, &out)?;
+    native_subagent_screens(&mut cx, window, &host, &seeded, &out)?;
     agent_terminal_screens(&mut cx, window, &host, &tokio, &server, &out)?;
     comment_screens(&mut cx, window, &host, &tokio, &server, &seeded, &out)?;
     palette_screens(&mut cx, window, &server, &seeded, dir.path(), &out)?;
@@ -2515,6 +2518,174 @@ enum Work {
 
 /// A parent in cortex whose open turn started five subagents, as print 21, and the one that
 /// finished first.
+/// The native subagents (#184): the parent unfolded with the child the agent's `spawn_subthread`
+/// started, its card after the call in the transcript and the line of the report it sent back,
+/// and the child's thread, which the person can continue.
+fn native_subagent_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    host: &Arc<Host>,
+    seeded: &Seeded,
+    out: &Path,
+) -> Result<()> {
+    let (parent, child) = seed_native_subagent(host, seeded)?;
+    window.update(cx, |window, _, cx| {
+        window.sidebar().update(cx, trama_app::Sidebar::reload);
+    })?;
+    wait(cx, window, |window, cx| {
+        window.sidebar().read(cx).listed_thread(child).is_some()
+    })?;
+    window.update(cx, |window, _, cx| {
+        window.sidebar().update(cx, |sidebar, cx| {
+            sidebar.toggle_children(parent, cx);
+            sidebar.select(parent, cx);
+        });
+    })?;
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            let view = view.read(cx);
+            let store = view.store().read(cx);
+            store.thread() == parent
+                && store.subagents().iter().any(|card| {
+                    card.title == NATIVE_TITLE
+                        && card.state == trama_app::transcript::SubagentState::Done
+                })
+                && view.document().text.contains("Received a subthread report")
+        })
+    })?;
+    save(cx, window, &out.join("native-subagent-card.png"))?;
+    window.update(cx, |window, _, cx| {
+        window
+            .sidebar()
+            .update(cx, |sidebar, cx| sidebar.select(child, cx));
+    })?;
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            let view = view.read(cx);
+            let store = view.store().read(cx);
+            store.thread() == child
+                && store.subagent_parent().is_none()
+                && view.document().text.contains(NATIVE_ANSWER)
+        })
+    })?;
+    save(cx, window, &out.join("native-subagent-thread.png"))
+}
+
+const NATIVE_TITLE: &str = "Audit retry handling";
+const NATIVE_ANSWER: &str = "All three retry paths back off exponentially; the upload path \
+    retries without a cap, so I added a limit of five attempts on its branch.";
+
+/// A thread whose agent delegated an audit to a native subagent, which finished and reported.
+fn seed_native_subagent(host: &Arc<Host>, seeded: &Seeded) -> Result<(ThreadId, ThreadId)> {
+    let mut db = Db::open(&host.runtime().instance().database(), SystemClock)?;
+    let parent = db
+        .create_thread(seeded.cortex, Some("Harden the API retries"))?
+        .id;
+    let version = db.thread(parent)?.mutation_version;
+    let child = db
+        .create_native_child(parent, "worker", Some(NATIVE_TITLE), version, None)?
+        .id;
+    let model = ModelRef::new("anthropic", "claude-opus-5-5");
+    let result = json!({
+        "thread_id": child.to_string(),
+        "url": format!("trama://thread/{child}"),
+        "status": "started",
+    });
+    sample_turn(
+        &mut db,
+        parent,
+        "Audit the retry handling of the API in a subthread while I keep the docs going.",
+        vec![
+            (
+                Role::Assistant,
+                vec![
+                    text("I'll hand the audit to a subthread."),
+                    ContentBlock::ToolUse {
+                        id: "toolu_spawn".to_owned(),
+                        name: "spawn_subthread".to_owned(),
+                        input: json!({
+                            "prompt": "Audit the retry handling of the API client.",
+                            "title": NATIVE_TITLE,
+                        }),
+                    },
+                ],
+            ),
+            (
+                Role::User,
+                vec![ContentBlock::ToolResult {
+                    tool_use_id: "toolu_spawn".to_owned(),
+                    content: result.to_string(),
+                    is_error: false,
+                }],
+            ),
+            (
+                Role::Assistant,
+                vec![text(
+                    "The audit runs in its own copy; I'll pick it up when it reports.",
+                )],
+            ),
+        ],
+        &model,
+    )?;
+    sample_turn(
+        &mut db,
+        child,
+        "Audit the retry handling of the API client.",
+        vec![(Role::Assistant, vec![text(NATIVE_ANSWER)])],
+        &model,
+    )?;
+    sample_turn(
+        &mut db,
+        parent,
+        &format!(
+            "<subagent-completion from=\"{child}\" status=\"completed\">\n{NATIVE_ANSWER}\n\
+             </subagent-completion>"
+        ),
+        vec![(
+            Role::Assistant,
+            vec![text(
+                "The audit is back: I'll merge the cap on the upload path.",
+            )],
+        )],
+        &model,
+    )?;
+    Ok((parent, child))
+}
+
+/// A finished turn of the thread: the prompt and then the messages.
+fn sample_turn(
+    db: &mut Db,
+    thread: ThreadId,
+    prompt: &str,
+    messages: Vec<(Role, Vec<ContentBlock>)>,
+    model: &ModelRef,
+) -> Result<()> {
+    let version = db.thread(thread)?.mutation_version;
+    let Some((turn, _)) = db
+        .submit_prompt(thread, vec![text(prompt)], model.clone(), version)?
+        .turn()
+    else {
+        return Err("the sample thread had a turn open".into());
+    };
+    let version = db.thread(thread)?.mutation_version;
+    db.advance_turn(turn.id, TurnState::Streaming, None, version)?;
+    for (role, content) in messages {
+        let version = db.thread(thread)?.mutation_version;
+        db.append_message(turn.id, role, content, version)?;
+    }
+    let version = db.thread(thread)?.mutation_version;
+    db.close_turn(
+        turn.id,
+        None,
+        TurnState::Completed {
+            stop: StopReason::EndTurn,
+        },
+        None,
+        version,
+    )?;
+    Ok(())
+}
+
 fn seed_subagents(host: &Arc<Host>, seeded: &Seeded) -> Result<(ThreadId, ThreadId)> {
     use trama_core::external::{ExternalBlock, ExternalMessage, MessageKind, Subagent};
     let mut db = Db::open(&host.runtime().instance().database(), SystemClock)?;

@@ -54,7 +54,10 @@
 # the panel's keys, and the account menu of the sidebar's footer (#167), and the subagents
 # (#169): the parent unfolded with the robot, the guide and the status of each subagent and their
 # cards in its transcript, the bottom bar's "Subagents" list, and a subagent's thread with "←",
-# what the parent sent it and the composer closed, and the filter menu as print 25 (#172): its rows
+# what the parent sent it and the composer closed, and the native subagents (#184): the parent
+# unfolded with the child its `spawn_subthread` started, the child's card after the call and the
+# line of its report, and the child's thread with the composer open, and the filter menu as
+# print 25 (#172): its rows
 # with the choice in effect, the Sort by submenu and the Projects submenu, and the agent's
 # background commands (#175): "Received a terminal update" unfolded in the transcript with the
 # sidebar's icon, and the composer bar's menu with the command spawned by the agent, and the

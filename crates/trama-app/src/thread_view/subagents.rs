@@ -7,14 +7,13 @@
 use editor::display_map::BlockContext;
 use editor::{MultiBufferOffset, ToOffset as _};
 use gpui::{Entity, WeakEntity};
-use trama_core::external::SessionId;
 use ui::prelude::*;
 use ui::{ContextMenu, PopoverMenu, PopoverMenuHandle};
 
 use super::ThreadView;
 use crate::assets::{SUBAGENT_ICON, SUBAGENT_QUEUED_ICON};
 use crate::thread_store::SUBAGENT_CANT_CONTINUE;
-use crate::transcript::{SubagentCard, SubagentState};
+use crate::transcript::{SubagentCard, SubagentKey, SubagentState};
 
 /// The header of the bottom bar's list, as the reference.
 pub const SUBAGENTS: &str = "Subagents";
@@ -37,16 +36,16 @@ pub fn subagent_icon(queued: bool) -> Icon {
 pub(super) type SubagentsMenu = PopoverMenuHandle<ContextMenu>;
 
 impl ThreadView {
-    /// Opens the thread of the subagent of the session (#169).
-    pub fn open_subagent(&self, session: SessionId, cx: &mut Context<Self>) {
+    /// Opens the thread of the subagent (#169, #184).
+    pub fn open_subagent(&self, key: SubagentKey, cx: &mut Context<Self>) {
         self.store
-            .update(cx, |store, cx| store.open_subagent(session, cx));
+            .update(cx, |store, cx| store.open_subagent(key, cx));
     }
 
-    /// "Stop Subagent" on the card of the subagent of the session (#169).
-    pub fn stop_subagent(&self, session: SessionId, cx: &mut Context<Self>) {
+    /// "Stop Subagent" on the card of the subagent (#169).
+    pub fn stop_subagent(&self, key: SubagentKey, cx: &mut Context<Self>) {
         self.store
-            .update(cx, |store, cx| store.stop_subagent(session, cx));
+            .update(cx, |store, cx| store.stop_subagent(key, cx));
     }
 
     /// Whether the bottom bar's list of the thread's subagents is open.
@@ -74,7 +73,7 @@ impl ThreadView {
         let Some(session) = self
             .shown(cx)
             .subagent_at(caret)
-            .map(|card| card.session.clone())
+            .map(|card| card.key.clone())
         else {
             return false;
         };
@@ -153,11 +152,11 @@ fn subagents_menu(
         });
         for card in cards {
             let row = card.clone();
-            let session = card.session.clone();
+            let session = card.key.clone();
             let view = view.clone();
             menu = menu.custom_entry(
                 move |_, _| {
-                    let selector = format!("bottom-bar-subagent-{}", row.session);
+                    let selector = format!("bottom-bar-subagent-{}", row.key);
                     h_flex()
                         .debug_selector(move || selector)
                         .gap_1p5()
@@ -200,7 +199,7 @@ pub(super) fn render_subagent_card(
     view: &WeakEntity<ThreadView>,
     cx: &mut BlockContext,
 ) -> AnyElement {
-    let session = card.session.clone();
+    let session = card.key.clone();
     let id = format!("subagent-activity-{session}");
     let state = card.state;
     let open = {
@@ -211,7 +210,9 @@ pub(super) fn render_subagent_card(
                 .ok();
         }
     };
-    let stop = state.stoppable().then(|| {
+    // A native subagent's Stop comes with #187.
+    let stoppable = state.stoppable() && matches!(session, SubagentKey::Session(_));
+    let stop = stoppable.then(|| {
         let (view, session) = (view.clone(), session.clone());
         let selector = format!("stop-subagent-{session}");
         div().debug_selector(move || selector).child(
