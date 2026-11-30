@@ -28,7 +28,7 @@ use trama_core::{ContentBlock, HookEvent, HookNotice, Message, Role, ThreadId};
 use trama_hooks::Firing;
 use trama_llm::CancellationToken;
 
-use crate::hooks::{reminder, subagent_start_history};
+use crate::hooks::{fresh_subagent_starts, reminder};
 use crate::instruction_hooks;
 use crate::round::TurnContext;
 use crate::runtime::Inner;
@@ -264,20 +264,12 @@ async fn record(
         return Ok(None);
     };
     let outcome = hooks.fire(firing, &context.cancel).await;
-    let history = if event == HookEvent::SubagentStart
-        && context.turn.index != 0
-        && !outcome.context.is_empty()
-    {
-        subagent_start_history(context).await?
+    let texts = if event == HookEvent::SubagentStart {
+        fresh_subagent_starts(context, outcome.context).await?
     } else {
-        Vec::new()
+        outcome.context
     };
-    let reminders: Vec<_> = outcome
-        .context
-        .iter()
-        .map(|text| reminder(event, text))
-        .filter(|text| !history.iter().any(|known| known.contains(text.as_str())))
-        .collect();
+    let reminders: Vec<_> = texts.iter().map(|text| reminder(event, text)).collect();
     let content: Vec<ContentBlock> = (!reminders.is_empty())
         .then(|| ContentBlock::Text {
             text: reminders.join("\n"),

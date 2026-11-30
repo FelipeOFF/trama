@@ -751,20 +751,17 @@ pub async fn deliver_later(context: &TurnContext) -> Result<bool, RuntimeError> 
         .inner
         .hooks
         .take_later(&context.turn.thread_id.to_string());
-    if later
-        .context
-        .iter()
-        .any(|(event, _)| *event == HookEvent::SubagentStart)
-    {
-        let history = subagent_start_history(context).await?;
-        later.context.retain(|(event, text)| {
-            if *event != HookEvent::SubagentStart {
-                return true;
-            }
-            let wrapped = reminder(*event, text);
-            !history.iter().any(|known| known.contains(&wrapped))
-        });
-    }
+    let (starts, mut kept): (Vec<_>, Vec<_>) = std::mem::take(&mut later.context)
+        .into_iter()
+        .partition(|(event, _)| *event == HookEvent::SubagentStart);
+    let starts = starts.into_iter().map(|(_, text)| text).collect();
+    kept.extend(
+        fresh_subagent_starts(context, starts)
+            .await?
+            .into_iter()
+            .map(|text| (HookEvent::SubagentStart, text)),
+    );
+    later.context = kept;
     drop_repeated_starts(context, &mut later).await?;
     let redactions = context.inner.redactions();
     later.notices = std::mem::take(&mut later.notices)
@@ -797,8 +794,25 @@ pub async fn deliver_later(context: &TurnContext) -> Result<bool, RuntimeError> 
     Ok(true)
 }
 
+/// The `SubagentStart` contexts the child's visible context does not have yet (L117): the hook
+/// fires on every turn of the child, and its context goes in once.
+pub async fn fresh_subagent_starts(
+    context: &TurnContext,
+    mut texts: Vec<String>,
+) -> Result<Vec<String>, RuntimeError> {
+    if texts.is_empty() {
+        return Ok(texts);
+    }
+    let history = subagent_start_history(context).await?;
+    texts.retain(|text| {
+        let wrapped = reminder(HookEvent::SubagentStart, text);
+        !history.iter().any(|known| known.contains(&wrapped))
+    });
+    Ok(texts)
+}
+
 /// The user text still visible to a resumed subagent, including its earlier hook reminders.
-pub async fn subagent_start_history(context: &TurnContext) -> Result<Vec<String>, RuntimeError> {
+async fn subagent_start_history(context: &TurnContext) -> Result<Vec<String>, RuntimeError> {
     let thread = context.turn.thread_id;
     let transcript = context
         .inner

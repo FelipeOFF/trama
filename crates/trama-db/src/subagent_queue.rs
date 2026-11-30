@@ -18,9 +18,10 @@ use rusqlite::{OptionalExtension, ToSql, Transaction, params};
 use trama_core::{FailureCategory, LeaseOwnerId, ModelRef, ThreadId, Timestamp, TurnId, TurnState};
 
 use crate::leases::{UNCLAIMED_LEASE, after};
+use crate::native_subagents::expect_native_report;
 use crate::stored::parse;
 use crate::threads::{claim_version, load_thread};
-use crate::turns::{advance_in, expect_native_report, load_turn, open_turn_with, set_turn_state};
+use crate::turns::{advance_in, load_turn, open_turn_with, set_turn_state};
 use crate::{Db, DbError};
 
 /// The state of a turn whose start failed, with why.
@@ -244,6 +245,17 @@ pub fn entry_model(tx: &Transaction<'_>, child: ThreadId) -> Result<Option<Model
             })
         })
         .transpose()
+}
+
+/// Whether a turn of a child of `parent` may open now, without the queue: the running children
+/// leave it a slot within `limits`, and no child waits for one before it (L113).
+pub fn slot_free(
+    tx: &Transaction<'_>,
+    parent: ThreadId,
+    limits: crate::SubagentLimits,
+    now: Timestamp,
+) -> Result<bool, DbError> {
+    Ok(crate::children::running_subagents(tx, now)?.admits(parent, limits) && !has_waiting(tx)?)
 }
 
 /// Whether any child is already waiting for a slot; one whose copy is still being made does not
@@ -492,7 +504,8 @@ impl Db {
     ) -> Result<bool, DbError> {
         self.write(|tx, clock| {
             let now = clock.now();
-            let eligible = crate::turns::can_resume_subagent(tx, child, (previous, owner), now)?;
+            let eligible =
+                crate::native_subagents::can_resume_subagent(tx, child, (previous, owner), now)?;
             if !eligible {
                 return Ok(false);
             }
@@ -527,7 +540,7 @@ impl Db {
             let version = load_thread(tx, opened.thread_id)?.mutation_version;
             let ended = advance_in(tx, turn, &failed, None, version, clock.now())?;
             if matches!(ended.state, TurnState::Failed { .. }) {
-                crate::turns::mark_native_start_failed(tx, turn)?;
+                crate::native_subagents::mark_native_start_failed(tx, turn)?;
             }
             if !report {
                 tx.execute(
@@ -556,10 +569,10 @@ impl Db {
         let failed = start_failure(self.redacted_text(reason));
         self.write(|tx, clock| {
             let now = clock.now();
-            if !crate::turns::can_resume_subagent(tx, child, (previous, owner), now)? {
+            if !crate::native_subagents::can_resume_subagent(tx, child, (previous, owner), now)? {
                 return Ok(None);
             }
-            let model = crate::turns::resume_model(tx, child, previous)?;
+            let model = crate::native_subagents::resume_model(tx, child, previous)?;
             drop_in(tx, child)?;
             let owed: bool = tx.query_row(
                 "SELECT EXISTS (SELECT 1 FROM queued_messages
@@ -575,7 +588,7 @@ impl Db {
             let (queue, _) = crate::queue::take_queue(tx, child)?;
             let (turn, _) = open_turn_with(tx, child, &model, &queue, now)?;
             set_turn_state(tx, turn.id, &failed, None, now)?;
-            crate::turns::mark_native_start_failed(tx, turn.id)?;
+            crate::native_subagents::mark_native_start_failed(tx, turn.id)?;
             expect_native_report(tx, turn.id)?;
             Ok(Some(turn.id))
         })

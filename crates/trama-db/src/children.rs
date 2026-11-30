@@ -125,15 +125,36 @@ pub fn running_subagents(
 
 /// The parent of a native subagent's thread, or `None` for any other thread.
 pub fn native_parent(tx: &Transaction<'_>, thread: ThreadId) -> Result<Option<ThreadId>, DbError> {
+    Ok(native_child_in(tx, thread)?.map(|child| child.parent))
+}
+
+/// The parent, the profile and the checkout of a native subagent's thread, or `None` for any
+/// other thread.
+pub fn native_child_in(
+    tx: &Transaction<'_>,
+    thread: ThreadId,
+) -> Result<Option<NativeChild>, DbError> {
     tx.query_row(
-        "SELECT parent_thread_id FROM thread_children WHERE thread_id = ?1 AND profile IS NOT NULL",
+        "SELECT parent_thread_id, profile, shared_checkout FROM thread_children
+         WHERE thread_id = ?1 AND profile IS NOT NULL",
         [thread.as_bytes()],
-        |row| row.get::<_, Vec<u8>>(0),
+        |row| {
+            Ok((
+                row.get::<_, Vec<u8>>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, bool>(2)?,
+            ))
+        },
     )
     .optional()?
-    .map(|parent| ThreadId::from_bytes(&parent))
+    .map(|(parent, profile, shared)| {
+        Ok(NativeChild {
+            parent: ThreadId::from_bytes(&parent)?,
+            profile,
+            shared,
+        })
+    })
     .transpose()
-    .map_err(DbError::from)
 }
 
 /// The thread whose checkout supplies the working tree, through any chain of shared subagents.
@@ -417,29 +438,7 @@ impl Db {
 
     /// The parent and the profile of a native subagent's thread, or `None` for any other thread.
     pub fn native_child(&self, thread: ThreadId) -> Result<Option<NativeChild>, DbError> {
-        self.read(|tx| {
-            tx.query_row(
-                "SELECT parent_thread_id, profile, shared_checkout FROM thread_children
-                 WHERE thread_id = ?1 AND profile IS NOT NULL",
-                [thread.as_bytes()],
-                |row| {
-                    Ok((
-                        row.get::<_, Vec<u8>>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, bool>(2)?,
-                    ))
-                },
-            )
-            .optional()?
-            .map(|(parent, profile, shared)| {
-                Ok(NativeChild {
-                    parent: ThreadId::from_bytes(&parent)?,
-                    profile,
-                    shared,
-                })
-            })
-            .transpose()
-        })
+        self.read(|tx| native_child_in(tx, thread))
     }
 
     /// Whether `thread` is a child of `ancestor`, or a child of one of its children, and so on

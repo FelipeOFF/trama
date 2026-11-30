@@ -1242,14 +1242,11 @@ impl Runtime {
             .inner
             .db
             .write(thread, move |db, version| {
-                let grandparent = db.native_child(thread)?.map(|subagent| subagent.parent);
-                let limits = match grandparent {
-                    Some(parent) => match inner.subagent_limits(settings_root.as_deref()) {
-                        Ok(limits) => Some((parent, limits)),
-                        Err(error) => return Ok(Err(error)),
-                    },
-                    None => None,
+                let limits = match native_limits(db, &inner, thread, settings_root.as_deref())? {
+                    Ok(limits) => limits,
+                    Err(error) => return Ok(Err(error)),
                 };
+                let grandparent = limits.map(|(parent, _)| parent);
                 let report = db.submit_native_report_in_limits(
                     (thread, child_turn),
                     content.clone(),
@@ -1413,7 +1410,7 @@ impl Runtime {
                 .db
                 .write(thread, move |db, version| {
                     let limits = match native_limits(db, &inner, thread, root.as_deref())? {
-                        Ok(limits) => limits,
+                        Ok(limits) => limits.map(|(_, limits)| limits),
                         Err(error) => return Ok(Err(error)),
                     };
                     Ok(Ok(db.request_send_now_in_limits(
@@ -1547,7 +1544,7 @@ impl Runtime {
             .db
             .write(thread, move |db, version| {
                 let limits = match native_limits(db, &inner, thread, root.as_deref())? {
-                    Ok(limits) => limits.map(|limits| (limits, inner.owner)),
+                    Ok(limits) => limits.map(|(_, limits)| (limits, inner.owner)),
                     Err(error) => return Ok(Err(error)),
                 };
                 Ok(Ok(db.edit_message_in_limits(
@@ -1704,8 +1701,9 @@ impl Runtime {
             .inner
             .db
             .write(child, move |db, version| {
-                let limits = match inner.subagent_limits(root.as_deref()) {
-                    Ok(limits) => limits,
+                let limits = match native_limits(db, &inner, child, root.as_deref())? {
+                    Ok(Some((_, limits))) => limits,
+                    Ok(None) => return Ok(Ok(NativeResume::Taken)),
                     Err(error) => return Ok(Err(error)),
                 };
                 Ok(Ok(db.resume_queued_subagent(
@@ -1790,8 +1788,9 @@ impl PromptWrite {
         inner: &Inner,
         version: trama_core::MutationVersion,
     ) -> Result<Result<Submitted, RuntimeError>, DbError> {
-        let limits = match inner.subagent_limits(self.root.as_deref()) {
-            Ok(limits) => limits,
+        let limits = match native_limits(db, inner, self.thread, self.root.as_deref())? {
+            Ok(Some((_, limits))) => limits,
+            Ok(None) => return Ok(Err(RuntimeError::SubagentTaskTaken)),
             Err(error) => return Ok(Err(error)),
         };
         let task = db.submit_native_task(
@@ -1814,22 +1813,22 @@ impl PromptWrite {
         inner: &Inner,
         version: trama_core::MutationVersion,
     ) -> Result<InteractiveSubmission, DbError> {
-        let Some(child) = db.native_child(self.thread)? else {
-            let submitted = db.submit_prompt_with_owner(
-                self.thread,
-                self.content.clone(),
-                self.model.clone(),
-                version,
-                self.first.then_some(inner.owner),
-            )?;
-            return Ok(Ok((submitted, None)));
-        };
-        let limits = match inner.subagent_limits(self.root.as_deref()) {
-            Ok(limits) => limits,
+        let (parent, limits) = match native_limits(db, inner, self.thread, self.root.as_deref())? {
+            Ok(Some(found)) => found,
+            Ok(None) => {
+                let submitted = db.submit_prompt_with_owner(
+                    self.thread,
+                    self.content.clone(),
+                    self.model.clone(),
+                    version,
+                    self.first.then_some(inner.owner),
+                )?;
+                return Ok(Ok((submitted, None)));
+            }
             Err(error) => return Ok(Err(error)),
         };
         let prompt = db.submit_subagent_prompt(
-            (self.thread, child.parent),
+            (self.thread, parent),
             self.content.clone(),
             &self.model,
             (version, inner.owner),
@@ -1837,7 +1836,7 @@ impl PromptWrite {
         )?;
         let result = match prompt {
             NativePrompt::Submitted(submitted) => (submitted, None),
-            NativePrompt::Deferred(prompt) => (Submitted::Queued(prompt), Some(child.parent)),
+            NativePrompt::Deferred(prompt) => (Submitted::Queued(prompt), Some(parent)),
         };
         Ok(Ok(result))
     }
@@ -1933,16 +1932,21 @@ fn refusal(db: &Db, id: ThreadId) -> Result<Option<RuntimeError>, DbError> {
     Ok(None)
 }
 
+/// The parent of a native child and the limits its turns take a slot within (L104), read from
+/// the live settings in the write that takes the slot; `None` for any other thread. Every write
+/// that opens or queues a native child's turn reads them here.
 fn native_limits(
     db: &Db,
     inner: &Inner,
     thread: ThreadId,
     root: Option<&Path>,
-) -> Result<Result<Option<trama_db::SubagentLimits>, RuntimeError>, DbError> {
-    Ok(db
-        .native_child(thread)?
-        .map(|_| inner.subagent_limits(root))
-        .transpose())
+) -> Result<Result<Option<(ThreadId, trama_db::SubagentLimits)>, RuntimeError>, DbError> {
+    let Some(child) = db.native_child(thread)? else {
+        return Ok(Ok(None));
+    };
+    Ok(inner
+        .subagent_limits(root)
+        .map(|limits| Some((child.parent, limits))))
 }
 
 /// The redaction of one checkout's turns and prompts (#161): the rules of its checkout, and the

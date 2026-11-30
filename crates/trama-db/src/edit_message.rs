@@ -142,8 +142,7 @@ fn waits_for_slot(
     let Some(parent) = crate::children::native_parent(tx, thread)? else {
         return Ok(None);
     };
-    let room = crate::children::running_subagents(tx, now)?.admits(parent, limits)
-        && !crate::subagent_queue::has_waiting(tx)?;
+    let room = crate::subagent_queue::slot_free(tx, parent, limits, now)?;
     Ok((!room).then_some((parent, owner)))
 }
 

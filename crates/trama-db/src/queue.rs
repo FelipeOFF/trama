@@ -193,7 +193,7 @@ impl Db {
             }
             claim_version(tx, current.thread_id, expected, now)?;
             if report {
-                crate::turns::expect_native_report(tx, turn)?;
+                crate::native_subagents::expect_native_report(tx, turn)?;
             }
             insert_messages(tx, &current, Role::User, &contents, now)
         })

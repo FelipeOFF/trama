@@ -198,7 +198,7 @@ impl Runtime {
             .db
             .run(|db| Ok((db.queued_native_stops()?, db.subagent_queue()?)))
             .await?;
-        for (child, _) in stops {
+        for child in stops {
             // A child whose copy is being made takes the stop once its task is ready to start.
             let Some(model) = queued.iter().find_map(|waiting| {
                 let task = waiting

@@ -32,6 +32,7 @@ mod members;
 mod merge;
 pub mod migrate;
 mod mounts;
+mod native_subagents;
 mod no_project;
 mod open_turns;
 mod packs;
@@ -90,6 +91,7 @@ pub use members::{Member, MemberRefusal, MemberWarning};
 pub use merge::{MergeAvailability, MergeUnavailable, MergeWarning, Merged};
 pub use migrate::{MIGRATIONS, Migration, SCHEMA_VERSION};
 pub use mounts::{MountAvailability, MountUnavailable};
+pub use native_subagents::{NativePrompt, NativeResume, NativeTask};
 pub use open_turns::{CheckoutThread, LiveTurn};
 pub use repositories::{ListedRepository, ThreadScope};
 pub use send_now::{SendNow, SendNowRequest};
@@ -106,8 +108,7 @@ pub use trees::{FileContent, TimelineFile};
 pub use turn_checkout_threads::TurnCheckoutThreads;
 pub use turn_environments::TurnEnvironments;
 pub use turns::{
-    MentionedConversation, NativePrompt, NativeResume, NativeTask, Submitted, ThreadModelContext,
-    Transcript, TurnRecord, TurnReply,
+    MentionedConversation, Submitted, ThreadModelContext, Transcript, TurnRecord, TurnReply,
 };
 pub use usage::{
     CacheStamp, DailyUsage, MeasuredConversation, RequestRound, RequestUsage, UsageState,

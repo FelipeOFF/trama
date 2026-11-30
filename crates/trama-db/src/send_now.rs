@@ -118,7 +118,7 @@ fn open_requested(
     contents.push(request.content.clone());
     let (turn, _) = open_turn_with_id(tx, request.turn, thread, &request.model, &contents, now)?;
     if report {
-        crate::turns::expect_native_report(tx, turn.id)?;
+        crate::native_subagents::expect_native_report(tx, turn.id)?;
     }
     write_lease(tx, turn.id, request.owner, after(now, UNCLAIMED_LEASE))?;
     Ok(turn)
@@ -230,8 +230,7 @@ fn defer_for_slot(
         return Ok(None);
     };
     let room = crate::turns::has_turns(tx, thread)?
-        && crate::children::running_subagents(tx, now)?.admits(parent, limits)
-        && !crate::subagent_queue::has_waiting(tx)?;
+        && crate::subagent_queue::slot_free(tx, parent, limits, now)?;
     if room {
         return Ok(None);
     }
