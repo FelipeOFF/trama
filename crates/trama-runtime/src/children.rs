@@ -621,8 +621,8 @@ impl Runtime {
     /// put it to work again. Whether a running turn took the request: none does for a thread that
     /// is not a subagent's, or when no turn of its parent runs here.
     ///
-    /// A native subagent's turn stops here when this runtime runs it, or its start when it waits
-    /// for a slot, and its parent gets the report with `status="cancelled"` (#187, L101).
+    /// A native subagent stops cooperatively across runtimes, even while queued for its first
+    /// slot. Its parent receives the report with `status="cancelled"` (#187, L101).
     pub async fn stop_subagent(&self, thread: ThreadId) -> Result<bool, RuntimeError> {
         if self
             .inner

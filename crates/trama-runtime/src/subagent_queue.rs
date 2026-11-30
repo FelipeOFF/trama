@@ -178,28 +178,29 @@ impl Queue {
         self.lock().parents.is_empty()
     }
 
-    /// Takes the child out of the queue while it waits to start its first task (#187), with this
-    /// runtime's turn to admit held, so no admission starts it meanwhile.
-    pub(crate) async fn take_first_task(&self, child: ThreadId) -> Option<Waiting> {
-        let _one = self.admitting.lock().await;
+    /// Identifies a queued first task without taking it out before recording the stop.
+    fn first_task(&self, child: ThreadId) -> Option<(ThreadId, ModelRef)> {
+        self.lock().waiting.values().flatten().find_map(|waiting| {
+            if waiting.child != child {
+                return None;
+            }
+            let model = match waiting.task.as_ref()? {
+                DelegatedTask::New { model, .. } => &model.0,
+                DelegatedTask::Prepared(prompt) => prompt.model(),
+            };
+            Some((waiting.parent, model.clone()))
+        })
+    }
+
+    fn remove_first_task(&self, parent: ThreadId, child: ThreadId) {
         let mut state = self.lock();
-        let parent = state
-            .waiting
-            .iter()
-            .find(|(_, children)| {
-                children
-                    .iter()
-                    .any(|waiting| waiting.child == child && waiting.task.is_some())
-            })
-            .map(|(parent, _)| *parent)?;
-        let children = state.waiting.get_mut(&parent)?;
-        let at = children.iter().position(|waiting| waiting.child == child)?;
-        let taken = children.remove(at);
-        if children.is_empty() {
-            state.waiting.remove(&parent);
-            state.parents.retain(|waiting| *waiting != parent);
+        if let Some(children) = state.waiting.get_mut(&parent) {
+            children.retain(|waiting| waiting.child != child || waiting.task.is_none());
+            if children.is_empty() {
+                state.waiting.remove(&parent);
+                state.parents.retain(|waiting| *waiting != parent);
+            }
         }
-        taken
     }
 }
 
@@ -210,6 +211,38 @@ enum Start {
 }
 
 impl Runtime {
+    /// Applies stop requests even when all slots are occupied. The admission lock is held.
+    async fn stop_queued_subagents(&self) -> Result<(), RuntimeError> {
+        let stops = self.inner.db.run(|db| db.queued_native_stops()).await?;
+        let queue = &self.inner.subagent_queue;
+        for (child, by_agent) in stops {
+            let Some((parent, model)) = queue.first_task(child) else {
+                continue;
+            };
+            let turn = self
+                .inner
+                .db
+                .write(child, move |db, version| {
+                    db.stop_native_start(child, &model, version)
+                })
+                .await?;
+            queue.remove_first_task(parent, child);
+            if let Some(turn) = turn {
+                self.inner
+                    .events
+                    .send(InstanceEvent::ThreadChanged { thread: child });
+                let content = vec![ContentBlock::Text {
+                    text: crate::subagents::stopped_start(child, by_agent),
+                }];
+                if let Err(error) = self.wake_with_native_report(parent, turn, content).await {
+                    tracing::warn!(%child, %error, "the queued subthread stop was not reported");
+                }
+            }
+            self.inner.native_started.finish(child);
+        }
+        Ok(())
+    }
+
     /// Queues the child's task and admits the queue: `Ok(true)` when the child started now,
     /// `Ok(false)` when it waits for a slot, or why its turn could not start.
     pub(crate) async fn enqueue_subagent(&self, waiting: Waiting) -> Result<bool, String> {
@@ -252,6 +285,9 @@ impl Runtime {
     async fn admit_locked(&self, spawning: Option<ThreadId>) -> Option<Result<bool, String>> {
         let queue = &self.inner.subagent_queue;
         let mut spawned = None;
+        if let Err(error) = self.stop_queued_subagents().await {
+            tracing::warn!(%error, "queued subthread stops could not be processed");
+        }
         let mut by_root = HashMap::new();
         let total = self.inner.subagent_total().unwrap_or(0);
         loop {
@@ -403,11 +439,11 @@ impl Runtime {
     /// and reports the failure to its parent, which learned at the spawn only that it waited.
     async fn queued_start_failed(&self, waiting: &Waiting, reason: &str) {
         let (parent, child) = (waiting.parent, waiting.child);
-        if self.record_start_failure(parent, child, reason, true).await {
+        if let Some(turn) = self.record_start_failure(parent, child, reason, true).await {
             let content = vec![ContentBlock::Text {
                 text: crate::subagents::failed_start(child, reason),
             }];
-            if let Err(error) = self.wake_with_native_report(parent, child, content).await {
+            if let Err(error) = self.wake_with_native_report(parent, turn, content).await {
                 tracing::warn!(%child, %parent, %error, "the failed start was not reported");
             }
         }

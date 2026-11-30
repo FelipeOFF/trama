@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc};
-use trama_core::{ContentBlock, Message, Role, ThreadId, Turn, TurnState};
+use trama_core::{ContentBlock, Message, Role, ThreadId, Turn, TurnId, TurnState};
 use trama_db::{Isolation, NativeChild};
 use trama_llm::ToolDefinition;
 
@@ -260,6 +260,7 @@ pub use trama_db::NativeSubagent;
 pub struct Started {
     children: Mutex<HashMap<ThreadId, (ThreadId, bool)>>,
     resumes: Mutex<HashSet<ThreadId>>,
+    wakes: Mutex<HashMap<TurnId, ThreadId>>,
     finished: Notify,
 }
 
@@ -303,12 +304,36 @@ impl Started {
             .remove(&child)
     }
 
-    fn has_resumes(&self) -> bool {
-        !self
+    pub(crate) fn add_wake(&self, thread: ThreadId, turn: TurnId) {
+        self.wakes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(turn, thread);
+    }
+
+    pub(crate) fn finish_wake(&self, turn: TurnId) {
+        let removed = self
+            .wakes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&turn);
+        if removed.is_some() {
+            self.finished.notify_waiters();
+        }
+    }
+
+    fn has_pending_turns(&self) -> bool {
+        let has_resumes = !self
             .resumes
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .is_empty()
+            .is_empty();
+        has_resumes
+            || !self
+                .wakes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_empty()
     }
 
     fn all(&self) -> Vec<(ThreadId, bool)> {
@@ -333,6 +358,13 @@ impl Started {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .iter()
+                .copied(),
+        );
+        threads.extend(
+            self.wakes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .values()
                 .copied(),
         );
         threads
@@ -484,9 +516,9 @@ impl Runtime {
         child: ThreadId,
         reason: &str,
         report_pending: bool,
-    ) -> bool {
+    ) -> Option<TurnId> {
         let Ok(Some(model)) = self.inner.thread_model(parent).await else {
-            return false;
+            return None;
         };
         let message = reason.to_owned();
         let recorded = self
@@ -497,16 +529,16 @@ impl Runtime {
             })
             .await;
         match recorded {
-            Ok(true) => {
+            Ok(Some(turn)) => {
                 self.inner
                     .events
                     .send(InstanceEvent::ThreadChanged { thread: child });
-                true
+                Some(turn)
             }
-            Ok(false) => false,
+            Ok(None) => None,
             Err(error) => {
                 tracing::warn!(%child, %error, "the failed start was not recorded");
-                false
+                None
             }
         }
     }
@@ -559,11 +591,11 @@ impl Runtime {
         loop {
             let finished = self.inner.native_started.finished.notified();
             let started = self.inner.native_started.all();
-            let resuming = self.inner.native_started.has_resumes();
-            if started.is_empty() && !resuming {
+            let pending_turns = self.inner.native_started.has_pending_turns();
+            if started.is_empty() && !pending_turns {
                 return;
             }
-            let busy = resuming
+            let busy = pending_turns
                 || matches!(
                     self.inner
                         .db
@@ -609,21 +641,19 @@ async fn wait_for_turn_end(events: &mut tokio::sync::broadcast::Receiver<Instanc
 pub async fn turn_ended(runtime: &Runtime, turn: &Turn) {
     let inner = &runtime.inner;
     let thread = turn.thread_id;
-    let by_agent = inner.running.take_agent_stop(thread);
     let id = turn.id;
+    let cancelled = turn.state == TurnState::Cancelled;
     let report = inner
         .db
         .run(move |db| {
-            if !db.native_report_pending(thread)? {
-                return Ok(None);
-            }
-            let Some(link) = db.native_child(thread)? else {
+            let Some(parent) = db.native_report_parent(id)? else {
                 return Ok(None);
             };
-            Ok(Some((link.parent, db.turn_messages(id)?)))
+            let by_agent = cancelled && db.native_stop_by_agent(id)?;
+            Ok(Some((parent, db.turn_messages(id)?, by_agent)))
         })
         .await;
-    let (parent, messages) = match report {
+    let (parent, messages, by_agent) = match report {
         Ok(Some(found)) => found,
         Ok(None) => return,
         Err(error) => {
@@ -634,10 +664,7 @@ pub async fn turn_ended(runtime: &Runtime, turn: &Turn) {
     let content = vec![ContentBlock::Text {
         text: completion(thread, &turn.state, &messages, by_agent),
     }];
-    if let Err(error) = runtime
-        .wake_with_native_report(parent, thread, content)
-        .await
-    {
+    if let Err(error) = runtime.wake_with_native_report(parent, id, content).await {
         tracing::warn!(%thread, %parent, %error, "the report of the subthread was not delivered");
     }
 }

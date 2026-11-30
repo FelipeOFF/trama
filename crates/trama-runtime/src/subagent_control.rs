@@ -3,7 +3,7 @@
 //!
 //! Cancelling the parent's turn does not stop its native subagents, as the reference's
 //! `cancel_turn` (L101): each runs its own turns. The person's Stop, on the card or in the
-//! subagent's thread, cancels the turn this runtime runs in the child, or takes the child out of
+//! subagent's thread, cancels the turn in the child, or takes the child out of
 //! the queue while it waits for a slot; the parent gets the report with `status="cancelled"`. The
 //! parent's agent does the same with `stop_subthread`, a tool the reference does not have, for a
 //! descendant of its own only (L102).
@@ -12,9 +12,6 @@
 //! by its ID or link, and wakes it: the message opens a turn in an idle recipient, or joins its
 //! turn under way between rounds (L109). Work a parent hands its own child this way reports back
 //! as the first task does.
-
-use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, PoisonError};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -25,7 +22,7 @@ use crate::isolation::tool::IsolationAccess;
 use crate::mention_links::THREAD_LINK;
 use crate::runtime::WeakRuntime;
 use crate::tools::{Tool, ToolContext, ToolFuture, ToolOutput, parse};
-use crate::{InstanceEvent, Runtime, RuntimeError, TurnCancellation};
+use crate::{Runtime, RuntimeError};
 
 /// The name of the tool that stops a subthread.
 pub const STOP_SUBTHREAD: &str = "stop_subthread";
@@ -36,110 +33,17 @@ pub const SEND_AGENT_MESSAGE: &str = "send_agent_message";
 /// The tag of a message from another agent.
 const MESSAGE_TAG: &str = "agent-message";
 
-/// The turns this runtime runs, by thread, and the threads a parent agent asked to stop.
-#[derive(Debug, Default)]
-pub struct RunningTurns {
-    turns: Mutex<HashMap<ThreadId, TurnCancellation>>,
-    by_agent: Mutex<HashSet<ThreadId>>,
-}
-
-impl RunningTurns {
-    pub(crate) fn add(&self, thread: ThreadId, cancel: &TurnCancellation) {
-        self.turns
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(thread, cancel.clone());
-    }
-
-    pub(crate) fn remove(&self, thread: ThreadId, cancel: &TurnCancellation) {
-        let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
-        if turns.get(&thread).is_some_and(|known| known.same(cancel)) {
-            turns.remove(&thread);
-        }
-    }
-
-    /// Cancels the turn this runtime runs in the thread; `false` when it runs none.
-    fn cancel(&self, thread: ThreadId) -> bool {
-        let cancel = self
-            .turns
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&thread)
-            .cloned();
-        cancel.inspect(TurnCancellation::cancel).is_some()
-    }
-
-    fn mark_agent_stop(&self, thread: ThreadId, by_agent: bool) {
-        let mut marked = self.by_agent.lock().unwrap_or_else(PoisonError::into_inner);
-        if by_agent {
-            marked.insert(thread);
-        } else {
-            marked.remove(&thread);
-        }
-    }
-
-    /// Whether a parent agent stopped the turn that just ended in the thread, forgetting it.
-    pub(crate) fn take_agent_stop(&self, thread: ThreadId) -> bool {
-        self.by_agent
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&thread)
-    }
-}
-
 impl Runtime {
-    /// Stops the native subagent of `thread` (#187): cancels the turn this runtime runs in it, or
-    /// takes it out of the queue while it waits for a slot, with a cancelled turn and the report
-    /// to its parent. Whether anything stopped: nothing does when no turn of it runs here.
+    /// Requests a stop of the native subagent through the database shared by its executors.
     pub(crate) async fn stop_native_subagent(
         &self,
-        thread: ThreadId,
-        by_agent: bool,
-    ) -> Result<bool, RuntimeError> {
-        if let Some(waiting) = self.inner.subagent_queue.take_first_task(thread).await {
-            self.stop_queued(waiting.parent, thread, by_agent).await?;
-            return Ok(true);
-        }
-        let running = &self.inner.running;
-        running.mark_agent_stop(thread, by_agent);
-        let stopped = running.cancel(thread);
-        if !stopped {
-            running.take_agent_stop(thread);
-        }
-        Ok(stopped)
-    }
-
-    /// Ends the start of the child that waited in the queue with a cancelled turn and tells its
-    /// parent.
-    async fn stop_queued(
-        &self,
-        parent: ThreadId,
         child: ThreadId,
         by_agent: bool,
-    ) -> Result<(), RuntimeError> {
-        let model = self.inner.thread_model(parent).await?;
-        let recorded = match model {
-            Some(model) => {
-                self.inner
-                    .db
-                    .write(child, move |db, version| {
-                        db.stop_native_start(child, &model, version)
-                    })
-                    .await?
-            }
-            None => false,
-        };
-        if recorded {
-            self.inner
-                .events
-                .send(InstanceEvent::ThreadChanged { thread: child });
-            let content = vec![ContentBlock::Text {
-                text: crate::subagents::stopped_start(child, by_agent),
-            }];
-            self.wake_with_native_report(parent, child, content).await?;
-        }
-        self.inner.native_started.finish(child);
-        Ok(())
+    ) -> Result<bool, RuntimeError> {
+        self.inner
+            .db
+            .run(move |db| db.request_native_stop(child, by_agent))
+            .await
     }
 }
 
@@ -228,9 +132,7 @@ async fn stop(input: Value, access: Option<IsolationAccess>) -> Result<String, S
     };
     match stopped {
         Ok(true) => Ok(json!({ "thread_id": target.to_string(), "status": "stopped" }).to_string()),
-        Ok(false) => Err(format!(
-            "`{target}` has no turn running here, so there is nothing to stop."
-        )),
+        Ok(false) => Err(format!("`{target}` has no active subagent work to stop.")),
         Err(error) => Err(format!("The subthread was not stopped: {error}")),
     }
 }
@@ -289,8 +191,6 @@ struct Delivery {
     recipient: ThreadId,
     /// The sender's title, or its ID when it has none.
     from: String,
-    /// Whether the recipient is a native subagent of the sender, whose answer reports back.
-    follow_up: bool,
 }
 
 async fn send(input: Value, access: Option<IsolationAccess>) -> Result<String, String> {
@@ -312,8 +212,8 @@ async fn send(input: Value, access: Option<IsolationAccess>) -> Result<String, S
         .run(move |db| {
             let recipient = match named {
                 Some(recipient) => recipient,
-                None => match db.native_child(sender)? {
-                    Some(child) => child.parent,
+                None => match db.subagent_parent(sender)?.or(db.fork_parent(sender)?) {
+                    Some(parent) => parent,
                     None => return Ok(Err("this thread has no parent to message".to_owned())),
                 },
             };
@@ -339,13 +239,9 @@ async fn send(input: Value, access: Option<IsolationAccess>) -> Result<String, S
                         .to_owned(),
                 ));
             }
-            let follow_up = db
-                .native_child(recipient)?
-                .is_some_and(|child| child.parent == sender);
             Ok(Ok(Delivery {
                 recipient,
                 from: from.title.unwrap_or_else(|| sender.to_string()),
-                follow_up,
             }))
         })
         .await
@@ -364,37 +260,13 @@ async fn deliver(
 ) -> Result<(), String> {
     let recipient = delivery.recipient;
     let text = format!(
-        "<{MESSAGE_TAG} from=\"{}\" sender_id=\"{sender}\">\n{}\n</{MESSAGE_TAG}>",
-        delivery.from.replace('"', "'"),
-        message.trim_end()
+        "<{MESSAGE_TAG} from=\"{}\" sender_id=\"{sender}\">\n{message}\n</{MESSAGE_TAG}>",
+        delivery.from.replace('"', "'")
     );
-    let expected = if delivery.follow_up {
-        runtime
-            .inner
-            .db
-            .write(recipient, move |db, _| db.expect_native_report(recipient))
-            .await
-            .map_err(|error| format!("The message was not delivered: {error}"))?;
-        runtime.inner.native_started.add(sender, recipient);
-        true
-    } else {
-        false
-    };
-    let woken = runtime
-        .wake_thread(recipient, vec![ContentBlock::Text { text }])
-        .await;
-    if let Err(error) = woken {
-        if expected {
-            let _ = runtime
-                .inner
-                .db
-                .write(recipient, move |db, _| db.take_native_report(recipient))
-                .await;
-            runtime.inner.native_started.finish(recipient);
-        }
-        return Err(format!("The message was not delivered: {error}"));
-    }
-    Ok(())
+    runtime
+        .wake_with_agent_message(sender, recipient, vec![ContentBlock::Text { text }])
+        .await
+        .map_err(|error| format!("The message was not delivered: {error}"))
 }
 
 /// The reference's description (`str@0xaca9ae8`), with Trama's thread links in place of the
@@ -413,8 +285,8 @@ const RECIPIENT_DESCRIPTION: &str =
 pub fn agent_message(text: &str) -> Option<(&str, &str)> {
     let text = text.trim();
     let rest = text.strip_prefix(&format!("<{MESSAGE_TAG} from=\""))?;
-    let body = text.strip_suffix(&format!("</{MESSAGE_TAG}>"))?;
-    let (from, _) = rest.split_once('"')?;
-    let (_, body) = body.split_once(">\n")?;
+    let rest = rest.strip_suffix(&format!("</{MESSAGE_TAG}>"))?;
+    let (from, rest) = rest.split_once('"')?;
+    let (_, body) = rest.split_once(">\n")?;
     Some((from, body.trim_end()))
 }

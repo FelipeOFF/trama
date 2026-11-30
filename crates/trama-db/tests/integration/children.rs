@@ -71,12 +71,7 @@ fn check_report_delivery(wake_parent: bool) {
     let parent_version = env.version(&parent);
     assert!(
         env.db
-            .submit_native_report(
-                (parent.id, child.id),
-                text("Too soon"),
-                wake,
-                parent_version
-            )
+            .submit_native_report((parent.id, task.id), text("Too soon"), wake, parent_version)
             .unwrap()
             .is_none()
     );
@@ -88,28 +83,34 @@ fn check_report_delivery(wake_parent: bool) {
         .close_turn(task.id, None, TurnState::Cancelled, None, version)
         .unwrap();
 
-    assert!(env.db.native_report_pending(child.id).unwrap());
+    assert_eq!(
+        env.db.native_report_parent(task.id).unwrap(),
+        Some(parent.id)
+    );
     let failed = env.db.submit_native_report(
-        (parent.id, child.id),
+        (parent.id, task.id),
         text("Report"),
         wake,
         parent.mutation_version,
     );
     assert!(matches!(failed, Err(trama_db::DbError::Conflict { .. })));
-    assert!(env.db.native_report_pending(child.id).unwrap());
+    assert_eq!(
+        env.db.native_report_parent(task.id).unwrap(),
+        Some(parent.id)
+    );
 
     let version = env.version(&parent);
     let submitted = env
         .db
-        .submit_native_report((parent.id, child.id), text("Report"), wake, version)
+        .submit_native_report((parent.id, task.id), text("Report"), wake, version)
         .unwrap();
     assert!(matches!(submitted, Some(trama_db::Submitted::Queued(_))));
-    assert!(!env.db.native_report_pending(child.id).unwrap());
+    assert_eq!(env.db.native_report_parent(task.id).unwrap(), None);
     let version = env.version(&parent);
     assert!(
         env.db
             .submit_native_report(
-                (parent.id, child.id),
+                (parent.id, task.id),
                 text("Duplicate report"),
                 wake,
                 version,
@@ -233,26 +234,144 @@ fn a_native_subagent_is_a_child_with_its_own_kind_and_no_session() {
 }
 
 #[test]
-fn the_report_of_a_native_subagent_is_taken_once() {
+fn a_follow_up_queued_after_the_last_round_reports_from_the_next_turn() {
     let mut env = env();
     let (parent, _) = env.streaming();
     let version = env.version(&parent);
     let child = env
         .db
-        .create_native_child(parent.id, "worker", false, None, version, None)
+        .create_native_child(parent.id, "worker", true, None, version, None)
         .unwrap();
+    let owner = LeaseOwnerId::new();
+    let model = model();
+    let text = || {
+        vec![ContentBlock::Text {
+            text: "Follow-up".to_owned(),
+        }]
+    };
+    let version = env.version(&child);
+    let first = env.db.start_child_turn(child.id, &model, version).unwrap();
+    let version = env.version(&child);
+    let queued = env
+        .db
+        .submit_subagent_prompt(
+            (child.id, parent.id),
+            text(),
+            &model,
+            (version, owner),
+            (LIMITS, Some(parent.id)),
+        )
+        .unwrap();
+    assert!(matches!(
+        queued,
+        trama_db::NativePrompt::Submitted(Submitted::Queued(_))
+    ));
+    let version = env.version(&child);
+    env.db
+        .close_turn(first.id, None, TurnState::Cancelled, None, version)
+        .unwrap();
+    let second = env.db.open_turn(child.id).unwrap().unwrap();
 
-    assert_eq!(env.db.take_native_report(child.id).unwrap(), None);
-    assert!(!env.db.native_report_pending(child.id).unwrap());
-    env.db.expect_native_report(child.id).unwrap();
-    assert!(env.db.native_report_pending(child.id).unwrap());
+    assert_eq!(env.db.native_report_parent(first.id).unwrap(), None);
     assert_eq!(
-        env.db.take_native_report(child.id).unwrap(),
+        env.db.native_report_parent(second.id).unwrap(),
         Some(parent.id)
     );
-    assert_eq!(env.db.take_native_report(child.id).unwrap(), None);
-    assert!(!env.db.native_report_pending(child.id).unwrap());
-    assert_eq!(env.db.take_native_report(parent.id).unwrap(), None);
+    assert!(env.db.request_native_stop(child.id, true).unwrap());
+    assert!(env.db.request_native_stop(child.id, false).unwrap());
+    assert!(!env.db.turn_cancel_requested(first.id).unwrap());
+    assert!(env.db.turn_cancel_requested(second.id).unwrap());
+    assert!(env.db.native_stop_by_agent(second.id).unwrap());
+    let version = env.version(&child);
+    env.db
+        .advance_turn(second.id, TurnState::Streaming, None, version)
+        .unwrap();
+    let version = env.version(&child);
+    let final_turn = env
+        .db
+        .close_turn(
+            second.id,
+            None,
+            TurnState::Completed {
+                stop: trama_core::StopReason::EndTurn,
+            },
+            None,
+            version,
+        )
+        .unwrap();
+    assert_eq!(final_turn.state, TurnState::Cancelled);
+    assert!(!env.db.request_native_stop(child.id, false).unwrap());
+}
+
+#[test]
+fn a_follow_up_delivered_between_rounds_reports_from_the_current_turn() {
+    let mut env = env();
+    let (parent, _) = env.streaming();
+    let version = env.version(&parent);
+    let child = env
+        .db
+        .create_native_child(parent.id, "worker", true, None, version, None)
+        .unwrap();
+    let model = model();
+    let version = env.version(&child);
+    let turn = env.db.start_child_turn(child.id, &model, version).unwrap();
+    let version = env.version(&child);
+    env.db
+        .submit_subagent_prompt(
+            (child.id, parent.id),
+            vec![ContentBlock::Text {
+                text: "Follow-up".to_owned(),
+            }],
+            &model,
+            (version, LeaseOwnerId::new()),
+            (LIMITS, Some(parent.id)),
+        )
+        .unwrap();
+    let version = env.version(&child);
+    assert_eq!(env.db.deliver_queue(turn.id, version).unwrap().len(), 1);
+    assert_eq!(
+        env.db.native_report_parent(turn.id).unwrap(),
+        Some(parent.id)
+    );
+}
+
+#[test]
+fn the_migration_keeps_a_first_turn_report_pending() {
+    let mut env = env();
+    let (parent, _) = env.streaming();
+    let version = env.version(&parent);
+    let child = env
+        .db
+        .create_native_child(parent.id, "worker", true, None, version, None)
+        .unwrap();
+    let version = env.version(&child);
+    let turn = env
+        .db
+        .start_child_turn(child.id, &model(), version)
+        .unwrap();
+
+    let conn = rusqlite::Connection::open(env.db_path()).unwrap();
+    conn.execute_batch(
+        "ALTER TABLE turns DROP COLUMN native_report_pending;
+         ALTER TABLE turns DROP COLUMN native_stop_by_agent;
+         ALTER TABLE queued_messages DROP COLUMN native_report_pending;
+         DROP INDEX thread_children_native_start_stops;
+         ALTER TABLE thread_children DROP COLUMN native_start_stop_by_agent;
+         ALTER TABLE thread_children ADD COLUMN report_pending INTEGER NOT NULL DEFAULT 0;
+         DELETE FROM schema_migrations WHERE version = 63;
+         PRAGMA user_version = 62;",
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE thread_children SET report_pending = 1 WHERE thread_id = ?1",
+        [child.id.as_bytes()],
+    )
+    .unwrap();
+    env.reopen();
+    assert_eq!(
+        env.db.native_report_parent(turn.id).unwrap(),
+        Some(parent.id)
+    );
 }
 
 #[test]
@@ -281,6 +400,9 @@ fn the_migration_keeps_the_children_of_the_external_agent() {
              ) STRICT;
              INSERT INTO thread_children SELECT * FROM old_children;
              DROP TABLE old_children;
+             ALTER TABLE turns DROP COLUMN native_report_pending;
+             ALTER TABLE turns DROP COLUMN native_stop_by_agent;
+             ALTER TABLE queued_messages DROP COLUMN native_report_pending;
              DELETE FROM schema_migrations WHERE version >= 61;
              PRAGMA user_version = 60;",
         )
@@ -399,17 +521,17 @@ fn a_native_task_report_waits_for_its_parents_slot_and_is_delivered_once() {
     };
     let parent = child(&mut env, &root);
     let child = child(&mut env, &parent);
-    let finish = |env: &mut crate::common::Env, thread: &trama_core::Thread| {
-        let version = env.version(thread);
-        let turn = env.db.start_child_turn(thread.id, &model, version).unwrap();
-        let version = env.version(thread);
-        env.db
-            .close_turn(turn.id, None, TurnState::Cancelled, None, version)
-            .unwrap();
-    };
-    finish(&mut env, &parent);
-    finish(&mut env, &child);
-    env.db.expect_native_report(child.id).unwrap();
+    let version = env.version(&parent);
+    env.db
+        .stop_native_start(parent.id, &model, version)
+        .unwrap()
+        .unwrap();
+    let version = env.version(&child);
+    let child_turn = env
+        .db
+        .stop_native_start(child.id, &model, version)
+        .unwrap()
+        .unwrap();
     let version = env.version(&parent);
     let text = vec![ContentBlock::Text {
         text: "Child's report".to_owned(),
@@ -417,7 +539,7 @@ fn a_native_task_report_waits_for_its_parents_slot_and_is_delivered_once() {
     let (submitted, deferred) = env
         .db
         .submit_native_report_in_limits(
-            (parent.id, child.id),
+            (parent.id, child_turn),
             text.clone(),
             Some((&model, owner)),
             version,
@@ -426,7 +548,7 @@ fn a_native_task_report_waits_for_its_parents_slot_and_is_delivered_once() {
         .unwrap()
         .unwrap();
     assert!(deferred && matches!(submitted, Submitted::Queued(_)));
-    assert!(!env.db.native_report_pending(child.id).unwrap());
+    assert_eq!(env.db.native_report_parent(child_turn).unwrap(), None);
     let version = env.version(&parent);
     assert!(matches!(
         env.db

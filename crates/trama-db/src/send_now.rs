@@ -103,9 +103,12 @@ fn open_requested(
     request: &SendNowRequest,
     now: Timestamp,
 ) -> Result<Turn, DbError> {
-    let mut contents = take_queue(tx, thread)?;
+    let (mut contents, report) = take_queue(tx, thread)?;
     contents.push(request.content.clone());
     let (turn, _) = open_turn_with_id(tx, request.turn, thread, &request.model, &contents, now)?;
+    if report {
+        crate::turns::expect_native_report(tx, turn.id)?;
+    }
     write_lease(tx, turn.id, request.owner, after(now, UNCLAIMED_LEASE))?;
     Ok(turn)
 }
@@ -178,9 +181,16 @@ impl Db {
         })
     }
 
-    /// Se existe um pedido de enviar agora para este turno.
+    /// Whether the turn has a cooperative cancellation request from any runtime.
     pub fn turn_cancel_requested(&self, turn: TurnId) -> Result<bool, DbError> {
-        self.read(|tx| requested(tx, turn))
+        self.read(|tx| {
+            Ok(tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM send_now_requests WHERE turn_id = ?1)
+                  OR EXISTS (SELECT 1 FROM turns WHERE id = ?1 AND native_stop_by_agent IS NOT NULL)",
+                [turn.as_bytes()],
+                |row| row.get(0),
+            )?)
+        })
     }
 }
 

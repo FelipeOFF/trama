@@ -1352,10 +1352,15 @@ impl ThreadStore {
     }
 
     /// "Stop Subagent" (#169, #187): asks the agent to stop the subagent of the session, or stops
-    /// the turn of the native subagent this app runs, whose card then says "Stopped" once it ends.
+    /// the turn of the native subagent, whose card says "Stopped" once it ends.
     pub fn stop_subagent(&mut self, key: SubagentKey, cx: &mut Context<Self>) {
         let runtime = self.host.runtime().clone();
         let parent = self.thread;
+        let idle = if matches!(&key, SubagentKey::Thread(_)) {
+            "The subagent is no longer running."
+        } else {
+            SUBAGENT_NOT_RUNNING
+        };
         let stopped = self.host.spawn(async move {
             let thread = match key {
                 SubagentKey::Thread(thread) => thread,
@@ -1372,7 +1377,7 @@ impl ThreadStore {
             let stopped = stopped.await;
             this.update(cx, |this, cx| match flatten(stopped) {
                 Ok(true) => {}
-                Ok(false) => this.fail(SUBAGENT_NOT_RUNNING, cx),
+                Ok(false) => this.fail(idle, cx),
                 Err(error) => this.fail(&error, cx),
             })
             .ok();

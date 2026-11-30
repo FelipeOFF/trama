@@ -266,6 +266,9 @@ fn upgrading_from_version_twenty_starts_the_tracking_empty_and_keeps_the_old_usa
          DROP TABLE turn_environments;
          DROP TABLE environment_state;
          ALTER TABLE thread_compactions DROP COLUMN without_usage;
+         ALTER TABLE turns DROP COLUMN native_report_pending;
+         ALTER TABLE turns DROP COLUMN native_stop_by_agent;
+         ALTER TABLE queued_messages DROP COLUMN native_report_pending;
          DELETE FROM schema_migrations WHERE version > 20;
          PRAGMA user_version = 20;",
     )
@@ -408,6 +411,9 @@ fn upgrading_from_version_twenty_three_keeps_the_records_without_a_cache_print()
          DROP TABLE turn_environments;
          ALTER TABLE request_usage DROP COLUMN explicit_cache_marker;
          ALTER TABLE request_usage DROP COLUMN cache_print;
+         ALTER TABLE turns DROP COLUMN native_report_pending;
+         ALTER TABLE turns DROP COLUMN native_stop_by_agent;
+         ALTER TABLE queued_messages DROP COLUMN native_report_pending;
          DELETE FROM schema_migrations WHERE version > 23;
          PRAGMA user_version = 23;",
     )
@@ -553,7 +559,10 @@ fn rebuilding_the_usage_tables_for_the_auto_tag_purpose_keeps_every_row() {
     )
     .unwrap();
     conn.execute_batch(
-        "DELETE FROM schema_migrations WHERE version >= 54;
+        "ALTER TABLE turns DROP COLUMN native_report_pending;
+         ALTER TABLE turns DROP COLUMN native_stop_by_agent;
+         ALTER TABLE queued_messages DROP COLUMN native_report_pending;
+         DELETE FROM schema_migrations WHERE version >= 54;
          PRAGMA user_version = 53;",
     )
     .unwrap();

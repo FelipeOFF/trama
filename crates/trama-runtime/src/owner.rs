@@ -71,10 +71,9 @@ pub async fn run(
     let ended = runtime.clone();
     let mut current = (turn.thread_id, turn.id);
     let first = turn.id;
-    let control = cancel.clone();
     let outcome = turns(runtime, turn, prepared, cancel, events, &mut current).await;
-    ended.inner.running.remove(current.0, &control);
     ended.inner.native_started.finish(current.0);
+    ended.inner.native_started.finish_wake(first);
     // The last turn ends here, with its outcome or with the error that stopped it.
     crate::instance_events::turn_ended(&ended.inner, current.0, current.1).await;
     if let Ok(outcome) = &outcome {

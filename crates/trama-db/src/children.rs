@@ -2,8 +2,7 @@
 //! sessão do subagente, e os turnos em que ele trabalha.
 //!
 //! A native subagent of the Trama agent (#184) is a child too, with its own thread id and the
-//! profile it was started with instead of a session, and with whether its parent still waits for
-//! the report of the work it asked for (L105).
+//! profile it was started with instead of a session.
 
 use std::collections::HashMap;
 
@@ -11,7 +10,7 @@ use rusqlite::{OptionalExtension, Transaction, params};
 use trama_core::external::SessionId;
 use trama_core::{
     CheckoutId, ChildLink, ModelRef, MutationVersion, Thread, ThreadId, ThreadStatus, Timestamp,
-    Turn, TurnState, WorkspaceId,
+    Turn, TurnId, TurnState, WorkspaceId,
 };
 
 use crate::threads::{LastTurn, claim_version, load_thread};
@@ -486,39 +485,14 @@ impl Db {
         self.read(|tx| running_subagents(tx, now))
     }
 
-    /// Records that the parent waits for the report of the work it just asked the native
-    /// subagent for (L105); nothing for any other thread.
-    pub fn expect_native_report(&mut self, thread: ThreadId) -> Result<(), DbError> {
-        self.write(|tx, _| {
-            tx.execute(
-                "UPDATE thread_children SET report_pending = 1
-                 WHERE thread_id = ?1 AND profile IS NOT NULL",
-                [thread.as_bytes()],
-            )?;
-            Ok(())
-        })
-    }
-
-    /// Whether the parent of the native subagent still waits for its report.
-    pub fn native_report_pending(&self, thread: ThreadId) -> Result<bool, DbError> {
+    /// The parent waiting for this turn's report, if any.
+    pub fn native_report_parent(&self, turn: TurnId) -> Result<Option<ThreadId>, DbError> {
         self.read(|tx| {
-            Ok(tx.query_row(
-                "SELECT EXISTS (SELECT 1 FROM thread_children
-                 WHERE thread_id = ?1 AND report_pending = 1)",
-                [thread.as_bytes()],
-                |row| row.get(0),
-            )?)
-        })
-    }
-
-    /// Takes the report the parent waits for in one statement, so only one taker delivers it:
-    /// the parent, when it still waited, or `None`.
-    pub fn take_native_report(&mut self, thread: ThreadId) -> Result<Option<ThreadId>, DbError> {
-        self.write(|tx, _| {
             tx.query_row(
-                "UPDATE thread_children SET report_pending = 0
-                 WHERE thread_id = ?1 AND report_pending = 1 RETURNING parent_thread_id",
-                [thread.as_bytes()],
+                "SELECT c.parent_thread_id FROM turns AS t
+                 JOIN thread_children AS c ON c.thread_id = t.thread_id
+                 WHERE t.id = ?1 AND t.native_report_pending = 1",
+                [turn.as_bytes()],
                 |row| row.get::<_, Vec<u8>>(0),
             )
             .optional()?

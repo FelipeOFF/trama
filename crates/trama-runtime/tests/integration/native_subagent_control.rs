@@ -153,14 +153,18 @@ async fn cancelling_the_parent_turn_leaves_its_native_subagents_running() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_persons_stop_ends_a_running_native_subagent_and_its_parent_hears_it() {
+async fn the_persons_stop_reaches_a_running_native_subagent_in_another_runtime() {
     let (scene, gate) = gated(json!({})).await;
     let runtime = &scene.env.runtime;
     let parent = parent(&scene).await;
     let child = spawned(runtime, parent, "a").await.thread;
     started(runtime, child).await;
 
-    assert!(runtime.stop_subagent(child).await.unwrap());
+    let other = scene
+        .env
+        .other_runtime(&scene.server, |options| options)
+        .await;
+    assert!(other.stop_subagent(child).await.unwrap());
 
     assert_eq!(ended(runtime, child).await, TurnState::Cancelled);
     open_gate(&scene, &gate, runtime, &[child]).await;
@@ -181,7 +185,7 @@ async fn the_persons_stop_ends_a_running_native_subagent_and_its_parent_hears_it
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_persons_stop_takes_a_queued_native_subagent_out_of_the_queue() {
+async fn the_persons_stop_takes_a_native_subagent_out_of_another_runtimes_queue() {
     let (scene, gate) = gated(json!({ "subagents": { "max_per_thread": 1 } })).await;
     let runtime = &scene.env.runtime;
     let parent = parent(&scene).await;
@@ -190,7 +194,11 @@ async fn the_persons_stop_takes_a_queued_native_subagent_out_of_the_queue() {
     assert!(queued.queued);
     assert!(waiting(runtime, queued.thread).await);
 
-    assert!(runtime.stop_subagent(queued.thread).await.unwrap());
+    let other = scene
+        .env
+        .other_runtime(&scene.server, |options| options)
+        .await;
+    assert!(other.stop_subagent(queued.thread).await.unwrap());
 
     assert_eq!(ended(runtime, queued.thread).await, TurnState::Cancelled);
     open_gate(&scene, &gate, runtime, &[first, queued.thread]).await;
@@ -418,6 +426,49 @@ async fn a_message_wakes_a_thread_of_the_workspace_named_by_its_link() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_local_sender_can_follow_the_turn_woken_in_a_peer_thread() {
+    use std::sync::Arc;
+    use tokio::sync::Notify;
+
+    let scene = scene(json!({}), answer(CHILD_ANSWER)).await;
+    let runtime = &scene.env.runtime;
+    let recipient = parent(&scene).await;
+    let sender = parent(&scene).await;
+    let gate = Arc::new(Notify::new());
+    let mut blocked = done();
+    blocked
+        .body
+        .insert(0, crate::common::server::Piece::Wait(Arc::clone(&gate)));
+    scene.server.side(
+        |request| {
+            is_title_request(request)
+                || String::from_utf8_lossy(&request.body).contains("<agent-message")
+        },
+        blocked,
+    );
+
+    let (result, failed) = sending(
+        &scene,
+        sender,
+        &json!({ "recipient": recipient.to_string(), "message": "Peer message to follow" }),
+        0,
+    )
+    .await;
+    assert!(!failed, "{result}");
+    let mut turns = runtime.take_native_turns();
+    assert_eq!(turns.len(), 1);
+    let handle = turns.pop().unwrap();
+    assert_eq!(handle.thread(), recipient);
+    wait_until("the peer finishing its turn", async || {
+        gate.notify_waiters();
+        (!running(runtime, recipient).await).then_some(())
+    })
+    .await;
+    finish(handle).await;
+    runtime.wait_subagents().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_message_to_itself_to_another_workspace_or_to_a_missing_parent_is_refused() {
     let scene = scene(json!({}), answer(CHILD_ANSWER)).await;
     let runtime = &scene.env.runtime;
@@ -521,4 +572,42 @@ async fn a_parent_gives_its_subthread_follow_up_work_and_hears_back() {
         [completed.clone(), completed],
         "the follow-up reports back as the first task did"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_parent_can_message_its_child_before_the_first_slot_opens() {
+    let (scene, gate) = gated(json!({ "subagents": { "max_per_thread": 1 } })).await;
+    let runtime = &scene.env.runtime;
+    let parent = parent(&scene).await;
+    let first = spawned(runtime, parent, "first").await.thread;
+    let queued = spawned(runtime, parent, "queued").await;
+    assert!(queued.queued);
+    let (result, failed) = sending(
+        &scene,
+        parent,
+        &json!({ "recipient": queued.thread.to_string(), "message": "Include the timeouts." }),
+        0,
+    )
+    .await;
+    assert!(!failed, "{result}");
+    assert!(waiting(runtime, queued.thread).await);
+
+    open_gate(&scene, &gate, runtime, &[first, queued.thread]).await;
+    let transcript = runtime.transcript(queued.thread).await.unwrap();
+    let text: Vec<_> = transcript.turns[0]
+        .messages
+        .iter()
+        .filter(|message| message.role == Role::User)
+        .flat_map(|message| message.content.iter())
+        .filter_map(|block| match block {
+            ContentBlock::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text.first(), Some(&"Task queued."));
+    assert!(
+        text.iter()
+            .any(|text| text.contains("Include the timeouts."))
+    );
+    assert_eq!(reports(runtime, parent, 2).await.len(), 2);
 }

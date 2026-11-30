@@ -142,8 +142,6 @@ pub struct Inner {
     pub(crate) native_started: crate::subagents::Started,
     /// The native subagents waiting for a slot of the limits (#186, L104).
     pub(crate) subagent_queue: crate::subagent_queue::Queue,
-    /// The turns this runtime runs, which a Stop of a native subagent cancels (#187).
-    pub(crate) running: crate::subagent_control::RunningTurns,
 }
 
 /// A [`Runtime`] that does not keep it open: its background tasks end with the last clone.
@@ -312,7 +310,6 @@ impl Runtime {
                 woken: crate::agent_terminals::WokenTurns::default(),
                 native_started: crate::subagents::Started::default(),
                 subagent_queue: crate::subagent_queue::Queue::default(),
-                running: crate::subagent_control::RunningTurns::default(),
             }),
         };
 
@@ -899,7 +896,6 @@ impl Runtime {
         let cancel = TurnCancellation::new(turn.id);
         let (thread, id) = (turn.thread_id, turn.id);
         self.inner.terminals.turn_started(thread, id);
-        self.inner.running.add(thread, &cancel);
         let task = tokio::spawn(owner::run(
             self.clone(),
             turn,
@@ -1037,6 +1033,7 @@ impl Runtime {
                         native_task,
                         prompt.found.place.1.clone(),
                     ),
+                    None,
                 ),
             )
             .await
@@ -1108,23 +1105,43 @@ impl Runtime {
         thread: ThreadId,
         content: Vec<ContentBlock>,
     ) -> Result<(), RuntimeError> {
-        self.wake(thread, content, None).await
+        self.wake(thread, content, WakeReason::Background).await
+    }
+
+    pub(crate) async fn wake_with_agent_message(
+        &self,
+        sender: ThreadId,
+        recipient: ThreadId,
+        content: Vec<ContentBlock>,
+    ) -> Result<(), RuntimeError> {
+        let runtime = self.clone();
+        // Once accepted, delivery and starting the recipient must survive a cancelled sender.
+        tokio::spawn(async move {
+            runtime
+                .wake(recipient, content, WakeReason::Agent(sender))
+                .await
+        })
+        .await
+        .map_err(|_| RuntimeError::Stopped)?
     }
 
     pub(crate) async fn wake_with_native_report(
         &self,
         parent: ThreadId,
-        child: ThreadId,
+        child_turn: TurnId,
         content: Vec<ContentBlock>,
     ) -> Result<(), RuntimeError> {
-        if let Err(error) = self.wake(parent, content.clone(), Some(child)).await {
+        if let Err(error) = self
+            .wake(parent, content.clone(), WakeReason::Report(child_turn))
+            .await
+        {
             self.inner
                 .db
                 .write(parent, move |db, version| {
-                    db.submit_native_report((parent, child), content.clone(), None, version)
+                    db.submit_native_report((parent, child_turn), content.clone(), None, version)
                 })
                 .await?;
-            tracing::warn!(%parent, %child, %error, "queued the subthread report without waking the parent");
+            tracing::warn!(%parent, %child_turn, %error, "queued the subthread report without waking the parent");
         }
         Ok(())
     }
@@ -1133,14 +1150,14 @@ impl Runtime {
         &self,
         thread: ThreadId,
         content: Vec<ContentBlock>,
-        reporting_child: Option<ThreadId>,
+        reason: WakeReason,
     ) -> Result<(), RuntimeError> {
         let found = self.find(thread, true).await?;
         let redactions = refresh_redaction(&self.inner, found.checkout).await?;
         crate::redaction::CURRENT
             .scope(
                 redactions,
-                Box::pin(self.wake_in_checkout(thread, content, found, reporting_child)),
+                Box::pin(self.wake_in_checkout(thread, content, found, reason)),
             )
             .await
     }
@@ -1150,16 +1167,21 @@ impl Runtime {
         thread: ThreadId,
         content: Vec<ContentBlock>,
         found: Found,
-        reporting_child: Option<ThreadId>,
+        reason: WakeReason,
     ) -> Result<(), RuntimeError> {
         let events = mpsc::unbounded_channel();
         self.recovered(&found, &events.0).await;
         let (model, prepared, switched) =
             self.prompt_model(&found, thread, None, &events.0).await?;
         let content = with_notices(content, switched);
-        let submitted = if let Some(child) = reporting_child {
+        let submitted = if let WakeReason::Report(child_turn) = reason {
             let submitted = self
-                .submit_waking_report((thread, child), content, model, found.place.1.as_deref())
+                .submit_waking_report(
+                    (thread, child_turn),
+                    content,
+                    model,
+                    found.place.1.as_deref(),
+                )
                 .await?;
             let Some(submitted) = submitted else {
                 return Ok(());
@@ -1172,6 +1194,10 @@ impl Runtime {
                 model,
                 (Vec::new(), Vec::new()),
                 (false, false, found.place.1.clone()),
+                match reason {
+                    WakeReason::Agent(sender) => Some(sender),
+                    _ => None,
+                },
             )
             .await?
         };
@@ -1181,10 +1207,12 @@ impl Runtime {
             (Submitted::Queued(_), None) => return Ok(()),
         };
         match self.ready(&turn, prepared, found.place).await {
-            Ok(prepared) => self
-                .inner
-                .woken
-                .start(thread, || self.spawn_with(turn, prepared, events)),
+            Ok(prepared) => self.inner.woken.start(thread, || {
+                if !matches!(reason, WakeReason::Background) {
+                    self.inner.native_started.add_wake(thread, turn.id);
+                }
+                self.spawn_with(turn, prepared, events)
+            }),
             Err(error) => {
                 tracing::warn!(%thread, %error, "could not run the turn from an agent notification");
             }
@@ -1194,7 +1222,7 @@ impl Runtime {
 
     async fn submit_waking_report(
         &self,
-        (thread, child): (ThreadId, ThreadId),
+        (thread, child_turn): (ThreadId, TurnId),
         content: Vec<ContentBlock>,
         model: ModelRef,
         root: Option<&Path>,
@@ -1214,7 +1242,7 @@ impl Runtime {
                     None => None,
                 };
                 let report = db.submit_native_report_in_limits(
-                    (thread, child),
+                    (thread, child_turn),
                     content.clone(),
                     Some((&model, inner.owner)),
                     version,
@@ -1545,6 +1573,7 @@ impl Runtime {
         model: ModelRef,
         (cited, divergences): (Vec<environments::TurnEnvironment>, Vec<String>),
         (first, native_task, settings_root): (bool, bool, Option<PathBuf>),
+        sender: Option<ThreadId>,
     ) -> Result<Submitted, RuntimeError> {
         let inner = Arc::clone(&self.inner);
         let input = PromptWrite {
@@ -1552,6 +1581,7 @@ impl Runtime {
             content,
             model,
             first,
+            sender,
             root: settings_root.clone(),
         };
         let (submitted, deferred) = self
@@ -1647,6 +1677,13 @@ impl Runtime {
     }
 }
 
+#[derive(Clone, Copy)]
+enum WakeReason {
+    Background,
+    Agent(ThreadId),
+    Report(TurnId),
+}
+
 type InteractiveSubmission = Result<(Submitted, Option<ThreadId>), RuntimeError>;
 
 struct PromptWrite {
@@ -1654,6 +1691,7 @@ struct PromptWrite {
     content: Vec<ContentBlock>,
     model: ModelRef,
     first: bool,
+    sender: Option<ThreadId>,
     root: Option<PathBuf>,
 }
 
@@ -1709,7 +1747,7 @@ impl PromptWrite {
             self.content.clone(),
             &self.model,
             (version, inner.owner),
-            limits,
+            (limits, self.sender),
         )?;
         let result = match prompt {
             NativePrompt::Submitted(submitted) => (submitted, None),
@@ -1780,6 +1818,12 @@ pub struct PreparedPrompt {
     named: Option<String>,
     mode: Option<crate::CheckoutMode>,
     redactions: trama_core::Redactions,
+}
+
+impl PreparedPrompt {
+    pub(crate) const fn model(&self) -> &ModelRef {
+        &self.model
+    }
 }
 
 /// Where the thread works: its checkout, the root of its workspace and whether its first turn

@@ -114,6 +114,9 @@ DROP TABLE turn_checkout_threads;
          ALTER TABLE thread_compactions DROP COLUMN without_usage;
          ALTER TABLE request_usage DROP COLUMN explicit_cache_marker;
          ALTER TABLE request_usage DROP COLUMN cache_print;
+         ALTER TABLE turns DROP COLUMN native_report_pending;
+         ALTER TABLE turns DROP COLUMN native_stop_by_agent;
+         ALTER TABLE queued_messages DROP COLUMN native_report_pending;
          DELETE FROM schema_migrations WHERE version > 21;
          PRAGMA user_version = 21;",
     )
