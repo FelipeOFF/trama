@@ -57,7 +57,9 @@
 # what the parent sent it and the composer closed, and the native subagents (#184): the parent
 # unfolded with the child its `spawn_subthread` started and the one waiting for a slot, "Queued"
 # (#186), their cards after the calls and the line of the report, and the child's thread with the
-# composer open, and the filter menu as
+# composer open, and their control (#187): a child still running with "Stop Subagent" under the
+# message it sent its parent with `send_agent_message`, and then stopped from its card, with
+# "Stopped", the line of the report and the stop on its row in the sidebar, and the filter menu as
 # print 25 (#172): its rows
 # with the choice in effect, the Sort by submenu and the Projects submenu, and the agent's
 # background commands (#175): "Received a terminal update" unfolded in the transcript with the

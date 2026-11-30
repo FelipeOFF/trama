@@ -265,3 +265,120 @@ fn a_native_subagent_waiting_for_a_slot_shows_queued_in_its_card_and_row(cx: &mu
     open_thread(&window, parent, cx);
     until(cx, |cx| shows(cx, format!("subagent-state-{child}-queued")));
 }
+
+/// A reply of the agent that calls the tool once.
+fn calling(name: &str, input: &serde_json::Value) -> crate::common::server::Reply {
+    crate::common::server::Reply::sse(
+        crate::common::anthropic::message_start("msg_1", 12)
+            + &crate::common::tool_use_block(0, "toolu_1", name, input)
+            + &crate::common::anthropic::message_end("tool_use", 3),
+    )
+}
+
+#[gpui::test]
+fn stop_subagent_on_the_card_stops_a_running_native_subagent(cx: &mut TestAppContext) {
+    let env = Env::new();
+    // The child's turn streams and hangs until it is stopped; the titles wait aside.
+    env.server.side(
+        |request| {
+            crate::common::server::is_title_request(request)
+                || String::from_utf8_lossy(&request.body).contains("## Subthread")
+        },
+        crate::common::hanging("Looking at the retries"),
+    );
+    env.server.reply(calling(
+        "spawn_subthread",
+        &json!({ "prompt": "Audit the retry handling.", "title": TITLE }),
+    ));
+    env.server.reply(answer("Delegated."));
+    // The turn the report of the stopped child opens in the parent.
+    env.server.reply(answer("Noted."));
+    let parent = env.answered("Audit the retries");
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, parent, cx);
+    let child = until_child(&view, cx);
+
+    until(cx, |cx| {
+        shows(cx, format!("subagent-state-{child}-running"))
+    });
+    click(cx, format!("stop-subagent-{child}"));
+
+    until(cx, |cx| {
+        shows(cx, format!("subagent-state-{child}-stopped"))
+    });
+    assert!(!shows(cx, format!("stop-subagent-{child}")));
+    until(cx, |cx| {
+        document(&view, cx).contains("Received a subthread report")
+    });
+    click(cx, format!("thread-children-{parent}"));
+    until(cx, |cx| {
+        shows(cx, format!("subagent-status-stopped-{child}"))
+    });
+}
+
+/// The native subagent whose card the parent's view shows.
+fn until_child(view: &gpui::Entity<trama_app::ThreadView>, cx: &mut VisualTestContext) -> ThreadId {
+    let mut found = None;
+    until(cx, |cx| {
+        found = view.read_with(cx, |view, cx| {
+            view.store()
+                .read(cx)
+                .subagents()
+                .into_iter()
+                .find_map(|card| match card.key {
+                    trama_app::transcript::SubagentKey::Thread(thread) => Some(thread),
+                    trama_app::transcript::SubagentKey::Session(_) => None,
+                })
+        });
+        found.is_some()
+    });
+    found.unwrap()
+}
+
+#[gpui::test]
+fn a_message_from_another_agent_shows_its_text_beside_the_agent(cx: &mut TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("Started."));
+    let thread = env.answered("Look around");
+    let sender = ThreadId::new();
+    let mut db = db(&env);
+    let version = db.thread(thread).unwrap().mutation_version;
+    let (turn, _) = db
+        .submit_prompt(
+            thread,
+            vec![ContentBlock::Text {
+                text: format!(
+                    "<agent-message from=\"Audit retry handling\" sender_id=\"{sender}\">\n\
+                     Which branch holds the fix?\n</agent-message>"
+                ),
+            }],
+            ModelRef::new("anthropic", "claude-opus-5-5"),
+            version,
+        )
+        .unwrap()
+        .turn()
+        .unwrap();
+    let version = db.thread(thread).unwrap().mutation_version;
+    db.advance_turn(turn.id, TurnState::Streaming, None, version)
+        .unwrap();
+    let version = db.thread(thread).unwrap().mutation_version;
+    db.close_turn(
+        turn.id,
+        None,
+        TurnState::Completed {
+            stop: StopReason::EndTurn,
+        },
+        None,
+        version,
+    )
+    .unwrap();
+    let (window, cx) = env.open(cx);
+
+    let view = open_thread(&window, thread, cx);
+
+    until(cx, |cx| {
+        document(&view, cx).contains("Which branch holds the fix?")
+    });
+    assert!(!document(&view, cx).contains("<agent-message"));
+    assert!(shows(cx, "agent-avatar".to_owned()));
+}

@@ -1015,7 +1015,7 @@ impl Db {
                 "UPDATE thread_children SET report_pending = 0
                  WHERE thread_id = ?1 AND parent_thread_id = ?2 AND report_pending = 1
                    AND EXISTS (SELECT 1 FROM turns
-                               WHERE thread_id = ?1 AND turn_index = 0 AND finished_at IS NOT NULL)",
+                               WHERE thread_id = ?1 AND finished_at IS NOT NULL)",
                 params![child.as_bytes(), parent.as_bytes()],
             )?;
             if claimed == 0 {
@@ -1086,6 +1086,30 @@ impl Db {
             message: self.redacted_text(reason),
             resume_at: None,
         };
+        self.end_native_start(child, model, &failed, report_pending, expected)
+    }
+
+    /// Records that the person or a parent agent stopped a subagent that waited for a slot (#187):
+    /// a cancelled turn with no message, whose report the parent waits for.
+    pub fn stop_native_start(
+        &mut self,
+        child: ThreadId,
+        model: &ModelRef,
+        expected: MutationVersion,
+    ) -> Result<bool, DbError> {
+        self.end_native_start(child, model, &TurnState::Cancelled, true, expected)
+    }
+
+    /// Ends the start of a subagent with no turn yet in a turn of the final `state`; `false` when
+    /// it has a turn already.
+    fn end_native_start(
+        &mut self,
+        child: ThreadId,
+        model: &ModelRef,
+        state: &TurnState,
+        report_pending: bool,
+        expected: MutationVersion,
+    ) -> Result<bool, DbError> {
         self.write(|tx, clock| {
             if has_turns(tx, child)? {
                 return Ok(false);
@@ -1093,7 +1117,7 @@ impl Db {
             let now = clock.now();
             claim_version(tx, child, expected, now)?;
             let (turn, _) = open_turn_with(tx, child, model, &[], now)?;
-            set_turn_state(tx, turn.id, &failed, None, now)?;
+            set_turn_state(tx, turn.id, state, None, now)?;
             tx.execute(
                 "UPDATE thread_children SET report_pending = ?2 WHERE thread_id = ?1",
                 params![child.as_bytes(), report_pending],

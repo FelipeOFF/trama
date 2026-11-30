@@ -129,8 +129,10 @@ async fn a_tool_call_runs_and_the_next_round_sends_the_result_until_the_model_st
             "trama_settings",
             "skill",
             "merge_checkout",
+            "send_agent_message",
             "spawn_subthread",
-            "list_subagent_models"
+            "list_subagent_models",
+            "stop_subthread"
         ]
     );
     assert_eq!(

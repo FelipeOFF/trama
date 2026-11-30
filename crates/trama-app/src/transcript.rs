@@ -57,6 +57,8 @@ pub enum Piece {
     },
     /// A subagent the agent started in the turn (#169), as the reference's `subagent-activity`.
     Subagent(SubagentCard),
+    /// What another agent sent the thread with `send_agent_message` (#187), without its tag.
+    AgentMessage(String),
     /// A `<terminal-notification>` the agent received (#175): what the transcript says of it, as
     /// the reference's "Background terminal exited with code 0: npm test".
     TerminalUpdate { id: String, summary: String },
@@ -303,9 +305,13 @@ pub(crate) fn content_pieces(
 }
 
 /// A text of the person's side: a background command's notice (#175) or a native subagent's
-/// report (#184) as one line, nothing for another notice for the agent, or the text itself.
+/// report (#184) as one line, another agent's message (#187) beside the agent, nothing for
+/// another notice for the agent, or the text itself.
 fn user_text(text: &str, message: Option<MessageId>, index: usize) -> Option<Piece> {
     let at = || message.map_or_else(String::new, |message| message.to_string());
+    if let Some((_, body)) = trama_runtime::agent_message(text) {
+        return Some(Piece::AgentMessage(body.to_owned()));
+    }
     if let Some(summary) = trama_runtime::subagent_update(text) {
         return Some(Piece::SubagentReport {
             id: format!("subagent-report-{}-{index}", at()),
@@ -664,7 +670,9 @@ impl Run {
                 });
             }
             Piece::Land(report) => return Some(Entry::Land(report.clone())),
-            Piece::Delegated { text, .. } if !text.trim().is_empty() => {
+            Piece::Delegated { text, .. } | Piece::AgentMessage(text)
+                if !text.trim().is_empty() =>
+            {
                 return Some(Entry::Delegated(text.trim().to_owned()));
             }
             Piece::Subagent(card) => return Some(Entry::Subagent(card.clone())),
@@ -711,7 +719,9 @@ impl Run {
                 attach_output(self, entries, &ended, message);
                 return None;
             }
-            Piece::Delegated { .. } | Piece::MessageBoundary(_) => return None,
+            Piece::Delegated { .. } | Piece::AgentMessage(_) | Piece::MessageBoundary(_) => {
+                return None;
+            }
         }
         self.message = message;
         None

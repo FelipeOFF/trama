@@ -142,6 +142,8 @@ pub struct Inner {
     pub(crate) native_started: crate::subagents::Started,
     /// The native subagents waiting for a slot of the limits (#186, L104).
     pub(crate) subagent_queue: crate::subagent_queue::Queue,
+    /// The turns this runtime runs, which a Stop of a native subagent cancels (#187).
+    pub(crate) running: crate::subagent_control::RunningTurns,
 }
 
 /// A [`Runtime`] that does not keep it open: its background tasks end with the last clone.
@@ -310,6 +312,7 @@ impl Runtime {
                 woken: crate::agent_terminals::WokenTurns::default(),
                 native_started: crate::subagents::Started::default(),
                 subagent_queue: crate::subagent_queue::Queue::default(),
+                running: crate::subagent_control::RunningTurns::default(),
             }),
         };
 
@@ -896,6 +899,7 @@ impl Runtime {
         let cancel = TurnCancellation::new(turn.id);
         let (thread, id) = (turn.thread_id, turn.id);
         self.inner.terminals.turn_started(thread, id);
+        self.inner.running.add(thread, &cancel);
         let task = tokio::spawn(owner::run(
             self.clone(),
             turn,

@@ -210,8 +210,7 @@ pub(super) fn render_subagent_card(
                 .ok();
         }
     };
-    // A native subagent's Stop comes with #187.
-    let stoppable = state.stoppable() && matches!(session, SubagentKey::Session(_));
+    let stoppable = state.stoppable();
     let stop = stoppable.then(|| {
         let (view, session) = (view.clone(), session.clone());
         let selector = format!("stop-subagent-{session}");

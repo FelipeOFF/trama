@@ -298,8 +298,13 @@ impl TurnCancellation {
         }
     }
 
+    /// Whether both control the same handle's turns.
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     /// Cancela o turno em curso.
-    fn cancel(&self) {
+    pub(crate) fn cancel(&self) {
         self.current().cancel();
     }
 

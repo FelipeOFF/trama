@@ -177,6 +177,30 @@ impl Queue {
     fn is_empty(&self) -> bool {
         self.lock().parents.is_empty()
     }
+
+    /// Takes the child out of the queue while it waits to start its first task (#187), with this
+    /// runtime's turn to admit held, so no admission starts it meanwhile.
+    pub(crate) async fn take_first_task(&self, child: ThreadId) -> Option<Waiting> {
+        let _one = self.admitting.lock().await;
+        let mut state = self.lock();
+        let parent = state
+            .waiting
+            .iter()
+            .find(|(_, children)| {
+                children
+                    .iter()
+                    .any(|waiting| waiting.child == child && waiting.task.is_some())
+            })
+            .map(|(parent, _)| *parent)?;
+        let children = state.waiting.get_mut(&parent)?;
+        let at = children.iter().position(|waiting| waiting.child == child)?;
+        let taken = children.remove(at);
+        if children.is_empty() {
+            state.waiting.remove(&parent);
+            state.parents.retain(|waiting| *waiting != parent);
+        }
+        taken
+    }
 }
 
 /// How the start of a child that left the queue went.

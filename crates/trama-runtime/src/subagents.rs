@@ -55,6 +55,11 @@ pub const NO_FINAL_MESSAGE: &str = "The subagent finished without a final assist
 pub const STOPPED_BY_USER: &str = "The user stopped this subthread before it returned a result. \
 Open the subthread to review its progress.";
 
+/// What the parent gets from a child that a parent agent stopped with `stop_subthread` before
+/// it returned (#187, L102).
+pub const AGENT_STOPPED: &str = "A parent agent stopped this subthread before it returned a \
+result. Open the subthread to review its progress.";
+
 /// The refusal of a spawn in a turn that began before the delegation was turned off.
 const DELEGATION_CHANGED: &str =
     "subagent delegation changed during this turn; retry the request in a new turn";
@@ -115,11 +120,12 @@ impl TurnSubagents {
 }
 
 /// The turn's tools for the thread's profile (#185, L106): without the editing tools in a scout
-/// or a reviewer, and with `spawn_subthread` and `list_subagent_models` unless the delegation is
+/// or a reviewer, with `send_agent_message` in every turn, as the reference (#187, L109), and
+/// with `spawn_subthread`, `list_subagent_models` and `stop_subthread` unless the delegation is
 /// `never` or the thread is a scout.
 pub fn offered(tools: Arc<ToolSet>, turn: &TurnSubagents) -> Arc<ToolSet> {
     let profile = turn.profile.as_deref();
-    let mut tools = tools;
+    let mut tools = Arc::new(tools.plus(vec![Arc::new(crate::subagent_control::SendAgentMessage)]));
     if profile.is_some_and(|profile| !crate::subagent_profiles::edits(profile)) {
         let kept = EDITING_TOOLS
             .iter()
@@ -136,6 +142,7 @@ pub fn offered(tools: Arc<ToolSet>, turn: &TurnSubagents) -> Arc<ToolSet> {
             catalog: turn.catalog.clone(),
         }),
         Arc::new(ListSubagentModels),
+        Arc::new(crate::subagent_control::StopSubthread),
     ]))
 }
 
@@ -257,7 +264,7 @@ pub struct Started {
 }
 
 impl Started {
-    fn add(&self, parent: ThreadId, child: ThreadId) {
+    pub(crate) fn add(&self, parent: ThreadId, child: ThreadId) {
         self.children
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -600,11 +607,9 @@ async fn wait_for_turn_end(events: &mut tokio::sync::broadcast::Receiver<Instanc
 
 /// Delivers the delegated turn's last assistant message before running any following turns.
 pub async fn turn_ended(runtime: &Runtime, turn: &Turn) {
-    if turn.index != 0 {
-        return;
-    }
     let inner = &runtime.inner;
     let thread = turn.thread_id;
+    let by_agent = inner.running.take_agent_stop(thread);
     let id = turn.id;
     let report = inner
         .db
@@ -627,7 +632,7 @@ pub async fn turn_ended(runtime: &Runtime, turn: &Turn) {
         }
     };
     let content = vec![ContentBlock::Text {
-        text: completion(thread, &turn.state, &messages),
+        text: completion(thread, &turn.state, &messages, by_agent),
     }];
     if let Err(error) = runtime
         .wake_with_native_report(parent, thread, content)
@@ -637,16 +642,31 @@ pub async fn turn_ended(runtime: &Runtime, turn: &Turn) {
     }
 }
 
-/// The `<subagent-completion>` of the child's delegated turn.
-fn completion(child: ThreadId, state: &TurnState, messages: &[Message]) -> String {
+/// The `<subagent-completion>` of the child's delegated turn; a cancelled one says who stopped it.
+fn completion(child: ThreadId, state: &TurnState, messages: &[Message], by_agent: bool) -> String {
     let (status, body) = match state {
-        TurnState::Cancelled => ("cancelled", STOPPED_BY_USER.to_owned()),
+        TurnState::Cancelled => ("cancelled", stopped_by(by_agent).to_owned()),
         TurnState::Failed { .. } => ("failed", final_message(messages)),
         _ => ("completed", final_message(messages)),
     };
     let mut text = format!("<{COMPLETION_TAG} from=\"{child}\" status=\"{status}\">\n");
     let _ = write!(text, "{}\n</{COMPLETION_TAG}>", body.trim_end());
     text
+}
+
+/// Why the child stopped before it returned: the person's Stop or a parent agent's
+/// `stop_subthread`.
+const fn stopped_by(by_agent: bool) -> &'static str {
+    if by_agent {
+        AGENT_STOPPED
+    } else {
+        STOPPED_BY_USER
+    }
+}
+
+/// The `<subagent-completion>` of a child stopped before its first turn started.
+pub fn stopped_start(child: ThreadId, by_agent: bool) -> String {
+    completion(child, &TurnState::Cancelled, &[], by_agent)
 }
 
 /// The `<subagent-completion>` of a child from the queue whose turn could not start.

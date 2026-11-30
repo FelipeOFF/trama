@@ -406,6 +406,23 @@ impl Db {
         })
     }
 
+    /// Whether `thread` is a child of `ancestor`, or a child of one of its children, and so on
+    /// (#187).
+    pub fn is_descendant(&self, ancestor: ThreadId, thread: ThreadId) -> Result<bool, DbError> {
+        self.read(|tx| {
+            Ok(tx.query_row(
+                "WITH RECURSIVE up(id) AS (
+                     SELECT parent_thread_id FROM thread_children WHERE thread_id = ?1
+                     UNION
+                     SELECT c.parent_thread_id FROM thread_children c JOIN up ON c.thread_id = up.id
+                 )
+                 SELECT EXISTS (SELECT 1 FROM up WHERE id = ?2)",
+                params![thread.as_bytes(), ancestor.as_bytes()],
+                |row| row.get(0),
+            )?)
+        })
+    }
+
     /// The threads of the native subagents of `parent`, the oldest first.
     pub fn native_children(&self, parent: ThreadId) -> Result<Vec<ThreadId>, DbError> {
         self.read(|tx| {

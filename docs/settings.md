@@ -290,11 +290,21 @@ Arquivar a thread (`trama thread archive <id>`) recolhe a cópia: as mudanças n
 
 No turno de provider, o agente do Trama delega trabalho com a tool `spawn_subthread`, como a referência (#170, L103 a L108). A tool cria uma thread filha, que aparece abaixo da mãe na sidebar e como cartão no transcript dela, numa cópia isolada do checkout de onde a mãe trabalha, com o que ela não commitou (ou, num perfil `shared`, no próprio checkout da mãe), e volta logo, com o id, o link `trama://thread/<id>` e o status. Com `start_failed`, a filha existe, com um turno `failed` que diz por quê, e o agente informa o id e o erro em vez de criar outra. A pessoa pode abrir a filha e continuar a conversa quando a cópia isolada estiver disponível.
 
-Quando a filha termina o trabalho que a mãe pediu, a última mensagem do assistente chega à mãe como `<subagent-completion from="<id>" status="completed|failed|cancelled">`. Sem mensagem final, chega "The subagent finished without a final assistant message."; parada pela pessoa, "The user stopped this subthread before it returned a result. Open the subthread to review its progress.". A entrega usa a fila da mãe: com ela ociosa, abre um turno novo; com um turno dela em curso, entra entre as rodadas. Uma mensagem que a pessoa manda depois à filha não volta à mãe.
+Quando a filha termina o trabalho que a mãe pediu, a última mensagem do assistente chega à mãe como `<subagent-completion from="<id>" status="completed|failed|cancelled">`. Sem mensagem final, chega "The subagent finished without a final assistant message."; parada pela pessoa, "The user stopped this subthread before it returned a result. Open the subthread to review its progress."; parada por uma mãe com o `stop_subthread`, "A parent agent stopped this subthread before it returned a result. Open the subthread to review its progress.". A entrega usa a fila da mãe: com ela ociosa, abre um turno novo; com um turno dela em curso, entra entre as rodadas. Uma mensagem que a pessoa manda depois à filha não volta à mãe; o trabalho novo que a mãe manda à própria filha com o `send_agent_message` volta, como o primeiro.
 
 As mudanças da filha voltam ao checkout em que a mãe trabalha pelo `merge_checkout` com o parâmetro `thread`, o id ou o link da filha. A tool segue a mesma confirmação do merge da própria cópia.
 
-A `subagents.delegation` decide se a tool aparece e que política o prompt de sistema leva. O `trama run` que roda sozinho espera as filhas que abriu e o turno que o relatório delas abre na mãe antes de sair. O Stop e os hooks `SubagentStart` e `SubagentStop` vêm nos tickets seguintes do #170.
+A `subagents.delegation` decide se a tool aparece e que política o prompt de sistema leva. O `trama run` que roda sozinho espera as filhas que abriu e o turno que o relatório delas abre na mãe antes de sair. Os hooks `SubagentStart` e `SubagentStop` vêm num ticket seguinte do #170.
+
+### Controle da mãe, Stop e mensagens
+
+Cancelar o turno da mãe não para as filhas nativas, como a referência (#187, L101): cada filha roda os turnos dela, e o Ctrl-C do `trama run` ou o Stop da mãe no app param só o turno da mãe. O subagente do Claude Agent continua fechando junto com a mãe, porque roda dentro do processo do agente externo.
+
+Cada filha tem o seu Stop, o "Stop Subagent" do cartão no transcript da mãe. Ele cancela o turno que o processo roda na filha, ou tira da fila a filha que espera vaga, que fica com um turno `cancelled`; a mãe recebe o relatório com `status="cancelled"`, e a linha da filha na sidebar mostra o Stop com "The delegated task was stopped before it returned a result. Open the subthread to review its progress.". O app só para o turno que ele mesmo roda: uma filha que roda num `trama run` para pelo Ctrl-C dele.
+
+A tool `stop_subthread`, que a referência não tem (L102), vem junto com o `spawn_subthread` e deixa o agente da mãe parar o turno em curso de uma descendente sua, filha ou neta, ou tirá-la da fila. Para uma thread que não descende da dele, ela recusa. O relatório vai para a mãe imediata da thread parada, com `status="cancelled"`.
+
+A tool `send_agent_message` fica em todo turno de provider, como na referência (L109), com a descrição dela (`str@0xaca9ae8`). O `recipient` é `parent`, o id de uma filha ou qualquer thread do mesmo workspace, pelo id ou pelo link `trama://thread/<id>`. A mensagem chega como `<agent-message from="<título de quem manda>" sender_id="<id>">` e acorda o destinatário: com ele ocioso, abre um turno; com um turno em curso, entra entre as rodadas. Mandar para si mesmo, para fora do workspace, para `parent` numa thread sem mãe ou para um subagente do Claude Agent é recusado.
 
 ### Limites
 

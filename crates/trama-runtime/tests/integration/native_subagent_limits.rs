@@ -31,7 +31,7 @@ use crate::native_subagents::{
 };
 
 /// A scene with the settings whose child requests wait for the gate.
-async fn gated(settings: Value) -> (Scene, Arc<Notify>) {
+pub async fn gated(settings: Value) -> (Scene, Arc<Notify>) {
     let gate = Arc::new(Notify::new());
     let mut blocked = answer(CHILD_ANSWER);
     blocked.body.insert(0, Piece::Wait(Arc::clone(&gate)));
@@ -42,7 +42,7 @@ async fn gated(settings: Value) -> (Scene, Arc<Notify>) {
 
 /// The requests of the side queue: the titles, the children's and those of a turn a report
 /// opened, wherever the report sits in the request.
-fn side(request: &Recorded) -> bool {
+pub fn side(request: &Recorded) -> bool {
     is_title_request(request)
         || is_child(request)
         || has_report(request)
@@ -50,7 +50,7 @@ fn side(request: &Recorded) -> bool {
 }
 
 /// Opens the gate for good and waits for every child to end its work.
-async fn open_gate(scene: &Scene, gate: &Notify, runtime: &Runtime, children: &[ThreadId]) {
+pub async fn open_gate(scene: &Scene, gate: &Notify, runtime: &Runtime, children: &[ThreadId]) {
     scene.server.side(side, answer(CHILD_ANSWER));
     wait_until("every child ending its work", async || {
         gate.notify_waiters();
@@ -66,23 +66,23 @@ async fn open_gate(scene: &Scene, gate: &Notify, runtime: &Runtime, children: &[
 }
 
 /// A thread that ran a turn, to be a parent.
-async fn parent(scene: &Scene) -> ThreadId {
+pub async fn parent(scene: &Scene) -> ThreadId {
     scene.server.reply(done());
     scene.run(Prompt::text("start")).await.0
 }
 
-fn task(name: &str) -> SpawnRequest {
+pub fn task(name: &str) -> SpawnRequest {
     SpawnRequest::new(format!("Task {name}.")).with_title(format!("Run {name}"))
 }
 
-async fn spawned(runtime: &Runtime, parent: ThreadId, name: &str) -> Spawned {
+pub async fn spawned(runtime: &Runtime, parent: ThreadId, name: &str) -> Spawned {
     let spawned = runtime.spawn_subagent(parent, task(name)).await.unwrap();
     assert_eq!(spawned.start_failed, None, "{name}");
     spawned
 }
 
 /// Waits until the child's first turn opened.
-async fn started(runtime: &Runtime, child: ThreadId) {
+pub async fn started(runtime: &Runtime, child: ThreadId) {
     wait_until("the child's first turn", async || {
         let transcript = runtime.transcript(child).await.ok()?;
         (!transcript.turns.is_empty()).then_some(())
@@ -91,12 +91,12 @@ async fn started(runtime: &Runtime, child: ThreadId) {
 }
 
 /// Whether the child has no turn yet.
-async fn waiting(runtime: &Runtime, child: ThreadId) -> bool {
+pub async fn waiting(runtime: &Runtime, child: ThreadId) -> bool {
     runtime.transcript(child).await.unwrap().turns.is_empty()
 }
 
 /// The children's names in the order their first request reached the provider.
-fn start_order(scene: &Scene, names: &[&str]) -> Vec<String> {
+pub fn start_order(scene: &Scene, names: &[&str]) -> Vec<String> {
     let mut order = Vec::new();
     for request in scene.server.side_requests().into_iter().filter(is_child) {
         let body = String::from_utf8_lossy(&request.body).into_owned();
@@ -110,7 +110,7 @@ fn start_order(scene: &Scene, names: &[&str]) -> Vec<String> {
 }
 
 /// How many reports the parent's transcript holds.
-async fn reports(runtime: &Runtime, parent: ThreadId) -> usize {
+pub async fn reports(runtime: &Runtime, parent: ThreadId) -> usize {
     let transcript = runtime.transcript(parent).await.unwrap();
     transcript
         .turns

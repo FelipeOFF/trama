@@ -208,6 +208,7 @@ mod skills;
 mod state_block;
 mod stop_hook;
 mod stream_redaction;
+mod subagent_control;
 mod subagent_models;
 mod subagent_profiles;
 mod subagent_queue;
@@ -296,6 +297,7 @@ pub use skills::{
 };
 pub use state_block::is_context_notice;
 pub use stop_hook::MAX_STOP_CONTINUATIONS_SETTING;
+pub use subagent_control::{SEND_AGENT_MESSAGE, STOP_SUBTHREAD, agent_message};
 pub use subagent_models::{LIST_SUBAGENT_MODELS, REQUESTED_MODEL_UNAVAILABLE, SubagentModel};
 pub use subagent_profiles::{
     MAX_PROFILES, OVERRIDE_SETTING as SUBAGENT_OVERRIDE_SETTING,
@@ -307,8 +309,9 @@ pub use subagent_queue::{
     MAX_TOTAL_SETTING as SUBAGENT_MAX_TOTAL_SETTING, SPAWNING_PAUSED,
 };
 pub use subagents::{
-    AUTOMATIC_POLICY, DELEGATION_SETTING, Delegation, NO_FINAL_MESSAGE, NativeSubagent,
-    ON_REQUEST_POLICY, SPAWN_SUBTHREAD, STOPPED_BY_USER, SpawnRequest, Spawned, subagent_update,
+    AGENT_STOPPED, AUTOMATIC_POLICY, DELEGATION_SETTING, Delegation, NO_FINAL_MESSAGE,
+    NativeSubagent, ON_REQUEST_POLICY, SPAWN_SUBTHREAD, STOPPED_BY_USER, SpawnRequest, Spawned,
+    subagent_update,
 };
 pub use terminals::{
     AgentTerminal, AgentTerminalStatus, LocalPty, PtyChannels, PtyCommand, PtyHost, PtyInput,
