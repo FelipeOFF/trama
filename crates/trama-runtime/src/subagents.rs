@@ -117,6 +117,12 @@ impl TurnSubagents {
             catalog: Profiles::read(settings).unwrap_or_default().catalog(),
         })
     }
+
+    /// The profile id of the thread when it is a native subagent, the matcher of its
+    /// `SubagentStart` and `SubagentStop` hooks (L110).
+    pub fn profile(&self) -> Option<&str> {
+        self.profile.as_deref()
+    }
 }
 
 /// The turn's tools for the thread's profile (#185, L106): without the editing tools in a scout

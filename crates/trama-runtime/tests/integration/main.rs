@@ -73,6 +73,7 @@ mod mention_links;
 mod model;
 mod model_input_redaction;
 mod native_subagent_control;
+mod native_subagent_hooks;
 mod native_subagent_limits;
 mod native_subagent_profiles;
 mod native_subagents;

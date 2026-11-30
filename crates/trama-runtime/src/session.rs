@@ -10,6 +10,10 @@
 //! contexto não ficar no meio da resposta. Numa thread de agente externo, os hooks são do agente
 //! (I49).
 //!
+//! Numa filha nativa (#188, L110), o primeiro turno dela no processo dispara antes o
+//! `SubagentStart`, com o id do perfil como matcher, e o contexto dele entra antes do prompt, como
+//! no Claude Code.
+//!
 //! O `SessionEnd` dispara no fechamento do runtime ([`Runtime::close`]), com o `reason` `other`,
 //! para cada thread em que o processo disparou o `SessionStart`, com o orçamento curto do Claude
 //! Code.
@@ -170,8 +174,16 @@ pub async fn start(context: &TurnContext, manually_compacted: bool) -> Result<()
         } else {
             "resume"
         };
-        if declares(&context.hooks, HookEvent::SessionStart) {
+        let opens_subagent = context.turn.index == 0 && context.subagents.profile().is_some();
+        if declares(&context.hooks, HookEvent::SessionStart)
+            || (opens_subagent && declares(&context.hooks, HookEvent::SubagentStart))
+        {
             transcript::sync(&context.inner, thread).await;
+        }
+        // Both go before the prompt, each in front of what is there: the `SessionStart` ends up
+        // first.
+        if opens_subagent {
+            subagent_start(context).await?;
         }
         fire(context, source, Spot::Start).await?;
     }
@@ -201,12 +213,6 @@ async fn fire(
     source: &str,
     spot: Spot,
 ) -> Result<Option<Message>, RuntimeError> {
-    if !declares(&context.hooks, HookEvent::SessionStart) {
-        return Ok(None);
-    }
-    let Some(hooks) = context.turn_hooks() else {
-        return Ok(None);
-    };
     let mut fields = Map::new();
     fields.insert("source".to_owned(), source.into());
     fields.insert(
@@ -219,11 +225,45 @@ async fn fire(
         aliases: Vec::new(),
         fields,
     };
-    let outcome = hooks.fire(&firing, &context.cancel).await;
+    record(context, &firing, spot).await
+}
+
+/// Fires the `SubagentStart` of a native child (#188, L110), with the profile id as the
+/// `agent_type` the matcher matches and the child's id as the `agent_id`; the hooks' context goes
+/// before the prompt.
+async fn subagent_start(context: &TurnContext) -> Result<(), RuntimeError> {
+    let Some(profile) = context.subagents.profile() else {
+        return Ok(());
+    };
+    let firing = Firing {
+        event: HookEvent::SubagentStart,
+        subject: Some(profile.to_owned()),
+        aliases: Vec::new(),
+        fields: crate::stop_hook::agent_fields(context, profile),
+    };
+    record(context, &firing, Spot::Start).await?;
+    Ok(())
+}
+
+/// Fires the event, if the thread declares it, and records the hooks' context and notices in a
+/// `user` message of the turn at `spot`.
+async fn record(
+    context: &TurnContext,
+    firing: &Firing,
+    spot: Spot,
+) -> Result<Option<Message>, RuntimeError> {
+    let event = firing.event;
+    if !declares(&context.hooks, event) {
+        return Ok(None);
+    }
+    let Some(hooks) = context.turn_hooks() else {
+        return Ok(None);
+    };
+    let outcome = hooks.fire(firing, &context.cancel).await;
     let reminders: Vec<String> = outcome
         .context
         .iter()
-        .map(|text| reminder(HookEvent::SessionStart, text))
+        .map(|text| reminder(event, text))
         .collect();
     let content: Vec<ContentBlock> = (!reminders.is_empty())
         .then(|| ContentBlock::Text {

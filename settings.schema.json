@@ -374,7 +374,7 @@
         },
         "Stop": {
           "$ref": "#/$defs/hook_event",
-          "description": "Antes de fechar um turno de provider `completed` sem `max_tokens`, com `stop_hook_active` e `last_assistant_message`. Um bloqueio continua o turno com o motivo numa mensagem `user`, e um `additionalContext` também, como lembrete, até `max_stop_hook_continuations` vezes seguidas. Um turno que o freio de repetição ou um hook já parou fecha mesmo com o bloqueio. Um turno cancelado não dispara."
+          "description": "Antes de fechar um turno de provider `completed` sem `max_tokens`, com `stop_hook_active` e `last_assistant_message`. Um bloqueio continua o turno com o motivo numa mensagem `user`, e um `additionalContext` também, como lembrete, até `max_stop_hook_continuations` vezes seguidas. Um turno que o freio de repetição ou um hook já parou fecha mesmo com o bloqueio. Um turno cancelado não dispara. Numa filha nativa, o `SubagentStop` dispara no lugar dele."
         },
         "StopFailure": {
           "$ref": "#/$defs/hook_event",
@@ -382,11 +382,11 @@
         },
         "SubagentStart": {
           "$ref": "#/$defs/hook_event",
-          "description": "Aceito e sem disparar: o turno de provider não abre subagente."
+          "description": "Quando uma filha nativa, criada pelo `spawn_subthread`, começa o primeiro turno dela no processo, com o `agent_id`, o id da filha, e o `agent_type`, o id do perfil dela, como `worker`, que o matcher casa. O `additionalContext` entra numa mensagem `user` antes do primeiro prompt da filha. Não bloqueia: o exit 2 só avisa a pessoa. A filha de um agente externo não dispara, porque quem roda os hooks dela é o agente."
         },
         "SubagentStop": {
           "$ref": "#/$defs/hook_event",
-          "description": "Aceito e sem disparar: o turno de provider não abre subagente."
+          "description": "No lugar do `Stop`, numa filha nativa: antes de fechar um turno `completed` sem `max_tokens` da filha, com `stop_hook_active`, `last_assistant_message`, `agent_id`, `agent_type`, o id do perfil, que o matcher casa, e `agent_transcript_path`. Um bloqueio mantém a filha rodando, com o motivo como a próxima instrução, e um `additionalContext` também, como lembrete, até `max_stop_hook_continuations` vezes seguidas; o relatório vai à mãe quando a filha fecha o turno. Um turno cancelado não dispara."
         },
         "PreCompact": {
           "$ref": "#/$defs/hook_event",

@@ -6,8 +6,13 @@
 //! como no Claude Code. Isso vale até [`MAX_STOP_CONTINUATIONS_SETTING`] vezes seguidas, contadas
 //! desde a última rodada com tools. Um turno que o freio de repetição (H15) ou um hook já parou
 //! não continua, nem o que chegou ao limite: os hooks que pediram mais trabalho ganham um aviso.
+//!
+//! Numa filha nativa (#188, L110), o `SubagentStop` toma o lugar do `Stop`, como no Claude Code,
+//! em que o `Stop` é só do agente principal: o matcher casa o id do perfil, a entrada leva também
+//! o `agent_id`, o `agent_type` e o `agent_transcript_path`, e um bloqueio mantém a filha rodando,
+//! com o `reason` como a próxima instrução, sob o mesmo limite.
 
-use serde_json::Map;
+use serde_json::{Map, Value};
 use trama_core::{
     ContentBlock, HookEvent, HookNotice, HookNoticeKind, Role, TurnEndHook, TurnState,
 };
@@ -25,10 +30,6 @@ pub const MAX_STOP_CONTINUATIONS_SETTING: &str = "max_stop_hook_continuations";
 
 /// O limite padrão, o do Claude Code.
 pub const MAX_STOP_CONTINUATIONS: u32 = 8;
-
-/// O que o modelo lê de um bloqueio sem motivo.
-const NO_REASON: &str =
-    "Stop hook feedback:\nA Stop hook asked to keep working before ending the turn.";
 
 /// O que fazer com o turno que ia fechar, depois do `Stop`.
 #[derive(Debug)]
@@ -66,8 +67,9 @@ impl Stops {
         state: &TurnState,
         limit: u32,
     ) -> Result<Ending, RuntimeError> {
+        let event = end_event(context);
         if TurnEndHook::for_state(state) != Some(TurnEndHook::Stop)
-            || !declares(&context.hooks, HookEvent::Stop)
+            || !declares(&context.hooks, event)
         {
             return Ok(Ending::Close(reply));
         }
@@ -86,14 +88,16 @@ impl Stops {
         };
         let reply = settle(context, reply).await?;
         transcript::sync(&context.inner, context.turn.thread_id).await;
-        let mut outcome = hooks.fire(&self.firing(last), &context.cancel).await;
-        let feedback =
-            feedback(&outcome).filter(|_| !outcome.interrupted && !context.cancel.is_cancelled());
+        let mut outcome = hooks
+            .fire(&self.firing(context, last), &context.cancel)
+            .await;
+        let feedback = feedback(event, &outcome)
+            .filter(|_| !outcome.interrupted && !context.cancel.is_cancelled());
         let Some(feedback) = feedback else {
             return Ok(Ending::Close(with_notices(reply, outcome.notices)));
         };
-        if let Some(why) = self.held(replied, limit) {
-            let ignored = ignored(&outcome.notices, &why);
+        if let Some(why) = self.held(event, replied, limit) {
+            let ignored = ignored(event, &outcome.notices, &why);
             for notice in &ignored {
                 context.notify(TurnEvent::Hook(notice.clone()));
             }
@@ -110,7 +114,7 @@ impl Stops {
     }
 
     /// Por que o turno fecha apesar do pedido para continuar, se fecha.
-    fn held(&self, replied: bool, limit: u32) -> Option<String> {
+    fn held(&self, event: HookEvent, replied: bool, limit: u32) -> Option<String> {
         if !replied {
             return Some(
                 "o turno já tinha parado pelo freio de repetição ou por um hook".to_owned(),
@@ -123,23 +127,54 @@ impl Stops {
         };
         (limit != 0 && self.streak >= limit).then(|| {
             format!(
-                "o turno já continuou {times} por um Stop, o limite de \
+                "o turno já continuou {times} por um {event}, o limite de \
                  {MAX_STOP_CONTINUATIONS_SETTING}"
             )
         })
     }
 
-    fn firing(&self, last: String) -> Firing {
-        let mut fields = Map::new();
+    fn firing(&self, context: &TurnContext, last: String) -> Firing {
+        let profile = context.subagents.profile();
+        let mut fields = profile.map_or_else(Map::new, |profile| {
+            let mut fields = agent_fields(context, profile);
+            let transcript = context.inner.instance.transcript(context.turn.thread_id);
+            fields.insert(
+                "agent_transcript_path".to_owned(),
+                transcript.display().to_string().into(),
+            );
+            fields
+        });
         fields.insert("stop_hook_active".to_owned(), self.active.into());
         fields.insert("last_assistant_message".to_owned(), last.into());
         Firing {
-            event: HookEvent::Stop,
-            subject: None,
+            event: end_event(context),
+            subject: profile.map(str::to_owned),
             aliases: Vec::new(),
             fields,
         }
     }
+}
+
+/// The hook that fires when the model ends the turn: the `SubagentStop` in a native child, the
+/// `Stop` elsewhere.
+fn end_event(context: &TurnContext) -> HookEvent {
+    if context.subagents.profile().is_some() {
+        HookEvent::SubagentStop
+    } else {
+        HookEvent::Stop
+    }
+}
+
+/// The fields every hook of a native child gets (L110): the child's id as the `agent_id` and its
+/// profile id as the `agent_type`, which the matcher matches.
+pub fn agent_fields(context: &TurnContext, profile: &str) -> Map<String, Value> {
+    let mut fields = Map::new();
+    fields.insert(
+        "agent_id".to_owned(),
+        context.turn.thread_id.to_string().into(),
+    );
+    fields.insert("agent_type".to_owned(), profile.into());
+    fields
 }
 
 /// Acorda o turno que ia fechar quando um hook `asyncRewake` da thread saiu com 2 enquanto ele
@@ -170,7 +205,7 @@ pub async fn rewake(
 
 /// O que o modelo lê de um `Stop` que pede mais trabalho: o motivo do bloqueio e os contextos.
 /// `None` quando nenhum hook pede, ou quando um pede para o agente parar.
-fn feedback(outcome: &Outcome) -> Option<String> {
+fn feedback(event: HookEvent, outcome: &Outcome) -> Option<String> {
     if outcome.halt.is_some() {
         return None;
     }
@@ -178,8 +213,11 @@ fn feedback(outcome: &Outcome) -> Option<String> {
         .refusal
         .as_ref()
         .map(|refusal| match refusal.reason.as_str() {
-            "" => NO_REASON.to_owned(),
-            reason => format!("Stop hook feedback:\n{reason}"),
+            "" => format!(
+                "{event} hook feedback:\nA {event} hook asked to keep working before ending the \
+                 turn."
+            ),
+            reason => format!("{event} hook feedback:\n{reason}"),
         });
     let parts: Vec<String> = reason
         .into_iter()
@@ -187,14 +225,14 @@ fn feedback(outcome: &Outcome) -> Option<String> {
             outcome
                 .context
                 .iter()
-                .map(|context| reminder(HookEvent::Stop, context)),
+                .map(|context| reminder(event, context)),
         )
         .collect();
     (!parts.is_empty()).then(|| parts.join("\n\n"))
 }
 
 /// O aviso, para cada hook que pediu mais trabalho, de que o turno fechou mesmo assim.
-fn ignored(notices: &[HookNotice], why: &str) -> Vec<HookNotice> {
+fn ignored(event: HookEvent, notices: &[HookNotice], why: &str) -> Vec<HookNotice> {
     let mut hooks: Vec<&str> = Vec::new();
     for notice in notices {
         if matches!(
@@ -208,7 +246,7 @@ fn ignored(notices: &[HookNotice], why: &str) -> Vec<HookNotice> {
     hooks
         .into_iter()
         .map(|hook| HookNotice {
-            event: HookEvent::Stop,
+            event,
             subject: None,
             hook: hook.to_owned(),
             kind: HookNoticeKind::Ignored,
