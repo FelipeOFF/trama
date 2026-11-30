@@ -3,17 +3,28 @@
 
 use rusqlite::{OptionalExtension, Transaction, params};
 use trama_core::{
-    ContentBlock, LeaseOwnerId, ModelRef, MutationVersion, ThreadId, Timestamp, Turn, TurnId,
-    TurnState,
+    ContentBlock, LeaseOwnerId, ModelRef, MutationVersion, QueuedId, QueuedMessage, ThreadId,
+    Timestamp, Turn, TurnId, TurnState,
 };
 
 use crate::content;
 use crate::leases::{UNCLAIMED_LEASE, after, lease_of, write_lease};
 use crate::queue::{enqueue, take_queue};
 use crate::stored::parse;
+use crate::subagent_queue::{Entry, queue_entry_in};
 use crate::threads::{claim_version, load_thread};
 use crate::turns::{advance_in, ensure_accepts_prompt, load_turn, open_turn_id, open_turn_with_id};
-use crate::{Db, DbError};
+use crate::{Db, DbError, SubagentLimits};
+
+/// What became of a "Send now".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SendNow {
+    /// The replacement turn opened.
+    Started(Box<Turn>),
+    /// The replacement waits for a slot of the native subagents' limits (L119, L122), with the
+    /// message it left in the child's queue.
+    Queued(QueuedMessage),
+}
 
 /// Um envio identificado antes da espera pelo cancelamento. Repetir o mesmo pedido é idempotente.
 #[derive(Debug, Clone)]
@@ -115,11 +126,29 @@ fn open_requested(
 
 /// Completa a transferência dentro da transação que fecha o turno. D30 mantém o prompt na fila
 /// se a thread passou a recusar novos turnos durante o cancelamento.
+///
+/// In a native child whose turn lost its reservation, the replacement does not take the slot
+/// the turn held, which its process gave up: it waits for the admission, in front of the queue
+/// (L119), claimed by whoever asked for it.
 pub fn finish(tx: &Transaction<'_>, ended: &Turn, now: Timestamp) -> Result<(), DbError> {
     let request = load_request(tx, ended.id)?;
     let thread = load_thread(tx, ended.thread_id)?;
     match ensure_accepts_prompt(tx, &thread) {
         Ok(()) => {
+            let parent = crate::children::native_parent(tx, thread.id)?;
+            if let Some(parent) = parent.filter(|_| lease_lapsed(tx, ended.id, now)) {
+                let entry = Entry {
+                    model: Some(&request.model),
+                    front: true,
+                    ..Entry::default()
+                };
+                let queued = wait_for_slot(tx, (thread.id, parent), &request, entry, now)?;
+                tx.execute(
+                    "UPDATE send_now_requests SET queued_id = ?2 WHERE turn_id = ?1",
+                    params![ended.id.as_bytes(), queued.id.as_bytes()],
+                )?;
+                return Ok(());
+            }
             open_requested(tx, thread.id, &request, now)?;
         }
         Err(DbError::ThreadArchived { .. } | DbError::CheckoutUnavailable { .. }) => {
@@ -128,6 +157,90 @@ pub fn finish(tx: &Transaction<'_>, ended: &Turn, now: Timestamp) -> Result<(), 
         Err(error) => return Err(error),
     }
     Ok(())
+}
+
+/// Leaves the requested content in the child's queue and the child in the queue of the
+/// instance, claimed by whoever asked for it, as `entry` says.
+fn wait_for_slot(
+    tx: &Transaction<'_>,
+    (thread, parent): (ThreadId, ThreadId),
+    request: &SendNowRequest,
+    entry: Entry<'_>,
+    now: Timestamp,
+) -> Result<QueuedMessage, DbError> {
+    let queued = enqueue(tx, thread, &request.content, now)?;
+    if crate::turns::has_turns(tx, thread)? {
+        let claim = Some((request.owner, after(now, UNCLAIMED_LEASE)));
+        queue_entry_in(tx, (thread, parent), entry, claim, now)?;
+    }
+    Ok(queued)
+}
+
+/// The message a "Send now" left queued for a slot, if it did; once its turn opened, the message
+/// is gone from the queue, and what is given back is its content.
+fn queued_request(
+    tx: &Transaction<'_>,
+    thread: ThreadId,
+    request: &SendNowRequest,
+) -> Result<Option<QueuedMessage>, DbError> {
+    let found: Option<(Vec<u8>, i64)> = tx
+        .query_row(
+            "SELECT r.queued_id, t.finished_at FROM send_now_requests r
+             JOIN turns t ON t.id = r.turn_id
+             WHERE r.next_turn_id = ?1 AND r.queued_id IS NOT NULL",
+            [request.turn.as_bytes()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((id, ended)) = found else {
+        return Ok(None);
+    };
+    let id = QueuedId::from_bytes(&id)?;
+    let waiting = crate::queue::read_queue(tx, thread)?
+        .into_iter()
+        .map(|queued| queued.value)
+        .find(|queued| queued.id == id);
+    Ok(Some(waiting.unwrap_or_else(|| QueuedMessage {
+        id,
+        thread_id: thread,
+        seq: 0,
+        content: request.content.clone(),
+        created_at: Timestamp::from_millis(ended),
+    })))
+}
+
+/// Whether the turn's reservation lapsed: its process went down, and the slot it held with it.
+fn lease_lapsed(tx: &Transaction<'_>, turn: TurnId, now: Timestamp) -> bool {
+    !occupies_slot(tx, turn, now).unwrap_or(true)
+}
+
+/// Leaves the request waiting for a slot when it would open a native child's turn that the
+/// limits have no room for, or that would go before the children waiting (L122), as the first
+/// task still waiting does. Returns the message it queued.
+fn defer_for_slot(
+    tx: &Transaction<'_>,
+    (thread, request): (ThreadId, &SendNowRequest),
+    limits: Option<SubagentLimits>,
+    (expected, now): (MutationVersion, Timestamp),
+) -> Result<Option<QueuedMessage>, DbError> {
+    let Some(limits) = limits else {
+        return Ok(None);
+    };
+    let Some(parent) = crate::children::native_parent(tx, thread)? else {
+        return Ok(None);
+    };
+    let room = crate::turns::has_turns(tx, thread)?
+        && crate::children::running_subagents(tx, now)?.admits(parent, limits)
+        && !crate::subagent_queue::has_waiting(tx)?;
+    if room {
+        return Ok(None);
+    }
+    claim_version(tx, thread, expected, now)?;
+    let entry = Entry {
+        model: Some(&request.model),
+        ..Entry::default()
+    };
+    wait_for_slot(tx, (thread, parent), request, entry, now).map(Some)
 }
 
 impl Db {
@@ -140,17 +253,23 @@ impl Db {
         request: &SendNowRequest,
         expected: MutationVersion,
     ) -> Result<Option<Turn>, DbError> {
-        self.request_send_now_in_limits(thread, request, expected, None)
+        Ok(self
+            .request_send_now_in_limits(thread, request, expected, None)?
+            .and_then(|sent| match sent {
+                SendNow::Started(turn) => Some(*turn),
+                SendNow::Queued(_) => None,
+            }))
     }
 
-    /// Requests a handoff, enforcing the limits if this native child needs a new slot.
+    /// Requests a handoff in a thread that may be a native child: its replacement turn waits in
+    /// the queue for a slot of `limits` when it would need one that is not free (L119, L122).
     pub fn request_send_now_in_limits(
         &mut self,
         thread: ThreadId,
         request: &SendNowRequest,
         expected: MutationVersion,
-        limits: Option<crate::SubagentLimits>,
-    ) -> Result<Option<Turn>, DbError> {
+        limits: Option<SubagentLimits>,
+    ) -> Result<Option<SendNow>, DbError> {
         let request = &SendNowRequest {
             turn: request.turn,
             owner: request.owner,
@@ -158,8 +277,14 @@ impl Db {
             content: self.redacted(request.content.clone()),
         };
         self.write(|tx, clock| {
-            if let Some(turn) = find_turn(tx, request.turn)? {
-                return Ok(Some(turn));
+            let ready = |tx: &Transaction<'_>| -> Result<Option<SendNow>, DbError> {
+                if let Some(turn) = find_turn(tx, request.turn)? {
+                    return Ok(Some(SendNow::Started(Box::new(turn))));
+                }
+                Ok(queued_request(tx, thread, request)?.map(SendNow::Queued))
+            };
+            if let Some(sent) = ready(tx)? {
+                return Ok(Some(sent));
             }
             let current = load_thread(tx, thread)?;
             ensure_accepts_prompt(tx, &current)?;
@@ -170,14 +295,17 @@ impl Db {
             }
             let now = clock.now();
             let Some(open) = open_turn_id(tx, thread)? else {
-                crate::children::require_subagent_slot(tx, thread, limits, now)?;
+                if let Some(queued) =
+                    defer_for_slot(tx, (thread, request), limits, (expected, now))?
+                {
+                    return Ok(Some(SendNow::Queued(queued)));
+                }
                 claim_version(tx, thread, expected, now)?;
-                return open_requested(tx, thread, request, now).map(Some);
+                return open_requested(tx, thread, request, now)
+                    .map(|turn| Some(SendNow::Started(Box::new(turn))));
             };
-            if limits.is_some() && !occupies_slot(tx, open, now)? {
-                crate::children::require_subagent_slot(tx, thread, limits, now)?;
-            }
-            cancel_for_request(tx, (thread, open), request, expected, now)
+            cancel_for_request(tx, (thread, open), request, expected, now)?;
+            ready(tx)
         })
     }
 
@@ -227,7 +355,8 @@ fn deferred_request(tx: &Transaction<'_>, next: TurnId) -> Result<Option<TurnId>
     let ended: Option<Vec<u8>> = tx
         .query_row(
             "SELECT t.id FROM send_now_requests r JOIN turns t ON t.id = r.turn_id
-         WHERE r.next_turn_id = ?1 AND t.state IN ('completed', 'cancelled', 'failed')",
+         WHERE r.next_turn_id = ?1 AND r.queued_id IS NULL
+           AND t.state IN ('completed', 'cancelled', 'failed')",
             [next.as_bytes()],
             |row| row.get(0),
         )

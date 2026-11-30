@@ -18,7 +18,6 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 use trama_core::ThreadId;
-use trama_db::DbError;
 use trama_runtime::{
     Progress, Prompt, Runtime, RuntimeError, SPAWNING_PAUSED, SpawnRequest, Spawned,
 };
@@ -214,8 +213,42 @@ async fn the_total_counts_the_running_children_of_every_runtime_of_the_instance(
     open_gate(&scene, &gate, app, &[mine.thread, theirs.thread]).await;
 }
 
+/// The texts of the prompts in the thread's turns, turn by turn, without the runtime's notices.
+async fn prompts(runtime: &Runtime, thread: ThreadId) -> Vec<Vec<String>> {
+    let transcript = runtime.transcript(thread).await.unwrap();
+    transcript
+        .turns
+        .iter()
+        .map(|record| {
+            record
+                .messages
+                .iter()
+                .filter(|message| message.role == trama_core::Role::User)
+                .flat_map(|message| &message.content)
+                .filter_map(|block| match block {
+                    // The notices the runtime adds for the agent start with a tag.
+                    trama_core::ContentBlock::Text { text } if !text.starts_with('<') => {
+                        Some(text.clone())
+                    }
+                    _ => None,
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// The progress of the thread's row in the sidebar.
+async fn progress(scene: &Scene, thread: ThreadId) -> Progress {
+    rows(scene)
+        .await
+        .into_iter()
+        .find(|row| row.thread.id == thread)
+        .unwrap()
+        .progress
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn interactive_prompts_keep_the_first_task_and_share_slots_across_runtimes() {
+async fn prompts_edits_and_send_now_wait_queued_for_the_first_task_and_for_a_slot() {
     let (scene, gate) = gated(json!({ "subagents": { "max_total": 1 } })).await;
     let first = parent(&scene).await;
     let second = parent(&scene).await;
@@ -228,21 +261,21 @@ async fn interactive_prompts_keep_the_first_task_and_share_slots_across_runtimes
     let b = spawned(app, second, "interactive-b").await;
     assert!(b.queued);
 
-    let premature = run
-        .prompt_thread(b.thread, Prompt::text("Do not replace the task"))
-        .await;
-    assert!(matches!(
-        premature,
-        Err(RuntimeError::Db(DbError::SubagentTaskPending))
-    ));
-    let send_now = run
-        .send_now(b.thread, Prompt::text("Do not replace the task"))
-        .await;
-    assert!(matches!(
-        send_now,
-        Err(RuntimeError::Db(DbError::SubagentTaskPending))
-    ));
+    let prompted = run
+        .prompt_thread(b.thread, Prompt::text("Wait for the task."))
+        .await
+        .unwrap();
+    assert!(prompted.queued().is_some(), "the first task waits (L122)");
+    let sent_now = run
+        .send_now(b.thread, Prompt::text("Now, after the task."))
+        .await
+        .unwrap();
+    assert!(
+        sent_now.queued().is_some(),
+        "Send now waits for the first task too"
+    );
     assert!(waiting(app, b.thread).await);
+    assert_eq!(progress(&scene, b.thread).await, Progress::Queued);
 
     wait_until("A reaches the provider", async || {
         (!start_order(&scene, &["interactive-a"]).is_empty()).then_some(())
@@ -271,35 +304,46 @@ async fn interactive_prompts_keep_the_first_task_and_share_slots_across_runtimes
         .edit_message(
             a.thread,
             turns[0].messages[0].id,
-            Prompt::text("Edited task"),
+            Prompt::text("Edited task."),
         )
-        .await;
-    assert!(matches!(
-        edit,
-        Err(RuntimeError::Db(DbError::SubagentSlotsFull))
-    ));
+        .await
+        .unwrap();
+    assert!(edit.queued().is_some(), "the edit waits for a slot (L122)");
     let send_now = run
         .send_now(a.thread, Prompt::text("Task right now."))
-        .await;
-    assert!(matches!(
-        send_now,
-        Err(RuntimeError::Db(DbError::SubagentSlotsFull))
-    ));
+        .await
+        .unwrap();
+    assert!(send_now.queued().is_some(), "Send now waits for a slot");
+    assert!(
+        waiting(app, a.thread).await,
+        "the edit took the old turn away"
+    );
+    assert_eq!(progress(&scene, a.thread).await, Progress::Queued);
 
     scene.server.side(side, answer(CHILD_ANSWER));
-    wait_until("A resumes after B releases its slot", async || {
+    wait_until("A and B run what waited", async || {
         b_gate.notify_waiters();
-        let transcript = app.transcript(a.thread).await.ok()?;
-        transcript.turns.get(1)?.turn.state.is_final().then_some(())
+        let a_turns = app.transcript(a.thread).await.ok()?.turns;
+        let b_turns = app.transcript(b.thread).await.ok()?.turns;
+        let ended = |turns: &[trama_db::TurnRecord], count: usize| {
+            turns.len() == count && turns.iter().all(|record| record.turn.state.is_final())
+        };
+        (ended(&a_turns, 1) && ended(&b_turns, 1)).then_some(())
     })
     .await;
-    let transcript = app.transcript(b.thread).await.unwrap();
-    assert!(transcript.turns[0].messages.iter().any(|message| {
-        message.content.iter().any(|block| {
-            matches!(block, trama_core::ContentBlock::Text { text }
-            if text == "Task interactive-b.")
-        })
-    }));
+    assert_eq!(
+        prompts(app, a.thread).await,
+        [["Task follow-up.", "Edited task.", "Task right now."]]
+    );
+    assert_eq!(
+        prompts(app, b.thread).await,
+        [[
+            "Task interactive-b.",
+            "Wait for the task.",
+            "Now, after the task."
+        ]],
+        "the prompts that waited for the first task follow it"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -154,11 +154,12 @@ async fn execute(
     }
     // Running alone, the CLI still shows its open requests in the app, for the app to answer them
     // too (#138).
-    // A run that owns its runtime also resumes the native subagents a process that went down
-    // left (#189), and waits for them as for its own.
+    // A run that owns its runtime also resumes the native subagents of its thread that a process
+    // that went down left (#189, L121), and waits for them as for its own; the work of other
+    // threads stays for the app.
     let mut options = Options::default()
         .with_requests_to_app(true)
-        .with_subagent_recovery(true);
+        .with_descendant_subagent_recovery();
     if args.sandbox {
         options = options.with_setting(SANDBOX_SETTING, true);
     }
@@ -248,6 +249,7 @@ async fn wait_auxiliary(
     let requests = async {
         match engine {
             Engine::Own(runtime) => {
+                runtime.recover_subagents_of(thread);
                 runtime.wait_subagents().await;
                 tokio::join!(runtime.wait_titles(), runtime.wait_turn_summaries());
             }
@@ -349,9 +351,9 @@ async fn send(
     now: bool,
 ) -> Result<Sent, RuntimeError> {
     match engine {
-        Engine::Own(runtime) if now => runtime.send_now(thread, prompt).await.map(Sent::Started),
+        Engine::Own(runtime) if now => runtime.send_now(thread, prompt).await,
         Engine::Own(runtime) => runtime.prompt_thread(thread, prompt).await,
-        Engine::App(client) if now => client.send_now(thread, prompt).await.map(Sent::Started),
+        Engine::App(client) if now => client.send_now(thread, prompt).await,
         Engine::App(client) => client.prompt_thread(thread, prompt).await,
     }
 }

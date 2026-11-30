@@ -252,6 +252,8 @@ async fn sending_a_skill_now_expands_it_in_the_turn_that_replaces_the_open_one()
         .runtime
         .send_now(thread, Prompt::text("/deploy prod"))
         .await
+        .unwrap()
+        .started()
         .unwrap();
     let turn = handle.turn();
     finish(handle).await;

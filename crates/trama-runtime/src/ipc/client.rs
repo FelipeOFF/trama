@@ -254,23 +254,17 @@ impl Client {
     }
 
     /// Sends the prompt to the thread now, as [`crate::Runtime::send_now`] does.
-    pub async fn send_now(
-        &self,
-        thread: ThreadId,
-        prompt: Prompt,
-    ) -> Result<TurnHandle, RuntimeError> {
+    pub async fn send_now(&self, thread: ThreadId, prompt: Prompt) -> Result<Sent, RuntimeError> {
         let send = Send {
             thread,
             prompt,
             now: true,
         };
-        match self.call(method::THREAD_PROMPT, &send).await? {
-            SentWire::Started(started) => Ok(self.handle(started)),
-            SentWire::Queued(_) => Err(RuntimeError::App {
-                message: "the app queued a message it was asked to send now".to_owned(),
-                kind: ErrorKind::Failed,
-            }),
-        }
+        // A native child without a free slot queues the message (L119, L122).
+        Ok(match self.call(method::THREAD_PROMPT, &send).await? {
+            SentWire::Started(started) => Sent::Started(self.handle(started)),
+            SentWire::Queued(queued) => Sent::Queued(queued),
+        })
     }
 
     /// The app's answers to the requests this process publishes, until the connection ends

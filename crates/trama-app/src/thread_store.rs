@@ -1465,7 +1465,7 @@ impl ThreadStore {
             this.update(cx, |this, cx| {
                 this.edit = None;
                 match sent {
-                    Ok(Ok(handle)) => {
+                    Ok(Ok(Sent::Started(handle))) => {
                         let kept = this
                             .recorded
                             .iter()
@@ -1475,6 +1475,8 @@ impl ThreadStore {
                         this.live.clear();
                         this.follow(handle, edit.text, cx);
                     }
+                    // A native child waits for a slot for the edited turn (L122), "Queued".
+                    Ok(Ok(Sent::Queued(_))) => this.reload(cx),
                     Ok(Err(error)) => {
                         this.rejected.push(edit.text);
                         let stale = matches!(
@@ -1570,7 +1572,7 @@ impl ThreadStore {
                 let sent = host
                     .spawn(async move {
                         if submission.now {
-                            runtime.send_now(thread, prompt).await.map(Sent::Started)
+                            runtime.send_now(thread, prompt).await
                         } else {
                             runtime.prompt_thread(thread, prompt).await
                         }

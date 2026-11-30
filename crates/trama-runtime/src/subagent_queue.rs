@@ -95,9 +95,27 @@ impl crate::runtime::Inner {
 pub enum Watch {
     /// The children it queued, while they wait.
     Own,
+    /// The children it queued and, of what a process that went down left, only the descendants
+    /// of the threads it was told of, as a `trama run` (L121).
+    Descendants,
     /// Every child of the instance, for as long as the runtime lives: it also recovers what a
-    /// process that went down left.
+    /// process that went down left, as the app.
     Instance,
+}
+
+/// The children whose orphaned work a runtime may take over.
+enum Orphans {
+    All,
+    Of(HashSet<ThreadId>),
+}
+
+impl Orphans {
+    fn contains(&self, thread: ThreadId) -> bool {
+        match self {
+            Self::All => true,
+            Self::Of(threads) => threads.contains(&thread),
+        }
+    }
 }
 
 /// The first task of a child, ready to send.
@@ -119,6 +137,8 @@ pub struct Queue {
     admitting: tokio::sync::Mutex<()>,
     /// Whether a task admits the queue as slots open.
     driving: Arc<AtomicBool>,
+    /// The threads whose descendants a runtime that recovers only descendants takes over.
+    roots: Mutex<HashSet<ThreadId>>,
 }
 
 impl Queue {
@@ -179,8 +199,12 @@ impl Runtime {
             .run(|db| Ok((db.queued_native_stops()?, db.subagent_queue()?)))
             .await?;
         for (child, _) in stops {
+            // A child whose copy is being made takes the stop once its task is ready to start.
             let Some(model) = queued.iter().find_map(|waiting| {
-                let task = waiting.task.as_ref().filter(|_| waiting.child == child)?;
+                let task = waiting
+                    .task
+                    .as_ref()
+                    .filter(|_| waiting.child == child && !waiting.isolating)?;
                 Some(task.model.clone())
             }) else {
                 continue;
@@ -273,6 +297,13 @@ impl Runtime {
             if running.total() >= total {
                 return spawned;
             }
+            // A child nobody claims any more is this runtime's only within its watch (L121).
+            let orphans = self.orphans().await;
+            let queued: Vec<QueuedSubagent> = queued
+                .into_iter()
+                .filter(|waiting| waiting.owner.is_some() || orphans.contains(waiting.child))
+                .filter(|waiting| !waiting.isolating)
+                .collect();
             let limits = self.per_thread_limits(&queued).await;
             let Some(next) = next_admitted(
                 &queued,
@@ -420,7 +451,7 @@ impl Runtime {
                 tracing::warn!(%error, "the claim on the queued subthreads was not renewed");
             }
         }
-        let recovery = self.inner.subagent_watch == Watch::Instance;
+        let recovery = self.inner.subagent_watch != Watch::Own;
         if recovery && tending.due(Tick::Recover, timing.renew_every) {
             self.recover_and_admit().await;
         } else if !queued.is_empty() {
@@ -431,8 +462,48 @@ impl Runtime {
 
     /// Gives this runtime a chance to pick up recoverable work before the CLI decides to exit.
     pub(crate) async fn recover_before_waiting(&self) {
-        if self.inner.subagent_watch == Watch::Instance {
+        if self.inner.subagent_watch != Watch::Own {
             self.recover_and_admit().await;
+        }
+    }
+
+    /// Takes over the native subagents that descend from `thread` and that a process that went
+    /// down left, in a runtime that recovers only descendants (L121), as the thread of a
+    /// `trama run`; the app's runtime takes over every one already.
+    pub fn recover_subagents_of(&self, thread: ThreadId) {
+        self.inner
+            .subagent_queue
+            .roots
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(thread);
+        self.drive_subagents();
+    }
+
+    /// The children whose orphaned work this runtime may take over now.
+    async fn orphans(&self) -> Orphans {
+        let roots: Vec<ThreadId> = match self.inner.subagent_watch {
+            Watch::Instance => return Orphans::All,
+            Watch::Own => return Orphans::Of(HashSet::new()),
+            Watch::Descendants => self
+                .inner
+                .subagent_queue
+                .roots
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .copied()
+                .collect(),
+        };
+        if roots.is_empty() {
+            return Orphans::Of(HashSet::new());
+        }
+        match self.inner.db.run(move |db| db.descendants(&roots)).await {
+            Ok(threads) => Orphans::Of(threads),
+            Err(error) => {
+                tracing::warn!(%error, "the descendants of the run's threads were not read");
+                Orphans::Of(HashSet::new())
+            }
         }
     }
 
@@ -452,8 +523,9 @@ impl Runtime {
             .unwrap_or(false)
     }
 
-    /// Closes the turns of children whose process went down (H10), whose prompts left wait for a
-    /// slot, and delivers the reports such a process left pending, once each.
+    /// Ends as failed the children whose copy a process that went down was making (L120), closes
+    /// the turns of children whose process went down (H10), whose prompts left wait for a slot,
+    /// and delivers the reports such a process left pending, once each.
     async fn recover_subagents(&self) {
         let grace = self.inner.lease.ttl;
         let found = self
@@ -461,26 +533,44 @@ impl Runtime {
             .db
             .run(move |db| {
                 Ok((
+                    db.abandoned_isolations()?,
                     db.expired_native_turns()?,
                     db.undelivered_native_reports(grace)?,
                 ))
             })
             .await;
-        let (expired, undelivered) = match found {
+        let (abandoned, expired, undelivered) = match found {
             Ok(found) => found,
             Err(error) => {
                 tracing::warn!(%error, "the subthreads left by another process could not be read");
                 return;
             }
         };
-        for thread in expired {
+        let orphans = self.orphans().await;
+        // A half-made copy is not made again: the child ends failed, and its parent hears why.
+        for (child, model) in abandoned
+            .into_iter()
+            .filter(|(child, _)| orphans.contains(*child))
+        {
+            let reason = crate::subagents::ISOLATION_INTERRUPTED;
+            if let Some(turn) = self.record_start_failure(child, model, reason, true).await {
+                self.deliver_finished_subagent(turn).await;
+            }
+        }
+        for thread in expired
+            .into_iter()
+            .filter(|thread| orphans.contains(*thread))
+        {
             match self.close_expired_turn(thread).await {
                 Ok(Some(closed)) => crate::subagents::turn_ended(self, &closed).await,
                 Ok(None) => {}
                 Err(error) => tracing::warn!(%thread, %error, "the expired subthread turn stayed"),
             }
         }
-        for turn in undelivered {
+        for (turn, _) in undelivered
+            .into_iter()
+            .filter(|(_, child)| orphans.contains(*child))
+        {
             self.deliver_finished_subagent(turn).await;
         }
     }
@@ -512,12 +602,9 @@ impl Runtime {
         if next.owner.is_none() && !self.claim_orphan(child, next.previous).await {
             return Ok(Start::Full);
         }
-        if let Some(previous) = next.previous {
-            self.inner.native_started.add_resume(child);
-            return self.resume_subagent(child, parent, previous).await;
-        }
         let Some(task) = &next.task else {
-            return Ok(Start::Started);
+            self.inner.native_started.add_resume(child);
+            return self.resume_subagent(child, parent, next.previous).await;
         };
         let delegated = if let Some(delegated) = self.inner.subagent_queue.take(child) {
             delegated
@@ -620,7 +707,7 @@ impl Runtime {
         &self,
         child: ThreadId,
         parent: ThreadId,
-        previous: TurnId,
+        previous: Option<TurnId>,
     ) -> Result<Start, NotStarted> {
         match self.resume_subagent_turn(child, parent, previous).await {
             Ok(Some(handle)) => {
@@ -654,15 +741,16 @@ impl Runtime {
         let owner = self.inner.owner;
         let NotStarted { reason, opened } = not_started;
         self.inner.subagent_queue.take(child);
-        let failed = match (opened, next.previous, &next.task) {
-            (Some(turn), _, _) => {
+        let previous = next.previous;
+        let failed = match (opened, &next.task) {
+            (Some(turn), _) => {
                 let message = reason.clone();
                 self.inner
                     .db
                     .run(move |db| db.fail_opened_native_turn(turn, &message, !spawning))
                     .await
             }
-            (None, Some(previous), _) => {
+            (None, None) => {
                 let message = reason.clone();
                 self.inner
                     .db
@@ -671,14 +759,14 @@ impl Runtime {
                     })
                     .await
             }
-            (None, None, Some(task)) if !spawning => Ok(self
+            (None, Some(task)) if !spawning => Ok(self
                 .record_start_failure(child, task.model.clone(), &reason, true)
                 .await),
-            _ => Ok(None),
+            (None, Some(_)) => Ok(None),
         };
         match failed {
             Ok(Some(turn)) => {
-                if opened.is_some() || next.previous.is_some() {
+                if opened.is_some() || next.task.is_none() {
                     self.inner
                         .events
                         .send(InstanceEvent::ThreadChanged { thread: child });

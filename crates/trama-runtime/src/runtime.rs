@@ -9,10 +9,10 @@ use tokio::sync::mpsc;
 use trama_core::redaction::Source;
 use trama_core::{
     Availability, Checkout, CheckoutId, Clock, ContentBlock, LeaseOwnerId, MessageId, ModelRef,
-    ThreadId, Turn, TurnId, WorkspaceId, WorkspaceKind,
+    QueuedMessage, ThreadId, Turn, TurnId, WorkspaceId, WorkspaceKind,
 };
 use trama_db::{
-    Db, DbError, NativePrompt, NativeResume, Opened, SendNowRequest, Submitted,
+    Db, DbError, Edited, NativePrompt, NativeResume, Opened, SendNow, SendNowRequest, Submitted,
     WorkspaceAvailability,
 };
 
@@ -1296,11 +1296,11 @@ impl Runtime {
     ///
     /// O modelo é o pedido no prompt, o do último turno da thread ou o das settings (H17). Uma
     /// thread arquivada ou com o checkout indisponível recusa o prompt.
-    pub async fn send_now(
-        &self,
-        thread: ThreadId,
-        prompt: Prompt,
-    ) -> Result<TurnHandle, RuntimeError> {
+    ///
+    /// In a native child, the turn waits in the queue for a slot of the limits when it would
+    /// need one that is not free, or while the child's first task waits (L119, L122):
+    /// [`Sent::Queued`] says so, and the card and the sidebar show "Queued".
+    pub async fn send_now(&self, thread: ThreadId, prompt: Prompt) -> Result<Sent, RuntimeError> {
         let found = self.find(thread, false).await?;
         let redactions = refresh_redaction(&self.inner, found.checkout).await?;
         crate::redaction::CURRENT
@@ -1316,7 +1316,7 @@ impl Runtime {
         thread: ThreadId,
         prompt: Prompt,
         found: Found,
-    ) -> Result<TurnHandle, RuntimeError> {
+    ) -> Result<Sent, RuntimeError> {
         let requested = prompt.model().cloned();
         let mode = prompt.checkout();
         let content = prompt.into_content();
@@ -1370,10 +1370,44 @@ impl Runtime {
             model,
             content: with_notices(expanded.content, switch.notices),
         });
-        let turn = loop {
+        let sent = self
+            .await_send_now(thread, request, found.place.1.clone())
+            .await?;
+        let turn = match sent {
+            SendNow::Started(turn) => *turn,
+            // The child waits for a slot (L119, L122): its turn opens from the queue.
+            SendNow::Queued(queued) => {
+                return self
+                    .left_for_slot(thread, queued, (cited, checked), expanded.invocation)
+                    .await;
+            }
+        };
+        self.record_cited(turn.id, cited, checked).await?;
+        expanded.invocation.record(&self.inner, thread).await?;
+        self.first_isolation(
+            &turn,
+            (found.checkout, found.place.1.as_deref()),
+            named.as_deref(),
+            mode,
+            &events.0,
+        )
+        .await?;
+        self.sent(thread, turn.model.clone(), Some(&prepared));
+        Ok(Sent::Started(self.spawn_with(turn, prepared, events)))
+    }
+
+    /// Asks for the "Send now" until the turn under way ends and its replacement opens, or waits
+    /// in the queue for a slot (L119, L122).
+    async fn await_send_now(
+        &self,
+        thread: ThreadId,
+        request: Arc<SendNowRequest>,
+        root: Option<PathBuf>,
+    ) -> Result<SendNow, RuntimeError> {
+        loop {
             let request = Arc::clone(&request);
             let inner = Arc::clone(&self.inner);
-            let root = found.place.1.clone();
+            let root = root.clone();
             let ready = self
                 .inner
                 .db
@@ -1387,23 +1421,35 @@ impl Runtime {
                     )?))
                 })
                 .await??;
-            if let Some(turn) = ready {
-                break turn;
+            if let Some(sent) = ready {
+                return Ok(sent);
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
-        };
-        self.record_cited(turn.id, cited, checked).await?;
-        expanded.invocation.record(&self.inner, thread).await?;
-        self.first_isolation(
-            &turn,
-            (found.checkout, found.place.1.as_deref()),
-            named.as_deref(),
-            mode,
-            &events.0,
-        )
-        .await?;
-        self.sent(thread, turn.model.clone(), Some(&prepared));
-        Ok(self.spawn_with(turn, prepared, events))
+        }
+    }
+
+    /// Records what a prompt that waits in a native child's queue for a slot cites, and admits
+    /// the queue (L119, L122).
+    async fn left_for_slot(
+        &self,
+        thread: ThreadId,
+        queued: QueuedMessage,
+        (cited, checked): (Vec<environments::TurnEnvironment>, environments::Preflight),
+        invocation: skill_command::Invocation,
+    ) -> Result<Sent, RuntimeError> {
+        if !cited.is_empty() {
+            let id = queued.id;
+            self.inner
+                .db
+                .run(move |db| environments::record_queued(db, id, &cited, &checked.divergences))
+                .await?;
+        }
+        invocation.record(&self.inner, thread).await?;
+        self.inner
+            .events
+            .send(crate::InstanceEvent::ThreadChanged { thread });
+        self.drive_subagents();
+        Ok(Sent::Queued(queued))
     }
 
     /// Edits the person's message `message`, a prompt that opened a turn of the thread (L17): the
@@ -1416,13 +1462,14 @@ impl Runtime {
     /// [`DbError::EditWhileRunning`] (the app stops the turn first), a message that did not open a
     /// turn of the person with [`DbError::MessageNotEditable`], and a message that is gone with
     /// [`DbError::NotFound`]. The external agent's session, which saw the removed messages, gives
-    /// way to a new one.
+    /// way to a new one. In a native child with no free slot, the edited turn waits in the queue
+    /// for one (L122), and [`Sent::Queued`] says so.
     pub async fn edit_message(
         &self,
         thread: ThreadId,
         message: MessageId,
         prompt: Prompt,
-    ) -> Result<TurnHandle, RuntimeError> {
+    ) -> Result<Sent, RuntimeError> {
         let found = self.find(thread, false).await?;
         if found.open.is_some() {
             return Err(DbError::EditWhileRunning {
@@ -1445,7 +1492,7 @@ impl Runtime {
         message: MessageId,
         prompt: Prompt,
         found: Found,
-    ) -> Result<TurnHandle, RuntimeError> {
+    ) -> Result<Sent, RuntimeError> {
         let requested = prompt.model().cloned();
         let content = prompt.into_content();
         let events = mpsc::unbounded_channel();
@@ -1495,12 +1542,12 @@ impl Runtime {
         let edited = model.clone();
         let inner = Arc::clone(&self.inner);
         let root = found.place.1.clone();
-        let (turn, _) = self
+        let outcome = self
             .inner
             .db
             .write(thread, move |db, version| {
                 let limits = match native_limits(db, &inner, thread, root.as_deref())? {
-                    Ok(limits) => limits,
+                    Ok(limits) => limits.map(|limits| (limits, inner.owner)),
                     Err(error) => return Ok(Err(error)),
                 };
                 Ok(Ok(db.edit_message_in_limits(
@@ -1514,13 +1561,22 @@ impl Runtime {
             })
             .await??;
         self.inner.agents.forget_session(thread);
+        let turn = match outcome {
+            Edited::Started(started) => started.0,
+            // The child waits for a slot for the edited turn (L122).
+            Edited::Queued(queued) => {
+                return self
+                    .left_for_slot(thread, queued, (cited, checked), expanded.invocation)
+                    .await;
+            }
+        };
         self.inner
             .events
             .send(crate::InstanceEvent::ThreadChanged { thread });
         self.record_cited(turn.id, cited, checked).await?;
         expanded.invocation.record(&self.inner, thread).await?;
         self.sent(thread, turn.model.clone(), Some(&prepared));
-        Ok(self.spawn_with(turn, prepared, events))
+        Ok(Sent::Started(self.spawn_with(turn, prepared, events)))
     }
 
     /// A thread que vai receber um prompt: recusa a thread arquivada ou com o checkout
@@ -1636,7 +1692,7 @@ impl Runtime {
         &self,
         child: ThreadId,
         parent: ThreadId,
-        previous: TurnId,
+        previous: Option<TurnId>,
     ) -> Result<Option<TurnHandle>, (RuntimeError, Option<TurnId>)> {
         let found = self
             .find(child, false)
@@ -1782,7 +1838,6 @@ impl PromptWrite {
         let result = match prompt {
             NativePrompt::Submitted(submitted) => (submitted, None),
             NativePrompt::Deferred(prompt) => (Submitted::Queued(prompt), Some(child.parent)),
-            NativePrompt::FirstTaskPending => return Err(DbError::SubagentTaskPending),
         };
         Ok(Ok(result))
     }

@@ -41,6 +41,11 @@ ALTER TABLE turns ADD COLUMN native_start_failed INTEGER NOT NULL DEFAULT 0
 ALTER TABLE queued_messages ADD COLUMN native_report_pending INTEGER NOT NULL DEFAULT 0
     CHECK (native_report_pending IN (0, 1));
 
+-- A "Send now" whose replacement turn in a native child waits for a slot keeps the message it
+-- left queued (L119, L122), so whoever asked for it learns it is queued.
+ALTER TABLE send_now_requests ADD COLUMN queued_id BLOB
+    CHECK (queued_id IS NULL OR length(queued_id) = 16);
+
 -- The global queue of the native subagents (#189, L113): a child waiting for a slot of the limits
 -- (L104) waits in the database, not in the memory of the process that made it, so the app and
 -- each `trama run` of the instance admit from the same queue, and a child whose process went down

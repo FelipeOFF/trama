@@ -86,12 +86,6 @@ pub enum DbError {
     /// The thread has an open turn, so its messages cannot be edited; nothing was written.
     #[error("thread {thread} has an open turn, so its messages cannot be edited")]
     EditWhileRunning { thread: String },
-    /// An explicit restart needs a free slot of the native subagent limits.
-    #[error("os limites de subagentes estão ocupados")]
-    SubagentSlotsFull,
-    /// A queued native subagent must open its first turn with the task from its parent.
-    #[error("o subagente ainda está na fila para iniciar a tarefa delegada")]
-    SubagentTaskPending,
     /// Merge cannot fork a thread while it has an open turn.
     #[error("Wait for the current response to finish before running Merge.")]
     LandWhileRunning,

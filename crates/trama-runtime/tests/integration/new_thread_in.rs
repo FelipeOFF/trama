@@ -172,6 +172,8 @@ async fn in_local_the_first_turn_of_the_empty_thread_works_in_the_project() {
         .runtime
         .send_now(thread.id, Prompt::text("fix the parser"))
         .await
+        .unwrap()
+        .started()
         .unwrap();
     finish(handle).await;
 
@@ -195,6 +197,8 @@ async fn sending_now_the_first_prompt_also_isolates_the_empty_thread() {
         .runtime
         .send_now(thread.id, Prompt::text("fix the parser"))
         .await
+        .unwrap()
+        .started()
         .unwrap();
     finish(handle).await;
 
@@ -221,7 +225,12 @@ async fn a_send_prepared_while_the_thread_was_empty_cannot_isolate_a_later_turn(
         let sending = tokio::spawn(async move {
             let prompt = Prompt::text("follow up").with_checkout(CheckoutMode::Isolated);
             if send_now {
-                other.send_now(thread, prompt).await.unwrap()
+                other
+                    .send_now(thread, prompt)
+                    .await
+                    .unwrap()
+                    .started()
+                    .unwrap()
             } else {
                 other
                     .prompt_thread(thread, prompt)

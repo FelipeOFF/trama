@@ -98,6 +98,8 @@ async fn editing_a_message_removes_it_and_the_later_ones_and_opens_a_turn_with_t
             Prompt::text("Second, edited"),
         )
         .await
+        .unwrap()
+        .started()
         .unwrap();
     let (_, outcome) = finish(handle).await;
 
@@ -149,6 +151,8 @@ async fn editing_the_first_message_starts_the_conversation_over_after_tool_calls
         .runtime
         .edit_message(thread, prompt_of(&before, 0), Prompt::text("Say hi"))
         .await
+        .unwrap()
+        .started()
         .unwrap();
     finish(handle).await;
 
@@ -229,6 +233,8 @@ async fn only_a_prompt_that_opened_a_turn_can_be_edited_and_a_removed_one_is_gon
         .runtime
         .edit_message(thread, prompt_of(&before, 0), Prompt::text("Restart"))
         .await
+        .unwrap()
+        .started()
         .unwrap();
     finish(handle).await;
     let stale = env

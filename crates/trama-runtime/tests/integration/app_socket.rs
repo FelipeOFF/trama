@@ -257,7 +257,12 @@ async fn the_client_continues_the_last_thread_and_sends_now_through_the_owner() 
     };
     let (events, _) = finish(again).await;
     assert_eq!(texts(&events), "Again.");
-    let now = client.send_now(thread, Prompt::text("Now")).await.unwrap();
+    let now = client
+        .send_now(thread, Prompt::text("Now"))
+        .await
+        .unwrap()
+        .started()
+        .unwrap();
     let (events, outcome) = finish(now).await;
     assert_eq!(texts(&events), "Now.");
     assert_eq!(outcome.turn.thread_id, thread);

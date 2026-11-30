@@ -8,7 +8,7 @@ use crate::common::{env, model};
 
 use trama_core::external::SessionId;
 use trama_core::{ContentBlock, LeaseOwnerId, TurnState};
-use trama_db::{ChildKind, NativeResume, NativeTask, SubagentLimits, Submitted};
+use trama_db::{ChildKind, NativeResume, NativeTask, Progress, SubagentLimits, Submitted};
 
 const LIMITS: SubagentLimits = SubagentLimits {
     per_thread: 4,
@@ -153,15 +153,17 @@ fn a_subagent_thread_says_whether_it_started_and_whether_its_last_turn_was_stopp
             .unwrap()
             .state
     };
-    assert!(!state(queued.id).started);
-    assert!(!state(queued.id).stopped);
-    assert!(state(stopped.id).started);
-    assert!(state(stopped.id).stopped);
-    assert!(state(parent.id).started);
-    assert!(!state(parent.id).stopped);
-    let read = env.db.thread_state(stopped.id).unwrap();
-    assert!(read.started && read.stopped);
-    assert!(!env.db.thread_state(queued.id).unwrap().started);
+    assert_eq!(state(queued.id).progress, Progress::Queued);
+    assert_eq!(state(stopped.id).progress, Progress::Stopped);
+    assert_eq!(state(parent.id).progress, Progress::Started);
+    assert_eq!(
+        env.db.thread_state(stopped.id).unwrap().progress,
+        Progress::Stopped
+    );
+    assert_eq!(
+        env.db.thread_state(queued.id).unwrap().progress,
+        Progress::Queued
+    );
 }
 
 #[test]
@@ -278,7 +280,12 @@ fn a_follow_up_queued_after_the_last_round_reports_from_the_next_turn() {
     let version = env.version(&child);
     let NativeResume::Started(second) = env
         .db
-        .resume_queued_subagent((child.id, parent.id), first.id, (version, owner), LIMITS)
+        .resume_queued_subagent(
+            (child.id, parent.id),
+            Some(first.id),
+            (version, owner),
+            LIMITS,
+        )
         .unwrap()
     else {
         panic!("the follow-up takes the free slot");
@@ -380,6 +387,7 @@ fn the_migration_keeps_the_children_of_the_external_agent() {
              ALTER TABLE turns DROP COLUMN native_start_failed;
              DROP TABLE subagent_queue_parents;
              DROP TABLE subagent_queue;
+             ALTER TABLE send_now_requests DROP COLUMN queued_id;
              DELETE FROM schema_migrations WHERE version >= 61;
              PRAGMA user_version = 60;",
         )
@@ -530,13 +538,23 @@ fn a_native_task_report_waits_for_its_parents_slot_and_is_delivered_once() {
     let version = env.version(&parent);
     assert!(matches!(
         env.db
-            .resume_queued_subagent((parent.id, root.id), previous, (version, owner), paused)
+            .resume_queued_subagent(
+                (parent.id, root.id),
+                Some(previous),
+                (version, owner),
+                paused
+            )
             .unwrap(),
         NativeResume::Full
     ));
     let resumed = env
         .db
-        .resume_queued_subagent((parent.id, root.id), previous, (version, owner), LIMITS)
+        .resume_queued_subagent(
+            (parent.id, root.id),
+            Some(previous),
+            (version, owner),
+            LIMITS,
+        )
         .unwrap();
     let NativeResume::Started(turn) = resumed else {
         panic!("the report should have opened a turn");
@@ -545,7 +563,12 @@ fn a_native_task_report_waits_for_its_parents_slot_and_is_delivered_once() {
     let version = env.version(&parent);
     assert!(matches!(
         env.db
-            .resume_queued_subagent((parent.id, root.id), previous, (version, owner), LIMITS)
+            .resume_queued_subagent(
+                (parent.id, root.id),
+                Some(previous),
+                (version, owner),
+                LIMITS
+            )
             .unwrap(),
         NativeResume::Taken
     ));

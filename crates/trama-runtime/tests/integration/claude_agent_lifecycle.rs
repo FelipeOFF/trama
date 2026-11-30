@@ -266,6 +266,8 @@ async fn send_now_waits_for_agent_cancellation_and_preserves_its_last_updates() 
     )
     .await
     .unwrap()
+    .unwrap()
+    .started()
     .unwrap();
     let (_, completed) = finish(now).await;
     let (events, cancelled) = finish(old).await;

@@ -11,6 +11,7 @@
 //! served in `position` order, each with its oldest child first, and the admission of a child sends
 //! its parent and the parents before it, which did not fit, to the back (`rotate_left`).
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use rusqlite::{OptionalExtension, ToSql, Transaction, params};
@@ -41,6 +42,12 @@ pub struct QueuedSubagent {
     pub task: Option<QueuedTask>,
     /// For follow-up work, the turn that preceded this entry in the queue.
     pub previous: Option<TurnId>,
+    /// For follow-up work, the model its prompts asked for, as an edit of a message (L122);
+    /// `None` keeps the model of the child's last turn.
+    pub resume_model: Option<ModelRef>,
+    /// Whether the child's isolated checkout is still being made (L120): it is not admitted
+    /// until it is.
+    pub isolating: bool,
     /// The process that claims it, while the claim lasts.
     pub owner: Option<LeaseOwnerId>,
 }
@@ -63,6 +70,20 @@ pub struct QueuedTask {
 /// Who claims a child queued now, and until when; `None` leaves it to any process.
 pub type Claim = Option<(LeaseOwnerId, Timestamp)>;
 
+/// What a child waits in the queue with.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Entry<'a> {
+    /// The first task, or `None` to run the prompts of the child's own queue.
+    pub task: Option<&'a str>,
+    /// The model of the task or of the prompts; `None` keeps the model of the child's last turn.
+    pub model: Option<&'a ModelRef>,
+    /// Whether the child's isolated checkout is still being made (L120).
+    pub isolating: bool,
+    /// Whether it goes before every child waiting (L119), as the turn that replaces one stopped
+    /// by "Send now".
+    pub front: bool,
+}
+
 /// Queues `child` of `parent`, with its first task or for the prompts of its own queue. A child
 /// already queued keeps its place and its task; only a lapsed claim passes to `claim`.
 pub fn queue_in(
@@ -72,36 +93,110 @@ pub fn queue_in(
     claim: Claim,
     now: Timestamp,
 ) -> Result<(), DbError> {
+    let entry = Entry {
+        task: task.map(|(prompt, _)| prompt),
+        model: task.map(|(_, model)| model),
+        ..Entry::default()
+    };
+    queue_entry_in(tx, (child, parent), entry, claim, now)
+}
+
+/// Queues `child` of `parent` with `entry`, as [`queue_in`] does. A child queued already takes
+/// the model of a new entry for its prompts, and goes to the front with one that goes there.
+pub fn queue_entry_in(
+    tx: &Transaction<'_>,
+    (child, parent): (ThreadId, ThreadId),
+    entry: Entry<'_>,
+    claim: Claim,
+    now: Timestamp,
+) -> Result<(), DbError> {
     let (owner, expires_at) = match claim {
         Some((owner, expires_at)) => (Some(owner), expires_at),
         None => (None, now),
     };
+    let seq = if entry.front {
+        "(SELECT COALESCE(MIN(seq), 1) - 1 FROM subagent_queue)"
+    } else {
+        "(SELECT COALESCE(MAX(seq), 0) + 1 FROM subagent_queue)"
+    };
     tx.execute(
-        "INSERT INTO subagent_queue (thread_id, parent_thread_id, seq, task, provider_id,
-             model_id, model_effort, owner, owner_expires_at, queued_at)
-         VALUES (?1, ?2, (SELECT COALESCE(MAX(seq), 0) + 1 FROM subagent_queue),
-                 ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-         ON CONFLICT (thread_id) DO UPDATE
-             SET owner = excluded.owner, owner_expires_at = excluded.owner_expires_at
-             WHERE subagent_queue.owner IS NULL OR subagent_queue.owner_expires_at < ?9",
+        &format!(
+            "INSERT INTO subagent_queue (thread_id, parent_thread_id, seq, task, provider_id,
+                 model_id, model_effort, isolating, owner, owner_expires_at, queued_at)
+             VALUES (?1, ?2, {seq}, ?3, ?4, ?5, ?6, ?10, ?7, ?8, ?9)
+             ON CONFLICT (thread_id) DO UPDATE
+                 SET owner = excluded.owner, owner_expires_at = excluded.owner_expires_at
+                 WHERE subagent_queue.owner IS NULL OR subagent_queue.owner_expires_at < ?9"
+        ),
         params![
             child.as_bytes(),
             parent.as_bytes(),
-            task.map(|(prompt, _)| prompt),
-            task.map(|(_, model)| model.provider_id.as_str()),
-            task.map(|(_, model)| model.model_id.as_str()),
-            task.and_then(|(_, model)| model.effort.map(trama_core::Effort::as_str)),
+            entry.task,
+            entry.model.map(|model| model.provider_id.as_str()),
+            entry.model.map(|model| model.model_id.as_str()),
+            entry
+                .model
+                .and_then(|model| model.effort.map(trama_core::Effort::as_str)),
             owner.as_ref().map(LeaseOwnerId::as_bytes),
             expires_at.as_millis(),
-            now.as_millis()
+            now.as_millis(),
+            entry.isolating
         ],
     )?;
-    tx.execute(
-        "INSERT OR IGNORE INTO subagent_queue_parents (parent_thread_id, position)
-         VALUES (?1, (SELECT COALESCE(MAX(position), 0) + 1 FROM subagent_queue_parents))",
-        [parent.as_bytes()],
-    )?;
+    if entry.task.is_none()
+        && let Some(model) = entry.model
+    {
+        // The prompts that wait now ask for this model, as an edit does.
+        tx.execute(
+            "UPDATE subagent_queue SET provider_id = ?2, model_id = ?3, model_effort = ?4
+             WHERE thread_id = ?1 AND task IS NULL",
+            params![
+                child.as_bytes(),
+                model.provider_id,
+                model.model_id,
+                model.effort.map(trama_core::Effort::as_str)
+            ],
+        )?;
+    }
+    if entry.front {
+        tx.execute(
+            "UPDATE subagent_queue SET seq = (SELECT MIN(seq) - 1 FROM subagent_queue)
+             WHERE thread_id = ?1
+               AND seq > (SELECT MIN(seq) FROM subagent_queue WHERE thread_id <> ?1)",
+            [child.as_bytes()],
+        )?;
+        tx.execute(
+            "INSERT INTO subagent_queue_parents (parent_thread_id, position)
+             VALUES (?1, (SELECT COALESCE(MIN(position), 1) - 1 FROM subagent_queue_parents))
+             ON CONFLICT (parent_thread_id) DO UPDATE SET position = excluded.position",
+            [parent.as_bytes()],
+        )?;
+    } else {
+        tx.execute(
+            "INSERT OR IGNORE INTO subagent_queue_parents (parent_thread_id, position)
+             VALUES (?1, (SELECT COALESCE(MAX(position), 0) + 1 FROM subagent_queue_parents))",
+            [parent.as_bytes()],
+        )?;
+    }
     Ok(())
+}
+
+/// Queues the first task of a child whose isolated checkout is being made (L120), claimed by
+/// `claim`; it is admitted once [`Db::queue_native_task`] says the copy is ready.
+pub fn queue_isolating_in(
+    tx: &Transaction<'_>,
+    (child, parent): (ThreadId, ThreadId),
+    (prompt, model): (&str, &ModelRef),
+    (owner, expires_at): (LeaseOwnerId, Timestamp),
+    now: Timestamp,
+) -> Result<(), DbError> {
+    let entry = Entry {
+        task: Some(prompt),
+        model: Some(model),
+        isolating: true,
+        front: false,
+    };
+    queue_entry_in(tx, (child, parent), entry, Some((owner, expires_at)), now)
 }
 
 /// Queues a native child for the prompts of its own queue, claimed by the owner of the turn that
@@ -119,13 +214,46 @@ pub fn queue_resume_in(
     queue_in(tx, (child, parent), None, claim, now)
 }
 
-/// Whether any child is already waiting for a slot.
+/// The children waiting in the queue, as "Queued" (L104): for their first task or a later turn,
+/// and while their copy is made.
+pub fn queued_threads(tx: &Transaction<'_>) -> Result<HashSet<ThreadId>, DbError> {
+    let mut statement = tx.prepare("SELECT thread_id FROM subagent_queue")?;
+    let rows = statement.query_map([], |row| row.get::<_, Vec<u8>>(0))?;
+    rows.map(|id| Ok(ThreadId::from_bytes(&id?)?)).collect()
+}
+
+/// The model the prompts of a queued child asked for, when its entry has no task and names one.
+pub fn entry_model(tx: &Transaction<'_>, child: ThreadId) -> Result<Option<ModelRef>, DbError> {
+    let found: Option<(String, String, Option<String>)> = tx
+        .query_row(
+            "SELECT provider_id, model_id, model_effort FROM subagent_queue
+             WHERE thread_id = ?1 AND task IS NULL AND provider_id IS NOT NULL",
+            [child.as_bytes()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    found
+        .map(|(provider_id, model_id, effort)| {
+            Ok(ModelRef {
+                provider_id,
+                model_id,
+                effort: effort
+                    .as_deref()
+                    .map(|effort| parse("subagent_queue.model_effort", effort))
+                    .transpose()?,
+            })
+        })
+        .transpose()
+}
+
+/// Whether any child is already waiting for a slot; one whose copy is still being made does not
+/// wait for a slot yet.
 pub fn has_waiting(tx: &Transaction<'_>) -> Result<bool, DbError> {
-    Ok(
-        tx.query_row("SELECT EXISTS (SELECT 1 FROM subagent_queue)", [], |row| {
-            row.get(0)
-        })?,
-    )
+    Ok(tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM subagent_queue WHERE isolating = 0)",
+        [],
+        |row| row.get(0),
+    )?)
 }
 
 /// Whether this worker can take the queued work, if the entry is still present.
@@ -214,32 +342,37 @@ fn leave_if_empty(tx: &Transaction<'_>, parent: Vec<u8>) -> Result<bool, DbError
 }
 
 type QueuedRow = (
-    Vec<u8>,
-    Vec<u8>,
+    (Vec<u8>, Vec<u8>),
     Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<Vec<u8>>,
-    i64,
+    (Option<String>, Option<String>, Option<String>),
+    bool,
+    (Option<Vec<u8>>, i64),
     Option<Vec<u8>>,
 );
 
 fn queued(row: QueuedRow, now: Timestamp) -> Result<QueuedSubagent, DbError> {
-    let (child, parent, prompt, provider, model, effort, owner, expires_at, previous) = row;
-    let task = match (prompt, provider, model) {
-        (Some(prompt), Some(provider_id), Some(model_id)) => Some(QueuedTask {
-            prompt,
-            model: ModelRef {
-                provider_id,
-                model_id,
-                effort: effort
-                    .as_deref()
-                    .map(|effort| parse("subagent_queue.model_effort", effort))
-                    .transpose()?,
-            },
+    let (
+        (child, parent),
+        prompt,
+        (provider, model, effort),
+        isolating,
+        (owner, expires_at),
+        previous,
+    ) = row;
+    let model = match (provider, model) {
+        (Some(provider_id), Some(model_id)) => Some(ModelRef {
+            provider_id,
+            model_id,
+            effort: effort
+                .as_deref()
+                .map(|effort| parse("subagent_queue.model_effort", effort))
+                .transpose()?,
         }),
         _ => None,
+    };
+    let (task, resume_model) = match (prompt, model) {
+        (Some(prompt), Some(model)) => (Some(QueuedTask { prompt, model }), None),
+        (_, model) => (None, model),
     };
     let owner = match owner {
         Some(owner) if now.as_millis() <= expires_at => Some(LeaseOwnerId::from_bytes(&owner)?),
@@ -250,6 +383,8 @@ fn queued(row: QueuedRow, now: Timestamp) -> Result<QueuedSubagent, DbError> {
         parent: ThreadId::from_bytes(&parent)?,
         task,
         previous: previous.as_deref().map(TurnId::from_bytes).transpose()?,
+        resume_model,
+        isolating,
         owner,
     })
 }
@@ -271,6 +406,11 @@ impl Db {
                     id: child.to_string(),
                 })?;
             let now = clock.now();
+            // The copy of a child made with its task queued is ready now (L120).
+            tx.execute(
+                "UPDATE subagent_queue SET isolating = 0 WHERE thread_id = ?1",
+                [child.as_bytes()],
+            )?;
             queue_in(
                 tx,
                 (child, parent),
@@ -281,6 +421,17 @@ impl Db {
         })
     }
 
+    /// The children whose isolated checkout was being made by a process that went down (L120):
+    /// the claim on them lapsed while they were `isolating`. Each comes with its task's model.
+    pub fn abandoned_isolations(&self) -> Result<Vec<(ThreadId, ModelRef)>, DbError> {
+        Ok(self
+            .subagent_queue()?
+            .into_iter()
+            .filter(|waiting| waiting.isolating && waiting.owner.is_none())
+            .filter_map(|waiting| Some((waiting.child, waiting.task?.model)))
+            .collect())
+    }
+
     /// The children waiting for a slot, in the order the slots go to them: the parents in their
     /// turn, each with its oldest child first.
     pub fn subagent_queue(&self) -> Result<Vec<QueuedSubagent>, DbError> {
@@ -288,7 +439,7 @@ impl Db {
         self.read(|tx| {
             let mut statement = tx.prepare(
                 "SELECT q.thread_id, q.parent_thread_id, q.task, q.provider_id, q.model_id,
-                        q.model_effort, q.owner, q.owner_expires_at,
+                        q.model_effort, q.isolating, q.owner, q.owner_expires_at,
                         CASE WHEN q.task IS NULL THEN (
                             SELECT id FROM turns WHERE thread_id = q.thread_id
                             ORDER BY turn_index DESC LIMIT 1
@@ -299,15 +450,12 @@ impl Db {
             )?;
             let rows = statement.query_map([], |row| {
                 Ok((
-                    row.get(0)?,
-                    row.get(1)?,
+                    (row.get(0)?, row.get(1)?),
                     row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
+                    (row.get(3)?, row.get(4)?, row.get(5)?),
                     row.get(6)?,
-                    row.get(7)?,
-                    row.get(8)?,
+                    (row.get(7)?, row.get(8)?),
+                    row.get(9)?,
                 ))
             })?;
             rows.map(|row| queued(row?, now)).collect()
@@ -344,15 +492,7 @@ impl Db {
     ) -> Result<bool, DbError> {
         self.write(|tx, clock| {
             let now = clock.now();
-            let eligible = match previous {
-                Some(previous) => {
-                    crate::turns::can_resume_subagent(tx, child, (previous, owner), now)?
-                }
-                None => {
-                    can_admit(tx, child, owner, now)? == Some(true)
-                        && !crate::turns::has_turns(tx, child)?
-                }
-            };
+            let eligible = crate::turns::can_resume_subagent(tx, child, (previous, owner), now)?;
             if !eligible {
                 return Ok(false);
             }
@@ -410,7 +550,7 @@ impl Db {
     pub fn fail_queued_native_prompts(
         &mut self,
         child: ThreadId,
-        (previous, owner): (TurnId, LeaseOwnerId),
+        (previous, owner): (Option<TurnId>, LeaseOwnerId),
         reason: &str,
     ) -> Result<Option<TurnId>, DbError> {
         let failed = start_failure(self.redacted_text(reason));
@@ -419,6 +559,7 @@ impl Db {
             if !crate::turns::can_resume_subagent(tx, child, (previous, owner), now)? {
                 return Ok(None);
             }
+            let model = crate::turns::resume_model(tx, child, previous)?;
             drop_in(tx, child)?;
             let owed: bool = tx.query_row(
                 "SELECT EXISTS (SELECT 1 FROM queued_messages
@@ -426,10 +567,9 @@ impl Db {
                 [child.as_bytes()],
                 |row| row.get(0),
             )?;
-            if !owed {
+            let Some(model) = model.filter(|_| owed) else {
                 return Ok(None);
-            }
-            let model = load_turn(tx, previous)?.model;
+            };
             let version = load_thread(tx, child)?.mutation_version;
             claim_version(tx, child, version, now)?;
             let (queue, _) = crate::queue::take_queue(tx, child)?;
@@ -508,20 +648,55 @@ impl Db {
 
     /// The finished turns of native children whose report no process delivered `grace` after
     /// they ended, as the ones of a process that went down between the end and the delivery.
-    pub fn undelivered_native_reports(&self, grace: Duration) -> Result<Vec<TurnId>, DbError> {
+    /// Each comes with its child.
+    pub fn undelivered_native_reports(
+        &self,
+        grace: Duration,
+    ) -> Result<Vec<(TurnId, ThreadId)>, DbError> {
         let now = self.now();
         let grace = i64::try_from(grace.as_millis()).unwrap_or(i64::MAX);
         self.read(|tx| {
             let mut statement = tx.prepare(
-                "SELECT t.id FROM turns t JOIN thread_children c ON c.thread_id = t.thread_id
+                "SELECT t.id, t.thread_id FROM turns t
+                 JOIN thread_children c ON c.thread_id = t.thread_id
                  WHERE c.profile IS NOT NULL AND t.native_report_pending = 1
                    AND t.finished_at IS NOT NULL AND t.finished_at + ?2 < ?1
                  ORDER BY t.finished_at",
             )?;
             let rows = statement.query_map(params![now.as_millis(), grace], |row| {
-                row.get::<_, Vec<u8>>(0)
+                Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?))
             })?;
-            rows.map(|id| Ok(TurnId::from_bytes(&id?)?)).collect()
+            rows.map(|row| {
+                let (turn, child) = row?;
+                Ok((TurnId::from_bytes(&turn)?, ThreadId::from_bytes(&child)?))
+            })
+            .collect()
+        })
+    }
+
+    /// The threads that descend from `roots`, their children and the children of those, and so
+    /// on, without the roots themselves.
+    pub fn descendants(&self, roots: &[ThreadId]) -> Result<HashSet<ThreadId>, DbError> {
+        let seeds: Vec<&dyn ToSql> = roots
+            .iter()
+            .map(|root| root.as_bytes() as &dyn ToSql)
+            .collect();
+        self.read(|tx| {
+            let found: Vec<Vec<u8>> = crate::batch::select(
+                tx,
+                "WITH RECURSIVE down (id) AS (
+                     SELECT thread_id FROM thread_children WHERE parent_thread_id IN ({list})
+                     UNION
+                     SELECT c.thread_id FROM thread_children c JOIN down ON c.parent_thread_id = down.id
+                 ) SELECT id FROM down",
+                &[],
+                &seeds,
+                |row| row.get(0),
+            )?;
+            found
+                .iter()
+                .map(|id| Ok(ThreadId::from_bytes(id)?))
+                .collect()
         })
     }
 

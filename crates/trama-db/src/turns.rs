@@ -575,27 +575,24 @@ struct NativePromptWrite {
 
 impl NativePromptWrite {
     /// Leaves the prompt in the child's queue when it cannot open the child's turn now: the
-    /// child has no first turn yet, or a slot of the limits is not free for it, as when the
-    /// running children fill a limit or other children wait in the queue before it (L113). A
-    /// deferred prompt queues the child for a slot, claimed by `owner`.
+    /// child has no first turn yet, and the prompt waits for it (L122), or a slot of the limits
+    /// is not free for it, as when the running children fill a limit or other children wait in
+    /// the queue before it (L113). A deferred prompt queues the child for a slot, claimed by
+    /// `owner`.
     fn defer(
         &self,
         tx: &Transaction<'_>,
         parent: ThreadId,
         limits: SubagentLimits,
-        (agent_message, owner): (bool, LeaseOwnerId),
+        owner: LeaseOwnerId,
     ) -> Result<Option<NativePrompt>, DbError> {
         if open_turn_id(tx, self.thread)?.is_some() {
             return Ok(None);
         }
         if !has_turns(tx, self.thread)? {
-            return if agent_message {
-                Ok(Some(NativePrompt::Submitted(Submitted::Queued(
-                    self.enqueue(tx)?,
-                ))))
-            } else {
-                Ok(Some(NativePrompt::FirstTaskPending))
-            };
+            return Ok(Some(NativePrompt::Submitted(Submitted::Queued(
+                self.enqueue(tx)?,
+            ))));
         }
         if !crate::children::running_subagents(tx, self.now)?.admits(parent, limits)
             || crate::subagent_queue::has_waiting(tx)?
@@ -874,7 +871,6 @@ pub enum NativeTask {
 pub enum NativePrompt {
     Submitted(Submitted),
     Deferred(trama_core::QueuedMessage),
-    FirstTaskPending,
 }
 
 /// Whether a queued interactive prompt could take a subagent slot.
@@ -906,34 +902,50 @@ fn last_turn_id(tx: &Transaction<'_>, thread: ThreadId) -> Result<Option<TurnId>
     .map_err(DbError::from)
 }
 
-/// Tests whether the queued follow-up still follows the turn observed by this worker.
+/// Tests whether the queued follow-up still follows the turn observed by this worker, or, with
+/// no `previous`, the child still has no turn, as after an edit of its first prompt.
 pub fn can_resume_subagent(
     tx: &Transaction<'_>,
     thread: ThreadId,
-    (previous, owner): (TurnId, LeaseOwnerId),
+    (previous, owner): (Option<TurnId>, LeaseOwnerId),
     now: Timestamp,
 ) -> Result<bool, DbError> {
     Ok(
         crate::subagent_queue::can_admit(tx, thread, owner, now)? == Some(true)
             && open_turn_id(tx, thread)?.is_none()
-            && last_turn_id(tx, thread)? == Some(previous),
+            && last_turn_id(tx, thread)? == previous,
     )
+}
+
+/// The model of the turn the prompts waiting in a native child's queue open: the one their
+/// entry asked for, or the model of the child's last turn.
+pub fn resume_model(
+    tx: &Transaction<'_>,
+    thread: ThreadId,
+    previous: Option<TurnId>,
+) -> Result<Option<ModelRef>, DbError> {
+    if let Some(model) = crate::subagent_queue::entry_model(tx, thread)? {
+        return Ok(Some(model));
+    }
+    previous
+        .map(|previous| Ok(load_turn(tx, previous)?.model))
+        .transpose()
 }
 
 fn open_resumed_subagent(
     tx: &Transaction<'_>,
     thread: ThreadId,
-    previous: TurnId,
+    previous: Option<TurnId>,
     (expected, owner, now): (MutationVersion, LeaseOwnerId, Timestamp),
 ) -> Result<NativeResume, DbError> {
     ensure_accepts_prompt(tx, &load_thread(tx, thread)?)?;
+    let model = resume_model(tx, thread, previous)?;
     let cited = crate::turn_environments::queued_environments(tx, thread)?;
     let (queue, report) = take_queue(tx, thread)?;
     crate::subagent_queue::settle_in(tx, thread, !queue.is_empty())?;
-    if queue.is_empty() {
+    let Some(model) = model.filter(|_| !queue.is_empty()) else {
         return Ok(NativeResume::Taken);
-    }
-    let model = load_turn(tx, previous)?.model;
+    };
     claim_version(tx, thread, expected, now)?;
     let (turn, _) = open_turn_with(tx, thread, &model, &queue, now)?;
     if report {
@@ -1295,7 +1307,7 @@ impl Db {
                 report: sender == Some(parent),
                 now: clock.now(),
             };
-            if let Some(deferred) = input.defer(tx, parent, limits, (sender.is_some(), owner))? {
+            if let Some(deferred) = input.defer(tx, parent, limits, owner)? {
                 return Ok(deferred);
             }
             input.submit(tx, model, owner).map(NativePrompt::Submitted)
@@ -1306,7 +1318,7 @@ impl Db {
     pub fn resume_queued_subagent(
         &mut self,
         (thread, parent): (ThreadId, ThreadId),
-        previous: TurnId,
+        previous: Option<TurnId>,
         (expected, owner): (MutationVersion, LeaseOwnerId),
         limits: SubagentLimits,
     ) -> Result<NativeResume, DbError> {

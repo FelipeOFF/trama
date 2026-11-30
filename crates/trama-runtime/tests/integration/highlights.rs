@@ -227,6 +227,8 @@ async fn an_edit_takes_the_highlights_of_the_removed_messages_and_a_delete_takes
         .runtime
         .edit_message(thread, second_prompt, Prompt::text("Second, edited"))
         .await
+        .unwrap()
+        .started()
         .unwrap();
     finish(edited).await;
 

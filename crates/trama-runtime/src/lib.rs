@@ -309,9 +309,9 @@ pub use subagent_queue::{
     MAX_TOTAL_SETTING as SUBAGENT_MAX_TOTAL_SETTING, SPAWNING_PAUSED,
 };
 pub use subagents::{
-    AGENT_STOPPED, AUTOMATIC_POLICY, DELEGATION_SETTING, Delegation, NO_FINAL_MESSAGE,
-    NativeSubagent, ON_REQUEST_POLICY, SPAWN_SUBTHREAD, STOPPED_BY_USER, SpawnRequest, Spawned,
-    subagent_update,
+    AGENT_STOPPED, AUTOMATIC_POLICY, DELEGATION_SETTING, Delegation, ISOLATION_INTERRUPTED,
+    NO_FINAL_MESSAGE, NativeSubagent, ON_REQUEST_POLICY, SPAWN_SUBTHREAD, STOPPED_BY_USER,
+    SpawnRequest, Spawned, subagent_update,
 };
 pub use terminals::{
     AgentTerminal, AgentTerminalStatus, LocalPty, PtyChannels, PtyCommand, PtyHost, PtyInput,

@@ -64,6 +64,10 @@ result. Open the subthread to review its progress.";
 const DELEGATION_CHANGED: &str =
     "subagent delegation changed during this turn; retry the request in a new turn";
 
+/// Why a child whose copy a process that went down was making ends failed (L120).
+pub const ISOLATION_INTERRUPTED: &str = "the process that was making the isolated checkout of \
+the subthread stopped before the copy was ready";
+
 /// The tag of the report a child sends its parent.
 const COMPLETION_TAG: &str = "subagent-completion";
 
@@ -467,6 +471,7 @@ impl Runtime {
         let inner = Arc::clone(&self.inner);
         let title = request.title.clone();
         let (id, shared) = (profile.id.clone(), profile.shared());
+        let (task, chosen) = (request.prompt.clone(), model.0.clone());
         let (child, source) = self
             .inner
             .db
@@ -474,27 +479,38 @@ impl Runtime {
                 let mother = db.thread(parent)?;
                 let root = db.workspace_root(mother.workspace_id)?;
                 let automatic = crate::compaction::automatic_default(&inner, root.as_deref());
-                let source = if shared {
-                    None
-                } else {
-                    db.working_isolation(parent)?
-                };
-                let child = db.create_native_child(
-                    parent,
-                    &id,
-                    shared,
-                    title.as_deref(),
+                if shared {
+                    let child = db.create_native_child(
+                        parent,
+                        &id,
+                        true,
+                        title.as_deref(),
+                        version,
+                        automatic,
+                    )?;
+                    return Ok((child, None));
+                }
+                let source = db.working_isolation(parent)?;
+                // The task waits while the copy is made, so a process that goes down meanwhile
+                // leaves the child for the recovery to end (L120).
+                let child = db.create_isolating_native_child(
+                    (parent, &id, title.as_deref()),
+                    (&task, &chosen),
+                    (inner.owner, inner.lease.ttl),
                     version,
                     automatic,
                 )?;
-                Ok((child, source))
+                Ok((child, Some(source)))
             })
             .await?;
         self.inner.native_started.add(parent, child.id);
-        let isolated = if shared {
-            Ok(())
-        } else {
-            self.isolate_child(&child, source).await
+        let isolated = match source {
+            None => Ok(()),
+            Some(source) => {
+                // Keeps the claim on the child alive while the copy takes.
+                self.drive_subagents();
+                self.isolate_child(&child, source).await
+            }
         };
         let chosen = model.0.clone();
         let started = match isolated {

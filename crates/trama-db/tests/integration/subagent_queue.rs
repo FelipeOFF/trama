@@ -252,11 +252,14 @@ fn the_prompts_left_by_a_turn_of_a_process_that_went_down_wait_for_anyone() {
     assert_eq!((waiting[0].child, waiting[0].owner), (child, None));
     assert_eq!(env.db.undelivered_native_reports(TTL).unwrap(), []);
     env.clock.advance(31_000);
-    assert_eq!(env.db.undelivered_native_reports(TTL).unwrap(), [turn.id]);
+    assert_eq!(
+        env.db.undelivered_native_reports(TTL).unwrap(),
+        [(turn.id, child)]
+    );
     let version = env.db.thread(child).unwrap().mutation_version;
     let resumed = env
         .db
-        .resume_queued_subagent((child, parent.id), turn.id, (version, gone), LIMITS)
+        .resume_queued_subagent((child, parent.id), Some(turn.id), (version, gone), LIMITS)
         .unwrap();
     let NativeResume::Started(next) = resumed else {
         panic!("the free slot opens the follow-up: {resumed:?}");
@@ -316,7 +319,7 @@ fn prompts_that_cannot_start_end_in_a_failed_turn_that_reports() {
     );
     let failed = env
         .db
-        .fail_queued_native_prompts(child, (turn.id, owner), "still no model")
+        .fail_queued_native_prompts(child, (Some(turn.id), owner), "still no model")
         .unwrap()
         .unwrap();
 
@@ -333,7 +336,7 @@ fn prompts_that_cannot_start_end_in_a_failed_turn_that_reports() {
     assert!(env.db.subagent_queue().unwrap().is_empty());
     assert_eq!(
         env.db
-            .fail_queued_native_prompts(child, (turn.id, owner), "again")
+            .fail_queued_native_prompts(child, (Some(turn.id), owner), "again")
             .unwrap(),
         None
     );
@@ -382,4 +385,67 @@ fn deleting_the_parent_empties_its_queue() {
     env.db.delete_thread(parent.id).unwrap();
 
     assert!(env.db.subagent_queue().unwrap().is_empty());
+}
+
+#[test]
+fn a_send_now_left_by_a_lapsed_reservation_waits_at_the_front_of_the_queue() {
+    let mut env = env();
+    let (first, _) = env.streaming();
+    let (second, _) = env.streaming();
+    let (gone, app) = (LeaseOwnerId::new(), LeaseOwnerId::new());
+    let one = SubagentLimits {
+        per_thread: 1,
+        total: 1,
+    };
+    let stopped = child(&mut env, &first);
+    assert!(admit(&mut env, stopped, gone, one));
+    let request = trama_db::SendNowRequest {
+        turn: trama_core::TurnId::new(),
+        owner: app,
+        model: model(),
+        content: text("Do this instead."),
+    };
+    let version = env.db.thread(stopped).unwrap().mutation_version;
+    let pending = env
+        .db
+        .request_send_now_in_limits(stopped, &request, version, Some(one))
+        .unwrap();
+    assert_eq!(pending, None, "the live turn ends before its replacement");
+
+    // The process of the turn went down; another child took the only slot, and one more waits.
+    env.clock.advance(60_000);
+    let holder = child(&mut env, &second);
+    assert!(admit(&mut env, holder, app, one));
+    let waiting = child(&mut env, &second);
+    queue_task(&mut env, waiting, app);
+
+    let version = env.db.thread(stopped).unwrap().mutation_version;
+    let sent = env
+        .db
+        .request_send_now_in_limits(stopped, &request, version, Some(one))
+        .unwrap();
+
+    let Some(trama_db::SendNow::Queued(queued)) = sent else {
+        panic!("the replacement waits for a slot (L119): {sent:?}");
+    };
+    assert_eq!(queued.content, text("Do this instead."));
+    assert_eq!(env.db.open_turn(stopped).unwrap(), None);
+    assert_eq!(
+        order(&env),
+        [stopped, waiting],
+        "the replacement goes before the children waiting"
+    );
+    let entry = &env.db.subagent_queue().unwrap()[0];
+    assert_eq!(
+        (entry.owner, entry.resume_model.clone()),
+        (Some(app), Some(model()))
+    );
+    let again = env
+        .db
+        .request_send_now_in_limits(stopped, &request, version, Some(one))
+        .unwrap();
+    assert!(
+        matches!(again, Some(trama_db::SendNow::Queued(_))),
+        "asking again finds it queued"
+    );
 }

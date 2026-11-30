@@ -638,6 +638,8 @@ async fn send_now_waits_for_running_tools_and_gives_the_next_turn_their_cancella
             .await
             .unwrap()
             .unwrap()
+            .unwrap()
+            .started()
             .unwrap();
         finish(now).await;
         let (_, cancelled) = finish(old).await;

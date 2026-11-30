@@ -20,7 +20,7 @@ use trama_core::{
     ContentBlock, FixedClock, LeaseOwnerId, Role, StopReason, ThreadId, Timestamp, TurnState,
 };
 use trama_db::{Db, SubagentLimits};
-use trama_runtime::{Progress, Prompt, Runtime};
+use trama_runtime::{ISOLATION_INTERRUPTED, Progress, Prompt, Runtime};
 
 use crate::common::server::Piece;
 use crate::common::{PATIENCE, START, finish, wait_until};
@@ -171,6 +171,101 @@ async fn a_queued_child_of_a_runtime_that_went_down_is_admitted_by_another() {
     tokio::time::timeout(PATIENCE, revived.wait_subagents())
         .await
         .expect("the runtime that took the child over finished waiting");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_takes_over_only_the_orphans_that_descend_from_its_thread() {
+    let (scene, gate) = gated(json!({ "subagents": { "max_total": 1 } })).await;
+    let mine = parent(&scene).await;
+    let theirs = parent(&scene).await;
+    let app = &scene.env.runtime;
+    let holder = spawned(app, theirs, "holder").await;
+    started(app, holder.thread).await;
+    let gone = other(&scene).await;
+    let own_orphan = spawned(&gone, mine, "own").await;
+    let other_orphan = spawned(&gone, theirs, "other").await;
+    assert!(own_orphan.queued && other_orphan.queued);
+    drop(gone);
+    open_gate(&scene, &gate, app, &[holder.thread]).await;
+    settled(app, theirs).await;
+
+    scene.env.clock.advance(LAPSED);
+    let run = scene
+        .env
+        .other_runtime(&scene.server, |options| {
+            options.with_descendant_subagent_recovery()
+        })
+        .await;
+    run.recover_subagents_of(mine);
+    tokio::time::timeout(PATIENCE, run.wait_subagents())
+        .await
+        .expect("the run does not wait for another thread's work (L121)");
+
+    let ran = app.transcript(own_orphan.thread).await.unwrap();
+    assert_eq!(
+        ran.turns.len(),
+        1,
+        "the run takes over its own thread's orphan"
+    );
+    assert!(ran.turns[0].turn.state.is_final());
+    assert!(
+        waiting(app, other_orphan.thread).await,
+        "the orphan of another thread stays for the app"
+    );
+
+    let revived = recovering(&scene).await;
+    started(&revived, other_orphan.thread).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_child_whose_copy_was_being_made_when_its_process_went_down_ends_failed() {
+    let (scene, _gate) = gated(json!({})).await;
+    let mother = parent(&scene).await;
+    let app = &scene.env.runtime;
+    let model = app.transcript(mother).await.unwrap().turns[0]
+        .turn
+        .model
+        .clone();
+    let mut db = Db::open(&app.instance().database(), Arc::clone(&scene.env.clock)).unwrap();
+    let version = db.thread(mother).unwrap().mutation_version;
+    // The process made the child and queued its task, and went down while it copied the checkout.
+    let child = db
+        .create_isolating_native_child(
+            (mother, "worker", Some("Half made")),
+            ("Task of a copy never finished.", &model),
+            (LeaseOwnerId::new(), std::time::Duration::from_secs(30)),
+            version,
+            None,
+        )
+        .unwrap()
+        .id;
+    let row = rows(&scene).await;
+    let row = row.iter().find(|row| row.thread.id == child).unwrap();
+    assert_eq!(row.progress, Progress::Queued);
+
+    scene.server.side(side, answer(CHILD_ANSWER));
+    scene.env.clock.advance(LAPSED);
+    let revived = recovering(&scene).await;
+    tokio::time::timeout(PATIENCE, revived.wait_subagents())
+        .await
+        .expect("the recovery ends the child and wakes its parent");
+
+    let transcript = app.transcript(child).await.unwrap();
+    assert_eq!(transcript.turns.len(), 1, "the child does not run its task");
+    assert!(
+        matches!(&transcript.turns[0].turn.state, TurnState::Failed { message, .. }
+            if message == ISOLATION_INTERRUPTED),
+        "{:?}",
+        transcript.turns[0].turn.state
+    );
+    assert_eq!(
+        report_texts(app, mother).await,
+        [format!(
+            "<subagent-completion from=\"{child}\" status=\"failed\">\n{ISOLATION_INTERRUPTED}\n</subagent-completion>"
+        )],
+        "the parent hears why (L120)"
+    );
+    assert!(db.subagent_queue().unwrap().is_empty());
 }
 
 #[test]

@@ -208,6 +208,8 @@ fn an_edit_whose_prompt_changed_elsewhere_ends_with_the_reference_notice(cx: &mu
                 .edit_message(thread, first, trama_runtime::Prompt::text("Elsewhere"))
                 .await
                 .unwrap()
+                .started()
+                .unwrap()
         }))
         .unwrap();
     env.finish(handle);

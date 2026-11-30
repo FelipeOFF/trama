@@ -115,6 +115,10 @@ pub fn spawned_child(content: &str) -> Option<(ThreadId, bool)> {
 
 /// The card of a native subagent as its thread stands now (#184).
 pub const fn native_card_state(native: &trama_runtime::NativeSubagent) -> SubagentState {
+    // Every turn of the child that waits for a slot shows "Queued", not only the first.
+    if native.queued {
+        return SubagentState::Queued;
+    }
     match native.status {
         trama_core::ThreadStatus::Running => SubagentState::Running,
         trama_core::ThreadStatus::Failed => SubagentState::Failed,

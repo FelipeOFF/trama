@@ -292,6 +292,15 @@ impl Options {
         self
     }
 
+    /// Recovers only the native subagents that descend from the threads the runtime is told of
+    /// with [`crate::Runtime::recover_subagents_of`], as a `trama run` does (L121): it does not
+    /// take over, nor wait for, the work another thread's process left.
+    #[must_use]
+    pub const fn with_descendant_subagent_recovery(mut self) -> Self {
+        self.subagent_watch = crate::subagent_queue::Watch::Descendants;
+        self
+    }
+
     /// Keeps each request that waits for the person open until someone answers it, for any view
     /// of the runtime to answer through [`crate::Runtime::open_requests`], even after the turn's
     /// reader dropped it (#138), as the app does. Without it, a request the reader drops is

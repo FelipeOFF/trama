@@ -120,6 +120,7 @@ DROP TABLE turn_checkout_threads;
          ALTER TABLE turns DROP COLUMN native_start_failed;
          DROP TABLE subagent_queue_parents;
          DROP TABLE subagent_queue;
+         ALTER TABLE send_now_requests DROP COLUMN queued_id;
          DELETE FROM schema_migrations WHERE version > 21;
          PRAGMA user_version = 21;",
     )

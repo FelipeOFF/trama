@@ -238,6 +238,8 @@ fn an_edit_in_another_runtime_removes_the_highlights_of_the_deleted_messages(
     let handle = env
         .tokio
         .block_on(other.edit_message(thread, prompt, Prompt::text("How did the parser change?")))
+        .unwrap()
+        .started()
         .unwrap();
     env.finish(handle);
 

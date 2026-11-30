@@ -9,8 +9,8 @@ use std::collections::HashMap;
 use rusqlite::{OptionalExtension, Transaction, params};
 use trama_core::external::SessionId;
 use trama_core::{
-    CheckoutId, ChildLink, ModelRef, MutationVersion, Thread, ThreadId, ThreadStatus, Timestamp,
-    Turn, TurnId, TurnState, WorkspaceId,
+    CheckoutId, ChildLink, LeaseOwnerId, ModelRef, MutationVersion, Thread, ThreadId, ThreadStatus,
+    Timestamp, Turn, TurnId, TurnState, WorkspaceId,
 };
 
 use crate::threads::{LastTurn, claim_version, load_thread};
@@ -55,6 +55,8 @@ pub struct NativeSubagent {
     pub title: Option<String>,
     pub status: ThreadStatus,
     pub started: bool,
+    /// Whether it waits for a slot of the limits, for its first task or a later turn (L104).
+    pub queued: bool,
     pub stopped: bool,
 }
 
@@ -134,28 +136,6 @@ pub fn native_parent(tx: &Transaction<'_>, thread: ThreadId) -> Result<Option<Th
     .map_err(DbError::from)
 }
 
-/// Checks a new turn for a native child, for operations that require a turn immediately.
-pub fn require_subagent_slot(
-    tx: &Transaction<'_>,
-    thread: ThreadId,
-    limits: Option<SubagentLimits>,
-    now: Timestamp,
-) -> Result<(), DbError> {
-    let Some(limits) = limits else {
-        return Ok(());
-    };
-    let Some(parent) = native_parent(tx, thread)? else {
-        return Ok(());
-    };
-    if !crate::turns::has_turns(tx, thread)? {
-        return Err(DbError::SubagentTaskPending);
-    }
-    if !running_subagents(tx, now)?.admits(parent, limits) {
-        return Err(DbError::SubagentSlotsFull);
-    }
-    Ok(())
-}
-
 /// The thread whose checkout supplies the working tree, through any chain of shared subagents.
 pub fn checkout_owner(tx: &Transaction<'_>, thread: ThreadId) -> Result<ThreadId, DbError> {
     let id: Vec<u8> = tx.query_row(
@@ -205,6 +185,52 @@ pub fn shared_checkout_working(
         .map(|row| Ok(ThreadId::from_bytes(&row?)?))
         .collect::<Result<Vec<_>, DbError>>()?;
     crate::open_turns::any_working(tx, &threads, now)
+}
+
+/// The thread of a native subagent to create.
+struct NewNativeChild<'a> {
+    parent: ThreadId,
+    profile: &'a str,
+    shared: bool,
+    title: Option<&'a str>,
+}
+
+impl NewNativeChild<'_> {
+    fn insert(
+        &self,
+        tx: &Transaction<'_>,
+        (expected, now): (MutationVersion, Timestamp),
+        automatic: Option<bool>,
+    ) -> Result<Thread, DbError> {
+        let mother = load_thread(tx, self.parent)?;
+        claim_version(tx, self.parent, expected, now)?;
+        let id = ThreadId::new();
+        tx.execute(
+            "INSERT INTO threads (id, workspace_id, checkout_id, title, archived,
+             mutation_version, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, 0, 0, ?5, ?5)",
+            params![
+                id.as_bytes(),
+                mother.workspace_id.as_bytes(),
+                mother.checkout_id.as_bytes(),
+                self.title,
+                now.as_millis()
+            ],
+        )?;
+        tx.execute(
+            "INSERT INTO thread_children
+                 (thread_id, parent_thread_id, profile, shared_checkout, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                id.as_bytes(),
+                self.parent.as_bytes(),
+                self.profile,
+                self.shared,
+                now.as_millis()
+            ],
+        )?;
+        crate::compaction_modes::store_automatic_default(tx, id, automatic)?;
+        load_thread(tx, id)
+    }
 }
 
 impl Db {
@@ -346,35 +372,46 @@ impl Db {
         automatic: Option<bool>,
     ) -> Result<Thread, DbError> {
         self.write(|tx, clock| {
+            let child = NewNativeChild {
+                parent,
+                profile,
+                shared,
+                title,
+            };
+            child.insert(tx, (expected, clock.now()), automatic)
+        })
+    }
+
+    /// Creates the thread of a native subagent whose isolated checkout is still to be made
+    /// (L120): the child and its first task, queued as `isolating` and claimed by `owner` for
+    /// `ttl`, in one write, so a process that goes down while it makes the copy leaves the child
+    /// for the recovery to end as failed, not waiting for ever.
+    pub fn create_isolating_native_child(
+        &mut self,
+        (parent, profile, title): (ThreadId, &str, Option<&str>),
+        (prompt, model): (&str, &ModelRef),
+        (owner, ttl): (LeaseOwnerId, std::time::Duration),
+        expected: MutationVersion,
+        automatic: Option<bool>,
+    ) -> Result<Thread, DbError> {
+        let prompt = self.redacted_text(prompt);
+        self.write(|tx, clock| {
             let now = clock.now();
-            let mother = load_thread(tx, parent)?;
-            claim_version(tx, parent, expected, now)?;
-            let id = ThreadId::new();
-            tx.execute(
-                "INSERT INTO threads (id, workspace_id, checkout_id, title, archived,
-                 mutation_version, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, 0, 0, ?5, ?5)",
-                params![
-                    id.as_bytes(),
-                    mother.workspace_id.as_bytes(),
-                    mother.checkout_id.as_bytes(),
-                    title,
-                    now.as_millis()
-                ],
+            let new = NewNativeChild {
+                parent,
+                profile,
+                shared: false,
+                title,
+            };
+            let child = new.insert(tx, (expected, now), automatic)?;
+            crate::subagent_queue::queue_isolating_in(
+                tx,
+                (child.id, parent),
+                (&prompt, model),
+                (owner, crate::leases::after(now, ttl)),
+                now,
             )?;
-            tx.execute(
-                "INSERT INTO thread_children
-                     (thread_id, parent_thread_id, profile, shared_checkout, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![
-                    id.as_bytes(),
-                    parent.as_bytes(),
-                    profile,
-                    shared,
-                    now.as_millis()
-                ],
-            )?;
-            crate::compaction_modes::store_automatic_default(tx, id, automatic)?;
-            load_thread(tx, id)
+            Ok(child)
         })
     }
 
@@ -453,6 +490,7 @@ impl Db {
                     Ok::<_, DbError>((turn.thread()?, LastTurn::of(Some(&turn))?))
                 })
                 .collect::<Result<_, _>>()?;
+            let queued = crate::subagent_queue::queued_threads(tx)?;
             let mut children = tx.prepare(
                 "SELECT t.id, t.title FROM thread_children c JOIN threads t ON t.id = c.thread_id
                  WHERE c.parent_thread_id = ?1 AND c.profile IS NOT NULL
@@ -472,6 +510,7 @@ impl Db {
                         title,
                         status: state.status,
                         started: state.started,
+                        queued: queued.contains(&thread),
                         stopped: state.stopped,
                     })
                 })

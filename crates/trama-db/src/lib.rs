@@ -71,6 +71,7 @@ pub use compaction::{
 };
 pub use compaction_modes::{CompactionMode, CompactionModes};
 pub use db::{ConnectionSettings, DatabaseInfo, Db};
+pub use edit_message::{EditLimits, Edited};
 pub use environments::EnvironmentState;
 pub use error::DbError;
 pub use external_edits::{
@@ -91,14 +92,14 @@ pub use migrate::{MIGRATIONS, Migration, SCHEMA_VERSION};
 pub use mounts::{MountAvailability, MountUnavailable};
 pub use open_turns::{CheckoutThread, LiveTurn};
 pub use repositories::{ListedRepository, ThreadScope};
-pub use send_now::SendNowRequest;
+pub use send_now::{SendNow, SendNowRequest};
 pub use skill_invocations::SkillInvocation;
 pub use subagent_queue::{QueuedSubagent, QueuedTask};
 pub use sync::{SyncWarning, Synced};
 pub use tags::{TagNameRefusal, ThreadTags};
 pub use thread_marks::{Marks as ThreadMarks, ThreadOrder};
 pub use thread_settings::AcceptedSettings;
-pub use threads::{ListedThread, ThreadState};
+pub use threads::{ListedThread, Progress, ThreadState};
 pub use tool_outputs::RetainedOutput;
 pub use trama_sync::{Heads, PackError, PostponeReason};
 pub use trees::{FileContent, TimelineFile};

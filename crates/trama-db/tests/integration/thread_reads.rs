@@ -68,6 +68,7 @@ fn the_upgrade_counts_the_threads_that_exist_as_read() {
          ALTER TABLE turns DROP COLUMN native_start_failed;
          DROP TABLE subagent_queue_parents;
          DROP TABLE subagent_queue;
+         ALTER TABLE send_now_requests DROP COLUMN queued_id;
          DELETE FROM schema_migrations WHERE version > 35;
          PRAGMA user_version = 35;",
     )
