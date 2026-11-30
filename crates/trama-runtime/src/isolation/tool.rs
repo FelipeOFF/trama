@@ -39,11 +39,13 @@ pub struct ConfirmationPrompt {
     english_question: Option<String>,
     /// The answer the request still waits for: `false` when the last clone leaves without one.
     reply: Arc<Waiting<bool>>,
-    /// Fires on the answer, for the runtime that keeps the request open (#138).
-    settled: trama_llm::CancellationToken,
 }
 
 impl ConfirmationPrompt {
+    pub(crate) fn identity(&self) -> usize {
+        Arc::as_ptr(&self.reply).addr()
+    }
+
     /// Um pedido da tool `tool`, e onde chega a resposta: `false` quando o último clone sai de cena
     /// sem resposta.
     pub fn new(tool: &str, question: String) -> (Self, oneshot::Receiver<bool>) {
@@ -53,7 +55,6 @@ impl ConfirmationPrompt {
             question,
             english_question: None,
             reply: Arc::new(Waiting::here(sender, || false)),
-            settled: trama_llm::CancellationToken::new(),
         };
         (prompt, receiver)
     }
@@ -90,7 +91,6 @@ impl ConfirmationPrompt {
                 |allow| Answer::Confirmation { allow },
                 || false,
             )),
-            settled: trama_llm::CancellationToken::new(),
         }
     }
 
@@ -101,16 +101,43 @@ impl ConfirmationPrompt {
 
     /// Responde: `true` deixa a tool rodar. Devolve se o pedido ainda esperava a resposta.
     pub fn answer(&self, allow: bool) -> bool {
-        let sent = self.reply.send(allow);
-        if sent {
-            self.settled.cancel();
-        }
-        sent
+        self.reply.send(allow)
     }
 
-    /// What fires when the request gets its answer, from any clone.
+    /// What fires when the request gets its answer, from any clone, or no clone is left.
     pub(crate) fn answered(&self) -> trama_llm::CancellationToken {
-        self.settled.clone()
+        self.reply.settled()
+    }
+
+    /// A handle that does not keep the request open (#138).
+    pub(crate) fn downgrade(&self) -> WeakConfirmation {
+        WeakConfirmation {
+            tool: self.tool.clone(),
+            question: self.question.clone(),
+            english_question: self.english_question.clone(),
+            reply: Arc::downgrade(&self.reply),
+        }
+    }
+}
+
+/// A confirmation that the handle does not keep open: it answers while some prompt of the
+/// request lives (#138).
+#[derive(Debug, Clone)]
+pub struct WeakConfirmation {
+    tool: String,
+    question: String,
+    english_question: Option<String>,
+    reply: std::sync::Weak<Waiting<bool>>,
+}
+
+impl WeakConfirmation {
+    pub(crate) fn upgrade(&self) -> Option<ConfirmationPrompt> {
+        Some(ConfirmationPrompt {
+            tool: self.tool.clone(),
+            question: self.question.clone(),
+            english_question: self.english_question.clone(),
+            reply: self.reply.upgrade()?,
+        })
     }
 }
 

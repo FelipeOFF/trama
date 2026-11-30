@@ -805,3 +805,17 @@ async fn the_sandbox_writes_in_package_stores_but_not_in_package_manager_code() 
         assert!(!home.join(code).exists(), "{code}");
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_turn_records_how_long_each_command_ran() {
+    let mut session = Session::new().await;
+
+    session
+        .call("terminal", json!({ "command": "sleep 0.2" }))
+        .await;
+
+    let thread = session.thread.unwrap();
+    let transcript = session.env.runtime.transcript(thread).await.unwrap();
+    let ran = transcript.turns[0].tool_durations["toolu_1"];
+    assert!(ran >= 200, "the command ran for {ran}ms");
+}

@@ -38,7 +38,7 @@ impl Db {
         session: &SessionId,
         expected: MutationVersion,
     ) -> Result<Thread, DbError> {
-        self.ensure_child_thread(parent, session, expected)
+        self.ensure_child_thread(parent, session, expected, None)
             .map(|(thread, _)| thread)
     }
 
@@ -48,6 +48,7 @@ impl Db {
         parent: ThreadId,
         session: &SessionId,
         expected: MutationVersion,
+        automatic: Option<bool>,
     ) -> Result<(Thread, bool), DbError> {
         self.write(|tx, clock| {
             if let Some(child) = find_child(tx, parent, session)? {
@@ -77,6 +78,7 @@ impl Db {
                     now.as_millis()
                 ],
             )?;
+            crate::compaction_modes::store_automatic_default(tx, id, automatic)?;
             Ok((load_thread(tx, id)?, true))
         })
     }
@@ -120,6 +122,32 @@ impl Db {
             .map(|parent| ThreadId::from_bytes(&parent))
             .transpose()
             .map_err(DbError::from)
+        })
+    }
+
+    /// The child thread of the subagent `session` below `parent`, if it exists (#169).
+    pub fn subagent_thread(
+        &self,
+        parent: ThreadId,
+        session: &SessionId,
+    ) -> Result<Option<ThreadId>, DbError> {
+        self.read(|tx| find_child(tx, parent, session))
+    }
+
+    /// The parent of a subagent's thread and the subagent's session (#169).
+    pub fn subagent_session(
+        &self,
+        thread: ThreadId,
+    ) -> Result<Option<(ThreadId, SessionId)>, DbError> {
+        self.read(|tx| {
+            tx.query_row(
+                "SELECT parent_thread_id, session_id FROM thread_children WHERE thread_id = ?1",
+                [thread.as_bytes()],
+                |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()?
+            .map(|(parent, session)| Ok((ThreadId::from_bytes(&parent)?, SessionId::new(session))))
+            .transpose()
         })
     }
 

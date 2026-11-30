@@ -623,3 +623,40 @@ fn the_built_in_skill_lands_only_once_the_pull_request_is_merged_into_the_target
         "the skill merges the pull request itself (L60)"
     );
 }
+
+#[test]
+fn a_built_in_skill_joins_the_catalog_in_name_order_and_takes_the_place_of_its_name() {
+    let fixture = Fixture::new();
+    let skills = fixture.project().join(".trama/skills");
+    Fixture::skill(&skills, "zebra", "---\ndescription: Zebra.\n---\nBody");
+    Fixture::skill(
+        &skills,
+        "guide",
+        "---\ndescription: The project's guide.\n---\nOld",
+    );
+    let mut catalog = Catalog::load(
+        &[SkillDirectory::Project(PathBuf::from(".trama/skills"))],
+        &[fixture.project().as_path()],
+    );
+
+    catalog.add_builtin(builtin_skill(
+        "guide",
+        "---\ndescription: How to use the app.\nuser-invocable: false\n---\nNew",
+    ));
+
+    let names: Vec<&str> = catalog
+        .skills()
+        .iter()
+        .map(|skill| skill.name.as_str())
+        .collect();
+    assert_eq!(names, ["guide", "zebra"]);
+    let guide = catalog.get("guide").unwrap();
+    assert_eq!(guide.source, SkillSource::Builtin);
+    assert_eq!(guide.body, "New");
+    assert!(guide.model_invocable);
+    assert!(!guide.user_invocable);
+    let listing = catalog.listing(10_000, &HashMap::new()).unwrap();
+    assert!(listing.contains(
+        "<name>guide</name>\n<description>How to use the app.</description>\n<source>builtin</source>"
+    ));
+}

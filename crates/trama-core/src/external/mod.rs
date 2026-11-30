@@ -394,6 +394,8 @@ impl Subagent {
 pub enum SessionState {
     Running,
     Idle,
+    Stopped,
+    Failed,
     /// Esperando uma resposta da pessoa, como uma permissão.
     RequiresAction,
     Unknown,

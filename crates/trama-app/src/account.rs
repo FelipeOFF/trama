@@ -4,6 +4,10 @@
 use std::path::Path;
 use std::process::Command;
 
+use ui::prelude::*;
+
+use crate::style::{self, color};
+
 /// The name shown when `git config` has none.
 pub const FALLBACK_NAME: &str = "Local User";
 /// The note on the disabled "Sign In" while there is no account.
@@ -13,6 +17,10 @@ pub const SIGN_IN_NOTE: &str = "Available with Trama VIP";
 pub trait AccountProvider: std::fmt::Debug {
     /// The name shown in the sidebar footer.
     fn display_name(&self) -> String;
+
+    /// The `@handle` of the account, below the name in the account menu. Without an account,
+    /// there is none.
+    fn handle(&self) -> Option<String>;
 
     /// Whether the person can sign in. Without an account server, nobody can.
     fn can_sign_in(&self) -> bool;
@@ -35,6 +43,26 @@ pub fn initials(name: &str) -> String {
         [head, .., last] => first(head).into_iter().chain(first(last)).collect(),
     };
     letters.to_uppercase()
+}
+
+/// The local account's initials, as shown in the sidebar and message metadata.
+pub(crate) fn initials_avatar(name: &str, selector: &'static str) -> Div {
+    let letters = initials(name);
+    let debug = format!("{selector}-{letters}");
+    div()
+        .debug_selector(move || debug)
+        .size(px(18.))
+        .flex_none()
+        .rounded_full()
+        .bg(color(style::ELEMENT_BACKGROUND))
+        .border_1()
+        .border_color(color(style::BORDER))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(8.))
+        .text_color(color(style::TEXT_MUTED))
+        .child(letters)
 }
 
 /// The app without an account: the local person, named by `git config user.name`.
@@ -69,6 +97,10 @@ impl LocalAccount {
 impl AccountProvider for LocalAccount {
     fn display_name(&self) -> String {
         self.name.clone()
+    }
+
+    fn handle(&self) -> Option<String> {
+        None
     }
 
     fn can_sign_in(&self) -> bool {

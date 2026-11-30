@@ -13,6 +13,7 @@ use crate::common;
 use common::anthropic::{message_end, message_start, text_block};
 use common::{Env, Piece, Reply, TestServer, finish, heard as until};
 use tokio::sync::Notify;
+use tokio::sync::broadcast::error::TryRecvError;
 use trama_core::{MergeIndicator, ThreadId};
 use trama_runtime::{InstanceEvent, Prompt, Runtime, ThreadSummary};
 
@@ -110,6 +111,73 @@ async fn a_thread_marked_unread_stays_unread_until_the_person_opens_it() {
     env.runtime.mark_thread_seen(empty, None).await.unwrap();
     assert!(!summary(&env.runtime, thread).await.unread);
     assert!(!summary(&env.runtime, empty).await.unread);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_actions_of_a_list_mark_or_unpin_its_threads_in_one_write() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let mut threads = Vec::new();
+    for _ in 0..3 {
+        let thread = env
+            .runtime
+            .create_thread_without_project()
+            .await
+            .unwrap()
+            .id;
+        env.runtime.mark_thread_opened(thread).await.unwrap();
+        env.runtime.set_thread_pinned(thread, true).await.unwrap();
+        threads.push(thread);
+    }
+    let (listed, kept) = (threads[..2].to_vec(), threads[2]);
+    let mut events = env.runtime.subscribe();
+
+    // "Mark All as Unread" of a project, as the reference's section actions.
+    env.runtime
+        .mark_threads_unread(vec![listed[0], listed[1], listed[0]])
+        .await
+        .unwrap();
+    for thread in &listed {
+        assert!(summary(&env.runtime, *thread).await.unread);
+        assert_eq!(
+            events.try_recv().unwrap(),
+            InstanceEvent::ThreadChanged { thread: *thread }
+        );
+    }
+    assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
+    assert!(!summary(&env.runtime, kept).await.unread);
+
+    // "Unpin All" of the Pinned section.
+    env.runtime
+        .set_threads_pinned(listed.clone(), false)
+        .await
+        .unwrap();
+    for thread in &listed {
+        assert!(!summary(&env.runtime, *thread).await.pinned);
+        assert_eq!(
+            events.try_recv().unwrap(),
+            InstanceEvent::ThreadChanged { thread: *thread }
+        );
+    }
+    assert!(summary(&env.runtime, kept).await.pinned);
+
+    // A thread that does not exist refuses the whole list, and nothing changes.
+    let unknown = vec![kept, ThreadId::new()];
+    assert!(
+        env.runtime
+            .mark_threads_unread(unknown.clone())
+            .await
+            .is_err()
+    );
+    assert!(
+        env.runtime
+            .set_threads_pinned(unknown, false)
+            .await
+            .is_err()
+    );
+    let listed = summary(&env.runtime, kept).await;
+    assert!(!listed.unread && listed.pinned);
+    assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
 }
 
 #[tokio::test(flavor = "multi_thread")]

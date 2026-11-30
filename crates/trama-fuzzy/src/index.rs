@@ -16,6 +16,8 @@ pub const CANDIDATES: usize = 5;
 pub struct PathIndex {
     root: PathBuf,
     paths: Vec<String>,
+    /// The indexed folders, in order.
+    directories: Vec<String>,
 }
 
 /// O que um `@x` acha no índice.
@@ -56,18 +58,23 @@ impl PathIndex {
             })
             .build();
         let mut paths = Vec::new();
+        let mut directories = Vec::new();
         for entry in walk.flatten() {
-            if !entry.file_type().is_some_and(|kind| kind.is_file()) {
+            let (Some(kind), Some(path)) = (entry.file_type(), relative(root, entry.path())) else {
                 continue;
-            }
-            if let Some(path) = relative(root, entry.path()) {
+            };
+            if kind.is_file() {
                 paths.push(path);
+            } else if kind.is_dir() {
+                directories.push(path);
             }
         }
         paths.sort();
+        directories.sort();
         Ok(Self {
             root: root.to_path_buf(),
             paths,
+            directories,
         })
     }
 
@@ -79,9 +86,19 @@ impl PathIndex {
         let mut paths: Vec<String> = paths.into_iter().map(str::to_owned).collect();
         paths.sort();
         paths.dedup();
+        let mut directories: Vec<String> = paths
+            .iter()
+            .flat_map(|path| {
+                path.match_indices('/')
+                    .map(move |(at, _)| path[..at].to_owned())
+            })
+            .collect();
+        directories.sort();
+        directories.dedup();
         Self {
             root: root.into(),
             paths,
+            directories,
         }
     }
 
@@ -98,6 +115,27 @@ impl PathIndex {
     /// Os `limit` caminhos que mais casam com `query`, do melhor para o pior.
     pub fn search(&self, query: &str, limit: usize) -> Vec<Match> {
         let mut found = rank(query, self.paths.iter().map(String::as_str));
+        found.truncate(limit);
+        found
+    }
+
+    /// Whether the relative path is an indexed folder.
+    pub fn is_directory(&self, path: &str) -> bool {
+        self.directories
+            .binary_search_by(|each| each.as_str().cmp(path))
+            .is_ok()
+    }
+
+    /// The `limit` files and folders that best match `query`, best first, each folder's path
+    /// ending with `/`, for the mention picker's "Files & Directories" (#173).
+    pub fn search_entries(&self, query: &str, limit: usize) -> Vec<Match> {
+        let directories: Vec<String> = self
+            .directories
+            .iter()
+            .map(|directory| format!("{directory}/"))
+            .collect();
+        let entries = self.paths.iter().chain(&directories).map(String::as_str);
+        let mut found = rank(query, entries);
         found.truncate(limit);
         found
     }

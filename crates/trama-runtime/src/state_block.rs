@@ -12,6 +12,28 @@ use trama_db::{Db, DbError};
 #[derive(Debug, Clone, Copy)]
 pub struct StateBlock(pub &'static str);
 
+/// Whether a text block is a notice for the agent rather than a prompt from the person.
+pub fn is_context_notice(text: &str) -> bool {
+    let text = text.trim();
+    let Some((opening, _)) = text.strip_prefix('<').and_then(|rest| rest.split_once('>')) else {
+        return false;
+    };
+    // A tag may carry attributes, as `<terminal-notification terminal_id="…">`.
+    let tag = opening.split_whitespace().next().unwrap_or_default();
+    matches!(
+        tag,
+        "checkout-path"
+            | "checkout-threads"
+            | "external-edits"
+            | "isolated-checkout"
+            | "checkout-merge"
+            | "execution-environment"
+            | "machine-load"
+            | "system-reminder"
+            | "terminal-notification"
+    ) && text.ends_with(&format!("</{tag}>"))
+}
+
 impl StateBlock {
     /// O bloco com o corpo, que termina numa linha, fechado pela frase que o faz valer sobre os
     /// anteriores.

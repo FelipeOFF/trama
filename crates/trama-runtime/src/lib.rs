@@ -127,6 +127,7 @@
 mod acp_turn;
 mod agent_overlay;
 mod agent_requests;
+mod agent_terminals;
 mod agent_title;
 mod agents;
 mod assets;
@@ -141,6 +142,7 @@ mod checkout_threads;
 mod children;
 mod claude_agent;
 mod claude_overlay;
+mod comments;
 mod compaction;
 mod config_change;
 mod credentials;
@@ -174,6 +176,7 @@ mod mcp;
 mod mcp_elicitation;
 mod mcp_prompt;
 mod mcp_servers;
+mod mention_links;
 mod model;
 mod model_catalog;
 mod model_switch;
@@ -181,6 +184,7 @@ mod nested;
 mod open_requests;
 mod options;
 mod owner;
+mod palette_ask;
 mod plugins;
 mod pricing;
 mod projection;
@@ -212,9 +216,11 @@ mod thread_title;
 mod threads;
 mod tool_batch;
 mod tools;
+mod trama_help;
 mod transcript;
 mod turn;
 mod turn_end;
+mod turn_summary;
 mod usage;
 mod usage_report;
 mod virtual_workspace;
@@ -228,13 +234,14 @@ mod round_tests;
 pub(crate) use trama_tools::regular_file;
 
 pub use agent_requests::{ElicitationPrompt, PermissionPrompt};
+pub use agent_terminals::{MAX_RUNNING as MAX_BACKGROUND_TERMINALS, terminal_update};
 pub use agents::SECTION as AGENTS_SETTING;
 pub use assets::IMAGE_UNREADABLE;
 pub use attached_projects::AttachableProject;
 pub use claude_agent::PROVIDER as CLAUDE_AGENT;
 pub use compaction::{
-    CompactNowRefusal, ContextBreakdown, ContextUsage, JEV_SETTING,
-    METHOD_SETTING as COMPACTION_METHOD_SETTING,
+    AUTOMATIC_SETTING as AUTOMATIC_COMPACTION_SETTING, CompactNowRefusal, ContextBreakdown,
+    ContextUsage, JEV_SETTING, METHOD_SETTING as COMPACTION_METHOD_SETTING,
 };
 pub use credentials::{KEY_FILE_VAR, KeyFile};
 pub use error::RuntimeError;
@@ -261,6 +268,7 @@ pub use machine_sampler::{
 pub use mcp::{DISABLED_MCPJSON_SERVERS_SETTING, McpList, SECTION as MCP_SETTING};
 pub use mcp_elicitation::McpElicitationPrompt;
 pub use mcp_servers::McpTest;
+pub use mention_links::{documentation_mention, thread_mention};
 pub use model::{
     ChosenModel, DEFAULT_MODEL, DEFAULT_PROVIDER, MODEL_SETTING, ModelSource, ModelSpec,
     ModelSpecError,
@@ -268,6 +276,7 @@ pub use model::{
 pub use model_catalog::{AGENT_CONFIGURED_MODEL, CatalogModel, CatalogSource, ModelCatalog};
 pub use open_requests::{OpenRequest, PersonRequest, RequestKey};
 pub use options::Options;
+pub use palette_ask::{PaletteAnswer, PaletteCommand};
 pub use plugins::ENABLED_PLUGINS_SETTING;
 pub use pricing::{ModelPrice, PriceOrigin};
 pub use provider_turn::AUTO_RESUME_SETTING;
@@ -281,12 +290,16 @@ pub use skills::{
     DIRECTORIES_SETTING as SKILL_DIRECTORIES_SETTING,
     LISTING_BUDGET_SETTING as SKILL_LISTING_BUDGET_SETTING,
 };
+pub use state_block::is_context_notice;
 pub use stop_hook::MAX_STOP_CONTINUATIONS_SETTING;
 pub use terminals::{
-    LocalPty, PtyChannels, PtyCommand, PtyHost, PtyInput, SHELL_SETTING as TERMINAL_SHELL_SETTING,
-    TerminalId, TerminalInfo, TerminalOutput, TerminalSize,
+    AgentTerminal, AgentTerminalStatus, LocalPty, PtyChannels, PtyCommand, PtyHost, PtyInput,
+    SHELL_SETTING as TERMINAL_SHELL_SETTING, TerminalId, TerminalInfo, TerminalOutput,
+    TerminalProjects, TerminalSize,
 };
-pub use threads::{InstanceThreads, ThreadSummary, ThreadTree, WaitingOn, WorkspaceThreads};
+pub use threads::{
+    InstanceThreads, Progress, ThreadSummary, ThreadTree, WaitingOn, WorkspaceThreads,
+};
 pub use tools::settings_file::edit as edit_settings_file;
 pub use tools::{MAX_TERMINAL_TIMEOUT_SETTING, SANDBOX_SETTING};
 pub use trama_acp::{

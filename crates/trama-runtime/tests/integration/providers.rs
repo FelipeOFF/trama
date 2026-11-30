@@ -280,7 +280,10 @@ async fn copilot_answers_on_the_endpoint_of_the_account_with_the_api_of_the_mode
 #[tokio::test(flavor = "multi_thread")]
 async fn gemini_answers_with_the_output_limit_of_its_listing() {
     let server = TestServer::start().await;
-    let settings = json!({ "providers": { "google": { "base_url": server.base_url() } } });
+    let settings = json!({
+        "providers": { "google": { "base_url": server.base_url() } },
+        "turn_summary": { "enabled": false },
+    });
     let env = env_with(&server, &[("GEMINI_API_KEY", "chave-gemini")], &settings).await;
     server.reply(Reply::json(
         200,
@@ -321,13 +324,18 @@ async fn openrouter_answers_on_chat_completions_with_a_model_id_that_has_a_slash
     let server = TestServer::start().await;
     let settings = json!({ "providers": { "openrouter": { "base_url": server.base_url() } } });
     let env = env_with(&server, &[("OPENROUTER_API_KEY", "chave-or")], &settings).await;
-    server.reply(Reply::json(
-        200,
-        json!({ "data": [{
-            "id": "anthropic/claude-opus-5.5", "name": "Claude Opus 5.5",
-            "context_length": 1_000_000, "top_provider": { "max_completion_tokens": 50_000 }
-        }] }),
-    ));
+    // The auxiliary requests may also look up the model while the turn runs.
+    server.always(
+        "GET",
+        "/models",
+        Reply::json(
+            200,
+            json!({ "data": [{
+                "id": "anthropic/claude-opus-5.5", "name": "Claude Opus 5.5",
+                "context_length": 1_000_000, "top_provider": { "max_completion_tokens": 50_000 }
+            }] }),
+        ),
+    );
     server.reply(chat_answer("Oi"));
 
     let (text, outcome) = turn(&env, "openrouter/anthropic/claude-opus-5.5").await;
@@ -335,19 +343,24 @@ async fn openrouter_answers_on_chat_completions_with_a_model_id_that_has_a_slash
     assert_completed(&outcome);
     assert_eq!(text, "Oi");
     let requests = server.requests();
-    assert_eq!(paths(&requests), ["/models", "/chat/completions"]);
-    assert_eq!(requests[1].header("authorization"), Some("Bearer chave-or"));
-    assert_eq!(requests[1].json()["model"], "anthropic/claude-opus-5.5");
-    assert_eq!(requests[1].json()["max_tokens"], 50_000);
+    assert_eq!(paths(&requests), ["/chat/completions"]);
+    assert!(server.fixed_requests()[0].received_at <= requests[0].received_at);
+    assert_eq!(requests[0].header("authorization"), Some("Bearer chave-or"));
+    assert_eq!(requests[0].json()["model"], "anthropic/claude-opus-5.5");
+    assert_eq!(requests[0].json()["max_tokens"], 50_000);
 }
 
 /// As settings do `OpenCode` no servidor de teste.
 fn opencode_settings(server: &TestServer, id: &str) -> Value {
-    json!({ "providers": { id: {
-        "base_url": server.base_url(),
-        "usage_url": format!("{}{}", server.base_url(), opencode::USAGE_PATH),
-        "catalog_url": format!("{}{}", server.base_url(), opencode::CATALOG_PATH),
-    } } })
+    json!({
+        // The background summary can check the key again using its own provider.
+        "turn_summary": { "enabled": false },
+        "providers": { id: {
+            "base_url": server.base_url(),
+            "usage_url": format!("{}{}", server.base_url(), opencode::USAGE_PATH),
+            "catalog_url": format!("{}{}", server.base_url(), opencode::CATALOG_PATH),
+        } },
+    })
 }
 
 /// O `OpenCode` lista o modelo no catálogo do plano e responde na Chat Completions.
@@ -468,17 +481,17 @@ async fn a_custom_provider_with_an_api_and_the_anthropic_address_come_from_the_s
     assert_completed(&outcome);
     assert_eq!(text, "Oi");
     assert_eq!(paths(&server.requests()), ["/meu/models", "/meu/responses"]);
-    // O pedido de título do provider custom vai ao modelo padrão, na Anthropic (H19).
+    // O título do provider custom usa o modelo padrão da Anthropic (H19). O resumo do turno
+    // pode ler o mesmo catálogo, então a fila de títulos comprova qual pedido saiu.
     env.runtime.wait_titles().await;
     let anthropic = server.fixed_requests();
-    assert_eq!(
-        anthropic.len(),
-        2,
-        "o catálogo do prompt recusado e o do título"
-    );
+    assert!(anthropic.len() >= 2);
     for request in &anthropic {
         assert_eq!(request.header("x-api-key"), Some("chave"));
     }
+    let titles = server.side_requests();
+    assert_eq!(paths(&titles), ["/v1/messages"]);
+    assert_eq!(titles[0].header("x-api-key"), Some("chave"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -9,6 +9,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Instant;
 
 use serde_json::Value;
 use tokio::task::{AbortHandle, JoinError, JoinSet};
@@ -87,6 +88,10 @@ impl Calls {
                 let remote = environment
                     .filter(|environment| *environment != TurnEnvironment::Local)
                     .map(|environment| environment.name().to_owned());
+                let mut context = self.context.clone();
+                if let Some(background) = &mut context.terminal.background {
+                    background.bind_call(id);
+                }
                 let run = match self.context.hooks.clone() {
                     Some(hooks) => hooked::call(
                         hooks,
@@ -97,9 +102,9 @@ impl Calls {
                             environment: remote,
                         },
                         input,
-                        self.context.clone(),
+                        context,
                     ),
-                    None => execution(tool.as_ref(), input, self.context.clone()),
+                    None => execution(tool.as_ref(), input, context),
                 };
                 let paging = tool.pages_long_output().then(|| tool.latest_page_first());
                 (summary, run, paging, tool.edits_files())
@@ -204,6 +209,15 @@ impl Calls {
         }
     }
 
+    /// How long each call that ended since the last read ran, by its id, for the time on the card
+    /// of its command (#137). A call the abort left without output is left out.
+    pub fn take_durations(&mut self) -> Vec<(String, u64)> {
+        self.calls
+            .values_mut()
+            .filter_map(|call| Some((call.id.clone(), call.output.as_mut()?.duration_ms.take()?)))
+            .collect()
+    }
+
     /// Se o hook de alguma chamada que terminou pediu para o agente parar (`continue: false`).
     pub fn halted(&self) -> bool {
         self.calls
@@ -270,7 +284,9 @@ pub(super) fn execution(tool: &dyn Tool, input: Value, context: ToolContext) -> 
         interruptible(run, cancel)
     };
     Box::pin(async move {
+        let started = Instant::now();
         let mut output = run.await;
+        output.duration_ms = Some(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
         if let Cow::Owned(redacted) = redactions.text(&output.content) {
             output.content = redacted;
         }

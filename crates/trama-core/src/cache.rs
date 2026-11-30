@@ -17,7 +17,14 @@ pub struct NamedHash {
     pub hash: String,
 }
 
-/// A impressão de um request de conversa: só nomes e hashes, sem nenhum texto do request.
+/// The sizes of the system prompt and tool definitions in a conversation request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptStructure {
+    pub system_prompt: u64,
+    pub tool_definitions: u64,
+}
+
+/// A impressão de um request de conversa: metadados sem o texto do request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CachePrint {
     /// As tools, na ordem em que o request as manda.
@@ -30,6 +37,9 @@ pub struct CachePrint {
     /// Quantos marcadores de compactação a thread tinha quando o request saiu.
     #[serde(default)]
     pub compactions: u32,
+    /// The prompt section sizes, for the context breakdown (#168).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_structure: Option<PromptStructure>,
 }
 
 /// Os parâmetros do request que mudam o prefixo do cache.

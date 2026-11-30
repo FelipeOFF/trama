@@ -158,7 +158,7 @@ fn more_plain_events() -> Vec<TurnEvent> {
     vec![
         TurnEvent::NextTurn {
             ended: turn(thread),
-            next: TurnRecord {
+            next: Box::new(TurnRecord {
                 turn: Turn {
                     state: TurnState::Completed {
                         stop: StopReason::EndTurn,
@@ -168,7 +168,10 @@ fn more_plain_events() -> Vec<TurnEvent> {
                 messages: vec![message(thread)],
                 compactions: Vec::new(),
                 images_not_sent: 0,
-            },
+                tool_durations: std::collections::BTreeMap::new(),
+                summary: None,
+                bookmarks: Vec::new(),
+            }),
         },
         TurnEvent::Synced {
             warnings: vec![SyncWarning::NotWritable {
@@ -231,11 +234,22 @@ fn remote(key: u64, answers: mpsc::UnboundedSender<(u64, Answer)>) -> Remote {
 
 /// The event after the wire: its wire form, as JSON and back, rebuilt with `answers`.
 fn across(event: TurnEvent, answers: &mpsc::UnboundedSender<(u64, Answer)>) -> TurnEvent {
-    let wire = WireEvent::of(event, || 7, |_, _| {});
+    let wire = WireEvent::of(event, || 7, |_, _| {}).unwrap();
     let line = serde_json::to_string(&wire).unwrap();
     let back: WireEvent = serde_json::from_str(&line).unwrap();
     assert_eq!(back, wire);
     back.into_event(|key| remote(key, answers.clone()))
+}
+
+#[test]
+fn a_tool_completion_stays_in_the_local_transcript_feed() {
+    let event = TurnEvent::ToolFinished {
+        id: "toolu_1".to_owned(),
+        content: "notes".to_owned(),
+        is_error: false,
+        duration_ms: 18,
+    };
+    assert!(WireEvent::of(event, || 7, |_, _| {}).is_none());
 }
 
 #[test]
@@ -290,7 +304,8 @@ fn a_request_crosses_the_wire_under_a_key_and_its_answer_comes_back_under_it() {
             request.clone(),
             || 7,
             |key, request| kept = Some((key, request)),
-        );
+        )
+        .unwrap();
         let line = serde_json::to_string(&wire).unwrap();
         let rebuilt = serde_json::from_str::<WireEvent>(&line)
             .unwrap()

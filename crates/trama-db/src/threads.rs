@@ -13,7 +13,7 @@ use crate::isolation::{
     FamilyIsolations, discard_family_checkouts, family_isolations_in, timeline_heads_in,
 };
 use crate::stored::{non_negative, saturated};
-use crate::turns::{TURN_COLUMNS, read_turn};
+use crate::turns::{RawTurn, TURN_COLUMNS, read_turn};
 use crate::{Db, DbError};
 
 const THREAD_COLUMNS: &str = "id, workspace_id, checkout_id, title, archived, mutation_version, \
@@ -36,6 +36,10 @@ pub struct ThreadState {
     pub last_response_at: Option<Timestamp>,
     /// What kind of child thread it is, or `None` for a top-level thread (#144, L53).
     pub child_kind: Option<crate::ChildKind>,
+    /// Whether the thread has a turn: a subagent's thread without one is still queued (#169).
+    pub started: bool,
+    /// Whether its last turn was cancelled, as a subagent stopped before it returned (#169).
+    pub stopped: bool,
 }
 
 /// A visible thread of the instance, with its parent and its state.
@@ -65,7 +69,35 @@ const LAST_RESPONSE: &str = "(SELECT max(finished_at) FROM turns
       AND EXISTS (SELECT 1 FROM messages
            WHERE messages.turn_id = turns.id AND messages.role = 'assistant'))";
 
-type LastTurn = (ThreadStatus, Option<Timestamp>);
+/// What the sidebar reads of the thread's last turn: the status it gives the thread, the usage
+/// limit it waits for, whether there is one and whether it was cancelled.
+struct LastTurn {
+    status: ThreadStatus,
+    resume_at: Option<Timestamp>,
+    started: bool,
+    stopped: bool,
+}
+
+impl LastTurn {
+    /// The state of the thread whose last turn is `turn`, or of one with no turn yet.
+    fn of(turn: Option<&RawTurn>) -> Result<Self, DbError> {
+        let Some(turn) = turn else {
+            return Ok(Self {
+                status: ThreadStatus::Idle,
+                resume_at: None,
+                started: false,
+                stopped: false,
+            });
+        };
+        let (status, resume_at) = turn.thread_status()?.1;
+        Ok(Self {
+            status,
+            resume_at,
+            started: true,
+            stopped: turn.cancelled(),
+        })
+    }
+}
 type InstanceThreadLists = (Vec<Workspace>, Vec<ListedThread>, Vec<ListedThread>);
 
 enum ReadThrough {
@@ -89,7 +121,11 @@ fn latest_statuses(
         params![archived, workspace.as_ref().map(WorkspaceId::as_bytes)],
         read_turn,
     )?;
-    rows.map(|row| row?.thread_status()).collect()
+    rows.map(|row| {
+        let row = row?;
+        Ok((row.thread()?, LastTurn::of(Some(&row))?))
+    })
+    .collect()
 }
 
 /// The threads of the instance that are archived, or else the visible ones, newest first.
@@ -132,16 +168,17 @@ fn listed_threads(
     rows.map(|row| {
         let (raw, parent, unread, without_project, last_response, child_kind, marks) = row?;
         let thread = raw.into_thread()?;
-        let (status, resume_at) = statuses
-            .remove(&thread.id)
-            .unwrap_or((ThreadStatus::Idle, None));
+        let last = match statuses.remove(&thread.id) {
+            Some(last) => last,
+            None => LastTurn::of(None)?,
+        };
         let parent = parent.as_deref().map(ThreadId::from_bytes).transpose()?;
         Ok(ListedThread {
             thread,
             parent,
             state: ThreadState {
-                status,
-                resume_at,
+                status: last.status,
+                resume_at: last.resume_at,
                 unread,
                 marks,
                 last_response_at: last_response.map(Timestamp::from_millis),
@@ -149,6 +186,8 @@ fn listed_threads(
                     .as_deref()
                     .map(crate::ChildKind::parse)
                     .transpose()?,
+                started: last.started,
+                stopped: last.stopped,
             },
             without_project,
         })
@@ -215,6 +254,7 @@ pub fn insert_thread(
     primary: Option<CheckoutId>,
     title: Option<&str>,
     now: Timestamp,
+    automatic: Option<bool>,
 ) -> Result<Thread, DbError> {
     let changed = tx.execute(
         "INSERT INTO threads (id, workspace_id, checkout_id, title, archived,
@@ -234,6 +274,7 @@ pub fn insert_thread(
             id: checkout.to_string(),
         });
     }
+    crate::compaction_modes::store_automatic_default(tx, id, automatic)?;
     load_thread(tx, id)
 }
 
@@ -416,10 +457,7 @@ impl Db {
                     read_turn,
                 )
                 .optional()?;
-            let (status, resume_at) = match last {
-                Some(turn) => turn.thread_status()?.1,
-                None => (ThreadStatus::Idle, None),
-            };
+            let last = LastTurn::of(last.as_ref())?;
             let (unread, last_response, child_kind, marks) = tx.query_row(
                 &format!(
                     "SELECT {}, {}, {}, {}",
@@ -439,8 +477,8 @@ impl Db {
                 },
             )?;
             Ok(ThreadState {
-                status,
-                resume_at,
+                status: last.status,
+                resume_at: last.resume_at,
                 unread,
                 marks,
                 last_response_at: last_response.map(Timestamp::from_millis),
@@ -448,6 +486,8 @@ impl Db {
                     .as_deref()
                     .map(crate::ChildKind::parse)
                     .transpose()?,
+                started: last.started,
+                stopped: last.stopped,
             })
         })
     }
@@ -567,7 +607,7 @@ impl Db {
         checkout: CheckoutId,
         title: Option<&str>,
     ) -> Result<Thread, DbError> {
-        self.create_thread_in(id, checkout, None, title)
+        self.create_thread_in(id, checkout, None, title, None)
     }
 
     /// Como [`Db::create_thread_as`], com o membro principal da thread na raiz de um workspace
@@ -578,8 +618,11 @@ impl Db {
         checkout: CheckoutId,
         primary: Option<CheckoutId>,
         title: Option<&str>,
+        automatic: Option<bool>,
     ) -> Result<Thread, DbError> {
-        self.write(|tx, clock| insert_thread(tx, id, checkout, primary, title, clock.now()))
+        self.write(|tx, clock| {
+            insert_thread(tx, id, checkout, primary, title, clock.now(), automatic)
+        })
     }
 
     /// Uma thread pelo id.

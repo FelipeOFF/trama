@@ -221,3 +221,87 @@ async fn an_input_that_does_not_parse_runs_nothing() {
     assert!(output.is_error, "{output:?}");
     assert!(output.content.starts_with("Invalid input:"), "{output:?}");
 }
+
+#[test]
+fn a_call_asks_for_a_command_a_background_terminal_a_stop_or_the_list() {
+    use super::{Request, Run, request};
+
+    assert_eq!(
+        request(json!({ "command": "npm run dev", "background": true, "timeout_ms": 5000 })),
+        Ok(Request::Run(Run {
+            command: "npm run dev".to_owned(),
+            home: false,
+            timeout_ms: Some(5000),
+            background: true,
+        }))
+    );
+    assert_eq!(
+        request(json!({ "session_id": "term_0123456789ab" })),
+        Ok(Request::Status("term_0123456789ab".to_owned()))
+    );
+    assert_eq!(
+        request(json!({ "session_id": "term_0123456789ab", "stop": true })),
+        Ok(Request::Stop("term_0123456789ab".to_owned()))
+    );
+    assert_eq!(request(json!({ "list": true })), Ok(Request::List));
+}
+
+#[test]
+fn the_shapes_the_reference_refuses_are_refused_with_its_messages() {
+    use super::request;
+
+    let refusals = [
+        (json!({ "command": "  " }), "Command cannot be empty"),
+        (json!({}), "Command cannot be empty"),
+        (
+            json!({ "stop": true }),
+            "`stop` requires the `session_id` of the background terminal to stop",
+        ),
+        (
+            json!({ "session_id": "term_0123456789ab", "command": "ls" }),
+            "`session_id` addresses an existing background terminal, so it cannot be combined \
+             with `command`, `home`, `timeout_ms`, or `background`",
+        ),
+        (
+            json!({ "session_id": "term_0123456789ab", "background": true }),
+            "`session_id` addresses an existing background terminal, so it cannot be combined \
+             with `command`, `home`, `timeout_ms`, or `background`",
+        ),
+        (
+            json!({ "list": true, "session_id": "term_0123456789ab" }),
+            "`list` takes no other fields",
+        ),
+        (
+            json!({ "list": true, "command": "ls" }),
+            "`list` takes no other fields",
+        ),
+        (
+            json!({ "session_id": "term_xyz" }),
+            "invalid terminal id `term_xyz`; expected `term_` followed by 12 lowercase hex digits",
+        ),
+    ];
+
+    for (input, message) in refusals {
+        assert_eq!(request(input.clone()), Err(message.to_owned()), "{input}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_without_background_terminals_refuses_the_calls_that_need_them() {
+    let dir = tempfile::tempdir().unwrap();
+
+    for input in [
+        json!({ "command": "sleep 60", "background": true }),
+        json!({ "list": true }),
+        json!({ "session_id": "term_0123456789ab" }),
+    ] {
+        let output = run(input, &context(dir.path()), shell(&[]), Ok).await;
+        assert_eq!(
+            output,
+            Output::error(
+                "Background terminals are not available in this thread. Run the command \
+                 without `background`."
+            )
+        );
+    }
+}

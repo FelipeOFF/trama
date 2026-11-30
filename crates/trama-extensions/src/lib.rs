@@ -21,5 +21,5 @@ pub mod skills;
 
 pub use skills::{
     BUILTIN_LAND_SKILL, Catalog, Skill, SkillAction, SkillDirectory, SkillProblem, SkillSource,
-    builtin_land_skill,
+    builtin_land_skill, builtin_skill,
 };

@@ -46,6 +46,10 @@ fn a_fork_keeps_the_compactions_of_the_messages_it_copies() {
             version,
         )
         .unwrap();
+    env.db
+        .save_turn_summary(thread.id, turn.id, "The parser was fixed.")
+        .unwrap();
+    env.db.toggle_message_bookmark(thread.id, prompt).unwrap();
     let before = env.db.load_transcript(thread.id).unwrap();
 
     let whole = env
@@ -61,6 +65,8 @@ fn a_fork_keeps_the_compactions_of_the_messages_it_copies() {
     let record = &copied.turns[0];
     assert_eq!(record.messages.len(), 2);
     assert_eq!(record.turn.state, before.turns[0].turn.state);
+    assert_eq!(record.summary, before.turns[0].summary);
+    assert_eq!(record.bookmarks, [record.messages[0].id]);
     assert_eq!(record.compactions.len(), 3);
     assert_eq!(record.compactions[0].through, record.messages[0].id);
     assert_eq!(record.compactions[0].thread_id, whole.id);
@@ -77,6 +83,8 @@ fn a_fork_keeps_the_compactions_of_the_messages_it_copies() {
     );
     let cut = env.db.load_transcript(only_prompt.id).unwrap();
     assert_eq!(cut.turns[0].messages.len(), 1);
+    assert_eq!(cut.turns[0].summary, None);
+    assert_eq!(cut.turns[0].bookmarks, [cut.turns[0].messages[0].id]);
     assert_eq!(
         cut.turns[0].messages[0].content,
         before.turns[0].messages[0].content
@@ -301,4 +309,40 @@ fn each_child_thread_says_what_kind_it_is() {
         env.db.thread_state(review.id).unwrap().child_kind,
         Some(ChildKind::Review)
     );
+}
+
+#[test]
+fn the_time_of_each_tool_call_stays_with_its_turn_goes_with_a_fork_and_leaves_with_the_thread() {
+    let mut env = env();
+    let (thread, turn) = env.streaming();
+    env.db.record_tool_duration(turn.id, "toolu_1", 18).unwrap();
+    env.db
+        .record_tool_duration(turn.id, "toolu_2", 1_250)
+        .unwrap();
+    env.db.record_tool_duration(turn.id, "toolu_1", 20).unwrap();
+    complete(&mut env, &thread, &turn);
+    let durations = |env: &Env, thread: trama_core::ThreadId| {
+        env.db.load_transcript(thread).unwrap().turns[0]
+            .tool_durations
+            .clone()
+    };
+    let recorded = std::collections::BTreeMap::from([
+        ("toolu_1".to_owned(), 20),
+        ("toolu_2".to_owned(), 1_250),
+    ]);
+    assert_eq!(durations(&env, thread.id), recorded);
+
+    let fork = env
+        .db
+        .fork_thread(thread.id, None, ForkKind::Plain)
+        .unwrap();
+    assert_eq!(durations(&env, fork.id), recorded);
+
+    env.db.delete_thread(fork.id).unwrap();
+    assert_eq!(durations(&env, thread.id), recorded);
+    let rows: i64 = rusqlite::Connection::open(env.db_path())
+        .unwrap()
+        .query_row("SELECT count(*) FROM tool_durations", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 2, "the fork's times left with it");
 }

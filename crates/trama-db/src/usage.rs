@@ -4,7 +4,7 @@
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use trama_core::{
     CacheHistory, CachePrint, CacheRelationship, CacheRequest, CacheTtl, CacheWriteSplit,
-    PricingTier, Purpose, ThreadId, Timestamp, TokenUsage, TurnId,
+    PricingTier, PromptStructure, Purpose, ThreadId, Timestamp, TokenUsage, TurnId,
 };
 
 use crate::stored::{non_negative, parse, saturated};
@@ -47,21 +47,42 @@ pub struct RequestRound {
     pub index: u32,
 }
 
+/// The measured conversation request and, when recorded, the sizes of its prompt sections.
+#[derive(Debug)]
+pub struct MeasuredConversation {
+    pub request: RequestUsage,
+    pub prompt: Option<PromptStructure>,
+}
+
 pub fn latest_conversation(
     conn: &Connection,
     thread: ThreadId,
-) -> Result<Option<RequestUsage>, DbError> {
+) -> Result<Option<MeasuredConversation>, DbError> {
     conn.query_row(
         "SELECT thread_id, turn_id, round, attempt, purpose, access_provider, model_provider,
          model, input_tokens, output_tokens, cache_read_tokens, cache_write_5m_tokens,
-         cache_write_1h_tokens, pricing_tier, requested_ttl, requested_at, local_day
+         cache_write_1h_tokens, pricing_tier, requested_ttl, requested_at, local_day,
+         json_extract(cache_print, '$.prompt_structure.system_prompt'),
+         json_extract(cache_print, '$.prompt_structure.tool_definitions')
          FROM request_usage WHERE thread_id = ?1 AND purpose = 'conversation'
          ORDER BY requested_at DESC, id DESC LIMIT 1",
         [thread.as_bytes()],
-        read_request,
+        |row| {
+            let system: Option<u64> = row.get(17)?;
+            let tools: Option<u64> = row.get(18)?;
+            Ok((read_request(row)?, system.zip(tools)))
+        },
     )
     .optional()?
-    .map(RawRequest::into_request)
+    .map(|(request, prompt)| {
+        Ok(MeasuredConversation {
+            request: request.into_request()?,
+            prompt: prompt.map(|(system_prompt, tool_definitions)| PromptStructure {
+                system_prompt,
+                tool_definitions,
+            }),
+        })
+    })
     .transpose()
 }
 

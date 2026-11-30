@@ -131,6 +131,11 @@ define_id!(
 );
 
 define_id!(
+    /// A comment chain on an excerpt of the transcript.
+    CommentId
+);
+
+define_id!(
     /// Identidade de um marcador de compactação da thread.
     CompactionId
 );

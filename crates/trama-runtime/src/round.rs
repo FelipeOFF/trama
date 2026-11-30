@@ -9,7 +9,8 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::MissedTickBehavior;
 use trama_core::{
-    CompactionContent, FailureCategory, StopReason, Timestamp, TokenUsage, Turn, TurnState,
+    CompactionContent, ContentBlock, FailureCategory, StopReason, Timestamp, TokenUsage, Turn,
+    TurnState,
 };
 use trama_db::{RequestRound, TurnReply};
 use trama_extensions::HookCatalog;
@@ -102,12 +103,19 @@ impl TurnContext {
                 self.turn.thread_id,
             )),
             pages: Pages::new(self.inner.db.clone(), self.turn.thread_id, self.turn.id),
+            threads: Some(self.inner.db.clone()),
             instructions: self.instructions.clone(),
             cancel: CancellationToken::new(),
             terminal: TerminalContext {
                 home: self.inner.home.clone(),
                 temp: self.inner.temp_dir.clone(),
                 settings: self.terminal,
+                background: self.inner.background_terminals.then(|| {
+                    crate::agent_terminals::BackgroundTerminals::new(
+                        Arc::clone(&self.inner.terminals),
+                        self.turn.thread_id,
+                    )
+                }),
             },
             settings: Some(SettingsAccess::new(
                 Arc::clone(&self.inner),
@@ -316,7 +324,7 @@ impl<'a> Round<'a> {
                 }
                 finished = self.calls.next(), if self.calls.is_running() => {
                     self.calls.keep(finished).await;
-                    self.recorder.results(self.calls.results()).await?;
+                    self.record_results().await?;
                 }
                 _ = batch.tick() => self.recorder.flush().await?,
             }
@@ -415,7 +423,7 @@ impl<'a> Round<'a> {
             tokio::select! {
                 finished = self.calls.next() => {
                     self.calls.keep(finished).await;
-                    self.recorder.results(self.calls.results()).await?;
+                    self.record_results().await?;
                 }
                 () = self.context.cancel.cancelled() => {
                     self.cancel_tools().await?;
@@ -439,13 +447,43 @@ impl<'a> Round<'a> {
     /// cancelamento nas que não tinham terminado (H22).
     async fn cancel_tools(&mut self) -> Result<(), RuntimeError> {
         self.calls.cancel().await;
-        self.recorder.results(self.calls.results()).await
+        self.record_results().await
     }
 
     /// Derruba as tools que ainda rodam, sem saída, e grava as que terminaram.
     async fn stop_tools(&mut self) -> Result<(), RuntimeError> {
         self.calls.abort().await;
-        self.recorder.results(self.calls.results()).await
+        self.record_results().await
+    }
+
+    /// Records the results and timings of the calls together (#137).
+    async fn record_results(&mut self) -> Result<(), RuntimeError> {
+        let durations = self.calls.take_durations();
+        let recorded = self
+            .recorder
+            .results(self.calls.results(), durations.clone())
+            .await?;
+        let Some(message) = recorded else {
+            return Ok(());
+        };
+        let mut durations: std::collections::HashMap<_, _> = durations.into_iter().collect();
+        for block in message.content {
+            if let ContentBlock::ToolResult {
+                tool_use_id,
+                content,
+                is_error,
+            } = block
+                && let Some(duration_ms) = durations.remove(&tool_use_id)
+            {
+                self.context.notify(TurnEvent::ToolFinished {
+                    id: tool_use_id,
+                    content,
+                    is_error,
+                    duration_ms,
+                });
+            }
+        }
+        Ok(())
     }
 }
 

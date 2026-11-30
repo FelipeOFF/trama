@@ -27,6 +27,7 @@ fn action(kind: ActionKind) -> Action {
         title: String::new(),
         output: None,
         failed: false,
+        duration_ms: None,
     }
 }
 
@@ -73,6 +74,7 @@ fn tools_and_thinking_between_two_pieces_of_prose_make_one_group() {
             id: "t1".to_owned(),
             content: "a\nb".to_owned(),
             failed: false,
+            duration_ms: None,
         },
         Piece::Text("All good.".to_owned()),
     ];
@@ -170,6 +172,7 @@ fn the_recorded_messages_leave_the_notices_for_the_agent_out() {
                 id: "t1".to_owned(),
                 content: "fn a() {}".to_owned(),
                 failed: true,
+                duration_ms: None,
             },
         ]
     );
@@ -200,9 +203,15 @@ fn external_agent_messages_and_tools_appear_once_in_the_recorded_turn() {
     external::apply(&mut blocks, chunk(MessageKind::Agent, "reply", "All "));
     external::apply(&mut blocks, chunk(MessageKind::Agent, "reply", "good."));
 
+    // The echo of the prompt is what a subagent's parent sent it (#169); the store shows it only
+    // in a subagent's thread, where no prompt of the person is recorded.
     assert_eq!(
         pieces(&[message(Role::Assistant, blocks)]),
         [
+            Piece::Delegated {
+                text: "Ignored echo".to_owned(),
+                recipient: None,
+            },
             Piece::Thinking("Let me check.".to_owned()),
             tool("call", "terminal", "ls"),
             Piece::Text("All good.".to_owned()),
@@ -356,4 +365,34 @@ fn a_prompt_edited_in_place_moves_what_follows_it_in_the_document() {
         .map(|placed| placed.line.clone())
         .collect();
     assert_eq!(lines, vec![0..0, 19..19, 26..39, 40..42]);
+}
+
+#[test]
+fn a_page_read_of_a_terminals_retained_output_says_which_page_of_how_many() {
+    let output = |id: &str, content: &str| Piece::Output {
+        id: id.to_owned(),
+        content: content.to_owned(),
+        failed: false,
+        duration_ms: None,
+    };
+    let turn = vec![
+        tool("toolu_1", "terminal", "cargo test"),
+        output(
+            "toolu_1",
+            "ok\n\n[This output is too long for one result, so it was retained as `out_0a1b2c` \
+             in 6 pages; this is page 6, the latest. Read the earlier pages with \
+             read_tool_output.]",
+        ),
+        tool("toolu_2", "read_tool_output", "read_tool_output"),
+        output("toolu_2", "first\n\n[Page 1 of 6 of `out_0a1b2c`.]"),
+        tool("toolu_3", "read_tool_output", "read_tool_output"),
+        output("toolu_3", "other\n\n[Page 2 of 3 of `out_ffffff`.]"),
+    ];
+
+    let Entry::Actions { actions, .. } = &entries(&[turn])[0] else {
+        panic!("the calls make one group");
+    };
+
+    assert_eq!(actions[1].title, "terminal output — Page 1 of 6");
+    assert_eq!(actions[2].title, "tool output — Page 2 of 3");
 }

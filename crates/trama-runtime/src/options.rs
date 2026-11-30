@@ -103,10 +103,14 @@ pub struct Options {
     pub(crate) machine_sampler: Arc<dyn MachineSampler>,
     /// Whether the requests that wait for the person stay open for every view (#138).
     pub(crate) open_requests: bool,
+    /// Whether the requests that wait for the person show in the open app too (#138).
+    pub(crate) requests_to_app: bool,
     /// How many notifications a page of the Inbox brings (#152, L58).
     pub(crate) inbox_page: usize,
     /// The pty of the interactive terminals (#146, L13).
     pub(crate) pty_host: Arc<dyn crate::PtyHost>,
+    /// Whether the agent can run commands in the background (#175).
+    pub(crate) background_terminals: bool,
 }
 
 impl Default for Options {
@@ -130,8 +134,10 @@ impl Default for Options {
             environment_server: None,
             machine_sampler: process_sampler(),
             open_requests: false,
+            requests_to_app: false,
             inbox_page: crate::inbox::INBOX_PAGE,
             pty_host: Arc::new(crate::LocalPty),
+            background_terminals: false,
         }
     }
 }
@@ -159,6 +165,7 @@ impl fmt::Debug for Options {
             .field("settings", &self.settings)
             .field("time_zone", &self.time_zone)
             .field("open_requests", &self.open_requests)
+            .field("requests_to_app", &self.requests_to_app)
             .field("inbox_page", &self.inbox_page)
             .finish_non_exhaustive()
     }
@@ -258,6 +265,15 @@ impl Options {
         self
     }
 
+    /// Lets the agent run commands in the background (#175), for a runtime that outlives the
+    /// turn, as the app's: a background command dies with the process. Without it, the
+    /// `terminal` tool refuses `background`, as the reference does where it has none.
+    #[must_use]
+    pub const fn with_background_terminals(mut self, on: bool) -> Self {
+        self.background_terminals = on;
+        self
+    }
+
     /// Keeps each request that waits for the person open until someone answers it, for any view
     /// of the runtime to answer through [`crate::Runtime::open_requests`], even after the turn's
     /// reader dropped it (#138), as the app does. Without it, a request the reader drops is
@@ -265,6 +281,16 @@ impl Options {
     #[must_use]
     pub const fn with_open_requests(mut self, keep: bool) -> Self {
         self.open_requests = keep;
+        self
+    }
+
+    /// Shows the requests that wait for the person in the instance's app, when it is open or opens
+    /// while they wait, for the app to answer them too (#138), as the CLI that runs alone does.
+    /// The runtime does not keep a request open for the app: one its reader drops closes there
+    /// too. Meant for a runtime that does not own the app's socket.
+    #[must_use]
+    pub const fn with_requests_to_app(mut self, show: bool) -> Self {
+        self.requests_to_app = show;
         self
     }
 

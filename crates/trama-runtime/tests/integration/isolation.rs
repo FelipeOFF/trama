@@ -268,6 +268,70 @@ async fn in_a_git_repository_the_thread_works_in_a_worktree_and_the_merge_brings
     assert_eq!(merges.lines().count(), 1, "o merge é --no-ff: {merges}");
 }
 
+/// The nextest setup script points the git of every test process away from the gitconfig of
+/// whoever runs the suite (README, "Testes sem o gitconfig de quem roda"). The git of the runtime
+/// still reads the gitconfig of its home folder, signature included: here a signer that only
+/// writes a fake signature and records that it ran.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_merge_commit_follows_the_gitconfig_of_the_home_folder_and_its_signer() {
+    let scene = Scene::new(isolated()).await;
+    let project = scene.project();
+    repository(&project);
+    let home = scene.env.home();
+    let signer = home.join("signer.sh");
+    let calls = home.join("signer-calls");
+    fs::write(
+        &signer,
+        "#!/bin/sh\nfor last; do :; done\necho signed >> \"${0%/*}/signer-calls\"\n\
+         printf '%s\\n' '-----BEGIN SSH SIGNATURE-----' fake '-----END SSH SIGNATURE-----' \
+         > \"$last.sig\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&signer, fs::Permissions::from_mode(0o755)).unwrap();
+    let key = home.join("signing-key");
+    let config = home.join(".gitconfig");
+    fs::write(&key, "not a key\n").unwrap();
+    for (name, value) in [
+        ("user.name", "Pessoa Dona"),
+        ("user.email", "pessoa@example.invalid"),
+        ("user.signingkey", key.to_str().unwrap()),
+        ("commit.gpgsign", "true"),
+        ("gpg.format", "ssh"),
+        ("gpg.ssh.program", signer.to_str().unwrap()),
+    ] {
+        git(
+            &project,
+            &["config", "--file", config.to_str().unwrap(), name, value],
+        );
+    }
+    let commit = "git add a.txt && git commit -q -m 'muda o a.txt'";
+    scene.server.reply(editing("a.txt", "um\n", "dois\n"));
+    scene
+        .server
+        .reply(tool_call("terminal", &json!({ "command": commit })));
+    scene.server.reply(done());
+    let (thread, _) = scene.run(Prompt::text("mude e commite")).await;
+    let before = fs::read_to_string(&calls)
+        .unwrap_or_default()
+        .lines()
+        .count();
+
+    let report = scene.env.runtime.merge_thread(thread).await.unwrap();
+
+    assert!(!report.incomplete(), "{report:?}");
+    let merge = git(&project, &["cat-file", "-p", "HEAD"]);
+    assert!(
+        merge.contains("\nauthor Pessoa Dona <pessoa@example.invalid> "),
+        "{merge}"
+    );
+    assert!(
+        merge.contains("gpgsig -----BEGIN SSH SIGNATURE-----"),
+        "{merge}"
+    );
+    let after = fs::read_to_string(&calls).unwrap().lines().count();
+    assert_eq!(after, before + 1, "the merge commit called the signer once");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_merge_of_a_worktree_with_uncommitted_changes_waits_for_a_commit() {
     let scene = Scene::new(isolated()).await;

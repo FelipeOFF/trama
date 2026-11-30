@@ -8,7 +8,7 @@ const fn compactor(compact_at: Option<u64>, long_context: Option<u64>) -> Compac
         native: Some(NativeApi::Anthropic),
         compact_at,
         usable: None,
-        jev: None,
+        first: None,
         continues: false,
         long_context,
         previous: None,

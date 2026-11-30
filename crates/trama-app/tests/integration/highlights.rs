@@ -9,9 +9,11 @@
 use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
 use trama_app::{ThreadView, TramaWindow, sidebar::REREAD_INTERVAL, transcript::Block};
 use trama_core::{Highlight, ThreadId};
-use trama_runtime::Prompt;
+use trama_runtime::{NewHighlight, Prompt};
 
-use crate::common::{Env, Reply, answer, anthropic, bounds, shows, thinking_block, until};
+use crate::common::{
+    Env, Reply, answer, anthropic, bounds, character, shows, thinking_block, until,
+};
 
 const ANSWER: &str = "The parser reads one token at a time.";
 
@@ -134,6 +136,8 @@ fn a_highlight_with_a_note_keeps_the_note_typed_for_it(cx: &mut TestAppContext) 
     select_and_open_menu(&view, "The parser", cx);
     click(cx, "thread-menu-highlight-selection-with-note");
     until(cx, |cx| shows(cx, "highlight-note-editor".to_owned()));
+    cx.simulate_input("Replace this provisional note");
+    cx.simulate_keystrokes("cmd-a");
     cx.simulate_input("Check the lexer too");
     cx.simulate_keystrokes("enter");
 
@@ -390,7 +394,7 @@ fn a_right_click_on_the_selection_offers_to_highlight_it(cx: &mut TestAppContext
         view.select_transcript(0.."How does the parser".len(), window, cx);
     });
 
-    let inside = bounds(cx, "transcript-editor".to_owned()).origin + point(px(4.), px(8.));
+    let inside = character(&view, 4, cx).center();
     cx.simulate_mouse_down(inside, MouseButton::Right, Modifiers::none());
     cx.simulate_mouse_up(inside, MouseButton::Right, Modifiers::none());
     until(cx, |cx| {
@@ -400,4 +404,135 @@ fn a_right_click_on_the_selection_offers_to_highlight_it(cx: &mut TestAppContext
 
     until(cx, |_| kept(&env, thread).len() == 1);
     assert_eq!(kept(&env, thread)[0].excerpt, "How does the parser");
+}
+
+fn selected_highlight(
+    window: &Entity<TramaWindow>,
+    cx: &VisualTestContext,
+) -> Option<trama_core::HighlightId> {
+    window.read_with(cx, |window, cx| {
+        window.highlights_panel().read(cx).selected(cx)
+    })
+}
+
+#[gpui::test]
+fn the_panel_keys_select_the_highlights_and_open_the_selected_one(cx: &mut TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer(ANSWER));
+    let thread = env.answered("How does the parser work?");
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, thread, cx);
+    open_drawer(cx);
+    for excerpt in ["parser", "one token"] {
+        select_and_open_menu(&view, excerpt, cx);
+        click(cx, "thread-menu-highlight-selection");
+        until(cx, |cx| {
+            !view.read_with(cx, |view, _| view.thread_menu_open())
+        });
+    }
+    until(cx, |_| kept(&env, thread).len() == 2);
+    // The panel lists the newest first, as the runtime.
+    // Two highlights kept in the same millisecond may list in either order.
+    let (listed, excerpts): (Vec<_>, Vec<_>) = kept(&env, thread)
+        .into_iter()
+        .map(|kept| (kept.id, kept.excerpt))
+        .unzip();
+    until(cx, |cx| {
+        listed.iter().all(|id| shows(cx, format!("highlight-{id}")))
+    });
+
+    // The Highlights button takes the keys to the panel, as the reference's `HighlightsPanel`
+    // context: ↓/^N and ↑/^P move, Home and End jump, ↩ opens.
+    click(cx, "toggle-highlights-panel");
+    until(cx, |cx| !shows(cx, "highlights-panel".to_owned()));
+    click(cx, "toggle-highlights-panel");
+    until(cx, |cx| shows(cx, "highlights-panel".to_owned()));
+    cx.simulate_keystrokes("up");
+    until(cx, |cx| selected_highlight(&window, cx) == Some(listed[0]));
+    assert!(shows(cx, format!("highlight-{}-selected", listed[0])));
+    assert_eq!(view.read_with(cx, ThreadView::selected_text), excerpts[0]);
+    cx.simulate_keystrokes("down");
+    until(cx, |cx| selected_highlight(&window, cx) == Some(listed[1]));
+    assert_eq!(view.read_with(cx, ThreadView::selected_text), excerpts[1]);
+    cx.simulate_keystrokes("end");
+    until(cx, |cx| selected_highlight(&window, cx) == Some(listed[1]));
+    // Past the last, the next is the first again, as in the Inbox (#180).
+    cx.simulate_keystrokes("ctrl-n");
+    until(cx, |cx| selected_highlight(&window, cx) == Some(listed[0]));
+    cx.simulate_keystrokes("ctrl-n");
+    until(cx, |cx| selected_highlight(&window, cx) == Some(listed[1]));
+    cx.simulate_keystrokes("ctrl-p");
+    until(cx, |cx| selected_highlight(&window, cx) == Some(listed[0]));
+    // Before the first, the previous is the last.
+    cx.simulate_keystrokes("ctrl-p");
+    until(cx, |cx| selected_highlight(&window, cx) == Some(listed[1]));
+    cx.simulate_keystrokes("home");
+    until(cx, |cx| selected_highlight(&window, cx) == Some(listed[0]));
+    cx.simulate_keystrokes("up");
+    until(cx, |cx| selected_highlight(&window, cx) == Some(listed[1]));
+    cx.simulate_keystrokes("down");
+    until(cx, |cx| selected_highlight(&window, cx) == Some(listed[0]));
+
+    view.update_in(cx, |view, window, cx| view.move_caret_to(0, window, cx));
+    let opened = kept(&env, thread)
+        .into_iter()
+        .find(|kept| kept.id == listed[0])
+        .unwrap()
+        .excerpt;
+    // Moving the caret took the focus to the transcript; the button brings it back.
+    click(cx, "toggle-highlights-panel");
+    click(cx, "toggle-highlights-panel");
+    until(cx, |cx| shows(cx, "highlights-panel".to_owned()));
+    cx.simulate_keystrokes("enter");
+    until(cx, |cx| {
+        view.read_with(cx, ThreadView::selected_text) == opened
+    });
+}
+
+#[gpui::test]
+fn the_panel_scrolls_to_keep_the_keyboard_selection_visible(cx: &mut TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer(ANSWER));
+    let prompt = "How does the parser work? ".repeat(3);
+    let thread = env.answered(&prompt);
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, thread, cx);
+    let message = view.read_with(cx, |view, _| view.document().prompts[0].message);
+    let runtime = env.runtime().clone();
+    env.tokio.block_on(async {
+        for (offset, character) in prompt.char_indices().filter(|(_, ch)| !ch.is_whitespace()) {
+            runtime
+                .add_highlight(
+                    thread,
+                    NewHighlight {
+                        message,
+                        excerpt: character.to_string(),
+                        offset,
+                        note: Some("Check this excerpt".to_owned()),
+                    },
+                )
+                .await
+                .unwrap();
+        }
+    });
+    let listed = kept(&env, thread);
+    let last = format!("highlight-{}", listed.last().unwrap().id);
+    open_drawer(cx);
+    click(cx, "toggle-highlights-panel");
+    click(cx, "toggle-highlights-panel");
+    until(cx, |cx| shows(cx, last.clone()));
+
+    let viewport = bounds(cx, "highlights-panel".to_owned());
+    let last_bounds = bounds(cx, last.clone());
+    assert!(
+        last_bounds.top() >= viewport.bottom(),
+        "the last row {last_bounds:?} starts below the viewport {viewport:?}"
+    );
+    cx.simulate_keystrokes("end");
+    until(cx, |cx| {
+        bounds(cx, last.clone()).bottom() <= viewport.bottom()
+    });
+    cx.simulate_keystrokes("home");
+    let first = format!("highlight-{}", listed.first().unwrap().id);
+    until(cx, |cx| bounds(cx, first.clone()).top() >= viewport.top());
 }

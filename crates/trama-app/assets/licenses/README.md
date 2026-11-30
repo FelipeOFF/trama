@@ -12,3 +12,6 @@ The app embeds these assets and ships their licenses with it:
 The "Trama One Dark" theme (`../themes/trama-one.json`) starts from Zed's One Dark, under the
 GPL-3.0-or-later like the rest of the Trama, with the colors measured on the reference
 (`docs/research/m6-reference-ui-tech.md` §3.2).
+
+The robots of the subagents (`../icons/subagent.svg` and `../icons/subagent_queued.svg`, #169) were
+drawn for the Trama and are under its GPL-3.0-or-later.

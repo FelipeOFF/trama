@@ -46,14 +46,47 @@ pub struct McpElicitationPrompt {
     mode: ElicitationMode,
     /// A resposta que a pergunta ainda espera; o último clone que sai responde `decline`.
     reply: Arc<Waiting<ElicitationAnswer>>,
-    /// Fires on the answer, for the runtime that keeps the question open (#138).
-    settled: CancellationToken,
+}
+
+/// A question of an MCP server that the handle does not keep open: it answers while some prompt
+/// of the question lives (#138).
+#[derive(Debug, Clone)]
+pub struct WeakMcpElicitation {
+    server: String,
+    message: String,
+    mode: ElicitationMode,
+    reply: std::sync::Weak<Waiting<ElicitationAnswer>>,
+}
+
+impl WeakMcpElicitation {
+    pub(crate) fn upgrade(&self) -> Option<McpElicitationPrompt> {
+        Some(McpElicitationPrompt {
+            server: self.server.clone(),
+            message: self.message.clone(),
+            mode: self.mode.clone(),
+            reply: self.reply.upgrade()?,
+        })
+    }
 }
 
 impl McpElicitationPrompt {
-    /// What fires when the question gets its answer, from any clone.
+    pub(crate) fn identity(&self) -> usize {
+        Arc::as_ptr(&self.reply).addr()
+    }
+
+    /// What fires when the question gets its answer, from any clone, or no clone is left.
     pub(crate) fn answered(&self) -> CancellationToken {
-        self.settled.clone()
+        self.reply.settled()
+    }
+
+    /// A handle that does not keep the question open (#138).
+    pub(crate) fn downgrade(&self) -> WeakMcpElicitation {
+        WeakMcpElicitation {
+            server: self.server.clone(),
+            message: self.message.clone(),
+            mode: self.mode.clone(),
+            reply: Arc::downgrade(&self.reply),
+        }
     }
 
     /// O servidor que pergunta, pelo nome com que conecta.
@@ -93,17 +126,17 @@ impl McpElicitationPrompt {
                 |answer| Answer::Elicitation { answer },
                 || ElicitationAnswer::Decline,
             )),
-            settled: CancellationToken::new(),
         }
     }
 
     /// Manda a resposta ao servidor. Devolve se a pergunta ainda esperava por ela.
     pub fn answer(&self, answer: ElicitationAnswer) -> bool {
-        let sent = self.reply.send(answer);
-        if sent {
-            self.settled.cancel();
-        }
-        sent
+        self.reply.send(answer)
+    }
+
+    /// Before replying, get the CLI's receipt if it owns the request.
+    pub fn answer_receipt(&self) -> Option<crate::ipc::AnswerReceipt> {
+        self.reply.receipt()
     }
 }
 
@@ -168,15 +201,15 @@ impl Asking {
     /// Mostra a pergunta a quem lê o turno e espera a resposta.
     async fn person(&self, elicitation: &Elicitation) -> ElicitationReply {
         let (sender, receiver) = oneshot::channel();
-        let settled = CancellationToken::new();
-        let _settle_on_drop = settled.clone().drop_guard();
         let prompt = McpElicitationPrompt {
             server: elicitation.server.clone(),
             message: elicitation.message.clone(),
             mode: mode(&elicitation.kind),
             reply: Arc::new(Waiting::here(sender, || ElicitationAnswer::Decline)),
-            settled,
         };
+        // The question no longer waits once the turn stops asking it, even while its reader
+        // still holds the prompt.
+        let _settle_on_drop = prompt.answered().drop_guard();
         let _ = self.events.send(TurnEvent::McpElicitation(prompt));
         tokio::select! {
             biased;

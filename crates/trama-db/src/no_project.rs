@@ -23,11 +23,20 @@ impl Db {
     /// Creates a thread without a project, with no title and no turn: its folder is
     /// `<managed>/<thread>`, created now, without git.
     pub fn create_thread_without_project(&mut self, managed: &Path) -> Result<Thread, DbError> {
+        self.create_thread_without_project_with_default(managed, None)
+    }
+
+    /// Creates the thread and copies its automatic compaction setting in the same transaction.
+    pub fn create_thread_without_project_with_default(
+        &mut self,
+        managed: &Path,
+        automatic: Option<bool>,
+    ) -> Result<Thread, DbError> {
         let thread = ThreadId::new();
         let root = managed.join(thread.to_string());
         fs::create_dir_all(managed).map_err(|error| invalid_directory(managed, error))?;
         fs::create_dir(&root).map_err(|error| invalid_directory(&root, error))?;
-        let created = self.register_thread_without_project(thread, &root);
+        let created = self.register_thread_without_project(thread, &root, automatic);
         if created.is_err() {
             // Only clean up a directory created by this call, before any thread can use it.
             let _ = fs::remove_dir_all(&root);
@@ -39,12 +48,13 @@ impl Db {
         &mut self,
         thread: ThreadId,
         root: &Path,
+        automatic: Option<bool>,
     ) -> Result<Thread, DbError> {
         let seen = seen(root)?;
         self.write(|tx, clock| {
             let now = clock.now();
             let checkout = insert_place(tx, &seen, now)?;
-            insert_thread(tx, thread, checkout, None, None, now)
+            insert_thread(tx, thread, checkout, None, None, now, automatic)
         })
     }
 

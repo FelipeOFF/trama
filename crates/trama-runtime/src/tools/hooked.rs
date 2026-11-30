@@ -10,7 +10,7 @@
 //! recebe.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{Map, Value};
 use trama_core::HookEvent;
@@ -88,12 +88,11 @@ impl Call<'_> {
             None => input,
         };
         let redactions = context.redactions.clone();
-        let started = Instant::now();
         let mut output = super::calls::execution(tool.as_ref(), input.clone(), context).await;
+        let millis = output.duration_ms.unwrap_or_default();
         let fields = |outcome: &str, value: Value| {
             let mut fields = Map::new();
             fields.insert(outcome.to_owned(), value);
-            let millis = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
             fields.insert("duration_ms".to_owned(), millis.into());
             fields
         };

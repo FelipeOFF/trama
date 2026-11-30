@@ -11,9 +11,9 @@ use std::fs;
 use std::sync::Arc;
 
 use common::anthropic::{block_start, block_stop, delta, message_end, message_start, text_block};
-use common::{Env, PATIENCE, Piece, Reply, TestServer, heard, next, tool_use_block};
+use common::{Env, PATIENCE, Piece, Reply, TestServer, heard, next, tool_use_block, wait_until};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::Notify;
 use trama_core::{StopReason, TurnState};
@@ -394,15 +394,24 @@ async fn an_owner_that_does_not_answer_sends_the_client_away() {
     let dir = tempfile::tempdir().unwrap();
     let instance = Instance::at(dir.path());
     let listener = tokio::net::UnixListener::bind(instance.socket()).unwrap();
-    // It accepts the connection and never answers it.
-    let accepting = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
-        std::future::pending::<()>().await;
-        drop(stream);
-    });
+    let connecting = tokio::spawn(async move { Client::connect(&instance).await });
+    let (mut stream, _) = tokio::time::timeout(PATIENCE, listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
 
-    assert!(Client::connect(&instance).await.is_none());
-    accepting.abort();
+    // Keep the unresponsive peer alive. Once the handshake times out, both halves must
+    // close, even though the peer never sends EOF.
+    assert!(connecting.await.unwrap().is_none());
+    let mut request = Vec::new();
+    tokio::time::timeout(PATIENCE, stream.read_to_end(&mut request))
+        .await
+        .unwrap()
+        .unwrap();
+    wait_until("the client stopped reading", async || {
+        stream.write_all(b" ").await.err()
+    })
+    .await;
 }
 
 /// One line to the socket and the line that answers it.

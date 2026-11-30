@@ -15,6 +15,7 @@ use trama_db::{Db, DbError, Opened, SendNowRequest, Submitted, WorkspaceAvailabi
 
 use crate::TurnCancellation;
 use crate::agents::Agents;
+use crate::auxiliary::AuxiliaryRequests;
 use crate::bridge::Bridge;
 use crate::claude_agent;
 use crate::environments;
@@ -36,7 +37,7 @@ use crate::session::Sessions;
 use crate::settings::{self, LiveSettings};
 use crate::skill_command::{self, Target};
 use crate::thread_settings::{Barred, Checks};
-use crate::thread_title::{SentModel, Titles};
+use crate::thread_title::SentModel;
 use crate::tools::ToolSet;
 use crate::transcript::Transcripts;
 use crate::turn_end;
@@ -50,7 +51,9 @@ use crate::{
 pub struct Runtime {
     pub(crate) inner: Arc<Inner>,
     /// Os pedidos de título em andamento (H19). Fora do [`Inner`], que eles levam junto.
-    titles: Arc<Titles>,
+    titles: Arc<AuxiliaryRequests>,
+    /// The turn summaries under way (#171), apart from the titles, which `trama run` waits for.
+    pub(crate) summaries: Arc<AuxiliaryRequests>,
 }
 
 /// A pasta do Trama na raiz do workspace, onde ficam as settings dele.
@@ -118,10 +121,39 @@ pub struct Inner {
     pub open_requests: bool,
     /// The requests open in this runtime, when it keeps them.
     pub requests: crate::open_requests::OpenRequests,
+    /// The requests the open app shows too, for a runtime of its own (#138).
+    pub published: Option<Arc<crate::ipc::Published>>,
     /// How many notifications a page of the Inbox brings.
     pub inbox_page: usize,
-    /// The interactive terminals of the threads (#146).
+    /// The interactive terminals of the threads (#146), with the agent's background commands.
     pub terminals: Arc<crate::terminals::Terminals>,
+    /// Whether the agent can run commands in the background (#175): only a runtime that outlives
+    /// the turn, as the app's.
+    pub background_terminals: bool,
+    /// Where "Stop Subagent" reaches the agent turns of this process (#169).
+    pub subagent_stops: crate::children::SubagentStops,
+    /// The turns this runtime opened by itself for the agent's background commands (#175), for a
+    /// view to follow.
+    pub woken: crate::agent_terminals::WokenTurns,
+}
+
+/// A [`Runtime`] that does not keep it open: its background tasks end with the last clone.
+#[derive(Debug, Clone)]
+pub struct WeakRuntime {
+    inner: std::sync::Weak<Inner>,
+    titles: std::sync::Weak<AuxiliaryRequests>,
+    summaries: std::sync::Weak<AuxiliaryRequests>,
+}
+
+impl WeakRuntime {
+    /// The runtime, while a clone of it is open.
+    pub fn upgrade(&self) -> Option<Runtime> {
+        Some(Runtime {
+            inner: self.inner.upgrade()?,
+            titles: self.titles.upgrade()?,
+            summaries: self.summaries.upgrade()?,
+        })
+    }
 }
 
 /// O workspace aberto num diretório.
@@ -224,8 +256,12 @@ impl Runtime {
         );
         let events = crate::instance_events::InstanceEvents::default();
         let terminals = crate::terminals::Terminals::new(options.pty_host, events.clone());
-        Ok(Self {
+        let published = options
+            .requests_to_app
+            .then(|| crate::ipc::Published::start(instance.clone()));
+        let runtime = Self {
             titles: Arc::default(),
+            summaries: Arc::default(),
             inner: Arc::new(Inner {
                 instance,
                 db,
@@ -259,10 +295,27 @@ impl Runtime {
                 events,
                 open_requests: options.open_requests,
                 requests: crate::open_requests::OpenRequests::default(),
+                published,
                 inbox_page: options.inbox_page,
                 terminals,
+                background_terminals: options.background_terminals,
+                subagent_stops: crate::children::SubagentStops::default(),
+                woken: crate::agent_terminals::WokenTurns::default(),
             }),
-        })
+        };
+        if runtime.inner.background_terminals {
+            crate::agent_terminals::listen(&runtime);
+        }
+        Ok(runtime)
+    }
+
+    /// A handle to this runtime that does not keep it open, for its own background tasks.
+    pub(crate) fn downgrade(&self) -> WeakRuntime {
+        WeakRuntime {
+            inner: Arc::downgrade(&self.inner),
+            titles: Arc::downgrade(&self.titles),
+            summaries: Arc::downgrade(&self.summaries),
+        }
     }
 
     /// O cofre de segredos da instância, com o conjunto de redação que o runtime aplica ao
@@ -479,12 +532,15 @@ impl Runtime {
             .incoming(target, &place, provider, attached, &events.0, &hook_model)
             .await?;
         let content = expanded.content;
+        let workspace_root = place.1.clone();
         let instance = Arc::clone(&self.inner);
         let turn = self
             .inner
             .db
             .run(move |db| {
-                let thread = db.create_thread_in(thread, checkout, primary, None)?;
+                let automatic =
+                    crate::compaction::automatic_default(&instance, workspace_root.as_deref());
+                let thread = db.create_thread_in(thread, checkout, primary, None, automatic)?;
                 instance.events.send(crate::InstanceEvent::ThreadCreated {
                     thread: thread.id,
                     workspace: thread.workspace_id,
@@ -829,6 +885,7 @@ impl Runtime {
     ) -> TurnHandle {
         let cancel = TurnCancellation::new(turn.id);
         let (thread, id) = (turn.thread_id, turn.id);
+        self.inner.terminals.turn_started(thread, id);
         let task = tokio::spawn(owner::run(
             self.clone(),
             turn,
@@ -949,6 +1006,56 @@ impl Runtime {
         let prepared = self.ready(&turn, prepared, found.place).await?;
         self.sent(thread, turn.model.clone(), Some(&prepared));
         Ok(Sent::Started(self.spawn_with(turn, prepared, events)))
+    }
+
+    /// Opens a turn in the thread with the content, the notices of the agent's background
+    /// commands that ended while the thread was idle (#175, L86), as the reference wakes the
+    /// thread. The content goes as it is: no references, prompt hooks or title request, as no
+    /// person wrote it. With a turn open meanwhile, it waits in the queue for that turn to read.
+    pub(crate) async fn wake_thread(
+        &self,
+        thread: ThreadId,
+        content: Vec<ContentBlock>,
+    ) -> Result<(), RuntimeError> {
+        let found = self.find(thread, true).await?;
+        let redactions = refresh_redaction(&self.inner, found.checkout).await?;
+        crate::redaction::CURRENT
+            .scope(
+                redactions,
+                Box::pin(self.wake_in_checkout(thread, content, found)),
+            )
+            .await
+    }
+
+    async fn wake_in_checkout(
+        &self,
+        thread: ThreadId,
+        content: Vec<ContentBlock>,
+        found: Found,
+    ) -> Result<(), RuntimeError> {
+        let events = mpsc::unbounded_channel();
+        self.recovered(&found, &events.0).await;
+        let (model, prepared, switched) =
+            self.prompt_model(&found, thread, None, &events.0).await?;
+        let content = with_notices(content, switched);
+        let submitted = self
+            .submit(thread, content, model, (Vec::new(), Vec::new()), false)
+            .await?;
+        let turn = match (submitted, found.adopted) {
+            (Submitted::Started { turn, .. }, _) => *turn,
+            (Submitted::Queued(_), Some(adopted)) => adopted,
+            (Submitted::Queued(_), None) => return Ok(()),
+        };
+        match self.ready(&turn, prepared, found.place).await {
+            Ok(prepared) => self
+                .inner
+                .woken
+                .start(thread, || self.spawn_with(turn, prepared, events)),
+            Err(error) => {
+                tracing::warn!(%thread, %error, "could not run the turn with terminal notices");
+            }
+        }
+        Ok(())
     }
 
     /// The model of the turn a prompt opened, prepared already, or of the turn it adopted.
@@ -1370,11 +1477,21 @@ pub async fn refresh_redaction(
     inner: &Inner,
     checkout: CheckoutId,
 ) -> Result<trama_core::Redactions, RuntimeError> {
+    refresh_redaction_for(inner, Some(checkout)).await
+}
+
+pub async fn refresh_redaction_for(
+    inner: &Inner,
+    checkout: Option<CheckoutId>,
+) -> Result<trama_core::Redactions, RuntimeError> {
     if let Err(error) = inner.secrets.refresh().await {
         tracing::warn!(%error, "the secret vault could not be read for redaction");
     }
     let live = inner.secrets.redactions();
-    let (dirs, workspace_root) = inner.db.run(move |db| checkout_place(db, checkout)).await?;
+    let (dirs, workspace_root) = match checkout {
+        Some(checkout) => inner.db.run(move |db| checkout_place(db, checkout)).await?,
+        None => (Vec::new(), None),
+    };
     let rules = crate::redaction::rules(&inner.live_settings(workspace_root.as_deref())?)?;
     let sources = Arc::clone(&inner.disk_sources);
     let read_checkout = rules.covers(Source::Checkout);

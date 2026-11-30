@@ -39,24 +39,70 @@ fn jev() -> CompactionContent {
     }
 }
 
+fn soft() -> CompactionContent {
+    CompactionContent::Soft {
+        truncated: vec![TruncatedCall {
+            tool_use_id: "toolu_3".to_owned(),
+            tool: "terminal".to_owned(),
+            content: "make test\n[Trimmed by soft compaction]".to_owned(),
+        }],
+    }
+}
+
+#[test]
+fn the_soft_marker_keeps_the_trimmed_results_and_no_summary() {
+    let (version, stored) = evolution::encode(&soft()).unwrap();
+
+    assert_eq!(version, 4);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&stored).unwrap(),
+        json!({
+            "method": "soft",
+            "truncated": [{
+                "tool_use_id": "toolu_3",
+                "tool": "terminal",
+                "content": "make test\n[Trimmed by soft compaction]",
+            }],
+        })
+    );
+    let decoded = evolution::decode::<CompactionContent>(version, &stored).unwrap();
+    assert_eq!(decoded.value, soft());
+    assert_eq!(decoded.evolved_from, None);
+    assert_eq!(soft().readable_summary(), None);
+    assert_eq!(soft().response_prefix(), 0);
+}
+
+#[test]
+fn a_jev_marker_of_version_3_reads_as_version_4() {
+    let (_, stored) = evolution::encode(&jev()).unwrap();
+
+    let decoded = evolution::decode::<CompactionContent>(3, &stored).unwrap();
+
+    assert_eq!(decoded.value, jev());
+    assert_eq!(decoded.evolved_from, Some(3));
+}
+
 #[test]
 fn each_content_names_how_the_thread_was_compacted() {
     let summary = CompactionContent::Summary {
         text: "Resumo.".to_owned(),
     };
-    let methods: Vec<_> = [summary, anthropic("Resumo."), responses(), jev()]
+    let methods: Vec<_> = [summary, anthropic("Resumo."), responses(), jev(), soft()]
         .iter()
         .map(|content| content.method().as_str())
         .collect();
 
-    assert_eq!(methods, ["summary", "anthropic", "responses", "jev"]);
+    assert_eq!(
+        methods,
+        ["summary", "anthropic", "responses", "jev", "soft"]
+    );
 }
 
 #[test]
 fn the_jev_marker_keeps_the_removed_and_truncated_calls_and_no_summary() {
     let (version, stored) = evolution::encode(&jev()).unwrap();
 
-    assert_eq!(version, 3);
+    assert_eq!(version, 4);
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&stored).unwrap(),
         json!({
@@ -110,7 +156,7 @@ fn the_summary_can_be_read_except_in_the_cipher_of_the_responses() {
 fn the_content_is_stored_tagged_by_method_and_api() {
     let (version, stored) = evolution::encode(&responses()).unwrap();
 
-    assert_eq!(version, 3);
+    assert_eq!(version, 4);
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&stored).unwrap(),
         json!({

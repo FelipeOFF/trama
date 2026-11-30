@@ -61,9 +61,6 @@ pub const BUILTIN_LAND_SKILL: &str = "trama-land";
 /// The text of the built-in land skill.
 const BUILTIN_LAND_TEXT: &str = include_str!("skills/land/SKILL.md");
 
-/// Where the built-in land skill says it lives: it has no folder on disk.
-const BUILTIN_LAND_FILE: &str = "<trama>/skills/trama-land/SKILL.md";
-
 /// O tamanho mais longo de um nome de skill na regra do Claude Code.
 const MAX_NAME_CHARS: usize = 64;
 
@@ -279,6 +276,14 @@ impl Catalog {
         catalog
     }
 
+    /// Adds a skill Trama ships, in name order. It takes the place of a skill with the same name,
+    /// as the reference looks its built-in skills up first.
+    pub fn add_builtin(&mut self, skill: Skill) {
+        self.skills.retain(|known| known.name != skill.name);
+        self.skills.push(skill);
+        self.skills.sort_by(|a, b| a.name.cmp(&b.name));
+    }
+
     /// As skills, em ordem de nome.
     pub fn skills(&self) -> &[Skill] {
         &self.skills
@@ -445,12 +450,18 @@ impl Catalog {
 /// target, ending with the `<land-result>` block. The Merge button runs it when no skill of the
 /// catalog has the role.
 pub fn builtin_land_skill() -> Skill {
+    builtin_skill(BUILTIN_LAND_SKILL, BUILTIN_LAND_TEXT)
+}
+
+/// A skill Trama ships, from the text of its `SKILL.md`, under the name. It has no folder on disk,
+/// so its file is `<trama>/skills/<name>/SKILL.md`.
+pub fn builtin_skill(name: &str, text: &str) -> Skill {
     let mut catalog = Catalog::default();
     catalog.parse(
         SkillSource::Builtin,
-        PathBuf::from(BUILTIN_LAND_FILE),
-        BUILTIN_LAND_TEXT,
-        Naming::Fixed(BUILTIN_LAND_SKILL.to_owned()),
+        PathBuf::from(format!("<trama>/skills/{name}/SKILL.md")),
+        text,
+        Naming::Fixed(name.to_owned()),
     )
 }
 

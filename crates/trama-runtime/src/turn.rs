@@ -68,6 +68,10 @@ impl Prompt {
     pub(crate) fn into_content(self) -> Vec<ContentBlock> {
         self.content
     }
+
+    pub(crate) fn content_mut(&mut self) -> &mut [ContentBlock] {
+        &mut self.content
+    }
 }
 
 /// O que acontece num turno enquanto ele anda.
@@ -91,6 +95,13 @@ pub enum TurnEvent {
         /// existe.
         summary: String,
     },
+    /// A completed tool's result and timing are now in the transcript.
+    ToolFinished {
+        id: String,
+        content: String,
+        is_error: bool,
+        duration_ms: u64,
+    },
     /// O request falhou com um erro temporário e vai ser refeito depois da espera. O texto que
     /// chegou desde o início da tentativa foi descartado, e a próxima o substitui (F21). As tools
     /// que a tentativa pediu ficam: as que terminaram, com o resultado, e as que ainda rodavam,
@@ -108,6 +119,9 @@ pub enum TurnEvent {
     /// O turno leu a fila da thread (H21): cada mensagem dela virou uma mensagem `user` do turno,
     /// nesta ordem, e o próximo request a leva ao modelo.
     QueueRead { messages: Vec<Message> },
+    /// The agent's background commands that ended (#175): the `user` message with their
+    /// `<terminal-notification>`s, which the next request takes to the model.
+    TerminalUpdates { message: Message },
     /// O provider avisou um limite de uso com horário de volta: o turno espera em `waiting` até
     /// `resume_at` e volta sozinho nele (H07, D17). Cancelar o turno durante a espera o encerra.
     Waiting { resume_at: Timestamp },
@@ -167,7 +181,7 @@ pub enum TurnEvent {
         /// O turno que terminou, como ficou gravado.
         ended: Turn,
         /// O turno que a fila abriu, com as mensagens dela.
-        next: TurnRecord,
+        next: Box<TurnRecord>,
     },
     /// O checkout foi sincronizado com a árvore depois do turno do agente externo (G04), com os
     /// avisos do sync.
@@ -369,6 +383,11 @@ impl TurnHandle {
     /// Returns a control for cancelling a specific turn independently of the event reader.
     pub fn cancellation(&self) -> TurnCancellation {
         self.cancel.clone()
+    }
+
+    /// Whether the turn ended, with the ones the queue opened after it.
+    pub(crate) fn is_finished(&self) -> bool {
+        self.task.is_finished()
     }
 
     /// Espera o turno terminar, com os que a fila abriu depois dele, e devolve o desfecho do último.

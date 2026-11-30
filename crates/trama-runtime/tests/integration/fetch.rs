@@ -114,8 +114,13 @@ async fn fetch_reads_a_page_as_markdown_with_absolute_links() {
             web.url("/docs/api.html")
         ))
     );
+    // The runtime's listing of the provider's models reaches the same server at any moment.
     let fetched = web.server.fixed_requests();
-    let agent = fetched[fetched.len() - 1].header("user-agent").unwrap();
+    let page = fetched
+        .iter()
+        .find(|request| request.path == "/docs/guia.html")
+        .unwrap();
+    let agent = page.header("user-agent").unwrap();
     assert!(agent.starts_with("Mozilla/5.0"), "{agent}");
 }
 

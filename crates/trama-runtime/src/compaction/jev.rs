@@ -305,6 +305,7 @@ fn to_jev(message: &Message) -> trama_jev::Message {
         .iter()
         .filter_map(|block| match block {
             ContentBlock::Attachment(attachment) => Some(attachment.as_inline_text()),
+            ContentBlock::Comments(comments) => Some(comments.as_model_text()),
             _ => None,
         })
         .collect();
@@ -334,6 +335,7 @@ fn to_jev(message: &Message) -> trama_jev::Message {
             | ContentBlock::Cache(_)
             | ContentBlock::Machine(_)
             | ContentBlock::Attachment(_)
+            | ContentBlock::Comments(_)
             | ContentBlock::Image(_) => {}
         }
     }

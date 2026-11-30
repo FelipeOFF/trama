@@ -10,7 +10,7 @@ use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext};
 use trama_app::{ThreadView, TramaWindow};
 use trama_core::ThreadId;
 
-use crate::common::{Env, answer, bounds, shows, until};
+use crate::common::{Env, answer, bounds, character, shows, until};
 
 fn open_thread(
     window: &Entity<TramaWindow>,
@@ -217,8 +217,7 @@ fn fork_thread_in_the_transcript_menu_forks_through_the_message_clicked(cx: &mut
     until(cx, |cx| document(&view, cx).ends_with("Two"));
     let before = transcript(&env, origin);
 
-    let one =
-        bounds(cx, "transcript-editor".to_owned()).origin + gpui::point(gpui::px(4.), gpui::px(8.));
+    let one = character(&view, 2, cx).center();
     cx.simulate_mouse_down(one, MouseButton::Right, Modifiers::none());
     cx.simulate_mouse_up(one, MouseButton::Right, Modifiers::none());
     until(cx, |cx| shows(cx, "thread-menu".to_owned()));
@@ -244,6 +243,7 @@ fn start_review_opens_a_fork_that_walks_through_the_changes(cx: &mut TestAppCont
     let (window, cx) = env.open(cx);
     let view = open_thread(&window, origin, cx);
     until(cx, |cx| document(&view, cx).ends_with("Done"));
+    until(cx, |cx| shows(cx, "open-land-menu".to_owned()));
 
     view.update_in(cx, |view, _, cx| {
         view.open_thread_menu(0, gpui::point(gpui::px(200.), gpui::px(120.)), cx);
@@ -285,6 +285,9 @@ fn start_review_opens_a_fork_that_walks_through_the_changes(cx: &mut TestAppCont
     cx.simulate_mouse_up(row, MouseButton::Right, Modifiers::none());
     until(cx, |cx| shows(cx, "sidebar-thread-menu".to_owned()));
     assert!(!shows(cx, "sidebar-start-review".to_owned()));
+    // Nor a Merge, hidden where Start Review is (#160): the reference's
+    // `can_start_review_or_land`.
+    assert!(!shows(cx, "open-land-menu".to_owned()));
 }
 
 #[gpui::test]

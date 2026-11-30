@@ -91,6 +91,9 @@ pub enum ContentBlock {
     /// A text the person attached, such as a large paste (L40). The model gets its
     /// `attachment://` URI and reads it on demand with `read_file` (L46).
     Attachment(Attachment),
+    /// The comments the person wrote on excerpts of the transcript (#177), delivered with the
+    /// message. The model reads them as `<comments>` groups.
+    Comments(crate::comment::Comments),
 }
 
 /// An image of a message: the thread's asset that holds it and its media type.
@@ -175,7 +178,8 @@ impl ContentBlock {
             | Self::ToolResult { .. }
             | Self::External(_)
             | Self::Image(_)
-            | Self::Attachment(_) => true,
+            | Self::Attachment(_)
+            | Self::Comments(_) => true,
         }
     }
 }
@@ -214,7 +218,7 @@ pub enum Reasoning {
 /// aceita os blocos `hook` dos avisos de hook; a v6 aceita os blocos `settings` dos avisos de
 /// mudança nas settings; a v7 aceita os blocos `cache` dos eventos do cache do prompt; a v8
 /// aceita os blocos `machine` das mudanças no uso da máquina. The v9 admits the `image` and
-/// `attachment` blocks.
+/// `attachment` blocks; the v10, the `comments` blocks.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageContent {
     /// Os blocos, em ordem.
@@ -223,7 +227,7 @@ pub struct MessageContent {
 
 impl Evolving for MessageContent {
     const KIND: &'static str = "message_content";
-    const CURRENT: u32 = 9;
+    const CURRENT: u32 = 10;
     const STEPS: &'static [Step] = &[
         Step {
             from: 1,
@@ -256,6 +260,10 @@ impl Evolving for MessageContent {
         Step {
             from: 8,
             evolve: admit_image_blocks,
+        },
+        Step {
+            from: 9,
+            evolve: admit_comment_blocks,
         },
     ];
 }
@@ -339,6 +347,14 @@ fn admit_machine_blocks(value: Value) -> Result<Value, String> {
 fn admit_image_blocks(value: Value) -> Result<Value, String> {
     if !value.get("blocks").is_some_and(Value::is_array) {
         return Err("the v8 content is an object with the list of blocks in blocks".to_owned());
+    }
+    Ok(value)
+}
+
+/// v9 → v10: the shape does not change; the v10 only admits the `comments` blocks.
+fn admit_comment_blocks(value: Value) -> Result<Value, String> {
+    if !value.get("blocks").is_some_and(Value::is_array) {
+        return Err("the v9 content is an object with the list of blocks in blocks".to_owned());
     }
     Ok(value)
 }

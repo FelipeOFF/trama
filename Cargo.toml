@@ -110,6 +110,7 @@ keyring-core = "1"
 # O terminal das tools roda cada comando num PTY novo, como líder de uma sessão com o PTY de terminal
 # de controle.
 pty-process = { version = "0.5", features = ["async"] }
+pulldown-cmark = { version = "0.13", default-features = false }
 regex = "1"
 # O redator incremental confere, pela DFA preguiçosa, se o fim do texto pode começar um padrão.
 regex-automata = { version = "0.4", default-features = false, features = ["std", "syntax", "hybrid", "nfa-thompson"] }

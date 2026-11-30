@@ -2,7 +2,8 @@
 //! runtime inside the app: ⌘⇧A opens the menu of the other projects, choosing one attaches it and
 //! the bar shows it, "Open Git Project…" attaches the folder the system dialog picks, a project the
 //! thread already has is refused with the reference's message, a project attached by the runtime
-//! shows too, and the chip's button takes the project out of the thread.
+//! shows too, and the chip's button takes the project out of the thread. "Search projects…"
+//! filters the menu, and ↩ attaches the first project that matches (#160).
 
 // Assertions and fixture setup fail the test right away.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -135,7 +136,7 @@ fn open_git_project_attaches_the_picked_folder_and_refuses_the_thread_own(
 
     click(cx, "bar-add-project");
     until(cx, |cx| shows(cx, "add-project-new-project".to_owned()));
-    click(cx, "add-project-open-folder");
+    cx.simulate_keystrokes("down enter");
     until(cx, |cx| cx.did_prompt_for_paths());
     let picked = docs.clone();
     cx.simulate_path_prompt_response(move |options| {
@@ -160,4 +161,118 @@ fn open_git_project_attaches_the_picked_folder_and_refuses_the_thread_own(
         })
     });
     assert_eq!(attached(&env, thread).len(), 1);
+}
+
+#[gpui::test]
+fn search_projects_filters_the_menu_and_enter_attaches_the_first_match(
+    cx: &mut gpui::TestAppContext,
+) {
+    let env = Env::new();
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Look at both");
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, thread, cx);
+    other_project(&env, "api");
+    let web = other_project(&env, "web-app");
+    other_project(&env, "web-app-tools");
+
+    cx.simulate_keystrokes("cmd-shift-a");
+    until(cx, |cx| {
+        shows(cx, "add-project-api".to_owned()) && shows(cx, "add-project-web-app".to_owned())
+    });
+    assert!(shows(cx, "add-project-header".to_owned()));
+    assert_eq!(trama_app::thread_view::SEARCH_PROJECTS, "Search projects…");
+    cx.simulate_input("web app");
+    until(cx, |cx| !shows(cx, "add-project-api".to_owned()));
+    assert!(shows(cx, "add-project-web-app".to_owned()));
+    assert!(shows(cx, "add-project-web-app-tools".to_owned()));
+    assert!(shows(cx, "add-project-open-folder".to_owned()));
+
+    cx.simulate_keystrokes("enter");
+    until(cx, |cx| shows(cx, "bar-attached-web-app".to_owned()));
+    assert_eq!(attached(&env, thread), [web]);
+    assert!(!view.read_with(cx, |view, _| view.add_project_menu_open()));
+
+    // Nothing matches: no project is listed, and the folder picker stays.
+    cx.simulate_keystrokes("cmd-shift-a");
+    until(cx, |cx| shows(cx, "add-project-api".to_owned()));
+    cx.simulate_input("zzz");
+    until(cx, |cx| shows(cx, "add-project-no-matches".to_owned()));
+    assert!(!shows(cx, "add-project-api".to_owned()));
+    assert!(shows(cx, "add-project-open-folder".to_owned()));
+    cx.simulate_keystrokes("escape");
+    until(cx, |cx| {
+        !view.read_with(cx, |view, _| view.add_project_menu_open())
+    });
+    assert_eq!(attached(&env, thread).len(), 1);
+}
+
+#[gpui::test]
+fn the_arrows_move_over_the_projects_of_the_menu(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Look at both");
+    let (window, cx) = env.open(cx);
+    open_thread(&window, thread, cx);
+    let api = other_project(&env, "api");
+    other_project(&env, "web-app");
+
+    cx.simulate_keystrokes("cmd-shift-a");
+    until(cx, |cx| {
+        shows(cx, "add-project-api".to_owned()) && shows(cx, "add-project-web-app".to_owned())
+    });
+    // The most recently opened first: "web-app", then "api", then the folder picker.
+    cx.simulate_keystrokes("down down up enter");
+    until(cx, |cx| shows(cx, "bar-attached-api".to_owned()));
+    assert_eq!(attached(&env, thread), [api]);
+}
+
+#[gpui::test]
+fn the_arrows_scroll_the_selected_project_into_view(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Look at both");
+    other_project(&env, "project-first");
+    for index in 0..18 {
+        other_project(&env, &format!("project-{index:02}"));
+    }
+    // The menu lists the most recently opened first; projects opened in the same millisecond
+    // come in any order, so the last row is whichever the runtime lists last.
+    let runtime = env.runtime().clone();
+    let bottom = env
+        .tokio
+        .block_on(
+            env.host
+                .spawn(async move { runtime.attachable_projects(thread).await }),
+        )
+        .unwrap()
+        .unwrap()
+        .pop()
+        .unwrap();
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, thread, cx);
+    // ⌘⇧A opens the menu of the bar's button, which comes with the thread's place (#180).
+    until(cx, |cx| shows(cx, "bar-add-project".to_owned()));
+
+    cx.simulate_keystrokes("cmd-shift-a");
+    let last = format!("add-project-{}", bottom.name);
+    // The arrows move the menu's selection once the menu has the keyboard, which it takes when
+    // it is drawn, a frame that a loaded machine draws late (#180).
+    until(cx, |cx| {
+        shows(cx, last.clone())
+            && cx.update(|window, cx| view.read(cx).add_project_menu_focused(window, cx))
+    });
+    let list = bounds(cx, "search-menu-rows".to_owned());
+    assert!(bounds(cx, last.clone()).top() >= list.bottom());
+
+    cx.simulate_keystrokes("down ".repeat(18).trim_end());
+    // The list scrolls on a later frame, which a loaded machine draws late.
+    until(cx, |cx| {
+        let list = bounds(cx, "search-menu-rows".to_owned());
+        let selected = bounds(cx, last.clone());
+        selected.top() >= list.top() && selected.bottom() <= list.bottom()
+    });
+    cx.simulate_keystrokes("enter");
+    until(cx, |cx| shows(cx, format!("bar-attached-{}", bottom.name)));
+    assert_eq!(attached(&env, thread), [bottom.root]);
 }

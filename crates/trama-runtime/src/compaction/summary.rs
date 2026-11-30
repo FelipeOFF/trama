@@ -227,6 +227,10 @@ fn transcript_text(messages: &[Message]) -> String {
                     let said = attachment.as_inline_text();
                     let _ = write!(text, "[{speaker}]\n{said}\n\n");
                 }
+                ContentBlock::Comments(comments) => {
+                    let said = comments.as_model_text();
+                    let _ = write!(text, "[{speaker}]\n{said}\n\n");
+                }
                 ContentBlock::Image(_) => {
                     let _ = write!(text, "[{speaker}]\n[image]\n\n");
                 }

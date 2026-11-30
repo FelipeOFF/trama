@@ -10,7 +10,20 @@ use gpui::{App, BorrowAppContext as _, Global, KeyBinding, KeyContext};
 use settings::{KeymapFile, SettingsStore, VIM_KEYMAP_PATH};
 use trama_runtime::{Settings, SettingsScope};
 
-use crate::Error;
+use crate::{
+    ComposerNextMatch, ComposerPreviousMatch, ComposerSearch, ComposerSearchBackward, Error,
+};
+
+/// Zed's Vim actions that search through a workspace's search bar, which the app has not: the
+/// composer's own search takes their keys (#160).
+const SEARCH_ACTIONS: [&str; 3] = [
+    "vim::Search",
+    "vim::MoveToNextMatch",
+    "vim::MoveToPreviousMatch",
+];
+
+/// Where Zed's Vim keymap binds its search keys.
+const SEARCH_KEYS_CONTEXT: &str = "VimControl && !menu";
 
 /// The key of the setting: with `true`, the composer takes the Vim keys and opens in normal mode.
 pub const VIM_MODE_KEY: &str = "vim_mode";
@@ -75,6 +88,23 @@ fn user_settings(enabled: bool) -> Result<String, Error> {
 /// it unbinds. The bindings of Zed's panes, panels and palette are left out, since the app has
 /// none of them.
 pub(crate) fn key_bindings(cx: &App) -> Vec<KeyBinding> {
+    let mut bindings = zed_key_bindings(cx);
+    bindings.extend(search_key_bindings());
+    bindings
+}
+
+/// The composer's search, on the keys of Zed's Vim search.
+fn search_key_bindings() -> [KeyBinding; 4] {
+    let context = Some(SEARCH_KEYS_CONTEXT);
+    [
+        KeyBinding::new("/", ComposerSearch, context),
+        KeyBinding::new("?", ComposerSearchBackward, context),
+        KeyBinding::new("n", ComposerNextMatch, context),
+        KeyBinding::new("shift-n", ComposerPreviousMatch, context),
+    ]
+}
+
+fn zed_key_bindings(cx: &App) -> Vec<KeyBinding> {
     let outside_editor = [KeyContext::new_with_defaults(cx.platform_info().os)];
     match KeymapFile::load_asset_allow_partial_failure(VIM_KEYMAP_PATH, cx) {
         Ok(bindings) => bindings
@@ -96,5 +126,8 @@ pub(crate) fn key_bindings(cx: &App) -> Vec<KeyBinding> {
 
 fn for_editors(action: &dyn gpui::Action) -> bool {
     let name = action.name();
+    if SEARCH_ACTIONS.contains(&name) {
+        return false;
+    }
     gpui::is_no_action(action) || name.starts_with("vim::") || name.starts_with("editor::")
 }

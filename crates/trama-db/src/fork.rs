@@ -3,11 +3,13 @@
 //! fork its own copy of the checkout (L43); a fork of a thread without a project works in a copy
 //! of the origin's folder.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use rusqlite::{OptionalExtension, ToSql, Transaction, params};
 use trama_core::{
-    CheckoutId, CompactionId, MessageId, MutationVersion, Thread, ThreadId, Timestamp, TurnId,
+    CheckoutId, CompactionId, ContentBlock, MessageId, MutationVersion, Thread, ThreadId,
+    Timestamp, TurnId,
 };
 
 use crate::threads::load_thread;
@@ -108,7 +110,7 @@ impl Db {
         through: Option<MessageId>,
         kind: ForkKind,
     ) -> Result<Thread, DbError> {
-        self.insert_fork(origin, through, kind, false)
+        self.insert_fork(origin, through, kind, false, None)
             .map(|(fork, _)| fork)
     }
 
@@ -120,7 +122,18 @@ impl Db {
         through: Option<MessageId>,
         kind: ForkKind,
     ) -> Result<(Thread, Option<Isolation>), DbError> {
-        self.insert_fork(origin, through, kind, true)
+        self.stage_fork_with_default(origin, through, kind, None)
+    }
+
+    /// Stages the fork and copies its automatic compaction setting in the same transaction.
+    pub fn stage_fork_with_default(
+        &mut self,
+        origin: ThreadId,
+        through: Option<MessageId>,
+        kind: ForkKind,
+        automatic: Option<bool>,
+    ) -> Result<(Thread, Option<Isolation>), DbError> {
+        self.insert_fork(origin, through, kind, true, automatic)
     }
 
     fn insert_fork(
@@ -129,6 +142,7 @@ impl Db {
         through: Option<MessageId>,
         kind: ForkKind,
         pending: bool,
+        automatic: Option<bool>,
     ) -> Result<(Thread, Option<Isolation>), DbError> {
         self.write(|tx, clock| {
             let now = clock.now();
@@ -144,6 +158,7 @@ impl Db {
                  FROM threads WHERE id = ?3",
                 params![fork.as_bytes(), now.as_millis(), origin.as_bytes(), pending],
             )?;
+            crate::compaction_modes::store_automatic_default(tx, fork, automatic)?;
             let fork = finish_fork(
                 tx,
                 (origin, fork),
@@ -176,6 +191,7 @@ impl Db {
         through: Option<MessageId>,
         kind: ForkKind,
         (root, origin_version): (&Path, MutationVersion),
+        automatic: Option<bool>,
     ) -> Result<Thread, DbError> {
         let seen = crate::no_project::seen(root)?;
         self.write(|tx, clock| {
@@ -200,6 +216,7 @@ impl Db {
                     checkout.as_bytes()
                 ],
             )?;
+            crate::compaction_modes::store_automatic_default(tx, fork, automatic)?;
             finish_fork(
                 tx,
                 (origin, fork),
@@ -246,6 +263,35 @@ impl Db {
             .map(|parent| ThreadId::from_bytes(&parent))
             .transpose()
             .map_err(DbError::from)
+        })
+    }
+
+    /// The copied IDs of the messages a new prompt quotes in a fork.
+    pub fn fork_comment_targets(
+        &self,
+        origin: ThreadId,
+        fork: ThreadId,
+        targets: &[MessageId],
+    ) -> Result<HashMap<MessageId, MessageId>, DbError> {
+        let ids: Vec<&dyn ToSql> = targets
+            .iter()
+            .map(|id| id.as_bytes() as &dyn ToSql)
+            .collect();
+        self.read(|tx| {
+            let pairs = batch::select(
+                tx,
+                "SELECT source.id, copied.id FROM messages AS source
+                 JOIN turns AS source_turn ON source_turn.id = source.turn_id
+                 JOIN turns AS copied_turn ON copied_turn.thread_id = ?1
+                      AND copied_turn.turn_index = source_turn.turn_index
+                 JOIN messages AS copied ON copied.turn_id = copied_turn.id
+                      AND copied.seq = source.seq
+                 WHERE source.thread_id = ?2 AND source.id IN ({list})",
+                &[fork.as_bytes(), origin.as_bytes()],
+                &ids,
+                read_target_pair,
+            )?;
+            target_map(pairs)
         })
     }
 }
@@ -396,6 +442,12 @@ fn copy_transcript(
          JOIN fork_ids AS mapping ON mapping.original = turn_id AND mapping.kind = 'turn'",
         [],
     )?;
+    tx.execute(
+        "INSERT INTO tool_durations (turn_id, tool_use_id, duration_ms)
+         SELECT mapping.copy, tool_use_id, duration_ms FROM tool_durations
+         JOIN fork_ids AS mapping ON mapping.original = turn_id AND mapping.kind = 'turn'",
+        [],
+    )?;
     map_ids(
         tx,
         "message",
@@ -415,9 +467,106 @@ fn copy_transcript(
          JOIN fork_ids AS turn ON turn.original = messages.turn_id AND turn.kind = 'turn'",
         [fork.as_bytes()],
     )?;
+    remap_copied_comments(tx, fork)?;
     copy_compactions(tx, origin, fork)?;
     copy_tool_outputs(tx, origin, fork, turn_limit)?;
+    copy_rail_marks(tx, turn_limit, seq_limit)?;
     tx.execute_batch("DROP TABLE temp.fork_ids")?;
+    Ok(())
+}
+
+fn read_target_pair(row: &rusqlite::Row<'_>) -> rusqlite::Result<(Vec<u8>, Vec<u8>)> {
+    Ok((row.get(0)?, row.get(1)?))
+}
+
+fn target_map(pairs: Vec<(Vec<u8>, Vec<u8>)>) -> Result<HashMap<MessageId, MessageId>, DbError> {
+    pairs
+        .into_iter()
+        .map(|(old, new)| Ok((MessageId::from_bytes(&old)?, MessageId::from_bytes(&new)?)))
+        .collect()
+}
+
+fn remap_copied_comments(tx: &Transaction<'_>, fork: ThreadId) -> Result<(), DbError> {
+    let mut statement = tx.prepare(
+        "SELECT id, content_version, content_json FROM messages
+         WHERE thread_id = ?1 AND role = 'user' AND EXISTS (
+             SELECT 1 FROM json_each(content_json, '$.blocks') AS block
+             WHERE block.value ->> '$.type' = 'comments'
+         )",
+    )?;
+    let messages = statement
+        .query_map([fork.as_bytes()], |row| {
+            Ok((
+                row.get::<_, Vec<u8>>(0)?,
+                row.get(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    if messages.is_empty() {
+        return Ok(());
+    }
+    let mut statement = tx.prepare("SELECT original, copy FROM fork_ids WHERE kind = 'message'")?;
+    let targets = target_map(
+        statement
+            .query_map([], read_target_pair)?
+            .collect::<Result<_, _>>()?,
+    )?;
+    let mut changed = Vec::new();
+    for (id, version, json) in messages {
+        let mut content = crate::content::decode(version, &json)?.value;
+        remap_comment_targets(&mut content, &targets);
+        let (version, json) = crate::content::encode(&content)?;
+        changed.push((id, version, json));
+    }
+    let rows: Vec<[&dyn ToSql; 3]> = changed
+        .iter()
+        .map(|(id, version, json)| [id as &dyn ToSql, version, json])
+        .collect();
+    batch::rows(
+        tx,
+        "UPDATE messages SET content_version = mapped.column2, content_json = mapped.column3
+         FROM (VALUES {rows}) AS mapped WHERE messages.id = mapped.column1",
+        &rows,
+    )
+}
+
+/// Moves comment anchors to the messages copied into a fork.
+pub fn remap_comment_targets(
+    content: &mut [ContentBlock],
+    targets: &HashMap<MessageId, MessageId>,
+) {
+    for block in content {
+        if let ContentBlock::Comments(comments) = block {
+            for group in &mut comments.groups {
+                if let Some(&copied) = targets.get(&group.message) {
+                    group.message = copied;
+                }
+            }
+        }
+    }
+}
+
+/// The summaries of the turns the fork copies whole and the bookmarks of the messages it copies
+/// (#171). The turn the fork cuts keeps no summary: it summed up messages the fork leaves out.
+fn copy_rail_marks(tx: &Transaction<'_>, turn_limit: i64, seq_limit: i64) -> Result<(), DbError> {
+    tx.execute(
+        "INSERT INTO turn_summaries (turn_id, summary, created_at)
+         SELECT turn.copy, summary, turn_summaries.created_at FROM turn_summaries
+         JOIN turns ON turns.id = turn_summaries.turn_id
+         JOIN fork_ids AS turn ON turn.original = turn_summaries.turn_id AND turn.kind = 'turn'
+         WHERE turns.turn_index < ?1 OR NOT EXISTS (
+             SELECT 1 FROM messages WHERE messages.turn_id = turns.id AND messages.seq > ?2
+         )",
+        params![turn_limit, seq_limit],
+    )?;
+    tx.execute(
+        "INSERT INTO message_bookmarks (message_id, created_at)
+         SELECT message.copy, created_at FROM message_bookmarks
+         JOIN fork_ids AS message ON message.original = message_bookmarks.message_id
+                                 AND message.kind = 'message'",
+        [],
+    )?;
     Ok(())
 }
 

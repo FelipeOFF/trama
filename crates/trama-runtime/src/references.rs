@@ -15,6 +15,9 @@
 //!   recebe também como `resource_link`. Um final de vários arquivos recusa o prompt com os cinco
 //!   melhores pela ordem do fuzzy, e um `@x` só parecido fica como texto.
 //!
+//! - **Folder of the checkout:** `@file:<path/>`, the exact path ending with `/`, as the mention
+//!   picker inserts it (#173), cites an indexed folder and becomes the same `worktree://` link.
+//!
 //! `@env:` e `@file:` forçam o tipo. `@file:<caminho codificado>` exige o caminho exato no
 //! checkout, como numa escolha do seletor. Um forçado sem correspondência recusa o prompt.
 
@@ -226,7 +229,12 @@ impl Resolver<'_> {
 
     async fn exact_file(&mut self, encoded: &str) -> Result<Cited, RuntimeError> {
         let path = decoded(encoded).unwrap_or_else(|| encoded.to_owned());
-        if self.file_index().await.paths().binary_search(&path).is_ok() {
+        let index = self.file_index().await;
+        let found = match path.strip_suffix('/') {
+            Some(directory) => index.is_directory(directory),
+            None => index.paths().binary_search(&path).is_ok(),
+        };
+        if found {
             return Ok(Cited::File(path));
         }
         Err(RuntimeError::UnmatchedFileReference { path })
@@ -528,6 +536,50 @@ impl Runtime {
             .get(&checkout.root)
             .await
             .search(query, limit))
+    }
+
+    /// Returns file matches with the root of the checkout or virtual workspace member that
+    /// contains each match. The index and paths use the same thread scope.
+    pub async fn search_thread_file_paths(
+        &self,
+        thread: ThreadId,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<(PathBuf, String)>, RuntimeError> {
+        let scope = self
+            .inner
+            .db
+            .run(move |db| crate::virtual_workspace::thread_scope(db, thread))
+            .await?;
+        let files = self.inner.files.get(&scope.root).await.search(query, limit);
+        Ok(files
+            .into_iter()
+            .filter_map(|file| {
+                if scope.members.is_empty() {
+                    return Some((scope.root.clone(), file.path));
+                }
+                let (alias, path) = file.path.split_once('/')?;
+                let member = scope.members.iter().find(|member| member.alias == alias)?;
+                Some((member.root.clone(), path.to_owned()))
+            })
+            .collect())
+    }
+
+    /// The files and folders of the thread's current checkout that best match `query`, for the
+    /// mention picker's "Files & Directories" (#173); a folder's path ends with `/`.
+    pub async fn search_thread_entries(
+        &self,
+        thread: ThreadId,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<FileMatch>, RuntimeError> {
+        let checkout = self.thread_checkout(thread).await?;
+        Ok(self
+            .inner
+            .files
+            .get(&checkout.root)
+            .await
+            .search_entries(query, limit))
     }
 
     /// A raiz do checkout e a do workspace dele.

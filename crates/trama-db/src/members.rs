@@ -306,7 +306,7 @@ impl Db {
         checkout: CheckoutId,
         primary: Option<CheckoutId>,
     ) -> Result<Thread, DbError> {
-        self.create_thread_in(ThreadId::new(), checkout, primary, None)
+        self.create_thread_in(ThreadId::new(), checkout, primary, None, None)
     }
 }
 

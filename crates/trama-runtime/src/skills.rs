@@ -4,8 +4,9 @@
 //! projeto procuradas na raiz do checkout e na de cada repositório da thread. O prompt de sistema
 //! lista as skills que o modelo pode invocar, dentro de [`LISTING_BUDGET_SETTING`] da janela do
 //! modelo, cortando primeiro as descrições das skills menos invocadas em todas as threads. A tool
-//! `skill` carrega uma skill desse mesmo catálogo e grava a invocação na thread; sem nenhuma skill
-//! para o modelo, a tool e a listagem ficam de fora do turno.
+//! `skill` carrega uma skill desse mesmo catálogo e grava a invocação na thread. The turn's catalog
+//! also has the built-in `trama-help` (L85), so the listing and the tool are always there, as in
+//! the reference, unless the budget cuts the listing.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -13,7 +14,7 @@ use std::sync::Arc;
 use trama_core::{ThreadId, Turn, TurnId, WorkspaceId};
 use trama_db::{ListedRepository, Opened};
 use trama_extensions::skills::DEFAULT_DIRECTORIES;
-use trama_extensions::{Catalog, Homes, Skill, SkillDirectory, SkillProblem};
+use trama_extensions::{Catalog, Homes, Skill, SkillDirectory, SkillProblem, SkillSource};
 
 use crate::bridge::Bridge;
 use crate::plugins::PluginSettings;
@@ -37,8 +38,9 @@ const FALLBACK_WINDOW: u64 = 200_000;
 const CHARS_PER_TOKEN: f64 = 4.0;
 
 const INTRO: &str = "Skills are folders of instructions for specific kinds of tasks, from the \
-                     person's own folders (`personal`), from the project (`project`) or from a \
-                     Claude Code plugin (`plugin`, named `plugin:skill`). When a \
+                     person's own folders (`personal`), from the project (`project`), from a \
+                     Claude Code plugin (`plugin`, named `plugin:skill`) or shipped with Trama \
+                     (`builtin`). When a \
                      task matches the description of a skill below, load the skill with the \
                      `skill` tool before starting the task, then follow its instructions. Only \
                      the skills listed here are available.";
@@ -133,8 +135,14 @@ impl TurnSkills {
 }
 
 /// A skill como o modelo a lê: o corpo `body` dentro de `<skill_content>`, com a pasta de onde
-/// valem os caminhos que ele cita.
+/// valem os caminhos que ele cita. A built-in skill has no folder on disk, so it names none.
 pub fn content(skill: &Skill, body: &str) -> String {
+    if skill.source == SkillSource::Builtin {
+        return format!(
+            "<skill_content name=\"{}\">\n{body}\n</skill_content>",
+            skill.name
+        );
+    }
     format!(
         "<skill_content name=\"{}\">\nThe skill's folder is `{}`; relative paths in these \
          instructions start there.\n\n{body}\n</skill_content>",
@@ -161,7 +169,8 @@ pub async fn for_turn(
             ))
         })
         .await?;
-    let catalog = load(inner, settings, place.roots()).await?;
+    let mut catalog = load(inner, settings, place.roots()).await?;
+    catalog.add_builtin(crate::trama_help::skill());
     let section = catalog
         .listing(settings.budget(window), &invocations)
         .map(|listing| format!("## Skills\n\n{INTRO}\n\n{listing}"));

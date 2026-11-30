@@ -4,11 +4,12 @@
 // Assertions and fixture setup fail the test right away.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use gpui::{Entity, Modifiers, VisualTestContext};
+use gpui::{Entity, Focusable as _, Modifiers, VisualTestContext};
+use serde_json::json;
 use trama_app::{ThreadView, TramaWindow};
 use trama_core::ThreadId;
 
-use crate::common::{Env, Reply, answer, anthropic, bounds, held, shows, until};
+use crate::common::{Env, Reply, answer, anthropic, bounds, held, shows, tool_use_block, until};
 
 /// Opens the thread from the sidebar and waits for its transcript.
 fn open_thread(
@@ -63,6 +64,35 @@ fn used(view: &Entity<ThreadView>, cx: &VisualTestContext) -> Option<u64> {
             .context_usage()
             .and_then(|usage| usage.used)
     })
+}
+
+#[gpui::test]
+fn tab_moves_focus_from_read_only_transcript_text(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Check the build");
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, thread, cx);
+    until(cx, |cx| {
+        view.read_with(cx, ThreadView::transcript_text)
+            .contains("Check the build")
+    });
+    let editor = view.read_with(cx, |view, _| view.editor().clone());
+    let text = view.read_with(cx, ThreadView::transcript_text);
+    let inside_prompt = text.find("Check the build").unwrap() + 3;
+    for keys in ["tab", "shift-tab"] {
+        view.update_in(cx, |view, window, cx| {
+            view.move_caret_to(inside_prompt, window, cx);
+            window.focus(&editor.focus_handle(cx), cx);
+        });
+        cx.update(gpui::Window::simulate_next_frame);
+        cx.simulate_keystrokes(keys);
+        assert!(
+            cx.update(|window, cx| !editor.focus_handle(cx).is_focused(window)),
+            "{keys} moves focus out of the read-only transcript"
+        );
+        assert!(!shows(cx, "edit-warning".to_owned()));
+    }
 }
 
 #[gpui::test]
@@ -135,6 +165,29 @@ fn the_saved_image_warning_appears_after_opening_the_thread(cx: &mut gpui::TestA
 }
 
 #[gpui::test]
+fn the_empty_context_breakdown_uses_the_selected_provider(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    let thread = env.without_project();
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, thread, cx);
+
+    click(cx, "context-usage-trigger");
+    click(cx, "context-breakdown-toggle");
+    let definitions = "context-breakdown-Tool Definitions";
+    until(cx, |cx| shows(cx, definitions.to_owned()));
+    let store = view.read_with(cx, |view, _| view.store().clone());
+    store.update(cx, |store, cx| {
+        store.choose_model(
+            trama_runtime::ModelSpec::new(trama_runtime::CLAUDE_AGENT, "default"),
+            cx,
+        );
+    });
+    until(cx, |cx| {
+        shows(cx, "context-breakdown".to_owned()) && !shows(cx, definitions.to_owned())
+    });
+}
+
+#[gpui::test]
 fn the_ring_shows_the_last_request_and_compact_now_lowers_it(cx: &mut gpui::TestAppContext) {
     let env = Env::new();
     env.server.reply(read(&"word ".repeat(400), 300_000));
@@ -151,12 +204,15 @@ fn the_ring_shows_the_last_request_and_compact_now_lowers_it(cx: &mut gpui::Test
         "{share:?}"
     );
     click(cx, "context-usage-trigger");
-    assert!(shows(cx, "context-usage-description".to_owned()));
+    assert!(shows(cx, "context-usage-numbers".to_owned()));
     assert!(!shows(cx, "context-breakdown".to_owned()));
     click(cx, "context-breakdown-toggle");
     until(cx, |cx| shows(cx, "context-breakdown".to_owned()));
     assert!(shows(cx, "context-breakdown-User Messages".to_owned()));
-    assert!(shows(cx, "context-breakdown-Compaction".to_owned()));
+    assert!(
+        !shows(cx, "context-breakdown-Compaction".to_owned()),
+        "a category without bytes has no row"
+    );
     assert!(view.read_with(cx, |view, _| view.shows_context_breakdown()));
 
     env.server
@@ -253,4 +309,223 @@ fn the_bar_has_no_runner_selector_until_the_remote_runner(cx: &mut gpui::TestApp
 
     assert!(!shows(cx, "thread-runner-selector".to_owned()), "L64");
     assert!(!shows(cx, "runner-current-machine".to_owned()));
+}
+
+#[gpui::test]
+fn typing_in_the_selector_filters_the_models_and_enter_chooses_the_first(
+    cx: &mut gpui::TestAppContext,
+) {
+    let env = Env::new();
+    two_models(&env);
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Check the build");
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, thread, cx);
+    until(cx, |cx| {
+        shows(cx, "model-selector-claude-opus-5-5".to_owned())
+    });
+
+    cx.simulate_keystrokes("cmd-alt-/");
+    until(cx, |cx| {
+        shows(cx, "model-anthropic/claude-opus-5-5".to_owned())
+            && shows(cx, "model-anthropic/claude-haiku-4-5".to_owned())
+    });
+    assert!(shows(cx, "model-source-anthropic".to_owned()));
+    cx.simulate_input("HAIKU");
+    until(cx, |cx| {
+        !shows(cx, "model-anthropic/claude-opus-5-5".to_owned())
+    });
+    assert!(shows(cx, "model-anthropic/claude-haiku-4-5".to_owned()));
+    assert!(shows(cx, "model-source-anthropic".to_owned()));
+    // A source without a match has no header.
+    assert!(!shows(cx, "model-source-claude-agent".to_owned()));
+
+    cx.simulate_keystrokes("enter");
+    until(cx, |cx| {
+        shows(cx, "model-selector-claude-haiku-4-5".to_owned())
+    });
+    assert!(!view.read_with(cx, |view, _| view.model_menu_open()));
+    // The focus goes back to the composer.
+    assert!(view.update_in(cx, |view, window, cx| {
+        view.editor().focus_handle(cx).is_focused(window)
+    }));
+
+    cx.simulate_keystrokes("cmd-alt-/");
+    until(cx, |cx| {
+        shows(cx, "model-anthropic/claude-opus-5-5".to_owned())
+    });
+    cx.simulate_input("nothing like it");
+    until(cx, |cx| shows(cx, "model-no-matches".to_owned()));
+    assert!(!shows(cx, "model-source-anthropic".to_owned()));
+}
+
+/// A call of the model to the tool.
+fn call(id: &str, tool: &str, input: &serde_json::Value) -> Reply {
+    Reply::sse(
+        anthropic::message_start("msg_1", 10)
+            + &tool_use_block(0, id, tool, input)
+            + &anthropic::message_end("tool_use", 5),
+    )
+}
+
+/// A thread whose model read a long file and then listed four folders, so the long result is old
+/// enough for soft compaction.
+fn worked(env: &Env) -> ThreadId {
+    let line = format!("{}\n", "x".repeat(99));
+    std::fs::write(env.project().join("big.txt"), line.repeat(130)).unwrap();
+    env.server.reply(call(
+        "toolu_read",
+        "read_file",
+        &json!({ "path": "big.txt" }),
+    ));
+    for list in 1..=4 {
+        let folder = format!("folder{list}");
+        std::fs::create_dir_all(env.project().join(&folder)).unwrap();
+        env.server.reply(call(
+            &format!("toolu_list_{list}"),
+            "list_directory",
+            &json!({ "path": folder }),
+        ));
+    }
+    env.server.reply(read("Read it.", 300_000));
+    env.answered("Read big.txt")
+}
+
+fn conversation_requests(env: &Env) -> usize {
+    env.server
+        .requests()
+        .iter()
+        .filter(|request| request.path == "/v1/messages")
+        .count()
+}
+
+#[gpui::test]
+fn the_menu_shows_the_bar_the_trigger_and_the_breakdown_by_tool(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    let thread = worked(&env);
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, thread, cx);
+    until(cx, |cx| used(&view, cx).is_some());
+
+    click(cx, "context-usage-trigger");
+
+    for part in [
+        "context-usage-bar",
+        "context-usage-bar-fill",
+        "context-usage-marker",
+        "context-usage-numbers",
+        "context-compact-at",
+        "bottom-bar-compact-now",
+        "bottom-bar-soft-compaction",
+        "bottom-bar-auto-compaction-check",
+    ] {
+        assert!(shows(cx, part.to_owned()), "{part}");
+    }
+    let usage = view.read_with(cx, |view, cx| {
+        view.store().read(cx).context_usage().cloned().unwrap()
+    });
+    assert_eq!(usage.compact_at, Some(750_000));
+    assert_eq!(trama_app::trigger_share(&usage), Some(0.75));
+    let rows = trama_app::breakdown_rows(&usage.breakdown);
+    let names: Vec<&str> = rows.iter().map(|row| row.name.as_str()).collect();
+    assert!(
+        rows.windows(2).all(|pair| pair[0].bytes >= pair[1].bytes),
+        "the largest first: {names:?}"
+    );
+    assert!(!names.contains(&"Compaction"), "{names:?}");
+    let outputs = rows.iter().find(|row| row.name == "Tool Outputs").unwrap();
+    let tools: Vec<&str> = outputs
+        .tools
+        .iter()
+        .map(|tool| tool.name.as_str())
+        .collect();
+    assert_eq!(tools, ["read_file", "list_directory"]);
+    let total: f32 = rows.iter().map(|row| row.share).sum();
+    assert!((total - 1.).abs() < 0.001, "{total}");
+
+    click(cx, "context-breakdown-toggle");
+
+    until(cx, |cx| shows(cx, "context-breakdown".to_owned()));
+    for part in [
+        "context-breakdown-Tool Outputs",
+        "context-breakdown-tool-read_file",
+        "context-breakdown-tool-list_directory",
+        "context-breakdown-User Messages",
+        "context-usage-bar-Tool Outputs",
+        "context-usage-bar-User Messages",
+    ] {
+        assert!(shows(cx, part.to_owned()), "{part}");
+    }
+    assert!(!shows(cx, "context-usage-bar-fill".to_owned()));
+    assert_eq!(trama_app::byte_size(1_945), "1.9KB");
+    assert_eq!(trama_app::byte_size(512), "512B");
+    // Decimal, as the reference's breakdown, which formats with Zed's
+    // `util::size::format_file_size(bytes, true)` (#180).
+    assert_eq!(trama_app::byte_size(1_000), "1.0KB");
+    assert_eq!(trama_app::byte_size(1_024), "1.0KB");
+    assert_eq!(trama_app::byte_size(999), "999B");
+    assert_eq!(trama_app::byte_size(999_999), "1000.0KB");
+    assert_eq!(trama_app::byte_size(3_000_000), "3.0MB");
+    assert_eq!(trama_app::percent(0.364), "36.4%");
+}
+
+#[gpui::test]
+fn soft_and_automatic_compaction_are_modes_of_the_open_thread(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("Hello."));
+    let other = env.answered("Another thread");
+    let thread = worked(&env);
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, thread, cx);
+    until(cx, |cx| used(&view, cx).is_some());
+    let usage = |view: &Entity<ThreadView>, cx: &VisualTestContext| {
+        view.read_with(cx, |view, cx| {
+            view.store()
+                .read(cx)
+                .context_usage()
+                .map(|usage| (usage.soft, usage.automatic))
+        })
+    };
+    let settings = || std::fs::read_to_string(env.settings_file()).unwrap_or_default();
+    let kept = settings();
+    let requests = conversation_requests(&env);
+
+    click(cx, "context-usage-trigger");
+    assert!(!shows(cx, "bottom-bar-soft-compaction-check".to_owned()));
+    assert!(shows(cx, "bottom-bar-auto-compaction-check".to_owned()));
+    // "Soft Compaction" turns the thread's mode on, as the reference's, without compacting now.
+    click(cx, "bottom-bar-soft-compaction");
+    until(cx, |cx| {
+        shows(cx, "bottom-bar-soft-compaction-check".to_owned())
+    });
+    assert_eq!(usage(&view, cx), Some((true, true)));
+    click(cx, "bottom-bar-auto-compaction");
+    until(cx, |cx| {
+        !shows(cx, "bottom-bar-auto-compaction-check".to_owned())
+    });
+    assert_eq!(usage(&view, cx), Some((true, false)));
+    assert_eq!(conversation_requests(&env), requests, "no model request");
+    assert_eq!(
+        settings(),
+        kept,
+        "the thread keeps its modes, not the settings"
+    );
+
+    // The other thread keeps its own modes (#180).
+    let other_view = open_thread(&window, other, cx);
+    until(cx, |cx| usage(&other_view, cx) == Some((false, true)));
+    click(cx, "context-usage-trigger");
+    until(cx, |cx| {
+        shows(cx, "bottom-bar-auto-compaction-check".to_owned())
+    });
+    assert!(!shows(cx, "bottom-bar-soft-compaction-check".to_owned()));
+
+    let view = open_thread(&window, thread, cx);
+    until(cx, |cx| usage(&view, cx) == Some((true, false)));
+    click(cx, "context-usage-trigger");
+    click(cx, "bottom-bar-soft-compaction");
+    until(cx, |cx| {
+        !shows(cx, "bottom-bar-soft-compaction-check".to_owned())
+    });
+    assert_eq!(usage(&view, cx), Some((false, false)));
 }

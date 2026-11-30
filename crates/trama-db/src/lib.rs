@@ -9,7 +9,9 @@ mod attachments;
 mod availability;
 mod batch;
 mod children;
+mod comment_drafts;
 mod compaction;
+mod compaction_modes;
 mod compactions;
 mod content;
 mod db;
@@ -52,6 +54,7 @@ mod tool_outputs;
 mod trees;
 mod turn_checkout_threads;
 mod turn_environments;
+mod turn_summaries;
 mod turns;
 mod usage;
 mod workspaces;
@@ -64,13 +67,14 @@ pub use availability::ActionAvailability;
 pub use compaction::{
     ArchiveAvailability, ArchiveUnavailable, CompactAvailability, CompactUnavailable,
 };
+pub use compaction_modes::{CompactionMode, CompactionModes};
 pub use db::{ConnectionSettings, DatabaseInfo, Db};
 pub use environments::EnvironmentState;
 pub use error::DbError;
 pub use external_edits::{
     BaseChange, BaseFile, BaseWrite, EditWriter, ExternalEditBase, GitHead, SeenFiles,
 };
-pub use fork::{ChildKind, ForkKind};
+pub use fork::{ChildKind, ForkKind, remap_comment_targets};
 pub use inbox::{
     InboxPage, NewNotification, NotificationId, NotificationSubject, StoredNotification,
 };
@@ -97,8 +101,12 @@ pub use trama_sync::{Heads, PackError, PostponeReason};
 pub use trees::{FileContent, TimelineFile};
 pub use turn_checkout_threads::TurnCheckoutThreads;
 pub use turn_environments::TurnEnvironments;
-pub use turns::{Submitted, Transcript, TurnRecord, TurnReply};
-pub use usage::{CacheStamp, DailyUsage, RequestRound, RequestUsage, UsageState};
+pub use turns::{
+    MentionedConversation, Submitted, ThreadModelContext, Transcript, TurnRecord, TurnReply,
+};
+pub use usage::{
+    CacheStamp, DailyUsage, MeasuredConversation, RequestRound, RequestUsage, UsageState,
+};
 pub use workspaces::{
     OpenWarning, Opened, RepositorySearch, WorkspaceAvailability, WorkspaceUnavailable,
 };

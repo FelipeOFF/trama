@@ -439,4 +439,12 @@ fn a_model_that_reads_only_text_shows_an_image_notice(cx: &mut TestAppContext) {
                     .contains("this model does not accept images")
         })
     });
+    until(cx, |cx| !crate::common::running(&view, cx));
+
+    // The notice is recorded with the turn: it is back when the thread opens again.
+    let other = env.without_project();
+    open_thread(&window, other, cx);
+    until(cx, |cx| !shows(cx, "thread-notice".to_owned()));
+    open_thread(&window, thread, cx);
+    until(cx, |cx| shows(cx, "thread-notice".to_owned()));
 }

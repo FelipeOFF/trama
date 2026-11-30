@@ -102,6 +102,10 @@ _Avoid_: Cópia da thread, clone, branch da conversa
 Um trecho da conversa que a pessoa marcou numa thread, com uma nota opcional, para achar de novo depois. Na interface, como a referência, é "Highlight".
 _Avoid_: Marcação, bookmark (que guarda a thread inteira)
 
+**Comentário**:
+O que a pessoa escreve sobre um trecho do transcript, selecionado, e que vai ao agente com a próxima mensagem dela, num grupo `<comments>`. O agente responde num `<comment-reply>`, que entra na cadeia do comentário, e não na conversa. Diferente do Destaque, que fica só com a pessoa; "Turn Into Note" passa o comentário para um Destaque com nota. Na interface, como a referência, é "Comment".
+_Avoid_: Nota (que é a do Destaque), anotação
+
 **Status da thread**:
 O estado visível de uma thread, derivado dos seus turnos: `idle`, `running` ou `failed`.
 
@@ -227,6 +231,10 @@ Uma atualização de um agente externo que muda o conteúdo externo do turno, co
 **Compactação da thread**:
 Trocar o começo de uma thread, no que o provider recebe, por uma versão menor quando ela chega perto do limite de contexto do modelo: um resumo, ou as mesmas mensagens sem as tool calls que não importam mais. O transcript guardado não muda.
 _Avoid_: Compactação (sozinha, que também nomeia a da árvore), resumo
+
+**Compactação suave**:
+A compactação da thread sem request ao modelo: os resultados antigos de tools ficam só com o começo, e as mensagens da pessoa e do agente ficam todas. É o "Soft Compaction" do menu do anel de contexto e o método `soft` da `compaction.method`.
+_Avoid_: Soft compaction, compactação leve
 
 **Transcript**:
 A sequência de turnos e mensagens de uma thread.

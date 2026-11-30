@@ -6,7 +6,7 @@ Vocabulário em `CONTEXT.md`. Decisões em `docs/grill/` e `docs/adr/`.
 
 Ao concluir cada marco (M1, M2, …), mostre ao Felipe uma tabela com os marcos feitos e os que ainda faltam.
 
-Até o Felipe pedir para voltar ao esquema de PR, toda tarefa termina com merge direto na `main`: o trabalho segue numa branch própria, os checks (`cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo nextest run --workspace`) passam, a branch é mergeada na `main` e a `main` vai para o GitHub com push normal, nunca force. Não abra PR.
+Até o Felipe pedir para voltar ao esquema de PR, toda tarefa termina com merge direto na `main`: o trabalho segue numa branch própria, os checks (`cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo nextest run --workspace`, rodados pelo `scripts/checks.sh`) passam, a branch é mergeada na `main` e a `main` vai para o GitHub com push normal, nunca force. Não abra PR.
 
 ## Builds e portão
 
@@ -23,6 +23,9 @@ A máquina tem 8 núcleos, 16 GB de RAM e pouco disco. Estas regras valem para q
 - **Disco e frentes paralelas.** O portão recusa commit com menos de 10 GiB livres e, com menos de 15 GiB, apaga o `target/llvm-cov-target` da worktree antes de compilar.
   - Uma worktree compila por vez, porque o build do app com os crates do Zed é bem maior (L22 do grill do M6). Com 4 worktrees compilando juntas, o load chegou perto de 50 nos 8 núcleos e o swap encheu (22,7 de 23,5 GB), e cada commit passou a levar de 30 a 50 minutos.
   - Um ticket novo reaproveita uma worktree com build pronto: crie a branch dele a partir da ponta da integração na mesma worktree, em vez de abrir uma nova. Uma worktree sem build e sem uso é removida.
+- **Checks uma vez por árvore.** Os 3 checks do workspace rodam pelo `scripts/checks.sh`, nunca à mão. Ele grava em `target/checks/` cada árvore de git limpa que passou, e uma chamada depois, sobre a mesma árvore, só informa o resultado anterior. Quem implementa roda o script uma vez, no fim do ticket. Quem revisa e quem integra rodam o script, e ele só compila se a árvore mudou desde então. Durante o TDD, rode só os testes do que mudou (`cargo nextest run -p <crate> -E 'test(...)'`); os crates afetados ficam com o portão de cada commit. `CHECKS_FORCE=1` repete os checks numa árvore que já passou.
+- **Cobertura só pelo portão.** Ninguém roda `cargo llvm-cov` à mão. Para ver a cobertura do ticket, leia o `diff-sem-cobertura.txt` e o `resultado.md` da última execução do portão com `QUALITY_COVERAGE_BASE`, em `target/quality/`. Um revisor que muda código mede de novo no próprio último commit, com a mesma base.
+- **Limpeza de disco só pelo portão.** O portão já apaga o `target/llvm-cov-target` abaixo de 15 GiB. Não apague o `target/debug` nem o `target/llvm-cov-target` por conta própria acima de 12 GiB livres: cada remoção obriga o próximo build a refazer os crates do Zed.
 - **Um binário de testes por crate.** Os testes de integração de cada crate formam um binário só, `tests/integration/main.rs`, e rodam pelo `cargo nextest`, um processo por teste. Um arquivo de teste novo entra em `tests/integration/` com um `mod` no `main.rs`; não crie arquivo solto em `tests/`, que vira outro binário. A regra completa está no `README.md`.
 - **Testes sem prazo curto fixo.** Um teste espera uma condição observável, como um evento, um arquivo ou uma linha completa. O prazo serve só de limite para declarar falha e precisa ser folgado o bastante para a máquina carregada. Um teste que falha sob carga e passa quando roda sozinho é um defeito do teste: corrija o teste, em vez de repetir o commit até passar.
 

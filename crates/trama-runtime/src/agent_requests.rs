@@ -4,8 +4,8 @@
 //! há política automática: um pedido que ninguém responde vai ao agente como `cancelled` quando o
 //! último clone dele sai de cena, e o turno segue.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak};
 
 use trama_acp::{
     ElicitationAnswer, ElicitationRequest, PermissionAnswer, PermissionRequest, Replies,
@@ -13,7 +13,7 @@ use trama_acp::{
 };
 use trama_llm::CancellationToken;
 
-use crate::ipc::{Answer, Remote};
+use crate::ipc::{Answer, AnswerReceipt, Remote};
 
 /// Um pedido de permissão do agente, à espera da escolha de quem lê o turno.
 #[derive(Debug, Clone)]
@@ -23,6 +23,10 @@ pub struct PermissionPrompt {
 }
 
 impl PermissionPrompt {
+    pub(crate) fn identity(&self) -> usize {
+        Arc::as_ptr(&self.pending).addr()
+    }
+
     pub(crate) fn new(request: PermissionRequest, replies: Replies) -> Self {
         let pending = Pending::new(
             request.id.clone(),
@@ -49,18 +53,42 @@ impl PermissionPrompt {
         self.pending.is_pending()
     }
 
-    /// What fires when the request gets its answer, from any clone.
+    /// What fires when the request gets its answer, from any clone, or no clone is left.
     pub(crate) fn answered(&self) -> CancellationToken {
         self.pending.settled.clone()
+    }
+
+    /// A handle that does not keep the request open (#138).
+    pub(crate) fn downgrade(&self) -> WeakPermission {
+        WeakPermission {
+            request: self.request.clone(),
+            pending: Arc::downgrade(&self.pending),
+        }
     }
 
     /// Responde ao agente. Uma opção que ele não ofereceu é recusada, e o pedido segue aberto.
     pub fn answer(&self, answer: PermissionAnswer) -> Result<(), ReplyError> {
         let reply = match &self.pending.responder {
             Responder::Agent(replies) => replies.permission(&self.request.id, answer),
-            Responder::App(remote) => self.pending.to_app(remote, Answer::Permission { answer }),
+            Responder::App(remote) => self.answer_remote(remote, answer),
         };
         self.pending.answered(reply)
+    }
+
+    fn answer_remote(&self, remote: &Remote, answer: PermissionAnswer) -> Result<(), ReplyError> {
+        if let PermissionAnswer::Selected(option_id) = &answer
+            && !self
+                .request
+                .options
+                .iter()
+                .any(|option| &option.option_id == option_id)
+        {
+            return Err(ReplyError::UnknownOption {
+                id: self.request.id.clone(),
+                option_id: option_id.clone(),
+            });
+        }
+        self.pending.to_app(remote, Answer::Permission { answer })
     }
 }
 
@@ -80,6 +108,10 @@ pub struct ElicitationPrompt {
 }
 
 impl ElicitationPrompt {
+    pub(crate) fn identity(&self) -> usize {
+        Arc::as_ptr(&self.pending).addr()
+    }
+
     pub(crate) fn new(request: ElicitationRequest, replies: Replies) -> Self {
         let pending = Pending::new(
             request.id.clone(),
@@ -110,9 +142,17 @@ impl ElicitationPrompt {
         self.pending.is_pending()
     }
 
-    /// What fires when the question gets its answer, from any clone.
+    /// What fires when the question gets its answer, from any clone, or no clone is left.
     pub(crate) fn answered(&self) -> CancellationToken {
         self.pending.settled.clone()
+    }
+
+    /// A handle that does not keep the question open (#138).
+    pub(crate) fn downgrade(&self) -> WeakElicitation {
+        WeakElicitation {
+            request: self.request.clone(),
+            pending: Arc::downgrade(&self.pending),
+        }
     }
 
     /// Responde ao agente.
@@ -123,6 +163,14 @@ impl ElicitationPrompt {
         };
         self.pending.answered(reply)
     }
+
+    /// Before replying, get the CLI's receipt if it owns the request.
+    pub fn answer_receipt(&self) -> Option<AnswerReceipt> {
+        match &self.pending.responder {
+            Responder::Agent(_) => None,
+            Responder::App(remote) => remote.receipt(),
+        }
+    }
 }
 
 impl PartialEq for ElicitationPrompt {
@@ -132,6 +180,39 @@ impl PartialEq for ElicitationPrompt {
 }
 
 impl Eq for ElicitationPrompt {}
+
+/// A permission request that the handle does not keep open: it answers while some prompt of the
+/// request lives (#138).
+#[derive(Debug, Clone)]
+pub struct WeakPermission {
+    request: PermissionRequest,
+    pending: Weak<Pending>,
+}
+
+impl WeakPermission {
+    pub(crate) fn upgrade(&self) -> Option<PermissionPrompt> {
+        Some(PermissionPrompt {
+            request: self.request.clone(),
+            pending: self.pending.upgrade()?,
+        })
+    }
+}
+
+/// A question of the agent that the handle does not keep open (#138).
+#[derive(Debug, Clone)]
+pub struct WeakElicitation {
+    request: ElicitationRequest,
+    pending: Weak<Pending>,
+}
+
+impl WeakElicitation {
+    pub(crate) fn upgrade(&self) -> Option<ElicitationPrompt> {
+        Some(ElicitationPrompt {
+            request: self.request.clone(),
+            pending: self.pending.upgrade()?,
+        })
+    }
+}
 
 /// Who gets the answer of a request.
 #[derive(Debug)]
@@ -157,7 +238,7 @@ struct Pending {
     responder: Responder,
     kind: Kind,
     answered: AtomicBool,
-    /// Fires on the answer, for the runtime that keeps the request open (#138).
+    /// Fires on the answer, or when the last clone leaves without one (#138).
     settled: CancellationToken,
 }
 
@@ -182,7 +263,7 @@ impl Pending {
     /// Sends the answer to the app, unless the request has one already or the connection fell.
     fn to_app(&self, remote: &Remote, answer: Answer) -> Result<(), ReplyError> {
         let id = self.id.clone();
-        if self.answered.load(Ordering::Acquire) || !remote.is_pending() {
+        if !remote.is_pending() || self.answered.swap(true, Ordering::AcqRel) {
             return Err(ReplyError::NotPending { id });
         }
         if remote.send(answer) {
@@ -203,16 +284,15 @@ impl Pending {
 
 impl Drop for Pending {
     fn drop(&mut self) {
-        let Responder::Agent(replies) = &self.responder else {
-            return;
-        };
-        if self.answered.load(Ordering::Acquire) {
-            return;
+        if let Responder::Agent(replies) = &self.responder
+            && !self.answered.load(Ordering::Acquire)
+        {
+            // A request the turn already interrupted is no longer open; nothing to answer.
+            let _ = match self.kind {
+                Kind::Permission => replies.permission(&self.id, PermissionAnswer::Dismissed),
+                Kind::Elicitation => replies.elicitation(&self.id, ElicitationAnswer::Cancel),
+            };
         }
-        // Um pedido que o turno já interrompeu não está mais aberto; não há o que responder.
-        let _ = match self.kind {
-            Kind::Permission => replies.permission(&self.id, PermissionAnswer::Dismissed),
-            Kind::Elicitation => replies.elicitation(&self.id, ElicitationAnswer::Cancel),
-        };
+        self.settled.cancel();
     }
 }

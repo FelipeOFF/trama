@@ -1,6 +1,7 @@
 //! The `trama run` with the desktop app open (L02, #139): it goes through the app's socket, the
 //! app runs the turn, and the CLI shows it live; with the app closed, or a socket the app left
-//! when it died, the CLI runs alone, as before.
+//! when it died, the CLI runs alone, as before. A request of the CLI that runs alone shows in the
+//! app that opens while it waits, and the app answers it (#138).
 
 // Assertions and fixture setup fail the test right away.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
@@ -12,12 +13,13 @@ use std::sync::Arc;
 
 use common::anthropic::{block_start, block_stop, delta, message_end, message_start, text_block};
 use common::app::{App, orphan_socket};
+use common::pty::Pty;
 use common::{
     Cli, PATIENCE, Piece, Reply, TestServer, interrupt, output, read_until, stderr, stdout,
     tool_use_block,
 };
 use serde_json::{Value, json};
-use tokio::io::AsyncReadExt as _;
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::sync::{Notify, broadcast};
 use trama_core::{ThreadId, TurnState};
 use trama_runtime::{InstanceEvent, PersonRequest, Prompt};
@@ -174,8 +176,82 @@ async fn thread_commands_use_the_app_and_show_the_fork_under_its_origin() {
     }
     assert!(app.runtime.transcript(fork.parse().unwrap()).await.is_err());
     drop(app);
+    // With the app closed, each command runs on the CLI's own runtime.
     let renamed = output(cli.trama(&server).args(["thread", "rename", &id, "Local"])).await;
     assert!(renamed.status.success(), "{}", stderr(&renamed));
+    let tagged = output(cli.trama(&server).args(["thread", "tags", &id])).await;
+    assert!(stdout(&tagged).contains("Review"), "{}", stderr(&tagged));
+    let made = output(cli.trama(&server).args(["thread", "fork", &id])).await;
+    assert!(made.status.success(), "{}", stderr(&made));
+    let alone = stdout(&made).trim().to_owned();
+    for command in ["archive", "unarchive", "delete"] {
+        let lifecycle = output(cli.trama(&server).args(["thread", command, &alone])).await;
+        assert!(lifecycle.status.success(), "{}", stderr(&lifecycle));
+    }
+    let shown = output(cli.trama(&server).args(["thread", "show", &id])).await;
+    assert!(stdout(&shown).contains("Local"), "{}", stdout(&shown));
+    assert!(!stdout(&shown).contains(&alone), "{}", stdout(&shown));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_thread_command_sends_its_operation_to_the_socket() {
+    let cli = Cli::new();
+    let server = TestServer::start().await;
+    let instance = trama_runtime::Instance::at(cli.instance());
+    fs::create_dir_all(instance.dir()).unwrap();
+    let listener = tokio::net::UnixListener::bind(instance.socket()).unwrap();
+    let thread = ThreadId::new().to_string();
+    let through = trama_core::MessageId::new().to_string();
+    let commands = [
+        vec!["archive", &thread],
+        vec!["unarchive", &thread],
+        vec!["delete", &thread],
+        vec!["rename", &thread, "Renamed"],
+        vec!["tags", &thread],
+        vec!["fork", &thread, "--through", &through],
+    ];
+    for args in commands {
+        let expected = args[0];
+        let mut command = cli.trama(&server);
+        command.arg("thread").args(args);
+        let checking = tokio::time::timeout(PATIENCE, async {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (read, mut write) = stream.into_split();
+            let mut lines = BufReader::new(read).lines();
+            let init: Value =
+                serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+            assert_eq!(init["method"], "initialize");
+            let accepted = json!({"jsonrpc": "2.0", "id": init["id"], "result": init["params"]});
+            write
+                .write_all(format!("{accepted}\n").as_bytes())
+                .await
+                .unwrap();
+            let call: Value =
+                serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+            assert_eq!(call["method"], "thread/operation");
+            assert_eq!(call["params"]["operation"], expected);
+            assert_eq!(call["params"]["thread"], thread);
+            if expected == "fork" {
+                assert_eq!(call["params"]["through"], through);
+            }
+            let reply = json!({
+                "jsonrpc": "2.0", "id": call["id"],
+                "error": {"code": -32010, "message": "rejected by the test socket"}
+            });
+            write
+                .write_all(format!("{reply}\n").as_bytes())
+                .await
+                .unwrap();
+        });
+        let (ran, checked) = tokio::join!(output(&mut command), checking);
+        checked.unwrap();
+        assert!(!ran.status.success(), "{expected}");
+        assert!(
+            stderr(&ran).contains("rejected by the test socket"),
+            "{expected}: {}",
+            stderr(&ran)
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -342,6 +418,143 @@ async fn through_the_app_a_request_the_cli_cannot_ask_waits_for_its_answer_in_th
     let [open] = open.as_slice() else {
         panic!("one request waits in the app: {open:?}");
     };
+    let PersonRequest::Confirmation(prompt) = &open.request else {
+        panic!("the merge asks for a confirmation: {open:?}");
+    };
+    assert!(prompt.answer(true));
+
+    let ran = tokio::time::timeout(PATIENCE, child.wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(ran.status.success());
+    assert_eq!(
+        fs::read_to_string(cli.project().join("a.txt")).unwrap(),
+        "two\n"
+    );
+}
+
+/// Waits until the app's runtime has a request open, and returns it.
+async fn open_in(
+    app: &App,
+    events: &mut tokio::sync::mpsc::UnboundedReceiver<InstanceEvent>,
+) -> trama_runtime::OpenRequest {
+    tokio::time::timeout(PATIENCE, async {
+        while let Some(event) = events.recv().await {
+            if let InstanceEvent::RequestOpened { thread, request } = event
+                && let Some(open) = app
+                    .runtime
+                    .open_requests(thread)
+                    .into_iter()
+                    .find(|open| open.key == request)
+            {
+                return open;
+            }
+        }
+        panic!("the app's event stream closed before the request opened");
+    })
+    .await
+    .expect("the request of the CLI did not show in the app in time")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_of_the_cli_running_alone_shows_in_the_app_that_opens_and_takes_its_answer() {
+    let cli = Cli::new();
+    let server = TestServer::start().await;
+    let instance = trama_runtime::Instance::at(cli.instance());
+    fs::create_dir_all(cli.instance()).unwrap();
+    fs::write(
+        instance.settings(),
+        json!({ "workspace": { "new_thread_checkout": "isolated" } }).to_string(),
+    )
+    .unwrap();
+    fs::write(cli.project().join("a.txt"), "one\n").unwrap();
+    server.reply(tool_round(
+        "edit_file",
+        &json!({ "path": "a.txt", "edits": [{ "old_string": "one\n", "new_string": "two\n" }] }),
+    ));
+    server.reply(tool_round("merge_checkout", &json!({})));
+    server.reply(answer("Merged."));
+    let pty = Pty::open();
+    let mut child = cli
+        .trama(&server)
+        .args(["run", "Change and merge"])
+        .stdin(pty.stdin())
+        .spawn()
+        .unwrap();
+    let mut err = child.stderr.take().unwrap();
+    read_until(&mut err, "s confirma, Enter ou n recusa").await;
+
+    let app = App::open(&cli, &server).await;
+    let mut events = app.runtime.subscribe_inbox();
+    let open = open_in(&app, &mut events).await;
+    let PersonRequest::Confirmation(prompt) = &open.request else {
+        panic!("the merge asks for a confirmation: {open:?}");
+    };
+    assert_eq!(prompt.tool(), "merge_checkout");
+    assert!(prompt.answer(true));
+
+    let ran = tokio::time::timeout(PATIENCE, child.wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut rest = String::new();
+    tokio::time::timeout(PATIENCE, err.read_to_string(&mut rest))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(ran.status.success(), "{rest}");
+    assert!(rest.contains("o pedido não está mais aberto"), "{rest}");
+    assert_eq!(
+        fs::read_to_string(cli.project().join("a.txt")).unwrap(),
+        "two\n"
+    );
+    tokio::time::timeout(PATIENCE, async {
+        while let Some(event) = events.recv().await {
+            if matches!(event, InstanceEvent::RequestClosed { request, .. } if request == open.key)
+            {
+                return;
+            }
+        }
+        panic!("the app's event stream closed before the request closed");
+    })
+    .await
+    .expect("the app did not close the request in time");
+    assert!(app.runtime.open_requests(open.thread).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn running_alone_with_json_a_request_waits_for_the_answer_of_the_open_app() {
+    let cli = Cli::new();
+    let server = TestServer::start().await;
+    let app = App::open(&cli, &server).await;
+    fs::write(
+        app.runtime.instance().settings(),
+        json!({ "workspace": { "new_thread_checkout": "isolated" } }).to_string(),
+    )
+    .unwrap();
+    fs::write(cli.project().join("a.txt"), "one\n").unwrap();
+    server.reply(tool_round(
+        "edit_file",
+        &json!({ "path": "a.txt", "edits": [{ "old_string": "one\n", "new_string": "two\n" }] }),
+    ));
+    server.reply(tool_round("merge_checkout", &json!({})));
+    server.reply(answer("Merged."));
+    let mut events = app.runtime.subscribe_inbox();
+    // `--sandbox` runs alone even with the app open (L44), and `--json` cannot ask (#180).
+    let mut child = cli
+        .trama(&server)
+        .args(["run", "--json", "--sandbox", "Change and merge"])
+        .spawn()
+        .unwrap();
+    let mut err = child.stderr.take().unwrap();
+
+    read_until(
+        &mut err,
+        "com --json, it waits for an answer in the Trama app",
+    )
+    .await;
+    let open = open_in(&app, &mut events).await;
     let PersonRequest::Confirmation(prompt) = &open.request else {
         panic!("the merge asks for a confirmation: {open:?}");
     };

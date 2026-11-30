@@ -1,0 +1,11 @@
+# The version the README installs; setup scripts are still experimental in nextest.
+nextest-version = "0.9.128"
+experimental = ["setup-scripts"]
+
+# Every test runs git without the gitconfig of whoever runs the suite (README, "Testes").
+[scripts.setup.isolate-git-config]
+command = { command-line = "scripts/nextest_git_config.sh", relative-to = "workspace-root" }
+
+[[profile.default.scripts]]
+filter = "all()"
+setup = "isolate-git-config"

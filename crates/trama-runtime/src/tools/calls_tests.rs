@@ -103,6 +103,7 @@ async fn calls() -> (tempfile::TempDir, Calls) {
         attachment_files: None,
         start: None,
         pages: Pages::new(db, turn.thread_id, turn.id),
+        threads: None,
         instructions: NestedInstructions::default(),
         cancel: CancellationToken::new(),
         terminal: TerminalContext::default(),
@@ -240,7 +241,9 @@ async fn cancelling_an_edit_waits_for_its_real_result_instead_of_detaching_the_w
         "the cancellation detached a running write"
     );
     release.open();
-    assert_eq!(future.await, ToolOutput::ok("Saved the edit."));
+    let mut output = future.await;
+    assert!(output.duration_ms.take().is_some());
+    assert_eq!(output, ToolOutput::ok("Saved the edit."));
     assert_eq!(
         std::fs::read_to_string(calls.context.root.join("edited.txt")).unwrap(),
         "saved"
@@ -395,4 +398,22 @@ async fn instructions_from_a_discarded_read_are_attached_to_the_next_completed_r
         assert_eq!(content.contains("Local rules."), index == 0, "{content}");
     }
     assert_eq!(results.len(), 2);
+}
+
+#[tokio::test]
+async fn the_recorded_duration_is_the_one_measured_by_the_tool_task() {
+    let (_dir, mut calls) = calls().await;
+    calls.tools = Arc::new(ToolSet::native());
+    std::fs::write(calls.context.root.join("note.txt"), "note").unwrap();
+    calls.start(0, "read", "read_file", json!({"path": "note.txt"}));
+
+    let finished = calls.next().await;
+    let Some(Ok((_, output))) = &finished else {
+        panic!("the tool did not finish");
+    };
+    assert!(!output.is_error);
+    let duration = output.duration_ms.unwrap();
+    calls.keep(finished).await;
+    assert_eq!(calls.take_durations(), vec![("read".to_owned(), duration)]);
+    assert!(calls.take_durations().is_empty());
 }

@@ -1,5 +1,8 @@
 //! O `terminal` do turno local, com a implementação do `trama-tools` (J28): o runtime decide o
 //! ambiente do comando, o home, o maior tempo e o sandbox (H13), que só vale aqui.
+//!
+//! The background commands (#175) run on this instance, in the thread's registry of terminals
+//! ([`crate::agent_terminals`]): only their call's `timeout_ms` closes them.
 
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
@@ -8,11 +11,12 @@ use std::time::Duration;
 use serde_json::Value;
 use trama_llm::{ToolDefinition, credentials};
 use trama_remote_protocol::method;
-use trama_tools::terminal::{self, Command, ENVIRONMENT, Shell};
+use trama_tools::terminal::{self, Command, ENVIRONMENT, NO_BACKGROUND, Request, Run, Shell};
 
 use super::checkout::{offered, remote, with_environment};
 use super::sandbox::Policy;
 use super::{Tool, ToolContext, ToolFuture, ToolOutput};
+use crate::agent_terminals::BackgroundTerminals;
 use crate::environments::{self, Placement};
 use crate::{Settings, SettingsError};
 
@@ -63,6 +67,8 @@ pub struct TerminalContext {
     /// A pasta temporária: o `TMPDIR` dos comandos e, no sandbox, onde eles podem escrever.
     pub temp: PathBuf,
     pub settings: TerminalSettings,
+    /// The thread's background terminals (#175); `None` where there are none.
+    pub background: Option<BackgroundTerminals>,
 }
 
 impl Tool for Terminal {
@@ -93,6 +99,23 @@ impl Tool for Terminal {
                 Err(error) => return ToolOutput::error(error),
             };
             let input = environments::without_environment(input);
+            let request = match terminal::request(input.clone()) {
+                Ok(request) => request,
+                Err(error) => return ToolOutput::error(error),
+            };
+            let background = match request {
+                Request::Run(run) if run.background => Some(run),
+                Request::Run(_) => None,
+                other => return addressed(other, context.terminal.background.as_ref()),
+            };
+            if let Some(run) = background {
+                if matches!(placement, Placement::Remote { .. }) {
+                    return ToolOutput::error(
+                        "Background terminals aren't available where this command runs.",
+                    );
+                }
+                return started(&run, &context);
+            }
             if let Placement::Remote { name, connection } = placement {
                 // Sem sandbox lá (R16); o maior tempo das settings vale também lá.
                 let input = capped(input, context.terminal.settings.max_timeout);
@@ -112,6 +135,44 @@ impl Tool for Terminal {
             ToolOutput::of(output, &context.instructions)
         })
     }
+}
+
+/// What a call that addresses the thread's background terminals gets.
+fn addressed(request: Request, background: Option<&BackgroundTerminals>) -> ToolOutput {
+    let Some(background) = background else {
+        return ToolOutput::error(NO_BACKGROUND);
+    };
+    let answer = match request {
+        Request::Status(handle) => background.status(&handle),
+        Request::Stop(handle) => background.stop(&handle),
+        Request::List => Ok(background.list()),
+        Request::Run(_) => Err(NO_BACKGROUND.to_owned()),
+    };
+    ToolOutput::from(answer)
+}
+
+/// Starts the command in the background, as the foreground one would run but for the maximum
+/// timeout of the settings, which does not apply.
+fn started(run: &Run, context: &ToolContext) -> ToolOutput {
+    let Some(background) = &context.terminal.background else {
+        return ToolOutput::error(NO_BACKGROUND);
+    };
+    let terminal = &context.terminal;
+    let shell = Shell {
+        home: terminal.home.clone(),
+        env: environment(terminal),
+        max_timeout: None,
+    };
+    let sandboxed = |command: Command| sandboxed(context, command);
+    let answer =
+        terminal::prepare(run, &context.checkout(), shell, sandboxed).and_then(|prepared| {
+            background.start(
+                context.redactions.text(&run.command).into_owned(),
+                prepared,
+                run.timeout_ms.map(Duration::from_millis),
+            )
+        });
+    ToolOutput::from(answer)
 }
 
 /// O input com o `timeout_ms` limitado pelo maior tempo das settings, para o comando remoto, que

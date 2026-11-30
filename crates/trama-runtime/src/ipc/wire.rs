@@ -53,6 +53,17 @@ pub mod method {
     pub const TURN_EVENT: &str = "turn/event";
     /// A notification from the app with how a turn ended: [`super::EndedNote`].
     pub const TURN_ENDED: &str = "turn/ended";
+    /// A notification from a runtime of its own with a request that waits for the person, for the
+    /// app to show and answer (#138): [`super::PublishedNote`].
+    pub const REQUEST_PUBLISH: &str = "request/publish";
+    /// A notification from a runtime of its own when a request it published no longer waits:
+    /// [`super::UnpublishedNote`].
+    pub const REQUEST_UNPUBLISH: &str = "request/unpublish";
+    /// A notification from the app with the person's answer to a published request:
+    /// [`super::Answered`].
+    pub const PUBLISHED_ANSWER: &str = "request/published-answer";
+    /// The runtime that owns a published request rules on the app's answer.
+    pub const PUBLISHED_ANSWER_RESULT: &str = "request/published-answer-result";
 }
 
 /// The JSON-RPC error codes of the socket, besides the standard ones.
@@ -178,6 +189,27 @@ pub struct EventNote {
 pub struct EndedNote {
     pub handle: TurnId,
     pub outcome: Result<Turn, WireError>,
+}
+
+/// A request that waits for the person in a runtime of its own, for the app to show (#138). The
+/// event is one of the requests', under the same key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublishedNote {
+    pub key: u64,
+    pub thread: ThreadId,
+    pub turn: TurnId,
+    pub event: WireEvent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnpublishedNote {
+    pub key: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnswerResult {
+    pub key: u64,
+    pub accepted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -376,11 +408,12 @@ macro_rules! wire_events {
         }
 
         /// The wire form of an event that carries plain data; a request comes back as it is.
-        fn plain(event: TurnEvent) -> Result<WireEvent, Box<crate::PersonRequest>> {
+        fn plain(event: TurnEvent) -> Result<Option<WireEvent>, Box<crate::PersonRequest>> {
             match event {
-                $( TurnEvent::$variant { $( $field ),* } => Ok(WireEvent::$variant { $( $field ),* }), )*
-                $( TurnEvent::$tuple(value) => Ok(WireEvent::$tuple(value)), )*
-                $( TurnEvent::$unit => Ok(WireEvent::$unit), )*
+                $( TurnEvent::$variant { $( $field ),* } => Ok(Some(WireEvent::$variant { $( $field ),* })), )*
+                $( TurnEvent::$tuple(value) => Ok(Some(WireEvent::$tuple(value))), )*
+                $( TurnEvent::$unit => Ok(Some(WireEvent::$unit)), )*
+                TurnEvent::ToolFinished { .. } => Ok(None),
                 TurnEvent::Permission(prompt) => Err(Box::new(crate::PersonRequest::Permission(Box::new(prompt)))),
                 TurnEvent::Elicitation(prompt) => Err(Box::new(crate::PersonRequest::Elicitation(Box::new(prompt)))),
                 TurnEvent::McpElicitation(prompt) => Err(Box::new(crate::PersonRequest::McpElicitation(prompt))),
@@ -418,6 +451,7 @@ wire_events! {
         ToolStarted { id: String, name: String, summary: String },
         Retrying { attempt: u32, wait: Duration, category: FailureCategory, message: String },
         QueueRead { messages: Vec<Message> },
+        TerminalUpdates { message: Message },
         Waiting { resume_at: Timestamp },
         RepeatedToolCall { name: String },
         ToolLoopStopped { name: String },
@@ -427,7 +461,7 @@ wire_events! {
         ElicitationComplete { elicitation_id: String },
         ChildStarted { thread: ThreadId, parent: ThreadId, title: Option<String> },
         Child { thread: ThreadId, event: ExternalEvent },
-        NextTurn { ended: Turn, next: TurnRecord },
+        NextTurn { ended: Turn, next: Box<TurnRecord> },
         Synced { warnings: Vec<SyncWarning> },
         SyncFailed { message: String },
         SettingsRejected { problems: Vec<String> },
@@ -453,17 +487,24 @@ wire_events! {
 impl WireEvent {
     /// The wire form of the event. A request gets the next key from `key` and goes, with it, to
     /// `keep`, so the answer that comes back under the key reaches it.
+    /// Tool completion is consumed by the transcript locally, including for turns started over IPC.
     pub(crate) fn of(
         event: TurnEvent,
         key: impl FnOnce() -> u64,
         keep: impl FnOnce(u64, crate::PersonRequest),
-    ) -> Self {
+    ) -> Option<Self> {
         let request = match plain(event) {
             Ok(wire) => return wire,
             Err(request) => request,
         };
         let key = key();
-        let wire = match request.as_ref() {
+        let wire = Self::for_request(&request, key);
+        keep(key, *request);
+        Some(wire)
+    }
+
+    pub(crate) fn for_request(request: &crate::PersonRequest, key: u64) -> Self {
+        match request {
             crate::PersonRequest::Permission(prompt) => Self::Permission {
                 key,
                 request: prompt.request().clone(),
@@ -484,9 +525,7 @@ impl WireEvent {
                 question: prompt.question().to_owned(),
                 english_question: prompt.question_in_english().to_owned(),
             },
-        };
-        keep(key, *request);
-        wire
+        }
     }
 
     /// The event, with each request's prompt answering to the app through `answers`.

@@ -290,6 +290,12 @@ Isto é o que mais muda o desenho em relação a um chat comum.
   - ToggleBackgroundShell, "Shows or hides the background shell for the current thread.".
 - `[F]` Terminal inline interativo é um emulador de verdade: `inline_terminal::emulator::InlineTerminal`, com strings `terminal.kitty.graphics`.
 - Não confirmado: o rótulo de exit code diferente de zero e a cor de erro. Não achei "Exit code" nem "exit" como rótulo.
+- **Cabeçalho do terminal inline (#174, prints de 28/11 `terminal-28/29/30.png`).**
+  - `[F]` ⇄ é "Switch Terminal" (tooltip `[S]`), a ação `tools_ui::SwitchTerminal`, "Opens the focused terminal's terminal and project menu.". O menu é `ThreadView::build_terminal_switcher_menu`: o cabeçalho "New Terminal" com uma entrada por repositório da thread (`Thread::recorded_worktree_repositories`) e, se houver, um separador com "Existing Terminals" e os outros terminais.
+  - `[F]` O seletor `@terminal:` tem as mesmas duas seções ("New Terminal" e "Existing Terminals", strings vizinhas de "Terminals" e "Skills").
+  - `[I média]` O "▾" ao lado do nome do shell é a seta da seção dobrável (`document_ui::foldable_section::FoldableSection` em `TerminalSnapshot::format_with_run_frontiers`), como o "⌄" do card de comando: dobra a tela sob o cabeçalho. Não há escolha de shell no binário: nenhuma lista de shells nem `/etc/shells`; o shell vem só da setting `native.default_shell` ("Default Shell"), um campo de texto.
+  - `[I média]` O ícone da direita (um terminal com uma seta no canto) é o de segundo plano. As strings vizinhas do selo "esc" são "Background Mode", "Send to Background", "Keep your terminal running after submitting this message.", "Keep this terminal running and free the interactive slot for a new terminal.", "Focus Terminal" e "Leave Terminal". Na referência o terminal aberto no rascunho pertence à mensagem: ao enviar, ele para, a não ser que o modo de segundo plano esteja ligado (`ThreadTerminalLayout::toggle_shell_background_mode`; erro `[S] "Couldn't send: a terminal cannot run in the background because output capture is unavailable. Stop that terminal before sending; it is still running."`).
+  - `[F]` O selo "esc" lembra o `TerminalEscape`; os tooltips "Leave Terminal" e "Focus Terminal" ficam ao lado dele nas strings.
 
 ### 4.6 Tool calls de edição de arquivo (diff)
 - `[F]` Formatters `edit_file_formatter`, `apply_patch_formatter` e `read_diff_formatter`; estados `edit_file_state` e `apply_patch_state`; `diff_content`, `diff_comment_index` e `external_edits_navigation` (pastas em `_tools_ui/`).

@@ -4,10 +4,12 @@
 use std::collections::HashMap;
 
 use trama_core::{
-    CheckoutId, MergeIndicator, MutationVersion, Tag, TagId, ThreadId, ThreadStatus, Timestamp,
-    WorkspaceId,
+    CheckoutId, MergeIndicator, MutationVersion, Tag, TagColor, TagId, ThreadId, ThreadStatus,
+    Timestamp, WorkspaceId,
 };
-use trama_runtime::{ChildKind, Runtime, RuntimeError, ThreadOrder, ThreadSummary, WaitingOn};
+use trama_runtime::{
+    ChildKind, Progress, Runtime, RuntimeError, ThreadOrder, ThreadSummary, WaitingOn,
+};
 
 /// The title of a thread that has none yet, as in the reference.
 pub const UNTITLED: &str = "Untitled Thread";
@@ -25,6 +27,8 @@ pub struct SidebarData {
     pub archived: Vec<ThreadRow>,
     /// The tags of the instance (#145), the oldest first.
     pub tags: Vec<Tag>,
+    /// The tag each color shortcut of the thread's menu applies, once chosen (#160).
+    pub color_shortcuts: HashMap<TagColor, TagId>,
 }
 
 /// A workspace and its threads.
@@ -79,6 +83,8 @@ pub struct ThreadRow {
     pub tags: Vec<TagId>,
     /// How many of its terminals run in the background (#146), in this process.
     pub background_terminals: usize,
+    /// How far its turns went, which the row of a subagent shows (#169).
+    pub progress: Progress,
 }
 
 /// When a thread was created, last prompted and last answered: what "Sort By" orders it by and
@@ -126,6 +132,7 @@ impl SidebarData {
             threads,
             archived: archived_rows,
             tags: Vec::new(),
+            color_shortcuts: HashMap::new(),
         };
         let counts = runtime.background_terminal_counts();
         for row in data.rows_mut() {
@@ -133,6 +140,7 @@ impl SidebarData {
             row.background_terminals = counts.get(&row.id).copied().unwrap_or_default();
         }
         data.tags = tags.tags;
+        data.color_shortcuts = tags.color_shortcuts;
         Ok(data)
     }
 
@@ -259,6 +267,7 @@ pub fn rows(threads: impl IntoIterator<Item = ThreadSummary>) -> Vec<ThreadRow> 
             },
             tags: Vec::new(),
             background_terminals: 0,
+            progress: summary.progress,
         });
     }
     rows

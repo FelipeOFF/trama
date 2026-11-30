@@ -707,6 +707,17 @@ impl Snapshot {
                 name: self.owned(attachment.name),
                 id: attachment.id,
             }),
+            ContentBlock::Comments(mut comments) => {
+                for group in &mut comments.groups {
+                    group.before = self.owned(std::mem::take(&mut group.before));
+                    group.quote = self.owned(std::mem::take(&mut group.quote));
+                    group.after = self.owned(std::mem::take(&mut group.after));
+                    for comment in &mut group.comments {
+                        comment.text = self.owned(std::mem::take(&mut comment.text));
+                    }
+                }
+                ContentBlock::Comments(comments)
+            }
             // O evento de cache só tem nomes de tools e de seções, hashes e contagens.
             kept @ (ContentBlock::Thinking(_)
             | ContentBlock::Cache(_)

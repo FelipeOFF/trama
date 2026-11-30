@@ -100,13 +100,21 @@ pub fn checkout_file_url(root: &Path, target: &str) -> Option<url::Url> {
     }
     let root = root.canonicalize().ok()?;
     let base = url::Url::from_directory_path(&root).ok()?;
-    let file = base
-        .join(target)
-        .ok()?
-        .to_file_path()
-        .ok()?
-        .canonicalize()
-        .ok()?;
+    let file = base.join(target).ok()?.to_file_path().ok()?;
+    file_url_in_checkout(&root, &file)
+}
+
+/// Resolves a literal path from the checkout's file index, without interpreting URL syntax.
+pub(crate) fn checkout_path_url(root: &Path, path: &Path) -> Option<url::Url> {
+    if !path.is_relative() {
+        return None;
+    }
+    let root = root.canonicalize().ok()?;
+    file_url_in_checkout(&root, &root.join(path))
+}
+
+fn file_url_in_checkout(root: &Path, file: &Path) -> Option<url::Url> {
+    let file = file.canonicalize().ok()?;
     if !file.starts_with(root) || !file.is_file() {
         return None;
     }
@@ -474,18 +482,61 @@ pub(crate) fn caret_line(text: &str, caret: usize) -> usize {
         .map_or(0, |index| index + 1)
 }
 
+/// The code of the fenced block, in one of the sections, whose code holds the range.
+pub(crate) fn code_block_around(
+    text: &str,
+    sections: impl IntoIterator<Item = Range<usize>>,
+    range: &Range<usize>,
+) -> Option<Range<usize>> {
+    sections
+        .into_iter()
+        .filter(|section| section.start <= range.start && range.end <= section.end)
+        .flat_map(|section| decorations_in(text, section))
+        .find_map(|decoration| match decoration {
+            Decoration::CodeBlock { code, .. }
+                if code.start <= range.start && range.end <= code.end =>
+            {
+                Some(code)
+            }
+            _ => None,
+        })
+}
+
 /// Parses each message and the draft independently so an unfinished fence stays in its message.
 pub fn preview_sections(
     text: &str,
     caret: usize,
     sections: impl IntoIterator<Item = Range<usize>>,
 ) -> Preview {
-    build_preview(
-        text,
-        caret,
-        sections
-            .into_iter()
-            .flat_map(|section| decorations_in(text, section)),
+    preview_document(text, caret, sections, 0..text.len())
+}
+
+/// As [`preview_sections`], with the part of the text the person edits: a Mermaid diagram
+/// outside it stays drawn with the caret on it, as the reference's, where ↩ moves to its nodes
+/// (#176).
+pub fn preview_document(
+    text: &str,
+    caret: usize,
+    sections: impl IntoIterator<Item = Range<usize>>,
+    editable: Range<usize>,
+) -> Preview {
+    let (diagrams, others): (Vec<_>, Vec<_>) = sections
+        .into_iter()
+        .flat_map(|section| decorations_in(text, section))
+        .partition(|decoration| is_read_only_diagram(decoration, &editable));
+    let mut plan = build_preview(text, caret, others);
+    for diagram in diagrams {
+        plan.add_block(diagram, false);
+    }
+    plan.code_blocks.sort_by_key(|block| block.lines.start);
+    plan
+}
+
+fn is_read_only_diagram(decoration: &Decoration, editable: &Range<usize>) -> bool {
+    matches!(
+        decoration,
+        Decoration::CodeBlock { lines, language, .. }
+            if crate::drawing::is_mermaid(language) && lines.end <= editable.start
     )
 }
 

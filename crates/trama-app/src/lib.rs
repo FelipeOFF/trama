@@ -3,7 +3,9 @@
 //! the open thread, with its transcript and the composer at its end, or the τ.
 
 pub mod account;
+pub mod assets;
 pub mod attention;
+pub mod command_palette;
 pub mod composer;
 pub mod composer_settings;
 pub mod drawing;
@@ -11,11 +13,13 @@ pub mod highlight;
 pub mod highlights_panel;
 pub mod host;
 pub mod inbox;
+pub mod keymap;
 #[cfg(unix)]
 pub mod login_path;
 pub mod markdown;
 pub mod mention_picker;
 mod request_form;
+pub mod search_menu;
 pub mod sidebar;
 pub mod sidebar_data;
 pub mod sidebar_settings;
@@ -26,7 +30,9 @@ pub mod thread_export;
 pub mod thread_list;
 pub mod thread_store;
 pub mod thread_view;
+pub mod time_label;
 pub mod transcript;
+pub mod user_menu;
 pub mod vim_mode;
 pub mod window;
 
@@ -40,12 +46,14 @@ use settings::SettingsStore;
 use theme::ThemeRegistry;
 
 pub use account::{AccountProvider, LocalAccount};
+pub use assets::Assets;
 pub use host::Host;
 pub use sidebar::Sidebar;
 pub use thread_store::ThreadStore;
 pub use thread_view::{
-    COMPACT_NOW, COMPACTING, CONTEXT_UNAVAILABLE, FORK_INTRODUCTION, FORK_INTRODUCTION_TITLE,
-    HIDE_CONTEXT_BREAKDOWN, ThreadView, VIEW_CONTEXT_BREAKDOWN, breakdown_rows, tokens,
+    AUTOMATIC_COMPACTION, BreakdownRow, COMPACT_AT, COMPACT_NOW, COMPACTING, CONTEXT_UNAVAILABLE,
+    FORK_INTRODUCTION, FORK_INTRODUCTION_TITLE, HIDE_CONTEXT_BREAKDOWN, SOFT_COMPACTION,
+    ThreadView, VIEW_CONTEXT_BREAKDOWN, breakdown_rows, byte_size, percent, tokens, trigger_share,
     usage_description, used_share,
 };
 pub use vim_mode::set_vim_mode;
@@ -69,6 +77,36 @@ mod app_actions {
             ToggleHighlightsPanel,
             /// Shows the introduction of a fork again ("Reset Fork Introduction", #142).
             ResetForkIntroduction,
+            /// Opens the instance's settings, from the account menu or with ⌘, (#167).
+            OpenSettings,
+            /// Opens the key bindings, from the account menu or with ⌘/ (#167).
+            OpenKeymap,
+            FocusNextControl,
+            FocusPreviousControl,
+            /// Creates a new thread associated with the current project.
+            NewThread,
+            /// Adds a folder to Trama as a project.
+            OpenProject,
+            /// Moves the current thread to the archive.
+            ArchiveThread,
+            /// Opens or closes the command palette (#178).
+            ToggleCommandPalette,
+        ]
+    );
+    // In the reference's `command_palette` namespace, as its keymap names them (#178).
+    gpui::actions!(
+        command_palette,
+        [
+            /// Searches all command palette categories.
+            SearchAllPaletteItems,
+            /// Searches only threads in the command palette.
+            SearchPaletteThreads,
+            /// Searches only commands in the command palette.
+            SearchPaletteCommands,
+            /// Searches only files in the command palette.
+            SearchPaletteFiles,
+            /// Switches the command palette between command search and Ask Trama.
+            TogglePaletteAskMode,
         ]
     );
     gpui::actions!(
@@ -80,6 +118,54 @@ mod app_actions {
             ShowAllInboxNotifications,
             /// Marks all active inbox notifications read.
             MarkAllInboxNotificationsRead,
+            /// Opens the selected inbox notification's thread.
+            OpenInboxNotification,
+        ]
+    );
+    gpui::actions!(
+        highlights,
+        [
+            /// Opens the selected highlight in the conversation.
+            Open,
+            /// Selects the first highlight of the panel.
+            SelectFirst,
+            /// Selects the last highlight of the panel.
+            SelectLast,
+            /// Selects the next highlight of the panel.
+            SelectNext,
+            /// Selects the previous highlight of the panel.
+            SelectPrevious,
+        ]
+    );
+    // In the reference's `editor` namespace, as its keymap names them (#177).
+    gpui::actions!(
+        editor,
+        [
+            /// Adds a comment to selected content, or starts a reply at the active comment.
+            AddComment,
+            /// Cancels the comment currently being composed.
+            CancelComment,
+            /// Requests submission of the comment at the cursor.
+            SendComment,
+            /// Requests routing the comment chain at the cursor to a new subthread.
+            SendCommentToSubthread,
+            /// Moves the pending comment at the cursor into a highlight note.
+            TurnCommentIntoNote,
+            /// Moves between the comment at the cursor and its other display instance.
+            ViewComment,
+        ]
+    );
+    gpui::actions!(
+        markdown,
+        [
+            /// Moves from the diagram at the caret to its first node (#176).
+            FocusMermaidDiagram,
+            /// Focuses the next node of the diagram.
+            NextMermaidNode,
+            /// Focuses the previous node of the diagram.
+            PreviousMermaidNode,
+            /// Leaves the diagram's nodes.
+            ExitMermaidDiagram,
         ]
     );
     gpui::actions!(
@@ -93,6 +179,8 @@ mod app_actions {
             CancelGeneration,
             /// Opens the web link at the cursor in the transcript.
             OpenLinkAtCursor,
+            /// Opens the subagent of the card at the cursor as the primary thread.
+            OpenSubagentAsPrimary,
             /// Create Inline Terminal: opens a shell in the transcript, in the thread's checkout.
             OpenInteractiveShell,
             /// Opens the picker for adding a project to the current thread.
@@ -119,21 +207,44 @@ mod app_actions {
             SubmitRequestForm,
             FocusNextRequestField,
             FocusPreviousRequestField,
+            /// Searches the composer forward from the caret, as Vim's `/`.
+            ComposerSearch,
+            /// Searches the composer backward from the caret, as Vim's `?`.
+            ComposerSearchBackward,
+            /// Repeats the last search of the composer, as Vim's `n`.
+            ComposerNextMatch,
+            /// Repeats the last search of the composer the other way, as Vim's `N`.
+            ComposerPreviousMatch,
         ]
     );
 }
 use app_actions::OpenLinkAtCursor;
 pub use app_actions::{
-    AddProject, CancelGeneration, HighlightSelection, HighlightSelectionWithNote,
-    MarkAllInboxNotificationsRead, MentionPickerCancel, MentionPickerConfirm,
-    MentionPickerConfirmAndSend, MentionPickerInvoke, MentionPickerNext, MentionPickerPrev,
-    NewEmptyThread, OpenInteractiveShell, Quit, ResetForkIntroduction, SendMessage,
-    SendMessageToFork, ShowAllInboxNotifications, ShowUnreadInboxNotifications,
-    ToggleHighlightsPanel, ToggleInbox, ToggleRightSidebar, ToggleSidebar,
+    AddComment, CancelComment, SendComment, SendCommentToSubthread, TurnCommentIntoNote,
+    ViewComment,
+};
+pub use app_actions::{
+    AddProject, CancelGeneration, ExitMermaidDiagram, FocusMermaidDiagram, HighlightSelection,
+    HighlightSelectionWithNote, MarkAllInboxNotificationsRead, MentionPickerCancel,
+    MentionPickerConfirm, MentionPickerConfirmAndSend, MentionPickerInvoke, MentionPickerNext,
+    MentionPickerPrev, NewEmptyThread, NextMermaidNode, OpenInboxNotification,
+    OpenInteractiveShell, OpenKeymap, OpenSettings, OpenSubagentAsPrimary, PreviousMermaidNode,
+    Quit, ResetForkIntroduction, SendMessage, SendMessageToFork, ShowAllInboxNotifications,
+    ShowUnreadInboxNotifications, ToggleHighlightsPanel, ToggleInbox, ToggleRightSidebar,
+    ToggleSidebar,
+};
+pub use app_actions::{
+    ArchiveThread, NewThread, OpenProject, SearchAllPaletteItems, SearchPaletteCommands,
+    SearchPaletteFiles, SearchPaletteThreads, ToggleCommandPalette, TogglePaletteAskMode,
 };
 use app_actions::{
-    FocusNextRequestField, FocusPreviousRequestField, MentionPickerDismissOnNav, SubmitRequestForm,
-    ToggleModelSelector,
+    ComposerNextMatch, ComposerPreviousMatch, ComposerSearch, ComposerSearchBackward,
+    FocusNextControl, FocusNextRequestField, FocusPreviousControl, FocusPreviousRequestField,
+    MentionPickerDismissOnNav, SubmitRequestForm, ToggleModelSelector,
+};
+pub use app_actions::{
+    Open as OpenHighlight, SelectFirst as SelectFirstHighlight, SelectLast as SelectLastHighlight,
+    SelectNext as SelectNextHighlight, SelectPrevious as SelectPreviousHighlight,
 };
 
 /// Any error of the app's start-up.
@@ -177,7 +288,8 @@ fn load_fonts(cx: &App) -> Result<(), Error> {
 
 /// Binds the app's keys, with Zed's Vim keys when Vim mode is on (#154). The Vim keys come after
 /// the editing keys, which they replace in normal mode, and before the app's own, so ⌘↩ still
-/// sends and the pickers keep their keys.
+/// sends and the pickers keep their keys. The person's `keymap.json` comes last, so its keys win
+/// (#180).
 pub(crate) fn bind_keys(vim: bool, cx: &mut App) {
     let mut bindings = editing_bindings();
     if vim {
@@ -191,7 +303,47 @@ pub(crate) fn bind_keys(vim: bool, cx: &mut App) {
         ));
     }
     bindings.extend(app_bindings());
+    bindings.extend(user_menu_bindings());
+    bindings.extend(palette_bindings());
     bindings.extend(composer_selector_bindings());
+    // Last, so ↩ in these fields does not send the draft, whatever key sends it.
+    bindings.extend([
+        KeyBinding::new("enter", menu::Confirm, Some("VimSearch > Editor")),
+        KeyBinding::new("escape", menu::Cancel, Some("VimSearch > Editor")),
+        // The menus with a search field (#160): the keys move over their rows.
+        KeyBinding::new("up", menu::SelectPrevious, Some("SearchMenu > Editor")),
+        KeyBinding::new("down", menu::SelectNext, Some("SearchMenu > Editor")),
+        KeyBinding::new("enter", menu::Confirm, Some("SearchMenu > Editor")),
+        KeyBinding::new("escape", menu::Cancel, Some("SearchMenu > Editor")),
+        // The command palette's field (#178), as the reference's `CommandPalette` context.
+        KeyBinding::new("up", menu::SelectPrevious, Some("CommandPalette > Editor")),
+        KeyBinding::new("down", menu::SelectNext, Some("CommandPalette > Editor")),
+        KeyBinding::new("enter", menu::Confirm, Some("CommandPalette > Editor")),
+        KeyBinding::new("escape", menu::Cancel, Some("CommandPalette > Editor")),
+        KeyBinding::new("tab", TogglePaletteAskMode, Some("CommandPalette > Editor")),
+        // The diagram at the caret (#176), as the reference's `MermaidDiagram` and `MermaidNode`
+        // contexts: after the send keys and ⎋'s cancel, so they win on a diagram.
+        KeyBinding::new(
+            "enter",
+            FocusMermaidDiagram,
+            Some("Editor && MermaidDiagram"),
+        ),
+        KeyBinding::new("tab", NextMermaidNode, Some("Editor && MermaidNode")),
+        KeyBinding::new(
+            "shift-tab",
+            PreviousMermaidNode,
+            Some("Editor && MermaidNode"),
+        ),
+        KeyBinding::new("escape", ExitMermaidDiagram, Some("Editor && MermaidNode")),
+    ]);
+    bindings.extend(comment_bindings());
+    // Last, so the "Ask Trama" button shows ⌘0, as the reference's, and not the field's ⇥.
+    bindings.push(KeyBinding::new(
+        secondary("cmd-0", "ctrl-0"),
+        TogglePaletteAskMode,
+        Some(command_palette::KEY_CONTEXT),
+    ));
+    bindings.extend(keymap::bindings(cx));
     cx.clear_key_bindings();
     cx.bind_keys(bindings);
 }
@@ -200,8 +352,8 @@ pub(crate) fn bind_keys(vim: bool, cx: &mut App) {
 /// edit of an earlier prompt.
 fn editing_bindings() -> Vec<KeyBinding> {
     use editor::actions::{
-        Backspace, Copy, Cut, Delete, MoveLeft, MoveRight, Newline, Paste, Redo, SelectAll,
-        SelectLeft, SelectRight, Undo,
+        Backspace, Backtab, Copy, Cut, Delete, MoveLeft, MoveRight, Newline, Paste, Redo,
+        SelectAll, SelectLeft, SelectRight, Tab, Undo,
     };
     use zed_actions::editor::{MoveDown, MoveUp};
     let editor = Some("Editor");
@@ -222,13 +374,57 @@ fn editing_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(secondary("cmd-x", "ctrl-x"), Cut, editor),
         KeyBinding::new(secondary("cmd-v", "ctrl-v"), Paste, editor),
         KeyBinding::new("shift-enter", Newline, editor),
+        // ⇥ and ⇧⇥ indent in the composer. The transcript routes them to focus navigation
+        // when the caret sits in a read-only excerpt (#180).
+        KeyBinding::new("tab", Tab, Some("ThreadView > Editor")),
+        KeyBinding::new("shift-tab", Backtab, Some("ThreadView > Editor")),
         KeyBinding::new("escape", CancelGeneration, Some("ThreadView > Editor")),
+    ]
+}
+
+/// The keys of the comment being written on the transcript (#177), as the reference's: the send
+/// keys send it, the fork keys send it to a fork and ⎋ cancels it. Last, so they win over the
+/// composer's in the comment's editor.
+fn comment_bindings() -> Vec<KeyBinding> {
+    use thread_view::{COMMENT_CONTEXT, COMMENT_SENDS_WITH_ENTER, COMMENT_SENDS_WITH_MODIFIER};
+    let with_modifier = format!("{COMMENT_SENDS_WITH_MODIFIER} > Editor");
+    let with_enter = format!("{COMMENT_SENDS_WITH_ENTER} > Editor");
+    vec![
+        // ⌥⌘M, as the reference's in its "Text editor" context.
+        KeyBinding::new(
+            secondary("alt-cmd-m", "alt-ctrl-m"),
+            AddComment,
+            Some(thread_view::KEY_CONTEXT),
+        ),
+        KeyBinding::new(
+            composer_settings::send_keys(),
+            SendComment,
+            Some(&with_modifier),
+        ),
+        KeyBinding::new(
+            composer_settings::fork_keys(),
+            SendCommentToSubthread,
+            Some(&with_modifier),
+        ),
+        KeyBinding::new("enter", SendComment, Some(&with_enter)),
+        KeyBinding::new(
+            composer_settings::send_keys(),
+            SendCommentToSubthread,
+            Some(&with_enter),
+        ),
+        KeyBinding::new(
+            "escape",
+            CancelComment,
+            Some(&format!("{COMMENT_CONTEXT} > Editor")),
+        ),
     ]
 }
 
 fn app_bindings() -> Vec<KeyBinding> {
     let mut bindings = vec![
         KeyBinding::new(secondary("cmd-q", "ctrl-q"), Quit, None),
+        KeyBinding::new("tab", FocusNextControl, Some("TramaWindow")),
+        KeyBinding::new("shift-tab", FocusPreviousControl, Some("TramaWindow")),
         KeyBinding::new(
             secondary("cmd-b", "ctrl-b"),
             ToggleSidebar,
@@ -263,6 +459,15 @@ fn app_bindings() -> Vec<KeyBinding> {
             Some("Inbox"),
         ),
         KeyBinding::new("escape", menu::Cancel, Some("Inbox")),
+        // The selected notification (#160): ↑ and ↓ move it, ↩ and ⌘↩ open it.
+        KeyBinding::new("down", menu::SelectNext, Some("Inbox")),
+        KeyBinding::new("up", menu::SelectPrevious, Some("Inbox")),
+        KeyBinding::new("enter", menu::Confirm, Some("Inbox")),
+        KeyBinding::new(
+            secondary("cmd-enter", "ctrl-enter"),
+            OpenInboxNotification,
+            Some("Inbox"),
+        ),
         // After the editor's own, so they win in the composer (L39): the modifier sends, or ↩ does.
         KeyBinding::new(
             composer_settings::send_keys(),
@@ -297,6 +502,17 @@ fn app_bindings() -> Vec<KeyBinding> {
         // The title typed in the row of the thread being renamed (#143).
         KeyBinding::new("enter", menu::Confirm, Some("ThreadRename > Editor")),
         KeyBinding::new("escape", menu::Cancel, Some("ThreadRename > Editor")),
+        // The Highlights panel's keys, as the reference's in its `HighlightsPanel` context (#160).
+        KeyBinding::new("enter", OpenHighlight, Some("HighlightsPanel")),
+        KeyBinding::new("home", SelectFirstHighlight, Some("HighlightsPanel")),
+        KeyBinding::new("end", SelectLastHighlight, Some("HighlightsPanel")),
+        KeyBinding::new("down", SelectNextHighlight, Some("HighlightsPanel")),
+        KeyBinding::new("ctrl-n", SelectNextHighlight, Some("HighlightsPanel")),
+        KeyBinding::new("up", SelectPreviousHighlight, Some("HighlightsPanel")),
+        KeyBinding::new("ctrl-p", SelectPreviousHighlight, Some("HighlightsPanel")),
+        // The name typed for a project in its row ("Rename in Sidebar", #160).
+        KeyBinding::new("enter", menu::Confirm, Some("ProjectRename > Editor")),
+        KeyBinding::new("escape", menu::Cancel, Some("ProjectRename > Editor")),
         // The note typed for a new highlight (#149).
         KeyBinding::new("enter", menu::Confirm, Some("HighlightNote > Editor")),
         KeyBinding::new("escape", menu::Cancel, Some("HighlightNote > Editor")),
@@ -313,12 +529,56 @@ fn app_bindings() -> Vec<KeyBinding> {
     bindings
 }
 
-fn composer_selector_bindings() -> [KeyBinding; 1] {
-    [KeyBinding::new(
-        secondary("cmd-alt-/", "ctrl-alt-/"),
-        ToggleModelSelector,
-        Some("ThreadView"),
-    )]
+/// The command palette's keys (#178), as the reference's: ⌘K and ⌃K (`ToggleCommandPalette`), ⇧⌘P
+/// ("Command Palette…"), the quick actions' ⌘N, ⌘O and ⌘W, and inside it ⌘1 to ⌘4 for the tabs and
+/// ⌘0 for the Ask mode.
+fn palette_bindings() -> Vec<KeyBinding> {
+    let window = Some("TramaWindow");
+    let palette = Some(command_palette::KEY_CONTEXT);
+    vec![
+        KeyBinding::new(secondary("cmd-k", "ctrl-k"), ToggleCommandPalette, window),
+        KeyBinding::new("ctrl-k", ToggleCommandPalette, window),
+        KeyBinding::new(
+            secondary("cmd-shift-p", "ctrl-shift-p"),
+            ToggleCommandPalette,
+            window,
+        ),
+        KeyBinding::new(secondary("cmd-n", "ctrl-n"), NewThread, window),
+        KeyBinding::new(secondary("cmd-o", "ctrl-o"), OpenProject, window),
+        KeyBinding::new(secondary("cmd-w", "ctrl-w"), ArchiveThread, window),
+        KeyBinding::new(secondary("cmd-1", "ctrl-1"), SearchAllPaletteItems, palette),
+        KeyBinding::new(secondary("cmd-2", "ctrl-2"), SearchPaletteThreads, palette),
+        KeyBinding::new(secondary("cmd-3", "ctrl-3"), SearchPaletteCommands, palette),
+        KeyBinding::new(secondary("cmd-4", "ctrl-4"), SearchPaletteFiles, palette),
+    ]
+}
+
+/// The account menu's Settings and Keymap (#167), which work with the menu closed too.
+fn user_menu_bindings() -> [KeyBinding; 2] {
+    [
+        KeyBinding::new(
+            secondary("cmd-,", "ctrl-,"),
+            OpenSettings,
+            Some("TramaWindow"),
+        ),
+        KeyBinding::new(
+            secondary("cmd-/", "ctrl-/"),
+            OpenKeymap,
+            Some("TramaWindow"),
+        ),
+    ]
+}
+
+fn composer_selector_bindings() -> [KeyBinding; 2] {
+    [
+        KeyBinding::new(
+            secondary("cmd-alt-/", "ctrl-alt-/"),
+            ToggleModelSelector,
+            Some("ThreadView"),
+        ),
+        // ⌥↩ follows the comment or subagent at the caret.
+        KeyBinding::new("alt-enter", ViewComment, Some("ThreadView > Editor")),
+    ]
 }
 
 /// The mention picker's keys, as the reference's (#147).

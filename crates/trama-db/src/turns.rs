@@ -1,12 +1,14 @@
 //! Turnos, mensagens e o runner local.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
 
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{OptionalExtension, ToSql, Transaction, params};
 use trama_core::{
-    Availability, CacheWriteSplit, Compaction, CompactionId, ContentBlock, Decoded, LeaseOwnerId,
-    Message, MessageId, ModelRef, MutationVersion, QueuedMessage, Role, Runner, RunnerId,
-    RunnerKind, Thread, ThreadId, ThreadStatus, Timestamp, TokenUsage, Turn, TurnId, TurnState,
+    Availability, CacheWriteSplit, CheckoutId, Compaction, CompactionId, ContentBlock, Decoded,
+    LeaseOwnerId, Message, MessageId, ModelRef, MutationVersion, QueuedMessage, Role, Runner,
+    RunnerId, RunnerKind, Thread, ThreadId, ThreadStatus, Timestamp, TokenUsage, Turn, TurnId,
+    TurnState,
 };
 
 use crate::compactions::{self, load_compactions};
@@ -16,7 +18,7 @@ use crate::queue::{decode_queue, enqueue, read_queue, take_queue};
 use crate::stored::{non_negative, parse, saturated, unknown};
 use crate::threads::{claim_version, load_thread};
 use crate::workspaces::availability_of;
-use crate::{Db, DbError, RequestUsage, usage};
+use crate::{Db, DbError, usage};
 
 pub const TURN_COLUMNS: &str = "id, thread_id, turn_index, runner_id, provider_id, model_id, state, \
                             stop_reason, failure_category, failure_message, resume_at, \
@@ -34,6 +36,21 @@ pub struct Transcript {
     pub turns: Vec<TurnRecord>,
 }
 
+/// The title and ordered messages of a thread mentioned in a prompt.
+#[derive(Debug)]
+pub struct MentionedConversation {
+    pub title: Option<String>,
+    pub messages: Vec<Message>,
+}
+
+/// The checkout and model to use when preparing an auxiliary request for a thread.
+#[derive(Debug)]
+pub struct ThreadModelContext {
+    pub checkout: CheckoutId,
+    pub workspace_root: Option<PathBuf>,
+    pub latest_model: Option<ModelRef>,
+}
+
 /// Um turno, as suas mensagens e os marcadores das compactações feitas nele, em ordem.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TurnRecord {
@@ -45,6 +62,16 @@ pub struct TurnRecord {
     /// How many images in this turn the selected model could not receive.
     #[serde(default)]
     pub images_not_sent: usize,
+    /// How long each tool call of the turn ran, in milliseconds, by its `tool_use_id` (#137).
+    #[serde(default)]
+    pub tool_durations: BTreeMap<String, u64>,
+    /// What the person asked and what the agent did in the turn, in a sentence of the auxiliary
+    /// model, once the turn ended (#171).
+    #[serde(default)]
+    pub summary: Option<String>,
+    /// The messages of the turn the person bookmarked (#171), in order.
+    #[serde(default)]
+    pub bookmarks: Vec<MessageId>,
 }
 
 /// As colunas de estado de um turno: estado, motivo de parada, categoria, mensagem e volta.
@@ -191,12 +218,22 @@ fn read_usage(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<RawUsage>> {
 }
 
 impl RawTurn {
+    /// The thread of the turn.
+    pub(crate) fn thread(&self) -> Result<ThreadId, DbError> {
+        Ok(ThreadId::from_bytes(&self.thread_id)?)
+    }
+
+    /// Whether the turn ended cancelled.
+    pub(crate) fn cancelled(&self) -> bool {
+        self.state == "cancelled"
+    }
+
     /// The thread's status from this turn, its last, and when the usage limit it waits for
     /// resets, if it waits.
     pub(crate) fn thread_status(
         &self,
     ) -> Result<(ThreadId, (ThreadStatus, Option<Timestamp>)), DbError> {
-        let thread = ThreadId::from_bytes(&self.thread_id)?;
+        let thread = self.thread()?;
         let state = self.state()?;
         let resume_at = match state {
             TurnState::Waiting { resume_at } => Some(resume_at),
@@ -942,6 +979,36 @@ impl Db {
         })
     }
 
+    /// Saves the tool results and new timings in the same mutation of an open turn.
+    pub fn record_tool_results(
+        &mut self,
+        turn: TurnId,
+        saved: Option<MessageId>,
+        content: Vec<ContentBlock>,
+        durations: &[(String, u64)],
+        expected: MutationVersion,
+    ) -> Result<Message, DbError> {
+        let content = self.redacted(content);
+        self.write(|tx, clock| {
+            let now = clock.now();
+            let turn = load_open_turn(tx, turn)?;
+            claim_version(tx, turn.thread_id, expected, now)?;
+            let message = if let Some(id) = saved {
+                let message = load_message(tx, id)?;
+                if message.turn_id != turn.id || message.role != Role::User {
+                    return Err(unknown("messages", id.to_string()));
+                }
+                replace_content(tx, message, content)?
+            } else {
+                insert_messages(tx, &turn, Role::User, &[content], now)?
+                    .pop()
+                    .ok_or_else(|| unknown("messages", "nenhuma mensagem gravada"))?
+            };
+            store_tool_durations(tx, turn.id, durations)?;
+            Ok(message)
+        })
+    }
+
     /// O transcript da thread: os turnos em ordem, cada um com as suas mensagens.
     ///
     /// Uma mensagem gravada numa versão antiga do formato volta na versão atual e é regravada
@@ -952,11 +1019,74 @@ impl Db {
             .map(|(transcript, ())| transcript)
     }
 
+    /// Reads the mentioned conversations in one snapshot. Missing threads are left out.
+    pub fn mentioned_conversations(
+        &self,
+        threads: &[ThreadId],
+    ) -> Result<HashMap<ThreadId, MentionedConversation>, DbError> {
+        let bytes: Vec<_> = threads.iter().map(ThreadId::as_bytes).collect();
+        let values: Vec<&dyn ToSql> = bytes.iter().map(|id| id as &dyn ToSql).collect();
+        self.read(|tx| {
+            let mut conversations = HashMap::new();
+            let titles = crate::batch::select(
+                tx,
+                "SELECT id, title FROM threads WHERE id IN ({list})",
+                &[],
+                &values,
+                |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get(1)?)),
+            )?;
+            for (id, title) in titles {
+                conversations.insert(
+                    ThreadId::from_bytes(&id)?,
+                    MentionedConversation {
+                        title,
+                        messages: Vec::new(),
+                    },
+                );
+            }
+            let messages = crate::batch::select(
+                tx,
+                &format!(
+                    "SELECT {MESSAGE_COLUMNS} FROM messages WHERE thread_id IN ({{list}})
+                     ORDER BY thread_id, (SELECT turn_index FROM turns WHERE id = messages.turn_id), seq"
+                ),
+                &[],
+                &values,
+                read_message,
+            )?;
+            for raw in messages {
+                let message = raw.into_message()?.value;
+                if let Some(conversation) = conversations.get_mut(&message.thread_id) {
+                    conversation.messages.push(message);
+                }
+            }
+            Ok(conversations)
+        })
+    }
+
+    /// Reads the messages of one turn in order, decoding earlier content versions in memory.
+    pub fn turn_messages(&self, turn: TurnId) -> Result<Vec<Message>, DbError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {MESSAGE_COLUMNS} FROM messages WHERE turn_id = ?1 ORDER BY seq"
+        ))?;
+        statement
+            .query_map([turn.as_bytes()], read_message)?
+            .map(|row| Ok(row?.into_message()?.value))
+            .collect()
+    }
+
     /// The transcript, last measured conversation request and last manual marker in one snapshot.
     pub fn load_context_snapshot(
         &self,
         thread: ThreadId,
-    ) -> Result<(Transcript, Option<RequestUsage>, Option<CompactionId>), DbError> {
+    ) -> Result<
+        (
+            Transcript,
+            Option<usage::MeasuredConversation>,
+            Option<CompactionId>,
+        ),
+        DbError,
+    > {
         let (transcript, (request, manual)) = self.transcript_snapshot(thread, |tx| {
             Ok((
                 usage::latest_conversation(tx, thread)?,
@@ -1000,6 +1130,9 @@ impl Db {
                 messages.entry(message.turn_id).or_default().push(message);
             }
             let mut compactions = load_compactions(tx, thread.id)?;
+            let mut durations = load_tool_durations(tx, thread.id)?;
+            let mut summaries = crate::turn_summaries::load_summaries(tx, thread.id)?;
+            let mut bookmarks = crate::turn_summaries::load_bookmarks(tx, thread.id)?;
             let mut statement = tx.prepare(&format!(
                 "SELECT {TURN_COLUMNS},
                         coalesce((SELECT image_count FROM turn_image_warnings
@@ -1016,11 +1149,17 @@ impl Db {
                     let turn = turn.into_turn()?;
                     let messages = messages.remove(&turn.id).unwrap_or_default();
                     let compactions = compactions.by_turn.remove(&turn.id).unwrap_or_default();
+                    let tool_durations = durations.remove(&turn.id).unwrap_or_default();
+                    let summary = summaries.remove(&turn.id);
+                    let bookmarks = bookmarks.remove(&turn.id).unwrap_or_default();
                     Ok(TurnRecord {
                         turn,
                         messages,
                         compactions,
                         images_not_sent,
+                        tool_durations,
+                        summary,
+                        bookmarks,
                     })
                 })
                 .collect::<Result<_, DbError>>()?;
@@ -1048,6 +1187,42 @@ impl Db {
         })
     }
 
+    /// Records how long the tool call `tool_use_id` of the turn ran, in milliseconds (#137). A
+    /// call recorded again keeps the newer time.
+    pub fn record_tool_duration(
+        &mut self,
+        turn: TurnId,
+        tool_use_id: &str,
+        duration_ms: u64,
+    ) -> Result<(), DbError> {
+        self.write(|tx, _| store_tool_durations(tx, turn, &[(tool_use_id.to_owned(), duration_ms)]))
+    }
+
+    /// Reads the workspace root and last turn's model without loading the transcript.
+    pub fn thread_model_context(&self, thread: ThreadId) -> Result<ThreadModelContext, DbError> {
+        self.read(|tx| {
+            let thread = load_thread(tx, thread)?;
+            let workspace_root = crate::repositories::workspace_root(tx, thread.workspace_id)?;
+            let latest_model = tx
+                .query_row(
+                    &format!(
+                        "SELECT {TURN_COLUMNS} FROM turns WHERE thread_id = ?1
+                         ORDER BY turn_index DESC LIMIT 1"
+                    ),
+                    [thread.id.as_bytes()],
+                    RawModel::read,
+                )
+                .optional()?
+                .map(RawModel::into_model)
+                .transpose()?;
+            Ok(ThreadModelContext {
+                checkout: thread.checkout_id,
+                workspace_root,
+                latest_model,
+            })
+        })
+    }
+
     /// O status da thread, derivado do último turno.
     pub fn thread_status(&self, thread: ThreadId) -> Result<ThreadStatus, DbError> {
         self.read(|tx| {
@@ -1067,4 +1242,55 @@ impl Db {
             Ok(ThreadStatus::derive(last.as_ref().map(|turn| &turn.state)))
         })
     }
+}
+
+/// Keeps how long each tool call of the turn ran, in one statement per block of rows.
+fn store_tool_durations(
+    tx: &Transaction<'_>,
+    turn: TurnId,
+    durations: &[(String, u64)],
+) -> Result<(), DbError> {
+    let turn = turn.as_bytes();
+    let values: Vec<(&str, i64)> = durations
+        .iter()
+        .map(|(call, duration)| (call.as_str(), i64::try_from(*duration).unwrap_or(i64::MAX)))
+        .collect();
+    let rows: Vec<[&dyn ToSql; 3]> = values
+        .iter()
+        .map(|(call, duration)| [&turn as &dyn ToSql, call, duration])
+        .collect();
+    crate::batch::insert(
+        tx,
+        "tool_durations",
+        ["turn_id", "tool_use_id", "duration_ms"],
+        "ON CONFLICT (turn_id, tool_use_id) DO UPDATE SET duration_ms = excluded.duration_ms",
+        &rows,
+    )
+}
+
+/// How long each tool call of the thread's turns ran, by turn and `tool_use_id`.
+fn load_tool_durations(
+    tx: &Transaction<'_>,
+    thread: ThreadId,
+) -> Result<HashMap<TurnId, BTreeMap<String, u64>>, DbError> {
+    let mut statement = tx.prepare(
+        "SELECT tool_durations.turn_id, tool_use_id, duration_ms
+         FROM tool_durations JOIN turns ON turns.id = tool_durations.turn_id
+         WHERE turns.thread_id = ?1",
+    )?;
+    let mut durations: HashMap<TurnId, BTreeMap<String, u64>> = HashMap::new();
+    for row in statement.query_map([thread.as_bytes()], |row| {
+        Ok((
+            row.get::<_, Vec<u8>>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, i64>(2)?,
+        ))
+    })? {
+        let (turn, call, duration) = row?;
+        durations
+            .entry(TurnId::from_bytes(&turn)?)
+            .or_default()
+            .insert(call, u64::try_from(duration).unwrap_or_default());
+    }
+    Ok(durations)
 }

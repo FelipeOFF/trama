@@ -176,6 +176,10 @@ fn manage_tags_creates_renames_recolors_and_deletes_a_tag(cx: &mut gpui::TestApp
     });
 
     until(cx, |cx| shows(cx, format!("delete-tag-{id}")));
+    click(cx, &format!("favorite-tag-{id}"));
+    until(cx, |_| {
+        favorites_in_file(&env) == serde_json::json!([id.to_string()])
+    });
     click(cx, &format!("delete-tag-{id}"));
     until(cx, |cx| shows(cx, "tag-delete-confirmation".to_owned()));
     assert_eq!(
@@ -184,6 +188,7 @@ fn manage_tags_creates_renames_recolors_and_deletes_a_tag(cx: &mut gpui::TestApp
     );
     click(cx, "confirm-delete-tag");
     until(cx, |_| tags(&env).tags.is_empty());
+    until(cx, |_| favorites_in_file(&env) == serde_json::json!([]));
     until(cx, |cx| shows(cx, "tag-manager-empty".to_owned()));
     click(cx, "back-from-tag-manager");
     until(cx, |cx| !shows(cx, "tag-manager".to_owned()));
@@ -230,12 +235,22 @@ fn the_menu_applies_and_removes_tags_and_the_row_shows_them(cx: &mut gpui::TestA
     click(cx, "quick-tag-lime");
     until(cx, |cx| shows(cx, "quick-tag-lime-checked".to_owned()));
     assert_eq!(names_of(&env, thread), ["Lime"]);
+    // "Parser" is orange but not the color's tag: as the reference's `ensure_color_shortcut`,
+    // the shortcut makes "Orange" and keeps it (#160).
     click(cx, "quick-tag-orange");
     until(cx, |cx| shows(cx, "quick-tag-orange-checked".to_owned()));
-    assert_eq!(names_of(&env, thread), ["Parser", "Lime"]);
+    assert_eq!(names_of(&env, thread), ["Lime", "Orange"]);
+    assert_eq!(
+        tags(&env).color_shortcut(TagColor::Orange),
+        tags(&env)
+            .tags
+            .iter()
+            .find(|tag| tag.name == "Orange")
+            .map(|tag| tag.id)
+    );
     click(cx, "quick-tag-lime-checked");
     until(cx, |cx| shows(cx, "quick-tag-lime".to_owned()));
-    assert_eq!(names_of(&env, thread), ["Parser"]);
+    assert_eq!(names_of(&env, thread), ["Orange"]);
 }
 
 #[gpui::test]
@@ -279,6 +294,7 @@ fn the_tag_filter_shows_matching_threads_and_persists(cx: &mut gpui::TestAppCont
     let header = bounds(cx, "section-projects".to_owned()).center();
     cx.simulate_mouse_move(header, None, Modifiers::none());
     click(cx, "thread-list-filter");
+    click(cx, "filter-tags");
     click(cx, &format!("filter-tag-{}", parser.id));
 
     until(cx, |cx| !shows(cx, format!("thread-{untagged}")));
@@ -422,6 +438,7 @@ fn row(tags: Vec<TagId>, parent: Option<ThreadId>) -> ThreadRow {
         },
         tags,
         background_terminals: 0,
+        progress: trama_runtime::Progress::Started,
     }
 }
 
@@ -622,4 +639,70 @@ fn null_keeps_the_color_shortcuts_an_empty_list_shows_no_dot_and_an_edit_shows_i
     open_menu(cx, thread);
     until(cx, |cx| shows(cx, format!("quick-tag-{}", parser.id)));
     assert!(!shows(cx, "quick-tag-orange".to_owned()));
+}
+
+fn favorites_in_file(env: &Env) -> serde_json::Value {
+    let text = std::fs::read_to_string(env.settings_file()).unwrap_or_default();
+    serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .and_then(|root| root.pointer("/thread_list/favorite_tags").cloned())
+        .unwrap_or(serde_json::Value::Null)
+}
+
+#[gpui::test]
+fn the_manager_favorites_a_tag_into_the_settings_and_takes_it_back(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Fix the parser");
+    let parser = create(&env, "Parser", TagColor::Orange);
+    let review = create(&env, "Review", TagColor::Purple);
+    let orange = create(&env, "Orange", TagColor::Orange);
+    let (_window, cx) = env.open(cx);
+
+    open_menu(cx, thread);
+    click(cx, "quick-tag-orange");
+    until(cx, |cx| shows(cx, "quick-tag-orange-checked".to_owned()));
+    on_runtime(&env, move |runtime| async move {
+        runtime
+            .update_tag(orange.id, "Orange", TagColor::Red)
+            .await
+            .unwrap();
+    });
+    until(cx, |cx| shows(cx, "quick-tag-orange-dot-red".to_owned()));
+    click(cx, MenuItem::ManageTags.selector());
+    until(cx, |cx| shows(cx, "tag-manager-favorites-hint".to_owned()));
+    assert!(shows(cx, format!("favorite-tag-{}-checked", orange.id)));
+    assert_eq!(favorites_in_file(&env), serde_json::Value::Null);
+    // The first favorite turns the null list, the color shortcuts, into a list of one, as the
+    // reference's `render_managed_tag`.
+    click(cx, &format!("favorite-tag-{}", review.id));
+    until(cx, |cx| {
+        shows(cx, format!("favorite-tag-{}-checked", review.id))
+    });
+    assert_eq!(
+        favorites_in_file(&env),
+        serde_json::json!([review.id.to_string()])
+    );
+    assert!(shows(cx, format!("favorite-tag-{}", orange.id)));
+    click(cx, &format!("favorite-tag-{}", parser.id));
+    until(cx, |_| {
+        favorites_in_file(&env) == serde_json::json!([review.id.to_string(), parser.id.to_string()])
+    });
+    click(cx, "back-from-tag-manager");
+
+    open_menu(cx, thread);
+    until(cx, |cx| shows(cx, format!("quick-tag-{}", parser.id)));
+    assert!(shows(cx, format!("quick-tag-{}", review.id)));
+    assert!(!shows(cx, "quick-tag-orange".to_owned()));
+
+    // Taking every favorite back leaves an empty list, which shows no dot.
+    click(cx, MenuItem::ManageTags.selector());
+    click(cx, &format!("favorite-tag-{}-checked", review.id));
+    click(cx, &format!("favorite-tag-{}-checked", parser.id));
+    until(cx, |_| favorites_in_file(&env) == serde_json::json!([]));
+    until(cx, |cx| shows(cx, format!("favorite-tag-{}", parser.id)));
+    click(cx, "back-from-tag-manager");
+    open_menu(cx, thread);
+    until(cx, |cx| shows(cx, MenuItem::AutoTag.selector().to_owned()));
+    assert!(!shows(cx, "quick-tag-row".to_owned()));
 }

@@ -194,7 +194,11 @@ fn session_state(state: schema::StateUpdate) -> Option<SessionState> {
     use schema::StateUpdate as State;
     match state {
         State::Running(_) => Some(SessionState::Running),
-        State::Idle(_) => Some(SessionState::Idle),
+        State::Idle(idle) => Some(match idle.stop_reason {
+            Some(schema::StopReason::Cancelled) => SessionState::Stopped,
+            Some(schema::StopReason::Error(_)) => SessionState::Failed,
+            _ => SessionState::Idle,
+        }),
         State::RequiresAction(_) => Some(SessionState::RequiresAction),
         State::Unknown(_) => Some(SessionState::Unknown),
         _ => None,

@@ -1,0 +1,222 @@
+//! Comments on the transcript (#177): the person's comments on excerpts of the conversation reach
+//! the model as `<comments>` groups with the next message, the system prompt explains how to
+//! answer them in a `<comment-reply>` block, and the reply joins the comment's chain, which the
+//! thread keeps when it is opened again.
+
+// Assertions and fixture setup fail the test right away.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use crate::common;
+
+use common::anthropic::{message_end, message_start, text_block};
+use common::{Env, Reply, TestServer, finish};
+use trama_core::{CommentEntry, CommentGroup, Comments, ContentBlock, MessageId, Role, ThreadId};
+use trama_runtime::{Prompt, Sent, TurnHandle};
+
+const REPLY: &str =
+    "Sure.\n<comment-reply>\n<quote>the mat</quote>\nIt is the red one.\n</comment-reply>";
+
+fn answer(text: &str) -> Reply {
+    Reply::sse(message_start("msg_1", 10) + &text_block(0, &[text]) + &message_end("end_turn", 3))
+}
+
+fn started(sent: Sent) -> TurnHandle {
+    match sent {
+        Sent::Started(handle) => handle,
+        Sent::Queued(_) => panic!("the prompt went to the queue"),
+    }
+}
+
+/// A thread whose agent said "The cat sat on the mat.", and that message's id.
+async fn thread_with_answer(env: &Env, server: &TestServer) -> (ThreadId, MessageId) {
+    server.reply(answer("The cat sat on the mat."));
+    let handle = env.start("Hello").await;
+    let thread = handle.thread();
+    finish(handle).await;
+    let transcript = env.runtime.transcript(thread).await.unwrap();
+    let message = transcript
+        .turns
+        .iter()
+        .flat_map(|record| &record.messages)
+        .find(|message| message.role == Role::Assistant)
+        .unwrap()
+        .id;
+    (thread, message)
+}
+
+fn comment_on(message: MessageId) -> CommentGroup {
+    CommentGroup {
+        id: None,
+        message,
+        offset: 15,
+        before: "The cat sat on ".to_owned(),
+        quote: "the mat".to_owned(),
+        after: ".".to_owned(),
+        comments: vec![CommentEntry::new("Felipe", "Which mat?")],
+    }
+}
+
+fn with_comment(message: MessageId) -> Prompt {
+    Prompt::new(vec![ContentBlock::Comments(Comments {
+        groups: vec![comment_on(message)],
+    })])
+}
+
+/// The text blocks of every message the last request with messages carried.
+fn sent_texts(server: &TestServer) -> Vec<String> {
+    let requests = server.requests();
+    let body = requests
+        .iter()
+        .rev()
+        .map(common::Recorded::json)
+        .find(|body| body["messages"].is_array())
+        .unwrap();
+    common::messages(&body)
+        .iter()
+        .flat_map(|message| message["content"].as_array().cloned().unwrap_or_default())
+        .filter_map(|block| block["text"].as_str().map(str::to_owned))
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_model_reads_a_comment_as_a_comments_group_with_its_quote_and_author() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let (thread, message) = thread_with_answer(&env, &server).await;
+
+    server.reply(answer("Noted."));
+    finish(started(
+        env.runtime
+            .prompt_thread(thread, with_comment(message))
+            .await
+            .unwrap(),
+    ))
+    .await;
+
+    let texts = sent_texts(&server);
+    let comments = texts
+        .iter()
+        .find(|text| text.starts_with("<comments>"))
+        .unwrap_or_else(|| panic!("no <comments> group among {texts:#?}"));
+    assert_eq!(
+        comments,
+        "<comments>\n  <context>The cat sat on <quote>the mat</quote>.</context>\n  \
+         <comment from=\"Felipe\">Which mat?</comment>\n</comments>"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_system_prompt_tells_the_agent_how_to_answer_a_comment() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+
+    let _ = thread_with_answer(&env, &server).await;
+
+    let body = server.requests().last().unwrap().json();
+    let system = common::system_text(&body).unwrap();
+    assert!(system.contains("## Comments and replies"), "{system}");
+    assert!(system.contains("<comment-reply>"), "{system}");
+    assert!(system.contains("<comment from="), "{system}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_agents_comment_reply_joins_the_chain_of_the_comment() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let (thread, message) = thread_with_answer(&env, &server).await;
+
+    server.reply(answer(REPLY));
+    finish(started(
+        env.runtime
+            .prompt_thread(thread, with_comment(message))
+            .await
+            .unwrap(),
+    ))
+    .await;
+
+    let threads = env.runtime.comment_threads(thread).await.unwrap();
+    assert_eq!(threads.len(), 1);
+    assert_eq!(threads[0].group, comment_on(message));
+    let replies: Vec<&str> = threads[0]
+        .replies
+        .iter()
+        .map(|reply| reply.text.as_str())
+        .collect();
+    assert_eq!(replies, ["It is the red one."]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_comments_and_their_replies_come_back_when_the_thread_is_opened_again() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let (thread, message) = thread_with_answer(&env, &server).await;
+    server.reply(answer(REPLY));
+    finish(started(
+        env.runtime
+            .prompt_thread(thread, with_comment(message))
+            .await
+            .unwrap(),
+    ))
+    .await;
+
+    let reopened = env.other_runtime(&server, |options| options).await;
+
+    let threads = reopened.comment_threads(thread).await.unwrap();
+    assert_eq!(threads.len(), 1);
+    assert_eq!(threads[0].group, comment_on(message));
+    assert_eq!(threads[0].replies.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sending_a_comment_to_a_fork_opens_the_fork_with_the_chain() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let (thread, message) = thread_with_answer(&env, &server).await;
+
+    server.reply(answer(REPLY));
+    let (fork, sent) = env
+        .runtime
+        .send_to_fork(thread, with_comment(message))
+        .await
+        .unwrap();
+    finish(started(sent)).await;
+
+    let threads = env.runtime.comment_threads(fork.id).await.unwrap();
+    assert_eq!(threads.len(), 1);
+    assert_ne!(threads[0].group.message, message);
+    let copied = env.runtime.transcript(fork.id).await.unwrap();
+    assert!(
+        copied
+            .turns
+            .iter()
+            .flat_map(|turn| &turn.messages)
+            .any(|message| {
+                message.id == threads[0].group.message && message.role == Role::Assistant
+            })
+    );
+    assert_eq!(threads[0].group.comments, comment_on(message).comments);
+    assert_eq!(threads[0].replies.len(), 1);
+    assert!(
+        env.runtime
+            .comment_threads(thread)
+            .await
+            .unwrap()
+            .is_empty(),
+        "the comment went to the fork only"
+    );
+
+    let second_fork = env.runtime.fork_thread(fork.id, None).await.unwrap();
+    let copies = env.runtime.comment_threads(second_fork.id).await.unwrap();
+    let copied = env.runtime.transcript(second_fork.id).await.unwrap();
+    assert_ne!(copies[0].group.message, threads[0].group.message);
+    assert!(
+        copied
+            .turns
+            .iter()
+            .flat_map(|turn| &turn.messages)
+            .any(|message| {
+                message.id == copies[0].group.message && message.role == Role::Assistant
+            })
+    );
+    assert_eq!(copies[0].chain(), threads[0].chain());
+}

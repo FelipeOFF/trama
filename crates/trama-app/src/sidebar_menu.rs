@@ -144,6 +144,10 @@ impl MenuItem {
         if !matches!(row.kind, None | Some(ChildKind::Plain)) {
             items.retain(|(item, _)| *item != Self::Review);
         }
+        // "An attached subagent cannot create a fork." (#169)
+        if row.kind == Some(ChildKind::Subagent) {
+            items.retain(|(item, _)| *item != Self::Fork);
+        }
         if row.marks.merge.is_some() {
             items.push((Self::ClearMergeIndicators, "Clear Merge Indicators"));
         }
@@ -617,7 +621,16 @@ impl Sidebar {
     pub(super) fn render_thread_menu(&self, menu: ThreadMenu, cx: &Context<Self>) -> AnyElement {
         let thread = menu.thread;
         let items = self.thread_menu_items();
-        let main = panel("sidebar-thread-menu").children(items.into_iter().map(|(item, label)| {
+        // A subagent's row has the reference's own menu (#169).
+        let id = if self
+            .listed_thread(thread)
+            .is_some_and(|row| row.kind == Some(ChildKind::Subagent))
+        {
+            "attached-subagent-context-menu"
+        } else {
+            "sidebar-thread-menu"
+        };
+        let main = panel(id).children(items.into_iter().map(|(item, label)| {
             let separated = matches!(
                 item,
                 MenuItem::AutoTag | MenuItem::Fork | MenuItem::Archive | MenuItem::Unarchive

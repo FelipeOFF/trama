@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use tokio::sync::broadcast;
 use trama_core::ThreadId;
-use trama_runtime::{InstanceEvent, Runtime, TerminalId, TerminalInfo, TerminalSize};
+use trama_runtime::{InstanceEvent, Runtime, RuntimeError, TerminalId, TerminalInfo, TerminalSize};
 
 use crate::common::{Env, PATIENCE, heard};
 
@@ -362,4 +362,55 @@ async fn without_a_shell_of_the_person_the_terminal_runs_sh() {
     env.runtime
         .write_terminal(terminal.id, b"echo fallback=$((2*4))\r");
     output_until(&env.runtime, terminal.id, "fallback=8").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shell_opens_in_the_folder_of_a_project_attached_to_the_thread() {
+    let (env, thread) = scene().await;
+    let api = std::fs::canonicalize(env.dir.path())
+        .unwrap()
+        .join("elsewhere/api");
+    std::fs::create_dir_all(&api).unwrap();
+    env.runtime
+        .attach_project(thread, &api, None)
+        .await
+        .unwrap();
+
+    let terminal = env
+        .runtime
+        .open_terminal_in(thread, Some(&api), SIZE)
+        .await
+        .unwrap();
+
+    assert_eq!(terminal.dir.canonicalize().unwrap(), api);
+    env.runtime.write_terminal(terminal.id, b"pwd\r");
+    output_until(&env.runtime, terminal.id, &api.display().to_string()).await;
+
+    let alias = api.join("../api");
+    let terminal = env
+        .runtime
+        .open_terminal_in(thread, Some(&alias), SIZE)
+        .await
+        .unwrap();
+    assert_eq!(terminal.dir.canonicalize().unwrap(), api);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shell_is_refused_in_a_folder_that_is_not_a_project_of_the_thread() {
+    let (env, thread) = scene().await;
+    let outside = std::fs::canonicalize(env.dir.path())
+        .unwrap()
+        .join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+
+    let refused = env
+        .runtime
+        .open_terminal_in(thread, Some(&outside), SIZE)
+        .await;
+
+    assert!(
+        matches!(refused, Err(RuntimeError::TerminalNotStarted { .. })),
+        "{refused:?}"
+    );
+    assert!(env.runtime.terminals(thread).is_empty());
 }

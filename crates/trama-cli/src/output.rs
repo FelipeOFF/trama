@@ -109,6 +109,17 @@ impl<O: Write, E: Write> Output<O, E> {
         self.runner = Runner::App;
     }
 
+    /// Shows a request this process left to the app (#180): it waits there when the app heard
+    /// it, and goes back to whoever asked when no app is open.
+    pub fn left_to_app(&mut self, event: &TurnEvent, heard: bool) {
+        let runner = self.runner;
+        if heard {
+            self.runner = Runner::App;
+        }
+        self.event(event);
+        self.runner = runner;
+    }
+
     /// Avisa quando o diretório virou um workspace novo ou o marcador não pôde ser gravado.
     pub fn workspace(&mut self, notes: &WorkspaceNotes) {
         if let Some(root) = &notes.created {
@@ -653,6 +664,7 @@ pub const fn compaction_label(method: CompactionMethod) -> &'static str {
         CompactionMethod::Anthropic => "nativa da Anthropic",
         CompactionMethod::Responses => "nativa da OpenAI",
         CompactionMethod::Jev => "Jev",
+        CompactionMethod::Soft => "suave",
     }
 }
 

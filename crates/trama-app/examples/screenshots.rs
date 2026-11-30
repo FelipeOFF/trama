@@ -16,12 +16,15 @@
 //! request, a turn that finished and one
 //! that failed, under "All" and under "Unread"; and "New Thread in" (#156): the menu with the
 //! projects and "No Project", the project's menu with "New Thread in…" and the empty thread it
-//! opens in the project; and the inline terminal (#146): a shell in the transcript, and then in
-//! the background, with the composer bar's "Running Terminals" menu; and the composer's prefixes
-//! (#147): the `@` picker with the checkout's files, the thread's terminals and the skills, and
-//! the `/` picker with the commands and the skills; and the Destaques (#149): the transcript's
+//! opens in the project; and the inline terminal (#146): the `@terminal:` picker with the
+//! project under "New Terminal" (#174), a shell in place of the draft, beside the avatar, with
+//! its header, and then in the background, with the composer bar's "Background Terminals" menu; and the composer's prefixes
+//! (#147, #173): the `@` picker with its categories, the mentions filtered by a typed letter with
+//! the folders and files of the checkout, and the `/` picker with the commands and the skills; and the Destaques (#149): the transcript's
 //! menu with "Highlight Selection", the note of a new highlight, and the right-side drawer with
-//! the Highlights panel, empty and then with the thread's highlights tinted in the transcript.
+//! the Highlights panel, empty and then with the thread's highlights tinted in the transcript;
+//! and the filter menu as print 25 (#172): its rows with the choice in effect, and the Sort by
+//! and Projects submenus; and the command palette (#178): empty, filtering and in the Ask mode.
 //!
 //! It opens a temporary instance, never the person's `~/.trama`, fills it with sample projects
 //! and threads straight in the database, and renders the main window off screen with GPUI's
@@ -61,7 +64,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{AppContext as _, Image, ImageFormat, VisualTestAppContext, WindowHandle, px, size};
 use serde_json::{Value, json};
-use server::{Reply, TestServer};
+use server::{Piece, Reply, TestServer};
 use trama_app::{Host, LocalAccount, TramaWindow};
 use trama_core::external::SessionId;
 use trama_core::{
@@ -72,8 +75,9 @@ use trama_db::Db;
 use trama_runtime::{Instance, Options, Prompt};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 61] = [
+const SCREENS: [&str; 95] = [
     "empty-state",
+    "user-menu",
     "thread",
     "composer",
     "composer-image-folded",
@@ -93,6 +97,7 @@ const SCREENS: [&str; 61] = [
     "thread-details",
     "delete-confirmation",
     "sidebar-filter-menu",
+    "sidebar-filter-submenu",
     "sidebar-unread",
     "sidebar-group-time",
     "sidebar-show-more",
@@ -109,31 +114,63 @@ const SCREENS: [&str; 61] = [
     "sidebar-group-tag",
     "inbox",
     "inbox-unread",
+    "inbox-mark-read",
     "new-thread-in-menu",
     "project-menu",
+    "project-actions-menu",
+    "projects-removed",
+    "filter-projects",
+    "pinned-actions-menu",
     "new-thread-in-project",
+    "work-in-menu",
+    "empty-thread-draft",
+    "empty-thread-select-all",
+    "empty-thread-context-breakdown",
+    "terminal-picker",
     "inline-terminal",
     "background-terminals-menu",
+    "agent-background-terminal",
+    "agent-background-terminals-menu",
     "mention-picker",
+    "mention-typing",
     "slash-picker",
+    "mention-help-link",
     "drawing",
     "drawing-source",
     "drawing-invalid",
+    "mermaid-frame",
+    "mermaid-node",
     "highlights-empty",
     "highlight-menu",
     "highlight-note",
     "highlights-panel",
     "highlight-reveal",
+    "highlights-keys",
     "add-project-menu",
+    "add-project-search",
     "attached-project",
     "context-menu",
     "model-selector",
+    "model-selector-search",
     "land-menu",
     "land-thread",
     "land-result",
     "composer-vim-normal",
     "composer-vim-visual",
     "composer-vim-insert",
+    "composer-vim-search",
+    "transcript-rail",
+    "transcript-rail-card",
+    "subagents-sidebar",
+    "subagent-thread",
+    "subagents-list",
+    "comment-writing",
+    "comment-draft-restored",
+    "comment-reply-streaming",
+    "comment-sent",
+    "command-palette",
+    "command-palette-filtering",
+    "command-palette-ask",
 ];
 
 /// How long the script waits for the window before giving up.
@@ -172,7 +209,7 @@ fn run() -> Result<()> {
 
     let mut cx = VisualTestAppContext::with_asset_source(
         gpui_platform::current_platform(false),
-        Arc::new(assets::Assets),
+        Arc::new(trama_app::Assets),
     );
     // The runtime answers from its own threads.
     cx.executor().allow_parking();
@@ -187,6 +224,7 @@ fn run() -> Result<()> {
     })?;
 
     save(&mut cx, window, &out.join("empty-state.png"))?;
+    user_menu_screen(&mut cx, window, &out)?;
     window.update(&mut cx, |window, _, cx| {
         window
             .sidebar()
@@ -230,6 +268,7 @@ fn run() -> Result<()> {
     tag_screens(&mut cx, window, &host, &tokio, &seeded, &out)?;
     inbox_screens(&mut cx, window, &host, &tokio, &server, &seeded, &out)?;
     new_thread_in_screens(&mut cx, window, &out)?;
+    empty_draft_screens(&mut cx, window, &out)?;
     terminal_screens(&mut cx, window, &out)?;
     prefix_screens(&mut cx, window, &out)?;
     drawing_screens(&mut cx, window, &host, &tokio, &server, &seeded, &out)?;
@@ -238,10 +277,40 @@ fn run() -> Result<()> {
     composer_bar_screens(&mut cx, window, &host, &seeded, &out)?;
     land_screens(&mut cx, window, &server, &seeded, &out)?;
     vim_screens(&mut cx, window, &out)?;
+    rail_screen(&mut cx, window, &host, &seeded, &out)?;
+    subagent_screens(&mut cx, window, &host, &seeded, &out)?;
+    agent_terminal_screens(&mut cx, window, &host, &tokio, &server, &out)?;
+    comment_screens(&mut cx, window, &host, &tokio, &server, &seeded, &out)?;
+    palette_screens(&mut cx, window, &server, &seeded, dir.path(), &out)?;
     drop(handle);
     for name in SCREENS {
         println!("{}", out.join(format!("{name}.png")).display());
     }
+    Ok(())
+}
+
+/// The account menu of the sidebar's footer (#167), open over the empty center.
+fn user_menu_screen(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    out: &Path,
+) -> Result<()> {
+    let toggle = |cx: &mut VisualTestAppContext| {
+        window.update(cx, |window, window_cx, cx| {
+            window
+                .sidebar()
+                .update(cx, |sidebar, cx| sidebar.toggle_user_menu(window_cx, cx));
+        })
+    };
+    toggle(cx)?;
+    wait(cx, window, |window, cx| {
+        window.sidebar().read(cx).user_menu_open()
+    })?;
+    save(cx, window, &out.join("user-menu.png"))?;
+    toggle(cx)?;
+    wait(cx, window, |window, cx| {
+        !window.sidebar().read(cx).user_menu_open()
+    })?;
     Ok(())
 }
 
@@ -363,6 +432,32 @@ fn grouping_screens(
         window.sidebar().read(cx).filter_menu_open()
     })?;
     save(cx, window, &out.join("sidebar-filter-menu.png"))?;
+    sidebar(cx, &|sidebar, cx| {
+        sidebar.open_filter_submenu(Some(trama_app::sidebar::FilterSubmenu::SortBy), cx);
+    })?;
+    wait(cx, window, |window, cx| {
+        window.sidebar().read(cx).filter_submenu().is_some()
+    })?;
+    save(cx, window, &out.join("sidebar-filter-submenu.png"))?;
+    // The Subthreads submenu with "Merge", and the limit of children at 10 (#180).
+    for (submenu, file) in [
+        (
+            trama_app::sidebar::FilterSubmenu::Subthreads,
+            "sidebar-filter-subthreads.png",
+        ),
+        (
+            trama_app::sidebar::FilterSubmenu::SubthreadsPerThread,
+            "sidebar-filter-subthreads-per-thread.png",
+        ),
+    ] {
+        sidebar(cx, &|sidebar, cx| {
+            sidebar.open_filter_submenu(Some(submenu), cx);
+        })?;
+        wait(cx, window, |window, cx| {
+            window.sidebar().read(cx).filter_submenu() == Some(submenu)
+        })?;
+        save(cx, window, &out.join(file))?;
+    }
     sidebar(cx, &|sidebar, cx| {
         sidebar.toggle_filter_menu(cx);
         sidebar.set_group_by(GroupBy::Time, cx);
@@ -941,13 +1036,14 @@ fn new_thread_in_screens(
     window.update(cx, |window, _, cx| {
         window.sidebar().update(cx, |sidebar, cx| {
             sidebar.toggle_new_thread_menu(trama_app::sidebar_settings::PROJECTS_GROUP, cx);
-            sidebar.open_project_menu(cortex, gpui::point(px(120.), px(505.)), cx);
+            sidebar.open_project_menu(cortex, gpui::point(px(120.), px(505.)), true, cx);
         });
     })?;
     wait(cx, window, |window, cx| {
         !window.sidebar().read(cx).new_thread_menu_open()
     })?;
     save(cx, window, &out.join("project-menu.png"))?;
+    project_actions_screens(cx, window, cortex, out)?;
     window.update(cx, |window, _, cx| {
         window
             .sidebar()
@@ -961,11 +1057,174 @@ fn new_thread_in_screens(
             })
     })?;
     save(cx, window, &out.join("new-thread-in-project.png"))?;
+    // The "Work In" menu of the empty thread's checkout chip (#160).
+    window.update(cx, |window, native, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| view.toggle_work_in_menu(native, cx));
+        }
+    })?;
+    wait(cx, window, |window, cx| {
+        window
+            .thread_view()
+            .is_some_and(|view| view.read(cx).work_in_menu_open())
+    })?;
+    save(cx, window, &out.join("work-in-menu.png"))?;
+    window.update(cx, |window, native, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| view.toggle_work_in_menu(native, cx));
+        }
+    })?;
+    Ok(())
+}
+
+/// The project row's "…" menu, as print 8 of 28/11, every project removed with "All projects
+/// removed", "All Projects" in the filter menu's Projects submenu (#172), and the "…" of Pinned with "Unpin All" (#160).
+fn project_actions_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    cortex: trama_core::WorkspaceId,
+    out: &Path,
+) -> Result<()> {
+    use trama_app::sidebar::ListActions;
+    let sidebar =
+        |cx: &mut VisualTestAppContext,
+         change: &dyn Fn(&mut trama_app::Sidebar, &mut gpui::Context<trama_app::Sidebar>)|
+         -> Result<()> {
+            window.update(cx, |window, _, cx| {
+                window.sidebar().update(cx, change);
+            })?;
+            Ok(())
+        };
+    let width = window.update(cx, |window, _, cx| window.sidebar().read(cx).width())?;
+    sidebar(cx, &|sidebar, cx| {
+        sidebar.open_project_menu(cortex, gpui::point(px(width - 60.), px(500.)), false, cx);
+    })?;
+    wait(cx, window, |_, _| true)?;
+    save(cx, window, &out.join("project-actions-menu.png"))?;
+    let projects = window.update(cx, |window, _, cx| {
+        window
+            .sidebar()
+            .read(cx)
+            .data()
+            .projects
+            .iter()
+            .map(|project| project.id)
+            .collect::<Vec<_>>()
+    })?;
+    sidebar(cx, &|sidebar, cx| {
+        for project in &projects {
+            sidebar.remove_project(*project, cx);
+        }
+    })?;
+    wait(cx, window, |window, cx| {
+        window
+            .sidebar()
+            .read(cx)
+            .rows()
+            .contains(&trama_app::sidebar::Row::ProjectsRemoved)
+    })?;
+    save(cx, window, &out.join("projects-removed.png"))?;
+    sidebar(cx, &|sidebar, cx| {
+        sidebar.toggle_filter_menu(cx);
+        sidebar.open_filter_submenu(Some(trama_app::sidebar::FilterSubmenu::Projects), cx);
+    })?;
+    wait(cx, window, |window, cx| {
+        window.sidebar().read(cx).filter_submenu().is_some()
+    })?;
+    save(cx, window, &out.join("filter-projects.png"))?;
+    sidebar(cx, &|sidebar, cx| {
+        sidebar.toggle_filter_menu(cx);
+        sidebar.show_all_projects(cx);
+        sidebar.open_list_actions(ListActions::Pinned, cx);
+    })?;
+    wait(cx, window, |window, cx| {
+        window.sidebar().read(cx).list_actions_open()
+    })?;
+    save(cx, window, &out.join("pinned-actions-menu.png"))?;
+    sidebar(cx, &|sidebar, cx| sidebar.close_list_actions(cx))?;
+    Ok(())
+}
+
+/// The draft of the empty thread (#166): the avatar beside its first line, and ⌘A selecting only
+/// the draft, and the context breakdown before its first request, with Tool Definitions apart
+/// (#181). The draft is emptied again for the screens that follow.
+fn empty_draft_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    out: &Path,
+) -> Result<()> {
+    const TYPED: &str = "Plan the parser rewrite\nKeep the public API as it is";
+    window.update(cx, |window, window_cx, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| {
+                view.set_draft(TYPED, window_cx, cx);
+                view.focus_composer(window_cx, cx);
+            });
+        }
+    })?;
+    wait(cx, window, |window, cx| {
+        window
+            .thread_view()
+            .is_some_and(|view| view.read(cx).draft_text(cx) == TYPED)
+    })?;
+    save(cx, window, &out.join("empty-thread-draft.png"))?;
+    cx.simulate_keystrokes(window.into(), "cmd-a");
+    wait(cx, window, |window, cx| {
+        window
+            .thread_view()
+            .is_some_and(|view| view.read(cx).selected_range(cx) == (0..TYPED.len()))
+    })?;
+    save(cx, window, &out.join("empty-thread-select-all.png"))?;
+    window.update(cx, |window, window_cx, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| view.set_draft("", window_cx, cx));
+        }
+    })?;
+    empty_breakdown_screen(cx, window, out)
+}
+
+/// The context breakdown of the empty thread, whose tool definitions are estimated before its
+/// first request (#181). The menu closes again for the screens that follow.
+fn empty_breakdown_screen(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    out: &Path,
+) -> Result<()> {
+    let toggle = |cx: &mut VisualTestAppContext| {
+        window.update(cx, |window, _, cx| {
+            if let Some(view) = window.thread_view() {
+                view.update(cx, |view, cx| {
+                    view.toggle_context_menu(cx);
+                    view.toggle_context_breakdown(cx);
+                });
+            }
+        })
+    };
+    window.update(cx, |window, _, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| {
+                view.store()
+                    .update(cx, trama_app::ThreadStore::load_context);
+            });
+        }
+    })?;
+    toggle(cx)?;
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            view.read(cx)
+                .store()
+                .read(cx)
+                .context_usage()
+                .is_some_and(|usage| usage.breakdown.tool_definitions > 0)
+        })
+    })?;
+    save(cx, window, &out.join("empty-thread-context-breakdown.png"))?;
+    toggle(cx)?;
     Ok(())
 }
 
 /// The inline terminal (#146): a shell open in the empty thread's transcript, which ran what the
-/// person typed, and then the same shell in the background, with the composer bar's "Running
+/// person typed, and then the same shell in the background, with the composer bar's "Background
 /// Terminals" menu and the count in the sidebar.
 fn terminal_screens(
     cx: &mut VisualTestAppContext,
@@ -982,9 +1241,26 @@ fn terminal_screens(
                 .cloned()
         })
     };
-    window.update(cx, |window, _, cx| {
+    // The `@terminal:` picker, as print 28 (#174): the thread's project under "New Terminal".
+    window.update(cx, |window, native, cx| {
         if let Some(view) = window.thread_view() {
-            view.update(cx, trama_app::ThreadView::open_terminal);
+            view.update(cx, |view, cx| view.set_draft("@terminal:", native, cx));
+        }
+    })?;
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            view.read(cx)
+                .picker_labels(cx)
+                .is_some_and(|labels| labels.iter().any(|label| label == "cortex"))
+        })
+    })?;
+    save(cx, window, &out.join("terminal-picker.png"))?;
+    window.update(cx, |window, native, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| {
+                view.set_draft("", native, cx);
+                view.open_terminal(cx);
+            });
         }
     })?;
     wait(cx, window, |window, cx| inline(window, cx).is_some())?;
@@ -1027,6 +1303,296 @@ fn terminal_screens(
     Ok(())
 }
 
+/// The agent's background commands (#175): a turn starts a dev server and the tests in the
+/// background, the next turn tells the agent the tests exited, as "Received a terminal update"
+/// unfolded in the transcript, with the sidebar's icon counting the dev server; then the composer
+/// bar's menu with the dev server spawned by the agent.
+fn agent_terminal_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    host: &Arc<Host>,
+    tokio: &tokio::runtime::Runtime,
+    server: &TestServer,
+    out: &Path,
+) -> Result<()> {
+    let Some(thread) = window.read_with(cx, |window, cx| {
+        window
+            .thread_view()
+            .map(|view| view.read(cx).store().read(cx).thread())
+    })?
+    else {
+        return Err("no thread is open".into());
+    };
+    // The terminal of the person's screens above ends, with its menu, so the counts are the
+    // agent's.
+    host.runtime().stop_terminals(thread);
+    window.update(cx, |window, native, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| {
+                if view.terminal_menu_open() {
+                    view.toggle_terminal_menu(native, cx);
+                }
+            });
+        }
+    })?;
+    agent_terminal_turns(host, tokio, server, thread)?;
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            view.read(cx)
+                .document()
+                .text
+                .contains("Received a terminal update")
+        })
+    })?;
+    window.update(cx, |window, native, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| {
+                let key = view
+                    .document()
+                    .blocks
+                    .iter()
+                    .find_map(|placed| match &placed.block {
+                        trama_app::transcript::Block::Fold { key, label, .. }
+                            if label.contains("terminal update") =>
+                        {
+                            Some(key.clone())
+                        }
+                        _ => None,
+                    });
+                if let Some(key) = key {
+                    view.toggle_fold(&key, native, cx);
+                }
+            });
+        }
+    })?;
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            view.read(cx)
+                .document()
+                .text
+                .contains("Background terminal exited with code 0")
+        }) && window
+            .sidebar()
+            .read(cx)
+            .data()
+            .all_threads()
+            .any(|row| row.background_terminals == 1)
+    })?;
+    save(cx, window, &out.join("agent-background-terminal.png"))?;
+    window.update(cx, |window, native, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| view.toggle_terminal_menu(native, cx));
+        }
+    })?;
+    wait(cx, window, |window, cx| {
+        window
+            .thread_view()
+            .is_some_and(|view| view.read(cx).terminal_menu_open())
+    })?;
+    save(cx, window, &out.join("agent-background-terminals-menu.png"))?;
+    window.update(cx, |window, native, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| view.toggle_terminal_menu(native, cx));
+        }
+    })?;
+    Ok(())
+}
+
+/// The two turns of the agent's background commands' screens (#175): the first starts a dev
+/// server and the tests in the background, and the second, which the notice of the tests that
+/// ended opens by itself (L86), tells the agent.
+fn agent_terminal_turns(
+    host: &Arc<Host>,
+    tokio: &tokio::runtime::Runtime,
+    server: &TestServer,
+    thread: trama_core::ThreadId,
+) -> Result<()> {
+    let dev =
+        r"printf 'VITE v5.4.2  ready in 312 ms\n  Local:   http://localhost:5173/\n'; sleep 3600";
+    let tests = r"sleep 2; printf 'running 42 tests\ntest result: ok. 42 passed; 0 failed\n'";
+    server.reply(background_calls(&[dev, tests]));
+    server.reply(answer(
+        "The dev server and the tests run in the background. I'll read the tests when they end.",
+    ));
+    server.reply(answer(
+        "All 42 tests passed, and the dev server is up at http://localhost:5173/.",
+    ));
+    let prompt = |text: &'static str| -> Result<()> {
+        let runtime = host.runtime().clone();
+        let sent = tokio.block_on(host.spawn(async move {
+            runtime
+                .prompt_thread(
+                    thread,
+                    Prompt::text(text).with_model(trama_runtime::ModelSpec::new(
+                        "anthropic",
+                        "claude-opus-5-5",
+                    )),
+                )
+                .await
+        }))??;
+        if let trama_runtime::Sent::Started(mut handle) = sent {
+            tokio.block_on(async { while handle.next_event().await.is_some() {} });
+        }
+        Ok(())
+    };
+    prompt("Start the dev server and run the tests")?;
+    let runtime = host.runtime().clone();
+    let agent_terminals = move || -> Vec<trama_runtime::TerminalInfo> {
+        runtime
+            .terminals(thread)
+            .into_iter()
+            .filter(|info| info.agent.is_some())
+            .collect()
+    };
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !agent_terminals().iter().any(|info| !info.running) {
+        if Instant::now() > deadline {
+            return Err("the agent's tests did not end".into());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // With the thread idle, the notice opens the turn that answers by itself (L86).
+    let runtime = host.runtime().clone();
+    while !tokio.block_on(host.spawn({
+        let runtime = runtime.clone();
+        async move {
+            runtime.transcript(thread).await.is_ok_and(|transcript| {
+                transcript.turns.len() >= 2
+                    && transcript
+                        .turns
+                        .iter()
+                        .all(|record| record.turn.state.is_final())
+            })
+        }
+    }))? {
+        if Instant::now() > deadline {
+            return Err("the notice opened no turn".into());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
+}
+
+/// The agent's calls of `terminal` that start each command in the background.
+fn background_calls(commands: &[&str]) -> Reply {
+    let message = json!({
+        "id": "msg_1", "type": "message", "role": "assistant", "content": [],
+        "model": "claude-opus-5-5", "stop_reason": null, "stop_sequence": null,
+        "usage": { "input_tokens": 12, "output_tokens": 1 },
+    });
+    let mut body = event(
+        "message_start",
+        &json!({ "type": "message_start", "message": message }),
+    );
+    for (index, command) in commands.iter().enumerate() {
+        let tool = json!({ "type": "tool_use", "id": format!("toolu_bg{index}"),
+                           "name": "terminal", "input": {} });
+        let input = json!({ "command": command, "background": true }).to_string();
+        body += &event(
+            "content_block_start",
+            &json!({ "type": "content_block_start", "index": index, "content_block": tool }),
+        );
+        body += &event(
+            "content_block_delta",
+            &json!({ "type": "content_block_delta", "index": index,
+                     "delta": { "type": "input_json_delta", "partial_json": input } }),
+        );
+        body += &event(
+            "content_block_stop",
+            &json!({ "type": "content_block_stop", "index": index }),
+        );
+    }
+    body += &event(
+        "message_delta",
+        &json!({ "type": "message_delta",
+                 "delta": { "stop_reason": "tool_use", "stop_sequence": null },
+                 "usage": { "output_tokens": 3 } }),
+    );
+    body += &event("message_stop", &json!({ "type": "message_stop" }));
+    Reply::sse(body)
+}
+
+/// The command palette (#178), as the print of 28/11: empty over the open thread, with the recent
+/// files, the quick actions and the recent threads; filtering commands, threads and files by a
+/// typed text; and in the Ask mode, with the answer of the model and the command it names.
+fn palette_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    server: &TestServer,
+    seeded: &Seeded,
+    dir: &Path,
+    out: &Path,
+) -> Result<()> {
+    use trama_app::command_palette::{Ask, File, Row};
+    let open = seeded.open;
+    window.update(cx, |window, _, cx| {
+        window
+            .sidebar()
+            .update(cx, |sidebar, cx| sidebar.select(open, cx));
+        // Opened before, as from the palette: the last first.
+        for path in ["src/routes.rs", "Cargo.toml", "README.md"] {
+            window.remember_recent_file(File {
+                root: dir.join("cortex"),
+                path: path.to_owned(),
+            });
+        }
+    })?;
+    wait(cx, window, |window, cx| {
+        window
+            .thread_view()
+            .is_some_and(|view| view.read(cx).store().read(cx).thread() == open)
+    })?;
+    window.update(cx, |window, native, cx| {
+        window.toggle_command_palette(native, cx);
+    })?;
+    wait(cx, window, |window, _| window.command_palette().is_some())?;
+    save(cx, window, &out.join("command-palette.png"))?;
+    let palette = |cx: &mut VisualTestAppContext,
+                   change: &dyn Fn(
+        &mut trama_app::command_palette::CommandPalette,
+        &mut gpui::Window,
+        &mut gpui::Context<trama_app::command_palette::CommandPalette>,
+    )| {
+        window.update(cx, |window, native, cx| {
+            if let Some(palette) = window.command_palette() {
+                palette.update(cx, |palette, cx| change(palette, native, cx));
+            }
+        })
+    };
+    palette(cx, &|palette, native, cx| {
+        palette.set_query("rout", native, cx);
+    })?;
+    wait(cx, window, |window, cx| {
+        window.command_palette().is_some_and(|palette| {
+            palette
+                .read(cx)
+                .rows()
+                .iter()
+                .any(|row| matches!(row, Row::File(_)))
+        })
+    })?;
+    save(cx, window, &out.join("command-palette-filtering.png"))?;
+    server.reply(answer(
+        "Use Add Project (⌘O) to add a folder as a project; its threads then show under it in the \
+         sidebar.\nCOMMANDS: trama_app::OpenProject",
+    ));
+    palette(cx, &|palette, native, cx| {
+        palette.toggle_ask(native, cx);
+        palette.set_query("How do I add a folder?", native, cx);
+        palette.confirm(cx);
+    })?;
+    wait(cx, window, |window, cx| {
+        window
+            .command_palette()
+            .is_some_and(|palette| matches!(palette.read(cx).ask(), Some(Ask::Answered(_))))
+    })?;
+    save(cx, window, &out.join("command-palette-ask.png"))?;
+    window.update(cx, |window, native, cx| {
+        window.toggle_command_palette(native, cx);
+    })?;
+    Ok(())
+}
+
 /// A skill of the sample person and files of the sample project, for the pickers of the
 /// composer (#147).
 fn sample_skill(dir: &Path) -> Result<()> {
@@ -1034,6 +1600,15 @@ fn sample_skill(dir: &Path) -> Result<()> {
     std::fs::create_dir_all(cortex.join("src"))?;
     for file in ["src/main.rs", "src/routes.rs", "Cargo.toml", "README.md"] {
         std::fs::write(cortex.join(file), "")?;
+    }
+    // The folders of print 26 (#173), for the mentions filtered by a typed letter.
+    for name in [
+        "db", "mcp", "llm", "jev", "cli", "app", "acp", "sync", "hooks", "fuzzy", "remote",
+        "runtime",
+    ] {
+        let tests = cortex.join(format!("crates/cortex-{name}/tests"));
+        std::fs::create_dir_all(&tests)?;
+        std::fs::write(tests.join("main.rs"), "")?;
     }
     let skill = dir.join("home/.agents/skills/release-notes");
     std::fs::create_dir_all(&skill)?;
@@ -1044,8 +1619,8 @@ fn sample_skill(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The screenshots of the composer's prefixes (#147): the `@` picker and the `/` picker over the
-/// draft.
+/// The screenshots of the composer's prefixes (#147, #173): the `@` picker with its categories,
+/// the mentions filtered by a typed letter, as print 26, and the `/` picker over the draft.
 fn prefix_screens(
     cx: &mut VisualTestAppContext,
     window: WindowHandle<TramaWindow>,
@@ -1058,7 +1633,7 @@ fn prefix_screens(
                 .is_some_and(|labels| labels.iter().any(|item| item == label))
         })
     };
-    let draft = |cx: &mut VisualTestAppContext, text: &'static str| {
+    let draft = |cx: &mut VisualTestAppContext, text: &str| {
         window.update(cx, |window, native, cx| {
             if let Some(view) = window.thread_view() {
                 view.update(cx, |view, cx| view.set_draft(text, native, cx));
@@ -1077,12 +1652,29 @@ fn prefix_screens(
     })?;
     draft(cx, "Check the entry point in @")?;
     wait(cx, window, |window, cx| {
-        shows(window, cx, "src/main.rs") && shows(window, cx, "/release-notes")
+        shows(window, cx, "Trama") && shows(window, cx, "Terminals")
     })?;
     save(cx, window, &out.join("mention-picker.png"))?;
+    draft(cx, "@t")?;
+    wait(cx, window, |window, cx| {
+        shows(window, cx, "crates/cortex-db/tests/")
+    })?;
+    save(cx, window, &out.join("mention-typing.png"))?;
     draft(cx, "/")?;
     wait(cx, window, |window, cx| shows(window, cx, "/release-notes"))?;
     save(cx, window, &out.join("slash-picker.png"))?;
+    // "Ask about using Trama" points to the built-in `trama-help` skill (L85).
+    let help = format!(
+        "{} How do I change the theme?",
+        trama_runtime::documentation_mention()
+    );
+    draft(cx, &help)?;
+    wait(cx, window, |window, cx| {
+        window
+            .thread_view()
+            .is_some_and(|view| view.read(cx).draft_text(cx).contains("trama-help"))
+    })?;
+    save(cx, window, &out.join("mention-help-link.png"))?;
     draft(cx, "")?;
     Ok(())
 }
@@ -1165,8 +1757,40 @@ fn drawing_screens(
         settled(window, cx, "So it stays code.")
     })?;
     save(cx, window, &out.join("drawing-invalid.png"))?;
+    server.reply(answer(&format!(
+        "Mermaid diagram — flowchart TD with few nodes:\n\n```mermaid\n{FLOWCHART}\n```\n\nKeep \
+         labels quoted."
+    )));
+    prompt("Draw the turn loop")?;
+    wait(cx, window, |window, cx| {
+        settled(window, cx, "labels quoted.")
+    })?;
+    // The caret on the diagram, with the frame at the top of the view (#176).
+    window.update(cx, |window, native, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| {
+                let text = view.transcript_text(cx);
+                if let Some(fence) = text.rfind("```mermaid") {
+                    view.select_transcript(fence..fence, native, cx);
+                }
+                view.editor().update(cx, |editor, cx| {
+                    editor.request_autoscroll(editor::scroll::Autoscroll::top_relative(2.), cx);
+                });
+            });
+        }
+    })?;
+    cx.run_until_parked();
+    save(cx, window, &out.join("mermaid-frame.png"))?;
+    // ↩ to its first node and ⇥ to the next.
+    cx.simulate_keystrokes(window.into(), "enter tab");
+    cx.run_until_parked();
+    save(cx, window, &out.join("mermaid-node.png"))?;
+    cx.simulate_keystrokes(window.into(), "escape");
     Ok(())
 }
+
+/// A flowchart like the one in the reference's print of 28/11 (#176).
+const FLOWCHART: &str = "flowchart TD\n  P[\"prompt do usuário\"] --> Q[\"prompt_submit / queue                          (trama-db)\"]\n  Q --> O[\"owner: loop de turnos\"]\n  O --> T[\"provider_turn:                          prepara round\"]\n  T --> C[\"Compactor: jev / nativo / resumo\"]\n  T -->                          R[\"Round: stream + tool calls\"]\n  R --> L[\"trama-llm: SSE/WS por                          provider\"]\n  R --> B[\"tool_batch: ferramentas em paralelo\"]\n  B --> R\n                           R --> S[\"recorder: grava no SQLite\"]";
 
 /// The screenshots of the Destaques (#149): the drawer with the empty Highlights panel, the
 /// transcript's menu over a selection, the note of a new highlight, the panel with the thread's
@@ -1264,6 +1888,17 @@ fn highlight_screens(
     })?;
     wait(cx, window, |_, _| true)?;
     save(cx, window, &out.join("highlight-reveal.png"))?;
+    // The panel's keys (#160): the Highlights button takes the focus, and Home selects the first.
+    window.update(cx, |window, native, cx| {
+        window.toggle_highlights(native, cx);
+        window.toggle_highlights(native, cx);
+        native.dispatch_action(Box::new(trama_app::SelectFirstHighlight), cx);
+    })?;
+    wait(cx, window, |window, cx| {
+        let panel = window.highlights_panel().read(cx);
+        panel.selected(cx) == panel.highlights(cx).first().map(|highlight| highlight.id)
+    })?;
+    save(cx, window, &out.join("highlights-keys.png"))?;
     window.update(cx, |window, _, cx| window.toggle_right_drawer(cx))?;
     Ok(())
 }
@@ -1314,6 +1949,10 @@ fn attached_project_screens(
             .is_some_and(|view| view.read(cx).add_project_menu_open())
     })?;
     save(cx, window, &out.join("add-project-menu.png"))?;
+    // "Search projects…" with a query (#160).
+    cx.simulate_input(window.into(), "bill");
+    wait(cx, window, |_, _| true)?;
+    save(cx, window, &out.join("add-project-search.png"))?;
     window.update(cx, |window, native, cx| {
         if let Some(view) = window.thread_view() {
             view.update(cx, |view, cx| view.toggle_add_project_menu(native, cx));
@@ -1335,9 +1974,10 @@ fn attached_project_screens(
     Ok(())
 }
 
-/// The screenshots of the composer bar's controls (#151): the ring's menu with the breakdown of
-/// the context and the model selector with the catalog; the runner selector stays out (L64). The
-/// open thread's last request is recorded with a large input, as a long thread's.
+/// The screenshots of the composer bar's controls (#151): the ring's menu, with the bar of the
+/// use and its trigger, then with the breakdown of the context by category and by tool (#168),
+/// and the model selector with the catalog; the runner selector stays out (L64). The open
+/// thread's last request is recorded with a large input, as a long thread's.
 fn composer_bar_screens(
     cx: &mut VisualTestAppContext,
     window: WindowHandle<TramaWindow>,
@@ -1348,25 +1988,46 @@ fn composer_bar_screens(
     let thread = seeded.open;
     let mut db = Db::open(&host.runtime().instance().database(), SystemClock)?;
     let now = SystemClock.now();
-    db.record_requests(&[trama_db::RequestUsage {
-        thread: Some(thread),
-        round: None,
-        attempt: 0,
-        purpose: trama_core::Purpose::Conversation,
-        access_provider: "anthropic".to_owned(),
-        model_provider: "anthropic".to_owned(),
-        model: "claude-opus-5-5".to_owned(),
-        usage: trama_core::TokenUsage {
-            input: 12_000,
-            cache_read: 398_000,
-            output: 2_400,
-            ..trama_core::TokenUsage::default()
+    db.record_stamped_requests(
+        &[trama_db::RequestUsage {
+            thread: Some(thread),
+            round: None,
+            attempt: 0,
+            purpose: trama_core::Purpose::Conversation,
+            access_provider: "anthropic".to_owned(),
+            model_provider: "anthropic".to_owned(),
+            model: "claude-opus-5-5".to_owned(),
+            usage: trama_core::TokenUsage {
+                input: 12_000,
+                cache_read: 398_000,
+                output: 2_400,
+                ..trama_core::TokenUsage::default()
+            },
+            pricing_tier: trama_core::PricingTier::Standard,
+            requested_ttl: None,
+            requested_at: now,
+            local_day: "2026-11-27".to_owned(),
+        }],
+        &trama_db::CacheStamp {
+            print: trama_core::CachePrint {
+                tools: Vec::new(),
+                system: Vec::new(),
+                parameters: trama_core::CacheParameters {
+                    model: "claude-opus-5-5".to_owned(),
+                    effort: None,
+                    thinking: String::new(),
+                    ttl: None,
+                },
+                messages: Vec::new(),
+                compactions: 0,
+                prompt_structure: Some(trama_core::PromptStructure {
+                    system_prompt: 73_700,
+                    tool_definitions: 40_100,
+                }),
+            },
+            explicit_marker: false,
         },
-        pricing_tier: trama_core::PricingTier::Standard,
-        requested_ttl: None,
-        requested_at: now,
-        local_day: "2026-11-27".to_owned(),
-    }])?;
+    )?;
     let view = |window: &TramaWindow| window.thread_view().cloned();
     window.update(cx, |window, native, cx| {
         if let Some(view) = view(window) {
@@ -1374,7 +2035,6 @@ fn composer_bar_screens(
                 view.store()
                     .update(cx, trama_app::ThreadStore::load_context);
                 view.toggle_context_menu(cx);
-                view.toggle_context_breakdown(cx);
                 let _ = native;
             });
         }
@@ -1389,6 +2049,14 @@ fn composer_bar_screens(
         })
     })?;
     save(cx, window, &out.join("context-menu.png"))?;
+    window.update(cx, |window, _, cx| {
+        if let Some(view) = view(window) {
+            view.update(cx, trama_app::ThreadView::toggle_context_breakdown);
+        }
+    })?;
+    wait(cx, window, |_, _| true)?;
+    save(cx, window, &out.join("context-breakdown.png"))?;
+    compaction_modes_screen(cx, window, out)?;
     window.update(cx, |window, native, cx| {
         if let Some(view) = view(window) {
             view.update(cx, |view, cx| {
@@ -1403,12 +2071,183 @@ fn composer_bar_screens(
             .is_some_and(|view| view.read(cx).store().read(cx).catalog().is_some())
     })?;
     save(cx, window, &out.join("model-selector.png"))?;
+    // The selector's search with a query (#160).
+    cx.simulate_input(window.into(), "opus");
+    wait(cx, window, |_, _| true)?;
+    save(cx, window, &out.join("model-selector-search.png"))?;
     window.update(cx, |window, native, cx| {
         if let Some(view) = view(window) {
             view.update(cx, |view, cx| view.toggle_model_menu(native, cx));
         }
     })?;
     Ok(())
+}
+
+/// The answer the comment screens comment on, as in the print of 28/11 (#177).
+const REVIEWED: &str = "**Verdict:** engineering well above average for a twelve-day project. \
+The heavy process (grill → spec → ticket → gate) is what keeps the agents' pace sustainable.\n\n\
+Methodology note: I ran 3 `jg` searches (persistence, compaction, turn flow — the last one \
+partial because of the provider's limit), read the key files directly and the git statistics. \
+I did not run the test suite or the gate.";
+const COMMENTED_EXCERPT: &str = "Methodology note: I ran 3 `jg` searches (persistence, \
+compaction, turn flow — the last one partial because of the provider's limit), read the key \
+files directly and the git statistics. I did not run the test suite or the gate.";
+
+/// The comments on the transcript (#177): a comment being written under its excerpt, with its
+/// icons, and once sent, the message with "1 comment" open on the excerpt and the comment, and
+/// the agent's reply in the comment's card.
+fn comment_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    host: &Arc<Host>,
+    tokio: &tokio::runtime::Runtime,
+    server: &TestServer,
+    seeded: &Seeded,
+    out: &Path,
+) -> Result<()> {
+    server.reply(answer(REVIEWED));
+    let runtime = host.runtime().clone();
+    let checkout = seeded.cortex;
+    let mut handle = tokio.block_on(host.spawn(async move {
+        runtime
+            .start_thread(checkout, Prompt::text("Review the project's engineering"))
+            .await
+    }))??;
+    let thread = handle.thread();
+    tokio.block_on(async { while handle.next_event().await.is_some() {} });
+    window.update(cx, |window, _, cx| {
+        window
+            .sidebar()
+            .update(cx, |sidebar, cx| sidebar.open_when_listed(thread, cx));
+    })?;
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            let view = view.read(cx);
+            view.store().read(cx).thread() == thread
+                && view.document().text.contains("Methodology note")
+        })
+    })?;
+    window.update(cx, |window, native, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| {
+                let Some(start) = view.document().text.find(COMMENTED_EXCERPT) else {
+                    return;
+                };
+                view.select_transcript(start..start + COMMENTED_EXCERPT.len(), native, cx);
+                view.add_comment(native, cx);
+                view.set_comment_text("Can you answer with the exact points?", native, cx);
+            });
+        }
+    })?;
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            view.read(cx)
+                .comment_text(cx)
+                .is_some_and(|text| !text.is_empty())
+        })
+    })?;
+    save(cx, window, &out.join("comment-writing.png"))?;
+    // The comment not sent comes back when the thread opens again (L87).
+    for shown in [seeded.open, thread] {
+        show_thread(cx, window, shown)?;
+    }
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            view.read(cx).comment_text(cx).as_deref()
+                == Some("Can you answer with the exact points?")
+        })
+    })?;
+    save(cx, window, &out.join("comment-draft-restored.png"))?;
+    let (reply, release) = held_answer(
+        "Sure.\n<comment-reply>\n<quote>Methodology note: I ran 3 `jg` searches[...]or the \
+         gate.</quote>\nPersistence: `trama-db`; compaction:",
+        " `trama-runtime/src/compaction`; turn flow: `provider_turn`.\n</comment-reply>",
+    );
+    server.reply(reply);
+    window.update(cx, |window, native, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| view.send_comment(native, cx));
+        }
+    })?;
+    // The agent's reply joins the comment's card as it streams.
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            let view = view.read(cx);
+            view.store().read(cx).is_running()
+                && view.comment_threads(cx).iter().any(|thread| {
+                    thread
+                        .chain()
+                        .get(1)
+                        .is_some_and(|reply| reply.text.ends_with("compaction:"))
+                })
+        })
+    })?;
+    open_comments(cx, window)?;
+    save(cx, window, &out.join("comment-reply-streaming.png"))?;
+    release.notify_one();
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            let view = view.read(cx);
+            let store = view.store().read(cx);
+            !store.is_running() && view.document().text.ends_with("Sure.")
+        })
+    })?;
+    // The recorded turn lays the transcript out again; the comments open as before.
+    open_comments(cx, window)?;
+    save(cx, window, &out.join("comment-sent.png"))?;
+    Ok(())
+}
+
+/// Opens the comments of the open thread's message, when they are folded, and waits for them.
+fn open_comments(cx: &mut VisualTestAppContext, window: WindowHandle<TramaWindow>) -> Result<()> {
+    window.update(cx, |window, native, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| {
+                let key = view
+                    .document()
+                    .blocks
+                    .iter()
+                    .find_map(|placed| match &placed.block {
+                        trama_app::transcript::Block::Comments {
+                            key, open: false, ..
+                        } => Some(key.clone()),
+                        _ => None,
+                    });
+                if let Some(key) = key {
+                    view.toggle_fold(&key, native, cx);
+                }
+            });
+        }
+    })?;
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            view.read(cx).document().blocks.iter().any(|placed| {
+                matches!(
+                    placed.block,
+                    trama_app::transcript::Block::Comments { open: true, .. }
+                )
+            })
+        })
+    })
+}
+
+/// Opens the thread from the sidebar and waits for its transcript.
+fn show_thread(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    thread: ThreadId,
+) -> Result<()> {
+    window.update(cx, |window, _, cx| {
+        window
+            .sidebar()
+            .update(cx, |sidebar, cx| sidebar.select(thread, cx));
+    })?;
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            let store = view.read(cx).store().read(cx);
+            store.thread() == thread && store.loaded()
+        })
+    })
 }
 
 /// The excerpts of the open thread the screenshots highlight.
@@ -1491,10 +2330,28 @@ fn land_screens(
     })?;
     wait(cx, window, |window, cx| {
         window.thread_view().is_some_and(|view| {
-            let store = view.read(cx).store().read(cx);
-            store.thread() != origin && store.loaded() && !store.is_running()
+            let view = view.read(cx);
+            let store = view.store().read(cx);
+            store.thread() != origin
+                && store.loaded()
+                && !store.is_running()
+                && view.shows_fork_introduction(cx)
+                && view.transcript_text(cx).contains("4f2a9c1")
         })
     })?;
+    window.update(cx, |window, window_cx, cx| {
+        if let Some(view) = window.thread_view() {
+            view.read(cx).editor().clone().update(cx, |editor, cx| {
+                let mut position = editor.scroll_position(cx);
+                let end = f64::from(editor.display_snapshot(cx).max_point().row().0);
+                let visible = editor.visible_line_count().unwrap_or(1.);
+                position.y = (end + 1. - visible).max(0.);
+                editor.set_scroll_position(position, window_cx, cx);
+            });
+        }
+        window_cx.refresh();
+    })?;
+    cx.run_until_parked();
     save(cx, window, &out.join("land-thread.png"))?;
     window.update(cx, |window, _, cx| {
         window
@@ -1565,9 +2422,228 @@ fn vim_screens(
         })
     })?;
     save(cx, window, &out.join("composer-vim-insert.png"))?;
+    // The search of Vim mode with `/` (#160).
+    cx.simulate_keystrokes(window.into(), "escape /");
+    cx.simulate_input(window.into(), "parser");
+    wait(cx, window, |window, cx| {
+        window
+            .thread_view()
+            .is_some_and(|view| view.read(cx).vim_search_open() == Some(false))
+    })?;
+    save(cx, window, &out.join("composer-vim-search.png"))?;
+    cx.simulate_keystrokes(window.into(), "enter");
     cx.update(|cx| trama_app::set_vim_mode(false, cx))?;
     Ok(())
 }
+
+/// The subagents (#169), as prints 21 and 22 of 28/11: the parent unfolded in the sidebar with
+/// its subagents, each with the robot, the guide and its status, and their cards in the parent's
+/// transcript; a subagent's thread open, with "←" before its title, what the parent sent it at
+/// the start and the composer closed; and the bottom bar's "Subagents" list.
+fn subagent_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    host: &Arc<Host>,
+    seeded: &Seeded,
+    out: &Path,
+) -> Result<()> {
+    let (mother, consolidate) = seed_subagents(host, seeded)?;
+    window.update(cx, |window, _, cx| {
+        window.sidebar().update(cx, |sidebar, cx| {
+            sidebar.set_group_by(trama_app::thread_list::GroupBy::Project, cx);
+            sidebar.reload(cx);
+        });
+    })?;
+    wait(cx, window, |window, cx| {
+        window
+            .sidebar()
+            .read(cx)
+            .listed_thread(consolidate)
+            .is_some()
+    })?;
+    window.update(cx, |window, _, cx| {
+        window.sidebar().update(cx, |sidebar, cx| {
+            sidebar.toggle_children(mother, cx);
+            sidebar.select(mother, cx);
+        });
+    })?;
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            let store = view.read(cx).store().read(cx);
+            store.thread() == mother && store.loaded() && store.subagents().len() == 5
+        })
+    })?;
+    save(cx, window, &out.join("subagents-sidebar.png"))?;
+    let toggle = |window: &TramaWindow, native: &mut gpui::Window, cx: &mut gpui::App| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| view.toggle_subagents_list(native, cx));
+        }
+    };
+    window.update(cx, |window, native, cx| toggle(window, native, cx))?;
+    wait(cx, window, |window, cx| {
+        window
+            .thread_view()
+            .is_some_and(|view| view.read(cx).subagents_list_open())
+    })?;
+    save(cx, window, &out.join("subagents-list.png"))?;
+    window.update(cx, |window, native, cx| {
+        toggle(window, native, cx);
+        window
+            .sidebar()
+            .update(cx, |sidebar, cx| sidebar.select(consolidate, cx));
+    })?;
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            let view = view.read(cx);
+            let store = view.store().read(cx);
+            store.thread() == consolidate
+                && store.subagent_parent().is_some()
+                && view.document().text.starts_with(DELEGATED_PROMPT)
+        })
+    })?;
+    save(cx, window, &out.join("subagent-thread.png"))
+}
+
+/// How far a sample subagent went.
+#[derive(Clone, Copy)]
+enum Work {
+    Done,
+    Running,
+    Stopped,
+    Queued,
+}
+
+/// A parent in cortex whose open turn started five subagents, as print 21, and the one that
+/// finished first.
+fn seed_subagents(host: &Arc<Host>, seeded: &Seeded) -> Result<(ThreadId, ThreadId)> {
+    use trama_core::external::{ExternalBlock, ExternalMessage, MessageKind, Subagent};
+    let mut db = Db::open(&host.runtime().instance().database(), SystemClock)?;
+    let mother = db
+        .create_thread(seeded.cortex, Some("Rank the tests of PR 160 and PR 167"))?
+        .id;
+    let model = ModelRef::new("claude-agent", "default");
+    let version = db.thread(mother)?.mutation_version;
+    let prompt = vec![text(
+        "Rank the tests of PR 160 and PR 167, then consolidate.",
+    )];
+    let Some((turn, _)) = db
+        .submit_prompt(mother, prompt, model.clone(), version)?
+        .turn()
+    else {
+        return Err("the sample thread had a turn open".into());
+    };
+    let version = db.thread(mother)?.mutation_version;
+    db.advance_turn(turn.id, TurnState::Streaming, None, version)?;
+    let mut cards = vec![ContentBlock::External(ExternalBlock::Message(
+        ExternalMessage {
+            kind: MessageKind::Agent,
+            message_id: "split".to_owned(),
+            content: vec![external_text("I'll split the ranking among subagents.")],
+        },
+    ))];
+    let mut first_done = None;
+    for (session, title, work) in [
+        (
+            "consolidate-160",
+            "Consolidate test ranks PR 160",
+            Work::Done,
+        ),
+        (
+            "rank-160-b",
+            "Rank tests frontend PR 160 ranker B",
+            Work::Done,
+        ),
+        (
+            "rank-160-a",
+            "Rank tests frontend PR 160 ranker A",
+            Work::Running,
+        ),
+        (
+            "rank-167-b",
+            "Rank tests frontend PR 167 ranker B",
+            Work::Stopped,
+        ),
+        (
+            "review-cortex-1",
+            "Review code track cortex PR 1",
+            Work::Queued,
+        ),
+    ] {
+        let child = sample_subagent(&mut db, mother, (session, title), work, &model)?;
+        if matches!(work, Work::Done) && first_done.is_none() {
+            first_done = Some(child);
+        }
+        cards.push(ContentBlock::External(ExternalBlock::Subagent(Subagent {
+            title: Some(title.to_owned()),
+            state: match work {
+                Work::Running => Some(trama_core::external::SessionState::Running),
+                Work::Queued => None,
+                Work::Done | Work::Stopped => Some(trama_core::external::SessionState::Idle),
+            },
+            ..Subagent::new(session)
+        })));
+    }
+    let version = db.thread(mother)?.mutation_version;
+    db.append_message(turn.id, Role::Assistant, cards, version)?;
+    Ok((mother, first_done.ok_or("no sample subagent finished")?))
+}
+
+/// The thread of a sample subagent below the parent, with the turn its work left.
+fn sample_subagent(
+    db: &mut Db,
+    mother: ThreadId,
+    (session, title): (&str, &str),
+    work: Work,
+    model: &ModelRef,
+) -> Result<ThreadId> {
+    use trama_core::external::{ExternalBlock, ExternalMessage, MessageKind, SessionMessage};
+    let version = db.thread(mother)?.mutation_version;
+    let child = db
+        .child_thread(mother, &SessionId::new(session), version)?
+        .id;
+    let version = db.thread(child)?.mutation_version;
+    db.rename_thread(child, Some(title), version)?;
+    if matches!(work, Work::Queued) {
+        return Ok(child);
+    }
+    let version = db.thread(child)?.mutation_version;
+    let turn = db.start_child_turn(child, model, version)?;
+    let version = db.thread(child)?.mutation_version;
+    let sent = ContentBlock::External(ExternalBlock::SessionMessage(SessionMessage {
+        sender_session_id: Some(SessionId::new("sess-1")),
+        recipient_session_id: Some(SessionId::new(session)),
+        content: vec![external_text(DELEGATED_PROMPT)],
+        ..SessionMessage::new(format!("{session}-prompt"))
+    }));
+    let reply = ContentBlock::External(ExternalBlock::Message(ExternalMessage {
+        kind: MessageKind::Agent,
+        message_id: format!("{session}-reply"),
+        content: vec![external_text("Both rankers agree on the removals.")],
+    }));
+    db.append_message(turn.id, Role::Assistant, vec![sent, reply], version)?;
+    let end = match work {
+        Work::Running | Work::Queued => return Ok(child),
+        Work::Stopped => TurnState::Cancelled,
+        Work::Done => TurnState::Completed {
+            stop: StopReason::EndTurn,
+        },
+    };
+    let version = db.thread(child)?.mutation_version;
+    db.close_turn(turn.id, None, end, None, version)?;
+    Ok(child)
+}
+
+fn external_text(text: &str) -> trama_core::external::ExternalContent {
+    trama_core::external::ExternalContent::Text {
+        text: text.to_owned(),
+    }
+}
+
+/// What the sample parent sent its subagents, as print 22.
+const DELEGATED_PROMPT: &str = "You are the test-value consolidator in the pr-autopilot \
+    pipeline. You receive only the two ranker outputs, no other review context.\n\nYour task:\n\n\
+    1. Read both ranker reports.\n2. Compare their \"candidates for removal\" lists.\n\
+    3. Build one consolidated plan.";
 
 fn wait(
     cx: &mut VisualTestAppContext,
@@ -1588,6 +2664,42 @@ fn wait(
     window.update(cx, |_, window, _| window.refresh())?;
     cx.run_until_parked();
     Ok(())
+}
+
+/// The ring's menu with "Soft Compaction" on in the thread, with its check, and "Automatic
+/// Compaction" off (#180).
+fn compaction_modes_screen(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    out: &Path,
+) -> Result<()> {
+    let view = |window: &TramaWindow| window.thread_view().cloned();
+    window.update(cx, |window, _, cx| {
+        if let Some(view) = view(window) {
+            view.update(cx, |view, cx| {
+                view.toggle_context_breakdown(cx);
+                view.toggle_soft_compaction(cx);
+            });
+        }
+    })?;
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            let view = view.read(cx);
+            view.soft_compaction(cx) && !view.store().read(cx).changing_compaction_mode()
+        })
+    })?;
+    window.update(cx, |window, _, cx| {
+        if let Some(view) = view(window) {
+            view.update(cx, trama_app::ThreadView::toggle_automatic_compaction);
+        }
+    })?;
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            let view = view.read(cx);
+            !view.automatic_compaction(cx) && !view.store().read(cx).changing_compaction_mode()
+        })
+    })?;
+    save(cx, window, &out.join("context-menu-modes.png"))
 }
 
 fn save(
@@ -1647,6 +2759,21 @@ fn inbox_screens(
     })?;
     wait(cx, window, |window, _| window.inbox_open())?;
     save(cx, window, &out.join("inbox.png"))?;
+    // The second notification selected and marked read alone (#160).
+    window.update(cx, |window, _, cx| {
+        window.inbox().update(cx, |inbox, cx| {
+            inbox.select_next(true, cx);
+            inbox.mark_selected_read(cx);
+        });
+    })?;
+    wait(cx, window, |window, cx| {
+        window
+            .inbox()
+            .read(cx)
+            .selected()
+            .is_some_and(trama_app::inbox::InboxItem::read)
+    })?;
+    save(cx, window, &out.join("inbox-mark-read.png"))?;
     window.update(cx, |window, _, cx| {
         window.inbox().update(cx, |inbox, _| {
             if let Some(id) = inbox.items().last().map(trama_app::inbox::InboxItem::id) {
@@ -1670,6 +2797,50 @@ fn inbox_screens(
 }
 
 /// A reply of the agent with the text.
+/// A reply of the agent that streams `first`, waits for the screenshot, then ends with `rest`.
+fn held_answer(first: &str, rest: &str) -> (Reply, Arc<tokio::sync::Notify>) {
+    let release = Arc::new(tokio::sync::Notify::new());
+    let message = json!({
+        "id": "msg_3", "type": "message", "role": "assistant", "content": [],
+        "model": "claude-opus-5-5", "stop_reason": null, "stop_sequence": null,
+        "usage": { "input_tokens": 12, "output_tokens": 1 },
+    });
+    let delta = |text: &str| {
+        event(
+            "content_block_delta",
+            &json!({ "type": "content_block_delta", "index": 0,
+                     "delta": { "type": "text_delta", "text": text } }),
+        )
+    };
+    let reply = Reply::sse(
+        event(
+            "message_start",
+            &json!({ "type": "message_start", "message": message }),
+        ) + &event(
+            "content_block_start",
+            &json!({ "type": "content_block_start", "index": 0,
+                     "content_block": { "type": "text", "text": "" } }),
+        ) + &delta(first),
+    )
+    .then(Piece::Wait(Arc::clone(&release)))
+    .then(Piece::Bytes(
+        (delta(rest)
+            + &event(
+                "content_block_stop",
+                &json!({ "type": "content_block_stop", "index": 0 }),
+            )
+            + &event(
+                "message_delta",
+                &json!({ "type": "message_delta",
+                         "delta": { "stop_reason": "end_turn", "stop_sequence": null },
+                         "usage": { "output_tokens": 3 } }),
+            )
+            + &event("message_stop", &json!({ "type": "message_stop" })))
+            .into_bytes(),
+    ));
+    (reply, release)
+}
+
 fn answer(text: &str) -> Reply {
     let message = json!({
         "id": "msg_2", "type": "message", "role": "assistant", "content": [],
@@ -1918,12 +3089,99 @@ fn status_transcript(db: &mut Db, thread: ThreadId) -> Result<()> {
             "27-brand-assets-ingestion    34-browser-os-chrome-theming\n28-design-tokens             35-shadcn-components-adaptation\n29-typography-scale          36-icon-set-review\n30-motion-guidelines         37-docs-site-refresh\n---\n260504-mfu-medium-followups\n260504-orm-query-interceptor",
         )],
     )?;
+    // The "18ms" of image 3's card (#137).
+    db.record_tool_duration(turn.id, "t7", 18)?;
     let version = db.thread(thread)?.mutation_version;
     let state = TurnState::Completed {
         stop: StopReason::EndTurn,
     };
     db.close_turn(turn.id, None, state, None, version)?;
     Ok(())
+}
+
+/// The rail of the person's messages (#137): a thread of three questions, each with a long answer,
+/// the first bookmarked, scrolled to the second by a click on its dash, and then the card of the
+/// second dash, with the summary of its turn (#171). It comes last: the new thread would change the
+/// screens before it.
+fn rail_screen(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    host: &Arc<Host>,
+    seeded: &Seeded,
+    out: &Path,
+) -> Result<()> {
+    let mut db = Db::open(&host.runtime().instance().database(), SystemClock)?;
+    let thread = db
+        .create_thread(seeded.cortex, Some("Release checklist"))?
+        .id;
+    let answer = (1..=24)
+        .map(|step| format!("Step {step}: check the release notes, the tags and the build."))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    for (index, question) in [
+        "What is left before the release?",
+        "Which of these can wait?",
+        "Write the checklist for tomorrow.",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let version = db.thread(thread)?.mutation_version;
+        let model = ModelRef::new("anthropic", "kimi-for-coding");
+        let Some((turn, message)) = db
+            .submit_prompt(thread, vec![text(question)], model, version)?
+            .turn()
+        else {
+            return Err("the sample thread had a turn open".into());
+        };
+        let version = db.thread(thread)?.mutation_version;
+        db.advance_turn(turn.id, TurnState::Streaming, None, version)?;
+        agent(&mut db, thread, turn.id, vec![text(&answer)])?;
+        let version = db.thread(thread)?.mutation_version;
+        let state = TurnState::Completed {
+            stop: StopReason::EndTurn,
+        };
+        db.close_turn(turn.id, None, state, None, version)?;
+        if index == 0 {
+            db.toggle_message_bookmark(thread, message.id)?;
+        }
+        if index == 1 {
+            db.save_turn_summary(
+                thread,
+                turn.id,
+                "The user asked which release steps can wait, and the agent listed the tags and \
+                 the build notes as the steps that can move to the next day.",
+            )?;
+        }
+    }
+    drop(db);
+    window.update(cx, |window, _, cx| {
+        window
+            .sidebar()
+            .update(cx, |sidebar, cx| sidebar.open_when_listed(thread, cx));
+    })?;
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            let view = view.read(cx);
+            let store = view.store().read(cx);
+            store.thread() == thread && store.loaded() && view.rail_messages().len() == 3
+        })
+    })?;
+    window.update(cx, |window, native, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| view.jump_to_message(1, native, cx));
+        }
+    })?;
+    wait(cx, window, |_, _| true)?;
+    save(cx, window, &out.join("transcript-rail.png"))?;
+    // The card of the second message, as the mouse on its dash opens it (#171).
+    window.update(cx, |window, _, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| view.hover_rail_marker(Some(1), cx));
+        }
+    })?;
+    wait(cx, window, |_, _| true)?;
+    save(cx, window, &out.join("transcript-rail-card.png"))
 }
 
 fn text(text: &str) -> ContentBlock {

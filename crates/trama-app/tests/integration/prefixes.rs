@@ -1,6 +1,7 @@
-//! The composer's prefixes (#147, L40) in the GPUI test context, as the reference's: `@` (and
-//! ctrl-space) opens the mention picker with the checkout's files, the thread's terminals and the
-//! skills, and the chosen mention reaches the agent as a reference; `/` lists the commands and the
+//! The composer's prefixes (#147, #173, L40) in the GPUI test context, as the reference's: `@`
+//! (and ctrl-space) opens the mention picker with its categories, typing filters the checkout's
+//! files and folders, the threads, the thread's terminals and the skills, and the chosen mention
+//! reaches the agent as a reference; `/` lists the commands and the
 //! skills and runs the chosen one; and `?` at the start of the draft is typed, the draft going to
 //! the agent, as in the reference without its chat mode.
 
@@ -145,8 +146,8 @@ fn ctrl_space_opens_the_mentions_at_the_caret(cx: &mut gpui::TestAppContext) {
     cx.simulate_keystrokes("ctrl-space");
 
     assert_eq!(draft(&view, cx), "Look at @");
-    until(cx, |cx| lists(&view, cx, "notes.txt"));
-    assert!(lists(&view, cx, "New Terminal"), "{:?}", items(&view, cx));
+    until(cx, |cx| lists(&view, cx, "Files & Directories"));
+    assert!(lists(&view, cx, "Terminals"), "{:?}", items(&view, cx));
 }
 
 #[gpui::test]
@@ -350,29 +351,129 @@ fn moving_the_caret_sideways_dismisses_the_picker(cx: &mut gpui::TestAppContext)
 #[gpui::test]
 fn keyboard_navigation_scrolls_the_selected_row_into_view(cx: &mut gpui::TestAppContext) {
     let env = Env::new();
-    for index in 0..8 {
+    for index in 0..20 {
         fs::write(env.project().join(format!("file-{index}.md")), "file").unwrap();
-        skill(
-            &env,
-            &format!("skill-{index}"),
-            "Skill description",
-            "Body.",
-        );
     }
     let (_window, view, _thread, cx) = opened(&env, cx);
-    cx.simulate_input("@");
+    cx.simulate_input("@file:file");
     until(cx, |cx| {
-        items(&view, cx).is_some_and(|items| items.len() == 17)
+        items(&view, cx).is_some_and(|items| items.len() == 20)
     });
 
-    let last = "mention-item-/skill-7".to_owned();
-    cx.simulate_keystrokes("ctrl-p");
+    // The card holds about 16 rows, as the reference's popover, and scrolls to the rest.
     let picker = bounds(cx, "mention-picker".to_owned());
+    assert!(picker.size.height <= gpui::px(394.), "{picker:?}");
+    let key = items(&view, cx).unwrap().pop().unwrap();
+    let last = format!("mention-item-{key}");
+    assert!(bounds(cx, last.clone()).top() > picker.bottom());
+    cx.simulate_keystrokes("ctrl-p");
     let last = bounds(cx, last);
     assert!(last.top() >= picker.top());
     assert!(last.bottom() <= picker.bottom());
     cx.simulate_keystrokes("tab");
-    assert_eq!(draft(&view, cx), "/skill-7 ");
+    assert_eq!(draft(&view, cx), format!("@file:<{key}> "));
+}
+
+#[gpui::test]
+fn an_at_sign_alone_lists_the_categories_and_one_lists_only_its_items(
+    cx: &mut gpui::TestAppContext,
+) {
+    let env = Env::new();
+    fs::create_dir(env.project().join("docs")).unwrap();
+    fs::write(env.project().join("docs/guide.md"), "# Guide\n").unwrap();
+    let (_window, view, _thread, cx) = opened(&env, cx);
+
+    cx.simulate_input("See @");
+
+    until(cx, |cx| {
+        items(&view, cx)
+            .is_some_and(|items| items == ["Trama", "Files & Directories", "Threads", "Terminals"])
+    });
+    let documentation = "mention-documentation".to_owned();
+    let picker = bounds(cx, "mention-picker".to_owned());
+    assert!(bounds(cx, documentation.clone()).left() >= picker.right());
+    cx.simulate_keystrokes("down");
+    assert!(!shows(cx, documentation));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(draft(&view, cx), "See @file:");
+    until(cx, |cx| lists(&view, cx, "docs/guide.md"));
+    assert!(lists(&view, cx, "docs/"), "{:?}", items(&view, cx));
+    assert!(!lists(&view, cx, "New Terminal"), "{:?}", items(&view, cx));
+    cx.simulate_input("gui");
+    until(cx, |cx| {
+        items(&view, cx)
+            .is_some_and(|items| items.first().map(String::as_str) == Some("docs/guide.md"))
+    });
+    cx.simulate_keystrokes("enter");
+    assert_eq!(draft(&view, cx), "See @file:<docs/guide.md> ");
+
+    cx.simulate_input("@terminal:zz");
+    until(cx, |cx| shows(cx, "mention-empty".to_owned()));
+    assert_eq!(items(&view, cx), Some(Vec::new()));
+}
+
+/// An answered thread with the prompt as its title.
+fn titled(env: &Env, prompt: &str) -> ThreadId {
+    let thread = env.answered(prompt);
+    let runtime = env.runtime().clone();
+    let title = prompt.to_owned();
+    env.tokio
+        .block_on(async move { runtime.rename_thread(thread, title).await })
+        .unwrap();
+    thread
+}
+
+#[gpui::test]
+fn typing_after_the_at_sign_filters_the_folders_and_the_threads_together(
+    cx: &mut gpui::TestAppContext,
+) {
+    let env = Env::new();
+    fs::create_dir_all(env.project().join("tests/unit")).unwrap();
+    fs::write(env.project().join("tests/unit/a.rs"), "").unwrap();
+    env.server.reply(answer("Done."));
+    let other = titled(&env, "Write the tests");
+    let (_window, view, _thread, cx) = opened(&env, cx);
+
+    cx.simulate_input("@tests");
+
+    until(cx, |cx| {
+        lists(&view, cx, "tests/") && lists(&view, cx, &format!("Write the tests:{other}"))
+    });
+    let folder = "mention-item-tests/".to_owned();
+    assert!(shows(cx, folder));
+}
+
+#[gpui::test]
+fn a_mentioned_thread_and_ask_about_using_trama_reach_the_agent_as_links(
+    cx: &mut gpui::TestAppContext,
+) {
+    let env = Env::new();
+    env.server.reply(answer("The build is green."));
+    let other = titled(&env, "Check the build");
+    let (_window, view, _thread, cx) = opened(&env, cx);
+
+    cx.simulate_input("Continue @thread:che");
+    until(cx, |cx| {
+        lists(&view, cx, &format!("Check the build:{other}"))
+    });
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("@");
+    until(cx, |cx| lists(&view, cx, "Trama"));
+    cx.simulate_keystrokes("enter");
+
+    assert_eq!(
+        draft(&view, cx),
+        format!(
+            "Continue [Check the build](trama://thread/{other}) [Trama](trama://skill/trama-help) "
+        )
+    );
+    env.server.reply(answer("Read them."));
+    cx.simulate_keystrokes(send_keys());
+    // The links go as they are, with nothing attached (L84, L85).
+    until(cx, |_| asked(&env, "trama://skill/trama-help"));
+    assert!(asked(&env, &format!("trama://thread/{other}")));
+    assert!(!asked(&env, &format!("thread-{other}.md")));
+    assert!(!asked(&env, "trama-documentation.md"));
 }
 
 #[gpui::test]
@@ -414,6 +515,133 @@ fn new_terminal_in_the_mentions_opens_a_shell(cx: &mut gpui::TestAppContext) {
 
     until(cx, |cx| terminals(&view, cx).len() == 1);
     assert_eq!(draft(&view, cx), "Run ");
+}
+
+/// The name the thread's own project goes by in "New Terminal".
+fn project_name(view: &Entity<ThreadView>, cx: &VisualTestContext) -> String {
+    view.read_with(cx, |view, cx| {
+        view.store()
+            .read(cx)
+            .place()
+            .and_then(|place| place.project.clone())
+            .unwrap()
+    })
+}
+
+#[gpui::test]
+fn the_terminals_category_opens_a_shell_in_the_project_chosen_under_new_terminal(
+    cx: &mut gpui::TestAppContext,
+) {
+    let env = with_shell();
+    let api = fs::canonicalize(env.dir.path()).unwrap().join("api");
+    fs::create_dir_all(&api).unwrap();
+    let (_window, view, thread, cx) = opened(&env, cx);
+    let runtime = env.runtime().clone();
+    let dir = api.clone();
+    env.tokio
+        .block_on(
+            env.host
+                .spawn(async move { runtime.attach_project(thread, &dir, None).await }),
+        )
+        .unwrap()
+        .unwrap();
+    view.update(cx, ThreadView::open_terminal);
+    until(cx, |cx| terminals(&view, cx).len() == 1);
+    let existing = terminals(&view, cx).remove(0);
+    let existing_id = existing.read_with(cx, |terminal, _| terminal.id());
+    view.update_in(cx, ThreadView::focus_composer);
+    let own = project_name(&view, cx);
+
+    cx.simulate_input("@terminal:");
+
+    until(cx, |cx| {
+        items(&view, cx)
+            .is_some_and(|items| items.len() == 3 && items[..2] == [own.clone(), "api".to_owned()])
+    });
+    assert!(shows(cx, "mention-section-New Terminal".to_owned()));
+    assert!(shows(cx, "mention-section-Existing Terminals".to_owned()));
+    let heading = bounds(cx, "mention-section-Existing Terminals".to_owned());
+    let api_row = bounds(cx, "mention-item-api".to_owned());
+    assert!(api_row.bottom() <= heading.top());
+    assert!(items(&view, cx).unwrap()[2].starts_with("sh — "));
+
+    cx.simulate_keystrokes("down enter");
+
+    until(cx, |cx| terminals(&view, cx).len() == 2);
+    assert_eq!(draft(&view, cx), "");
+    let opened = terminals(&view, cx)
+        .into_iter()
+        .find(|terminal| terminal.read_with(cx, |terminal, _| terminal.id()) != existing_id)
+        .unwrap();
+    let dir = opened.read_with(cx, |terminal, _| terminal.info().dir.clone());
+    assert_eq!(dir.canonicalize().unwrap(), api);
+}
+
+#[gpui::test]
+fn the_project_of_the_thread_under_new_terminal_opens_a_shell_in_its_checkout(
+    cx: &mut gpui::TestAppContext,
+) {
+    let env = with_shell();
+    let (_window, view, _thread, cx) = opened(&env, cx);
+    let own = project_name(&view, cx);
+
+    cx.simulate_input("@terminal:");
+    until(cx, |cx| {
+        items(&view, cx).is_some_and(|items| items == [own.clone()])
+    });
+    assert!(!shows(cx, "mention-section-Existing Terminals".to_owned()));
+    let at = bounds(cx, format!("mention-item-{own}")).center();
+    cx.simulate_click(at, Modifiers::none());
+
+    until(cx, |cx| terminals(&view, cx).len() == 1);
+    let terminal = terminals(&view, cx).remove(0);
+    let dir = terminal.read_with(cx, |terminal, _| terminal.info().dir.clone());
+    assert_eq!(
+        dir.canonicalize().unwrap(),
+        env.project().canonicalize().unwrap()
+    );
+}
+
+#[gpui::test]
+fn a_non_primary_member_of_a_virtual_workspace_can_open_its_own_shell(
+    cx: &mut gpui::TestAppContext,
+) {
+    let env = with_shell();
+    let api = env.dir.path().join("api");
+    fs::create_dir(&api).unwrap();
+    let runtime = env.runtime().clone();
+    let project = env.project();
+    let member = api.clone();
+    let thread = env.tokio.block_on(async move {
+        let workspace = runtime
+            .create_virtual_workspace(
+                "Services",
+                &[("app".to_owned(), project), ("backend".to_owned(), member)],
+            )
+            .await
+            .unwrap();
+        runtime
+            .create_thread(workspace.opened.workspace.id)
+            .await
+            .unwrap()
+            .id
+    });
+    let (window, cx) = env.open(cx);
+    until(cx, |cx| shows(cx, format!("thread-{thread}")));
+    let view = open_thread(&window, thread, cx);
+    view.update_in(cx, ThreadView::focus_composer);
+
+    cx.simulate_input("@terminal:");
+
+    until(cx, |cx| lists(&view, cx, "backend"));
+    assert!(lists(&view, cx, "app"));
+    let row = bounds(cx, "mention-item-backend".to_owned());
+    cx.simulate_click(row.center(), Modifiers::none());
+
+    until(cx, |cx| terminals(&view, cx).len() == 1);
+    let terminal = terminals(&view, cx).remove(0);
+    let dir = terminal.read_with(cx, |terminal, _| terminal.info().dir.clone());
+    assert_eq!(dir.canonicalize().unwrap(), api.canonicalize().unwrap());
 }
 
 #[gpui::test]

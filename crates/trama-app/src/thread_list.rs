@@ -18,7 +18,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use trama_core::{TagColor, TagId, ThreadId, Timestamp, WorkspaceId};
 use trama_runtime::{ChildKind, Settings};
@@ -35,8 +35,21 @@ fn choice<T: DeserializeOwned + Default>(settings: &Settings, key: &str) -> T {
 
 pub(crate) const PINNED_GROUP: &str = "pinned";
 
+/// A choice as the settings file holds it, written by serde as it is read.
+pub fn setting_value<T: Serialize>(choice: T) -> Value {
+    serde_json::to_value(choice).unwrap_or(Value::Null)
+}
+
+/// The text of a choice in the settings file, which also names its menu item.
+pub fn setting_text<T: Serialize>(choice: T) -> String {
+    match setting_value(choice) {
+        Value::String(text) => text,
+        _ => String::new(),
+    }
+}
+
 /// How the sidebar groups its threads, as the reference's `SidebarGrouping`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GroupBy {
     #[default]
@@ -56,17 +69,6 @@ impl GroupBy {
         Self::Tag,
     ];
 
-    /// The value in the settings file.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Project => "project",
-            Self::Time => "time",
-            Self::State => "state",
-            Self::Owner => "owner",
-            Self::Tag => "tag",
-        }
-    }
-
     /// The text of the option, as the reference.
     pub const fn label(self) -> &'static str {
         match self {
@@ -80,7 +82,7 @@ impl GroupBy {
 }
 
 /// How the sidebar orders the threads and their child threads, as the reference's `SidebarSort`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SortBy {
     /// The newest first, the order the sidebar had before the setting.
@@ -99,15 +101,6 @@ impl SortBy {
         Self::LastResponse,
         Self::Manual,
     ];
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Creation => "creation",
-            Self::LastPrompted => "last_prompted",
-            Self::LastResponse => "last_response",
-            Self::Manual => "manual",
-        }
-    }
 
     /// The text of the option, as the reference's sidebar.
     pub const fn label(self) -> &'static str {
@@ -135,7 +128,7 @@ impl SortBy {
 
 /// Whose threads the sidebar shows, as the reference's `SidebarOwners`. Every thread is the local
 /// person's until the server exists (L27), so both show them all.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Owners {
     #[default]
@@ -145,13 +138,6 @@ pub enum Owners {
 
 impl Owners {
     pub const ALL: [Self; 2] = [Self::Anyone, Self::Me];
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Anyone => "anyone",
-            Self::Me => "me",
-        }
-    }
 
     pub const fn label(self) -> &'static str {
         match self {
@@ -175,7 +161,7 @@ pub fn limit_value(limit: Option<usize>) -> Value {
 }
 
 /// The sidebar's choices kept in `thread_list.*`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThreadListSettings {
     pub group_by: GroupBy,
     pub sort_by: SortBy,
@@ -185,7 +171,8 @@ pub struct ThreadListSettings {
     /// Whether the unread threads gather in "Unread" (`unread_section`), as the reference's
     /// experimental `native.unread_section`, off by default.
     pub unread_section: bool,
-    /// How many direct children each parent shows before "Show more"; `None` shows all.
+    /// How many direct children each parent shows before "Show more"; `None` shows all. 10 by
+    /// default, as the reference's print 25 (#180).
     pub subthreads_per_thread: Option<usize>,
     /// Which kinds of child thread show.
     pub subthreads: SubthreadVisibility,
@@ -198,11 +185,36 @@ pub struct ThreadListSettings {
     /// the reference's `portable.thread_list.favorite_tags`. `None` keeps the eight color
     /// shortcuts; an empty list shows no dot.
     pub favorite_tags: Option<Vec<TagId>>,
+    /// The projects taken off the sidebar ("Remove from Sidebar", #160), as the reference's
+    /// `portable.thread_list.hidden_projects`.
+    pub hidden_projects: Vec<WorkspaceId>,
+}
+
+/// The children each parent shows before "Show more" in a new instance (#180).
+pub const DEFAULT_SUBTHREADS_PER_THREAD: Option<usize> = Some(10);
+
+impl Default for ThreadListSettings {
+    fn default() -> Self {
+        Self {
+            group_by: GroupBy::default(),
+            sort_by: SortBy::default(),
+            threads_per_project: None,
+            owners: Owners::default(),
+            unread_section: false,
+            subthreads_per_thread: DEFAULT_SUBTHREADS_PER_THREAD,
+            subthreads: SubthreadVisibility::default(),
+            show_tag_names: false,
+            tags: Vec::new(),
+            favorite_tags: None,
+            hidden_projects: Vec::new(),
+        }
+    }
 }
 
 /// A kind of child thread the sidebar can hide, as a field of the reference's
 /// `SubthreadVisibility`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SubthreadFilter {
     Plain,
     Reviews,
@@ -214,22 +226,12 @@ pub enum SubthreadFilter {
 impl SubthreadFilter {
     pub const ALL: [Self; 4] = [Self::Plain, Self::Reviews, Self::Land, Self::Subagents];
 
-    /// The key under `thread_list.subthreads`.
-    pub const fn key(self) -> &'static str {
-        match self {
-            Self::Plain => "plain",
-            Self::Reviews => "reviews",
-            Self::Land => "land",
-            Self::Subagents => "subagents",
-        }
-    }
-
     /// The text of the option, as the reference.
     pub const fn label(self) -> &'static str {
         match self {
             Self::Plain => "Plain",
             Self::Reviews => "Reviews",
-            Self::Land => "Merges",
+            Self::Land => "Merge",
             Self::Subagents => "Subagents",
         }
     }
@@ -287,7 +289,7 @@ impl SubthreadVisibility {
             .into_iter()
             .fold(Self::default(), |visibility, filter| {
                 let shown = value
-                    .and_then(|value| value.get(filter.key()))
+                    .and_then(|value| value.get(setting_text(filter)))
                     .and_then(Value::as_bool)
                     .unwrap_or(true);
                 visibility.with(filter, shown)
@@ -308,6 +310,7 @@ pub const SUBTHREADS_KEY: &str = "subthreads";
 pub const SHOW_TAG_NAMES_KEY: &str = "show_tag_names";
 pub const TAGS_KEY: &str = "tags";
 pub const FAVORITE_TAGS_KEY: &str = "favorite_tags";
+pub const HIDDEN_PROJECTS_KEY: &str = "hidden_projects";
 
 impl ThreadListSettings {
     /// The choices in the settings; a key that is missing or holds an unknown value gives its
@@ -329,7 +332,10 @@ impl ThreadListSettings {
                 .ok()
                 .flatten()
                 .unwrap_or_default(),
-            subthreads_per_thread: read_limit(value(SUBTHREADS_PER_THREAD_KEY).as_ref()),
+            subthreads_per_thread: read_limit_or(
+                value(SUBTHREADS_PER_THREAD_KEY).as_ref(),
+                DEFAULT_SUBTHREADS_PER_THREAD,
+            ),
             subthreads: SubthreadVisibility::read(value(SUBTHREADS_KEY).as_ref()),
             show_tag_names: value(SHOW_TAG_NAMES_KEY)
                 .as_ref()
@@ -344,6 +350,7 @@ impl ThreadListSettings {
                 .filter_map(|id| id.parse().ok())
                 .collect(),
             favorite_tags: read_favorite_tags(value(FAVORITE_TAGS_KEY).as_ref()),
+            hidden_projects: read_ids(value(HIDDEN_PROJECTS_KEY).as_ref()),
         }
     }
 
@@ -359,7 +366,7 @@ impl ThreadListSettings {
 /// The favorite tags of the settings file: a list keeps its IDs in order, without the entries that
 /// are not IDs and with a repeated ID only at its first place; anything else, `null` included,
 /// keeps the color shortcuts.
-fn read_favorite_tags(value: Option<&Value>) -> Option<Vec<TagId>> {
+pub(crate) fn read_favorite_tags(value: Option<&Value>) -> Option<Vec<TagId>> {
     let items = value?.as_array()?;
     let mut seen = HashSet::new();
     Some(
@@ -372,12 +379,37 @@ fn read_favorite_tags(value: Option<&Value>) -> Option<Vec<TagId>> {
     )
 }
 
+/// The ids of a list of the settings file, once each, without the entries that are not ids.
+pub(crate) fn read_ids<T: std::str::FromStr + Eq + std::hash::Hash + Copy>(
+    value: Option<&Value>,
+) -> Vec<T> {
+    let mut seen = HashSet::new();
+    value
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(|id| id.parse().ok())
+        .filter(|id| seen.insert(*id))
+        .collect()
+}
+
 /// A limit of the settings file; "all", or anything else, shows all.
 fn read_limit(value: Option<&Value>) -> Option<usize> {
     value
         .and_then(Value::as_u64)
         .and_then(|limit| usize::try_from(limit).ok())
         .filter(|limit| THREAD_LIMITS.contains(&Some(*limit)))
+}
+
+/// A limit of the settings file whose default is not "all": "all" shows all, and a missing key or
+/// an unknown value gives the default.
+fn read_limit_or(value: Option<&Value>, default: Option<usize>) -> Option<usize> {
+    match value {
+        Some(Value::String(all)) if all == "all" => None,
+        Some(value) if value.as_u64().is_some() => read_limit(Some(value)).or(default),
+        _ => default,
+    }
 }
 
 /// Where the grouping by time puts a thread, as the reference's `TimeBucket`: the person's day,
@@ -524,6 +556,9 @@ pub struct Section {
     /// The color of the tag the section lists, in the grouping by tag.
     pub color: Option<TagColor>,
     pub blocks: Vec<Block>,
+    /// Whether every project was removed from the sidebar: "Projects" stays, and says "All
+    /// projects removed" (#160).
+    pub removed: bool,
 }
 
 impl Section {
@@ -534,6 +569,7 @@ impl Section {
             kind,
             color: None,
             blocks: Vec::new(),
+            removed: false,
         }
     }
 
@@ -550,7 +586,7 @@ impl Section {
     /// threads.
     fn is_empty(&self) -> bool {
         match self.kind {
-            SectionKind::Projects => self.blocks.is_empty(),
+            SectionKind::Projects => self.blocks.is_empty() && !self.removed,
             _ => self.blocks.iter().all(|block| block.threads.is_empty()),
         }
     }
@@ -575,9 +611,9 @@ pub fn sections(
     };
     let tags = settings.active_tags(data);
     let listed_forest = |rows: &[ThreadRow]| filtered_forest(rows, settings.subthreads, &tags);
-    let mut projects: Vec<(WorkspaceId, String, Vec<Node>)> = data
-        .projects
-        .iter()
+    let (shown, all_removed) = shown_projects(data, settings);
+    let mut projects: Vec<(WorkspaceId, String, Vec<Node>)> = shown
+        .into_iter()
         .map(|project| {
             (
                 project.id,
@@ -622,6 +658,7 @@ pub fn sections(
     match settings.group_by {
         GroupBy::Project => {
             let mut section = Section::new("projects", "Projects", SectionKind::Projects);
+            section.removed = all_removed;
             for (id, name, threads) in &projects {
                 section.blocks.push(Block {
                     project: Some((*id, name.clone())),
@@ -662,6 +699,22 @@ pub fn sections(
     }
     sections.retain(|section| !section.is_empty());
     sections
+}
+
+/// The projects the sidebar shows, without the ones removed from it (#160), and whether every
+/// project was removed.
+fn shown_projects<'a>(
+    data: &'a SidebarData,
+    settings: &ThreadListSettings,
+) -> (Vec<&'a crate::sidebar_data::Project>, bool) {
+    let hidden: HashSet<WorkspaceId> = settings.hidden_projects.iter().copied().collect();
+    let shown: Vec<_> = data
+        .projects
+        .iter()
+        .filter(|project| !hidden.contains(&project.id))
+        .collect();
+    let all_removed = !data.projects.is_empty() && shown.is_empty();
+    (shown, all_removed)
 }
 
 fn filtered_forest(

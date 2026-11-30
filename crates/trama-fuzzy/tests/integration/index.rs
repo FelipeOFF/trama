@@ -28,6 +28,7 @@ fn the_index_holds_the_files_the_gitignore_does_not_ignore() {
     write(root, "erro.log", "");
     write(root, ".github/workflows/ci.yml", "");
     write(root, ".git/config", "");
+    fs::create_dir(root.join("empty")).unwrap();
 
     let index = PathIndex::build(root).unwrap();
 
@@ -42,6 +43,9 @@ fn the_index_holds_the_files_the_gitignore_does_not_ignore() {
         ]
     );
     assert_eq!(index.root(), root);
+    assert!(index.is_directory("empty"));
+    assert!(!index.is_directory("target"));
+    assert_eq!(index.search_entries("empty", 1)[0].path, "empty/");
 }
 
 #[test]
@@ -129,4 +133,23 @@ fn the_search_ranks_the_whole_index_up_to_the_limit() {
     assert_eq!(found[0].path, "docs/guia.md");
     assert!(found.len() <= 3, "{found:?}");
     assert_eq!(index().search("main", 2).len(), 2);
+}
+
+#[test]
+fn the_directories_of_the_files_are_searched_with_them_ending_with_a_slash() {
+    let index = index();
+    assert!(index.is_directory("crates/a/src"));
+    assert!(index.is_directory("docs"));
+    assert!(!index.is_directory("doc"));
+    assert!(!index.is_directory("docs/guia.md"));
+
+    let found: Vec<String> = index
+        .search_entries("docs", 3)
+        .into_iter()
+        .map(|found| found.path)
+        .collect();
+    assert_eq!(found, ["docs/", "docs/guia.md"]);
+    let all = index.search_entries("", 100);
+    assert_eq!(all.len(), 9 + 15, "{all:?}");
+    assert_eq!(all[0].path, "src/");
 }

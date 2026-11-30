@@ -161,6 +161,16 @@ async fn a_value_outside_the_schema_refuses_the_file_with_the_key_and_what_it_ta
             "compaction.jev.timeout_secs",
             "no mínimo 0",
         ),
+        (
+            json!({ "compaction": { "soft_max_bytes": 65_537 } }),
+            "compaction.soft_max_bytes",
+            "no máximo 65536",
+        ),
+        (
+            json!({ "compaction": { "subagent_soft_max_bytes": 128_001 } }),
+            "compaction.subagent_soft_max_bytes",
+            "no máximo 128000",
+        ),
     ] {
         write(&file, &settings);
 
@@ -816,11 +826,13 @@ fn type_name(schema: &Value, node: &Value) -> String {
             other => panic!("tipo `{other}` sem nome na documentação"),
         })
         .collect();
-    let minimum = node["minimum"]
-        .as_f64()
-        .map(|minimum| format!(" ≥ {minimum}"))
-        .unwrap_or_default();
-    format!("{}{minimum}", names.join(" ou "))
+    let bounds = match (node["minimum"].as_f64(), node["maximum"].as_f64()) {
+        (Some(minimum), Some(maximum)) => format!(" de {minimum} a {maximum}"),
+        (Some(minimum), None) => format!(" ≥ {minimum}"),
+        (None, Some(maximum)) => format!(" ≤ {maximum}"),
+        (None, None) => String::new(),
+    };
+    format!("{}{bounds}", names.join(" ou "))
 }
 
 const START: &str = "<!-- chaves:início -->";

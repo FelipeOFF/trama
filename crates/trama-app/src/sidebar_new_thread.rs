@@ -1,25 +1,17 @@
 //! The new threads of the sidebar (#155, #156): the menu of the "New Thread" button, "New Thread
 //! in", lists the projects and "No Project", as the reference's `sidebar-new-thread-menu`, and
-//! the context menu of a project has "New Thread in…". A thread created in a project is empty: its
+//! the context menu of a project has "New Thread in…" (`sidebar_projects.rs`). A thread created in a project is empty: its
 //! isolated checkout is born with its first turn, in the runtime.
 
 use std::future::Future;
 
-use gpui::{ClickEvent, MouseButton, Point};
+use gpui::{ClickEvent, MouseButton};
 use trama_core::{Thread, WorkspaceId};
 use trama_runtime::RuntimeError;
 use ui::prelude::*;
 
 use super::Sidebar;
-use super::context_menu::{menu_row, panel};
 use crate::style::{self, color};
-
-/// The context menu of a project, where the person clicked.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct ProjectMenu {
-    pub project: WorkspaceId,
-    pub position: Point<Pixels>,
-}
 
 impl Sidebar {
     /// Creates a thread without a project (#155, "No Project") and opens it once listed.
@@ -36,19 +28,6 @@ impl Sidebar {
     pub fn new_thread_in(&mut self, project: WorkspaceId, cx: &mut Context<Self>) {
         let runtime = self.host.runtime().clone();
         self.create_and_open(async move { runtime.create_thread(project).await }, cx);
-    }
-
-    /// Opens the context menu of the project where the person clicked.
-    pub fn open_project_menu(
-        &mut self,
-        project: WorkspaceId,
-        position: Point<Pixels>,
-        cx: &mut Context<Self>,
-    ) {
-        self.header_menu = None;
-        self.thread_menu = None;
-        self.project_menu = Some(ProjectMenu { project, position });
-        cx.notify();
     }
 
     fn create_and_open(
@@ -98,7 +77,7 @@ impl Sidebar {
                         .color(Color::Muted),
                 )
                 .child(
-                    Label::new(project.name.clone())
+                    Label::new(self.project_label(id, project.name.clone()))
                         .size(LabelSize::Small)
                         .truncate(),
                 )
@@ -157,24 +136,5 @@ impl Sidebar {
                         this.new_thread_without_project(cx);
                     })),
             )
-    }
-
-    /// The context menu of a project: "New Thread in…", which creates the thread in it.
-    pub(super) fn render_project_menu(menu: ProjectMenu, cx: &Context<Self>) -> AnyElement {
-        let project = menu.project;
-        panel("sidebar-project-menu")
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.project_menu = None;
-                cx.notify();
-            }))
-            .child(
-                menu_row("project-menu-new-thread", "New Thread in…", None).on_click(cx.listener(
-                    move |this, _: &ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        this.new_thread_in(project, cx);
-                    },
-                )),
-            )
-            .into_any_element()
     }
 }

@@ -6,7 +6,7 @@
 
 use std::sync::{Mutex, PoisonError};
 
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use trama_llm::CancellationToken;
 
 use super::wire::Answer;
@@ -17,6 +17,26 @@ pub struct Remote {
     key: u64,
     answers: mpsc::UnboundedSender<(u64, Answer)>,
     closed: CancellationToken,
+    receipt: Option<AnswerReceipt>,
+}
+
+/// The result of a reply to a request owned by the standalone CLI.
+#[derive(Debug, Clone)]
+pub struct AnswerReceipt(watch::Receiver<Option<bool>>);
+
+impl AnswerReceipt {
+    pub(crate) const fn new(receiver: watch::Receiver<Option<bool>>) -> Self {
+        Self(receiver)
+    }
+
+    /// Whether the CLI took the app's reply. Closing the connection without a result is a
+    /// rejection.
+    pub async fn accepted(mut self) -> bool {
+        self.0
+            .wait_for(Option::is_some)
+            .await
+            .is_ok_and(|result| *result == Some(true))
+    }
 }
 
 impl Remote {
@@ -29,7 +49,17 @@ impl Remote {
             key,
             answers,
             closed,
+            receipt: None,
         }
+    }
+
+    pub(crate) fn with_receipt(mut self, receipt: AnswerReceipt) -> Self {
+        self.receipt = Some(receipt);
+        self
+    }
+
+    pub(crate) fn receipt(&self) -> Option<AnswerReceipt> {
+        self.receipt.clone()
     }
 
     pub(crate) fn is_pending(&self) -> bool {
@@ -58,22 +88,26 @@ enum Reply<T> {
 pub struct Waiting<T> {
     reply: Mutex<Option<Reply<T>>>,
     unanswered: fn() -> T,
+    /// Fires on the answer, or when the last clone leaves without one (#138).
+    settled: CancellationToken,
 }
 
 impl<T> Waiting<T> {
     /// The answer goes to `sender`, or `unanswered()` when nobody answers.
-    pub(crate) const fn here(sender: oneshot::Sender<T>, unanswered: fn() -> T) -> Self {
+    pub(crate) fn here(sender: oneshot::Sender<T>, unanswered: fn() -> T) -> Self {
         Self {
             reply: Mutex::new(Some(Reply::Here(sender))),
             unanswered,
+            settled: CancellationToken::new(),
         }
     }
 
     /// The answer goes to the app, wrapped by `wire`.
-    pub(crate) const fn app(remote: Remote, wire: fn(T) -> Answer, unanswered: fn() -> T) -> Self {
+    pub(crate) fn app(remote: Remote, wire: fn(T) -> Answer, unanswered: fn() -> T) -> Self {
         Self {
             reply: Mutex::new(Some(Reply::App(remote, wire))),
             unanswered,
+            settled: CancellationToken::new(),
         }
     }
 
@@ -93,10 +127,26 @@ impl<T> Waiting<T> {
     /// Sends the answer; false when the prompt no longer waited for one.
     pub(crate) fn send(&self, answer: T) -> bool {
         let reply = self.lock().take();
-        match reply {
+        let sent = match reply {
             Some(Reply::Here(sender)) => sender.send(answer).is_ok(),
             Some(Reply::App(remote, wire)) => remote.send(wire(answer)),
             None => false,
+        };
+        if sent {
+            self.settled.cancel();
+        }
+        sent
+    }
+
+    /// What fires when the prompt gets its answer, or no clone of it is left.
+    pub(crate) fn settled(&self) -> CancellationToken {
+        self.settled.clone()
+    }
+
+    pub(crate) fn receipt(&self) -> Option<AnswerReceipt> {
+        match self.lock().as_ref()? {
+            Reply::Here(_) => None,
+            Reply::App(remote, _) => remote.receipt(),
         }
     }
 }
@@ -107,5 +157,6 @@ impl<T> Drop for Waiting<T> {
         if let Some(Reply::Here(sender)) = reply {
             let _ = sender.send((self.unanswered)());
         }
+        self.settled.cancel();
     }
 }

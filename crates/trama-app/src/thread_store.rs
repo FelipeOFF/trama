@@ -8,6 +8,8 @@
 //!
 //! A turn the app runs for the CLI, through the instance's socket (#139), is followed the same
 //! way, through the socket's [`Watch`] of the thread: from its first event, as it comes.
+//! A turn the runtime opened by itself for the agent's background commands that ended (#175) is
+//! followed through the handle the runtime keeps for it, [`trama_runtime::Runtime::take_woken_turn`].
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -17,10 +19,10 @@ use gpui::{AppContext as _, Context, Entity, Task};
 use serde_json::{Map, Value};
 use tokio::sync::{broadcast::error::RecvError, mpsc};
 use trama_core::{
-    Attachment, ContentBlock, Highlight, HighlightId, ImageBlock, MessageId, QueuedMessage, Role,
-    ThreadId, Timestamp, TurnId, TurnState, external,
+    Attachment, CommentGroup, CommentThread, Comments, ContentBlock, Highlight, HighlightId,
+    ImageBlock, MessageId, QueuedMessage, Role, ThreadId, Timestamp, TurnId, TurnState, external,
 };
-use trama_runtime::ipc::Watch;
+use trama_runtime::ipc::{AnswerReceipt, Watch};
 use trama_runtime::{
     ContextUsage, DbError, ElicitationAnswer, ElicitationMode, InstanceEvent, ModelCatalog,
     ModelSpec, NewHighlight, OpenRequest, PermissionAnswer, PersonRequest, Prompt, RuntimeError,
@@ -30,13 +32,29 @@ use trama_runtime::{
 use crate::attention::web_page;
 use crate::composer;
 use crate::host::Host;
-use crate::mention_picker::SkillChoice;
+use crate::mention_picker::{SkillChoice, ThreadChoice};
 use crate::terminal::ThreadTerminals;
-use crate::transcript::{Piece, content_pieces, pieces, recorded_pieces};
+use crate::transcript::{
+    Piece, SubagentCard, card_state, content_pieces, pieces, recorded_pieces, with_durations,
+};
 
+#[path = "thread_store_comment_draft.rs"]
+mod comment_draft;
 #[path = "thread_store_land.rs"]
 mod land;
 pub use land::MergeSkills;
+#[path = "thread_store_rail.rs"]
+mod rail;
+pub use rail::MessageDetails;
+#[path = "thread_store_work_in.rs"]
+mod work_in;
+
+/// A page an elicitation asks to open, once the runtime that owns the question takes the reply.
+#[derive(Debug)]
+pub struct RequestPage {
+    pub url: String,
+    pub receipt: Option<AnswerReceipt>,
+}
 
 /// Where the thread works: the project and the branch of its checkout.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,12 +68,18 @@ pub struct Place {
     pub branch: Option<String>,
     /// The projects attached to the thread (#150), by when they were added.
     pub attached: Vec<AttachedProject>,
+    /// The members of virtual workspaces that can start a terminal, by alias.
+    pub(crate) terminal_members: Vec<trama_runtime::Member>,
     /// The projects "Add Project to Thread" offers: the others of the instance, most recently
     /// opened first.
     pub attachable: Vec<trama_runtime::AttachableProject>,
     /// Whether the thread offers "Start Review" (L48): not a review, a merge thread or a
     /// subagent's thread.
     pub can_start_review: bool,
+    /// Whether the thread works in a live isolated checkout.
+    pub isolated: bool,
+    /// Where a new thread of the project works, as `workspace.new_thread_checkout` says.
+    pub new_thread_checkout: trama_runtime::CheckoutMode,
 }
 
 /// A project attached to the thread (#150): the alias the agent reaches it by, and its folder.
@@ -64,6 +88,17 @@ pub struct AttachedProject {
     pub alias: String,
     pub root: PathBuf,
 }
+
+/// Why the composer of a subagent's thread takes no message (#169), as the reference.
+pub const SUBAGENT_CANT_CONTINUE: &str =
+    "This subagent is run by the agent that started it, so it can't be continued here.";
+/// Why an earlier message of a subagent's thread is not edited (#169), as the reference.
+pub const SUBAGENT_CANT_REVERT: &str = "A subagent run by its agent can't be reverted";
+/// Why a subagent's thread is not forked (#169), as the reference.
+pub const SUBAGENT_CANT_FORK: &str = "An attached subagent cannot create a fork.";
+
+/// Why "Stop Subagent" did nothing: no turn of this app runs the subagent.
+pub const SUBAGENT_NOT_RUNNING: &str = "The subagent is not running in this app.";
 
 /// What the reference says when a project could not be added to the thread.
 pub const ADD_PROJECT_FAILED: &str = "Couldn't add the project.";
@@ -75,12 +110,15 @@ struct Live {
     /// The prompt shown until the recorded turn holds it.
     prompt: Vec<Piece>,
     pieces: Vec<Piece>,
+    outputs: HashMap<String, Piece>,
     delivered: HashSet<MessageId>,
     external: Vec<ContentBlock>,
     /// Where each block of the current response sits in `pieces`, by the block's index.
     blocks: HashMap<usize, usize>,
     /// Where the current response started in `pieces`, to drop it when the request is retried.
     response_start: usize,
+    /// The message the comment replies streaming in the turn stand for, until it is recorded.
+    replies: MessageId,
 }
 
 impl Live {
@@ -89,11 +127,24 @@ impl Live {
             turn,
             prompt,
             pieces: Vec::new(),
+            outputs: HashMap::new(),
             delivered: HashSet::new(),
             external: Vec::new(),
             blocks: HashMap::new(),
             response_start: 0,
+            replies: MessageId::new(),
         }
+    }
+
+    /// The texts of the agent that answer comments, as they stream.
+    fn reply_texts(&self) -> Vec<&str> {
+        self.pieces
+            .iter()
+            .filter_map(|piece| match piece {
+                Piece::Text(text) if text.contains("<comment-reply>") => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
     }
 
     fn apply(&mut self, event: TurnEvent) {
@@ -109,6 +160,22 @@ impl Live {
                 self.pieces.push(Piece::Tool { id, name, title });
                 self.next_response();
             }
+            TurnEvent::ToolFinished {
+                id,
+                content,
+                is_error,
+                duration_ms,
+            } => {
+                self.outputs.insert(
+                    id.clone(),
+                    Piece::Output {
+                        id,
+                        content,
+                        failed: is_error,
+                        duration_ms: Some(duration_ms),
+                    },
+                );
+            }
             TurnEvent::Retrying { .. } => {
                 self.pieces.truncate(self.response_start);
                 self.blocks.clear();
@@ -118,6 +185,13 @@ impl Live {
                     .extend(messages.iter().map(|message| message.id));
                 self.pieces
                     .extend(pieces(&messages).into_iter().map(Piece::fixed));
+                self.next_response();
+            }
+            TurnEvent::TerminalUpdates { message } => {
+                if self.delivered.insert(message.id) {
+                    self.pieces
+                        .extend(pieces([&message]).into_iter().map(Piece::fixed));
+                }
                 self.next_response();
             }
             TurnEvent::External(event) => external::apply(&mut self.external, event),
@@ -138,7 +212,14 @@ impl Live {
                 )
             },
         );
-        turn.extend(self.pieces.iter().cloned());
+        for piece in &self.pieces {
+            turn.push(piece.clone());
+            if let Piece::Tool { id, .. } = piece
+                && let Some(output) = self.outputs.get(id)
+            {
+                turn.push(output.clone());
+            }
+        }
         turn.extend(content_pieces(Role::Assistant, &self.external, None));
         turn
     }
@@ -176,6 +257,9 @@ struct Submission {
     now: bool,
     /// The model the person chose in the selector (#151), which the turn runs on.
     model: Option<ModelSpec>,
+    /// Where the empty thread's first turn works, as the person chose in "Work In" (#160).
+    checkout: Option<trama_runtime::CheckoutMode>,
+    comment_revision: Option<u64>,
 }
 
 fn with_model(prompt: Prompt, model: Option<ModelSpec>) -> Prompt {
@@ -209,7 +293,6 @@ struct Catalog {
     read: Option<ModelCatalog>,
     loads: u64,
     loading: Option<Task<()>>,
-    shown: bool,
 }
 
 struct ContextRead {
@@ -220,18 +303,44 @@ struct ContextRead {
 /// The open thread.
 /// "Compact Now" under way (#151): asked during a turn, it waits for the turn to end.
 enum CompactNow {
-    AfterTurn,
+    AfterTurn(Compaction),
     Running { _task: Task<()> },
+}
+
+/// A compaction mode of the thread, from the context menu (#180).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CompactionMode {
+    Automatic,
+    Soft,
+}
+
+/// The compaction the ring's menu asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Compaction {
+    /// "Compact Now" (#151), with the method of the settings.
+    Now,
+    /// "Soft Compaction" (#168), with no model request.
+    Soft,
 }
 
 pub struct ThreadStore {
     host: Arc<Host>,
     thread: ThreadId,
     recorded: Vec<TurnRecord>,
+    /// The comment chains of the recorded transcript, and the ones shown, with the replies of the
+    /// live turn as they stream (L87).
+    recorded_comment_threads: Arc<[CommentThread]>,
+    comment_threads: Arc<[CommentThread]>,
+    /// The comment the person has not sent, kept with the thread (L87).
+    comment_draft: comment_draft::CommentDraft,
+    rail_messages: HashMap<MessageId, (usize, usize)>,
     queue: Vec<QueuedMessage>,
     place: Option<Place>,
     /// The thread this one is a fork of (#142), once read.
     fork_parent: Option<ThreadId>,
+    /// The thread whose agent runs this subagent's thread (#169).
+    subagent_parent: Option<ThreadId>,
+    subagent_session: Option<external::SessionId>,
     /// The model of the last recorded turn.
     thread_model: Option<ModelSpec>,
     loaded: bool,
@@ -240,6 +349,7 @@ pub struct ThreadStore {
     cancel: Option<TurnCancellation>,
     submissions: Option<VecDeque<Submission>>,
     rejected: Vec<String>,
+    rejected_comments: VecDeque<CommentGroup>,
     /// Which handle the store follows: a handle that send-now replaced is ignored.
     generation: u64,
     reloading: bool,
@@ -266,10 +376,13 @@ pub struct ThreadStore {
     loading_highlights: Option<Task<()>>,
     /// The model the person chose for the next turn (#151), and the catalog of the selector.
     chosen_model: Option<ModelSpec>,
+    /// Where the empty thread's first turn works, as the person chose in "Work In" (#160).
+    checkout_choice: Option<trama_runtime::CheckoutMode>,
     catalog: Catalog,
     /// The use of the context window the ring shows, and "Compact Now" under way.
     context: Option<ContextUsage>,
     loading_context: Option<ContextRead>,
+    changing_compaction_mode: Option<Task<()>>,
     compacting: Option<CompactNow>,
     /// The skills the Merge button can run (#153), and their search under way.
     merge_skills: MergeSkills,
@@ -306,6 +419,8 @@ pub enum ThreadStoreEvent {
     ForkFailed,
     /// The composer asked the sidebar to archive the thread.
     ArchiveRequested,
+    /// The person asked to open another thread from this one, as a subagent's (#169).
+    Open(ThreadId),
 }
 
 impl gpui::EventEmitter<ThreadStoreEvent> for ThreadStore {}
@@ -324,8 +439,14 @@ impl std::fmt::Debug for ThreadStore {
 impl ThreadStore {
     /// The store of the thread: it reads the transcript, the queue and the place now, and again
     /// whenever this runtime tells that the thread changed.
-    pub fn new(host: Arc<Host>, thread: ThreadId, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        host: Arc<Host>,
+        thread: ThreadId,
+        subagent_parent: Option<ThreadId>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let events = Self::follow_instance(&host, thread, cx);
+        let host_for_draft = Arc::clone(&host);
         let terminals = {
             let host = Arc::clone(&host);
             cx.new(|cx| ThreadTerminals::new(host, thread, cx))
@@ -334,15 +455,22 @@ impl ThreadStore {
             host,
             thread,
             recorded: Vec::new(),
+            recorded_comment_threads: Arc::from([]),
+            comment_threads: Arc::from([]),
+            comment_draft: comment_draft::CommentDraft::new(&host_for_draft, thread),
+            rail_messages: HashMap::new(),
             queue: Vec::new(),
             place: None,
             fork_parent: None,
+            subagent_parent,
+            subagent_session: None,
             thread_model: None,
             loaded: false,
             live: Vec::new(),
             cancel: None,
             submissions: None,
             rejected: Vec::new(),
+            rejected_comments: VecDeque::new(),
             generation: 0,
             reloading: false,
             reload_again: false,
@@ -358,9 +486,11 @@ impl ThreadStore {
             highlights: Vec::new(),
             loading_highlights: None,
             chosen_model: None,
+            checkout_choice: None,
             catalog: Catalog::default(),
             context: None,
             loading_context: None,
+            changing_compaction_mode: None,
             compacting: None,
             merge_skills: MergeSkills::Unknown,
             finding_merge_skills: None,
@@ -371,6 +501,7 @@ impl ThreadStore {
         this.reload(cx);
         this.load_place(cx);
         this.find_merge_skills(cx);
+        this.load_comment_draft(cx);
         this.attach(cx);
         this
     }
@@ -452,6 +583,7 @@ impl ThreadStore {
     /// Chooses the model of the next turn (#151); the turn under way keeps its own.
     pub fn choose_model(&mut self, spec: ModelSpec, cx: &mut Context<Self>) {
         self.chosen_model = Some(spec);
+        self.load_context(cx);
         cx.notify();
     }
 
@@ -465,17 +597,10 @@ impl ThreadStore {
         self.catalog.loads
     }
 
-    /// The selector opens: it reads the catalog again, unless it opens again only to show the
-    /// catalog just read.
+    /// The selector opens: it reads the catalog again, and the open selector lists the new one
+    /// when it arrives.
     pub fn open_catalog(&mut self, cx: &mut Context<Self>) {
-        if !std::mem::take(&mut self.catalog.shown) {
-            self.load_catalog(cx);
-        }
-    }
-
-    /// The selector opens again to show the catalog just read, without reading it once more.
-    pub const fn show_catalog(&mut self) {
-        self.catalog.shown = true;
+        self.load_catalog(cx);
     }
 
     /// Reads the catalog of the model selector again: the providers' models and the agents'.
@@ -515,9 +640,12 @@ impl ThreadStore {
         }
         let runtime = self.host.runtime().clone();
         let thread = self.thread;
-        let read = self
-            .host
-            .spawn(async move { runtime.context_usage(thread).await });
+        let selected = self.chosen_model.clone();
+        let read = self.host.spawn(async move {
+            runtime
+                .context_usage_for_model(thread, selected.as_ref())
+                .await
+        });
         let task = cx.spawn(async move |this, cx| {
             let read = flatten(read.await);
             this.update(cx, |this, cx| {
@@ -552,23 +680,78 @@ impl ThreadStore {
         self.compacting.is_some()
     }
 
+    /// Whether "Automatic Compaction" or "Soft Compaction" is changing the thread's mode.
+    pub const fn changing_compaction_mode(&self) -> bool {
+        self.changing_compaction_mode.is_some()
+    }
+
+    /// "Automatic Compaction" (#168): turns the compaction at the trigger on or off, for this
+    /// thread alone (#180).
+    pub fn toggle_automatic_compaction(&mut self, cx: &mut Context<Self>) {
+        self.toggle_compaction_mode(CompactionMode::Automatic, cx);
+    }
+
+    /// "Soft Compaction" (#180): turns the thread's soft compaction on or off.
+    pub fn toggle_soft_compaction(&mut self, cx: &mut Context<Self>) {
+        self.toggle_compaction_mode(CompactionMode::Soft, cx);
+    }
+
+    fn toggle_compaction_mode(&mut self, mode: CompactionMode, cx: &mut Context<Self>) {
+        if self.changing_compaction_mode() {
+            return;
+        }
+        let runtime = self.host.runtime().clone();
+        let thread = self.thread;
+        let changed = self.host.spawn(async move {
+            match mode {
+                CompactionMode::Automatic => runtime.toggle_automatic_compaction(thread).await,
+                CompactionMode::Soft => runtime.toggle_soft_compaction(thread).await,
+            }
+        });
+        self.changing_compaction_mode = Some(cx.spawn(async move |this, cx| {
+            let changed = flatten(changed.await);
+            this.update(cx, |this, cx| {
+                this.changing_compaction_mode = None;
+                if let Err(error) = changed {
+                    this.fail(&error, cx);
+                }
+                this.load_context(cx);
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
     /// "Compact Now" (#151): compacts the thread; during a turn it waits for the turn to end, as
     /// the reference does, and a refusal shows as the thread's error.
     pub fn compact_now(&mut self, cx: &mut Context<Self>) {
+        self.compact(Compaction::Now, cx);
+    }
+
+    /// "Soft Compaction" (#168): trims the old tool results now, as "Compact Now" otherwise does.
+    pub fn soft_compact(&mut self, cx: &mut Context<Self>) {
+        self.compact(Compaction::Soft, cx);
+    }
+
+    fn compact(&mut self, compaction: Compaction, cx: &mut Context<Self>) {
         if self.compacting() {
             return;
         }
         if self.has_open_turn() {
-            self.compacting = Some(CompactNow::AfterTurn);
+            self.compacting = Some(CompactNow::AfterTurn(compaction));
             cx.notify();
             return;
         }
         self.error = None;
         let runtime = self.host.runtime().clone();
         let thread = self.thread;
-        let compacted = self
-            .host
-            .spawn(async move { runtime.compact_now(thread).await });
+        let compacted = self.host.spawn(async move {
+            match compaction {
+                Compaction::Now => runtime.compact_now(thread).await,
+                Compaction::Soft => runtime.soft_compact(thread).await,
+            }
+        });
         self.compacting = Some(CompactNow::Running {
             _task: cx.spawn(async move |this, cx| {
                 let compacted = compacted.await;
@@ -580,7 +763,7 @@ impl ThreadStore {
                             trama_runtime::CompactNowRefusal::TurnRunning
                         )))
                     ) {
-                        this.compacting = Some(CompactNow::AfterTurn);
+                        this.compacting = Some(CompactNow::AfterTurn(compaction));
                         this.reload(cx);
                         return;
                     }
@@ -636,6 +819,7 @@ impl ThreadStore {
             text,
             attachments,
             model: self.chosen_model.clone(),
+            checkout: self.first_checkout(),
         }
     }
 
@@ -654,17 +838,43 @@ impl ThreadStore {
             .spawn(async move { runtime.save_image(thread, bytes, media_type).await })
     }
 
-    /// The `limit` files of the thread's checkout that best match the query, for the mentions
-    /// (#147), best first.
-    pub fn search_files(
+    /// The files and folders of the thread's checkout that best match `query`, for the mentions'
+    /// "Files & Directories" (#173); a folder's path ends with `/`.
+    pub fn search_entries(
         &self,
         query: String,
         limit: usize,
     ) -> tokio::task::JoinHandle<Result<Vec<String>, RuntimeError>> {
         let (runtime, thread) = (self.host.runtime().clone(), self.thread);
         self.host.spawn(async move {
-            let found = runtime.search_thread_files(thread, &query, limit).await?;
+            let found = runtime.search_thread_entries(thread, &query, limit).await?;
             Ok(found.into_iter().map(|found| found.path).collect())
+        })
+    }
+
+    /// The other visible threads the person can mention (#173), in the sidebar's order: the
+    /// projects' threads, then the ones without a project.
+    pub fn mention_threads(
+        &self,
+    ) -> tokio::task::JoinHandle<Result<Vec<ThreadChoice>, RuntimeError>> {
+        let (runtime, thread) = (self.host.runtime().clone(), self.thread);
+        self.host.spawn(async move {
+            let listed = runtime.instance_threads().await?;
+            Ok(listed
+                .projects
+                .iter()
+                .flat_map(|project| &project.threads)
+                .chain(&listed.threads)
+                .filter(|summary| summary.thread.id != thread)
+                .map(|summary| ThreadChoice {
+                    id: summary.thread.id,
+                    title: summary
+                        .thread
+                        .title
+                        .clone()
+                        .unwrap_or_else(|| crate::sidebar_data::UNTITLED.to_owned()),
+                })
+                .collect())
         })
     }
 
@@ -721,12 +931,104 @@ impl ThreadStore {
         choice: &str,
         content: Option<Map<String, Value>>,
         cx: &mut Context<Self>,
-    ) -> Option<String> {
+    ) -> Option<RequestPage> {
         let open = self.requests.iter().find(|open| open.key.get() == key)?;
         let page = answer(&open.request, choice, content);
         self.reload_requests();
         cx.notify();
         page
+    }
+
+    /// The thread's comment chains (#177), from its recorded messages: each comment the person's
+    /// messages delivered, with the agent's replies since.
+    pub const fn comment_threads(&self) -> &Arc<[CommentThread]> {
+        &self.comment_threads
+    }
+
+    /// The recorded chains with the replies of the live turn as far as they came.
+    fn show_live_replies(&mut self) {
+        let live = self
+            .live
+            .last()
+            .filter(|_| self.is_running())
+            .map(|live| (live.replies, live.reply_texts()))
+            .filter(|(_, texts)| !texts.is_empty());
+        let shown: Arc<[CommentThread]> = match live {
+            Some((message, texts)) => {
+                trama_core::with_live_replies(&self.recorded_comment_threads, message, &texts)
+                    .into()
+            }
+            None => Arc::clone(&self.recorded_comment_threads),
+        };
+        if shown.as_ref() != self.comment_threads.as_ref() {
+            self.comment_threads = shown;
+        }
+    }
+
+    /// Sends the comments (#177), with the draft's text when there is one, as a message of the
+    /// person: it opens a turn or, with one running, enters the queue; `now` sends it now (D16).
+    pub fn send_comments(
+        &mut self,
+        text: Option<String>,
+        groups: Vec<CommentGroup>,
+        now: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let text = text.unwrap_or_default();
+        if self.refuse_on_subagent(Some(text.clone()), SUBAGENT_CANT_CONTINUE, cx) {
+            self.rejected_comments.extend(groups);
+            return;
+        }
+        let content = self.content_with_comments(&text, groups);
+        let comment_revision = Some(self.begin_comment_delivery());
+        self.submit(
+            Submission {
+                text,
+                content,
+                now,
+                model: self.chosen_model.clone(),
+                checkout: self.first_checkout(),
+                comment_revision,
+            },
+            cx,
+        );
+    }
+
+    /// "Send Comment to Fork" (#177): sends the comments, with the draft's text when there is
+    /// one, to a new fork of the thread, which opens with them.
+    pub fn send_comments_to_fork(
+        &mut self,
+        text: Option<String>,
+        groups: Vec<CommentGroup>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.refuse_on_subagent(text.clone(), SUBAGENT_CANT_FORK, cx) {
+            self.rejected_comments.extend(groups);
+            return;
+        }
+        let runtime = self.host.runtime().clone();
+        let thread = self.thread;
+        let shown = text.clone().unwrap_or_default();
+        let content = self.content_with_comments(&shown, groups.clone());
+        let prompt = with_model(Prompt::new(content), self.chosen_model.clone());
+        let draft = text.map(|text| self.draft(text));
+        let made = self.host.spawn(async move {
+            let (fork, sent) = runtime.send_to_fork(thread, prompt).await?;
+            Ok::<_, RuntimeError>(Forked {
+                thread: fork.id,
+                turn: sent.started().map(|handle| (handle, shown)),
+                failure: None,
+            })
+        });
+        self.await_fork(made, draft, String::new(), groups, cx);
+    }
+
+    fn content_with_comments(&self, text: &str, groups: Vec<CommentGroup>) -> Vec<ContentBlock> {
+        let mut content = self.content(text);
+        if !groups.is_empty() {
+            content.push(ContentBlock::Comments(Comments { groups }));
+        }
+        content
     }
 
     /// The thread's highlights (#149), the newest first.
@@ -737,14 +1039,43 @@ impl ThreadStore {
     /// Keeps the excerpt as a highlight of the thread; the store reads the highlights again when
     /// the runtime tells they changed.
     pub fn add_highlight(&mut self, highlight: NewHighlight, cx: &mut Context<Self>) {
+        self.write_highlight(highlight, None, cx);
+    }
+
+    pub(crate) fn add_comment_note(
+        &mut self,
+        highlight: NewHighlight,
+        group: CommentGroup,
+        cx: &Context<Self>,
+    ) {
+        let revision = self.begin_comment_delivery();
+        self.write_highlight(highlight, Some((revision, group)), cx);
+    }
+
+    fn write_highlight(
+        &self,
+        highlight: NewHighlight,
+        comment: Option<(u64, CommentGroup)>,
+        cx: &Context<Self>,
+    ) {
         let (runtime, thread) = (self.host.runtime().clone(), self.thread);
         let added = self
             .host
             .spawn(async move { runtime.add_highlight(thread, highlight).await });
         cx.spawn(async move |this, cx| {
-            if let Err(error) = flatten(added.await) {
-                this.update(cx, |this, cx| this.fail(&error, cx)).ok();
-            }
+            let added = flatten(added.await);
+            this.update(cx, |this, cx| {
+                if let Some((revision, group)) = comment {
+                    this.finish_comment_delivery(revision, added.is_ok());
+                    if added.is_err() {
+                        this.rejected_comments.push_back(group);
+                    }
+                }
+                if let Err(error) = added {
+                    this.fail(&error, cx);
+                }
+            })
+            .ok();
         })
         .detach();
     }
@@ -807,6 +1138,11 @@ impl ThreadStore {
                         ContentBlock::Attachment(attachment) => Some(attachment.name.as_str()),
                         _ => None,
                     })
+                    .map(str::to_owned)
+                    .chain(queued.content.iter().filter_map(|block| match block {
+                        ContentBlock::Comments(comments) => Some(comments.label()),
+                        _ => None,
+                    }))
                     .collect::<Vec<_>>()
                     .join("\n")
             })
@@ -821,7 +1157,7 @@ impl ThreadStore {
                 .recorded
                 .iter()
                 .take_while(|record| record.turn.id != edit.from)
-                .map(|record| pieces(&record.messages))
+                .map(|record| with_durations(pieces(&record.messages), &record.tool_durations))
                 .collect();
             turns.push(vec![Piece::User(edit.text.clone())]);
             return turns;
@@ -830,21 +1166,135 @@ impl ThreadStore {
         let mut turns = self
             .recorded
             .iter()
-            .map(|record| match live.remove(&record.turn.id) {
-                Some(live) => (Some(record.turn.started_at), live.display(Some(record))),
-                None => (
+            .map(|record| {
+                let shown = match live.remove(&record.turn.id) {
+                    Some(live) => live.display(Some(record)),
+                    None => recorded_pieces(&record.messages),
+                };
+                (
                     Some(record.turn.started_at),
-                    recorded_pieces(&record.messages),
-                ),
+                    self.settled(
+                        with_durations(shown, &record.tool_durations),
+                        &record.turn.state,
+                    ),
+                )
             })
             .collect::<Vec<_>>();
         turns.extend(
             self.live
                 .iter()
                 .filter(|item| live.contains_key(&item.turn))
-                .map(|item| (None, item.display(None))),
+                .map(|item| {
+                    (
+                        None,
+                        self.settled(item.display(None), &TurnState::Streaming),
+                    )
+                }),
         );
         land::with_lands(turns, &self.lands)
+    }
+
+    /// The pieces of a turn now in `state`: each subagent's card with the state the turn left it
+    /// in, and what a parent sent its subagent only in the subagent's thread (#169).
+    fn settled(&self, pieces: Vec<Piece>, state: &TurnState) -> Vec<Piece> {
+        let subagent = self.subagent_parent.is_some();
+        pieces
+            .into_iter()
+            .filter(|piece| match piece {
+                Piece::Delegated { recipient, .. } => {
+                    subagent
+                        && recipient.as_ref().is_none_or(|recipient| {
+                            self.subagent_session.as_ref() == Some(recipient)
+                        })
+                }
+                _ => true,
+            })
+            .map(|piece| match piece {
+                Piece::Subagent(mut card) => {
+                    card.state = card_state(card.state.session(), state);
+                    Piece::Subagent(card)
+                }
+                piece => piece,
+            })
+            .collect()
+    }
+
+    /// The subagents the thread's turns started (#169), each once, with its latest state, for the
+    /// bottom bar's list.
+    pub fn subagents(&self) -> Vec<SubagentCard> {
+        let mut cards: Vec<SubagentCard> = Vec::new();
+        for piece in self.turns().into_iter().flatten() {
+            if let Piece::Subagent(card) = piece {
+                match cards.iter_mut().find(|known| known.session == card.session) {
+                    Some(known) => *known = card,
+                    None => cards.push(card),
+                }
+            }
+        }
+        cards
+    }
+
+    /// The thread whose agent runs this one, if it is a subagent's thread (#169).
+    pub const fn subagent_parent(&self) -> Option<ThreadId> {
+        self.subagent_parent
+    }
+
+    /// Refuses what a subagent's thread does not take (#169), with the reference's reason, and
+    /// gives the text back to the draft.
+    pub(crate) fn refuse_on_subagent(
+        &mut self,
+        text: Option<String>,
+        reason: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.subagent_parent.is_none() {
+            return false;
+        }
+        self.rejected.extend(text.filter(|text| !text.is_empty()));
+        self.fail(reason, cx);
+        true
+    }
+
+    /// Opens the thread of the subagent of the session (#169), once the runtime finds it.
+    pub fn open_subagent(&self, session: external::SessionId, cx: &Context<Self>) {
+        let runtime = self.host.runtime().clone();
+        let parent = self.thread;
+        let found = self
+            .host
+            .spawn(async move { runtime.subagent_thread(parent, session).await });
+        cx.spawn(async move |this, cx| {
+            let found = found.await;
+            this.update(cx, |this, cx| match flatten(found) {
+                Ok(Some(thread)) => cx.emit(ThreadStoreEvent::Open(thread)),
+                Ok(None) => {}
+                Err(error) => this.fail(&error, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// "Stop Subagent" (#169): asks the agent to stop the subagent of the session, whose card then
+    /// says "Stopped" once it ends.
+    pub fn stop_subagent(&mut self, session: external::SessionId, cx: &mut Context<Self>) {
+        let runtime = self.host.runtime().clone();
+        let parent = self.thread;
+        let stopped = self.host.spawn(async move {
+            let Some(thread) = runtime.subagent_thread(parent, session).await? else {
+                return Ok(false);
+            };
+            runtime.stop_subagent(thread).await
+        });
+        cx.spawn(async move |this, cx| {
+            let stopped = stopped.await;
+            this.update(cx, |this, cx| match flatten(stopped) {
+                Ok(true) => {}
+                Ok(false) => this.fail(SUBAGENT_NOT_RUNNING, cx),
+                Err(error) => this.fail(&error, cx),
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Whether the window needs this store even when another thread is selected.
@@ -867,6 +1317,9 @@ impl ThreadStore {
     /// after it make way for a turn with the text. A turn under way stops first, as the reference's
     /// "Sending this edit will remove later messages and stop any in-progress response."
     pub fn edit(&mut self, message: MessageId, text: String, cx: &mut Context<Self>) {
+        if self.refuse_on_subagent(Some(text.clone()), SUBAGENT_CANT_REVERT, cx) {
+            return;
+        }
         let original = self
             .recorded
             .iter()
@@ -962,6 +1415,9 @@ impl ThreadStore {
 
     /// Sends the text to the thread, following the turn it opens or refreshing the queue.
     pub fn send(&mut self, text: String, cx: &mut Context<Self>) {
+        if self.refuse_on_subagent(Some(text.clone()), SUBAGENT_CANT_CONTINUE, cx) {
+            return;
+        }
         let content = self.content(&text);
         self.submit(
             Submission {
@@ -969,6 +1425,8 @@ impl ThreadStore {
                 content,
                 now: false,
                 model: self.chosen_model.clone(),
+                checkout: self.first_checkout(),
+                comment_revision: None,
             },
             cx,
         );
@@ -976,6 +1434,9 @@ impl ThreadStore {
 
     /// Sends the text now (D16), using the runtime's atomic queue and turn handoff.
     pub fn send_now(&mut self, text: String, cx: &mut Context<Self>) {
+        if self.refuse_on_subagent(Some(text.clone()), SUBAGENT_CANT_CONTINUE, cx) {
+            return;
+        }
         let content = self.content(&text);
         self.submit(
             Submission {
@@ -983,6 +1444,8 @@ impl ThreadStore {
                 content,
                 now: true,
                 model: self.chosen_model.clone(),
+                checkout: self.first_checkout(),
+                comment_revision: None,
             },
             cx,
         );
@@ -999,10 +1462,23 @@ impl ThreadStore {
         cx.spawn(async move |this, cx| {
             loop {
                 let runtime = host.runtime().clone();
+                let comments = submission
+                    .content
+                    .iter()
+                    .filter_map(|block| match block {
+                        ContentBlock::Comments(comments) => Some(comments.groups.iter().cloned()),
+                        _ => None,
+                    })
+                    .flatten()
+                    .collect::<Vec<_>>();
                 let prompt = with_model(
                     Prompt::new(std::mem::take(&mut submission.content)),
                     submission.model.take(),
                 );
+                let prompt = match submission.checkout.take() {
+                    Some(mode) => prompt.with_checkout(mode),
+                    None => prompt,
+                };
                 let sent = host
                     .spawn(async move {
                         if submission.now {
@@ -1013,11 +1489,16 @@ impl ThreadStore {
                     })
                     .await;
                 let next = this.update(cx, |this, cx| {
-                    match flatten(sent) {
+                    let sent = flatten(sent);
+                    if let Some(revision) = submission.comment_revision {
+                        this.finish_comment_delivery(revision, sent.is_ok());
+                    }
+                    match sent {
                         Ok(Sent::Started(handle)) => this.follow(handle, submission.text, cx),
                         Ok(Sent::Queued(_)) => this.reload(cx),
                         Err(error) => {
                             this.rejected.push(submission.text);
+                            this.rejected_comments.extend(comments);
                             this.fail(&error, cx);
                         }
                     }
@@ -1039,6 +1520,9 @@ impl ThreadStore {
     /// Forks the thread (L32, "Fork Thread") through the chosen message, or its latest
     /// finished turn if the action is invoked without a message.
     pub fn fork(&mut self, through: Option<MessageId>, cx: &mut Context<Self>) {
+        if self.refuse_on_subagent(None, SUBAGENT_CANT_FORK, cx) {
+            return;
+        }
         let runtime = self.host.runtime().clone();
         let thread = self.thread;
         let made = self.host.spawn(async move {
@@ -1049,12 +1533,15 @@ impl ThreadStore {
                 failure: None,
             })
         });
-        self.await_fork(made, None, String::new(), cx);
+        self.await_fork(made, None, String::new(), Vec::new(), cx);
     }
 
     /// Send to Fork (L39): sends the text to a new fork of the thread, which takes its finished
     /// turns. Without a text, the fork starts empty of new messages, as the reference's.
     pub fn send_to_fork(&mut self, text: Option<String>, cx: &mut Context<Self>) {
+        if self.refuse_on_subagent(text.clone(), SUBAGENT_CANT_FORK, cx) {
+            return;
+        }
         let Some(text) = text else {
             self.fork(None, cx);
             return;
@@ -1071,7 +1558,7 @@ impl ThreadStore {
                 failure: None,
             })
         });
-        self.await_fork(made, Some(self.draft(text)), String::new(), cx);
+        self.await_fork(made, Some(self.draft(text)), String::new(), Vec::new(), cx);
     }
 
     /// Start Review (L32): opens a fork whose first turn walks through the thread's changes.
@@ -1088,7 +1575,13 @@ impl ThreadStore {
                 failure: None,
             })
         });
-        self.await_fork(made, None, trama_runtime::REVIEW_PROMPT.to_owned(), cx);
+        self.await_fork(
+            made,
+            None,
+            trama_runtime::REVIEW_PROMPT.to_owned(),
+            Vec::new(),
+            cx,
+        );
     }
 
     fn await_fork(
@@ -1096,8 +1589,10 @@ impl ThreadStore {
         made: tokio::task::JoinHandle<Result<Forked, RuntimeError>>,
         draft: Option<composer::Draft>,
         fallback: String,
+        comments: Vec<CommentGroup>,
         cx: &Context<Self>,
     ) {
+        let comment_revision = (!comments.is_empty()).then(|| self.begin_comment_delivery());
         self.forking += 1;
         cx.spawn(async move |this, cx| {
             let made = made.await;
@@ -1108,7 +1603,7 @@ impl ThreadStore {
                         fork,
                         source,
                         retry_text,
-                    })) => Ok(Forked {
+                    })) if comments.is_empty() => Ok(Forked {
                         thread: fork,
                         turn: None,
                         failure: Some((
@@ -1116,14 +1611,19 @@ impl ThreadStore {
                                 text: retry_text.unwrap_or(fallback),
                                 attachments: HashMap::new(),
                                 model: None,
+                                checkout: None,
                             }),
                             source.to_string(),
                         )),
                     }),
                     made => flatten(made).inspect_err(|_| {
                         this.rejected.extend(draft.map(|draft| draft.text));
+                        this.rejected_comments.extend(comments);
                     }),
                 };
+                if let Some(revision) = comment_revision {
+                    this.finish_comment_delivery(revision, made.is_ok());
+                }
                 match made {
                     Ok(forked) => {
                         this.forks.push_back(forked);
@@ -1176,6 +1676,10 @@ impl ThreadStore {
         std::mem::take(&mut self.rejected)
     }
 
+    pub(crate) fn take_rejected_comment(&mut self) -> Option<CommentGroup> {
+        self.rejected_comments.pop_front()
+    }
+
     /// Shows the error of the view in the thread, as the store's own.
     pub fn report(&mut self, error: &str, cx: &mut Context<Self>) {
         self.fail(error, cx);
@@ -1192,13 +1696,25 @@ impl ThreadStore {
         let (forward, forwarded) = mpsc::unbounded_channel();
         let (turn, cancellation) = (handle.turn(), handle.cancellation());
         drop(self.host.spawn(read_turn(handle, forward)));
-        self.follow_forwarded(turn, cancellation, vec![Piece::User(prompt)], forwarded, cx);
+        // A message of comments alone has no text to show until the recorded turn holds it.
+        let prompt = if prompt.is_empty() {
+            Vec::new()
+        } else {
+            vec![Piece::User(prompt)]
+        };
+        self.follow_forwarded(turn, cancellation, prompt, forwarded, cx);
     }
 
     /// Follows the turn the app runs in the thread for a client of the socket (#139), when the
     /// store follows no turn of its own.
     fn attach(&mut self, cx: &mut Context<Self>) {
         if self.is_running() {
+            return;
+        }
+        // A turn the runtime opened by itself for the agent's background commands (#175); its
+        // recorded turn holds the notices.
+        if let Some(handle) = self.host.runtime().take_woken_turn(self.thread) {
+            self.follow(handle, String::new(), cx);
             return;
         }
         let Some(watch) = self.host.watch(self.thread) else {
@@ -1261,7 +1777,12 @@ impl ThreadStore {
                         self.stop_all();
                     }
                 } else if let Some(live) = self.live.last_mut() {
+                    let replies_changed =
+                        matches!(event, TurnEvent::Text { .. } | TurnEvent::Retrying { .. });
                     live.apply(event);
+                    if replies_changed {
+                        self.show_live_replies();
+                    }
                 }
                 if reread {
                     self.reload(cx);
@@ -1303,6 +1824,7 @@ impl ThreadStore {
                 let again = this.update(cx, |this, cx| {
                     match flatten(read) {
                         Ok(((transcript, queue), lands)) => {
+                            this.refresh_first_checkout(&transcript.turns, cx);
                             this.install(transcript.turns, queue);
                             this.lands = lands;
                         }
@@ -1315,11 +1837,11 @@ impl ThreadStore {
                     this.reloading = again;
                     if !again {
                         this.load_context(cx);
-                        if matches!(this.compacting, Some(CompactNow::AfterTurn))
+                        if let Some(CompactNow::AfterTurn(compaction)) = this.compacting
                             && !this.has_open_turn()
                         {
                             this.compacting = None;
-                            this.compact_now(cx);
+                            this.compact(compaction, cx);
                         }
                     }
                     again
@@ -1355,20 +1877,41 @@ impl ThreadStore {
         } else {
             self.thread_model = None;
         }
+        self.index_rail_messages(&recorded);
+        // The live turn already supplies its assistant text, even when the DB has recorded it.
+        let comments = trama_core::comment_threads(recorded.iter().flat_map(|record| {
+            record.messages.iter().filter(move |message| {
+                Some(record.turn.id) != active || message.role != Role::Assistant
+            })
+        }));
+        if comments.as_slice() != self.recorded_comment_threads.as_ref() {
+            self.recorded_comment_threads = comments.into();
+        }
         self.recorded = recorded;
         self.queue = queue;
         self.loaded = true;
+        self.show_live_replies();
+        self.offer_comment_draft();
     }
 
     pub(crate) fn load_place(&mut self, cx: &Context<Self>) {
         let runtime = self.host.runtime().clone();
         let thread = self.thread;
+        let subagent = self.subagent_parent.is_some();
         let read = self.host.spawn(async move {
-            let parent = runtime.fork_parent(thread).await?;
+            let parent = (
+                runtime.fork_parent(thread).await?,
+                if subagent {
+                    runtime.subagent_session(thread).await?
+                } else {
+                    None
+                },
+            );
             let review = runtime.can_start_review(thread).await?;
-            let attached = runtime
-                .thread_attachments(thread)
-                .await?
+            let terminal_projects = runtime.terminal_projects(thread).await?;
+            let terminal_members = terminal_projects.virtual_members;
+            let attached = terminal_projects
+                .attached
                 .into_iter()
                 .map(|member| AttachedProject {
                     alias: member.alias,
@@ -1377,33 +1920,49 @@ impl ThreadStore {
                 .collect();
             let attachable = runtime.attachable_projects(thread).await?;
             let checkout = runtime.thread_checkout(thread).await?;
+            let isolated = runtime
+                .thread_isolation(thread)
+                .await?
+                .is_some_and(|isolation| isolation.is_live());
             let Some(project) = runtime.thread_project(thread).await? else {
                 let place = Place {
                     root: checkout.root,
                     project: None,
                     branch: None,
                     attached,
+                    terminal_members,
                     attachable,
                     can_start_review: review,
+                    isolated,
+                    new_thread_checkout: trama_runtime::CheckoutMode::Local,
                 };
                 return Ok::<_, RuntimeError>((place, parent));
             };
+            let new_thread_checkout = runtime
+                .settings(project.id)
+                .await?
+                .get(trama_runtime::NEW_THREAD_CHECKOUT_SETTING)?
+                .unwrap_or_default();
             let place = Place {
                 project: Some(project.name),
                 branch: branch(&checkout.root),
                 root: checkout.root,
                 attached,
+                terminal_members,
                 attachable,
                 can_start_review: review,
+                isolated,
+                new_thread_checkout,
             };
             Ok((place, parent))
         });
         self.loading_place = Some(cx.spawn(async move |this, cx| {
             let place = read.await;
             this.update(cx, |this, cx| match flatten(place) {
-                Ok((place, parent)) => {
+                Ok((place, (fork, session))) => {
                     this.place = Some(place);
-                    this.fork_parent = parent;
+                    this.fork_parent = fork;
+                    this.subagent_session = session;
                     cx.notify();
                 }
                 Err(error) => {
@@ -1561,7 +2120,7 @@ fn answer(
     request: &PersonRequest,
     choice: &str,
     content: Option<Map<String, Value>>,
-) -> Option<String> {
+) -> Option<RequestPage> {
     let question = |mode: &ElicitationMode| match (choice, mode) {
         ("open", ElicitationMode::Url { .. }) => Some((
             ElicitationAnswer::Accept(None),
@@ -1588,15 +2147,21 @@ fn answer(
         }
         PersonRequest::Elicitation(prompt) => {
             let (answer, page) = question(&prompt.request().mode)?;
+            let receipt = prompt.answer_receipt();
             if let Err(error) = prompt.answer(answer) {
                 tracing::info!(%error, "the question took no answer");
                 return None;
             }
-            page
+            page.map(|url| RequestPage { url, receipt })
         }
         PersonRequest::McpElicitation(prompt) => {
             let (answer, page) = question(prompt.mode())?;
-            prompt.answer(answer).then_some(page).flatten()
+            let receipt = prompt.answer_receipt();
+            if prompt.answer(answer) {
+                page.map(|url| RequestPage { url, receipt })
+            } else {
+                None
+            }
         }
         _ => None,
     }

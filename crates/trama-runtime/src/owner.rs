@@ -68,11 +68,20 @@ pub async fn run(
     cancel: TurnCancellation,
     events: mpsc::UnboundedSender<TurnEvent>,
 ) -> Result<TurnOutcome, RuntimeError> {
-    let inner = Arc::clone(&runtime.inner);
+    let ended = runtime.clone();
     let mut current = (turn.thread_id, turn.id);
+    let first = turn.id;
     let outcome = turns(runtime, turn, prepared, cancel, events, &mut current).await;
     // The last turn ends here, with its outcome or with the error that stopped it.
-    crate::instance_events::turn_ended(&inner, current.0, current.1).await;
+    crate::instance_events::turn_ended(&ended.inner, current.0, current.1).await;
+    if let Ok(outcome) = &outcome {
+        ended.summarize_turn(&outcome.turn);
+    }
+    ended.inner.woken.finish(current.0, first);
+    let wake = outcome
+        .as_ref()
+        .is_ok_and(|outcome| outcome.turn.state != trama_core::TurnState::Cancelled);
+    ended.inner.terminals.turn_finished(current.0, first, wake);
     outcome
 }
 
@@ -143,10 +152,11 @@ async fn turns(
         turn = next.turn.clone();
         prepared = prepared.reload(&inner, &turn).await?;
         crate::instance_events::turn_ended(&inner, outcome.turn.thread_id, outcome.turn.id).await;
+        runtime.summarize_turn(&outcome.turn);
         stop = cancel.renew(turn.id);
         let _ = events.send(TurnEvent::NextTurn {
             ended: outcome.turn,
-            next,
+            next: Box::new(next),
         });
     }
 }

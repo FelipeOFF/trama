@@ -2,6 +2,8 @@
 //! `inbox-trigger` lists each local event of the instance channel, forks included, filters
 //! All/Unread, marks everything read with ⌘⇧R and opens the notification's thread on a click. The
 //! notifications and what was read survive a restart, and the older ones load a page at a time.
+//! The notifications show under a header for each day, and the selected one is marked read alone
+//! with "Mark As Read" or opens with ⌘↩ (#160).
 
 // Assertions and fixture setup fail the test right away.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -18,7 +20,7 @@ use trama_app::inbox::{
     TURN_FINISHED,
 };
 use trama_core::{FixedClock, ThreadId, Timestamp};
-use trama_runtime::{InstanceEvent, ModelSpec, Prompt, WaitingOn};
+use trama_runtime::{InstanceEvent, ModelSpec, Prompt, TurnEvent, WaitingOn};
 
 use crate::common::agent::{FakeAgent, answered_then_idle, request, turn_steps};
 use crate::common::{
@@ -174,6 +176,111 @@ fn an_open_request_shows_until_it_is_answered_from_the_thread_it_opens(cx: &mut 
     until(cx, |cx| {
         !shows(cx, item("request", thread)) && shows(cx, item("finished", thread))
     });
+}
+
+#[gpui::test]
+fn a_request_of_a_cli_running_alone_shows_in_the_inbox_and_its_thread_answers_it(
+    cx: &mut TestAppContext,
+) {
+    let env = Env::new();
+    fs::write(
+        env.settings_file(),
+        json!({ "workspace": { "new_thread_checkout": "isolated" } }).to_string(),
+    )
+    .unwrap();
+    fs::write(env.project().join("a.txt"), "one\n").unwrap();
+    env.server.reply(Reply::sse(
+        anthropic::message_start("msg_1", 12)
+            + &tool_use_block(
+                0,
+                "toolu_1",
+                "edit_file",
+                &json!({ "path": "a.txt", "edits": [{ "old_string": "one\n", "new_string": "two\n" }] }),
+            )
+            + &anthropic::message_end("tool_use", 3),
+    ));
+    env.server.reply(merge_call());
+    env.server.reply(answer("Merged."));
+    let (window, cx) = env.open(cx);
+    // The CLI's own runtime, in another process, with the app open.
+    let alone = env.other_runtime_with(|options| options.with_requests_to_app(true));
+    let project = env.project();
+    let (started, thread) = std::sync::mpsc::channel();
+    let turn = env.tokio.spawn(async move {
+        let opened = alone.open_workspace(project).await.unwrap();
+        let mut handle = alone
+            .start_thread(opened.opened.checkout.id, Prompt::text("Merge it"))
+            .await
+            .unwrap();
+        started.send(handle.thread()).unwrap();
+        // The CLI holds the question, as its terminal asks it.
+        let mut asked = Vec::new();
+        while let Some(event) = handle.next_event().await {
+            if let TurnEvent::Confirmation(prompt) = event {
+                asked.push(prompt);
+            }
+        }
+        handle.outcome().await.unwrap();
+        asked.iter().all(|prompt| !prompt.is_pending()) && asked.len() == 1
+    });
+    let thread = thread.recv_timeout(PATIENCE).unwrap();
+
+    open_inbox(&window, cx);
+    until(cx, |cx| shows(cx, item("request", thread)));
+    assert_eq!(labels(&window, thread, cx), ["Needs approval"]);
+    click(cx, &item("request", thread));
+    until(cx, |cx| open_title(&window, cx) == Some(thread));
+    answer_request(&window, thread, "allow", cx);
+
+    let answered = env
+        .tokio
+        .block_on(async { tokio::time::timeout(PATIENCE, turn).await })
+        .expect("the CLI's turn did not end in time")
+        .unwrap();
+    assert!(answered);
+    assert_eq!(
+        fs::read_to_string(env.project().join("a.txt")).unwrap(),
+        "two\n"
+    );
+}
+
+#[gpui::test]
+fn a_page_opens_when_the_cli_takes_the_apps_answer(cx: &mut TestAppContext) {
+    let url = "https://example.test/";
+    let question = json!(7);
+    let mut steps = turn_steps();
+    steps.push(request(
+        &question,
+        "elicitation/create",
+        json!({
+            "sessionId": "sess-1", "mode": "url", "message": "Open the page?",
+            "url": url, "elicitationId": "page",
+        }),
+    ));
+    steps.extend(answered_then_idle(&question));
+    let agent = FakeAgent::new(steps);
+    let env = Env::with_agent(&agent);
+    let (window, cx) = env.open(cx);
+    let cli = env.other_runtime_with(|options| options.with_requests_to_app(true));
+    let handle = env.tokio.block_on(async {
+        let opened = cli.open_workspace(env.project()).await.unwrap();
+        cli.start_thread(
+            opened.opened.checkout.id,
+            Prompt::text("Ask first").with_model(ModelSpec::new("claude-agent", "default")),
+        )
+        .await
+        .unwrap()
+    });
+    let thread = handle.thread();
+
+    open_inbox(&window, cx);
+    until(cx, |cx| shows(cx, item("request", thread)));
+    click(cx, &item("request", thread));
+    assert_eq!(cx.opened_url(), None);
+    answer_request(&window, thread, "open", cx);
+    until(cx, |cx| cx.opened_url().as_deref() == Some(url));
+    env.finish(handle);
+    assert_eq!(agent.answers(&question), [json!({"action": "accept"})]);
 }
 
 #[gpui::test]
@@ -365,6 +472,7 @@ fn a_subagent_s_child_thread_shows_in_the_inbox_and_opens(cx: &mut TestAppContex
 
     click(cx, &item("subagent", child));
     until(cx, |cx| open_title(&window, cx) == Some(child));
+    assert!(!shows(cx, "open-land-menu".to_owned()));
 }
 
 #[gpui::test]
@@ -713,4 +821,210 @@ fn the_threads_of_merge_and_create_merge_skill_show_as_subthreads(cx: &mut TestA
             Some(SUBTHREAD_CREATED)
         );
     }
+}
+
+const DAY: i64 = 24 * 60 * 60 * 1000;
+
+/// The top of the element, to compare where two elements sit in the list.
+fn top(cx: &mut VisualTestContext, selector: &str) -> gpui::Pixels {
+    bounds(cx, selector.to_owned()).top()
+}
+
+#[gpui::test]
+fn the_notifications_group_by_day_under_today_yesterday_and_older_headers(cx: &mut TestAppContext) {
+    let tuesday: jiff::Zoned = "2026-11-24T12:00:00+00:00[UTC]".parse().unwrap();
+    let clock = Arc::new(FixedClock::at(Timestamp::from_millis(
+        tuesday.timestamp().as_millisecond(),
+    )));
+    let env = Env::with(|options| {
+        options
+            .with_clock(Arc::clone(&clock))
+            .with_time_zone(tuesday.time_zone().clone())
+    });
+    // Two weeks before, a day before and today.
+    env.server.reply(answer("Old."));
+    let old = env.answered("Old");
+    clock.advance(14 * DAY);
+    env.server.reply(answer("Yesterday."));
+    let yesterday = env.answered("Yesterday");
+    clock.advance(DAY);
+    env.server.reply(answer("Today."));
+    let today = env.answered("Today");
+
+    let (window, cx) = env.open(cx);
+    open_inbox(&window, cx);
+    until(cx, |cx| {
+        shows(cx, item("finished", old)) && shows(cx, "inbox-group-today".to_owned())
+    });
+    assert!(shows(cx, "inbox-group-yesterday".to_owned()));
+    assert!(shows(cx, "inbox-group-month-2026-11".to_owned()));
+    assert!(top(cx, "inbox-group-today") < top(cx, &item("finished", today)));
+    assert!(top(cx, &item("finished", today)) < top(cx, "inbox-group-yesterday"));
+    assert!(top(cx, "inbox-group-yesterday") < top(cx, &item("finished", yesterday)));
+    assert!(top(cx, &item("finished", yesterday)) < top(cx, "inbox-group-month-2026-11"));
+    assert!(top(cx, "inbox-group-month-2026-11") < top(cx, &item("finished", old)));
+    let sections = window.read_with(cx, |window, cx| {
+        window
+            .inbox()
+            .read(cx)
+            .sections()
+            .into_iter()
+            .map(|section| (section.label, section.items.len()))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        sections,
+        [
+            ("Today".to_owned(), 1),
+            ("Yesterday".to_owned(), 1),
+            ("November".to_owned(), 1)
+        ]
+    );
+
+    // Under "Unread", a day with nothing unread has no header.
+    click(cx, &item("finished", yesterday));
+    until(cx, |cx| open_title(&window, cx) == Some(yesterday));
+    open_inbox(&window, cx);
+    click(cx, "inbox-filter-unread");
+    until(cx, |cx| shows(cx, "inbox-filter-unread-checked".to_owned()));
+    assert!(!shows(cx, "inbox-group-yesterday".to_owned()));
+    assert!(shows(cx, "inbox-group-today".to_owned()));
+}
+
+#[gpui::test]
+fn mark_as_read_marks_only_the_selected_notification(cx: &mut TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("One."));
+    env.server.reply(answer("Two."));
+    let older = env.answered("First");
+    let newer = env.answered("Second");
+    let (window, cx) = env.open(cx);
+    open_inbox(&window, cx);
+    until(cx, |cx| {
+        shows(cx, item("finished", older)) && shows(cx, item("finished", newer))
+    });
+
+    // The newest is selected first; ↓ selects the next one.
+    assert!(shows(cx, format!("{}-selected", item("finished", newer))));
+    cx.simulate_keystrokes("down");
+    until(cx, |cx| {
+        shows(cx, format!("{}-selected", item("finished", older)))
+    });
+    assert!(!shows(cx, format!("{}-selected", item("finished", newer))));
+
+    click(cx, "inbox-footer-mark-read");
+    until(cx, |_| kept_read(&env, older));
+    until(cx, |cx| {
+        !shows(cx, format!("{}-unread", item("finished", older)))
+    });
+    assert!(!kept_read(&env, newer));
+    assert!(shows(cx, format!("{}-unread", item("finished", newer))));
+    assert!(shows(cx, "inbox-popover".to_owned()));
+    assert_eq!(open_title(&window, cx), None);
+    assert_eq!(
+        window.read_with(cx, |window, cx| window.inbox().read(cx).unread()),
+        1
+    );
+    // A read notification has nothing left to mark.
+    assert!(shows(cx, "inbox-footer-mark-read-disabled".to_owned()));
+}
+
+#[gpui::test]
+fn cmd_enter_opens_the_selected_notification(cx: &mut TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("One."));
+    env.server.reply(answer("Two."));
+    let older = env.answered("First");
+    let newer = env.answered("Second");
+    let (window, cx) = env.open(cx);
+    open_inbox(&window, cx);
+    until(cx, |cx| {
+        shows(cx, item("finished", older)) && shows(cx, item("finished", newer))
+    });
+
+    cx.simulate_keystrokes("down");
+    until(cx, |cx| {
+        shows(cx, format!("{}-selected", item("finished", older)))
+    });
+    cx.simulate_keystrokes("up");
+    until(cx, |cx| {
+        shows(cx, format!("{}-selected", item("finished", newer)))
+    });
+    cx.simulate_keystrokes("down");
+    until(cx, |cx| {
+        shows(cx, format!("{}-selected", item("finished", older)))
+    });
+    inbox_shortcut(cx, "enter");
+    until(cx, |cx| open_title(&window, cx) == Some(older));
+    until(cx, |cx| !shows(cx, "inbox-popover".to_owned()));
+    until(cx, |_| kept_read(&env, older));
+    assert!(!kept_read(&env, newer));
+
+    // The footer's "Open" opens the selected one too.
+    open_inbox(&window, cx);
+    until(cx, |cx| {
+        shows(cx, format!("{}-selected", item("finished", newer)))
+    });
+    click(cx, "inbox-footer-open");
+    until(cx, |cx| open_title(&window, cx) == Some(newer));
+}
+
+#[gpui::test]
+fn inbox_selection_wraps_and_scrolls_into_view(cx: &mut TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("Oldest."));
+    let oldest = env.answered("Oldest");
+    for index in 0..16 {
+        env.server.reply(answer("More."));
+        env.answered(&format!("Notification {index}"));
+    }
+    let (window, cx) = env.open(cx);
+    open_inbox(&window, cx);
+    let row = item("finished", oldest);
+    until(cx, |cx| shows(cx, row.clone()));
+    let list = bounds(cx, "inbox-items".to_owned());
+    assert!(bounds(cx, row.clone()).top() >= list.bottom());
+
+    cx.simulate_keystrokes("up");
+    let selected = format!("{row}-selected");
+    until(cx, |cx| shows(cx, selected.clone()));
+    let list = bounds(cx, "inbox-items".to_owned());
+    let selected = bounds(cx, selected);
+    assert!(selected.top() >= list.top());
+    assert!(selected.bottom() <= list.bottom());
+    inbox_shortcut(cx, "enter");
+    until(cx, |cx| open_title(&window, cx) == Some(oldest));
+}
+
+#[gpui::test]
+fn mark_as_read_reads_an_open_request_without_answering_it(cx: &mut TestAppContext) {
+    let env = Env::new();
+    fs::write(
+        env.settings_file(),
+        json!({ "workspace": { "new_thread_checkout": "isolated" } }).to_string(),
+    )
+    .unwrap();
+    let (window, cx) = env.open(cx);
+    env.server.reply(merge_call());
+    env.server.reply(answer("Merged."));
+    let handle = env.start("Merge it");
+    let thread = handle.thread();
+    open_inbox(&window, cx);
+    until(cx, |cx| {
+        shows(cx, format!("{}-selected", item("request", thread)))
+    });
+    assert!(shows(cx, format!("{}-unread", item("request", thread))));
+
+    click(cx, "inbox-footer-mark-read");
+    until(cx, |cx| {
+        !shows(cx, format!("{}-unread", item("request", thread)))
+    });
+    assert!(shows(cx, item("request", thread)));
+    assert!(shows(cx, "inbox-footer-mark-read-disabled".to_owned()));
+    assert_eq!(
+        window.read_with(cx, |window, cx| window.inbox().read(cx).unread()),
+        0
+    );
+    assert!(!shows(cx, "inbox-mark-read-error".to_owned()));
+    drop(handle);
 }

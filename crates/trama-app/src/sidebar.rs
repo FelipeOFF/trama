@@ -20,6 +20,10 @@
 //!
 //! The tags (#145, `sidebar_tags.rs`) show in each row and in the thread's menu, and the manager
 //! opens from the menu and from the filter menu.
+//!
+//! The project's row shows "…" and + on hover (#160, `sidebar_projects.rs`): the menu marks or
+//! archives the project's threads, renames it in the sidebar or removes it from there, and the
+//! headers of Pinned and Archive have "…" with "Unpin All" and "Unarchive All".
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -29,9 +33,9 @@ use gpui::{AnyView, ClickEvent, EventEmitter, MouseButton, Task, anchored, defer
 use tokio::sync::broadcast::error::RecvError;
 use trama_core::{MergeIndicator, ThreadId, ThreadStatus, WorkspaceId};
 use trama_runtime::WaitingOn;
-use ui::prelude::*;
+use ui::{ButtonLike, ContextMenu, PopoverMenu, PopoverMenuHandle, prelude::*};
 
-use crate::account::{AccountProvider, initials};
+use crate::account::{AccountProvider, initials_avatar};
 use crate::attention::{self, WAITING_FOR_INPUT};
 use crate::host::Host;
 use crate::sidebar_data::{SidebarData, ThreadRow};
@@ -51,10 +55,19 @@ mod new_thread;
 
 #[path = "sidebar_tags.rs"]
 mod tags;
+
+#[path = "sidebar_projects.rs"]
+mod projects;
+
+#[path = "sidebar_subagents.rs"]
+mod subagents;
 pub use context_menu::{
     CHOOSING_TAG, CopyOption, DELETE_MESSAGE, DELETE_WITH_FOLDER_MESSAGE, Dialog, GENERATING_TITLE,
     MenuItem, SUBTHREAD_DELETE_MESSAGE, UNMERGED_DELETE_MESSAGE,
 };
+pub use filter::{FilterMenuItem, FilterSubmenu, NO_VISIBLE_PROJECTS};
+pub use projects::{ALL_PROJECTS_REMOVED, ListActions};
+pub use subagents::{QUEUED, STOPPED_BEFORE_RESULT};
 pub use tags::{DELETE_TAG_MESSAGE, NO_TAGS};
 
 /// How often the sidebar reads the database again, to see the turns of other processes. The
@@ -67,6 +80,9 @@ const ROW_HEIGHT: f32 = 27.0;
 const THREAD_INDENT: f32 = 30.0;
 const CHILD_INDENT: f32 = 16.0;
 const EMPTY_SIDEBAR: &str = "empty";
+
+/// How much narrower than the sidebar the account menu is, as the reference's.
+const USER_MENU_MARGIN: f32 = 10.0;
 
 /// What the person did in the sidebar that the window answers to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,8 +111,11 @@ pub enum Row {
     },
     Project {
         id: WorkspaceId,
+        /// The name shown: the one the person gave it in the sidebar, or its own (#160).
         name: String,
     },
+    /// "All projects removed", below "Projects" once every project was removed (#160).
+    ProjectsRemoved,
     Thread {
         row: ThreadRow,
         /// The list it is dragged within: a workspace's id or a section's group.
@@ -125,8 +144,10 @@ pub enum Row {
 enum HeaderMenu {
     /// The "New Thread" menu of the section (`projects` or `threads`).
     NewThread(&'static str),
-    /// "Filter Threads" (#144).
-    Filter,
+    /// "Filter Threads" (#144), with its open submenu (#172).
+    Filter(Option<FilterSubmenu>),
+    /// The "…" of Pinned or Archive (#160).
+    Actions(ListActions),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -166,8 +187,8 @@ pub struct Sidebar {
     /// The threads whose child threads are shown; the others keep them folded, as the reference.
     expanded: HashSet<ThreadId>,
     selected: Option<ThreadId>,
-    /// The Inbox can open an archived thread outside the Archive grouping.
-    inbox_selection: Option<ThreadId>,
+    /// A thread link can open an archived thread outside the Archive grouping.
+    linked_selection: Option<ThreadId>,
     /// The section whose "New Thread" menu is open.
     header_menu: Option<HeaderMenu>,
     /// The lists whose threads beyond the limit per project are shown ("Show more").
@@ -177,8 +198,11 @@ pub struct Sidebar {
     /// The thread opened from "Unread", which stays there until another is opened.
     kept_unread: Option<ThreadId>,
     thread_menu: Option<context_menu::ThreadMenu>,
-    project_menu: Option<new_thread::ProjectMenu>,
+    /// The account menu of the footer (#167).
+    user_menu: PopoverMenuHandle<ContextMenu>,
+    project_menu: Option<projects::ProjectMenu>,
     rename: Option<context_menu::Rename>,
+    project_rename: Option<projects::ProjectRename>,
     /// The threads whose new title the model is writing ("Regenerate Title").
     regenerating: HashSet<ThreadId>,
     dialog: Option<Dialog>,
@@ -221,14 +245,16 @@ impl Sidebar {
             settings,
             expanded: HashSet::new(),
             selected: None,
-            inbox_selection: None,
+            linked_selection: None,
             header_menu: None,
             shown_all: HashSet::new(),
             shown_children: HashSet::new(),
             kept_unread: None,
             thread_menu: None,
+            user_menu: PopoverMenuHandle::default(),
             project_menu: None,
             rename: None,
+            project_rename: None,
             regenerating: HashSet::new(),
             dialog: None,
             details: None,
@@ -261,7 +287,7 @@ impl Sidebar {
         data: &'a SidebarData,
         thread: ThreadId,
     ) -> Option<&'a ThreadRow> {
-        if self.settings.list.group_by == GroupBy::State || self.inbox_selection == Some(thread) {
+        if self.settings.list.group_by == GroupBy::State || self.linked_selection == Some(thread) {
             data.any_thread(thread)
         } else {
             data.thread(thread)
@@ -278,6 +304,22 @@ impl Sidebar {
         &self.settings
     }
 
+    /// Whether the account menu of the footer is open (#167).
+    pub fn user_menu_open(&self) -> bool {
+        self.user_menu.is_deployed()
+    }
+
+    /// Whether the open account menu has the keyboard, so ⎋ closes it.
+    pub fn user_menu_focused(&self, window: &Window, cx: &App) -> bool {
+        self.user_menu.is_focused(window, cx)
+    }
+
+    /// Opens or closes the account menu of the footer, after this update.
+    pub fn toggle_user_menu(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = self.user_menu.clone();
+        window.defer(cx, move |window, cx| handle.toggle(window, cx));
+    }
+
     /// The width the sidebar has now.
     pub const fn width(&self) -> f32 {
         self.settings.width
@@ -290,21 +332,21 @@ impl Sidebar {
 
     /// Opens the thread. An unread thread stays in "Unread" until another one is opened.
     pub fn select(&mut self, thread: ThreadId, cx: &mut Context<Self>) {
-        self.inbox_selection = None;
+        self.linked_selection = None;
         self.select_thread(thread, cx);
     }
 
-    pub(crate) fn open_from_inbox(&mut self, thread: ThreadId, cx: &mut Context<Self>) {
+    pub(crate) fn open_linked_thread(&mut self, thread: ThreadId, cx: &mut Context<Self>) {
         if self.data.any_thread(thread).is_some() {
-            self.select_inbox_thread(thread, cx);
+            self.select_linked_thread(thread, cx);
         } else {
-            self.inbox_selection = Some(thread);
+            self.linked_selection = Some(thread);
             self.reload(cx);
         }
     }
 
-    fn select_inbox_thread(&mut self, thread: ThreadId, cx: &mut Context<Self>) {
-        self.inbox_selection = self.data.thread(thread).is_none().then_some(thread);
+    fn select_linked_thread(&mut self, thread: ThreadId, cx: &mut Context<Self>) {
+        self.linked_selection = self.data.thread(thread).is_none().then_some(thread);
         self.select_thread(thread, cx);
     }
 
@@ -405,11 +447,15 @@ impl Sidebar {
             if self.settings.is_collapsed(&section.group) {
                 continue;
             }
+            if section.removed {
+                rows.push(Row::ProjectsRemoved);
+            }
             // The Threads section, of the threads without a project, is not a project (L54).
             let limited =
                 list.group_by == GroupBy::Project && section.kind == SectionKind::Projects;
             for block in section.blocks {
                 if let Some((id, name)) = block.project {
+                    let name = self.project_label(id, name);
                     rows.push(Row::Project { id, name });
                     if self.settings.is_collapsed(&block.group) {
                         continue;
@@ -628,8 +674,8 @@ impl Sidebar {
                     });
                     if removed.is_some() {
                         self.selected = None;
-                        if self.inbox_selection == removed {
-                            self.inbox_selection = None;
+                        if self.linked_selection == removed {
+                            self.linked_selection = None;
                         }
                     }
                     self.data = data;
@@ -662,11 +708,11 @@ impl Sidebar {
             }
             self.select(thread, cx);
         }
-        if let Some(thread) = self.inbox_selection
+        if let Some(thread) = self.linked_selection
             && self.selected != Some(thread)
             && self.data.any_thread(thread).is_some()
         {
-            self.select_inbox_thread(thread, cx);
+            self.select_linked_thread(thread, cx);
         }
     }
 
@@ -723,7 +769,7 @@ impl Sidebar {
         &self,
         row: Row,
         first: bool,
-        menu_height: Pixels,
+        window_height: Pixels,
         cx: &Context<Self>,
     ) -> AnyElement {
         match row {
@@ -738,10 +784,11 @@ impl Sidebar {
                 (label, color),
                 kind,
                 global,
-                (first, menu_height),
+                (first, window_height),
                 cx,
             ),
             Row::Project { id, name } => self.render_project(id, name, cx),
+            Row::ProjectsRemoved => projects::render_projects_removed(),
             Row::Thread { row, block } => self.render_thread(row, "thread", Some(block), cx),
             Row::Bookmark(thread) => self.render_thread(thread, "bookmark-thread", None, cx),
             Row::More {
@@ -762,7 +809,7 @@ impl Sidebar {
         (label, tag): (String, Option<trama_core::TagColor>),
         kind: SectionKind,
         global: bool,
-        (first, menu_height): (bool, Pixels),
+        (first, window_height): (bool, Pixels),
         cx: &Context<Self>,
     ) -> AnyElement {
         let creates = match kind {
@@ -802,14 +849,21 @@ impl Sidebar {
             .child(
                 h_flex()
                     .gap_0p5()
+                    .when_some(ListActions::of(group), |this, actions| {
+                        this.child(self.render_list_actions(actions, hover.clone(), cx))
+                    })
                     .when(global, |this| {
-                        this.child(self.render_filter_button(Some(hover.clone()), cx))
+                        this.child(self.render_filter_button(
+                            Some(hover.clone()),
+                            window_height,
+                            cx,
+                        ))
                     })
                     .when_some(creates, |this, group| {
                         this.child(self.render_new_thread_button(
                             group,
                             Some(hover),
-                            menu_height,
+                            window_height * 0.75,
                             cx,
                         ))
                     }),
@@ -917,41 +971,6 @@ impl Sidebar {
             })
     }
 
-    fn render_project(&self, id: WorkspaceId, name: String, cx: &Context<Self>) -> AnyElement {
-        let group = id.to_string();
-        let folded = self.settings.is_collapsed(&group);
-        let selector = format!("project-{id}");
-        h_flex()
-            .id(SharedString::from(selector.clone()))
-            .debug_selector(move || selector)
-            .h(px(ROW_HEIGHT))
-            .pl(px(9.))
-            .pr_2()
-            .gap(px(7.))
-            .cursor_pointer()
-            .hover(|this| this.bg(color(style::ROW_HOVER)))
-            .child(
-                Icon::new(if folded {
-                    IconName::Folder
-                } else {
-                    IconName::FolderOpen
-                })
-                .size(IconSize::Small)
-                .color(Color::Muted),
-            )
-            .child(Label::new(name).truncate())
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                    this.open_project_menu(id, event.position, cx);
-                }),
-            )
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.toggle_group(&group, cx);
-            }))
-            .into_any_element()
-    }
-
     fn render_thread(
         &self,
         thread: ThreadRow,
@@ -971,7 +990,8 @@ impl Sidebar {
         )]
         let indent = (thread.depth as f32).mul_add(CHILD_INDENT, THREAD_INDENT);
         let selector = format!("{prefix}-{id}");
-        let indicator = attention_indicator(&thread);
+        let subagent = listed && subagents::is_subagent(&thread);
+        let indicator = subagents::indicator(&thread, subagent, attention_indicator(&thread));
         let marks = listed.then(|| marks(&thread));
         let tag_dots = self.render_row_tags(&thread);
         let tag_names = self.render_tag_names(&thread);
@@ -992,28 +1012,14 @@ impl Sidebar {
                 this.hover(|this| this.bg(color(style::ROW_HOVER)))
             })
             .when(thread.has_children, |this| {
-                let chevron = format!("thread-children-{id}");
-                this.child(
-                    div()
-                        .id(SharedString::from(chevron.clone()))
-                        .debug_selector(move || chevron)
-                        .absolute()
-                        .left(px(indent - 18.))
-                        .child(
-                            Icon::new(if expanded {
-                                IconName::ChevronDown
-                            } else {
-                                IconName::ChevronRight
-                            })
-                            .size(IconSize::XSmall)
-                            .color(Color::Muted),
-                        )
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            cx.stop_propagation();
-                            this.toggle_children(id, cx);
-                        })),
-                )
+                this.child(Self::render_children_toggle(id, indent, expanded, cx))
             })
+            .children(
+                subagent
+                    .then(|| subagents::lead(&thread, indent))
+                    .into_iter()
+                    .flatten(),
+            )
             .child(
                 v_flex()
                     .flex_1()
@@ -1058,6 +1064,34 @@ impl Sidebar {
             .into_any_element()
     }
 
+    /// The chevron left of a parent's title, which shows or hides its children.
+    fn render_children_toggle(
+        id: ThreadId,
+        indent: f32,
+        expanded: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let chevron = format!("thread-children-{id}");
+        div()
+            .id(SharedString::from(chevron.clone()))
+            .debug_selector(move || chevron)
+            .absolute()
+            .left(px(indent - 18.))
+            .child(
+                Icon::new(if expanded {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                })
+                .size(IconSize::XSmall)
+                .color(Color::Muted),
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                this.toggle_children(id, cx);
+            }))
+    }
+
     /// The thread's title, the editor while the person renames it, or "Generating title…".
     fn render_title(&self, thread: &ThreadRow, bookmark: bool) -> AnyElement {
         let id = thread.id;
@@ -1089,37 +1123,25 @@ impl Sidebar {
             .into_any_element()
     }
 
+    /// The footer: the avatar and the name, which open the account menu (#167), and "Sign In".
     fn render_footer(&self) -> impl IntoElement {
         let name = self.account.display_name();
-        let letters = initials(&name);
         let note = self.account.sign_in_note();
-        h_flex()
-            .h(px(36.))
-            .flex_none()
-            .px(px(9.))
-            .justify_between()
-            .border_t_1()
-            .border_color(color(style::BORDER))
+        let menu_width = px(self.width() - USER_MENU_MARGIN);
+        let (account, host) = (Arc::clone(&self.account), Arc::clone(&self.host));
+        // Marked while the menu is open, as the reference's.
+        let trigger = ButtonLike::new("user-menu-trigger")
+            .full_width()
+            .tab_index(0_isize)
+            .aria_label(format!("Account menu for {name}"))
+            .aria_expanded(self.user_menu_open())
+            .selected_style(ButtonStyle::Filled)
             .child(
                 h_flex()
+                    .w_full()
                     .gap_1p5()
                     .min_w_0()
-                    .child(
-                        div()
-                            .debug_selector(move || format!("footer-initials-{letters}"))
-                            .size(px(18.))
-                            .flex_none()
-                            .rounded_full()
-                            .bg(color(style::ELEMENT_BACKGROUND))
-                            .border_1()
-                            .border_color(color(style::BORDER))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(px(8.))
-                            .text_color(color(style::TEXT_MUTED))
-                            .child(initials(&name)),
-                    )
+                    .child(initials_avatar(&name, "footer-initials"))
                     .child(
                         div()
                             .debug_selector({
@@ -1129,6 +1151,30 @@ impl Sidebar {
                             .min_w_0()
                             .child(Label::new(name).truncate()),
                     ),
+            );
+        h_flex()
+            .h(px(36.))
+            .flex_none()
+            .px(px(5.))
+            .gap_2()
+            .justify_between()
+            .border_t_1()
+            .border_color(color(style::BORDER))
+            .child(
+                div().flex_1().min_w_0().child(
+                    PopoverMenu::new("user-menu")
+                        .full_width(true)
+                        .anchor(gpui::Anchor::BottomLeft)
+                        .attach(gpui::Anchor::TopLeft)
+                        .offset(gpui::point(px(0.), px(-4.)))
+                        .with_handle(self.user_menu.clone())
+                        .menu(move |window, cx| {
+                            Some(crate::user_menu::build(
+                                &account, &host, menu_width, window, cx,
+                            ))
+                        })
+                        .trigger(trigger),
+                ),
             )
             .when(self.account.organization().is_none(), |this| {
                 this.child(
@@ -1208,7 +1254,7 @@ fn background_terminals(thread: &ThreadRow) -> Option<AnyElement> {
             .child(
                 Icon::new(IconName::Terminal)
                     .size(IconSize::XSmall)
-                    .color(Color::Muted),
+                    .color(Color::Accent),
             )
             .when(count > 1, |this| {
                 this.child(
@@ -1303,7 +1349,7 @@ impl Render for Sidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = self.rows();
         let overlay = self.render_overlay(window, cx);
-        let menu_height = window.viewport_size().height * 0.75;
+        let window_height = window.viewport_size().height;
         v_flex()
             .size_full()
             .bg(color(style::SIDEBAR_BACKGROUND))
@@ -1320,11 +1366,11 @@ impl Render for Sidebar {
                                 .h(px(ROW_HEIGHT))
                                 .pr_1()
                                 .justify_end()
-                                .child(self.render_filter_button(None, cx))
+                                .child(self.render_filter_button(None, window_height, cx))
                                 .child(self.render_new_thread_button(
                                     EMPTY_SIDEBAR,
                                     None,
-                                    menu_height,
+                                    window_height * 0.75,
                                     cx,
                                 )),
                         )
@@ -1344,13 +1390,12 @@ impl Render for Sidebar {
                         },
                     )
                     .children(
-                        rows.into_iter()
-                            .enumerate()
-                            .map(|(index, row)| self.render_row(row, index == 0, menu_height, cx)),
+                        rows.into_iter().enumerate().map(|(index, row)| {
+                            self.render_row(row, index == 0, window_height, cx)
+                        }),
                     ),
             )
             .child(self.render_footer())
-            .children(self.render_filter_menu(window.viewport_size().height, cx))
             .when_some(self.thread_menu, |sidebar, menu| {
                 sidebar.child(deferred(
                     anchored()
@@ -1369,6 +1414,8 @@ impl Render for Sidebar {
             .on_action(cx.listener(|this, _: &::menu::Confirm, _, cx| {
                 if this.editing_tag() {
                     this.save_tag(cx);
+                } else if this.renaming_project() {
+                    this.confirm_project_rename(cx);
                 } else {
                     this.confirm_rename(cx);
                 }
@@ -1376,6 +1423,8 @@ impl Render for Sidebar {
             .on_action(cx.listener(|this, _: &::menu::Cancel, _, cx| {
                 if this.editing_tag() {
                     this.back_to_tags(cx);
+                } else if this.renaming_project() {
+                    this.cancel_project_rename(cx);
                 } else {
                     this.cancel_rename(cx);
                 }

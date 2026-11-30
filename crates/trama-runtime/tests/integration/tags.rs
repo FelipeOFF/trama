@@ -9,7 +9,7 @@ use crate::common;
 
 use common::anthropic::{message_end, message_start, text_block};
 use common::{Env, Reply, TestServer, finish, heard as until};
-use trama_core::{TagColor, ThreadId};
+use trama_core::{Purpose, TagColor, ThreadId};
 use trama_runtime::{InstanceEvent, Runtime, RuntimeError};
 
 fn answer(text: &str) -> Reply {
@@ -151,7 +151,7 @@ async fn a_name_must_be_given_and_belong_to_no_other_tag_in_any_case() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_color_shortcut_gives_the_first_tag_of_the_color_or_a_new_one_named_after_it() {
+async fn a_color_shortcut_keeps_its_own_tag_or_takes_the_one_named_after_the_color_or_makes_one() {
     let server = TestServer::start().await;
     let env = Env::new(&server).await;
     let thread = env
@@ -160,26 +160,39 @@ async fn a_color_shortcut_gives_the_first_tag_of_the_color_or_a_new_one_named_af
         .await
         .unwrap()
         .id;
-    let first = env
-        .runtime
+    // A tag of the color with another name is not the shortcut's, and the color's name is taken by
+    // a tag of another color: as the reference's `ensure_color_shortcut`, the shortcut makes
+    // "Orange 2".
+    env.runtime
         .create_tag("Orange one", TagColor::Orange)
         .await
         .unwrap();
     env.runtime
-        .create_tag("Orange two", TagColor::Orange)
+        .create_tag("Orange", TagColor::Purple)
         .await
         .unwrap();
-    env.runtime.create_tag("Pink", TagColor::Red).await.unwrap();
+    let pink = env
+        .runtime
+        .create_tag("Pink", TagColor::Pink)
+        .await
+        .unwrap();
     let mut events = env.runtime.subscribe();
 
     env.runtime
         .toggle_color_tag(thread, TagColor::Orange)
         .await
         .unwrap();
+    assert_eq!(names_of(&env.runtime, thread).await, ["Orange 2"]);
+    let made = env.runtime.thread_tags().await.unwrap().of(thread)[0];
     assert_eq!(
-        env.runtime.thread_tags().await.unwrap().of(thread),
-        [first.id]
+        env.runtime
+            .thread_tags()
+            .await
+            .unwrap()
+            .color_shortcut(TagColor::Orange),
+        Some(made)
     );
+    assert_eq!(events.try_recv().unwrap(), InstanceEvent::TagsChanged);
     assert_eq!(
         events.try_recv().unwrap(),
         InstanceEvent::ThreadChanged { thread }
@@ -194,17 +207,44 @@ async fn a_color_shortcut_gives_the_first_tag_of_the_color_or_a_new_one_named_af
         events.try_recv().unwrap(),
         InstanceEvent::ThreadChanged { thread }
     );
+    assert!(events.try_recv().is_err());
+
+    // The shortcut follows its tag by id, through a rename and a new color.
+    env.runtime
+        .update_tag(made, "Urgent", TagColor::Red)
+        .await
+        .unwrap();
+    env.runtime
+        .toggle_color_tag(thread, TagColor::Orange)
+        .await
+        .unwrap();
+    assert_eq!(names_of(&env.runtime, thread).await, ["Urgent"]);
+
+    // A tag named after the color, in the color, becomes the shortcut's.
     env.runtime
         .toggle_color_tag(thread, TagColor::Pink)
         .await
         .unwrap();
-    assert_eq!(names_of(&env.runtime, thread).await, ["Pink 2"]);
-    assert_eq!(events.try_recv().unwrap(), InstanceEvent::TagsChanged);
+    assert_eq!(names_of(&env.runtime, thread).await, ["Pink", "Urgent"]);
+    let tags = env.runtime.thread_tags().await.unwrap();
+    assert_eq!(tags.color_shortcut(TagColor::Pink), Some(pink.id));
+    assert_eq!(tags.tags.len(), 4);
+
+    // Deleting the shortcut's tag frees the color, which makes a tag again.
+    env.runtime.delete_tag(made).await.unwrap();
     assert_eq!(
-        events.try_recv().unwrap(),
-        InstanceEvent::ThreadChanged { thread }
+        env.runtime
+            .thread_tags()
+            .await
+            .unwrap()
+            .color_shortcut(TagColor::Orange),
+        None
     );
-    assert!(events.try_recv().is_err());
+    env.runtime
+        .toggle_color_tag(thread, TagColor::Orange)
+        .await
+        .unwrap();
+    assert_eq!(names_of(&env.runtime, thread).await, ["Pink", "Orange 2"]);
 
     assert!(
         env.runtime
@@ -382,6 +422,41 @@ async fn auto_tag_creates_a_tag_with_the_least_used_color_and_requires_a_convers
         Err(RuntimeError::TagsNotApplied { .. })
     ));
     assert_eq!(server.side_requests().len(), asked_before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_request_of_auto_tag_counts_in_the_usage_tables_under_its_own_purpose() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let thread = answered(&env, &server, "Fix the parser").await;
+    server.side_reply(side(&serde_json::json!({ "name": "Parser" })));
+
+    env.runtime.auto_tag_thread(thread).await.unwrap();
+
+    let db = env.other_connection();
+    let tagged: Vec<_> = db
+        .request_usage(thread)
+        .unwrap()
+        .into_iter()
+        .filter(|record| record.purpose == Purpose::AutoTag)
+        .collect();
+    assert_eq!(tagged.len(), 1);
+    assert_eq!((tagged[0].usage.input, tagged[0].usage.output), (40, 30));
+    let days: Vec<_> = db
+        .daily_usage()
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.purpose == Purpose::AutoTag)
+        .collect();
+    assert_eq!(days.len(), 1);
+    assert_eq!(days[0].request_count, 1);
+    assert!(
+        db.request_usage(thread)
+            .unwrap()
+            .iter()
+            .all(|record| record.purpose != Purpose::CompactionSummary),
+        "the tag's request is not a summary"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

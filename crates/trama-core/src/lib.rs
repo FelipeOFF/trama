@@ -4,6 +4,7 @@
 //! ambiente é o relógio do sistema, isolado atrás de [`Clock`] para os testes poderem trocá-lo.
 
 pub mod cache;
+pub mod comment;
 pub mod compaction;
 pub mod environment;
 pub mod evolution;
@@ -32,7 +33,11 @@ pub mod workspace;
 pub use cache::{
     CacheBaseline, CacheBaselineKind, CacheEvent, CacheEventKind, CacheHistory, CacheParameter,
     CacheParameters, CachePrint, CacheReason, CacheRelationship, CacheRequest, MessageChange,
-    NamedHash,
+    NamedHash, PromptStructure,
+};
+pub use comment::{
+    AGENT_AUTHOR, CommentEntry, CommentGroup, CommentReply, CommentThread, Comments,
+    comment_threads, with_live_replies,
 };
 pub use compaction::{
     Compaction, CompactionContent, CompactionMethod, NativeCompaction, RemovedCall, TruncatedCall,
@@ -43,8 +48,9 @@ pub use highlight::{Highlight, highlight_note};
 pub use hook_notice::{HookNotice, HookNoticeKind};
 pub use hooks::{HookEvent, StopFailureError, TurnEndHook, UnknownHookEvent};
 pub use ids::{
-    CheckoutId, CompactionId, DatabaseId, FileId, HighlightId, IdError, LeaseOwnerId, MessageId,
-    QueuedId, RepositoryId, RunnerId, TagId, ThreadId, TimelineId, TreeId, TurnId, WorkspaceId,
+    CheckoutId, CommentId, CompactionId, DatabaseId, FileId, HighlightId, IdError, LeaseOwnerId,
+    MessageId, QueuedId, RepositoryId, RunnerId, TagId, ThreadId, TimelineId, TreeId, TurnId,
+    WorkspaceId,
 };
 pub use land::{LandOutcome, LandReport, LandResult};
 pub use machine::{LoadLevel, MachineLoad, MachineResource, ResourceLoad};

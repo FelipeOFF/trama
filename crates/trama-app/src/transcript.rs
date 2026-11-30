@@ -7,17 +7,25 @@
 //! events of the live turn. [`entries`] groups them, and [`Document`] lays the entries out as the
 //! text of the read-only part of the transcript, with the lines the view swaps for blocks.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 
-use trama_core::external::{ExternalBlock, ExternalContent, MessageKind, ToolKind};
-use trama_core::{ContentBlock, LandOutcome, LandReport, Message, MessageId, Reasoning, Role};
+use trama_core::comment::without_replies;
+use trama_core::external::{
+    ExternalBlock, ExternalContent, MessageKind, SessionId, SessionState, ToolKind,
+};
+use trama_core::{
+    Comments, ContentBlock, LandOutcome, LandReport, Message, MessageId, Reasoning, Role, TurnState,
+};
+pub(crate) use trama_runtime::is_context_notice as is_notice;
 
 /// One piece of a turn, in the order it happened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Piece {
     /// A message of the person.
     User(String),
+    /// The comments a message of the person delivered (#177).
+    Comments(Comments),
     /// Sets the persisted message for the pieces that follow.
     MessageBoundary(MessageId),
     /// A prompt of the person that opened its turn, which the person can edit in place (L17).
@@ -32,15 +40,107 @@ pub enum Piece {
         name: String,
         title: String,
     },
-    /// What a tool call gave back.
+    /// What a tool call gave back, and how long it ran when the turn recorded it (#137).
     Output {
         id: String,
         content: String,
         failed: bool,
+        duration_ms: Option<u64>,
     },
     /// The `<land-result>` of a land thread the Merge button opened (#153).
     Land(LandReport),
+    /// What the agent that started a subagent sent it (#169), shown only in the subagent's thread.
+    Delegated {
+        text: String,
+        recipient: Option<SessionId>,
+    },
+    /// A subagent the agent started in the turn (#169), as the reference's `subagent-activity`.
+    Subagent(SubagentCard),
+    /// A `<terminal-notification>` the agent received (#175): what the transcript says of it, as
+    /// the reference's "Background terminal exited with code 0: npm test".
+    TerminalUpdate { id: String, summary: String },
 }
+
+/// A subagent of the turn (#169): its session, its title and its state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubagentCard {
+    pub session: SessionId,
+    pub title: String,
+    pub state: SubagentState,
+}
+
+/// The state a subagent's card shows, as the reference's "Queued", "Running", "Failed" and
+/// "Stopped"; one that finished its work shows none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubagentState {
+    Queued,
+    Running,
+    Done,
+    Failed,
+    Stopped,
+}
+
+impl SubagentState {
+    pub const fn label(self) -> Option<&'static str> {
+        match self {
+            Self::Queued => Some("Queued"),
+            Self::Running => Some("Running"),
+            Self::Failed => Some("Failed"),
+            Self::Stopped => Some("Stopped"),
+            Self::Done => None,
+        }
+    }
+
+    /// The name in the card's debug selector.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Running => "running",
+            Self::Done => "done",
+            Self::Failed => "failed",
+            Self::Stopped => "stopped",
+        }
+    }
+
+    /// The session state the card was read with, before the turn settles it.
+    pub const fn session(self) -> Option<SessionState> {
+        match self {
+            Self::Queued => None,
+            Self::Running => Some(SessionState::Running),
+            Self::Done => Some(SessionState::Idle),
+            Self::Stopped => Some(SessionState::Stopped),
+            Self::Failed => Some(SessionState::Failed),
+        }
+    }
+
+    /// Whether "Stop Subagent" can stop it.
+    pub const fn stoppable(self) -> bool {
+        matches!(self, Self::Queued | Self::Running)
+    }
+}
+
+/// The state of a subagent's card, from what its session reported and the turn's state.
+///
+/// A turn that ended without its subagent done left it stopped, or failed with it.
+pub const fn card_state(session: Option<SessionState>, turn: &TurnState) -> SubagentState {
+    match session {
+        Some(SessionState::Idle) => return SubagentState::Done,
+        Some(SessionState::Stopped) => return SubagentState::Stopped,
+        Some(SessionState::Failed) => return SubagentState::Failed,
+        _ => {}
+    }
+    match turn {
+        TurnState::Failed { .. } => SubagentState::Failed,
+        state if state.is_final() => SubagentState::Stopped,
+        _ => match session {
+            Some(SessionState::Running | SessionState::RequiresAction) => SubagentState::Running,
+            _ => SubagentState::Queued,
+        },
+    }
+}
+
+/// What a subagent with no title is called.
+pub const UNTITLED_SUBAGENT: &str = "Subagent";
 
 /// The pieces of the recorded messages of one turn. The notices the runtime adds for the agent,
 /// such as the `<checkout-path>` block, are left out.
@@ -109,11 +209,23 @@ pub(crate) fn content_pieces(
         .iter()
         .enumerate()
         .filter_map(move |(index, block)| match (role, block) {
+            (Role::User, ContentBlock::Text { text })
+                if let Some(summary) = trama_runtime::terminal_update(text) =>
+            {
+                let message = message.map_or_else(String::new, |message| message.to_string());
+                Some(Piece::TerminalUpdate {
+                    id: format!("terminal-update-{message}-{index}"),
+                    summary,
+                })
+            }
             (Role::User, ContentBlock::Text { text }) if !is_notice(text) => {
                 Some(Piece::User(text.clone()))
             }
             (Role::User, ContentBlock::Image(image)) => {
                 Some(Piece::User(crate::composer::image_line(&image.asset)))
+            }
+            (Role::User, ContentBlock::Comments(comments)) => {
+                Some(Piece::Comments(comments.clone()))
             }
             (Role::User, ContentBlock::Attachment(attachment)) => {
                 let id = crate::composer::recorded_attachment_id(message?, index);
@@ -141,31 +253,53 @@ pub(crate) fn content_pieces(
                 id: tool_use_id.clone(),
                 content: content.clone(),
                 failed: *is_error,
+                duration_ms: None,
             }),
             (Role::Assistant, ContentBlock::External(block)) => external_piece(block),
             _ => None,
         })
 }
 
+fn external_text(content: &[ExternalContent]) -> String {
+    content
+        .iter()
+        .filter_map(|content| match content {
+            ExternalContent::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
 fn external_piece(block: &ExternalBlock) -> Option<Piece> {
     match block {
         ExternalBlock::Message(message) => {
-            let text = message
-                .content
-                .iter()
-                .filter_map(|content| match content {
-                    ExternalContent::Text { text } => Some(text.as_str()),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-                .join("\n\n");
+            let text = external_text(&message.content);
             match message.kind {
                 MessageKind::Agent => Some(Piece::Text(text)),
                 MessageKind::Thought => Some(Piece::Thinking(text)),
-                // The prompt is already recorded in the turn.
-                MessageKind::User => None,
+                // A thread's prompt is already recorded in its turn; a subagent's came from the
+                // agent that started it (#169).
+                MessageKind::User => Some(Piece::Delegated {
+                    text,
+                    recipient: None,
+                }),
             }
         }
+        // The other session's message: in a subagent's thread, what its parent sent it (#169).
+        ExternalBlock::SessionMessage(message) => Some(Piece::Delegated {
+            text: external_text(&message.content),
+            recipient: message.recipient_session_id.clone(),
+        }),
+        ExternalBlock::Subagent(subagent) => Some(Piece::Subagent(SubagentCard {
+            session: subagent.session_id.clone(),
+            title: subagent
+                .title
+                .clone()
+                .unwrap_or_else(|| UNTITLED_SUBAGENT.to_owned()),
+            // The store settles the state with the turn's (`card_state`).
+            state: card_state(subagent.state, &TurnState::Streaming),
+        })),
         ExternalBlock::ToolCall(call) => {
             let name = match call.kind {
                 ToolKind::Execute => "terminal",
@@ -183,29 +317,6 @@ fn external_piece(block: &ExternalBlock) -> Option<Piece> {
         }
         _ => None,
     }
-}
-
-/// Whether a text is a notice for the agent: one `<tag>…</tag>` element, as the state blocks.
-pub(crate) fn is_notice(text: &str) -> bool {
-    let text = text.trim();
-    let Some(tag) = text
-        .strip_prefix('<')
-        .and_then(|rest| rest.split_once('>'))
-        .map(|(tag, _)| tag)
-    else {
-        return false;
-    };
-    matches!(
-        tag,
-        "checkout-path"
-            | "checkout-threads"
-            | "external-edits"
-            | "isolated-checkout"
-            | "checkout-merge"
-            | "execution-environment"
-            | "machine-load"
-            | "system-reminder"
-    ) && text.ends_with(&format!("</{tag}>"))
 }
 
 fn thinking_text(reasoning: &Reasoning) -> String {
@@ -234,6 +345,8 @@ pub enum ActionKind {
     Edit,
     Search,
     List,
+    /// A `<terminal-notification>` the agent received (#175).
+    TerminalUpdate,
     Other,
 }
 
@@ -257,6 +370,7 @@ impl ActionKind {
             Self::Edit => ("edited", "a file", "files"),
             Self::Search => ("searched", "once", "times"),
             Self::List => ("listed", "a directory", "directories"),
+            Self::TerminalUpdate => ("received", "a terminal update", "terminal updates"),
             Self::Other => ("used", "a tool", "tools"),
         }
     }
@@ -273,6 +387,8 @@ pub struct Action {
     /// What it gave back, once it ended.
     pub output: Option<String>,
     pub failed: bool,
+    /// How long it ran, in milliseconds, once the turn recorded it (#137).
+    pub duration_ms: Option<u64>,
 }
 
 /// One entry of the transcript.
@@ -299,14 +415,32 @@ pub enum Entry {
     },
     /// The result of a land thread (#153).
     Land(LandReport),
+    /// The comments a message of the person delivered (#177), as the reference's "1 comment",
+    /// which opens on a click. The person's avatar sits beside it when the message has no text.
+    Comments {
+        key: String,
+        comments: Comments,
+        avatar: bool,
+    },
+    /// What the agent that started the subagent sent it (#169).
+    Delegated(String),
+    /// A subagent of the turn (#169).
+    Subagent(SubagentCard),
 }
 
 impl Entry {
     /// The key that keeps whether the person opened the entry; prose and messages have none.
     pub fn key(&self) -> Option<&str> {
         match self {
-            Self::Thinking { key, .. } | Self::Actions { key, .. } => Some(key),
-            Self::User(_) | Self::Prompt { .. } | Self::Prose(_) | Self::Land(_) => None,
+            Self::Thinking { key, .. } | Self::Actions { key, .. } | Self::Comments { key, .. } => {
+                Some(key)
+            }
+            Self::User(_)
+            | Self::Prompt { .. }
+            | Self::Prose(_)
+            | Self::Land(_)
+            | Self::Delegated(_)
+            | Self::Subagent(_) => None,
         }
     }
 }
@@ -324,8 +458,8 @@ type LocatedEntry = (Entry, Option<MessageId>);
 
 pub(crate) fn located_entries(turns: &[Vec<Piece>]) -> Vec<LocatedEntry> {
     let mut entries = Vec::new();
+    let mut run = Run::default();
     for (turn, pieces) in turns.iter().enumerate() {
-        let mut run = Run::default();
         let mut groups = 0;
         let mut message = None;
         for piece in pieces {
@@ -333,8 +467,18 @@ pub(crate) fn located_entries(turns: &[Vec<Piece>]) -> Vec<LocatedEntry> {
                 message = Some(*id);
                 continue;
             }
-            if let Some(entry) = run.piece(piece, message, &mut entries) {
+            if let Some(mut entry) = run.piece(piece, message, &mut entries) {
                 run.flush(turn, &mut groups, &mut entries);
+                if let Entry::Comments { key, avatar, .. } = &mut entry {
+                    *key = message.map_or_else(
+                        || format!("comments-{turn}"),
+                        |message| format!("comments-{message}"),
+                    );
+                    *avatar = !matches!(
+                        entries.last(),
+                        Some((Entry::User(_) | Entry::Prompt { .. }, shown)) if *shown == message
+                    );
+                }
                 entries.push((entry, message));
             }
         }
@@ -343,27 +487,81 @@ pub(crate) fn located_entries(turns: &[Vec<Piece>]) -> Vec<LocatedEntry> {
     entries
 }
 
+/// What a tool call gave back, for the action of its call.
+struct Ended<'a> {
+    id: &'a str,
+    content: &'a str,
+    failed: bool,
+    duration_ms: Option<u64>,
+}
+
+impl Ended<'_> {
+    fn apply(&self, action: &mut Action) {
+        action.output = Some(self.content.to_owned());
+        action.failed = self.failed;
+        action.duration_ms = self.duration_ms;
+    }
+}
+
 fn attach_output(
     run: &mut Run,
     entries: &mut [LocatedEntry],
-    id: &str,
-    content: &str,
-    failed: bool,
+    ended: &Ended<'_>,
     message: Option<MessageId>,
 ) {
-    if let Some(action) = run.actions.iter_mut().find(|action| action.id == id) {
-        action.output = Some(content.to_owned());
-        action.failed = failed;
+    let action = if let Some(action) = run.actions.iter_mut().find(|action| action.id == ended.id) {
         run.message = message;
-    } else if let Some((Entry::Actions { actions, .. }, _)) = entries
-        .iter_mut()
-        .rev()
-        .find(|(entry, _)| matches!(entry, Entry::Actions { .. }))
-        && let Some(action) = actions.iter_mut().find(|action| action.id == id)
+        Some(action)
+    } else {
+        entries
+            .iter_mut()
+            .rev()
+            .find_map(|(entry, _)| match entry {
+                Entry::Actions { actions, .. } => Some(actions),
+                _ => None,
+            })
+            .and_then(|actions| actions.iter_mut().find(|action| action.id == ended.id))
+    };
+    let Some(action) = action else { return };
+    ended.apply(action);
+    if action.kind == ActionKind::Command
+        && let Some(handle) = retained_handle(ended.content)
     {
-        action.output = Some(content.to_owned());
-        action.failed = failed;
+        run.terminal_outputs.insert(handle.to_owned());
     }
+    if action.tool == READ_TOOL_OUTPUT
+        && let Some(title) = page_title(ended.content, &run.terminal_outputs)
+    {
+        action.title = title;
+    }
+}
+
+/// The tool that reads a page of a retained output.
+const READ_TOOL_OUTPUT: &str = "read_tool_output";
+
+/// What a page read shows, as the reference's "terminal output — Page 1 of 6" (#175): whose
+/// output it is, a terminal's or another tool's, and which page of how many, from the note of
+/// its result; `None` for a result without the note.
+fn page_title(content: &str, terminal_outputs: &HashSet<String>) -> Option<String> {
+    let note = content.lines().last()?.strip_prefix("[Page ")?;
+    let (page, rest) = note.split_once(" of ")?;
+    let (pages, rest) = rest.split_once(" of `")?;
+    let handle = rest.split_once('`')?.0;
+    let whose = if terminal_outputs.contains(handle) {
+        "terminal"
+    } else {
+        "tool"
+    };
+    Some(format!("{whose} output — Page {page} of {pages}"))
+}
+
+fn retained_handle(content: &str) -> Option<&str> {
+    content
+        .lines()
+        .last()?
+        .strip_prefix("[This output is too long for one result, so it was retained as `")?
+        .split_once('`')
+        .map(|(handle, _)| handle)
 }
 
 #[derive(Default)]
@@ -371,6 +569,7 @@ struct Run {
     thinking: Vec<String>,
     actions: Vec<Action>,
     message: Option<MessageId>,
+    terminal_outputs: HashSet<String>,
 }
 
 impl Run {
@@ -388,10 +587,32 @@ impl Run {
                     message: *message,
                 });
             }
-            Piece::Text(text) if !text.trim().is_empty() => {
-                return Some(Entry::Prose(text.trim().to_owned()));
+            Piece::Text(text) => {
+                let visible = without_replies(text);
+                let visible = visible.trim();
+                return (!visible.is_empty()).then(|| Entry::Prose(visible.to_owned()));
+            }
+            Piece::Comments(comments) => {
+                return Some(Entry::Comments {
+                    key: String::new(),
+                    comments: comments.clone(),
+                    avatar: true,
+                });
             }
             Piece::Land(report) => return Some(Entry::Land(report.clone())),
+            Piece::Delegated { text, .. } if !text.trim().is_empty() => {
+                return Some(Entry::Delegated(text.trim().to_owned()));
+            }
+            Piece::Subagent(card) => return Some(Entry::Subagent(card.clone())),
+            Piece::TerminalUpdate { id, summary } => self.actions.push(Action {
+                id: id.clone(),
+                kind: ActionKind::TerminalUpdate,
+                tool: "terminal".to_owned(),
+                title: summary.clone(),
+                output: None,
+                failed: false,
+                duration_ms: None,
+            }),
             Piece::Thinking(text) => self.thinking.push(text.clone()),
             Piece::Tool { id, name, title } => self.actions.push(Action {
                 id: id.clone(),
@@ -400,16 +621,24 @@ impl Run {
                 title: title.clone(),
                 output: None,
                 failed: false,
+                duration_ms: None,
             }),
             Piece::Output {
                 id,
                 content,
                 failed,
+                duration_ms,
             } => {
-                attach_output(self, entries, id, content, *failed, message);
+                let ended = Ended {
+                    id,
+                    content,
+                    failed: *failed,
+                    duration_ms: *duration_ms,
+                };
+                attach_output(self, entries, &ended, message);
                 return None;
             }
-            Piece::Text(_) | Piece::MessageBoundary(_) => return None,
+            Piece::Delegated { .. } | Piece::MessageBoundary(_) => return None,
         }
         self.message = message;
         None
@@ -477,6 +706,46 @@ fn capitalized(text: &str) -> String {
     })
 }
 
+/// The pieces with how long each tool call ran, from the times the turn recorded (#137).
+#[must_use]
+pub fn with_durations(mut pieces: Vec<Piece>, durations: &BTreeMap<String, u64>) -> Vec<Piece> {
+    for piece in &mut pieces {
+        if let Piece::Output {
+            id, duration_ms, ..
+        } = piece
+            && let Some(&ran) = durations.get(id.as_str())
+        {
+            *duration_ms = Some(ran);
+        }
+    }
+    pieces
+}
+
+/// How long a command ran, as the reference's terminal card shows it: "18ms" under a second,
+/// then "5s", "2m 5s", "1h 3m" and "2d 4h", leaving out a zero second part.
+pub fn duration_label(duration_ms: u64) -> String {
+    let seconds = duration_ms / 1000;
+    let (minutes, hours, days) = (seconds / 60, seconds / 3600, seconds / 86_400);
+    let pair = |whole: u64, unit: &str, part: u64, part_unit: &str| {
+        if part == 0 {
+            format!("{whole}{unit}")
+        } else {
+            format!("{whole}{unit} {part}{part_unit}")
+        }
+    };
+    if seconds == 0 {
+        format!("{duration_ms}ms")
+    } else if seconds < 60 {
+        format!("{seconds}s")
+    } else if seconds < 3600 {
+        pair(minutes, "m", seconds % 60, "s")
+    } else if seconds < 86_400 {
+        pair(hours, "h", minutes % 60, "m")
+    } else {
+        pair(days, "d", hours % 24, "h")
+    }
+}
+
 /// The label of thinking alone.
 pub const THINKING: &str = "Thinking";
 /// The label of the queue's section.
@@ -499,7 +768,7 @@ pub struct Placed {
 /// A block of the transcript's own, in place of a line of the document.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Block {
-    /// The person's avatar, above the first line of a message.
+    /// The person's avatar, beside the first line of a message.
     Avatar,
     /// The folded or open line of thinking or of a group of actions, which toggles on a click.
     Fold {
@@ -517,13 +786,25 @@ pub enum Block {
     Request(crate::attention::RequestCard),
     /// The result a land thread sent back (#153).
     Land(LandReport),
+    /// The icon of the agent that started the subagent, beside the first line of what it sent
+    /// (#169).
+    AgentAvatar,
+    /// The card of a subagent (#169).
+    Subagent(SubagentCard),
+    /// The comments of a message of the person (#177): "N comments", and when open, each
+    /// comment's quote and text.
+    Comments {
+        key: String,
+        comments: Comments,
+        open: bool,
+    },
 }
 
 impl Block {
-    /// How many rows the block takes.
+    /// How many rows the block takes; the avatar takes none, as it draws beside its line.
     pub fn rows(&self) -> u32 {
         match self {
-            Self::Avatar => 2,
+            Self::Avatar | Self::AgentAvatar => 0,
             Self::Action(action) if action.kind == ActionKind::Command => {
                 let output = action
                     .output
@@ -531,8 +812,26 @@ impl Block {
                     .map_or(0, |output| output.lines().count().min(OUTPUT_LINES));
                 u32::try_from(output).unwrap_or(0) + 2
             }
-            Self::Fold { .. } | Self::Action(_) | Self::Land(_) => 1,
+            Self::Fold { .. } | Self::Action(_) | Self::Land(_) | Self::Subagent(_) => 1,
             Self::Queue(messages) => u32::try_from(messages.len()).unwrap_or(0) + 1,
+            Self::Comments { comments, open, .. } => {
+                let shown = if *open {
+                    comments
+                        .groups
+                        .iter()
+                        .map(|group| {
+                            2 + group
+                                .comments
+                                .iter()
+                                .map(|entry| crate::thread_view::comment_text_rows(&entry.text))
+                                .sum::<usize>()
+                        })
+                        .sum::<usize>()
+                } else {
+                    0
+                };
+                u32::try_from(1 + shown).unwrap_or(u32::MAX)
+            }
             Self::Request(card) => {
                 let form_rows = card.form.as_ref().map_or(0, |fields| {
                     1 + fields
@@ -547,9 +846,9 @@ impl Block {
         }
     }
 
-    /// Whether the block takes the line's place; the avatar sits above it.
+    /// Whether the block takes the line's place; the avatar sits beside it.
     pub const fn replaces(&self) -> bool {
-        !matches!(self, Self::Avatar)
+        !matches!(self, Self::Avatar | Self::AgentAvatar)
     }
 }
 
@@ -572,6 +871,8 @@ pub struct Document {
     pub muted: Vec<Range<usize>>,
     /// The prompts the person can edit, in order.
     pub prompts: Vec<EditablePrompt>,
+    /// Every message of the person, in order, for the rail of the transcript (#137).
+    pub person: Vec<Range<usize>>,
     /// The end of each rendered entry and the persisted message it represents.
     message_ends: Vec<(usize, Option<MessageId>)>,
 }
@@ -617,12 +918,20 @@ impl Document {
     ) -> Self {
         let mut document = Self::default();
         let last = entries.len().checked_sub(1);
+        let mut last_rail_message = None;
         for (index, (entry, message)) in entries.enumerate() {
             let trailing = Some(index) == last && matches!(entry, Entry::Actions { .. });
             let open = entry
                 .key()
                 .is_some_and(|key| toggled.get(key).copied().unwrap_or(trailing));
+            let markers = document.person.len();
             document.entry(entry, open);
+            if document.person.len() != markers {
+                if message.is_some() && last_rail_message == message {
+                    document.person.truncate(markers);
+                }
+                last_rail_message = message;
+            }
             document.message_ends.push((document.text.len(), message));
         }
         for card in requests {
@@ -646,6 +955,15 @@ impl Document {
         self.message_ends
             .get(entry)
             .and_then(|(_, message)| *message)
+    }
+
+    /// The displayed content of the message under the caret, excluding its leading separator.
+    pub(crate) fn message_content_at(&self, caret: usize) -> Option<Range<usize>> {
+        let mut range = self.message_range(self.message_at(caret)?)?;
+        if range.start > 0 {
+            range.start += "\n\n".len();
+        }
+        (range.start <= caret && caret <= range.end).then_some(range)
     }
 
     /// Anchors a selection wholly inside one recorded message, in its fully expanded text.
@@ -730,6 +1048,16 @@ impl Document {
         Some(start..self.message_ends[last].0)
     }
 
+    /// The subagent whose card is on the line that holds the offset (#169).
+    pub fn subagent_at(&self, offset: usize) -> Option<&SubagentCard> {
+        self.blocks.iter().find_map(|placed| match &placed.block {
+            Block::Subagent(card) if placed.line.start <= offset && offset <= placed.line.end => {
+                Some(card)
+            }
+            _ => None,
+        })
+    }
+
     /// The editable prompt whose text holds the offset, its end included.
     pub fn prompt_at(&self, offset: usize) -> Option<&EditablePrompt> {
         self.prompts
@@ -769,6 +1097,7 @@ impl Document {
                 .collect(),
             markdown: self.markdown.iter().map(moved).collect(),
             muted: self.muted.iter().map(moved).collect(),
+            person: self.person.iter().map(moved).collect(),
             message_ends: self
                 .message_ends
                 .iter()
@@ -814,6 +1143,12 @@ impl Document {
             Entry::Land(report) => {
                 self.placed_line(&land_line(report), Block::Land(report.clone()));
             }
+            Entry::Delegated(_) | Entry::Subagent(_) => self.subagent_entry(entry),
+            Entry::Comments {
+                key,
+                comments,
+                avatar,
+            } => self.comments(key, comments, *avatar, open),
             Entry::Thinking { key, text } => {
                 let hidden_bytes = usize::from(!open && !text.is_empty()) * (1 + text.trim().len());
                 self.fold(key, THINKING, open, hidden_bytes);
@@ -826,38 +1161,107 @@ impl Document {
                 summary,
                 actions,
                 thinking,
-            } => {
-                let hidden_bytes = if open {
-                    0
-                } else {
-                    thinking
-                        .iter()
-                        .map(|text| text.trim())
-                        .filter(|text| !text.is_empty())
-                        .map(|text| 1 + text.len())
-                        .sum::<usize>()
-                        + actions
-                            .iter()
-                            .map(|action| 1 + one_line(&action.title).len())
-                            .sum::<usize>()
-                };
-                self.fold(key, summary, open, hidden_bytes);
-                if open {
-                    for text in thinking.iter().filter(|text| !text.trim().is_empty()) {
-                        self.muted_lines(text);
-                    }
-                    for action in actions {
-                        self.text.push('\n');
-                        self.line(&one_line(&action.title), Block::Action(action.clone()));
-                    }
-                }
+            } => self.actions(key, summary, actions, thinking, open),
+        }
+    }
+
+    /// A group of actions: its fold, and when open, its thinking muted and a line per action.
+    fn actions(
+        &mut self,
+        key: &str,
+        summary: &str,
+        actions: &[Action],
+        thinking: &[String],
+        open: bool,
+    ) {
+        let hidden_bytes = if open {
+            0
+        } else {
+            thinking
+                .iter()
+                .map(|text| text.trim())
+                .filter(|text| !text.is_empty())
+                .map(|text| 1 + text.len())
+                .sum::<usize>()
+                + actions
+                    .iter()
+                    .map(|action| 1 + one_line(&action.title).len())
+                    .sum::<usize>()
+        };
+        self.fold(key, summary, open, hidden_bytes);
+        if open {
+            for text in thinking.iter().filter(|text| !text.trim().is_empty()) {
+                self.muted_lines(text);
+            }
+            for action in actions {
+                self.text.push('\n');
+                self.line(&one_line(&action.title), Block::Action(action.clone()));
             }
         }
     }
 
-    /// A message of the person, with her avatar above it.
+    /// What a subagent's parent sent it and the cards of the subagents (#169).
+    fn subagent_entry(&mut self, entry: &Entry) {
+        match entry {
+            Entry::Delegated(text) => self.delegated(text),
+            Entry::Subagent(card) => self.subagent_card(card),
+            _ => {}
+        }
+    }
+
+    /// What a subagent's parent sent it, with the agent's icon beside its first line (#169).
+    fn delegated(&mut self, text: &str) {
+        let start = self.markdown_line(text);
+        self.blocks.push(Placed {
+            line: start..start,
+            block: Block::AgentAvatar,
+        });
+    }
+
+    /// A subagent's card (#169). The cards of the subagents a turn started stack with no blank
+    /// line between.
+    fn subagent_card(&mut self, card: &SubagentCard) {
+        let stacked = matches!(
+            self.blocks.last(),
+            Some(Placed {
+                block: Block::Subagent(_),
+                line,
+            }) if line.end == self.text.len()
+        );
+        let block = Block::Subagent(card.clone());
+        if stacked {
+            self.text.push('\n');
+            self.line(&one_line(&card.title), block);
+        } else {
+            self.placed_line(&one_line(&card.title), block);
+        }
+    }
+
+    /// The line of a message's comments (#177), with the person's avatar beside it when the
+    /// message has no text of its own.
+    fn comments(&mut self, key: &str, comments: &Comments, avatar: bool, open: bool) {
+        self.placed_line(
+            &comments.label(),
+            Block::Comments {
+                key: key.to_owned(),
+                comments: comments.clone(),
+                open,
+            },
+        );
+        if avatar {
+            let start = self.text.len() - comments.label().len();
+            self.person.push(start..self.text.len());
+            self.blocks.push(Placed {
+                line: start..start,
+                block: Block::Avatar,
+            });
+        }
+    }
+
+    /// A message of the person, with her avatar beside its first line.
     fn user_line(&mut self, text: &str) -> usize {
         let start = self.markdown_line(text);
+        self.person.push(start..self.text.len());
         self.blocks.push(Placed {
             line: start..start,
             block: Block::Avatar,

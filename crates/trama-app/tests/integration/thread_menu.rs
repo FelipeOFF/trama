@@ -28,7 +28,11 @@ fn open_row_menu(cx: &mut VisualTestContext, selector: String) {
     let at = bounds(cx, selector).center();
     cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
     cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
-    until(cx, |cx| shows(cx, "sidebar-thread-menu".to_owned()));
+    // A subagent's row has the reference's own menu (#169).
+    until(cx, |cx| {
+        shows(cx, "sidebar-thread-menu".to_owned())
+            || shows(cx, "attached-subagent-context-menu".to_owned())
+    });
 }
 
 /// Clicks the element with the selector, once the window shows it.
@@ -597,7 +601,7 @@ fn a_refused_change_says_why_in_a_notice(cx: &mut gpui::TestAppContext) {
     assert!(matches!(
         dialog(&window, cx),
         Some(Dialog::Notice { title, message })
-            if title == "Could not regenerate the title" && message.contains("no conversation")
+            if title == "Could not regenerate the title" && message.contains("não tem conversa")
     ));
     click(cx, "dialog-cancel");
     until(cx, |cx| !shows(cx, "thread-notice".to_owned()));

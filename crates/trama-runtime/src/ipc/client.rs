@@ -20,8 +20,9 @@ use trama_remote_protocol::{Error, JSONRPC, Request, Response};
 
 use super::Remote;
 use super::wire::{
-    self, Answer, Answered, Cancel, ClosedNote, EndedNote, ErrorKind, EventNote, Initialize, Last,
-    Send, SentWire, Start, Started, ThreadStarted, WireError, WireEvent, WorkspaceNotes, method,
+    self, Answer, AnswerResult, Answered, Cancel, ClosedNote, EndedNote, ErrorKind, EventNote,
+    Initialize, Last, PublishedNote, Send, SentWire, Start, Started, ThreadStarted,
+    UnpublishedNote, WireError, WireEvent, WorkspaceNotes, method,
 };
 use crate::{Instance, Prompt, RuntimeError, Sent, TurnCancellation, TurnHandle, TurnOutcome};
 
@@ -46,6 +47,8 @@ struct State {
     calls: HashMap<u64, oneshot::Sender<Result<Value, Error>>>,
     /// What came for each handle, by its first turn, until its reader takes it.
     handles: HashMap<TurnId, Slot>,
+    /// Where the app's answers to the requests this process published go (#138).
+    published: Option<mpsc::UnboundedSender<Answered>>,
 }
 
 #[derive(Debug)]
@@ -94,6 +97,7 @@ impl State {
     fn close(&mut self) {
         self.closed = true;
         self.calls.clear();
+        self.published = None;
         for slot in self.handles.values_mut() {
             // A response may have reached its caller before it took the buffered events.
             slot.sender.take();
@@ -149,7 +153,12 @@ impl Client {
     fn over(stream: UnixStream) -> Self {
         let (read, mut write) = stream.into_split();
         let (out, mut lines) = mpsc::unbounded_channel::<String>();
+        let closed = CancellationToken::new();
+        let close_reader = closed.clone().drop_guard();
         tokio::spawn(async move {
+            // When the client gives up on an unresponsive app, the writer's last sender
+            // goes away. The reader must release its half even if the app never sends EOF.
+            let _close_reader = close_reader;
             while let Some(mut line) = lines.recv().await {
                 line.push('\n');
                 if write.write_all(line.as_bytes()).await.is_err() {
@@ -158,7 +167,14 @@ impl Client {
             }
         });
         let state = Arc::new(Mutex::new(State::default()));
-        tokio::spawn(read_lines(Arc::clone(&state), read));
+        let reading = Arc::clone(&state);
+        tokio::spawn(async move {
+            tokio::select! {
+                () = closed.cancelled() => {},
+                () = read_lines(&reading, read) => {},
+            }
+            lock(&reading).close();
+        });
         let (answers, mut answered) = mpsc::unbounded_channel::<(u64, Answer)>();
         let to_app = out.clone();
         tokio::spawn(async move {
@@ -257,6 +273,35 @@ impl Client {
         }
     }
 
+    /// The app's answers to the requests this process publishes, until the connection ends
+    /// (#138).
+    pub(crate) fn published_answers(&self) -> mpsc::UnboundedReceiver<Answered> {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        let mut state = lock(&self.state);
+        if !state.closed {
+            state.published = Some(sender);
+        }
+        receiver
+    }
+
+    /// Tells the app a request that waits for the person here.
+    pub(crate) fn publish(&self, note: &PublishedNote) {
+        notify(&self.out, method::REQUEST_PUBLISH, note);
+    }
+
+    /// Tells the app that a request it was told no longer waits.
+    pub(crate) fn unpublish(&self, key: u64) {
+        notify(
+            &self.out,
+            method::REQUEST_UNPUBLISH,
+            &UnpublishedNote { key },
+        );
+    }
+
+    pub(crate) fn published_result(&self, result: &AnswerResult) {
+        notify(&self.out, method::PUBLISHED_ANSWER_RESULT, result);
+    }
+
     /// The handle of a turn the app started for the client: its events come from the app, and
     /// cancelling it asks the app to cancel.
     fn handle(&self, started: Started) -> TurnHandle {
@@ -330,7 +375,7 @@ fn invalid(error: serde_json::Error) -> RuntimeError {
 
 /// Reads what the app sends, until it closes the connection: then every call and handle that
 /// waits hears that the app is gone.
-async fn read_lines(state: Arc<Mutex<State>>, read: OwnedReadHalf) {
+async fn read_lines(state: &Mutex<State>, read: OwnedReadHalf) {
     let mut lines = BufReader::new(read).lines();
     while let Ok(Some(line)) = lines.next_line().await {
         let Ok(value) = serde_json::from_str::<Value>(&line) else {
@@ -338,12 +383,12 @@ async fn read_lines(state: Arc<Mutex<State>>, read: OwnedReadHalf) {
             continue;
         };
         if value.get("method").is_some() {
-            heard(&mut lock(&state), value);
+            heard(&mut lock(state), value);
         } else if let Ok(response) = serde_json::from_value::<Response>(value) {
             let call = response
                 .id
                 .as_u64()
-                .and_then(|id| lock(&state).calls.remove(&id));
+                .and_then(|id| lock(state).calls.remove(&id));
             if let Some(call) = call {
                 let result = match response.error {
                     Some(error) => Err(error),
@@ -353,7 +398,6 @@ async fn read_lines(state: Arc<Mutex<State>>, read: OwnedReadHalf) {
             }
         }
     }
-    lock(&state).close();
 }
 
 /// A notification of the app, about one of the client's handles.
@@ -370,6 +414,14 @@ fn heard(state: &mut State, value: Value) {
         method::TURN_ENDED => match serde_json::from_value::<EndedNote>(params) {
             Ok(note) => state.deliver(note.handle, Item::Ended(Box::new(note.outcome))),
             Err(error) => tracing::warn!(%error, "the app sent an end the CLI does not read"),
+        },
+        method::PUBLISHED_ANSWER => match serde_json::from_value::<Answered>(params) {
+            Ok(answered) => {
+                if let Some(published) = &state.published {
+                    let _ = published.send(answered);
+                }
+            }
+            Err(error) => tracing::warn!(%error, "the app sent an answer the CLI does not read"),
         },
         method::REQUEST_CLOSED => match serde_json::from_value::<ClosedNote>(params) {
             Ok(note) => state.deliver(note.handle, Item::Closed(note.key)),

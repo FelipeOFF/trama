@@ -178,16 +178,25 @@ pub enum Purpose {
     CommitMessage,
     /// A compactação pelo Jev.
     Jev,
+    /// The tag that "Auto-tag Thread" asks the auxiliary model to choose (#145, L57).
+    AutoTag,
+    /// The summary of a finished turn, for the card of the rail of messages (#171).
+    TurnSummary,
+    /// A question asked in the Ask mode of the command palette (#178).
+    PaletteAsk,
 }
 
 impl Purpose {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 9] = [
         Self::Conversation,
         Self::Title,
         Self::HookPrompt,
         Self::CompactionSummary,
         Self::CommitMessage,
         Self::Jev,
+        Self::AutoTag,
+        Self::TurnSummary,
+        Self::PaletteAsk,
     ];
 
     /// O nome do propósito, no banco e no `--json`.
@@ -199,6 +208,9 @@ impl Purpose {
             Self::CompactionSummary => "compaction_summary",
             Self::CommitMessage => "commit_message",
             Self::Jev => "jev",
+            Self::AutoTag => "auto_tag",
+            Self::TurnSummary => "turn_summary",
+            Self::PaletteAsk => "palette_ask",
         }
     }
 }

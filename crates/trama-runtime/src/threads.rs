@@ -45,6 +45,30 @@ pub struct ThreadSummary {
     pub last_response_at: Option<Timestamp>,
     /// What kind of child thread it is, or `None` for a top-level thread (#144, L53).
     pub child_kind: Option<trama_db::ChildKind>,
+    /// How far the thread's turns went, which the row of a subagent shows (#169).
+    pub progress: Progress,
+}
+
+/// How far the turns of a thread went (#169).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Progress {
+    /// No turn yet: a subagent that has not started working is queued.
+    Queued,
+    /// The last turn was cancelled, as a subagent stopped before it returned.
+    Stopped,
+    /// It has turns, and the last was not cancelled.
+    #[default]
+    Started,
+}
+
+impl Progress {
+    const fn of(state: &ThreadState) -> Self {
+        match (state.started, state.stopped) {
+            (false, _) => Self::Queued,
+            (true, true) => Self::Stopped,
+            (true, false) => Self::Started,
+        }
+    }
 }
 
 /// What an open turn waits for before it goes on (L18).
@@ -80,6 +104,7 @@ impl ThreadSummary {
             pinned_position: state.marks.pinned_position,
             last_response_at: state.last_response_at,
             child_kind: state.child_kind,
+            progress: Progress::of(&state),
             thread,
         }
     }
@@ -264,12 +289,13 @@ impl Runtime {
     /// as any thread.
     pub async fn create_thread_without_project(&self) -> Result<Thread, RuntimeError> {
         let managed = self.inner.instance.threads();
-        let events = self.inner.events.clone();
+        let inner = self.inner.clone();
         self.inner
             .db
             .run(move |db| {
-                let thread = db.create_thread_without_project(&managed)?;
-                events.send(InstanceEvent::ThreadCreated {
+                let automatic = crate::compaction::automatic_default(&inner, None);
+                let thread = db.create_thread_without_project_with_default(&managed, automatic)?;
+                inner.events.send(InstanceEvent::ThreadCreated {
                     thread: thread.id,
                     workspace: thread.workspace_id,
                 });
@@ -283,12 +309,14 @@ impl Runtime {
     /// copy and no branch: its isolated checkout, if `workspace.new_thread_checkout` asks for one,
     /// is born with its first turn, as a new thread's.
     pub async fn create_thread(&self, workspace: WorkspaceId) -> Result<Thread, RuntimeError> {
-        let events = self.inner.events.clone();
+        let inner = self.inner.clone();
         self.inner
             .db
             .run(move |db| {
-                let thread = db.create_project_thread(workspace)?;
-                events.send(InstanceEvent::ThreadCreated {
+                let root = db.workspace_root(workspace)?;
+                let automatic = crate::compaction::automatic_default(&inner, root.as_deref());
+                let thread = db.create_project_thread(workspace, automatic)?;
+                inner.events.send(InstanceEvent::ThreadCreated {
                     thread: thread.id,
                     workspace: thread.workspace_id,
                 });
@@ -477,6 +505,47 @@ impl Runtime {
             .await
     }
 
+    /// Marks every thread as unread in one write ("Mark All as Unread" of a project, #160);
+    /// every reader of the instance hears each thread. A thread that does not exist refuses the
+    /// whole list.
+    pub async fn mark_threads_unread(&self, threads: Vec<ThreadId>) -> Result<(), RuntimeError> {
+        self.change_thread_marks(threads, Db::mark_threads_unread)
+            .await
+    }
+
+    /// Pins or unpins every thread in one write ("Unpin All" of Pinned, #160), with the refusal
+    /// of [`Runtime::mark_threads_unread`].
+    pub async fn set_threads_pinned(
+        &self,
+        threads: Vec<ThreadId>,
+        pinned: bool,
+    ) -> Result<(), RuntimeError> {
+        self.change_thread_marks(threads, move |db, threads| {
+            db.set_threads_pinned(threads, pinned)
+        })
+        .await
+    }
+
+    async fn change_thread_marks(
+        &self,
+        threads: Vec<ThreadId>,
+        change: impl FnOnce(&mut Db, &[ThreadId]) -> Result<(), DbError> + Send + 'static,
+    ) -> Result<(), RuntimeError> {
+        let events = self.inner.events.clone();
+        self.inner
+            .db
+            .run(move |db| {
+                change(db, &threads)?;
+                // A committed batch must notify readers even if the caller has stopped waiting.
+                let mut seen = HashSet::new();
+                for thread in threads.into_iter().filter(|thread| seen.insert(*thread)) {
+                    events.send(InstanceEvent::ThreadChanged { thread });
+                }
+                Ok(())
+            })
+            .await
+    }
+
     /// Clears the indicator of the thread's last merge ("Clear Merge Indicators", #143).
     pub async fn clear_merge_indicators(&self, thread: ThreadId) -> Result<(), RuntimeError> {
         self.changed(thread, move |db| db.set_merge_indicator(thread, None))
@@ -590,6 +659,7 @@ impl Runtime {
     pub(crate) async fn forget_deleted_threads(&self, deleted: Vec<ThreadId>) {
         self.inner.sessions.forget(&deleted);
         for &thread in &deleted {
+            self.inner.terminals.stop_agent_commands(Some(thread)).await;
             self.inner.terminals.forget_thread(thread);
         }
         self.inner.transcripts.forget(&deleted).await;

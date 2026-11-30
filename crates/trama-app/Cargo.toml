@@ -34,6 +34,7 @@ menu.workspace = true
 # The Mermaid diagrams and the formulas of the transcript (#148).
 mermaid_render.workspace = true
 quick-xml = "0.41"
+usvg = { version = "0.46", default-features = false }
 ratex-layout.workspace = true
 ratex-parser.workspace = true
 ratex-svg.workspace = true
@@ -49,6 +50,7 @@ zed_actions.workspace = true
 # The settings file of the instance, where the sidebar keeps its width and folded groups.
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 # The runtime runs inside the app (L02), on a tokio runtime beside GPUI's executor.
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync"] }
 tracing.workspace = true
@@ -57,6 +59,7 @@ tree-sitter-json.workspace = true
 tree-sitter-python.workspace = true
 tree-sitter-rust.workspace = true
 trama-core.workspace = true
+trama-fuzzy.workspace = true
 trama-runtime.workspace = true
 url.workspace = true
 # The composer's Vim mode (#154, L38), with Zed's Vim keymap.
@@ -71,7 +74,6 @@ gpui = { workspace = true, features = ["test-support"] }
 # `render_to_image` for the screenshots example.
 gpui_platform = { workspace = true, features = ["font-kit", "runtime_shaders", "test-support"] }
 image.workspace = true
-tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "rt-multi-thread", "sync", "time"] }
 tokio-tungstenite.workspace = true
 trama-core = { workspace = true, features = ["test-support"] }

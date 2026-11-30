@@ -207,11 +207,13 @@ impl Call {
             external_edits: None,
             instructions: NestedInstructions::default(),
             pages: Pages::new(inner.db.clone(), thread, turn.id),
+            threads: None,
             cancel: self.cancel.clone(),
             terminal: TerminalContext {
                 home: inner.home.clone(),
                 temp: inner.temp_dir.clone(),
                 settings: terminal,
+                background: None,
             },
             settings: None,
             skills: None,

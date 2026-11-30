@@ -5,17 +5,18 @@
 //! shown, the child threads shown (`thread_list.*`, #144), whether the rows show their tags'
 //! names (#145) and the favorite tags of the thread's menu (#158) too.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
-use trama_core::TagId;
+use trama_core::{TagId, WorkspaceId};
 use trama_runtime::{Settings, SettingsScope, edit_settings_file};
 
 use crate::thread_list::{
-    GROUP_BY_KEY, GroupBy, OWNERS_KEY, Owners, SHOW_TAG_NAMES_KEY, SORT_BY_KEY, SUBTHREADS_KEY,
-    SUBTHREADS_PER_THREAD_KEY, SortBy, SubthreadFilter, TAGS_KEY, THREADS_PER_PROJECT_KEY,
-    ThreadListSettings, limit_value,
+    FAVORITE_TAGS_KEY, GROUP_BY_KEY, GroupBy, HIDDEN_PROJECTS_KEY, OWNERS_KEY, Owners,
+    SHOW_TAG_NAMES_KEY, SORT_BY_KEY, SUBTHREADS_KEY, SUBTHREADS_PER_THREAD_KEY, SortBy,
+    SubthreadFilter, TAGS_KEY, THREADS_PER_PROJECT_KEY, ThreadListSettings, limit_value,
+    read_favorite_tags, read_ids, setting_text, setting_value,
 };
 
 /// The width the sidebar has by default, in pixels, as measured on the reference.
@@ -27,6 +28,7 @@ pub const MAX_WIDTH: f32 = 480.0;
 
 const WIDTH_KEY: &str = "sidebar.width";
 const COLLAPSED_KEY: &str = "sidebar.collapsed";
+const PROJECT_NAMES_KEY: &str = "sidebar.project_names";
 
 /// The group of the "Projects" section, as kept in `sidebar.collapsed`.
 pub const PROJECTS_GROUP: &str = "projects";
@@ -43,6 +45,9 @@ pub struct SidebarSettings {
     pub collapsed: BTreeSet<String>,
     /// How the threads are grouped, ordered and limited (`thread_list.*`).
     pub list: ThreadListSettings,
+    /// The names the person gave the projects in the sidebar ("Rename in Sidebar", #160), which
+    /// change only what the sidebar shows.
+    pub project_names: BTreeMap<WorkspaceId, String>,
 }
 
 impl SidebarSettings {
@@ -54,12 +59,14 @@ impl SidebarSettings {
             width: DEFAULT_WIDTH,
             collapsed: BTreeSet::new(),
             list: ThreadListSettings::default(),
+            project_names: BTreeMap::new(),
         };
         match read(&settings.file) {
-            Ok((width, collapsed, list)) => {
+            Ok((width, collapsed, list, names)) => {
                 settings.width = width.map_or(DEFAULT_WIDTH, clamp_width);
                 settings.collapsed = collapsed.unwrap_or_default().into_iter().collect();
                 settings.list = list;
+                settings.project_names = names;
             }
             Err(error) => {
                 tracing::warn!(%error, "the sidebar settings could not be read; using the defaults");
@@ -103,13 +110,13 @@ impl SidebarSettings {
     /// Groups the threads another way and keeps the choice.
     pub fn set_group_by(&mut self, group_by: GroupBy) {
         self.list.group_by = group_by;
-        self.save_list(GROUP_BY_KEY, Value::from(group_by.as_str()));
+        self.save_list(GROUP_BY_KEY, setting_value(group_by));
     }
 
     /// Orders the threads another way and keeps the choice.
     pub fn set_sort_by(&mut self, sort_by: SortBy) {
         self.list.sort_by = sort_by;
-        self.save_list(SORT_BY_KEY, Value::from(sort_by.as_str()));
+        self.save_list(SORT_BY_KEY, setting_value(sort_by));
     }
 
     /// A drag chooses Manual only if the sort preference is still the one the drag started with.
@@ -120,7 +127,7 @@ impl SidebarSettings {
         match edit_settings_file(&self.file, |root| {
             if list_sort(root) == previous {
                 object(root, "thread_list")
-                    .insert(SORT_BY_KEY.to_owned(), Value::from(SortBy::Manual.as_str()));
+                    .insert(SORT_BY_KEY.to_owned(), setting_value(SortBy::Manual));
             }
         }) {
             Ok(root) => self.list.sort_by = list_sort(&root),
@@ -138,7 +145,7 @@ impl SidebarSettings {
     /// Shows the threads of anyone or only the person's, and keeps the choice.
     pub fn set_owners(&mut self, owners: Owners) {
         self.list.owners = owners;
-        self.save_list(OWNERS_KEY, Value::from(owners.as_str()));
+        self.save_list(OWNERS_KEY, setting_value(owners));
     }
 
     /// Limits the direct children of each parent, or shows them all with `None`, and keeps the
@@ -153,7 +160,7 @@ impl SidebarSettings {
         self.list.subthreads = self.list.subthreads.with(filter, shown);
         if let Err(error) = edit_settings_file(&self.file, |root| {
             object(object(root, "thread_list"), SUBTHREADS_KEY)
-                .insert(filter.key().to_owned(), Value::from(shown));
+                .insert(setting_text(filter), Value::from(shown));
         }) {
             tracing::warn!(%error, "the shown child threads could not be saved");
         }
@@ -169,7 +176,7 @@ impl SidebarSettings {
     /// context menu; a file that cannot be read keeps the color shortcuts.
     pub fn reload_favorite_tags(&mut self) {
         self.list.favorite_tags = match read(&self.file) {
-            Ok((_, _, list)) => list.favorite_tags,
+            Ok((_, _, list, _)) => list.favorite_tags,
             Err(error) => {
                 tracing::warn!(%error, "the favorite tags could not be read; using the color shortcuts");
                 None
@@ -177,23 +184,143 @@ impl SidebarSettings {
         };
     }
 
+    /// Favorites the tag, or takes it back, from the tag manager (#160), as the reference's
+    /// `render_managed_tag`: a tag in the list leaves it; another goes to its end, and the first
+    /// one turns the unset list, the color shortcuts, into a list. The file's list is the one
+    /// changed, so an edit by the agent is kept.
+    pub fn toggle_favorite_tag(&mut self, tag: TagId) {
+        self.edit_favorite_tags(|current| {
+            let ids = current.get_or_insert_default();
+            if ids.contains(&tag) {
+                ids.retain(|id| *id != tag);
+            } else {
+                ids.push(tag);
+            }
+        });
+    }
+
+    /// Drops a deleted tag from the explicit favorites, preserving the color-shortcut default.
+    pub fn remove_favorite_tag(&mut self, tag: TagId) {
+        self.edit_favorite_tags(|ids| {
+            if let Some(ids) = ids {
+                ids.retain(|id| *id != tag);
+            }
+        });
+    }
+
+    fn edit_favorite_tags(&mut self, change: impl Fn(&mut Option<Vec<TagId>>)) {
+        match edit_settings_file(&self.file, |root| {
+            let current = read_favorite_tags(
+                root.get("thread_list")
+                    .and_then(|list| list.get(FAVORITE_TAGS_KEY)),
+            );
+            let mut updated = current.clone();
+            change(&mut updated);
+            if updated != current
+                && let Some(ids) = updated
+            {
+                object(root, "thread_list").insert(
+                    FAVORITE_TAGS_KEY.to_owned(),
+                    ids.iter().map(|id| Value::from(id.to_string())).collect(),
+                );
+            }
+        }) {
+            Ok(root) => {
+                self.list.favorite_tags = read_favorite_tags(
+                    root.get("thread_list")
+                        .and_then(|list| list.get(FAVORITE_TAGS_KEY)),
+                );
+            }
+            Err(error) => tracing::warn!(%error, "the favorite tags could not be saved"),
+        }
+    }
+
+    /// The name the sidebar shows for the project, when the person gave it one.
+    pub fn project_name(&self, project: WorkspaceId) -> Option<&str> {
+        self.project_names.get(&project).map(String::as_str)
+    }
+
+    /// Gives the project a name in the sidebar ("Rename in Sidebar"), or its own name back with a
+    /// blank one, and keeps the choice in `sidebar.project_names`.
+    pub fn set_project_name(&mut self, project: WorkspaceId, name: &str) {
+        let name = name.trim().to_owned();
+        match edit_settings_file(&self.file, |root| {
+            let names = object(sidebar_object(root), "project_names");
+            names.retain(|id, _| id.parse::<WorkspaceId>().ok() != Some(project));
+            if !name.is_empty() {
+                names.insert(project.to_string(), Value::from(name.clone()));
+            }
+        }) {
+            Ok(root) => {
+                self.project_names = read_project_names(
+                    root.get("sidebar")
+                        .and_then(|sidebar| sidebar.get("project_names")),
+                );
+            }
+            Err(error) => tracing::warn!(%error, "the project name could not be saved"),
+        }
+    }
+
+    /// Takes the project off the sidebar ("Remove from Sidebar"), or brings it back, and keeps the
+    /// list in `thread_list.hidden_projects`.
+    pub fn set_project_hidden(&mut self, project: WorkspaceId, hidden: bool) {
+        self.edit_hidden_projects(move |ids| {
+            ids.retain(|id| *id != project);
+            if hidden {
+                ids.push(project);
+            }
+        });
+    }
+
+    /// Brings every project back to the sidebar ("All Projects").
+    pub fn show_all_projects(&mut self) {
+        self.edit_hidden_projects(Vec::clear);
+    }
+
+    fn edit_hidden_projects(&mut self, change: impl Fn(&mut Vec<WorkspaceId>)) {
+        match edit_settings_file(&self.file, |root| {
+            let list = object(root, "thread_list");
+            let mut ids = read_ids(list.get(HIDDEN_PROJECTS_KEY));
+            change(&mut ids);
+            list.insert(
+                HIDDEN_PROJECTS_KEY.to_owned(),
+                ids.iter().map(|id| Value::from(id.to_string())).collect(),
+            );
+        }) {
+            Ok(root) => {
+                self.list.hidden_projects = read_ids(
+                    root.get("thread_list")
+                        .and_then(|list| list.get(HIDDEN_PROJECTS_KEY)),
+                );
+            }
+            Err(error) => tracing::warn!(%error, "the hidden projects could not be saved"),
+        }
+    }
+
     /// Adds or removes a tag in the sidebar's filter.
     pub fn toggle_tag_filter(&mut self, tag: TagId) {
-        if self.list.tags.contains(&tag) {
-            self.list.tags.retain(|id| *id != tag);
-        } else {
-            self.list.tags.push(tag);
+        let selected = !self.list.tags.contains(&tag);
+        match edit_settings_file(&self.file, |root| {
+            let list = object(root, "thread_list");
+            let mut tags = read_ids(list.get(TAGS_KEY));
+            if selected {
+                if !tags.contains(&tag) {
+                    tags.push(tag);
+                }
+            } else {
+                tags.retain(|id| *id != tag);
+            }
+            list.insert(
+                TAGS_KEY.to_owned(),
+                tags.iter().map(|id| Value::from(id.to_string())).collect(),
+            );
+        }) {
+            Ok(root) => {
+                self.list.tags =
+                    read_ids(root.get("thread_list").and_then(|list| list.get(TAGS_KEY)));
+            }
+            Err(error) => tracing::warn!(%error, "the thread list tags could not be saved"),
         }
-        self.save_list(
-            TAGS_KEY,
-            Value::Array(
-                self.list
-                    .tags
-                    .iter()
-                    .map(|id| Value::from(id.to_string()))
-                    .collect(),
-            ),
-        );
     }
 
     fn save_list(&self, key: &str, value: Value) {
@@ -229,7 +356,12 @@ pub const fn clamp_width(width: f32) -> f32 {
     width.clamp(MIN_WIDTH, MAX_WIDTH)
 }
 
-type Read = (Option<f32>, Option<Vec<String>>, ThreadListSettings);
+type Read = (
+    Option<f32>,
+    Option<Vec<String>>,
+    ThreadListSettings,
+    BTreeMap<WorkspaceId, String>,
+);
 
 fn list_sort(root: &Map<String, Value>) -> SortBy {
     root.get("thread_list")
@@ -244,7 +376,22 @@ fn read(file: &Path) -> Result<Read, trama_runtime::SettingsError> {
         settings.get(WIDTH_KEY)?,
         settings.get(COLLAPSED_KEY)?,
         ThreadListSettings::read(&settings),
+        read_project_names(settings.get::<Value>(PROJECT_NAMES_KEY)?.as_ref()),
     ))
+}
+
+/// The names of `sidebar.project_names`, without the keys that are not ids and the values that are
+/// not text or are blank.
+fn read_project_names(value: Option<&Value>) -> BTreeMap<WorkspaceId, String> {
+    value
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter_map(|(id, name)| {
+            let name = name.as_str()?.trim();
+            (!name.is_empty()).then(|| Some((id.parse().ok()?, name.to_owned())))?
+        })
+        .collect()
 }
 
 fn sidebar_object(root: &mut Map<String, Value>) -> &mut Map<String, Value> {

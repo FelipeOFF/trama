@@ -539,6 +539,7 @@ async fn remove_copy(
     notices: &mut Vec<String>,
 ) -> Result<(), RuntimeError> {
     let thread = isolation.thread;
+    inner.terminals.stop_agent_commands(Some(thread)).await;
     sync_isolations(inner, std::slice::from_ref(isolation)).await;
     if !discard {
         snapshot(isolation, env, notices).await?;
@@ -850,6 +851,7 @@ impl Runtime {
             .await?;
         // The checkout may be gone: its terminals go with it, as the reference cancels the shells
         // that use a removed mount.
+        self.inner.terminals.stop_agent_commands(Some(thread)).await;
         self.inner.terminals.forget_thread(thread);
         self.inner
             .events

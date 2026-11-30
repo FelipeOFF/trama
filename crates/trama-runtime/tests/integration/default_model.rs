@@ -35,6 +35,25 @@ async fn env_with(server: &TestServer, variables: &[(&str, &str)], settings: &Va
     env
 }
 
+/// A runtime whose turns leave no summary (#180): the turn summary reads the catalog again
+/// after the turn ends (#171), sooner or later than the test counts the listings.
+async fn without_summaries(server: &TestServer) -> Env {
+    let env = Env::new(server).await;
+    fs::write(
+        env.runtime.instance().settings(),
+        json!({ "turn_summary": { "enabled": false } }).to_string(),
+    )
+    .unwrap();
+    env
+}
+
+/// The listings the server got once the thread's title, which runs beside the turn (H19), is
+/// done.
+async fn listings(env: &Env, server: &TestServer) -> usize {
+    env.runtime.wait_titles().await;
+    server.fixed_requests().len()
+}
+
 /// O modelo padrão de uma thread nova no projeto, como `provider/model-id`.
 async fn default_of(env: &Env) -> String {
     let opened = env.runtime.open_workspace(env.project()).await.unwrap();
@@ -66,7 +85,7 @@ fn all_on(server: &TestServer) -> Value {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_default_comes_from_the_catalog_and_the_turn_reads_the_catalog_once() {
     let server = TestServer::start().await;
-    let env = Env::new(&server).await;
+    let env = without_summaries(&server).await;
     server.always(
         "GET",
         "/v1/models",
@@ -82,13 +101,14 @@ async fn the_default_comes_from_the_catalog_and_the_turn_reads_the_catalog_once(
     let default = default_of(&env).await;
     let listings_before_the_turn = server.fixed_requests().len();
     let (_, outcome) = finish(env.start("Oi").await).await;
+    let read = listings(&env, &server).await;
 
     assert_eq!(default, "anthropic/claude-opus-6");
     assert_eq!(outcome.turn.model.model_id, "claude-opus-6");
     let request = server.requests()[0].json();
     assert_eq!(request["model"], "claude-opus-6");
     assert_eq!(request["max_tokens"], 64_000);
-    assert_eq!(server.fixed_requests().len(), listings_before_the_turn + 1);
+    assert_eq!(read, listings_before_the_turn + 1);
 }
 
 /// Um modelo da listagem da Anthropic na linha dada.
@@ -308,7 +328,7 @@ async fn an_empty_or_failing_catalog_leaves_the_default_of_the_local_table() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_turn_with_an_empty_catalog_uses_the_default_of_the_local_table() {
     let server = TestServer::start().await;
-    let env = Env::new(&server).await;
+    let env = without_summaries(&server).await;
     server.always("GET", "/v1/models", listing(vec![]));
     server.reply(Reply::sse(
         message_start("msg_1", 12) + &text_block(0, &["Olá"]) + &message_end("end_turn", 7),
@@ -325,7 +345,8 @@ async fn a_turn_with_an_empty_catalog_uses_the_default_of_the_local_table() {
     assert_eq!(outcome.turn.model.model_id, "claude-opus-5-5");
     let request = server.requests()[0].json();
     assert_eq!(request["model"], "claude-opus-5-5");
-    assert_eq!(server.fixed_requests().len(), 1);
+    // The turn reads the empty catalog once, and does not read it again to refuse the model.
+    assert_eq!(listings(&env, &server).await, 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

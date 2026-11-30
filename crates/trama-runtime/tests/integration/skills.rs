@@ -122,6 +122,19 @@ fn section(system: &str) -> &str {
     &system[start..]
 }
 
+/// The entry of the built-in `trama-help` skill (L85), which every listing has.
+fn help() -> String {
+    entry(
+        "trama-help",
+        Some(
+            "Answers how to use Trama, the app this conversation runs in, from its product \
+             guide. Load it when the person asks how to do something in Trama, about its \
+             features, keys or settings, or mentions the `trama://skill/trama-help` link.",
+        ),
+        "builtin",
+    )
+}
+
 fn entry(name: &str, description: Option<&str>, source: &str) -> String {
     let description = description
         .map(|text| format!("<description>{text}</description>\n"))
@@ -153,14 +166,15 @@ async fn the_system_prompt_lists_the_personal_and_project_skills_the_model_can_l
         format!(
             "## Skills\n\n\
              Skills are folders of instructions for specific kinds of tasks, from the person's \
-             own folders (`personal`), from the project (`project`) or from a Claude Code \
-             plugin (`plugin`, named `plugin:skill`). When a task matches the \
-             description of a skill below, load the skill with the `skill` tool before starting \
-             the task, then follow its instructions. Only the skills listed here are \
-             available.\n\n\
-             <available_skills>\n{}{}</available_skills>",
+             own folders (`personal`), from the project (`project`), from a Claude Code \
+             plugin (`plugin`, named `plugin:skill`) or shipped with Trama (`builtin`). When a \
+             task matches the description of a skill below, load the skill with the `skill` \
+             tool before starting the task, then follow its instructions. Only the skills \
+             listed here are available.\n\n\
+             <available_skills>\n{}{}{}</available_skills>",
             entry("pdf", Some("Lê PDFs"), "personal"),
             entry("revisa", Some("Revisa o diff antes do merge"), "project"),
+            help(),
         )
     );
     assert!(system.contains("## Environment\n"), "{system}");
@@ -168,7 +182,7 @@ async fn the_system_prompt_lists_the_personal_and_project_skills_the_model_can_l
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn without_skills_for_the_model_there_is_no_listing_and_no_skill_tool() {
+async fn without_skills_for_the_model_only_the_built_in_help_is_listed() {
     let project = Project::new().await;
     Project::skill(
         &project.personal(),
@@ -179,8 +193,15 @@ async fn without_skills_for_the_model_there_is_no_listing_and_no_skill_tool() {
 
     project.turn("Oi").await;
 
-    assert!(!project.system(0).contains("## Skills"));
-    assert!(!project.tools(0).contains(&"skill".to_owned()));
+    assert!(
+        section(&project.system(0)).ends_with(&format!(
+            "<available_skills>\n{}</available_skills>",
+            help()
+        )),
+        "{}",
+        project.system(0)
+    );
+    assert!(project.tools(0).contains(&"skill".to_owned()));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -271,6 +292,7 @@ async fn over_the_budget_the_least_invoked_skills_lose_their_descriptions_first(
     let full = [
         entry("doc", Some("Escreve docs"), "personal"),
         entry("pdf", Some("Lê PDFs"), "personal"),
+        help(),
     ]
     .concat();
     let block = format!("<available_skills>\n{full}</available_skills>");
@@ -290,9 +312,10 @@ async fn over_the_budget_the_least_invoked_skills_lose_their_descriptions_first(
     project.turn("Oi").await;
     assert!(
         section(&project.system(0)).ends_with(&format!(
-            "<available_skills>\n{}{}</available_skills>",
+            "<available_skills>\n{}{}{}</available_skills>",
             entry("doc", None, "personal"),
             entry("pdf", Some("Lê PDFs"), "personal"),
+            help(),
         )),
         "{}",
         project.system(0)
@@ -305,9 +328,10 @@ async fn over_the_budget_the_least_invoked_skills_lose_their_descriptions_first(
 
     assert!(
         section(&project.system(3)).ends_with(&format!(
-            "<available_skills>\n{}{}</available_skills>",
+            "<available_skills>\n{}{}{}</available_skills>",
             entry("doc", Some("Escreve docs"), "personal"),
             entry("pdf", None, "personal"),
+            help(),
         )),
         "{}",
         project.system(3)
@@ -331,8 +355,9 @@ async fn the_setting_replaces_the_skill_folders() {
 
     assert!(
         section(&project.system(0)).ends_with(&format!(
-            "<available_skills>\n{}</available_skills>",
+            "<available_skills>\n{}{}</available_skills>",
             entry("doc", Some("Escreve docs"), "project"),
+            help(),
         )),
         "{}",
         project.system(0)
@@ -382,9 +407,10 @@ async fn the_project_skills_also_come_from_each_repository_of_the_checkout() {
 
     assert!(
         section(&project.system(0)).ends_with(&format!(
-            "<available_skills>\n{}{}</available_skills>",
+            "<available_skills>\n{}{}{}</available_skills>",
             entry("app", Some("Do repositório"), "project"),
             entry("raiz", Some("Da raiz"), "project"),
+            help(),
         )),
         "{}",
         project.system(0)

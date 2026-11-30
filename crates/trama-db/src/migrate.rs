@@ -286,6 +286,41 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "turn_image_warning",
         sql: include_str!("../migrations/0053_turn_image_warning.sql"),
     },
+    Migration {
+        version: 54,
+        name: "auto_tag_usage",
+        sql: include_str!("../migrations/0054_auto_tag_usage.sql"),
+    },
+    Migration {
+        version: 55,
+        name: "tool_durations",
+        sql: include_str!("../migrations/0055_tool_durations.sql"),
+    },
+    Migration {
+        version: 56,
+        name: "tag_color_shortcuts",
+        sql: include_str!("../migrations/0056_tag_color_shortcuts.sql"),
+    },
+    Migration {
+        version: 57,
+        name: "turn_summaries_and_bookmarks",
+        sql: include_str!("../migrations/0057_turn_summaries_and_bookmarks.sql"),
+    },
+    Migration {
+        version: 58,
+        name: "palette_ask_usage",
+        sql: include_str!("../migrations/0058_palette_ask_usage.sql"),
+    },
+    Migration {
+        version: 59,
+        name: "thread_compaction_modes",
+        sql: include_str!("../migrations/0059_thread_compaction_modes.sql"),
+    },
+    Migration {
+        version: 60,
+        name: "comment_drafts",
+        sql: include_str!("../migrations/0060_comment_drafts.sql"),
+    },
 ];
 
 /// A versão de schema mais nova que este binário conhece.

@@ -47,12 +47,12 @@
           "type": ["integer", "null"],
           "minimum": 0,
           "default": 0,
-          "description": "O maior tempo de cada comando da tool `terminal`, em milissegundos; o `timeout_ms` da chamada só encurta esse limite. 0 é sem limite."
+          "description": "O maior tempo de cada comando da tool `terminal` em primeiro plano, em milissegundos; o `timeout_ms` da chamada só encurta esse limite. 0 é sem limite. Um comando em segundo plano não obedece a ele, só ao `timeout_ms` da chamada."
         },
         "shell": {
           "type": ["string", "null"],
           "default": "",
-          "description": "O shell dos terminais interativos que a pessoa abre na thread (\"Create Inline Terminal\" ou `!` no começo de uma linha do compositor), como a setting `native.default_shell` da referência (\"Shell executable for local interactive terminals. Leave blank to use your system shell.\"). Vazio usa o shell da pessoa (`SHELL`) e, sem ele, o `/bin/sh`. O shell abre no checkout da thread, com o ambiente do processo sem as credenciais dos providers e com `TERM=xterm-256color`. Vale no próximo terminal aberto; não muda a tool `terminal`, que roda os comandos do agente no `bash`."
+          "description": "O shell dos terminais interativos da thread, como a setting `native.default_shell` da referência. Vazio usa o shell da pessoa (`SHELL`) e, sem ele, o `/bin/sh`. \"Create Inline Terminal\" e `!` abrem no checkout da thread. \"New Terminal\", em `@terminal:` ou \"Switch Terminal\", abre no checkout escolhido. O shell interativo recebe o ambiente do processo sem as credenciais dos providers e com `TERM=xterm-256color`. A setting vale no próximo terminal aberto. A tool `terminal` roda os comandos do agente no `bash`."
         }
       }
     },
@@ -129,9 +129,28 @@
       "description": "A compactação da thread perto do limite de contexto do modelo.",
       "properties": {
         "method": {
-          "enum": ["reference", "jev", null],
+          "enum": ["reference", "jev", "soft", null],
           "default": "reference",
-          "description": "O método da compactação. `reference` usa a compactação nativa na Anthropic e na OpenAI e um resumo nos outros providers. `jev` usa o fast-jev-compaction em todos os providers e cai no `reference` quando o Jev falha, a chave da TypeSafe falta, o estado não cabe ou a redução fica abaixo de 25%. A chave vem de TYPESAFE_API_KEY ou de `trama auth login typesafe`."
+          "description": "O método da compactação. `reference` usa a compactação nativa na Anthropic e na OpenAI e um resumo nos outros providers. `jev` usa o fast-jev-compaction em todos os providers e cai no `reference` quando o Jev falha, a chave da TypeSafe falta, o estado não cabe ou a redução fica abaixo de 25%. A chave vem de TYPESAFE_API_KEY ou de `trama auth login typesafe`. `soft`, a compactação suave, corta os resultados antigos de tools e mantém as mensagens da pessoa e do agente, sem request ao modelo: enquanto o que a thread manda passa de `compaction.soft_max_bytes`, o resultado mais antigo que sobra vira uma nota do corte, e os resultados da mensagem mais nova ficam inteiros; quando não há o que cortar, a compactação segue pelo `reference`. O método dá também o padrão do \"Soft Compaction\" do menu do anel de contexto, que cada thread liga e desliga para si. É o \"Default Compaction Method\" da referência (Soft ou Provider)."
+        },
+        "automatic": {
+          "type": ["boolean", "null"],
+          "default": true,
+          "description": "Dá o padrão da compactação automática no gatilho, cerca de 75% da janela do modelo: cada thread copia o valor quando é criada, como a referência (`initialize_new_thread_settings`), e uma mudança da chave vale só para as threads criadas depois dela. Uma thread criada antes da cópia, que nunca mudou o próprio modo, segue a chave. Cada thread liga e desliga a dela no \"Automatic Compaction\" do menu do anel de contexto, que grava o modo na thread, e não nesta chave, como a referência (`auto_compaction_enabled` da thread). Desligada, o request que chega ao gatilho não compacta a thread nem pede a compactação nativa; a thread ainda é compactada quando não cabe na janela do modelo, quando o request passa do limite de 4 MiB e antes do limiar de contexto longo com `compaction.avoid_long_context`."
+        },
+        "soft_max_bytes": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "maximum": 65536,
+          "default": 65536,
+          "description": "O orçamento da compactação suave, em bytes do que a thread manda ao modelo (texto, entradas e resultados de tools). A compactação suave corta os resultados de tool mais antigos até a thread caber nele, e não corta nada numa thread que já cabe. O padrão e o teto, 65536 (64 KiB), são os da referência (`soft_compaction_maximum_bytes`): um valor acima do teto recusa o arquivo, e um valor dado na hora acima dele vale como o teto. A thread de um subagente usa o `compaction.subagent_soft_max_bytes`. Vale no \"Soft Compaction\" ligado na thread, no método `soft` e no próximo request da thread."
+        },
+        "subagent_soft_max_bytes": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "maximum": 128000,
+          "default": 128000,
+          "description": "O orçamento da compactação suave na thread de um subagente, em bytes do que a thread manda ao modelo. O padrão e o teto, 128000, são os que a referência dá a uma thread filha (`soft_compaction_maximum_bytes`): um valor acima do teto recusa o arquivo, e um valor dado na hora acima dele vale como o teto. A thread mãe e as outras threads seguem o `compaction.soft_max_bytes`. Vale no \"Soft Compaction\" ligado na thread, no método `soft` e no próximo request da thread."
         },
         "summary_request": {
           "enum": ["conversation", "transcript", null],
@@ -279,7 +298,7 @@
         },
         "PostCompact": {
           "$ref": "#/$defs/hook_event",
-          "description": "Depois de cada compactação da thread num turno de provider, com `trigger` `auto`, o método em `trama_compaction_method` (`summary`, `jev`, `anthropic` ou `responses`) e o resumo legível em `compact_summary`, `null` no Jev e na nativa da `OpenAI`. Só observa."
+          "description": "Depois de cada compactação da thread num turno de provider, com `trigger` `auto`, o método em `trama_compaction_method` (`summary`, `jev`, `soft`, `anthropic` ou `responses`) e o resumo legível em `compact_summary`, `null` no Jev, na suave e na nativa da `OpenAI`. Só observa."
         },
         "PreModelSwitch": {
           "$ref": "#/$defs/hook_event",
@@ -675,7 +694,7 @@
       "type": ["object", "null"],
       "x-scope": "instance",
       "additionalProperties": false,
-      "description": "A sidebar do app desktop: a largura e os grupos recolhidos, que voltam como a pessoa deixou. O próprio app grava estas chaves quando a pessoa arrasta a borda da sidebar ou recolhe um grupo.",
+      "description": "A sidebar do app desktop: a largura, os grupos recolhidos e os nomes dados aos projetos, que voltam como a pessoa deixou. O próprio app grava estas chaves quando a pessoa arrasta a borda da sidebar, recolhe um grupo ou renomeia um projeto.",
       "properties": {
         "width": {
           "type": ["integer", "null"],
@@ -688,6 +707,13 @@
           "items": { "type": "string" },
           "default": [],
           "description": "Os grupos recolhidos: o de cada seção, como `pinned` (Pinned), `unread` (Unread), `bookmarks` (Bookmarks), `projects` (Projects), `threads` (Threads), `today`, `yesterday`, `this_week`, `month-AAAA-MM` (um mês), `undated` (Unknown date), `active`, `archive`, `you`, `untagged` e `tag-<id>` (a seção de uma tag); e o id de cada workspace com as threads recolhidas. Vale na próxima abertura do app."
+        },
+        "project_names": {
+          "type": ["object", "null"],
+          "x-key": "workspace",
+          "additionalProperties": { "type": ["string", "null"] },
+          "default": {},
+          "description": "Os nomes que a pessoa deu aos projetos na sidebar, pelo id de cada workspace, como o \"Rename in Sidebar\" da referência (`local_project_names`). Muda só o nome mostrado na linha do projeto e no menu \"New Thread in\"; o workspace guarda o próprio nome. Um nome em branco, ou um id que não é de workspace, é ignorado. O próprio app grava a chave quando a pessoa renomeia o projeto no menu \"…\" da linha, e um nome em branco tira a entrada. Vale na hora no app aberto e na próxima abertura."
         }
       }
     },
@@ -727,7 +753,13 @@
           "type": ["array", "null"],
           "items": { "type": "string" },
           "default": null,
-          "description": "As tags mostradas como bolinhas de acesso rápido no menu de contexto de cada thread na sidebar, na ordem da lista, como a setting `portable.thread_list.favorite_tags` da referência (\"Tag UUIDs shown as quick-access dots in thread context menus, in display order. Null preserves the default color shortcuts; an empty list shows no favorite dots.\"). A lista usa IDs de tags, os mesmos de `thread_list.tags`. Clicar numa bolinha aplica a tag à thread, ou tira se ela já tiver. Um ID de tag apagada, ou que não é um ID, é ignorado. `null`, ou a chave ausente, mostra os oito atalhos de cor: cada um aplica ou tira a primeira tag da cor, e cria uma com o nome da cor quando não há nenhuma. Uma lista vazia não mostra nenhuma bolinha. A edição é feita no arquivo de settings. Vale no próximo menu de contexto aberto."
+          "description": "As tags mostradas como bolinhas de acesso rápido no menu de contexto de cada thread na sidebar, na ordem da lista, como a setting `portable.thread_list.favorite_tags` da referência (\"Tag UUIDs shown as quick-access dots in thread context menus, in display order. Null preserves the default color shortcuts; an empty list shows no favorite dots.\"). A lista usa IDs de tags, os mesmos de `thread_list.tags`. Clicar numa bolinha aplica a tag à thread, ou tira se ela já tiver. Um ID de tag apagada, ou que não é um ID, é ignorado. `null`, ou a chave ausente, mostra os oito atalhos de cor: cada um aplica ou tira a tag que guarda, como o `ensure_color_shortcut` da referência. O primeiro clique escolhe a tag com o nome da cor (\"Orange\"), quando ela tem essa cor, ou cria uma nova da cor com o primeiro nome livre (\"Orange\", \"Orange 2\"); o atalho segue a tag pelo ID, mesmo renomeada ou com outra cor, e apagar a tag libera a cor. Uma lista vazia não mostra nenhuma bolinha. O próprio app grava a chave quando a pessoa marca ou desmarca a estrela de uma tag em \"Manage Tags…\": a tag marcada vai para o fim da lista, a desmarcada sai dela, e o primeiro clique com `null` grava uma lista só com a tag clicada. Enquanto a chave for `null`, o gerenciador preenche a estrela das tags mapeadas aos atalhos de cor. Excluir uma tag no gerenciador tira o ID da lista explícita. Vale ao abrir o gerenciador ou o menu de contexto."
+        },
+        "hidden_projects": {
+          "type": ["array", "null"],
+          "items": { "type": "string" },
+          "default": [],
+          "description": "Os projetos tirados da sidebar, pelo id de cada workspace, como a setting `portable.thread_list.hidden_projects` da referência (\"Remove from Sidebar\"). O projeto some da sidebar com as threads dele, em qualquer agrupamento; as threads arquivadas continuam em Archive. Com todos os projetos tirados, a seção Projects diz \"All projects removed\". O próprio app grava a chave quando a pessoa escolhe \"Remove from Sidebar\" no menu \"…\" do projeto, e quando marca o projeto, ou \"All Projects\", na parte Projects do menu \"Filter Threads\". Um id que não é de workspace é ignorado. Vale na hora no app aberto e na próxima abertura."
         },
         "show_tag_names": {
           "type": ["boolean", "null"],
@@ -736,8 +768,8 @@
         },
         "subthreads_per_thread": {
           "enum": [5, 10, 25, 50, "all", null],
-          "default": "all",
-          "description": "Quantas threads filhas diretas cada thread mostra na sidebar, subagentes incluídos; `all` mostra todas. Vale embaixo de cada mãe, em qualquer agrupamento. As últimas na ordem ficam escondidas, e o \"Show more\" embaixo delas mostra o resto sem mudar a setting. Vale na hora no app aberto e na próxima abertura."
+          "default": 10,
+          "description": "Quantas threads filhas diretas cada thread mostra na sidebar, subagentes incluídos; `all` mostra todas. O padrão é 10, como no print 25 da referência; um valor que não está na lista também dá 10. Vale embaixo de cada mãe, em qualquer agrupamento. As últimas na ordem ficam escondidas, e o \"Show more\" embaixo delas mostra o resto sem mudar a setting. Vale na hora no app aberto e na próxima abertura."
         },
         "subthreads": {
           "type": ["object", "null"],
@@ -757,7 +789,7 @@
             "land": {
               "type": ["boolean", "null"],
               "default": true,
-              "description": "Mostra as threads de merge (Merges), as que o botão Merge abre para levar as mudanças à branch de destino (#153)."
+              "description": "Mostra as threads de merge (Merge), as que o botão Merge abre para levar as mudanças à branch de destino (#153)."
             },
             "subagents": {
               "type": ["boolean", "null"],
@@ -816,7 +848,25 @@
       "type": ["boolean", "null"],
       "x-scope": "instance",
       "default": false,
-      "description": "Liga o modo Vim no compositor do app desktop: o compositor abre em modo normal e aceita os motions, os operadores e o `i`, o `a` e o `o` do Vim, com o keymap Vim do Zed. Com o atalho de envio padrão, ⌘↩ (Ctrl+↩ fora do macOS) envia nos modos normal e insert. Se ↩ estiver configurado para enviar, ⌘↩ (Ctrl+↩ fora do macOS) envia para um fork. ⎋ volta ao modo normal e, no modo normal, cancela a geração. A referência não tem modo Vim: é um acréscimo do Trama. Com `false`, o compositor é o de sempre. Vale na próxima abertura do app."
+      "description": "Liga o modo Vim no compositor do app desktop: o compositor abre em modo normal e aceita os motions, os operadores e o `i`, o `a` e o `o` do Vim, com o keymap Vim do Zed. Com o atalho de envio padrão, ⌘↩ (Ctrl+↩ fora do macOS) envia nos modos normal e insert. Se ↩ estiver configurado para enviar, ⌘↩ (Ctrl+↩ fora do macOS) envia para um fork. ⎋ volta ao modo normal e, no modo normal, cancela a geração. `/` e `?` buscam no documento, para a frente e para trás a partir do cursor, e `n` e `N` repetem a busca. A referência não tem modo Vim: é um acréscimo do Trama. Com `false`, o compositor é o de sempre. Vale na próxima abertura do app."
+    },
+    "turn_summary": {
+      "type": ["object", "null"],
+      "x-scope": "instance_and_workspace",
+      "additionalProperties": false,
+      "description": "O resumo de cada turno, que o cartão da régua de mensagens do app desktop mostra abaixo do prompt, como o \"turn summary\" da referência.",
+      "properties": {
+        "enabled": {
+          "type": ["boolean", "null"],
+          "default": true,
+          "description": "Quando um turno termina, pede ao modelo uma frase de até 35 palavras com o que a pessoa pediu e o que o agente fez, e a guarda com o turno. O pedido leva as mensagens da pessoa e o texto do agente no turno, sem as tools, o raciocínio e as saídas, e conta no uso com o propósito `turn_summary`. Um turno sem mensagem da pessoa ou sem texto do agente não pede nada, nem a thread de um agente externo (ACP). Desligada, nenhum turno pede o resumo, e o cartão mostra o que já foi guardado. Vale no próximo turno que terminar."
+        },
+        "model": {
+          "type": ["string", "null"],
+          "x-default": "o modelo do pedido de título da thread: o do turno, se o provider dele aceita pedido auxiliar, senão o padrão",
+          "description": "O modelo do resumo, `provider/model-id` ou `provider/model-id[effort=LEVEL]`, no lugar do modelo do título da thread, como o \"Fast model\" da referência. Vale no próximo turno que terminar."
+        }
+      }
     }
   },
   "$defs": {

@@ -22,6 +22,7 @@ jiff.workspace = true
 regex.workspace = true
 # The pty of the interactive terminals of the threads (#146).
 pty-process.workspace = true
+pulldown-cmark.workspace = true
 reqwest.workspace = true
 rustix = { workspace = true, features = ["fs", "process", "termios"] }
 serde.workspace = true

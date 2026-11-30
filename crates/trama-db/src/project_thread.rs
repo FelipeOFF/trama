@@ -11,10 +11,22 @@ impl Db {
     /// Creates an empty thread in the project, with no title and no turn, in its checkout at the
     /// root, or in its oldest checkout when none sits at the root; never in a thread's isolated
     /// copy. A workspace behind a thread without a project is not a project, and is not found.
-    pub fn create_project_thread(&mut self, workspace: WorkspaceId) -> Result<Thread, DbError> {
+    pub fn create_project_thread(
+        &mut self,
+        workspace: WorkspaceId,
+        automatic: Option<bool>,
+    ) -> Result<Thread, DbError> {
         self.write(|tx, clock| {
             let checkout = project_checkout(tx, workspace)?;
-            insert_thread(tx, ThreadId::new(), checkout, None, None, clock.now())
+            insert_thread(
+                tx,
+                ThreadId::new(),
+                checkout,
+                None,
+                None,
+                clock.now(),
+                automatic,
+            )
         })
     }
 
