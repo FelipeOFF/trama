@@ -509,6 +509,35 @@ fn clear_queued_native_stop(tx: &Transaction<'_>, thread: ThreadId) -> Result<()
     Ok(())
 }
 
+fn carry_queued_native_stop(
+    tx: &Transaction<'_>,
+    child: ThreadId,
+    turn: TurnId,
+) -> Result<(), DbError> {
+    tx.execute(
+        "UPDATE turns SET native_stop_by_agent = (
+            SELECT native_start_stop_by_agent FROM thread_children WHERE thread_id = ?1
+         ) WHERE id = ?2",
+        params![child.as_bytes(), turn.as_bytes()],
+    )?;
+    clear_queued_native_stop(tx, child)
+}
+
+fn record_unstarted_native_outcome(
+    tx: &Transaction<'_>,
+    turn: &Turn,
+    state: &TurnState,
+    now: Timestamp,
+) -> Result<(), DbError> {
+    set_turn_state(tx, turn.id, state, None, now)?;
+    if matches!(state, TurnState::Failed { .. }) {
+        mark_native_start_failed(tx, turn.id)?;
+        clear_queued_native_stop(tx, turn.thread_id)
+    } else {
+        carry_queued_native_stop(tx, turn.thread_id, turn.id)
+    }
+}
+
 /// Opens a native child's first turn with its task, reserved for `owner`, owing its parent the
 /// report and with any stop requested while it waited.
 fn open_native_task(
@@ -529,13 +558,7 @@ fn open_native_task(
     write_lease(tx, turn.id, owner, after(now, UNCLAIMED_LEASE))?;
     expect_native_report(tx, turn.id)?;
     // A stop can arrive after the scheduler inspected the queue, before this transaction.
-    tx.execute(
-        "UPDATE turns SET native_stop_by_agent = (
-            SELECT native_start_stop_by_agent FROM thread_children WHERE thread_id = ?1
-         ) WHERE id = ?2",
-        params![child.as_bytes(), turn.id.as_bytes()],
-    )?;
-    clear_queued_native_stop(tx, child)?;
+    carry_queued_native_stop(tx, child, turn.id)?;
     Ok(Submitted::Started {
         turn: Box::new(turn),
         message: Box::new(message),
@@ -575,7 +598,7 @@ impl NativePromptWrite {
             };
         }
         if !crate::children::running_subagents(tx, self.now)?.admits(parent, limits)
-            || crate::subagent_queue::others_waiting(tx, self.thread)?
+            || crate::subagent_queue::has_waiting(tx)?
         {
             let message = self.enqueue(tx)?;
             crate::subagent_queue::queue_in(
@@ -683,6 +706,17 @@ impl Db {
     /// Whether a parent agent, rather than a person, requested the stop of this turn.
     pub fn native_stop_by_agent(&self, turn: TurnId) -> Result<bool, DbError> {
         self.read(|tx| Ok(native_stop(tx, turn)?.unwrap_or(false)))
+    }
+
+    /// Whether a native subagent's turn failed before it could start.
+    pub fn native_start_failed(&self, turn: TurnId) -> Result<bool, DbError> {
+        self.read(|tx| {
+            Ok(tx.query_row(
+                "SELECT native_start_failed FROM turns WHERE id = ?1",
+                [turn.as_bytes()],
+                |row| row.get(0),
+            )?)
+        })
     }
 
     /// A resposta sem os segredos do conjunto de redação.
@@ -870,6 +904,20 @@ fn last_turn_id(tx: &Transaction<'_>, thread: ThreadId) -> Result<Option<TurnId>
     .map(|id| TurnId::from_bytes(&id))
     .transpose()
     .map_err(DbError::from)
+}
+
+/// Tests whether the queued follow-up still follows the turn observed by this worker.
+pub fn can_resume_subagent(
+    tx: &Transaction<'_>,
+    thread: ThreadId,
+    (previous, owner): (TurnId, LeaseOwnerId),
+    now: Timestamp,
+) -> Result<bool, DbError> {
+    Ok(
+        crate::subagent_queue::can_admit(tx, thread, owner, now)? == Some(true)
+            && open_turn_id(tx, thread)?.is_none()
+            && last_turn_id(tx, thread)? == Some(previous),
+    )
 }
 
 fn open_resumed_subagent(
@@ -1079,7 +1127,7 @@ fn report_deferral(
         return Ok(None);
     }
     let full = !crate::children::running_subagents(tx, now)?.admits(grandparent, limits)
-        || crate::subagent_queue::others_waiting(tx, thread)?;
+        || crate::subagent_queue::has_waiting(tx)?;
     Ok(full.then_some(grandparent))
 }
 
@@ -1102,6 +1150,15 @@ fn claim_native_report(
 pub fn expect_native_report(tx: &Transaction<'_>, turn: TurnId) -> Result<(), DbError> {
     tx.execute(
         "UPDATE turns SET native_report_pending = 1 WHERE id = ?1",
+        [turn.as_bytes()],
+    )?;
+    Ok(())
+}
+
+/// Makes the startup error available when the report is delivered after a restart.
+pub fn mark_native_start_failed(tx: &Transaction<'_>, turn: TurnId) -> Result<(), DbError> {
+    tx.execute(
+        "UPDATE turns SET native_start_failed = 1 WHERE id = ?1",
         [turn.as_bytes()],
     )?;
     Ok(())
@@ -1249,19 +1306,15 @@ impl Db {
     pub fn resume_queued_subagent(
         &mut self,
         (thread, parent): (ThreadId, ThreadId),
+        previous: TurnId,
         (expected, owner): (MutationVersion, LeaseOwnerId),
         limits: SubagentLimits,
     ) -> Result<NativeResume, DbError> {
         self.write(|tx, clock| {
-            let previous = match open_turn_id(tx, thread)? {
-                Some(_) => None,
-                None => last_turn_id(tx, thread)?,
-            };
-            let Some(previous) = previous else {
-                crate::subagent_queue::drop_in(tx, thread)?;
-                return Ok(NativeResume::Taken);
-            };
             let now = clock.now();
+            if !can_resume_subagent(tx, thread, (previous, owner), now)? {
+                return Ok(NativeResume::Taken);
+            }
             if !crate::children::running_subagents(tx, now)?.admits(parent, limits) {
                 return Ok(NativeResume::Full);
             }
@@ -1330,11 +1383,12 @@ impl Db {
                 return Ok(NativeTask::Taken);
             };
             if has_turns(tx, child)? {
-                crate::subagent_queue::drop_in(tx, child)?;
                 return Ok(NativeTask::Taken);
             }
             let now = clock.now();
-            if !crate::children::running_subagents(tx, now)?.admits(parent, limits) {
+            if crate::subagent_queue::can_admit(tx, child, owner, now)? == Some(false)
+                || !crate::children::running_subagents(tx, now)?.admits(parent, limits)
+            {
                 return Ok(NativeTask::Full);
             }
             crate::subagent_queue::take_in(tx, child)?;
@@ -1349,7 +1403,7 @@ impl Db {
         child: ThreadId,
         model: &ModelRef,
         reason: &str,
-        report_pending: bool,
+        (report_pending, owner): (bool, LeaseOwnerId),
         expected: MutationVersion,
     ) -> Result<Option<TurnId>, DbError> {
         let failed = TurnState::Failed {
@@ -1357,7 +1411,13 @@ impl Db {
             message: self.redacted_text(reason),
             resume_at: None,
         };
-        self.end_native_start(child, model, &failed, report_pending, expected)
+        self.end_native_start(
+            child,
+            model,
+            &failed,
+            (report_pending, Some(owner)),
+            expected,
+        )
     }
 
     /// Records that the person or a parent agent stopped a subagent that waited for a slot (#187):
@@ -1368,7 +1428,7 @@ impl Db {
         model: &ModelRef,
         expected: MutationVersion,
     ) -> Result<Option<TurnId>, DbError> {
-        self.end_native_start(child, model, &TurnState::Cancelled, true, expected)
+        self.end_native_start(child, model, &TurnState::Cancelled, (true, None), expected)
     }
 
     /// Records a final turn for a subagent that did not start.
@@ -1377,7 +1437,7 @@ impl Db {
         child: ThreadId,
         model: &ModelRef,
         state: &TurnState,
-        report_pending: bool,
+        (report_pending, owner): (bool, Option<LeaseOwnerId>),
         expected: MutationVersion,
     ) -> Result<Option<TurnId>, DbError> {
         self.write(|tx, clock| {
@@ -1385,10 +1445,14 @@ impl Db {
                 return Ok(None);
             }
             let now = clock.now();
+            if let Some(owner) = owner
+                && crate::subagent_queue::can_admit(tx, child, owner, now)? == Some(false)
+            {
+                return Ok(None);
+            }
             claim_version(tx, child, expected, now)?;
             let (turn, _) = open_turn_with(tx, child, model, &[], now)?;
-            set_turn_state(tx, turn.id, state, None, now)?;
-            clear_queued_native_stop(tx, child)?;
+            record_unstarted_native_outcome(tx, &turn, state, now)?;
             crate::subagent_queue::drop_in(tx, child)?;
             if report_pending {
                 expect_native_report(tx, turn.id)?;

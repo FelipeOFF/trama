@@ -90,6 +90,34 @@ fn the_slots_rotate_between_the_parents_of_every_process() {
 }
 
 #[test]
+fn the_rotation_stays_ordered_after_many_admissions() {
+    let mut env = env();
+    let (first, _) = env.streaming();
+    let (second, _) = env.streaming();
+    let owners = [LeaseOwnerId::new(), LeaseOwnerId::new()];
+    let parents = [&first, &second];
+    let mut waiting = Vec::new();
+    for _ in 0..51 {
+        for (parent, owner) in parents.into_iter().zip(owners) {
+            let child = child(&mut env, parent);
+            queue_task(&mut env, child, owner);
+            waiting.push((child, owner));
+        }
+    }
+
+    for (child, owner) in waiting {
+        assert_eq!(order(&env).first(), Some(&child));
+        assert!(admit(&mut env, child, owner, LIMITS));
+        let turn = env.db.open_turn(child).unwrap().unwrap();
+        let version = env.db.thread(child).unwrap().mutation_version;
+        env.db
+            .close_turn(turn.id, None, TurnState::Cancelled, None, version)
+            .unwrap();
+    }
+    assert!(order(&env).is_empty());
+}
+
+#[test]
 fn a_full_slot_keeps_the_child_in_its_place() {
     let mut env = env();
     let (parent, _) = env.streaming();
@@ -228,7 +256,7 @@ fn the_prompts_left_by_a_turn_of_a_process_that_went_down_wait_for_anyone() {
     let version = env.db.thread(child).unwrap().mutation_version;
     let resumed = env
         .db
-        .resume_queued_subagent((child, parent.id), (version, gone), LIMITS)
+        .resume_queued_subagent((child, parent.id), turn.id, (version, gone), LIMITS)
         .unwrap();
     let NativeResume::Started(next) = resumed else {
         panic!("the free slot opens the follow-up: {resumed:?}");
@@ -280,9 +308,15 @@ fn prompts_that_cannot_start_end_in_a_failed_turn_that_reports() {
         None,
         "a closed turn stays as it is"
     );
+    assert!(!admit(&mut env, child, LeaseOwnerId::new(), LIMITS));
+    assert_eq!(
+        order(&env),
+        [child],
+        "a stale first admission preserves the follow-up"
+    );
     let failed = env
         .db
-        .fail_queued_native_prompts(child, "still no model")
+        .fail_queued_native_prompts(child, (turn.id, owner), "still no model")
         .unwrap()
         .unwrap();
 
@@ -298,7 +332,9 @@ fn prompts_that_cannot_start_end_in_a_failed_turn_that_reports() {
     assert!(env.db.queue(child).unwrap().is_empty());
     assert!(env.db.subagent_queue().unwrap().is_empty());
     assert_eq!(
-        env.db.fail_queued_native_prompts(child, "again").unwrap(),
+        env.db
+            .fail_queued_native_prompts(child, (turn.id, owner), "again")
+            .unwrap(),
         None
     );
 }
@@ -383,7 +419,8 @@ fn the_migration_queues_the_children_that_waited_in_memory() {
     rusqlite::Connection::open(env.db_path())
         .unwrap()
         .execute_batch(
-            "DROP TABLE subagent_queue_parents;
+            "ALTER TABLE turns DROP COLUMN native_start_failed;
+             DROP TABLE subagent_queue_parents;
              DROP TABLE subagent_queue;
              DELETE FROM schema_migrations WHERE version >= 64;
              PRAGMA user_version = 63;",

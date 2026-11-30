@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::sync::{Notify, mpsc};
-use trama_core::{ContentBlock, Message, Role, ThreadId, Turn, TurnId, TurnState};
+use trama_core::{ContentBlock, Message, ModelRef, Role, ThreadId, Turn, TurnId, TurnState};
 use trama_db::{Isolation, NativeChild};
 use trama_llm::ToolDefinition;
 
@@ -483,6 +483,7 @@ impl Runtime {
         } else {
             self.isolate_child(&child, source).await
         };
+        let chosen = model.0.clone();
         let started = match isolated {
             Ok(()) => self.enqueue_subagent(child.id, request.prompt, model).await,
             Err(reason) => Err(reason),
@@ -490,7 +491,7 @@ impl Runtime {
         let queued = matches!(started, Ok(false));
         let start_failed = started.err();
         if let Some(reason) = &start_failed {
-            self.record_start_failure(parent, child.id, reason, false)
+            self.record_start_failure(child.id, chosen, reason, false)
                 .await;
             self.inner.native_started.finish(child.id);
         }
@@ -516,20 +517,18 @@ impl Runtime {
     /// failed rather than waiting, unless a turn of it ran already.
     pub(crate) async fn record_start_failure(
         &self,
-        parent: ThreadId,
         child: ThreadId,
+        model: ModelRef,
         reason: &str,
         report_pending: bool,
     ) -> Option<TurnId> {
-        let Ok(Some(model)) = self.inner.thread_model(parent).await else {
-            return None;
-        };
         let message = reason.to_owned();
+        let owner = self.inner.owner;
         let recorded = self
             .inner
             .db
             .write(child, move |db, version| {
-                db.fail_native_start(child, &model, &message, report_pending, version)
+                db.fail_native_start(child, &model, &message, (report_pending, owner), version)
             })
             .await;
         match recorded {
@@ -594,6 +593,7 @@ impl Runtime {
     /// children this runtime queued are admitted meanwhile.
     pub async fn wait_subagents(&self) {
         let mut events = self.inner.events.subscribe();
+        Box::pin(self.recover_before_waiting()).await;
         loop {
             let finished = self.inner.native_started.finished.notified();
             let started = self.inner.native_started.all();
@@ -604,21 +604,8 @@ impl Runtime {
                     self.inner
                         .db
                         .run(move |db| {
-                            if db
-                                .subagent_queue()?
-                                .iter()
-                                .any(|waiting| waiting.owner == Some(owner))
-                            {
-                                return Ok(true);
-                            }
-                            for (child, parent) in &started {
-                                if db.native_work_pending(*child)?
-                                    || db.open_turn(*parent)?.is_some()
-                                {
-                                    return Ok(true);
-                                }
-                            }
-                            Ok(false)
+                            Ok(db.claimed_subagent_work_pending(owner)?
+                                || db.tracked_subagent_work_pending(&started)?)
                         })
                         .await,
                     Ok(true)
@@ -664,10 +651,16 @@ pub async fn turn_ended(runtime: &Runtime, turn: &Turn) {
                 return Ok(None);
             };
             let by_agent = cancelled && db.native_stop_by_agent(id)?;
-            Ok(Some((parent, db.turn_messages(id)?, by_agent)))
+            let start_failed = db.native_start_failed(id)?;
+            Ok(Some((
+                parent,
+                db.turn_messages(id)?,
+                by_agent,
+                start_failed,
+            )))
         })
         .await;
-    let (parent, messages, by_agent) = match report {
+    let (parent, messages, by_agent, start_failed) = match report {
         Ok(Some(found)) => found,
         Ok(None) => return,
         Err(error) => {
@@ -676,7 +669,10 @@ pub async fn turn_ended(runtime: &Runtime, turn: &Turn) {
         }
     };
     let content = vec![ContentBlock::Text {
-        text: completion(thread, &turn.state, &messages, by_agent),
+        text: match &turn.state {
+            TurnState::Failed { message, .. } if start_failed => failed_start(thread, message),
+            state => completion(thread, state, &messages, by_agent),
+        },
     }];
     if let Err(error) = runtime.wake_with_native_report(parent, id, content).await {
         tracing::warn!(%thread, %parent, %error, "the report of the subthread was not delivered");
@@ -705,13 +701,8 @@ const fn stopped_by(by_agent: bool) -> &'static str {
     }
 }
 
-/// The `<subagent-completion>` of a child stopped before its first turn started.
-pub fn stopped_start(child: ThreadId, by_agent: bool) -> String {
-    completion(child, &TurnState::Cancelled, &[], by_agent)
-}
-
 /// The `<subagent-completion>` of a child from the queue whose turn could not start.
-pub fn failed_start(child: ThreadId, reason: &str) -> String {
+fn failed_start(child: ThreadId, reason: &str) -> String {
     format!("<{COMPLETION_TAG} from=\"{child}\" status=\"failed\">\n{reason}\n</{COMPLETION_TAG}>")
 }
 

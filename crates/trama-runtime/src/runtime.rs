@@ -854,7 +854,7 @@ impl Runtime {
     /// Escolhe o modelo do turno e o prepara: o provider com o modelo do catálogo, ou o agente
     /// externo, o Claude Agent ou um declarado nas settings, de pé com o modelo entre os que ele
     /// oferece.
-    pub(crate) async fn prepare(
+    async fn prepare(
         &self,
         (checkout_root, workspace_root): (PathBuf, Option<PathBuf>),
         thread_model: Option<ModelRef>,
@@ -1636,6 +1636,7 @@ impl Runtime {
         &self,
         child: ThreadId,
         parent: ThreadId,
+        previous: TurnId,
     ) -> Result<Option<TurnHandle>, (RuntimeError, Option<TurnId>)> {
         let found = self
             .find(child, false)
@@ -1653,6 +1654,7 @@ impl Runtime {
                 };
                 Ok(Ok(db.resume_queued_subagent(
                     (child, parent),
+                    previous,
                     (version, inner.owner),
                     limits,
                 )?))
@@ -1745,9 +1747,7 @@ impl PromptWrite {
         )?;
         Ok(match task {
             trama_db::NativeTask::Submitted(submitted) => Ok(submitted),
-            trama_db::NativeTask::Taken => Err(RuntimeError::SubagentRefused {
-                reason: "the subthread already has a turn".to_owned(),
-            }),
+            trama_db::NativeTask::Taken => Err(RuntimeError::SubagentTaskTaken),
             trama_db::NativeTask::Full => Err(RuntimeError::SubagentSlotsFull),
         })
     }

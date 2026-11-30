@@ -5,9 +5,8 @@
 //! a child that cannot start tells its parent why, and every turn of a child, the one a turn left
 //! by a process that went down (H10) and the one a message opens, waits for a slot.
 //!
-//! A process that goes down is a runtime the test drops: its claim on what it queued lapses when
-//! the clock passes the reservation, and a runtime opened with the recovery of the instance, as
-//! the app and `trama run` are, takes over.
+//! Recovery covers both a dropped runtime and a subprocess killed after committing its queue
+//! entry. The clock advances beyond the reservation before another runtime takes over.
 
 // Assertions and fixture setup fail the test right away.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -33,6 +32,7 @@ use crate::native_subagents::{CHILD_ANSWER, answer, rows};
 
 /// Past the reservation of a turn and the claim on a queued child (30 s).
 const LAPSED: i64 = 31_000;
+const CRASH_FIXTURE: &str = "TRAMA_SUBAGENT_CRASH_FIXTURE";
 
 const LIMITS: SubagentLimits = SubagentLimits {
     per_thread: 4,
@@ -173,9 +173,85 @@ async fn a_queued_child_of_a_runtime_that_went_down_is_admitted_by_another() {
         .expect("the runtime that took the child over finished waiting");
 }
 
+#[test]
+fn queue_in_the_process_the_test_will_kill() {
+    let Some(fixture) = std::env::var_os(CRASH_FIXTURE) else {
+        return;
+    };
+    let fixture = std::path::PathBuf::from(fixture);
+    let (database, child, model): (std::path::PathBuf, ThreadId, trama_core::ModelRef) =
+        serde_json::from_slice(&fs::read(fixture.join("task")).unwrap()).unwrap();
+    let mut db = Db::open(&database, FixedClock::at(START)).unwrap();
+    db.queue_native_task(
+        child,
+        "Task from subprocess",
+        &model,
+        (LeaseOwnerId::new(), std::time::Duration::from_secs(30)),
+    )
+    .unwrap();
+    fs::write(fixture.join("queued"), "").unwrap();
+    loop {
+        std::thread::park();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_queue_survives_a_process_killed_after_committing_its_task() {
+    let (scene, _gate) = gated(json!({})).await;
+    let mother = parent(&scene).await;
+    let app = &scene.env.runtime;
+    let database = app.instance().database();
+    let model = app.transcript(mother).await.unwrap().turns[0]
+        .turn
+        .model
+        .clone();
+    let mut db = Db::open(&database, Arc::clone(&scene.env.clock)).unwrap();
+    let version = db.thread(mother).unwrap().mutation_version;
+    let child = db
+        .create_native_child(mother, "scout", true, None, version, None)
+        .unwrap()
+        .id;
+    let fixture = tempfile::tempdir().unwrap();
+    fs::write(
+        fixture.path().join("task"),
+        serde_json::to_vec(&(database, child, model)).unwrap(),
+    )
+    .unwrap();
+    let mut requester = tokio::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "native_subagent_recovery::queue_in_the_process_the_test_will_kill",
+        ])
+        .env(CRASH_FIXTURE, fixture.path())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    wait_until("the subprocess committing its queue entry", async || {
+        fixture.path().join("queued").is_file().then_some(())
+    })
+    .await;
+    requester.kill().await.unwrap();
+    let status = requester.wait().await.unwrap();
+    assert!(!status.success());
+    assert!(waiting(app, child).await);
+
+    scene.server.side(side, answer(CHILD_ANSWER));
+    scene.env.clock.advance(LAPSED);
+    let revived = recovering(&scene).await;
+    tokio::time::timeout(PATIENCE, revived.wait_subagents())
+        .await
+        .unwrap();
+    let transcript = app.transcript(child).await.unwrap();
+    assert_eq!(transcript.turns.len(), 1);
+    assert!(transcript.turns[0].turn.state.is_final());
+    assert_eq!(reports(app, mother).await, 1);
+}
+
 /// A parent whose child finished its task in a process that went down before it delivered the
 /// report: the child's turn ended with its answer, and the report waits in the database.
-async fn report_left_pending(scene: &Scene, mother: ThreadId) -> (ThreadId, LeaseOwnerId) {
+async fn report_left_pending(scene: &Scene, mother: ThreadId, failure: Option<&str>) -> ThreadId {
     let runtime = &scene.env.runtime;
     let model = runtime.transcript(mother).await.unwrap().turns[0]
         .turn
@@ -187,19 +263,22 @@ async fn report_left_pending(scene: &Scene, mother: ThreadId) -> (ThreadId, Leas
         .create_native_child(mother, "scout", true, Some("Left behind"), version, None)
         .unwrap()
         .id;
-    let gone = LeaseOwnerId::new();
     let version = db.thread(child).unwrap().mutation_version;
     let task = vec![ContentBlock::Text {
         text: "Task left.".to_owned(),
     }];
     let turn = db
-        .submit_native_task(child, task, &model, (version, gone), LIMITS)
+        .submit_native_task(child, task, &model, (version, LeaseOwnerId::new()), LIMITS)
         .unwrap()
         .submitted()
         .unwrap()
         .turn()
         .unwrap()
         .0;
+    if let Some(reason) = failure {
+        db.fail_opened_native_turn(turn.id, reason, true).unwrap();
+        return child;
+    }
     let version = db.thread(child).unwrap().mutation_version;
     db.advance_turn(turn.id, TurnState::Streaming, None, version)
         .unwrap();
@@ -224,14 +303,14 @@ async fn report_left_pending(scene: &Scene, mother: ThreadId) -> (ThreadId, Leas
         version,
     )
     .unwrap();
-    (child, gone)
+    child
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_report_left_pending_is_delivered_once_when_the_instance_comes_back() {
     let (scene, _gate) = gated(json!({})).await;
     let mother = parent(&scene).await;
-    let (child, _) = report_left_pending(&scene, mother).await;
+    let child = report_left_pending(&scene, mother, None).await;
     scene.server.side(side, answer(CHILD_ANSWER));
 
     scene.env.clock.advance(LAPSED);
@@ -256,6 +335,67 @@ async fn a_report_left_pending_is_delivered_once_when_the_instance_comes_back() 
         )],
         "the report reaches the parent once"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn recovery_delivers_a_failed_start_with_its_saved_error_before_the_runtime_exits() {
+    let (scene, _gate) = gated(json!({})).await;
+    let mother = parent(&scene).await;
+    let reason = "The checkout was unavailable when the child started.";
+    let child = report_left_pending(&scene, mother, Some(reason)).await;
+    scene.server.side(side, answer(CHILD_ANSWER));
+    scene.env.clock.advance(LAPSED);
+    let revived = recovering(&scene).await;
+
+    tokio::time::timeout(PATIENCE, revived.wait_subagents())
+        .await
+        .expect("the recovered report finished waking the mother");
+    assert_eq!(
+        report_texts(&revived, mother).await,
+        [format!(
+            "<subagent-completion from=\"{child}\" status=\"failed\">\n{reason}\n</subagent-completion>"
+        )]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recovered_report_to_a_native_child_waits_for_the_slot_another_runtime_holds() {
+    let (scene, gate) = gated(json!({ "subagents": { "max_total": 1 } })).await;
+    let root = parent(&scene).await;
+    let other_parent = parent(&scene).await;
+    let app = &scene.env.runtime;
+    let child = spawned(app, root, "child").await;
+    open_gate(&scene, &gate, app, &[child.thread]).await;
+    wait_until("the child's report reaching its parent", async || {
+        (reports(app, root).await == 1).then_some(())
+    })
+    .await;
+    settled(app, root).await;
+    let grandchild = report_left_pending(&scene, child.thread, None).await;
+    scene.env.clock.advance(LAPSED);
+
+    let gate = new_gate(&scene);
+    let holder_runtime = other(&scene).await;
+    let holder = spawned(&holder_runtime, other_parent, "holder").await;
+    started(&holder_runtime, holder.thread).await;
+    let revived = recovering(&scene).await;
+    wait_until(
+        "the recovered report waiting in the child's queue",
+        async || (!app.queue(child.thread).await.ok()?.is_empty()).then_some(()),
+    )
+    .await;
+    assert_eq!(app.transcript(child.thread).await.unwrap().turns.len(), 1);
+
+    open_gate(&scene, &gate, &holder_runtime, &[holder.thread]).await;
+    wait_until(
+        "the child receiving the report in the freed slot",
+        async || (reports(app, child.thread).await == 1).then_some(()),
+    )
+    .await;
+    let report = report_texts(app, child.thread).await;
+    assert_eq!(report.len(), 1);
+    assert!(report[0].contains(&format!("from=\"{grandchild}\"")));
+    drop(revived);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -817,6 +817,12 @@ fn delete_family_in(
     for statement in ERASED {
         batch::execute(tx, statement, &[], &values)?;
     }
+    tx.execute(
+        "DELETE FROM subagent_queue_parents
+         WHERE NOT EXISTS (SELECT 1 FROM subagent_queue q
+                           WHERE q.parent_thread_id = subagent_queue_parents.parent_thread_id)",
+        [],
+    )?;
     if let Some(checked) = checked {
         discard_family_checkouts(tx, checked)?;
     }

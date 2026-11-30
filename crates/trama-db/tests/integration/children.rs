@@ -278,7 +278,7 @@ fn a_follow_up_queued_after_the_last_round_reports_from_the_next_turn() {
     let version = env.version(&child);
     let NativeResume::Started(second) = env
         .db
-        .resume_queued_subagent((child.id, parent.id), (version, owner), LIMITS)
+        .resume_queued_subagent((child.id, parent.id), first.id, (version, owner), LIMITS)
         .unwrap()
     else {
         panic!("the follow-up takes the free slot");
@@ -371,6 +371,7 @@ fn the_migration_keeps_a_first_turn_report_pending() {
          DROP INDEX thread_children_native_start_stops;
          ALTER TABLE thread_children DROP COLUMN native_start_stop_by_agent;
          ALTER TABLE thread_children ADD COLUMN report_pending INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE turns DROP COLUMN native_start_failed;
          DROP TABLE subagent_queue_parents;
          DROP TABLE subagent_queue;
          DELETE FROM schema_migrations WHERE version >= 63;
@@ -418,6 +419,7 @@ fn the_migration_keeps_the_children_of_the_external_agent() {
              ALTER TABLE turns DROP COLUMN native_report_pending;
              ALTER TABLE turns DROP COLUMN native_stop_by_agent;
              ALTER TABLE queued_messages DROP COLUMN native_report_pending;
+             ALTER TABLE turns DROP COLUMN native_start_failed;
              DROP TABLE subagent_queue_parents;
              DROP TABLE subagent_queue;
              DELETE FROM schema_migrations WHERE version >= 61;
@@ -539,7 +541,8 @@ fn a_native_task_report_waits_for_its_parents_slot_and_is_delivered_once() {
     let parent = child(&mut env, &root);
     let child = child(&mut env, &parent);
     let version = env.version(&parent);
-    env.db
+    let previous = env
+        .db
         .stop_native_start(parent.id, &model, version)
         .unwrap()
         .unwrap();
@@ -569,13 +572,13 @@ fn a_native_task_report_waits_for_its_parents_slot_and_is_delivered_once() {
     let version = env.version(&parent);
     assert!(matches!(
         env.db
-            .resume_queued_subagent((parent.id, root.id), (version, owner), paused)
+            .resume_queued_subagent((parent.id, root.id), previous, (version, owner), paused)
             .unwrap(),
         NativeResume::Full
     ));
     let resumed = env
         .db
-        .resume_queued_subagent((parent.id, root.id), (version, owner), LIMITS)
+        .resume_queued_subagent((parent.id, root.id), previous, (version, owner), LIMITS)
         .unwrap();
     let NativeResume::Started(turn) = resumed else {
         panic!("the report should have opened a turn");
@@ -584,7 +587,7 @@ fn a_native_task_report_waits_for_its_parents_slot_and_is_delivered_once() {
     let version = env.version(&parent);
     assert!(matches!(
         env.db
-            .resume_queued_subagent((parent.id, root.id), (version, owner), LIMITS)
+            .resume_queued_subagent((parent.id, root.id), previous, (version, owner), LIMITS)
             .unwrap(),
         NativeResume::Taken
     ));

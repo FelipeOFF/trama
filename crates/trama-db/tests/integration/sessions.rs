@@ -173,6 +173,7 @@ fn upgrading_from_version_ten_keeps_the_session_and_adds_turn_leases() {
          ALTER TABLE turns DROP COLUMN native_report_pending;
          ALTER TABLE turns DROP COLUMN native_stop_by_agent;
          ALTER TABLE queued_messages DROP COLUMN native_report_pending;
+         ALTER TABLE turns DROP COLUMN native_start_failed;
          DROP TABLE subagent_queue_parents;
          DROP TABLE subagent_queue;
          DELETE FROM schema_migrations WHERE version > 10;

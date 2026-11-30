@@ -30,7 +30,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use trama_core::{ContentBlock, ModelRef, ThreadId, TurnId};
+use trama_core::{ModelRef, ThreadId, TurnId};
 use trama_db::{QueuedSubagent, QueuedTask, SubagentLimits};
 
 use crate::owner::Prepared;
@@ -178,10 +178,10 @@ impl Runtime {
             .db
             .run(|db| Ok((db.queued_native_stops()?, db.subagent_queue()?)))
             .await?;
-        for (child, by_agent) in stops {
-            let Some((parent, model)) = queued.iter().find_map(|waiting| {
+        for (child, _) in stops {
+            let Some(model) = queued.iter().find_map(|waiting| {
                 let task = waiting.task.as_ref().filter(|_| waiting.child == child)?;
-                Some((waiting.parent, task.model.clone()))
+                Some(task.model.clone())
             }) else {
                 continue;
             };
@@ -197,12 +197,7 @@ impl Runtime {
                 self.inner
                     .events
                     .send(InstanceEvent::ThreadChanged { thread: child });
-                let content = vec![ContentBlock::Text {
-                    text: crate::subagents::stopped_start(child, by_agent),
-                }];
-                if let Err(error) = self.wake_with_native_report(parent, turn, content).await {
-                    tracing::warn!(%child, %error, "the queued subthread stop was not reported");
-                }
+                self.deliver_finished_subagent(turn).await;
             }
             self.inner.native_started.finish(child);
         }
@@ -320,23 +315,38 @@ impl Runtime {
             .inner
             .db
             .run(move |db| {
-                parents
+                let threads = db.threads_by_id(&parents)?;
+                let workspaces = threads
+                    .values()
+                    .map(|thread| thread.workspace_id)
+                    .collect::<HashSet<_>>()
                     .into_iter()
-                    .map(|parent| Ok((parent, db.workspace_root(db.thread(parent)?.workspace_id)?)))
-                    .collect::<Result<Vec<_>, _>>()
+                    .collect::<Vec<_>>();
+                let roots = db.workspace_roots(&workspaces)?;
+                Ok((threads, roots))
             })
             .await
             .unwrap_or_default();
-        roots
-            .into_iter()
-            .map(|(parent, root)| {
+        let (threads, roots) = roots;
+        let limits: HashMap<_, _> = roots
+            .iter()
+            .map(|(workspace, root)| {
                 let limit = self
                     .inner
                     .live_settings(root.as_deref())
                     .ok()
                     .and_then(|settings| per_thread(&settings).ok())
                     .unwrap_or(0);
-                (parent, limit)
+                (*workspace, limit)
+            })
+            .collect();
+        threads
+            .into_iter()
+            .map(|(parent, thread)| {
+                (
+                    parent,
+                    limits.get(&thread.workspace_id).copied().unwrap_or(0),
+                )
             })
             .collect()
     }
@@ -412,13 +422,24 @@ impl Runtime {
         }
         let recovery = self.inner.subagent_watch == Watch::Instance;
         if recovery && tending.due(Tick::Recover, timing.renew_every) {
-            self.recover_subagents().await;
-        }
-        if !queued.is_empty() || tending.recovered {
-            tending.recovered = false;
+            self.recover_and_admit().await;
+        } else if !queued.is_empty() {
             self.admit_subagents().await;
         }
         recovery || self.claims_subagents().await
+    }
+
+    /// Gives this runtime a chance to pick up recoverable work before the CLI decides to exit.
+    pub(crate) async fn recover_before_waiting(&self) {
+        if self.inner.subagent_watch == Watch::Instance {
+            self.recover_and_admit().await;
+        }
+    }
+
+    async fn recover_and_admit(&self) {
+        let _one = self.inner.subagent_queue.admitting.lock().await;
+        self.recover_subagents().await;
+        self.admit_locked(None).await;
     }
 
     /// Whether children this runtime claims wait in the queue.
@@ -426,12 +447,7 @@ impl Runtime {
         let owner = self.inner.owner;
         self.inner
             .db
-            .run(move |db| {
-                Ok(db
-                    .subagent_queue()?
-                    .iter()
-                    .any(|waiting| waiting.owner == Some(owner)))
-            })
+            .run(move |db| db.claimed_subagent_work_pending(owner))
             .await
             .unwrap_or(false)
     }
@@ -465,10 +481,14 @@ impl Runtime {
             }
         }
         for turn in undelivered {
-            match self.inner.db.run(move |db| db.turn(turn)).await {
-                Ok(turn) => crate::subagents::turn_ended(self, &turn).await,
-                Err(error) => tracing::warn!(%turn, %error, "the pending report was not read"),
-            }
+            self.deliver_finished_subagent(turn).await;
+        }
+    }
+
+    async fn deliver_finished_subagent(&self, turn: TurnId) {
+        match self.inner.db.run(move |db| db.turn(turn)).await {
+            Ok(turn) => crate::subagents::turn_ended(self, &turn).await,
+            Err(error) => tracing::warn!(%turn, %error, "the pending report was not read"),
         }
     }
 
@@ -489,9 +509,15 @@ impl Runtime {
     /// Starts the child that left the queue: its first task or the prompts of its own queue.
     async fn start_queued(&self, next: &QueuedSubagent) -> Result<Start, NotStarted> {
         let (child, parent) = (next.child, next.parent);
-        let Some(task) = &next.task else {
+        if next.owner.is_none() && !self.claim_orphan(child, next.previous).await {
+            return Ok(Start::Full);
+        }
+        if let Some(previous) = next.previous {
             self.inner.native_started.add_resume(child);
-            return self.resume_subagent(child, parent).await;
+            return self.resume_subagent(child, parent, previous).await;
+        }
+        let Some(task) = &next.task else {
+            return Ok(Start::Started);
         };
         let delegated = if let Some(delegated) = self.inner.subagent_queue.take(child) {
             delegated
@@ -507,6 +533,22 @@ impl Runtime {
             self.inner.subagent_queue.keep(child, task);
         }
         started
+    }
+
+    async fn claim_orphan(&self, child: ThreadId, previous: Option<TurnId>) -> bool {
+        let lease = (self.inner.owner, self.inner.lease.ttl);
+        match self
+            .inner
+            .db
+            .run(move |db| db.claim_queued_subagent(child, previous, lease))
+            .await
+        {
+            Ok(claimed) => claimed,
+            Err(error) => {
+                tracing::warn!(%child, %error, "the orphaned subthread was not claimed");
+                false
+            }
+        }
     }
 
     /// The first task of a child queued by another process, with its model prepared here.
@@ -547,6 +589,7 @@ impl Runtime {
         };
         let submitted = match self.submit_prepared(&prepared, true).await {
             Ok(submitted) => submitted,
+            Err(RuntimeError::SubagentTaskTaken) => return (Ok(Start::Started), None),
             Err(RuntimeError::SubagentSlotsFull) => {
                 return (
                     Ok(Start::Full),
@@ -577,8 +620,9 @@ impl Runtime {
         &self,
         child: ThreadId,
         parent: ThreadId,
+        previous: TurnId,
     ) -> Result<Start, NotStarted> {
-        match self.resume_subagent_turn(child, parent).await {
+        match self.resume_subagent_turn(child, parent, previous).await {
             Ok(Some(handle)) => {
                 self.inner.woken.start(child, || handle);
                 Ok(Start::Started)
@@ -606,48 +650,40 @@ impl Runtime {
     /// the failure as its report (L105), unless the spawn of the child tells the parent itself.
     /// The child leaves the queue either way.
     async fn not_started(&self, next: &QueuedSubagent, not_started: NotStarted, spawning: bool) {
-        let (parent, child) = (next.parent, next.child);
+        let child = next.child;
+        let owner = self.inner.owner;
         let NotStarted { reason, opened } = not_started;
         self.inner.subagent_queue.take(child);
-        let failed = match opened {
-            Some(turn) => {
+        let failed = match (opened, next.previous, &next.task) {
+            (Some(turn), _, _) => {
                 let message = reason.clone();
                 self.inner
                     .db
                     .run(move |db| db.fail_opened_native_turn(turn, &message, !spawning))
                     .await
             }
-            None if next.task.is_none() => {
+            (None, Some(previous), _) => {
                 let message = reason.clone();
                 self.inner
                     .db
-                    .run(move |db| db.fail_queued_native_prompts(child, &message))
+                    .run(move |db| {
+                        db.fail_queued_native_prompts(child, (previous, owner), &message)
+                    })
                     .await
             }
-            None if spawning => Ok(None),
-            None => Ok(self
-                .record_start_failure(parent, child, &reason, true)
+            (None, None, Some(task)) if !spawning => Ok(self
+                .record_start_failure(child, task.model.clone(), &reason, true)
                 .await),
+            _ => Ok(None),
         };
-        let dropped = self
-            .inner
-            .db
-            .run(move |db| db.drop_queued_subagent(child))
-            .await;
-        if let Err(error) = dropped {
-            tracing::warn!(%child, %error, "the subthread that did not start stayed queued");
-        }
         match failed {
             Ok(Some(turn)) => {
-                self.inner
-                    .events
-                    .send(InstanceEvent::ThreadChanged { thread: child });
-                let content = vec![ContentBlock::Text {
-                    text: crate::subagents::failed_start(child, &reason),
-                }];
-                if let Err(error) = self.wake_with_native_report(parent, turn, content).await {
-                    tracing::warn!(%child, %parent, %error, "the failed start was not reported");
+                if opened.is_some() || next.previous.is_some() {
+                    self.inner
+                        .events
+                        .send(InstanceEvent::ThreadChanged { thread: child });
                 }
+                self.deliver_finished_subagent(turn).await;
             }
             Ok(None) => {}
             Err(error) => tracing::warn!(%child, %error, "the failed start was not recorded"),
@@ -663,8 +699,6 @@ impl Runtime {
 struct Tending {
     renewed: Option<std::time::Instant>,
     recovered_at: Option<std::time::Instant>,
-    /// Whether the last recovery may have queued children, to admit them in the same round.
-    recovered: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -685,9 +719,6 @@ impl Tending {
             return false;
         }
         *last = Some(now);
-        if matches!(tick, Tick::Recover) {
-            self.recovered = true;
-        }
         true
     }
 }

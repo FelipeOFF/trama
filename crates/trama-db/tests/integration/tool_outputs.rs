@@ -60,6 +60,7 @@ const REWIND_TO_ELEVEN: &str = "DROP TABLE usage_daily;
      ALTER TABLE turns DROP COLUMN native_report_pending;
      ALTER TABLE turns DROP COLUMN native_stop_by_agent;
      ALTER TABLE queued_messages DROP COLUMN native_report_pending;
+     ALTER TABLE turns DROP COLUMN native_start_failed;
      DROP TABLE subagent_queue_parents;
      DROP TABLE subagent_queue;
      DELETE FROM schema_migrations WHERE version > 11;

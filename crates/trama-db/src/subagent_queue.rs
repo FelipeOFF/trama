@@ -13,7 +13,7 @@
 
 use std::time::Duration;
 
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{OptionalExtension, ToSql, Transaction, params};
 use trama_core::{FailureCategory, LeaseOwnerId, ModelRef, ThreadId, Timestamp, TurnId, TurnState};
 
 use crate::leases::{UNCLAIMED_LEASE, after};
@@ -39,6 +39,8 @@ pub struct QueuedSubagent {
     pub parent: ThreadId,
     /// The first task, or `None` when the child waits to run the prompts of its own queue.
     pub task: Option<QueuedTask>,
+    /// For follow-up work, the turn that preceded this entry in the queue.
+    pub previous: Option<TurnId>,
     /// The process that claims it, while the claim lasts.
     pub owner: Option<LeaseOwnerId>,
 }
@@ -117,13 +119,30 @@ pub fn queue_resume_in(
     queue_in(tx, (child, parent), None, claim, now)
 }
 
-/// Whether a child other than `child` waits in the queue.
-pub fn others_waiting(tx: &Transaction<'_>, child: ThreadId) -> Result<bool, DbError> {
-    Ok(tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM subagent_queue WHERE thread_id <> ?1)",
-        [child.as_bytes()],
-        |row| row.get(0),
-    )?)
+/// Whether any child is already waiting for a slot.
+pub fn has_waiting(tx: &Transaction<'_>) -> Result<bool, DbError> {
+    Ok(
+        tx.query_row("SELECT EXISTS (SELECT 1 FROM subagent_queue)", [], |row| {
+            row.get(0)
+        })?,
+    )
+}
+
+/// Whether this worker can take the queued work, if the entry is still present.
+pub fn can_admit(
+    tx: &Transaction<'_>,
+    child: ThreadId,
+    owner: LeaseOwnerId,
+    now: Timestamp,
+) -> Result<Option<bool>, DbError> {
+    Ok(tx
+        .query_row(
+            "SELECT owner IS NULL OR owner = ?2 OR owner_expires_at < ?3
+         FROM subagent_queue WHERE thread_id = ?1",
+            params![child.as_bytes(), owner.as_bytes(), now.as_millis()],
+            |row| row.get(0),
+        )
+        .optional()?)
 }
 
 /// Takes the child admitted out of the queue and rotates the parents: the child's parent and the
@@ -137,12 +156,15 @@ pub fn take_in(tx: &Transaction<'_>, child: ThreadId) -> Result<bool, DbError> {
         "DELETE FROM subagent_queue WHERE thread_id = ?1",
         [child.as_bytes()],
     )?;
-    let emptied = leave_if_empty(tx, parent)?;
+    leave_if_empty(tx, parent)?;
     tx.execute(
-        "UPDATE subagent_queue_parents
-         SET position = position + (SELECT MAX(position) FROM subagent_queue_parents)
-         WHERE position < ?1 OR (position = ?1 AND NOT ?2)",
-        params![position, emptied],
+        "WITH rotated AS MATERIALIZED (
+             SELECT parent_thread_id, ROW_NUMBER() OVER (ORDER BY position <= ?1, position) AS next
+             FROM subagent_queue_parents
+         )
+         UPDATE subagent_queue_parents SET position = rotated.next
+         FROM rotated WHERE subagent_queue_parents.parent_thread_id = rotated.parent_thread_id",
+        [position],
     )?;
     Ok(true)
 }
@@ -200,10 +222,11 @@ type QueuedRow = (
     Option<String>,
     Option<Vec<u8>>,
     i64,
+    Option<Vec<u8>>,
 );
 
 fn queued(row: QueuedRow, now: Timestamp) -> Result<QueuedSubagent, DbError> {
-    let (child, parent, prompt, provider, model, effort, owner, expires_at) = row;
+    let (child, parent, prompt, provider, model, effort, owner, expires_at, previous) = row;
     let task = match (prompt, provider, model) {
         (Some(prompt), Some(provider_id), Some(model_id)) => Some(QueuedTask {
             prompt,
@@ -226,6 +249,7 @@ fn queued(row: QueuedRow, now: Timestamp) -> Result<QueuedSubagent, DbError> {
         child: ThreadId::from_bytes(&child)?,
         parent: ThreadId::from_bytes(&parent)?,
         task,
+        previous: previous.as_deref().map(TurnId::from_bytes).transpose()?,
         owner,
     })
 }
@@ -264,7 +288,11 @@ impl Db {
         self.read(|tx| {
             let mut statement = tx.prepare(
                 "SELECT q.thread_id, q.parent_thread_id, q.task, q.provider_id, q.model_id,
-                        q.model_effort, q.owner, q.owner_expires_at
+                        q.model_effort, q.owner, q.owner_expires_at,
+                        CASE WHEN q.task IS NULL THEN (
+                            SELECT id FROM turns WHERE thread_id = q.thread_id
+                            ORDER BY turn_index DESC LIMIT 1
+                        ) END
                  FROM subagent_queue q
                  JOIN subagent_queue_parents p ON p.parent_thread_id = q.parent_thread_id
                  ORDER BY p.position, q.seq",
@@ -279,6 +307,7 @@ impl Db {
                     row.get(5)?,
                     row.get(6)?,
                     row.get(7)?,
+                    row.get(8)?,
                 ))
             })?;
             rows.map(|row| queued(row?, now)).collect()
@@ -295,9 +324,47 @@ impl Db {
         self.write(|tx, clock| {
             let now = clock.now();
             Ok(tx.execute(
-                "UPDATE subagent_queue SET owner_expires_at = ?2 WHERE owner = ?1",
-                params![owner.as_bytes(), after(now, ttl).as_millis()],
+                "UPDATE subagent_queue SET owner_expires_at = ?2
+                 WHERE owner = ?1 AND owner_expires_at >= ?3",
+                params![
+                    owner.as_bytes(),
+                    after(now, ttl).as_millis(),
+                    now.as_millis()
+                ],
             )?)
+        })
+    }
+
+    /// Reserves the entry observed by a worker before it prepares work left by another process.
+    pub fn claim_queued_subagent(
+        &mut self,
+        child: ThreadId,
+        previous: Option<TurnId>,
+        (owner, ttl): (LeaseOwnerId, Duration),
+    ) -> Result<bool, DbError> {
+        self.write(|tx, clock| {
+            let now = clock.now();
+            let eligible = match previous {
+                Some(previous) => {
+                    crate::turns::can_resume_subagent(tx, child, (previous, owner), now)?
+                }
+                None => {
+                    can_admit(tx, child, owner, now)? == Some(true)
+                        && !crate::turns::has_turns(tx, child)?
+                }
+            };
+            if !eligible {
+                return Ok(false);
+            }
+            let changed = tx.execute(
+                "UPDATE subagent_queue SET owner = ?2, owner_expires_at = ?3 WHERE thread_id = ?1",
+                params![
+                    child.as_bytes(),
+                    owner.as_bytes(),
+                    after(now, ttl).as_millis()
+                ],
+            )?;
+            Ok(changed == 1)
         })
     }
 
@@ -318,7 +385,10 @@ impl Db {
                 return Ok(None);
             }
             let version = load_thread(tx, opened.thread_id)?.mutation_version;
-            advance_in(tx, turn, &failed, None, version, clock.now())?;
+            let ended = advance_in(tx, turn, &failed, None, version, clock.now())?;
+            if matches!(ended.state, TurnState::Failed { .. }) {
+                crate::turns::mark_native_start_failed(tx, turn)?;
+            }
             if !report {
                 tx.execute(
                     "UPDATE turns SET native_report_pending = 0 WHERE id = ?1",
@@ -340,44 +410,35 @@ impl Db {
     pub fn fail_queued_native_prompts(
         &mut self,
         child: ThreadId,
+        (previous, owner): (TurnId, LeaseOwnerId),
         reason: &str,
     ) -> Result<Option<TurnId>, DbError> {
         let failed = start_failure(self.redacted_text(reason));
         self.write(|tx, clock| {
+            let now = clock.now();
+            if !crate::turns::can_resume_subagent(tx, child, (previous, owner), now)? {
+                return Ok(None);
+            }
             drop_in(tx, child)?;
             let owed: bool = tx.query_row(
                 "SELECT EXISTS (SELECT 1 FROM queued_messages
-                                WHERE thread_id = ?1 AND native_report_pending = 1)
-                    AND NOT EXISTS (SELECT 1 FROM turns
-                                    WHERE thread_id = ?1 AND finished_at IS NULL)",
+                                WHERE thread_id = ?1 AND native_report_pending = 1)",
                 [child.as_bytes()],
                 |row| row.get(0),
             )?;
-            let previous: Option<Vec<u8>> = tx
-                .query_row(
-                    "SELECT id FROM turns WHERE thread_id = ?1 ORDER BY turn_index DESC LIMIT 1",
-                    [child.as_bytes()],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            let (true, Some(previous)) = (owed, previous) else {
+            if !owed {
                 return Ok(None);
-            };
-            let now = clock.now();
-            let model = load_turn(tx, TurnId::from_bytes(&previous)?)?.model;
+            }
+            let model = load_turn(tx, previous)?.model;
             let version = load_thread(tx, child)?.mutation_version;
             claim_version(tx, child, version, now)?;
             let (queue, _) = crate::queue::take_queue(tx, child)?;
             let (turn, _) = open_turn_with(tx, child, &model, &queue, now)?;
             set_turn_state(tx, turn.id, &failed, None, now)?;
+            crate::turns::mark_native_start_failed(tx, turn.id)?;
             expect_native_report(tx, turn.id)?;
             Ok(Some(turn.id))
         })
-    }
-
-    /// Takes the child out of the queue, as one that will not start.
-    pub fn drop_queued_subagent(&mut self, child: ThreadId) -> Result<(), DbError> {
-        self.write(|tx, _| drop_in(tx, child))
     }
 
     /// Whether the child still owes its parent work: it waits in the queue, or a turn of it owes
@@ -391,6 +452,57 @@ impl Db {
                 [child.as_bytes()],
                 |row| row.get(0),
             )?)
+        })
+    }
+
+    /// Whether this worker still holds a live claim on any queued child.
+    pub fn claimed_subagent_work_pending(&self, owner: LeaseOwnerId) -> Result<bool, DbError> {
+        self.read(|tx| {
+            Ok(tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM subagent_queue
+                                WHERE owner = ?1 AND owner_expires_at >= ?2)",
+                params![owner.as_bytes(), self.now().as_millis()],
+                |row| row.get(0),
+            )?)
+        })
+    }
+
+    /// Whether any tracked child owes work or any tracked parent is still running.
+    pub fn tracked_subagent_work_pending(
+        &self,
+        tracked: &[(ThreadId, ThreadId)],
+    ) -> Result<bool, DbError> {
+        self.read(|tx| {
+            let children: Vec<&dyn ToSql> = tracked
+                .iter()
+                .map(|(child, _)| child.as_bytes() as &dyn ToSql)
+                .collect();
+            let children_pending = crate::batch::select(
+                tx,
+                "WITH tracked AS (SELECT id FROM threads WHERE id IN ({list}))
+                 SELECT EXISTS (SELECT 1 FROM tracked c JOIN subagent_queue q ON q.thread_id = c.id)
+                     OR EXISTS (SELECT 1 FROM tracked c JOIN turns t ON t.thread_id = c.id
+                                WHERE t.native_report_pending = 1)",
+                &[],
+                &children,
+                |row| row.get(0),
+            )?;
+            if children_pending.contains(&true) {
+                return Ok(true);
+            }
+            let parents: Vec<&dyn ToSql> = tracked
+                .iter()
+                .map(|(_, parent)| parent.as_bytes() as &dyn ToSql)
+                .collect();
+            let parents_running = crate::batch::select(
+                tx,
+                "SELECT EXISTS (SELECT 1 FROM turns
+                                WHERE finished_at IS NULL AND thread_id IN ({list}))",
+                &[],
+                &parents,
+                |row| row.get(0),
+            )?;
+            Ok(parents_running.contains(&true))
         })
     }
 

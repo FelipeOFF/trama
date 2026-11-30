@@ -50,6 +50,9 @@ pub enum RuntimeError {
     /// the queue for a slot.
     #[error("the subagent limits leave no slot for the subthread now")]
     SubagentSlotsFull,
+    /// The scheduler read a task that another runtime has already handled.
+    #[error("the subthread's first task has already been handled")]
+    SubagentTaskTaken,
     /// The Merge button asked for a skill that is not a land skill of the thread's checkout.
     #[error(
         "`{name}` is not a merge skill of this thread: its frontmatter needs `metadata: {{ trama-action: land }}`"
