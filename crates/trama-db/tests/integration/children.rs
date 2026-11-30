@@ -26,7 +26,7 @@ fn check_report_delivery(wake_parent: bool) {
     let version = env.version(&parent);
     let child = env
         .db
-        .create_native_child(parent.id, "worker", None, version, None)
+        .create_native_child(parent.id, "worker", false, None, version, None)
         .unwrap();
     let text = |message: &str| {
         vec![ContentBlock::Text {
@@ -190,6 +190,7 @@ fn a_native_subagent_is_a_child_with_its_own_kind_and_no_session() {
         .create_native_child(
             parent.id,
             "worker",
+            false,
             Some("Audit the retries"),
             version,
             None,
@@ -201,6 +202,7 @@ fn a_native_subagent_is_a_child_with_its_own_kind_and_no_session() {
     let native = env.db.native_child(child.id).unwrap().unwrap();
     assert_eq!(native.parent, parent.id);
     assert_eq!(native.profile, "worker");
+    assert!(!native.shared, "a worker works in its own copy");
     assert_eq!(env.db.native_child(parent.id).unwrap(), None);
     assert_eq!(env.db.subagent_parent(child.id).unwrap(), Some(parent.id));
     assert_eq!(env.db.subagent_session(child.id).unwrap(), None);
@@ -225,7 +227,7 @@ fn the_report_of_a_native_subagent_is_taken_once() {
     let version = env.version(&parent);
     let child = env
         .db
-        .create_native_child(parent.id, "worker", None, version, None)
+        .create_native_child(parent.id, "worker", false, None, version, None)
         .unwrap();
 
     assert_eq!(env.db.take_native_report(child.id).unwrap(), None);
@@ -267,7 +269,7 @@ fn the_migration_keeps_the_children_of_the_external_agent() {
              ) STRICT;
              INSERT INTO thread_children SELECT * FROM old_children;
              DROP TABLE old_children;
-             DELETE FROM schema_migrations WHERE version = 61;
+             DELETE FROM schema_migrations WHERE version >= 61;
              PRAGMA user_version = 60;",
         )
         .unwrap();
@@ -281,7 +283,26 @@ fn the_migration_keeps_the_children_of_the_external_agent() {
     let version = env.version(&parent);
     let native = env
         .db
-        .create_native_child(parent.id, "worker", None, version, None)
+        .create_native_child(parent.id, "worker", false, None, version, None)
         .unwrap();
     assert_eq!(env.db.native_children(parent.id).unwrap(), vec![native.id]);
+}
+
+#[test]
+fn a_native_subagent_of_a_shared_profile_works_in_the_parents_checkout() {
+    let mut env = env();
+    let (parent, _) = env.streaming();
+    let version = env.version(&parent);
+    let child = env
+        .db
+        .create_native_child(parent.id, "scout", true, None, version, None)
+        .unwrap();
+
+    assert_eq!(child.checkout_id, parent.checkout_id);
+    let native = env.db.native_child(child.id).unwrap().unwrap();
+    assert_eq!(native.profile, "scout");
+    assert!(
+        native.shared,
+        "the scout works in the parent's live checkout"
+    );
 }

@@ -86,8 +86,8 @@ pub struct TurnContext {
     pub external_edits: Arc<crate::external_edits::ExternalEdits>,
     /// Whether the person was told that the model does not read the turn's images (L40).
     pub images_noticed: AtomicBool,
-    /// The delegation the turn started with (L108), which keeps its tools for the whole turn.
-    pub delegation: crate::subagents::Delegation,
+    /// The subagent tools the turn started with (L108, L112), which it keeps for the whole turn.
+    pub subagents: crate::subagents::TurnSubagents,
     /// The runtime that runs the turn, which `spawn_subthread` starts a child in (#184).
     pub runtime: Option<crate::runtime::WeakRuntime>,
 }

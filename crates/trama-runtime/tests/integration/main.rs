@@ -72,6 +72,7 @@ mod mcp_sources;
 mod mention_links;
 mod model;
 mod model_input_redaction;
+mod native_subagent_profiles;
 mod native_subagents;
 mod nested_instructions;
 mod new_thread_in;

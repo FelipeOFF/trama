@@ -149,6 +149,12 @@ pub async fn merged(inner: &Inner, settings: &Settings) -> Result<Vec<RuntimeErr
                 .map_err(|error| with_origin_at(settings, &[providers::SECTION, &id], error)),
         )?;
     }
+    keep(
+        &mut found,
+        crate::subagent_profiles::Profiles::read(settings)
+            .map(drop)
+            .map_err(RuntimeError::from),
+    )?;
     found.extend(hooks::check(settings).0.into_iter().map(RuntimeError::from));
     found.extend(
         environments::problems(settings)

@@ -208,6 +208,8 @@ mod skills;
 mod state_block;
 mod stop_hook;
 mod stream_redaction;
+mod subagent_models;
+mod subagent_profiles;
 mod subagents;
 mod system_prompt;
 mod terminals;
@@ -293,6 +295,12 @@ pub use skills::{
 };
 pub use state_block::is_context_notice;
 pub use stop_hook::MAX_STOP_CONTINUATIONS_SETTING;
+pub use subagent_models::{LIST_SUBAGENT_MODELS, REQUESTED_MODEL_UNAVAILABLE, SubagentModel};
+pub use subagent_profiles::{
+    MAX_PROFILES, OVERRIDE_SETTING as SUBAGENT_OVERRIDE_SETTING,
+    PROFILES_SETTING as SUBAGENT_PROFILES_SETTING, Profile, ProfileCheckout, Profiles, REVIEWER,
+    SCOUT, WORKER,
+};
 pub use subagents::{
     AUTOMATIC_POLICY, DELEGATION_SETTING, Delegation, NO_FINAL_MESSAGE, NativeSubagent,
     ON_REQUEST_POLICY, SPAWN_SUBTHREAD, STOPPED_BY_USER, SpawnRequest, Spawned, subagent_update,

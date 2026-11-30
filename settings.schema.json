@@ -30,10 +30,79 @@
       "additionalProperties": false,
       "description": "Os subagentes nativos do agente do Trama (#170): as threads filhas que o turno de provider abre com a tool `spawn_subthread`, como a seção Subagents da referência.",
       "properties": {
+        "allow_parent_model_override": {
+          "type": ["boolean", "null"],
+          "default": true,
+          "description": "Deixa o agente da mãe escolher o modelo do subagente pelo parâmetro `model` do `spawn_subthread`, como o \"Allow the parent agent to choose a different model than the profile specifies.\" da referência. O modelo do subagente sai, nesta ordem: do `model` pedido, se esta setting deixar; do `overrides.<provider>` do perfil para o provider da mãe; do `model` do perfil; e, por fim, do modelo da mãe. Desligada, o `model` pedido é ignorado. Um modelo pedido que o provider não lista recusa o spawn com \"the requested subagent model is unavailable\", e um modelo do perfil, com \"subagent model `<provider/model-id>` is unavailable\". O `[effort=<level>]` do seletor, ou o `thinking` do perfil, precisa ser um dos níveis que o modelo aceita. Vale no próximo spawn."
+        },
         "delegation": {
           "enum": ["never", "on_request", "automatic", null],
           "default": "automatic",
-          "description": "Quão pronto o agente entrega trabalho a subagentes, como o \"Delegation\" da referência. `never` tira a tool `spawn_subthread` dos turnos. `on_request` mostra a tool e põe no prompt de sistema \"Use subagent tools only when the user's current request explicitly asks for delegation. Otherwise, complete the work yourself.\". `automatic` mostra a tool e põe \"You may use subagent tools proactively when delegation would help; an explicit user request is not required.\". O `trama run` que roda sozinho espera os subagentes que abriu, e o turno que o relatório deles abre na mãe, antes de sair. Vale no próximo turno; um turno que já começou e vê a delegação em `never` recusa o spawn com \"subagent delegation changed during this turn; retry the request in a new turn\"."
+          "description": "Quão pronto o agente entrega trabalho a subagentes, como o \"Delegation\" da referência. `never` tira as tools `spawn_subthread` e `list_subagent_models` dos turnos. `on_request` mostra a tool e põe no prompt de sistema \"Use subagent tools only when the user's current request explicitly asks for delegation. Otherwise, complete the work yourself.\". `automatic` mostra a tool e põe \"You may use subagent tools proactively when delegation would help; an explicit user request is not required.\". O `trama run` que roda sozinho espera os subagentes que abriu, e o turno que o relatório deles abre na mãe, antes de sair. Vale no próximo turno; um turno que já começou e vê a delegação em `never` recusa o spawn com \"subagent delegation changed during this turn; retry the request in a new turn\"."
+        },
+        "profiles": {
+          "type": ["object", "null"],
+          "x-key": "id",
+          "propertyNames": {
+            "pattern": "^[a-z0-9][a-z0-9_-]*$",
+            "x-form": "letras minúsculas ASCII, dígitos, `-` e `_`, começando por letra ou dígito"
+          },
+          "default": {},
+          "description": "Os perfis dos subagentes, pelo id, como os da referência. Os embutidos são `worker` (todas as tools, cópia isolada do checkout, o padrão), `scout` (terminal e web, sem as tools de edição nem as de spawn, no checkout vivo da mãe) e `reviewer` (terminal e web, sem as tools de edição, cópia isolada). Uma entrada com o id de um embutido ajusta o embutido; um id novo cria um perfil próprio, com as tools do `worker`, que pode criar filhas. Cabem até 10 perfis, contando os três embutidos. As tools de uma filha ficam as do perfil com que ela nasceu, e o `spawn_subthread` lista os perfis, com a descrição de cada um, no próximo turno da mãe. Um perfil que não vale faz o spawn recusar com o motivo, e o `trama settings check` aponta a chave e o arquivo.",
+          "additionalProperties": {
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "description": "Um perfil: um embutido ajustado ou um perfil próprio.",
+            "properties": {
+              "name": {
+                "type": ["string", "null"],
+                "description": "O nome para mostrar: uma linha, sem caracteres de controle, não vazio, até 64 bytes em UTF-8. Sem ele, vale o nome do embutido ou o id."
+              },
+              "description": {
+                "type": ["string", "null"],
+                "description": "Quando delegar a este perfil, o texto que a mãe vê no catálogo do `spawn_subthread`. Obrigatória num perfil próprio, que sem ela recusa com \"custom profile `<id>` needs a `description`\"; não vazia, até 1.000 bytes em UTF-8."
+              },
+              "checkout": {
+                "enum": ["isolated", "shared", null],
+                "description": "Onde a filha trabalha: `isolated`, numa cópia isolada do checkout de onde a mãe trabalha, cujas mudanças voltam à mãe só pelo `merge_checkout`; ou `shared`, no checkout vivo da mãe, sem cópia. Sem ele, vale o do embutido (`shared` no `scout`, `isolated` no `worker` e no `reviewer`) ou `isolated` num perfil próprio. Vale para as filhas criadas depois; uma filha guarda o checkout com que nasceu."
+              },
+              "prompt": {
+                "type": ["string", "null"],
+                "description": "Instruções que a filha recebe depois do prompt de sistema de base, numa seção `## Subagent profile`. Não vazio, até 64 KiB."
+              },
+              "model": {
+                "type": ["string", "null"],
+                "pattern": "^[^/\\s\\[\\]]+/[^\\[\\]]+$",
+                "x-form": "`provider/model-id`, sem `[effort=…]`",
+                "description": "O modelo fixo do perfil, `provider/model-id`, que vale quando a mãe não pede um e o perfil não tem um `overrides` para o provider dela. Sem ele, a filha usa o modelo da mãe."
+              },
+              "thinking": {
+                "enum": ["minimal", "low", "medium", "high", "xhigh", "max", null],
+                "description": "O esforço do `model` do perfil, que precisa ser um dos níveis que o modelo aceita. Exige `model`: sem ele, o perfil recusa com \"`thinking` requires a `model`\". Sem ele, vale o padrão do provider."
+              },
+              "overrides": {
+                "type": ["object", "null"],
+                "x-key": "provider",
+                "description": "O modelo do perfil quando a mãe roda no provider da chave, antes do `model` do perfil.",
+                "additionalProperties": {
+                  "type": ["object", "null"],
+                  "additionalProperties": false,
+                  "required": ["model"],
+                  "description": "O modelo deste provider.",
+                  "properties": {
+                    "model": {
+                      "type": ["string", "null"],
+                      "description": "O id do modelo no provider da chave, sem o provider."
+                    },
+                    "thinking": {
+                      "enum": ["minimal", "low", "medium", "high", "xhigh", "max", null],
+                      "description": "O esforço deste modelo, um dos níveis que ele aceita; sem ele, vale o padrão do provider."
+                    }
+                  }
+                }
+              }
+            }
+          }
         }
       }
     },

@@ -2589,7 +2589,7 @@ fn seed_native_subagent(host: &Arc<Host>, seeded: &Seeded) -> Result<(ThreadId, 
         .id;
     let version = db.thread(parent)?.mutation_version;
     let child = db
-        .create_native_child(parent, "worker", Some(NATIVE_TITLE), version, None)?
+        .create_native_child(parent, "worker", false, Some(NATIVE_TITLE), version, None)?
         .id;
     let model = ModelRef::new("anthropic", "claude-opus-5-5");
     let result = json!({

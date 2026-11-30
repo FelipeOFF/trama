@@ -370,12 +370,12 @@ impl Runtime {
         }
         // Only OpenAI and ChatGPT offer freeform tool calls (H12).
         let freeform = matches!(provider, Some("openai" | "chatgpt"));
-        let delegation = settings
-            .and_then(|settings| crate::subagents::Delegation::read(settings).ok())
+        let subagents = settings
+            .and_then(|settings| crate::subagents::TurnSubagents::read(settings, None).ok())
             .unwrap_or_default();
         let tools = crate::subagents::offered(
             crate::isolation::tool::offered(Arc::new(self.inner.tools.for_model(freeform))),
-            delegation,
+            &subagents,
         );
         let mut definitions = tools.definitions();
         if settings.is_some_and(|settings| {

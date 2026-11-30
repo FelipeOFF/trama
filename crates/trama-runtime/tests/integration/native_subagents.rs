@@ -28,20 +28,20 @@ use crate::common::{Recorded, Reply, finish, system_text, wait_until};
 use crate::isolation::{Scene, done, git, repository, tool_call};
 
 /// The child's answer, which every request of the side queue gets.
-const CHILD_ANSWER: &str = "Audited the retries: all three paths back off.";
+pub const CHILD_ANSWER: &str = "Audited the retries: all three paths back off.";
 
-fn answer(text: &str) -> Reply {
+pub fn answer(text: &str) -> Reply {
     Reply::sse(message_start("msg_9", 10) + &text_block(0, &[text]) + &message_end("end_turn", 1))
 }
 
 /// Whether the request is a child's, by the section only a subthread's system prompt has.
-fn is_child(request: &Recorded) -> bool {
+pub fn is_child(request: &Recorded) -> bool {
     String::from_utf8_lossy(&request.body).contains("## Subthread")
 }
 
 /// Whether the request is the first of a turn a child's report opened: its last message is the
 /// report.
-fn has_report(request: &Recorded) -> bool {
+pub fn has_report(request: &Recorded) -> bool {
     let body: Value = serde_json::from_slice(&request.body).unwrap_or_default();
     body["messages"]
         .as_array()
@@ -59,7 +59,7 @@ fn has_report(request: &Recorded) -> bool {
 }
 
 /// A scene whose side queue answers the titles, the child and the turns the reports open.
-async fn scene(settings: Value, side: Reply) -> Scene {
+pub async fn scene(settings: Value, side: Reply) -> Scene {
     let scene = Scene::new(settings).await;
     repository(&scene.project());
     scene.server.side(
@@ -89,12 +89,12 @@ async fn release_child(scene: &Scene, release: &Notify, child: ThreadId) {
     .await;
 }
 
-fn spawn(input: &Value) -> Reply {
+pub fn spawn(input: &Value) -> Reply {
     tool_call("spawn_subthread", input)
 }
 
 /// The tool definition the request offers with the name, if it does.
-fn offered<'a>(request: &'a Value, name: &str) -> Option<&'a Value> {
+pub fn offered<'a>(request: &'a Value, name: &str) -> Option<&'a Value> {
     request["tools"]
         .as_array()?
         .iter()
@@ -102,7 +102,7 @@ fn offered<'a>(request: &'a Value, name: &str) -> Option<&'a Value> {
 }
 
 /// The result of the request's call `toolu_1`.
-fn spawn_result(request: &Value) -> Value {
+pub fn spawn_result(request: &Value) -> Value {
     let block = request["messages"]
         .as_array()
         .unwrap()
@@ -115,7 +115,7 @@ fn spawn_result(request: &Value) -> Value {
 }
 
 /// The last tool result of the request.
-fn last_result(request: &Value) -> Value {
+pub fn last_result(request: &Value) -> Value {
     request["messages"]
         .as_array()
         .unwrap()
@@ -126,7 +126,7 @@ fn last_result(request: &Value) -> Value {
 }
 
 /// The conversation requests of the main queue, without the title requests.
-fn requests(scene: &Scene) -> Vec<Value> {
+pub fn requests(scene: &Scene) -> Vec<Value> {
     scene
         .server
         .requests()
@@ -137,7 +137,7 @@ fn requests(scene: &Scene) -> Vec<Value> {
 }
 
 /// The threads of the project's workspace, as the sidebar lists them.
-async fn rows(scene: &Scene) -> Vec<ThreadSummary> {
+pub async fn rows(scene: &Scene) -> Vec<ThreadSummary> {
     let workspace = scene
         .env
         .runtime
@@ -151,7 +151,7 @@ async fn rows(scene: &Scene) -> Vec<ThreadSummary> {
 }
 
 /// The reports the parent's transcript holds, once its last turn ended.
-async fn reports(scene: &Scene, parent: ThreadId) -> Vec<String> {
+pub async fn reports(scene: &Scene, parent: ThreadId) -> Vec<String> {
     wait_until("the report reaching the parent", async || {
         let transcript = scene.env.runtime.transcript(parent).await.ok()?;
         let found: Vec<String> = transcript

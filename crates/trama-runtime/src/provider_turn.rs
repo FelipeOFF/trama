@@ -469,14 +469,22 @@ async fn start(
     let skill_settings = SkillSettings::read(&inner.live_settings(settings_root.as_deref())?)?;
     let window = model.model.context_window;
     let (skills, listing) = skills::for_turn(&inner, &turn, &skill_settings, window).await?;
-    let delegation =
-        crate::subagents::Delegation::read(&inner.live_settings(settings_root.as_deref())?)?;
+    let native = inner.db.run(move |db| db.native_child(thread)).await?;
+    let live = inner.live_settings(settings_root.as_deref())?;
+    let subagents = crate::subagents::TurnSubagents::read(&live, native.as_ref())?;
     let tools = skills.tools(crate::subagents::offered(
         crate::isolation::tool::offered(tools),
-        delegation,
+        &subagents,
     ));
-    let native = inner.db.run(move |db| db.native_child(thread)).await?;
-    sections.extend(crate::subagents::sections(delegation, native.as_ref()));
+    let profile = native.as_ref().and_then(|child| {
+        let profiles = crate::subagent_profiles::Profiles::read(&live).ok()?;
+        profiles.get(Some(&child.profile)).ok().cloned()
+    });
+    sections.extend(crate::subagents::sections(
+        &subagents,
+        native.as_ref(),
+        profile.as_ref(),
+    ));
     sections.extend(listing);
     let system = SystemPrompt {
         text: system_prompt::joined(&sections),
@@ -510,7 +518,7 @@ async fn start(
         round: Arc::default(),
         external_edits,
         images_noticed: AtomicBool::new(false),
-        delegation,
+        subagents,
         runtime,
     };
     Ok((context, system, settings))

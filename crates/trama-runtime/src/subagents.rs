@@ -2,8 +2,9 @@
 //!
 //! In a provider turn, the agent delegates work with `spawn_subthread`: the tool creates a child
 //! thread of kind [`trama_db::ChildKind::NativeSubagent`] in its own isolated copy of the
-//! parent's checkout (L103), sends it the prompt and returns at once, with the child's id, link and
-//! status (L105). The child works in a provider turn of its own, which the person can open and
+//! parent's checkout or, with a `shared` profile such as the scout, in the parent's live checkout
+//! (L103), sends it the prompt and returns at once, with the child's id, link and status (L105).
+//! The profile fixes the child's tools (#185, L106), and the model follows L107. The child works in a provider turn of its own, which the person can open and
 //! continue. When the work the parent asked for ends, the child's last assistant message goes to
 //! the parent as `<subagent-completion from="…" status="…">`, through the parent's prompt queue:
 //! with the parent idle it opens a turn, and with a turn of the parent under way that turn reads
@@ -29,6 +30,8 @@ use crate::TurnEvent;
 use crate::isolation::tool::IsolationAccess;
 use crate::mention_links::THREAD_LINK;
 use crate::model::ModelSpec;
+use crate::subagent_models::ListSubagentModels;
+use crate::subagent_profiles::{EDITING_TOOLS, Profile, Profiles};
 use crate::tools::{Tool, ToolContext, ToolFuture, ToolOutput, ToolSet, parse};
 use crate::{InstanceEvent, Prompt, Runtime, RuntimeError, Sent, Settings, SettingsError};
 
@@ -37,9 +40,6 @@ pub const DELEGATION_SETTING: &str = "subagents.delegation";
 
 /// The name of the tool.
 pub const SPAWN_SUBTHREAD: &str = "spawn_subthread";
-
-/// The profile a subthread starts with when the parent names none, as the reference's.
-pub const WORKER: &str = "worker";
 
 /// The policy `automatic` puts in the system prompt, the reference's text.
 pub const AUTOMATIC_POLICY: &str = "You may use subagents proactively when delegation would \
@@ -91,33 +91,90 @@ impl Delegation {
     }
 }
 
-/// The turn's tools with `spawn_subthread`, unless the delegation is `never`.
-pub fn offered(tools: Arc<ToolSet>, delegation: Delegation) -> Arc<ToolSet> {
-    if delegation == Delegation::Never {
+/// What the subagent tools of a turn are, fixed when the turn starts so its rounds offer the
+/// same tools (L112): the delegation, the profile of the thread when it is a native subagent,
+/// which keeps the tools the child was made with, and the profiles the parent can pick.
+#[derive(Debug, Clone, Default)]
+pub struct TurnSubagents {
+    pub delegation: Delegation,
+    /// The profile of the thread, when it is a native subagent.
+    profile: Option<String>,
+    /// The catalog of the `profile` parameter of `spawn_subthread`.
+    catalog: String,
+}
+
+impl TurnSubagents {
+    /// The subagent tools of a turn of the thread with these settings; a profile that does not
+    /// hold leaves the catalog with the built-ins, and the spawn refuses with why.
+    pub fn read(settings: &Settings, child: Option<&NativeChild>) -> Result<Self, SettingsError> {
+        Ok(Self {
+            delegation: Delegation::read(settings)?,
+            profile: child.map(|child| child.profile.clone()),
+            catalog: Profiles::read(settings).unwrap_or_default().catalog(),
+        })
+    }
+}
+
+/// The turn's tools for the thread's profile (#185, L106): without the editing tools in a scout
+/// or a reviewer, and with `spawn_subthread` and `list_subagent_models` unless the delegation is
+/// `never` or the thread is a scout.
+pub fn offered(tools: Arc<ToolSet>, turn: &TurnSubagents) -> Arc<ToolSet> {
+    let profile = turn.profile.as_deref();
+    let mut tools = tools;
+    if profile.is_some_and(|profile| !crate::subagent_profiles::edits(profile)) {
+        let kept = EDITING_TOOLS
+            .iter()
+            .fold(tools.plus(Vec::new()), |set, name| set.without(name));
+        tools = Arc::new(kept);
+    }
+    if turn.delegation == Delegation::Never
+        || profile.is_some_and(|profile| !crate::subagent_profiles::spawns(profile))
+    {
         return tools;
     }
-    Arc::new(tools.plus(vec![Arc::new(SpawnSubthread)]))
+    Arc::new(tools.plus(vec![
+        Arc::new(SpawnSubthread {
+            catalog: turn.catalog.clone(),
+        }),
+        Arc::new(ListSubagentModels),
+    ]))
 }
 
 /// The sections of the system prompt about subagents: the delegation policy and, in a native
-/// subagent's thread, where it stands and how its result reaches its parent. Both stay the same
-/// within the thread, so the cache prefix does not change (ADR 0007).
-pub fn sections(delegation: Delegation, child: Option<&NativeChild>) -> Vec<String> {
+/// subagent's thread, where it stands, how its result reaches its parent and the instructions of
+/// its profile. They stay the same within the thread unless the settings change, so the cache
+/// prefix does not change (ADR 0007).
+pub fn sections(
+    turn: &TurnSubagents,
+    child: Option<&NativeChild>,
+    profile: Option<&Profile>,
+) -> Vec<String> {
     let mut sections = Vec::new();
-    if let Some(policy) = delegation.policy() {
+    let spawns = child.is_none_or(|child| crate::subagent_profiles::spawns(&child.profile));
+    if spawns && let Some(policy) = turn.delegation.policy() {
         sections.push(format!("## Subagents\n\n{policy}"));
     }
     if let Some(child) = child {
-        sections.push(format!(
-            "## Subthread\n\nYou are working in a Trama subthread. Its parent thread ID is `{}`. \
-             You work in an isolated copy of the parent's checkout: your edits do not reach the \
+        let checkout = if child.shared {
+            "You work in the parent's live checkout. Your checkout is shared with the parent, so \
+             do not perform edits, checkout changes, or other side effects unless explicitly \
+             requested."
+        } else {
+            "You work in an isolated copy of the parent's checkout: your edits do not reach the \
              parent's folder until the parent merges them with `merge_checkout`. In a git \
              repository, commit your work on this checkout's branch before you finish, so the \
-             merge takes it.\n\nFor agent-requested work, your final assistant message is \
+             merge takes it."
+        };
+        sections.push(format!(
+            "## Subthread\n\nYou are working in a Trama subthread. Its parent thread ID is `{}`. \
+             {checkout}\n\nFor agent-requested work, your final assistant message is \
              delivered to your parent automatically, so make it a self-contained account of the \
              result.",
             child.parent
         ));
+        if let Some(prompt) = profile.and_then(|profile| profile.prompt.as_deref()) {
+            sections.push(format!("## Subagent profile\n\n{}", prompt.trim()));
+        }
     }
     sections
 }
@@ -238,23 +295,47 @@ impl Runtime {
             .collect()
     }
 
-    /// Starts a native subagent of `parent` (#184): a child thread with the profile, in its own
-    /// isolated copy of the parent's checkout (L103), whose first turn runs the request's prompt
-    /// in this runtime. Returns once the child exists: when its copy or its turn could not start,
-    /// the child stays, and [`Spawned::start_failed`] says why (L105). A profile other than
-    /// `worker` or a model selector that is not one refuses before any child is made.
+    /// Starts a native subagent of `parent` (#184, #185): a child thread with the profile, in
+    /// its own isolated copy of the parent's checkout or, with a `shared` profile, in the parent's
+    /// live checkout (L103), whose first turn runs the request's prompt in this runtime with the
+    /// model of L107. Returns once the child exists: when its copy or its turn could not start,
+    /// the child stays, and [`Spawned::start_failed`] says why (L105). A profile that is not one,
+    /// a model that is unavailable or a selector that is not one refuses before any child is
+    /// made.
     pub async fn spawn_subagent(
         &self,
         parent: ThreadId,
         request: SpawnRequest,
     ) -> Result<Spawned, RuntimeError> {
-        let profile = profile(request.profile.as_deref())
-            .map_err(|reason| RuntimeError::SubagentRefused { reason })?;
+        let refused = |reason: String| RuntimeError::SubagentRefused { reason };
+        let (root, mother) = self
+            .inner
+            .db
+            .run(move |db| {
+                let root = db.workspace_root(db.thread(parent)?.workspace_id)?;
+                Ok((root, db.native_child(parent)?))
+            })
+            .await?;
+        if let Some(mother) =
+            mother.filter(|mother| !crate::subagent_profiles::spawns(&mother.profile))
+        {
+            return Err(refused(format!(
+                "a subthread of the `{}` profile cannot start subthreads",
+                mother.profile
+            )));
+        }
+        let settings = self.inner.live_settings(root.as_deref())?;
+        let profiles = Profiles::read(&settings).map_err(|error| refused(error.to_string()))?;
+        let profile = profiles
+            .get(request.profile.as_deref())
+            .map_err(refused)?
+            .clone();
         let model = self
-            .subagent_model(parent, request.model.as_deref())
+            .subagent_model(parent, request.model.as_deref(), &profile, &settings)
             .await?;
         let inner = Arc::clone(&self.inner);
         let title = request.title.clone();
+        let (id, shared) = (profile.id.clone(), profile.shared());
         let (child, source) = self
             .inner
             .db
@@ -263,13 +344,24 @@ impl Runtime {
                 let root = db.workspace_root(mother.workspace_id)?;
                 let automatic = crate::compaction::automatic_default(&inner, root.as_deref());
                 let source = db.isolation(parent)?.filter(Isolation::is_live);
-                let child =
-                    db.create_native_child(parent, profile, title.as_deref(), version, automatic)?;
+                let child = db.create_native_child(
+                    parent,
+                    &id,
+                    shared,
+                    title.as_deref(),
+                    version,
+                    automatic,
+                )?;
                 Ok((child, source))
             })
             .await?;
         self.inner.native_started.add(parent, child.id);
-        let start_failed = match self.isolate_child(&child, source).await {
+        let isolated = if shared {
+            Ok(())
+        } else {
+            self.isolate_child(&child, source).await
+        };
+        let start_failed = match isolated {
             Ok(()) => self
                 .start_child(child.id, request.prompt, model)
                 .await
@@ -341,53 +433,6 @@ impl Runtime {
             .db
             .run(move |db| db.native_subagents(parent))
             .await
-    }
-
-    /// The model the parent asked for: `provider/model-id`, or a `model-id` of the parent's
-    /// provider, with an optional `[effort=<level>]`.
-    async fn subagent_model(
-        &self,
-        parent: ThreadId,
-        selector: Option<&str>,
-    ) -> Result<ModelSpec, RuntimeError> {
-        let refused = |reason: String| RuntimeError::SubagentRefused { reason };
-        let context = self
-            .inner
-            .db
-            .run(move |db| db.thread_model_context(parent))
-            .await?;
-        let model = if let Some(selector) = selector.map(str::trim) {
-            let full = if let Some(parent) = &context.latest_model
-                && !selector.split('[').next().unwrap_or_default().contains('/')
-            {
-                format!("{}/{selector}", parent.provider_id)
-            } else {
-                selector.to_owned()
-            };
-            full.parse::<ModelSpec>().map_err(|error| {
-                refused(format!("`{selector}` is not a model selector: {error}"))
-            })?
-        } else {
-            let parent = context
-                .latest_model
-                .ok_or_else(|| refused("the parent thread has no model yet".to_owned()))?;
-            ModelSpec {
-                provider: parent.provider_id,
-                model: parent.model_id,
-                effort: parent.effort,
-            }
-        };
-        let settings = self
-            .inner
-            .live_settings(context.workspace_root.as_deref())?;
-        if model.provider == crate::claude_agent::PROVIDER
-            || crate::agents::declared(&settings, &model.provider)?.is_some()
-        {
-            return Err(refused(
-                "a native subthread requires a provider model".to_owned(),
-            ));
-        }
-        Ok(model)
     }
 
     /// Gives the child its copy of the parent's checkout, from where the parent works now, or
@@ -471,16 +516,6 @@ impl Runtime {
                 }
             }
         }
-    }
-}
-
-/// The profile the parent named, among the ones this runtime has.
-fn profile(named: Option<&str>) -> Result<&'static str, String> {
-    match named.map(str::trim) {
-        None | Some(WORKER) => Ok(WORKER),
-        Some(other) => Err(format!(
-            "the subagent profile `{other}` is not available; use `{WORKER}`"
-        )),
     }
 }
 
@@ -574,8 +609,10 @@ pub fn subagent_update(text: &str) -> Option<&'static str> {
     }
 }
 
-/// The tool `spawn_subthread`.
-pub struct SpawnSubthread;
+/// The tool `spawn_subthread`, with the catalog of the profiles the parent can pick.
+pub struct SpawnSubthread {
+    catalog: String,
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -599,7 +636,10 @@ impl Tool for SpawnSubthread {
                 "properties": {
                     "prompt": { "type": "string", "description": PROMPT_DESCRIPTION },
                     "title": { "type": "string", "description": TITLE_DESCRIPTION },
-                    "profile": { "type": "string", "description": PROFILE_DESCRIPTION },
+                    "profile": {
+                        "type": "string",
+                        "description": format!("{PROFILE_DESCRIPTION}\n{}", self.catalog),
+                    },
                     "model": { "type": "string", "description": MODEL_DESCRIPTION },
                 },
                 "required": ["prompt"],

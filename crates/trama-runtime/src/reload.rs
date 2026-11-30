@@ -89,7 +89,7 @@ impl Reload {
         }
         let tools = crate::subagents::offered(
             crate::isolation::tool::offered(mcp.tools),
-            context.delegation,
+            &context.subagents,
         );
         context.tools = context.skills.tools(tools);
         context.mcp = mcp.hooks;

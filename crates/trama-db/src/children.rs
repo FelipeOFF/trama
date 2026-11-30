@@ -43,6 +43,9 @@ pub struct NativeChild {
     pub parent: ThreadId,
     /// The profile it was started with, such as `worker`.
     pub profile: String,
+    /// Whether it works in the parent's live checkout, as the scout does, rather than in its own
+    /// isolated copy (L103).
+    pub shared: bool,
 }
 
 /// The card data of a native child.
@@ -183,11 +186,13 @@ impl Db {
 
     /// Creates the thread of a native subagent of `parent` (#184): a new thread in the parent's
     /// workspace and checkout, with the title, linked to the parent with the profile it starts
-    /// with. Creating it counts as a mutation of the parent.
+    /// with and whether that profile shares the parent's checkout (#185). Creating it counts as a
+    /// mutation of the parent.
     pub fn create_native_child(
         &mut self,
         parent: ThreadId,
         profile: &str,
+        shared: bool,
         title: Option<&str>,
         expected: MutationVersion,
         automatic: Option<bool>,
@@ -209,9 +214,16 @@ impl Db {
                 ],
             )?;
             tx.execute(
-                "INSERT INTO thread_children (thread_id, parent_thread_id, profile, created_at)
-                 VALUES (?1, ?2, ?3, ?4)",
-                params![id.as_bytes(), parent.as_bytes(), profile, now.as_millis()],
+                "INSERT INTO thread_children
+                     (thread_id, parent_thread_id, profile, shared_checkout, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    id.as_bytes(),
+                    parent.as_bytes(),
+                    profile,
+                    shared,
+                    now.as_millis()
+                ],
             )?;
             crate::compaction_modes::store_automatic_default(tx, id, automatic)?;
             load_thread(tx, id)
@@ -222,16 +234,23 @@ impl Db {
     pub fn native_child(&self, thread: ThreadId) -> Result<Option<NativeChild>, DbError> {
         self.read(|tx| {
             tx.query_row(
-                "SELECT parent_thread_id, profile FROM thread_children
+                "SELECT parent_thread_id, profile, shared_checkout FROM thread_children
                  WHERE thread_id = ?1 AND profile IS NOT NULL",
                 [thread.as_bytes()],
-                |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, String>(1)?)),
+                |row| {
+                    Ok((
+                        row.get::<_, Vec<u8>>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, bool>(2)?,
+                    ))
+                },
             )
             .optional()?
-            .map(|(parent, profile)| {
+            .map(|(parent, profile, shared)| {
                 Ok(NativeChild {
                     parent: ThreadId::from_bytes(&parent)?,
                     profile,
+                    shared,
                 })
             })
             .transpose()

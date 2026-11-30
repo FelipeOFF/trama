@@ -1547,9 +1547,7 @@ fn refusal(db: &Db, id: ThreadId) -> Result<Option<RuntimeError>, DbError> {
     if thread.archived {
         return Ok(Some(RuntimeError::ThreadArchived { thread: id }));
     }
-    if db
-        .native_child(id)?
-        .is_some_and(|child| child.profile == crate::subagents::WORKER)
+    if db.native_child(id)?.is_some_and(|child| !child.shared)
         && !db.isolation(id)?.is_some_and(|copy| copy.is_live())
     {
         return Ok(Some(RuntimeError::NotIsolated { thread: id }));
