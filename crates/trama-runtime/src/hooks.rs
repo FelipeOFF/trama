@@ -751,17 +751,10 @@ pub async fn deliver_later(context: &TurnContext) -> Result<bool, RuntimeError> 
         .inner
         .hooks
         .take_later(&context.turn.thread_id.to_string());
-    let (starts, mut kept): (Vec<_>, Vec<_>) = std::mem::take(&mut later.context)
-        .into_iter()
-        .partition(|(event, _)| *event == HookEvent::SubagentStart);
-    let starts = starts.into_iter().map(|(_, text)| text).collect();
-    kept.extend(
-        fresh_subagent_starts(context, starts)
-            .await?
-            .into_iter()
-            .map(|text| (HookEvent::SubagentStart, text)),
-    );
-    later.context = kept;
+    drop_repeated_subagent_starts(context, &mut later.context, |(event, text)| {
+        (*event == HookEvent::SubagentStart).then_some(text.as_str())
+    })
+    .await?;
     drop_repeated_starts(context, &mut later).await?;
     let redactions = context.inner.redactions();
     later.notices = std::mem::take(&mut later.notices)
@@ -794,21 +787,25 @@ pub async fn deliver_later(context: &TurnContext) -> Result<bool, RuntimeError> 
     Ok(true)
 }
 
-/// The `SubagentStart` contexts the child's visible context does not have yet (L117): the hook
-/// fires on every turn of the child, and its context goes in once.
-pub async fn fresh_subagent_starts(
+/// Keeps each `SubagentStart` context once, in order, unless it is already visible (L117).
+pub async fn drop_repeated_subagent_starts<T>(
     context: &TurnContext,
-    mut texts: Vec<String>,
-) -> Result<Vec<String>, RuntimeError> {
-    if texts.is_empty() {
-        return Ok(texts);
+    contexts: &mut Vec<T>,
+    subagent_text: impl Fn(&T) -> Option<&str>,
+) -> Result<(), RuntimeError> {
+    if !contexts.iter().any(|item| subagent_text(item).is_some()) {
+        return Ok(());
     }
     let history = subagent_start_history(context).await?;
-    texts.retain(|text| {
+    let mut seen = HashSet::new();
+    contexts.retain(|item| {
+        let Some(text) = subagent_text(item) else {
+            return true;
+        };
         let wrapped = reminder(HookEvent::SubagentStart, text);
-        !history.iter().any(|known| known.contains(&wrapped))
+        !history.iter().any(|known| known.contains(&wrapped)) && seen.insert(wrapped)
     });
-    Ok(texts)
+    Ok(())
 }
 
 /// The user text still visible to a resumed subagent, including its earlier hook reminders.

@@ -35,9 +35,10 @@ pub fn carry_queued_native_stop(
     turn: TurnId,
 ) -> Result<(), DbError> {
     tx.execute(
-        "UPDATE turns SET native_stop_by_agent = (
+        "UPDATE turns SET native_report_pending = 1, native_stop_by_agent = (
             SELECT native_start_stop_by_agent FROM thread_children WHERE thread_id = ?1
-         ) WHERE id = ?2",
+         ) WHERE id = ?2 AND EXISTS (SELECT 1 FROM thread_children
+                                      WHERE thread_id = ?1 AND native_start_stop_by_agent IS NOT NULL)",
         params![child.as_bytes(), turn.as_bytes()],
     )?;
     clear_queued_native_stop(tx, child)
@@ -260,6 +261,7 @@ pub fn open_resumed_subagent(
     if report {
         expect_native_report(tx, turn.id)?;
     }
+    carry_queued_native_stop(tx, thread, turn.id)?;
     if let Some(cited) = cited {
         crate::turn_environments::record_queued_in(tx, turn.id, &cited)?;
     }
@@ -354,7 +356,7 @@ pub fn expect_queued_report(tx: &Transaction<'_>, message: &QueuedMessage) -> Re
 }
 
 impl Db {
-    /// Requests cooperative cancellation of the open native turn or its queued first task.
+    /// Requests cooperative cancellation of the open native turn or queued work.
     pub fn request_native_stop(
         &mut self,
         child: ThreadId,
@@ -376,17 +378,20 @@ impl Db {
                 "UPDATE thread_children
                  SET native_start_stop_by_agent = COALESCE(native_start_stop_by_agent, ?2)
                  WHERE thread_id = ?1 AND profile IS NOT NULL
-                   AND NOT EXISTS (SELECT 1 FROM turns WHERE thread_id = ?1)",
+                   AND (EXISTS (SELECT 1 FROM subagent_queue WHERE thread_id = ?1)
+                        OR NOT EXISTS (SELECT 1 FROM turns WHERE thread_id = ?1))",
                 params![child.as_bytes(), by_agent],
             )? > 0)
         })
     }
 
-    /// Stop requests for children whose first turn is still queued.
+    /// Stop requests for children whose work is queued and ready to be ended.
     pub fn queued_native_stops(&self) -> Result<Vec<ThreadId>, DbError> {
         self.read(|tx| {
             let mut statement = tx.prepare(
-                "SELECT thread_id FROM thread_children WHERE native_start_stop_by_agent IS NOT NULL",
+                "SELECT q.thread_id FROM subagent_queue q JOIN thread_children c
+                 ON c.thread_id = q.thread_id
+                 WHERE c.native_start_stop_by_agent IS NOT NULL AND q.isolating = 0",
             )?;
             statement
                 .query_map([], |row| row.get::<_, Vec<u8>>(0))?
@@ -554,15 +559,40 @@ impl Db {
         )
     }
 
-    /// Records that the person or a parent agent stopped a subagent that waited for a slot (#187):
-    /// a cancelled turn with no message, whose report the parent waits for.
-    pub fn stop_native_start(
+    /// Ends stopped work without taking a slot. A stopped follow-up keeps its prompts in the
+    /// transcript, and the parent receives one report for the cancelled turn.
+    pub fn stop_queued_native_work(
         &mut self,
         child: ThreadId,
-        model: &ModelRef,
+        owner: LeaseOwnerId,
         expected: MutationVersion,
     ) -> Result<Option<TurnId>, DbError> {
-        self.end_native_start(child, model, &TurnState::Cancelled, (true, None), expected)
+        self.write(|tx, clock| {
+            let now = clock.now();
+            let first_task = queued_stop(tx, child)?;
+            let Some(first_task) = first_task else {
+                return Ok(None);
+            };
+            if open_turn_id(tx, child)?.is_some()
+                || crate::subagent_queue::can_admit(tx, child, owner, now)? != Some(true)
+            {
+                return Ok(None);
+            }
+            let Some(model) = resume_model(tx, child, last_turn_id(tx, child)?)? else {
+                return Ok(None);
+            };
+            claim_version(tx, child, expected, now)?;
+            let prompts = if first_task {
+                Vec::new()
+            } else {
+                take_queue(tx, child)?.0
+            };
+            let (turn, _) = open_turn_with(tx, child, &model, &prompts, now)?;
+            record_unstarted_native_outcome(tx, &turn, &TurnState::Cancelled, now)?;
+            crate::subagent_queue::drop_in(tx, child)?;
+            expect_native_report(tx, turn.id)?;
+            Ok(Some(turn.id))
+        })
     }
 
     /// Records a final turn for a subagent that did not start.
@@ -594,4 +624,17 @@ impl Db {
             Ok(Some(turn.id))
         })
     }
+}
+
+/// For a queued stop this worker can process, whether it stops the initial task.
+fn queued_stop(tx: &Transaction<'_>, child: ThreadId) -> Result<Option<bool>, DbError> {
+    Ok(tx
+        .query_row(
+            "SELECT q.task IS NOT NULL FROM subagent_queue q JOIN thread_children c
+         ON c.thread_id = q.thread_id WHERE q.thread_id = ?1
+         AND q.isolating = 0 AND c.native_start_stop_by_agent IS NOT NULL",
+            [child.as_bytes()],
+            |row| row.get(0),
+        )
+        .optional()?)
 }

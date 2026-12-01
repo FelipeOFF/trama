@@ -28,7 +28,7 @@ use trama_core::{ContentBlock, HookEvent, HookNotice, Message, Role, ThreadId};
 use trama_hooks::Firing;
 use trama_llm::CancellationToken;
 
-use crate::hooks::{fresh_subagent_starts, reminder};
+use crate::hooks::{drop_repeated_subagent_starts, reminder};
 use crate::instruction_hooks;
 use crate::round::TurnContext;
 use crate::runtime::Inner;
@@ -180,20 +180,23 @@ pub async fn start(
     if profile.is_some() || (starts_session && declares(&context.hooks, HookEvent::SessionStart)) {
         transcript::sync(&context.inner, thread).await;
     }
-    // Prepending in this order puts SessionStart first when both provide context.
-    if let Some(profile) = profile
-        && !context.cancel.is_cancelled()
-    {
-        subagent_start(context, profile).await?;
-    }
-    if starts_session {
+    let startup = if starts_session {
         let source = if context.turn.index == 0 {
             "startup"
         } else {
             "resume"
         };
-        fire(context, source, Spot::Start).await?;
+        collect(context, &session_start(source, &context.turn)).await?
+    } else {
+        Vec::new()
+    };
+    if let Some(profile) = profile
+        && !context.cancel.is_cancelled()
+    {
+        subagent_start(context, profile).await?;
     }
+    // SessionStart fires first and is prepended last to preserve the same order in the prompt.
+    record(context, startup, Spot::Start).await?;
     if context.inner.sessions.take_compacted(thread) || manually_compacted {
         fire(context, "compact", Spot::End).await?;
     }
@@ -220,19 +223,20 @@ async fn fire(
     source: &str,
     spot: Spot,
 ) -> Result<Option<Message>, RuntimeError> {
+    let content = collect(context, &session_start(source, &context.turn)).await?;
+    record(context, content, spot).await
+}
+
+fn session_start(source: &str, turn: &trama_core::Turn) -> Firing {
     let mut fields = Map::new();
     fields.insert("source".to_owned(), source.into());
-    fields.insert(
-        "model".to_owned(),
-        context.turn.model.model_id.clone().into(),
-    );
-    let firing = Firing {
+    fields.insert("model".to_owned(), turn.model.model_id.clone().into());
+    Firing {
         event: HookEvent::SessionStart,
         subject: Some(source.to_owned()),
         aliases: Vec::new(),
         fields,
-    };
-    record(context, &firing, spot).await
+    }
 }
 
 /// Fires the `SubagentStart` of a native child (#188, L110), with the profile id as the
@@ -245,38 +249,47 @@ async fn subagent_start(context: &TurnContext, profile: &str) -> Result<(), Runt
         aliases: Vec::new(),
         fields: crate::subagents::agent_fields(context.turn.thread_id, profile),
     };
-    record(context, &firing, Spot::Start).await?;
+    let content = collect(context, &firing).await?;
+    record(context, content, Spot::Start).await?;
     Ok(())
 }
 
-/// Fires the event, if the thread declares it, and records the hooks' context and notices in a
-/// `user` message of the turn at `spot`.
-async fn record(
+/// Fires the event, if the thread declares it, and collects the hooks' context and notices.
+async fn collect(
     context: &TurnContext,
     firing: &Firing,
-    spot: Spot,
-) -> Result<Option<Message>, RuntimeError> {
+) -> Result<Vec<ContentBlock>, RuntimeError> {
     let event = firing.event;
     if !declares(&context.hooks, event) {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     let Some(hooks) = context.turn_hooks() else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
-    let outcome = hooks.fire(firing, &context.cancel).await;
-    let texts = if event == HookEvent::SubagentStart {
-        fresh_subagent_starts(context, outcome.context).await?
-    } else {
-        outcome.context
-    };
-    let reminders: Vec<_> = texts.iter().map(|text| reminder(event, text)).collect();
-    let content: Vec<ContentBlock> = (!reminders.is_empty())
+    let mut outcome = hooks.fire(firing, &context.cancel).await;
+    if event == HookEvent::SubagentStart {
+        drop_repeated_subagent_starts(context, &mut outcome.context, |text| Some(text.as_str()))
+            .await?;
+    }
+    let reminders: Vec<_> = outcome
+        .context
+        .iter()
+        .map(|text| reminder(event, text))
+        .collect();
+    Ok((!reminders.is_empty())
         .then(|| ContentBlock::Text {
             text: reminders.join("\n"),
         })
         .into_iter()
         .chain(outcome.notices.into_iter().map(ContentBlock::Hook))
-        .collect();
+        .collect())
+}
+
+async fn record(
+    context: &TurnContext,
+    content: Vec<ContentBlock>,
+    spot: Spot,
+) -> Result<Option<Message>, RuntimeError> {
     if content.is_empty() {
         return Ok(None);
     }

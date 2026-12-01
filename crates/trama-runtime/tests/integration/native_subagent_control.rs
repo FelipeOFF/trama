@@ -21,7 +21,7 @@ use crate::native_subagent_limits::{
     gated, open_gate, parent, spawned, start_order, started, waiting,
 };
 use crate::native_subagents::{
-    CHILD_ANSWER, answer, has_report, offered, requests, rows, scene, spawn,
+    CHILD_ANSWER, answer, has_report, is_child, offered, requests, rows, scene, spawn,
 };
 
 /// The `<subagent-completion>` of a child stopped with `body`.
@@ -212,6 +212,63 @@ async fn the_persons_stop_takes_a_native_subagent_out_of_another_runtimes_queue(
         start_order(&scene, &["a1", "a2"]),
         ["a1"],
         "the stopped child never started"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_persons_stop_cancels_a_waiting_follow_up_without_taking_the_slot() {
+    let (scene, gate) = gated(json!({ "subagents": { "max_total": 1 } })).await;
+    let runtime = &scene.env.runtime;
+    let mother = parent(&scene).await;
+    let child = spawned(runtime, mother, "previous").await.thread;
+    open_gate(&scene, &gate, runtime, &[child]).await;
+    reports(runtime, mother, 1).await;
+
+    let gate = crate::native_subagent_recovery::new_gate(&scene);
+    let holder = spawned(runtime, mother, "holder").await.thread;
+    started(runtime, holder).await;
+    let other = scene
+        .env
+        .other_runtime(&scene.server, |options| options)
+        .await;
+    let waiting = "Follow-up that must not run.";
+    assert!(matches!(
+        other
+            .prompt_thread(child, Prompt::text(waiting))
+            .await
+            .unwrap(),
+        trama_runtime::Sent::Queued(_)
+    ));
+    assert!(runtime.stop_subagent(child).await.unwrap());
+
+    wait_until("the queued follow-up getting cancelled", async || {
+        let transcript = runtime.transcript(child).await.ok()?;
+        (transcript.turns.get(1)?.turn.state == TurnState::Cancelled).then_some(())
+    })
+    .await;
+    assert!(runtime.queue(child).await.unwrap().is_empty());
+    assert!(
+        runtime.transcript(holder).await.unwrap().turns[0]
+            .turn
+            .state
+            .is_open()
+    );
+    open_gate(&scene, &gate, runtime, &[holder]).await;
+    let reports = reports(runtime, mother, 3).await;
+    assert_eq!(
+        reports
+            .iter()
+            .filter(|report| **report == cancelled(child, STOPPED_BY_USER))
+            .count(),
+        1
+    );
+    assert!(
+        !scene
+            .server
+            .side_requests()
+            .iter()
+            .filter(|request| is_child(request))
+            .any(|request| { String::from_utf8_lossy(&request.body).contains(waiting) })
     );
 }
 

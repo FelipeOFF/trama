@@ -506,16 +506,27 @@ fn a_native_task_report_waits_for_its_parents_slot_and_is_delivered_once() {
     };
     let parent = child(&mut env, &root);
     let child = child(&mut env, &parent);
+    for thread in [&parent, &child] {
+        env.db
+            .queue_native_task(
+                thread.id,
+                "Task",
+                &model,
+                (owner, std::time::Duration::from_secs(30)),
+            )
+            .unwrap();
+        assert!(env.db.request_native_stop(thread.id, false).unwrap());
+    }
     let version = env.version(&parent);
     let previous = env
         .db
-        .stop_native_start(parent.id, &model, version)
+        .stop_queued_native_work(parent.id, owner, version)
         .unwrap()
         .unwrap();
     let version = env.version(&child);
     let child_turn = env
         .db
-        .stop_native_start(child.id, &model, version)
+        .stop_queued_native_work(child.id, owner, version)
         .unwrap()
         .unwrap();
     let version = env.version(&parent);

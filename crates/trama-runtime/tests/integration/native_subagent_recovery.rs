@@ -59,7 +59,7 @@ async fn other(scene: &Scene) -> Runtime {
 }
 
 /// Puts the child requests behind a new gate, for the children that start from now on.
-fn new_gate(scene: &Scene) -> Arc<Notify> {
+pub fn new_gate(scene: &Scene) -> Arc<Notify> {
     let gate = Arc::new(Notify::new());
     let mut blocked = answer(CHILD_ANSWER);
     blocked.body.insert(0, Piece::Wait(Arc::clone(&gate)));

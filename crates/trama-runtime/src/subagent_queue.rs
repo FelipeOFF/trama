@@ -198,32 +198,33 @@ impl Runtime {
             .db
             .run(|db| Ok((db.queued_native_stops()?, db.subagent_queue()?)))
             .await?;
-        for child in stops {
-            // A child whose copy is being made takes the stop once its task is ready to start.
-            let Some(model) = queued.iter().find_map(|waiting| {
-                let task = waiting
-                    .task
-                    .as_ref()
-                    .filter(|_| waiting.child == child && !waiting.isolating)?;
-                Some(task.model.clone())
-            }) else {
-                continue;
-            };
+        if stops.is_empty() {
+            return Ok(());
+        }
+        let stops: HashSet<_> = stops.into_iter().collect();
+        let orphans = self.orphans().await;
+        let owner = self.inner.owner;
+        for waiting in queued.iter().filter(|waiting| {
+            stops.contains(&waiting.child)
+                && (waiting.owner == Some(owner)
+                    || waiting.owner.is_none() && orphans.contains(waiting.child))
+        }) {
+            let child = waiting.child;
             let turn = self
                 .inner
                 .db
                 .write(child, move |db, version| {
-                    db.stop_native_start(child, &model, version)
+                    db.stop_queued_native_work(child, owner, version)
                 })
                 .await?;
-            self.inner.subagent_queue.take(child);
             if let Some(turn) = turn {
+                self.inner.subagent_queue.take(child);
                 self.inner
                     .events
                     .send(InstanceEvent::ThreadChanged { thread: child });
                 self.deliver_finished_subagent(turn).await;
+                self.inner.native_started.finish(child);
             }
-            self.inner.native_started.finish(child);
         }
         Ok(())
     }

@@ -223,12 +223,12 @@ pub fn queued_threads(tx: &Transaction<'_>) -> Result<HashSet<ThreadId>, DbError
     rows.map(|id| Ok(ThreadId::from_bytes(&id?)?)).collect()
 }
 
-/// The model the prompts of a queued child asked for, when its entry has no task and names one.
+/// The model of the task or prompts in the child's queue entry, when it names one.
 pub fn entry_model(tx: &Transaction<'_>, child: ThreadId) -> Result<Option<ModelRef>, DbError> {
     let found: Option<(String, String, Option<String>)> = tx
         .query_row(
             "SELECT provider_id, model_id, model_effort FROM subagent_queue
-             WHERE thread_id = ?1 AND task IS NULL AND provider_id IS NOT NULL",
+             WHERE thread_id = ?1 AND provider_id IS NOT NULL",
             [child.as_bytes()],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )

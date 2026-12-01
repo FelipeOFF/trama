@@ -95,7 +95,7 @@ async fn subagent_start_fires_for_the_childs_profile_and_its_context_precedes_th
             &scratch,
             "start.sh",
             &format!("{}\necho '{context}'", append_input(&started)),
-        )] },
+        ), command(&scratch, "same-context.sh", &format!("echo '{context}'"))] },
         { "matcher": "scout", "hooks": [command(&scratch, "scout.sh", &append_input(&scouted))] },
     ] } });
     let scene = scene(settings, answer(CHILD_ANSWER)).await;
@@ -124,6 +124,13 @@ async fn subagent_start_fires_for_the_childs_profile_and_its_context_precedes_th
     );
 
     let first = texts(&child_requests(&scene)[0]);
+    assert_eq!(
+        first
+            .join("\n")
+            .matches("Use the staging database.")
+            .count(),
+        1
+    );
     let hook = first
         .iter()
         .position(|text| {
@@ -187,26 +194,34 @@ async fn resuming_a_native_child_fires_start_without_duplicating_its_context() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_child_fires_session_start_whose_context_precedes_the_subagent_starts() {
     let scratch = tempfile::tempdir().unwrap();
-    let sessions = scratch.path().join("sessions.jsonl");
+    let started = scratch.path().join("started.jsonl");
     let session = r#"{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"Session rules."}}"#;
     let start = r#"{"hookSpecificOutput":{"hookEventName":"SubagentStart","additionalContext":"Subagent rules."}}"#;
     let settings = json!({ "hooks": {
         "SessionStart": [{ "hooks": [command(
             &scratch,
             "session.sh",
-            &format!("{}\necho '{session}'", append_input(&sessions)),
+            &format!("{}\necho '{session}'", append_input(&started)),
         )] }],
-        "SubagentStart": [{ "hooks": [command(&scratch, "start.sh", &format!("echo '{start}'"))] }],
+        "SubagentStart": [{ "hooks": [command(
+            &scratch,
+            "start.sh",
+            &format!("{}\necho '{start}'", append_input(&started)),
+        )] }],
     } });
     let scene = scene(settings, answer(CHILD_ANSWER)).await;
 
     let (parent, child) = delegate(&scene, "Audit the retry handling.").await;
 
-    let fired: Vec<Value> = inputs(&sessions)
+    let fired: Vec<Value> = inputs(&started)
         .into_iter()
         .filter(|input| input["session_id"] == child.to_string())
         .collect();
-    assert_eq!(fired.len(), 1, "the child is a session of its own (L116)");
+    let child_events: Vec<_> = fired
+        .iter()
+        .map(|input| input["hook_event_name"].as_str().unwrap())
+        .collect();
+    assert_eq!(child_events, ["SessionStart", "SubagentStart"]);
     assert_eq!(fired[0]["source"], "startup");
     assert_eq!(fired[0]["trama_parent_session_id"], parent.to_string());
     let first = texts(&child_requests(&scene)[0]).join("\n");
@@ -260,6 +275,45 @@ async fn a_prompt_of_the_person_to_the_child_fires_subagent_start_again() {
         1,
         "the context does not repeat"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_childs_prompt_and_session_end_hooks_get_its_session_and_parent() {
+    let scratch = tempfile::tempdir().unwrap();
+    let submitted = scratch.path().join("submitted.jsonl");
+    let ended = scratch.path().join("ended.jsonl");
+    let settings = json!({ "hooks": {
+        "UserPromptSubmit": [{ "hooks": [command(&scratch, "submit.sh", &append_input(&submitted))] }],
+        "SessionEnd": [{ "hooks": [command(&scratch, "end.sh", &append_input(&ended))] }],
+    } });
+    let scene = scene(settings, answer(CHILD_ANSWER)).await;
+    let (parent, child) = delegate(&scene, "Audit the retry handling.").await;
+    let runtime = &scene.env.runtime;
+    let handle = runtime
+        .prompt_thread(child, Prompt::text("Check timeouts too."))
+        .await
+        .unwrap()
+        .started()
+        .unwrap();
+    finish(handle).await;
+    runtime.close().await;
+
+    for (file, count) in [(&submitted, 2), (&ended, 1)] {
+        let child_inputs: Vec<_> = inputs(file)
+            .into_iter()
+            .filter(|input| input["session_id"] == child.to_string())
+            .collect();
+        assert_eq!(child_inputs.len(), count, "{file:?}");
+        for input in child_inputs {
+            assert_eq!(input["trama_parent_session_id"], parent.to_string());
+            assert!(
+                input["transcript_path"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with(&format!("{child}.jsonl"))
+            );
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

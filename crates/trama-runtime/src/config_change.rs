@@ -53,6 +53,7 @@ use crate::{RuntimeError, Settings, TurnEvent, plugins};
 pub struct Check<'a> {
     pub inner: &'a Inner,
     pub thread: ThreadId,
+    pub parent: Option<ThreadId>,
     pub root: &'a Path,
     pub events: &'a mpsc::UnboundedSender<TurnEvent>,
     pub cancel: &'a CancellationToken,
@@ -66,6 +67,7 @@ impl<'a> Check<'a> {
         Self {
             inner: &context.inner,
             thread: context.turn.thread_id,
+            parent: context.subagents.parent(),
             root: &context.root,
             events: &context.events,
             cancel: &context.cancel,
@@ -186,7 +188,8 @@ async fn deciding(check: &Check<'_>, before: &Settings) -> Result<Option<Hooks>,
         check.root.to_path_buf(),
         check.events.clone(),
         Arc::clone(check.warned),
-    );
+    )
+    .map(|hooks| hooks.in_child_of(check.parent));
     Ok(match (hooks, mcp) {
         (Some(hooks), Some(mcp)) => Some(hooks.with_mcp(mcp)),
         (hooks, _) => hooks,
