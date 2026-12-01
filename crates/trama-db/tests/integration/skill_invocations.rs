@@ -193,6 +193,11 @@ fn upgrading_from_version_seventeen_keeps_the_threads_and_starts_without_invocat
          DROP TABLE subagent_queue_parents;
          DROP TABLE subagent_queue;
          ALTER TABLE send_now_requests DROP COLUMN queued_id;
+         ALTER TABLE send_now_requests DROP COLUMN prompt_environments;
+         ALTER TABLE send_now_requests DROP COLUMN prompt_skill;
+         ALTER TABLE queued_messages DROP COLUMN skill_invocation;
+         ALTER TABLE queued_messages DROP COLUMN native_edit;
+         DROP TABLE subagent_queued_sends;
          DELETE FROM schema_migrations WHERE version > 17;
          PRAGMA user_version = 17;",
     )
@@ -382,6 +387,11 @@ fn upgrading_from_version_eighteen_keeps_the_invocations_without_hooks() {
          DROP TABLE subagent_queue_parents;
          DROP TABLE subagent_queue;
          ALTER TABLE send_now_requests DROP COLUMN queued_id;
+         ALTER TABLE send_now_requests DROP COLUMN prompt_environments;
+         ALTER TABLE send_now_requests DROP COLUMN prompt_skill;
+         ALTER TABLE queued_messages DROP COLUMN skill_invocation;
+         ALTER TABLE queued_messages DROP COLUMN native_edit;
+         DROP TABLE subagent_queued_sends;
          DELETE FROM schema_migrations WHERE version > 18;
          PRAGMA user_version = 18;",
     )

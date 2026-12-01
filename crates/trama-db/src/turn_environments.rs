@@ -15,7 +15,7 @@ use crate::turns::load_turn;
 use crate::{Db, DbError};
 
 /// O que um turno gravou dos ambientes dele.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TurnEnvironments {
     /// Os nomes dos ambientes citados, na ordem em que aparecem, sem o `@`.
     pub environments: Vec<String>,
@@ -44,21 +44,7 @@ impl Db {
         queued: QueuedId,
         record: &TurnEnvironments,
     ) -> Result<(), DbError> {
-        let environments = json(&record.environments)?;
-        let divergences = json(&record.divergences)?;
-        self.write(|tx, _| {
-            tx.execute(
-                "UPDATE queued_messages SET environments = ?2, principal = ?3, divergences = ?4
-                 WHERE id = ?1",
-                params![
-                    queued.as_bytes(),
-                    environments,
-                    record.principal,
-                    divergences
-                ],
-            )?;
-            Ok(())
-        })
+        self.write(|tx, _| record_queued_prompt(tx, queued, record))
     }
 
     /// Os ambientes que o turno gravou, se gravou.
@@ -144,6 +130,24 @@ impl Db {
     }
 }
 
+pub fn record_queued_prompt(
+    tx: &Transaction<'_>,
+    queued: QueuedId,
+    record: &TurnEnvironments,
+) -> Result<(), DbError> {
+    tx.execute(
+        "UPDATE queued_messages SET environments = ?2, principal = ?3, divergences = ?4
+         WHERE id = ?1",
+        params![
+            queued.as_bytes(),
+            json(&record.environments)?,
+            record.principal,
+            json(&record.divergences)?
+        ],
+    )?;
+    Ok(())
+}
+
 /// Grava os ambientes do turno na transação, no lugar dos que ele já tinha.
 fn record_in(tx: &Transaction<'_>, turn: TurnId, record: &TurnEnvironments) -> Result<(), DbError> {
     let environments = json(&record.environments)?;
@@ -213,9 +217,12 @@ pub fn queued_environments(
 pub fn record_queued_in(
     tx: &Transaction<'_>,
     turn: TurnId,
-    record: &TurnEnvironments,
+    record: Option<&TurnEnvironments>,
 ) -> Result<(), DbError> {
-    record_in(tx, turn, record)
+    if let Some(record) = record {
+        record_in(tx, turn, record)?;
+    }
+    Ok(())
 }
 
 fn json(values: &[String]) -> Result<String, DbError> {

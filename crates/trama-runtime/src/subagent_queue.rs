@@ -586,7 +586,7 @@ impl Runtime {
         }
     }
 
-    async fn deliver_finished_subagent(&self, turn: TurnId) {
+    pub(crate) async fn deliver_finished_subagent(&self, turn: TurnId) {
         match self.inner.db.run(move |db| db.turn(turn)).await {
             Ok(turn) => crate::subagents::turn_ended(self, &turn).await,
             Err(error) => tracing::warn!(%turn, %error, "the pending report was not read"),

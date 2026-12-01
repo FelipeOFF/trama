@@ -10,15 +10,16 @@ use trama_core::{
 };
 
 use crate::content::{self, Evolved};
+use crate::skill_invocations::{InvokedSkill, record_invocations};
+use crate::stored::unknown;
 use crate::threads::{claim_version, load_thread};
 use crate::turns::{
     ensure_accepts_prompt, insert_messages, load_open_turn, load_turn, open_turn_after_queue,
     open_turn_id, set_turn_state,
 };
-use crate::{Db, DbError};
+use crate::{Db, DbError, TurnEnvironments};
 
-const QUEUE_COLUMNS: &str =
-    "id, thread_id, seq, content_json, content_version, created_at, native_report_pending";
+const QUEUE_COLUMNS: &str = "id, thread_id, seq, content_json, content_version, created_at, native_report_pending, skill_invocation";
 
 struct RawQueued {
     id: Vec<u8>,
@@ -28,6 +29,7 @@ struct RawQueued {
     content_version: u32,
     created_at: i64,
     native_report_pending: bool,
+    skill_invocation: Option<String>,
 }
 
 impl RawQueued {
@@ -56,6 +58,7 @@ fn read_queued(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawQueued> {
         content_version: row.get(4)?,
         created_at: row.get(5)?,
         native_report_pending: row.get(6)?,
+        skill_invocation: row.get(7)?,
     })
 }
 
@@ -75,6 +78,35 @@ pub fn read_queue(
         .into_iter()
         .map(RawQueued::into_queued)
         .collect()
+}
+
+pub fn queued_by_id(
+    conn: &rusqlite::Connection,
+    id: QueuedId,
+) -> Result<Option<QueuedMessage>, DbError> {
+    conn.query_row(
+        &format!("SELECT {QUEUE_COLUMNS} FROM queued_messages WHERE id = ?1"),
+        [id.as_bytes()],
+        read_queued,
+    )
+    .optional()?
+    .map(|raw| Ok(raw.into_queued()?.value))
+    .transpose()
+}
+
+/// Stores a prompt's metadata before another connection can take it from the queue.
+pub fn record_prompt_metadata(
+    tx: &Transaction<'_>,
+    queued: QueuedId,
+    (environments, skill): (Option<&TurnEnvironments>, Option<&InvokedSkill>),
+) -> Result<(), DbError> {
+    if let Some(skill) = skill {
+        crate::skill_invocations::queue_invocation(tx, queued, skill)?;
+    }
+    if let Some(environments) = environments.filter(|record| !record.environments.is_empty()) {
+        crate::turn_environments::record_queued_prompt(tx, queued, environments)?;
+    }
+    Ok(())
 }
 
 pub fn decode_queue(
@@ -102,11 +134,24 @@ pub fn enqueue(
     content: &[ContentBlock],
     now: Timestamp,
 ) -> Result<QueuedMessage, DbError> {
-    let seq: u32 = tx.query_row(
+    enqueue_at(tx, thread, content, now, next_position(tx, thread)?)
+}
+
+pub fn next_position(tx: &Transaction<'_>, thread: ThreadId) -> Result<u32, DbError> {
+    Ok(tx.query_row(
         "SELECT COALESCE(MAX(seq) + 1, 0) FROM queued_messages WHERE thread_id = ?1",
         [thread.as_bytes()],
         |row| row.get(0),
-    )?;
+    )?)
+}
+
+pub fn enqueue_at(
+    tx: &Transaction<'_>,
+    thread: ThreadId,
+    content: &[ContentBlock],
+    now: Timestamp,
+    seq: u32,
+) -> Result<QueuedMessage, DbError> {
     let id = QueuedId::new();
     let (version, json) = content::encode(content)?;
     tx.execute(
@@ -140,11 +185,16 @@ pub fn has_queue(tx: &Transaction<'_>, thread: ThreadId) -> Result<bool, DbError
 }
 
 /// Tira todas as mensagens da fila da thread e devolve o conteúdo delas, na ordem da fila.
-pub fn take_queue(
-    tx: &Transaction<'_>,
-    thread: ThreadId,
-) -> Result<(Vec<Vec<ContentBlock>>, bool), DbError> {
+pub fn take_queue(tx: &Transaction<'_>, thread: ThreadId) -> Result<QueueContents, DbError> {
     let queue = raw_queue(tx, thread)?;
+    let skills = queue
+        .iter()
+        .filter_map(|queued| queued.skill_invocation.as_deref())
+        .map(|json| {
+            serde_json::from_str(json)
+                .map_err(|error| unknown("queued_messages.skill_invocation", error))
+        })
+        .collect::<Result<_, _>>()?;
     let report = queue.iter().any(|queued| queued.native_report_pending);
     let contents = queue
         .into_iter()
@@ -154,7 +204,17 @@ pub fn take_queue(
         "DELETE FROM queued_messages WHERE thread_id = ?1",
         [thread.as_bytes()],
     )?;
-    Ok((contents, report))
+    Ok(QueueContents {
+        contents,
+        report,
+        skills,
+    })
+}
+
+pub struct QueueContents {
+    pub contents: Vec<Vec<ContentBlock>>,
+    pub report: bool,
+    pub skills: Vec<InvokedSkill>,
 }
 
 impl Db {
@@ -187,7 +247,11 @@ impl Db {
             if crate::send_now::requested(tx, turn)? {
                 return Ok(Vec::new());
             }
-            let (contents, report) = take_queue(tx, current.thread_id)?;
+            let QueueContents {
+                contents,
+                report,
+                skills,
+            } = take_queue(tx, current.thread_id)?;
             if contents.is_empty() {
                 return Ok(Vec::new());
             }
@@ -195,6 +259,7 @@ impl Db {
             if report {
                 crate::native_subagents::expect_native_report(tx, turn)?;
             }
+            record_invocations(tx, &current, &skills, now)?;
             insert_messages(tx, &current, Role::User, &contents, now)
         })
     }

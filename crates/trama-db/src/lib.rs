@@ -95,7 +95,7 @@ pub use native_subagents::{NativePrompt, NativeResume, NativeTask};
 pub use open_turns::{CheckoutThread, LiveTurn};
 pub use repositories::{ListedRepository, ThreadScope};
 pub use send_now::{SendNow, SendNowRequest};
-pub use skill_invocations::SkillInvocation;
+pub use skill_invocations::{InvokedSkill, SkillInvocation};
 pub use subagent_queue::{QueuePriority, QueuedSubagent, QueuedTask};
 pub use sync::{SyncWarning, Synced};
 pub use tags::{TagNameRefusal, ThreadTags};

@@ -43,7 +43,7 @@ pub use trama_llm::credentials::EnvironmentSecret;
 pub use turn::{
     EnvironmentFileMatch, PARAMETER, PATCH_LINE, Placement, TurnEnvironments, without_environment,
 };
-pub(crate) use turn::{after_compaction, opened, record, record_queued};
+pub(crate) use turn::{after_compaction, opened, prompt_environments, record, record_submission};
 
 /// A seção das settings com os ambientes, `environments.<nome>`.
 pub const SECTION: &str = "environments";

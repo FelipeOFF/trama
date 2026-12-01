@@ -45,6 +45,19 @@ ALTER TABLE queued_messages ADD COLUMN native_report_pending INTEGER NOT NULL DE
 -- left queued (L119, L122), so whoever asked for it learns it is queued.
 ALTER TABLE send_now_requests ADD COLUMN queued_id BLOB
     CHECK (queued_id IS NULL OR length(queued_id) = 16);
+ALTER TABLE send_now_requests ADD COLUMN prompt_environments TEXT;
+ALTER TABLE send_now_requests ADD COLUMN prompt_skill TEXT;
+ALTER TABLE queued_messages ADD COLUMN skill_invocation TEXT;
+ALTER TABLE queued_messages ADD COLUMN native_edit INTEGER NOT NULL DEFAULT 0
+    CHECK (native_edit IN (0, 1));
+
+-- A deferred Send now can have no turn to attach to, even after its prompt is delivered.
+CREATE TABLE subagent_queued_sends (
+    id        BLOB PRIMARY KEY CHECK (length(id) = 16),
+    thread_id BLOB NOT NULL REFERENCES threads (id) ON DELETE CASCADE,
+    queued_id BLOB NOT NULL CHECK (length(queued_id) = 16),
+    queued_at INTEGER NOT NULL
+) STRICT;
 
 -- The global queue of the native subagents (#189, L113): a child waiting for a slot of the limits
 -- (L104) waits in the database, not in the memory of the process that made it, so the app and

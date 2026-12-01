@@ -500,26 +500,38 @@ impl Runtime {
 
 /// Grava os ambientes que o prompt do turno citou, com as divergências da conferência, antes de
 /// o turno rodar.
+pub fn prompt_environments(cited: &[TurnEnvironment], divergences: &[String]) -> Recorded {
+    TurnEnvironments::new(cited.to_vec(), divergences.to_vec(), HashMap::new()).recorded(None)
+}
+
 pub fn record(
     db: &mut trama_db::Db,
     turn: trama_core::TurnId,
     cited: &[TurnEnvironment],
     divergences: &[String],
 ) -> Result<(), trama_db::DbError> {
-    let environments = TurnEnvironments::new(cited.to_vec(), divergences.to_vec(), HashMap::new());
-    db.record_turn_environments(turn, &environments.recorded(None))
+    db.record_turn_environments(turn, &prompt_environments(cited, divergences))
 }
 
-/// Guarda os ambientes que o prompt na fila cita, com as divergências da conferência, para o turno
-/// que a fila abrir com ele.
-pub fn record_queued(
+/// Guarda os ambientes citados pelo envio, ou mantém os que o turno herdou da fila.
+pub fn record_submission(
     db: &mut trama_db::Db,
-    queued: trama_core::QueuedId,
+    submitted: &trama_db::Submitted,
     cited: &[TurnEnvironment],
     divergences: &[String],
 ) -> Result<(), trama_db::DbError> {
-    let environments = TurnEnvironments::new(cited.to_vec(), divergences.to_vec(), HashMap::new());
-    db.record_queued_environments(queued, &environments.recorded(None))
+    match submitted {
+        trama_db::Submitted::Started { turn, .. } => {
+            if !cited.is_empty() || db.turn_environments(turn.id)?.is_none() {
+                record(db, turn.id, cited, divergences)?;
+            }
+        }
+        trama_db::Submitted::Queued(queued) if !cited.is_empty() => {
+            db.record_queued_environments(queued.id, &prompt_environments(cited, divergences))?;
+        }
+        trama_db::Submitted::Queued(_) => {}
+    }
+    Ok(())
 }
 
 /// Na primeira rodada do turno: grava o bloco que vale nele e, quando ele muda o que valia antes,

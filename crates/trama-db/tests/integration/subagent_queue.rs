@@ -19,6 +19,136 @@ const LIMITS: SubagentLimits = SubagentLimits {
 
 const TTL: Duration = Duration::from_secs(30);
 
+#[test]
+fn retrying_a_send_now_queued_before_the_first_turn_does_not_enqueue_twice() {
+    let mut env = env();
+    let parent = env.thread();
+    let child = child(&mut env, &parent);
+    let owner = LeaseOwnerId::new();
+    queue_task(&mut env, child, owner);
+    let request = trama_db::SendNowRequest {
+        turn: trama_core::TurnId::new(),
+        owner,
+        model: model(),
+        content: text("Pending Send now"),
+        environments: None,
+        skill: None,
+    };
+    let version = env.db.thread(child).unwrap().mutation_version;
+    let Some(trama_db::SendNow::Queued(queued)) = env
+        .db
+        .request_send_now_in_limits(child, &request, version, Some(LIMITS))
+        .unwrap()
+    else {
+        panic!("the request waits behind the first task");
+    };
+    let version = env.db.thread(child).unwrap().mutation_version;
+    assert_eq!(
+        env.db
+            .request_send_now_in_limits(child, &request, version, Some(LIMITS))
+            .unwrap(),
+        Some(trama_db::SendNow::Queued(queued.clone()))
+    );
+    assert_eq!(
+        env.db.queue(child).unwrap().as_slice(),
+        std::slice::from_ref(&queued)
+    );
+
+    env.db.remove_queued(queued.id, version).unwrap();
+    let version = env.db.thread(child).unwrap().mutation_version;
+    assert_eq!(
+        env.db
+            .request_send_now_in_limits(child, &request, version, Some(LIMITS))
+            .unwrap(),
+        Some(trama_db::SendNow::Queued(queued))
+    );
+    assert!(env.db.queue(child).unwrap().is_empty());
+}
+
+#[test]
+fn an_archived_first_turn_edit_rejoins_the_queue_after_unarchive() {
+    let mut env = env();
+    let parent = env.thread();
+    let child = child(&mut env, &parent);
+    let owner = LeaseOwnerId::new();
+    assert!(admit(&mut env, child, owner, LIMITS));
+    let previous = &env.db.load_transcript(child).unwrap().turns[0];
+    let version = env.db.thread(child).unwrap().mutation_version;
+    env.db
+        .close_turn(previous.turn.id, None, TurnState::Cancelled, None, version)
+        .unwrap();
+
+    let paused = SubagentLimits { total: 0, ..LIMITS };
+    let cited = trama_db::TurnEnvironments {
+        environments: vec!["staging".to_owned()],
+        principal: "staging".to_owned(),
+        ..trama_db::TurnEnvironments::default()
+    };
+    let skill = trama_db::InvokedSkill {
+        name: "check".to_owned(),
+        path: "check/SKILL.md".into(),
+        hooks: None,
+    };
+    let version = env.db.thread(child).unwrap().mutation_version;
+    assert!(matches!(
+        env.db
+            .edit_message_in_limits(
+                child,
+                previous.messages[0].id,
+                text("Edited task"),
+                model(),
+                version,
+                (Some((paused, owner)), Some(&cited), Some(&skill)),
+            )
+            .unwrap(),
+        trama_db::Edited::Queued(_)
+    ));
+    let version = env.db.thread(child).unwrap().mutation_version;
+    let archived = env.db.set_archived(child, true, version).unwrap();
+    assert!(
+        env.db
+            .fail_queued_native_prompts(child, (None, owner), "Archived")
+            .unwrap()
+            .is_none()
+    );
+    assert!(env.db.subagent_queue().unwrap().is_empty());
+    assert_eq!(env.db.queue(child).unwrap()[0].content, text("Edited task"));
+
+    let restored = env
+        .db
+        .set_archived(child, false, archived.mutation_version)
+        .unwrap();
+    assert!(matches!(
+        env.db
+            .submit_subagent_prompt(
+                (child, parent.id),
+                text("New prompt"),
+                &model(),
+                (restored.mutation_version, owner),
+                (paused, None),
+            )
+            .unwrap(),
+        NativePrompt::Deferred(_)
+    ));
+    let version = env.db.thread(child).unwrap().mutation_version;
+    let NativeResume::Started(turn) = env
+        .db
+        .resume_queued_subagent((child, parent.id), None, (version, owner), LIMITS)
+        .unwrap()
+    else {
+        panic!("the edit follows D30 and runs when a slot is free");
+    };
+    let transcript = env.db.load_transcript(child).unwrap();
+    let contents: Vec<_> = transcript.turns[0]
+        .messages
+        .iter()
+        .map(|message| message.content.clone())
+        .collect();
+    assert_eq!(contents, [text("Edited task"), text("New prompt")]);
+    assert_eq!(env.db.turn_environments(turn.id).unwrap(), Some(cited));
+    assert_eq!(env.db.skill_invocations(child).unwrap()[0].turn_id, turn.id);
+}
+
 fn child(env: &mut Env, parent: &Thread) -> ThreadId {
     let version = env.version(parent);
     env.db
@@ -399,11 +529,24 @@ fn a_send_now_left_by_a_lapsed_reservation_waits_at_the_front_of_the_queue() {
     };
     let stopped = child(&mut env, &first);
     assert!(admit(&mut env, stopped, gone, one));
+    let previous = env.db.open_turn(stopped).unwrap().unwrap();
+    let environments = trama_db::TurnEnvironments {
+        environments: vec!["staging".to_owned()],
+        principal: "staging".to_owned(),
+        divergences: vec!["The checkout has a different commit.".to_owned()],
+        block: None,
+    };
     let request = trama_db::SendNowRequest {
         turn: trama_core::TurnId::new(),
         owner: app,
         model: model(),
         content: text("Do this instead."),
+        environments: Some(environments.clone()),
+        skill: Some(trama_db::InvokedSkill {
+            name: "check".to_owned(),
+            path: "check/SKILL.md".into(),
+            hooks: Some(serde_json::json!({ "Stop": [] })),
+        }),
     };
     let version = env.db.thread(stopped).unwrap().mutation_version;
     let pending = env
@@ -470,5 +613,33 @@ fn a_send_now_left_by_a_lapsed_reservation_waits_at_the_front_of_the_queue() {
             NativeTask::Full
         ),
         "a candidate picked before Send now cannot take the priority slot"
+    );
+    let version = env.db.thread(stopped).unwrap().mutation_version;
+    let NativeResume::Started(replacement) = env
+        .db
+        .resume_queued_subagent((stopped, first.id), Some(previous.id), (version, app), one)
+        .unwrap()
+    else {
+        panic!("the replacement opens when the slot is free");
+    };
+    assert_send_now_metadata(&env.db, &replacement, environments);
+}
+
+fn assert_send_now_metadata(
+    db: &trama_db::Db,
+    replacement: &trama_core::Turn,
+    environments: trama_db::TurnEnvironments,
+) {
+    assert_eq!(
+        db.turn_environments(replacement.id).unwrap(),
+        Some(environments)
+    );
+    let invocations = db.skill_invocations(replacement.thread_id).unwrap();
+    assert_eq!(invocations.len(), 1);
+    assert_eq!(invocations[0].turn_id, replacement.id);
+    assert_eq!(invocations[0].name, "check");
+    assert_eq!(
+        invocations[0].hooks,
+        Some(serde_json::json!({ "Stop": [] }))
     );
 }

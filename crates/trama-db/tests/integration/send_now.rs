@@ -18,6 +18,8 @@ fn request(prompt: &str) -> SendNowRequest {
         owner: LeaseOwnerId::new(),
         model: model(),
         content: text(prompt),
+        environments: None,
+        skill: None,
     }
 }
 

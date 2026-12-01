@@ -1362,7 +1362,13 @@ impl Runtime {
             owner: self.inner.owner,
             model,
             content: with_notices(expanded.content, switch.notices),
+            environments: Some(environments::prompt_environments(
+                &cited,
+                &checked.divergences,
+            )),
+            skill: expanded.invocation.into_skill(),
         });
+        let request_id = request.turn;
         let sent = self
             .await_send_now(thread, request, found.place.1.clone())
             .await?;
@@ -1370,13 +1376,11 @@ impl Runtime {
             SendNow::Started(turn) => *turn,
             // The child waits for a slot (L119, L122): its turn opens from the queue.
             SendNow::Queued(queued) => {
-                return self
-                    .left_for_slot(thread, queued, (cited, checked), expanded.invocation)
-                    .await;
+                let sent = self.left_for_slot(thread, queued);
+                self.deliver_queued_send_report(request_id).await;
+                return Ok(sent);
             }
         };
-        self.record_cited(turn.id, cited, checked).await?;
-        expanded.invocation.record(&self.inner, thread).await?;
         self.first_isolation(
             &turn,
             (found.checkout, found.place.1.as_deref()),
@@ -1421,28 +1425,28 @@ impl Runtime {
         }
     }
 
-    /// Records what a prompt that waits in a native child's queue for a slot cites, and admits
-    /// the queue (L119, L122).
-    async fn left_for_slot(
-        &self,
-        thread: ThreadId,
-        queued: QueuedMessage,
-        (cited, checked): (Vec<environments::TurnEnvironment>, environments::Preflight),
-        invocation: skill_command::Invocation,
-    ) -> Result<Sent, RuntimeError> {
-        if !cited.is_empty() {
-            let id = queued.id;
-            self.inner
-                .db
-                .run(move |db| environments::record_queued(db, id, &cited, &checked.divergences))
-                .await?;
-        }
-        invocation.record(&self.inner, thread).await?;
+    /// Wakes the scheduler for a prompt that waits in a native child's queue (L119, L122).
+    fn left_for_slot(&self, thread: ThreadId, queued: QueuedMessage) -> Sent {
         self.inner
             .events
             .send(crate::InstanceEvent::ThreadChanged { thread });
         self.drive_subagents();
-        Ok(Sent::Queued(queued))
+        Sent::Queued(queued)
+    }
+
+    async fn deliver_queued_send_report(&self, request: TurnId) {
+        match self
+            .inner
+            .db
+            .run(move |db| db.report_for_queued_send(request))
+            .await
+        {
+            Ok(Some(turn)) => self.deliver_finished_subagent(turn).await,
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(%error, "the cancelled subthread report could not be read");
+            }
+        }
     }
 
     /// Edits the person's message `message`, a prompt that opened a turn of the thread (L17): the
@@ -1533,6 +1537,8 @@ impl Runtime {
             .await?;
         let content = with_notices(expanded.content, switch.notices);
         let edited = model.clone();
+        let environments = environments::prompt_environments(&cited, &checked.divergences);
+        let skill = expanded.invocation.into_skill();
         let inner = Arc::clone(&self.inner);
         let root = found.place.1.clone();
         let outcome = self
@@ -1549,7 +1555,7 @@ impl Runtime {
                     content.clone(),
                     edited.clone(),
                     version,
-                    limits,
+                    (limits, Some(&environments), skill.as_ref()),
                 )?))
             })
             .await??;
@@ -1558,16 +1564,12 @@ impl Runtime {
             Edited::Started(started) => started.0,
             // The child waits for a slot for the edited turn (L122).
             Edited::Queued(queued) => {
-                return self
-                    .left_for_slot(thread, queued, (cited, checked), expanded.invocation)
-                    .await;
+                return Ok(self.left_for_slot(thread, queued));
             }
         };
         self.inner
             .events
             .send(crate::InstanceEvent::ThreadChanged { thread });
-        self.record_cited(turn.id, cited, checked).await?;
-        expanded.invocation.record(&self.inner, thread).await?;
         self.sent(thread, turn.model.clone(), Some(&prepared));
         Ok(Sent::Started(self.spawn_with(turn, prepared, events)))
     }
@@ -1660,15 +1662,7 @@ impl Runtime {
                     Ok(result) => result,
                     Err(error) => return Ok(Err(error)),
                 };
-                match &submitted {
-                    Submitted::Started { turn, .. } => {
-                        environments::record(db, turn.id, &cited, &divergences)?;
-                    }
-                    Submitted::Queued(queued) if !cited.is_empty() => {
-                        environments::record_queued(db, queued.id, &cited, &divergences)?;
-                    }
-                    Submitted::Queued(_) => {}
-                }
+                environments::record_submission(db, &submitted, &cited, &divergences)?;
                 Ok(Ok((submitted, deferred)))
             })
             .await??;
@@ -2026,22 +2020,6 @@ fn checkout_place(
     dirs.sort();
     dirs.dedup();
     Ok((dirs, db.workspace_root(record.workspace_id)?))
-}
-
-impl Runtime {
-    /// Grava os ambientes que o prompt que abriu o turno citou, com as divergências da
-    /// conferência, antes de o turno rodar.
-    async fn record_cited(
-        &self,
-        turn: TurnId,
-        cited: Vec<environments::TurnEnvironment>,
-        checked: environments::Preflight,
-    ) -> Result<(), RuntimeError> {
-        self.inner
-            .db
-            .run(move |db| environments::record(db, turn, &cited, &checked.divergences))
-            .await
-    }
 }
 
 /// Os avisos da conferência dos ambientes do turno, como eventos dele.

@@ -19,10 +19,10 @@
 
 use std::path::{Path, PathBuf};
 
-use serde_json::{Map, Value};
+use serde_json::Map;
 use tokio::sync::mpsc;
 use trama_core::{CheckoutId, ContentBlock, HookEvent, ThreadId};
-use trama_db::ListedRepository;
+use trama_db::{InvokedSkill, ListedRepository};
 use trama_extensions::Skill;
 use trama_hooks::{Firing, Outcome};
 use trama_llm::CancellationToken;
@@ -51,15 +51,7 @@ pub struct Expanded {
 
 /// A skill que um prompt invocou, se invocou uma, para gravar depois do envio.
 #[derive(Debug, Default)]
-pub struct Invocation(Option<Invoked>);
-
-#[derive(Debug, Clone)]
-struct Invoked {
-    name: String,
-    file: PathBuf,
-    /// O bloco `hooks` do frontmatter, que passa a valer na thread.
-    hooks: Option<Value>,
-}
+pub struct Invocation(Option<InvokedSkill>);
 
 /// O `/nome args` do começo do prompt.
 struct Command {
@@ -250,9 +242,9 @@ impl Expanded {
         );
         Self {
             content: expanded(content, text, fired),
-            invocation: Invocation(Some(Invoked {
+            invocation: Invocation(Some(InvokedSkill {
                 name: skill.name.clone(),
-                file: skill.file.clone(),
+                path: skill.file.to_string_lossy().into_owned(),
                 hooks: skill.hooks.clone(),
             })),
         }
@@ -293,6 +285,10 @@ fn expanded(
 }
 
 impl Invocation {
+    pub fn into_skill(self) -> Option<InvokedSkill> {
+        self.0
+    }
+
     /// Grava a invocação no turno aberto da thread, o que lê o prompt enviado.
     pub async fn record(self, inner: &Inner, thread: ThreadId) -> Result<(), RuntimeError> {
         let Some(invoked) = self.0 else {
@@ -306,7 +302,7 @@ impl Invocation {
                     db.record_skill_invocation(
                         turn.id,
                         &invoked.name,
-                        &invoked.file,
+                        Path::new(&invoked.path),
                         hooks,
                         version,
                     )?;

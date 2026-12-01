@@ -706,9 +706,16 @@ pub fn open_turn_after_queue(
     content: Vec<ContentBlock>,
     now: Timestamp,
 ) -> Result<(Turn, Vec<Message>), DbError> {
-    let (mut contents, report) = take_queue(tx, thread)?;
+    let cited = crate::turn_environments::queued_environments(tx, thread)?;
+    let crate::queue::QueueContents {
+        mut contents,
+        report,
+        skills,
+    } = take_queue(tx, thread)?;
     contents.push(content);
     let opened = open_turn_with(tx, thread, model, &contents, now)?;
+    crate::skill_invocations::record_invocations(tx, &opened.0, &skills, now)?;
+    crate::turn_environments::record_queued_in(tx, opened.0.id, cited.as_ref())?;
     if report {
         expect_native_report(tx, opened.0.id)?;
     }
@@ -773,15 +780,18 @@ fn open_queued_turn(tx: &Transaction<'_>, ended: &Turn, now: Timestamp) -> Resul
         return Ok(());
     }
     let cited = crate::turn_environments::queued_environments(tx, ended.thread_id)?;
-    let (queue, report) = take_queue(tx, ended.thread_id)?;
-    if !queue.is_empty() {
-        let (opened, _) = open_turn_with(tx, ended.thread_id, &ended.model, &queue, now)?;
+    let crate::queue::QueueContents {
+        contents,
+        report,
+        skills,
+    } = take_queue(tx, ended.thread_id)?;
+    if !contents.is_empty() {
+        let (opened, _) = open_turn_with(tx, ended.thread_id, &ended.model, &contents, now)?;
+        crate::skill_invocations::record_invocations(tx, &opened, &skills, now)?;
         if report {
             expect_native_report(tx, opened.id)?;
         }
-        if let Some(cited) = cited {
-            crate::turn_environments::record_queued_in(tx, opened.id, &cited)?;
-        }
+        crate::turn_environments::record_queued_in(tx, opened.id, cited.as_ref())?;
         pass_lease(tx, ended.id, opened.id, now)?;
     }
     Ok(())

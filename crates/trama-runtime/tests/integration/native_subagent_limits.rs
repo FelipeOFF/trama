@@ -334,7 +334,7 @@ async fn prompts_edits_and_send_now_wait_queued_for_the_first_task_and_for_a_slo
     .await;
     assert_eq!(
         prompts(app, a.thread).await,
-        [["Task follow-up.", "Edited task.", "Task right now."]]
+        [["Edited task.", "Task follow-up.", "Task right now."]]
     );
     assert_eq!(
         prompts(app, b.thread).await,

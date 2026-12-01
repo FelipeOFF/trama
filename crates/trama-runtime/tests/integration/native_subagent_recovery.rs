@@ -303,6 +303,9 @@ async fn a_send_now_waits_ahead_of_other_subagents_when_the_old_reservation_expi
         .map(|queued| queued.child)
         .collect();
     assert_eq!(order, [child, waiting_child.thread]);
+    let report = report_texts(app, mother).await;
+    assert_eq!(report.len(), 1);
+    assert!(report[0].contains(&format!("from=\"{child}\" status=\"cancelled\"")));
 
     open_gate(&scene, &gate, app, &[holder, waiting_child.thread]).await;
     let requests: Vec<_> = scene

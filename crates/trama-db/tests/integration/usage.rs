@@ -273,6 +273,11 @@ fn upgrading_from_version_twenty_starts_the_tracking_empty_and_keeps_the_old_usa
          DROP TABLE subagent_queue_parents;
          DROP TABLE subagent_queue;
          ALTER TABLE send_now_requests DROP COLUMN queued_id;
+         ALTER TABLE send_now_requests DROP COLUMN prompt_environments;
+         ALTER TABLE send_now_requests DROP COLUMN prompt_skill;
+         ALTER TABLE queued_messages DROP COLUMN skill_invocation;
+         ALTER TABLE queued_messages DROP COLUMN native_edit;
+         DROP TABLE subagent_queued_sends;
          DELETE FROM schema_migrations WHERE version > 20;
          PRAGMA user_version = 20;",
     )
@@ -373,14 +378,7 @@ fn a_smaller_retention_on_the_same_day_prunes_again() {
     );
 }
 
-#[test]
-fn upgrading_from_version_twenty_three_keeps_the_records_without_a_cache_print() {
-    let mut env = env();
-    let (thread, turn) = env.streaming();
-    env.db
-        .record_requests(&[request(&thread, &turn, 0, tokens(10, 2, 0, 5, 0))])
-        .unwrap();
-    let conn = rusqlite::Connection::open(env.db_path()).unwrap();
+fn downgrade_to_usage_version_23(conn: &rusqlite::Connection) {
     conn.execute_batch(
         "ALTER TABLE usage_state DROP COLUMN last_prune_kept_from;
          ALTER TABLE usage_daily DROP COLUMN acp_agent;
@@ -420,10 +418,26 @@ fn upgrading_from_version_twenty_three_keeps_the_records_without_a_cache_print()
          ALTER TABLE queued_messages DROP COLUMN native_report_pending;
          ALTER TABLE turns DROP COLUMN native_start_failed; DROP TABLE subagent_queue_parents;
          DROP TABLE subagent_queue; ALTER TABLE send_now_requests DROP COLUMN queued_id;
+         ALTER TABLE send_now_requests DROP COLUMN prompt_environments;
+         ALTER TABLE send_now_requests DROP COLUMN prompt_skill;
+         ALTER TABLE queued_messages DROP COLUMN skill_invocation;
+         ALTER TABLE queued_messages DROP COLUMN native_edit;
+         DROP TABLE subagent_queued_sends;
          DELETE FROM schema_migrations WHERE version > 23;
          PRAGMA user_version = 23;",
     )
     .unwrap();
+}
+
+#[test]
+fn upgrading_from_version_twenty_three_keeps_the_records_without_a_cache_print() {
+    let mut env = env();
+    let (thread, turn) = env.streaming();
+    env.db
+        .record_requests(&[request(&thread, &turn, 0, tokens(10, 2, 0, 5, 0))])
+        .unwrap();
+    let conn = rusqlite::Connection::open(env.db_path()).unwrap();
+    downgrade_to_usage_version_23(&conn);
 
     env.reopen();
 
@@ -572,6 +586,11 @@ fn rebuilding_the_usage_tables_for_the_auto_tag_purpose_keeps_every_row() {
          DROP TABLE subagent_queue_parents;
          DROP TABLE subagent_queue;
          ALTER TABLE send_now_requests DROP COLUMN queued_id;
+         ALTER TABLE send_now_requests DROP COLUMN prompt_environments;
+         ALTER TABLE send_now_requests DROP COLUMN prompt_skill;
+         ALTER TABLE queued_messages DROP COLUMN skill_invocation;
+         ALTER TABLE queued_messages DROP COLUMN native_edit;
+         DROP TABLE subagent_queued_sends;
          DELETE FROM schema_migrations WHERE version >= 54;
          PRAGMA user_version = 53;",
     )

@@ -9,12 +9,13 @@ use trama_core::{
 
 use crate::content;
 use crate::leases::{UNCLAIMED_LEASE, after, lease_of, write_lease};
+use crate::native_subagents::has_native_edit;
 use crate::queue::{enqueue, take_queue};
-use crate::stored::parse;
+use crate::stored::{parse, unknown};
 use crate::subagent_queue::{Entry, queue_entry_in};
 use crate::threads::{claim_version, load_thread};
 use crate::turns::{advance_in, ensure_accepts_prompt, load_turn, open_turn_id, open_turn_with_id};
-use crate::{Db, DbError, SubagentLimits};
+use crate::{Db, DbError, InvokedSkill, SubagentLimits, TurnEnvironments};
 
 /// What became of a "Send now".
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +34,8 @@ pub struct SendNowRequest {
     pub owner: LeaseOwnerId,
     pub model: ModelRef,
     pub content: Vec<ContentBlock>,
+    pub environments: Option<TurnEnvironments>,
+    pub skill: Option<InvokedSkill>,
 }
 
 pub fn requested(tx: &Transaction<'_>, turn: TurnId) -> Result<bool, DbError> {
@@ -43,43 +46,66 @@ pub fn requested(tx: &Transaction<'_>, turn: TurnId) -> Result<bool, DbError> {
     )?)
 }
 
+struct StoredRequest {
+    turn: Vec<u8>,
+    owner: Vec<u8>,
+    provider: String,
+    model: String,
+    effort: Option<String>,
+    content: String,
+    version: u32,
+    environments: Option<String>,
+    skill: Option<String>,
+}
+
 fn load_request(tx: &Transaction<'_>, turn: TurnId) -> Result<SendNowRequest, DbError> {
-    let (id, owner, provider, model, effort, json, version): (
-        Vec<u8>,
-        Vec<u8>,
-        String,
-        String,
-        Option<String>,
-        String,
-        u32,
-    ) = tx.query_row(
+    let stored = tx.query_row(
         "SELECT next_turn_id, owner, provider_id, model_id, model_effort, content_json,
-         content_version FROM send_now_requests WHERE turn_id = ?1",
+         content_version, prompt_environments, prompt_skill FROM send_now_requests WHERE turn_id = ?1",
         [turn.as_bytes()],
         |row| {
-            Ok((
-                row.get(0)?,
-                row.get(1)?,
-                row.get(2)?,
-                row.get(3)?,
-                row.get(4)?,
-                row.get(5)?,
-                row.get(6)?,
-            ))
+            Ok(StoredRequest {
+                turn: row.get(0)?,
+                owner: row.get(1)?,
+                provider: row.get(2)?,
+                model: row.get(3)?,
+                effort: row.get(4)?,
+                content: row.get(5)?,
+                version: row.get(6)?,
+                environments: row.get(7)?,
+                skill: row.get(8)?,
+            })
         },
     )?;
     Ok(SendNowRequest {
-        turn: TurnId::from_bytes(&id)?,
-        owner: LeaseOwnerId::from_bytes(&owner)?,
+        turn: TurnId::from_bytes(&stored.turn)?,
+        owner: LeaseOwnerId::from_bytes(&stored.owner)?,
         model: ModelRef {
-            provider_id: provider,
-            model_id: model,
-            effort: effort
+            provider_id: stored.provider,
+            model_id: stored.model,
+            effort: stored
+                .effort
                 .as_deref()
                 .map(|value| parse("send_now_requests.model_effort", value))
                 .transpose()?,
         },
-        content: content::decode(version, &json)?.value,
+        content: content::decode(stored.version, &stored.content)?.value,
+        environments: stored
+            .environments
+            .as_deref()
+            .map(|value| {
+                serde_json::from_str(value)
+                    .map_err(|error| unknown("send_now_requests.prompt_environments", error))
+            })
+            .transpose()?,
+        skill: stored
+            .skill
+            .as_deref()
+            .map(|value| {
+                serde_json::from_str(value)
+                    .map_err(|error| unknown("send_now_requests.prompt_skill", error))
+            })
+            .transpose()?,
     })
 }
 
@@ -89,13 +115,25 @@ fn save_request(
     request: &SendNowRequest,
 ) -> Result<(), DbError> {
     let (version, json) = content::encode(&request.content)?;
+    let environments = request
+        .environments
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|error| unknown("send_now_requests.prompt_environments", error))?;
+    let skill = request
+        .skill
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|error| unknown("send_now_requests.prompt_skill", error))?;
     tx.execute(
         "INSERT INTO send_now_requests
-         (turn_id, next_turn_id, owner, provider_id, model_id, model_effort, content_json, content_version)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+         (turn_id, next_turn_id, owner, provider_id, model_id, model_effort, content_json, content_version, prompt_environments, prompt_skill)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![turn.as_bytes(), request.turn.as_bytes(), request.owner.as_bytes(),
                 request.model.provider_id, request.model.model_id,
-                request.model.effort.map(trama_core::Effort::as_str), json, version],
+                request.model.effort.map(trama_core::Effort::as_str), json, version, environments, skill],
     )?;
     Ok(())
 }
@@ -114,9 +152,23 @@ fn open_requested(
     request: &SendNowRequest,
     now: Timestamp,
 ) -> Result<Turn, DbError> {
-    let (mut contents, report) = take_queue(tx, thread)?;
+    let cited = crate::turn_environments::queued_environments(tx, thread)?;
+    let crate::queue::QueueContents {
+        mut contents,
+        report,
+        mut skills,
+    } = take_queue(tx, thread)?;
     contents.push(request.content.clone());
+    skills.extend(request.skill.clone());
     let (turn, _) = open_turn_with_id(tx, request.turn, thread, &request.model, &contents, now)?;
+    crate::skill_invocations::record_invocations(tx, &turn, &skills, now)?;
+    let environments = request
+        .environments
+        .as_ref()
+        .filter(|record| !record.environments.is_empty())
+        .or(cited.as_ref())
+        .or(request.environments.as_ref());
+    crate::turn_environments::record_queued_in(tx, turn.id, environments)?;
     if report {
         crate::native_subagents::expect_native_report(tx, turn.id)?;
     }
@@ -136,7 +188,9 @@ pub fn finish(tx: &Transaction<'_>, ended: &Turn, now: Timestamp) -> Result<(), 
     match ensure_accepts_prompt(tx, &thread) {
         Ok(()) => {
             let parent = crate::children::native_parent(tx, thread.id)?;
-            if let Some(parent) = parent.filter(|_| lease_lapsed(tx, ended.id, now)) {
+            if let Some(parent) = parent
+                && !occupies_slot(tx, ended.id, now)?
+            {
                 let entry = Entry {
                     model: Some(&request.model),
                     front: true,
@@ -152,7 +206,7 @@ pub fn finish(tx: &Transaction<'_>, ended: &Turn, now: Timestamp) -> Result<(), 
             open_requested(tx, thread.id, &request, now)?;
         }
         Err(DbError::ThreadArchived { .. } | DbError::CheckoutUnavailable { .. }) => {
-            enqueue(tx, thread.id, &request.content, now)?;
+            enqueue_request(tx, thread.id, &request, now)?;
         }
         Err(error) => return Err(error),
     }
@@ -168,11 +222,26 @@ fn wait_for_slot(
     entry: Entry<'_>,
     now: Timestamp,
 ) -> Result<QueuedMessage, DbError> {
-    let queued = enqueue(tx, thread, &request.content, now)?;
-    if crate::turns::has_turns(tx, thread)? {
+    let queued = enqueue_request(tx, thread, request, now)?;
+    if crate::turns::has_turns(tx, thread)? || has_native_edit(tx, thread)? {
         let claim = Some((request.owner, after(now, UNCLAIMED_LEASE)));
         queue_entry_in(tx, (thread, parent), entry, claim, now)?;
     }
+    Ok(queued)
+}
+
+fn enqueue_request(
+    tx: &Transaction<'_>,
+    thread: ThreadId,
+    request: &SendNowRequest,
+    now: Timestamp,
+) -> Result<QueuedMessage, DbError> {
+    let queued = enqueue(tx, thread, &request.content, now)?;
+    crate::queue::record_prompt_metadata(
+        tx,
+        queued.id,
+        (request.environments.as_ref(), request.skill.as_ref()),
+    )?;
     Ok(queued)
 }
 
@@ -187,8 +256,10 @@ fn queued_request(
         .query_row(
             "SELECT r.queued_id, t.finished_at FROM send_now_requests r
              JOIN turns t ON t.id = r.turn_id
-             WHERE r.next_turn_id = ?1 AND r.queued_id IS NOT NULL",
-            [request.turn.as_bytes()],
+             WHERE r.next_turn_id = ?1 AND t.thread_id = ?2 AND r.queued_id IS NOT NULL
+             UNION ALL
+             SELECT queued_id, queued_at FROM subagent_queued_sends WHERE id = ?1 AND thread_id = ?2",
+            params![request.turn.as_bytes(), thread.as_bytes()],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
@@ -196,10 +267,7 @@ fn queued_request(
         return Ok(None);
     };
     let id = QueuedId::from_bytes(&id)?;
-    let waiting = crate::queue::read_queue(tx, thread)?
-        .into_iter()
-        .map(|queued| queued.value)
-        .find(|queued| queued.id == id);
+    let waiting = crate::queue::queued_by_id(tx, id)?;
     Ok(Some(waiting.unwrap_or_else(|| QueuedMessage {
         id,
         thread_id: thread,
@@ -207,11 +275,6 @@ fn queued_request(
         content: request.content.clone(),
         created_at: Timestamp::from_millis(ended),
     })))
-}
-
-/// Whether the turn's reservation lapsed: its process went down, and the slot it held with it.
-fn lease_lapsed(tx: &Transaction<'_>, turn: TurnId, now: Timestamp) -> bool {
-    !occupies_slot(tx, turn, now).unwrap_or(true)
 }
 
 /// Leaves the request waiting for a slot when it would open a native child's turn that the
@@ -229,7 +292,7 @@ fn defer_for_slot(
     let Some(parent) = crate::children::native_parent(tx, thread)? else {
         return Ok(None);
     };
-    let room = crate::turns::has_turns(tx, thread)?
+    let room = (crate::turns::has_turns(tx, thread)? || has_native_edit(tx, thread)?)
         && crate::subagent_queue::slot_free(tx, parent, limits, now)?;
     if room {
         return Ok(None);
@@ -239,7 +302,12 @@ fn defer_for_slot(
         model: Some(&request.model),
         ..Entry::default()
     };
-    wait_for_slot(tx, (thread, parent), request, entry, now).map(Some)
+    let queued = wait_for_slot(tx, (thread, parent), request, entry, now)?;
+    tx.execute(
+        "INSERT INTO subagent_queued_sends (id, thread_id, queued_id, queued_at) VALUES (?1, ?2, ?3, ?4)",
+        params![request.turn.as_bytes(), thread.as_bytes(), queued.id.as_bytes(), now.as_millis()],
+    )?;
+    Ok(Some(queued))
 }
 
 impl Db {
@@ -274,6 +342,8 @@ impl Db {
             owner: request.owner,
             model: request.model.clone(),
             content: self.redacted(request.content.clone()),
+            environments: request.environments.clone(),
+            skill: request.skill.clone(),
         };
         self.write(|tx, clock| {
             let ready = |tx: &Transaction<'_>| -> Result<Option<SendNow>, DbError> {
@@ -317,6 +387,19 @@ impl Db {
                 [turn.as_bytes()],
                 |row| row.get(0),
             )?)
+        })
+    }
+
+    /// The expired native turn a queued replacement cancelled, while it still owes a report.
+    pub fn report_for_queued_send(&self, request: TurnId) -> Result<Option<TurnId>, DbError> {
+        self.read(|tx| {
+            let id: Option<Vec<u8>> = tx.query_row(
+                "SELECT t.id FROM send_now_requests r JOIN turns t ON t.id = r.turn_id
+                 WHERE r.next_turn_id = ?1 AND r.queued_id IS NOT NULL AND t.native_report_pending = 1
+                   AND t.finished_at IS NOT NULL",
+                [request.as_bytes()], |row| row.get(0),
+            ).optional()?;
+            Ok(id.as_deref().map(TurnId::from_bytes).transpose()?)
         })
     }
 }

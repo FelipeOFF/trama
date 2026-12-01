@@ -650,8 +650,8 @@ impl Db {
             };
             let version = load_thread(tx, child)?.mutation_version;
             claim_version(tx, child, version, now)?;
-            let (queue, _) = crate::queue::take_queue(tx, child)?;
-            let (turn, _) = open_turn_with(tx, child, &model, &queue, now)?;
+            let queue = crate::queue::take_queue(tx, child)?;
+            let (turn, _) = open_turn_with(tx, child, &model, &queue.contents, now)?;
             set_turn_state(tx, turn.id, &failed, None, now)?;
             crate::native_subagents::mark_native_start_failed(tx, turn.id)?;
             expect_native_report(tx, turn.id)?;

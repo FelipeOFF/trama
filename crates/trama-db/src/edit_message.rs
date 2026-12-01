@@ -12,7 +12,7 @@ use crate::turns::{
     MESSAGE_COLUMNS, ensure_accepts_prompt, load_message, open_turn_id, open_turn_with,
     read_message,
 };
-use crate::{Db, DbError, SubagentLimits};
+use crate::{Db, DbError, InvokedSkill, SubagentLimits, TurnEnvironments};
 
 /// What the thread loses with any removed turn, first, as the session refers to its turns.
 const RESET: [&str; 2] = [
@@ -79,7 +79,14 @@ impl Db {
         model: ModelRef,
         expected: MutationVersion,
     ) -> Result<(Turn, Message), DbError> {
-        match self.edit_message_in_limits(thread, message, content, model, expected, None)? {
+        match self.edit_message_in_limits(
+            thread,
+            message,
+            content,
+            model,
+            expected,
+            (None, None, None),
+        )? {
             Edited::Started(started) => Ok(*started),
             Edited::Queued(queued) => Err(DbError::NotFound {
                 entity: "turn",
@@ -97,7 +104,11 @@ impl Db {
         content: Vec<ContentBlock>,
         model: ModelRef,
         expected: MutationVersion,
-        limits: EditLimits,
+        (limits, environments, skill): (
+            EditLimits,
+            Option<&TurnEnvironments>,
+            Option<&InvokedSkill>,
+        ),
     ) -> Result<Edited, DbError> {
         let content = self.redacted(content);
         self.write(|tx, clock| {
@@ -114,18 +125,35 @@ impl Db {
             claim_version(tx, thread, expected, now)?;
             remove_turns_from(tx, thread, index)?;
             contents.push(content);
+            let metadata = (environments, skill);
             if let Some((parent, owner)) = waits {
-                return queue_edit(tx, (thread, parent), &contents, (&model, owner), now)
-                    .map(Edited::Queued);
+                let queued = queue_edit(tx, (thread, parent), &contents, (&model, owner), now)?;
+                crate::queue::record_prompt_metadata(tx, queued.id, metadata)?;
+                return Ok(Edited::Queued(queued));
             }
-            let (turn, mut messages) = open_turn_with(tx, thread, &model, &contents, now)?;
-            let edited = messages.pop().ok_or_else(|| DbError::NotFound {
-                entity: "message",
-                id: message.to_string(),
-            })?;
-            Ok(Edited::Started(Box::new((turn, edited))))
+            open_edited_turn(tx, (thread, message), &model, &contents, now, metadata)
         })
     }
+}
+
+fn open_edited_turn(
+    tx: &Transaction<'_>,
+    (thread, message): (ThreadId, MessageId),
+    model: &ModelRef,
+    contents: &[Vec<ContentBlock>],
+    now: Timestamp,
+    (environments, skill): (Option<&TurnEnvironments>, Option<&InvokedSkill>),
+) -> Result<Edited, DbError> {
+    let (turn, mut messages) = open_turn_with(tx, thread, model, contents, now)?;
+    if let Some(skill) = skill {
+        crate::skill_invocations::record_invocations(tx, &turn, std::slice::from_ref(skill), now)?;
+    }
+    crate::turn_environments::record_queued_in(tx, turn.id, environments)?;
+    let edited = messages.pop().ok_or_else(|| DbError::NotFound {
+        entity: "message",
+        id: message.to_string(),
+    })?;
+    Ok(Edited::Started(Box::new((turn, edited))))
 }
 
 /// The parent of a native child whose edited turn must wait for a slot, as when the running
@@ -155,10 +183,23 @@ fn queue_edit(
     (model, owner): (&ModelRef, LeaseOwnerId),
     now: Timestamp,
 ) -> Result<QueuedMessage, DbError> {
+    let count = u32::try_from(contents.len())
+        .map_err(|error| crate::stored::unknown("queued_messages.seq", error))?;
+    // The edit replaces earlier history. Messages already waiting still come after it.
+    let after_backlog = crate::queue::next_position(tx, thread)?;
+    let offset = i64::from(after_backlog) + i64::from(count);
+    tx.execute(
+        "UPDATE queued_messages SET seq = seq + ?2 WHERE thread_id = ?1",
+        params![thread.as_bytes(), offset],
+    )?;
     let mut last = None;
-    for content in contents {
-        last = Some(crate::queue::enqueue(tx, thread, content, now)?);
+    for (seq, content) in (0..count).zip(contents) {
+        last = Some(crate::queue::enqueue_at(tx, thread, content, now, seq)?);
     }
+    tx.execute(
+        "UPDATE queued_messages SET seq = seq - ?2 + ?3 WHERE thread_id = ?1 AND seq >= ?2",
+        params![thread.as_bytes(), offset, count],
+    )?;
     let entry = crate::subagent_queue::Entry {
         model: Some(model),
         ..crate::subagent_queue::Entry::default()
@@ -168,10 +209,15 @@ fn queue_edit(
         crate::leases::after(now, crate::leases::UNCLAIMED_LEASE),
     ));
     crate::subagent_queue::queue_entry_in(tx, (thread, parent), entry, claim, now)?;
-    last.ok_or_else(|| DbError::NotFound {
+    let edited = last.ok_or_else(|| DbError::NotFound {
         entity: "message",
         id: thread.to_string(),
-    })
+    })?;
+    tx.execute(
+        "UPDATE queued_messages SET native_edit = 1 WHERE id = ?1",
+        [edited.id.as_bytes()],
+    )?;
+    Ok(edited)
 }
 
 /// The index of the turn the message opened and the contents of the prompts before it in that

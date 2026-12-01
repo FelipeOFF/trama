@@ -104,23 +104,30 @@ impl NativePromptWrite {
         &self,
         tx: &Transaction<'_>,
         parent: ThreadId,
-        limits: SubagentLimits,
+        (limits, model): (SubagentLimits, &ModelRef),
         owner: LeaseOwnerId,
     ) -> Result<Option<NativePrompt>, DbError> {
         if open_turn_id(tx, self.thread)?.is_some() {
             return Ok(None);
         }
-        if !has_turns(tx, self.thread)? {
+        let has_turns = has_turns(tx, self.thread)?;
+        if !has_turns && !has_native_edit(tx, self.thread)? {
             return Ok(Some(NativePrompt::Submitted(Submitted::Queued(
                 self.enqueue(tx)?,
             ))));
         }
         if !crate::subagent_queue::slot_free(tx, parent, limits, self.now)? {
             let message = self.enqueue(tx)?;
-            crate::subagent_queue::queue_in(
+            let needs_model =
+                !has_turns && crate::subagent_queue::entry_model(tx, self.thread)?.is_none();
+            let entry = crate::subagent_queue::Entry {
+                model: needs_model.then_some(model),
+                ..crate::subagent_queue::Entry::default()
+            };
+            crate::subagent_queue::queue_entry_in(
                 tx,
                 (self.thread, parent),
-                None,
+                entry,
                 Some((owner, after(self.now, UNCLAIMED_LEASE))),
                 self.now,
             )?;
@@ -162,6 +169,16 @@ impl NativePromptWrite {
         }
         Ok(submitted)
     }
+}
+
+/// A deferred edit can have removed every turn. Its prompt is still prior work after the child
+/// leaves the global queue (for example, while it is archived under D30).
+pub fn has_native_edit(tx: &Transaction<'_>, thread: ThreadId) -> Result<bool, DbError> {
+    Ok(tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM queued_messages WHERE thread_id = ?1 AND native_edit = 1)",
+        [thread.as_bytes()],
+        |row| row.get(0),
+    )?)
 }
 
 pub fn native_stop(tx: &Transaction<'_>, turn: TurnId) -> Result<Option<bool>, DbError> {
@@ -251,20 +268,23 @@ pub fn open_resumed_subagent(
     ensure_accepts_prompt(tx, &load_thread(tx, thread)?)?;
     let model = resume_model(tx, thread, previous)?;
     let cited = crate::turn_environments::queued_environments(tx, thread)?;
-    let (queue, report) = take_queue(tx, thread)?;
-    crate::subagent_queue::settle_in(tx, thread, !queue.is_empty())?;
-    let Some(model) = model.filter(|_| !queue.is_empty()) else {
+    let crate::queue::QueueContents {
+        contents,
+        report,
+        skills,
+    } = take_queue(tx, thread)?;
+    crate::subagent_queue::settle_in(tx, thread, !contents.is_empty())?;
+    let Some(model) = model.filter(|_| !contents.is_empty()) else {
         return Ok(NativeResume::Taken);
     };
     claim_version(tx, thread, expected, now)?;
-    let (turn, _) = open_turn_with(tx, thread, &model, &queue, now)?;
+    let (turn, _) = open_turn_with(tx, thread, &model, &contents, now)?;
+    crate::skill_invocations::record_invocations(tx, &turn, &skills, now)?;
     if report {
         expect_native_report(tx, turn.id)?;
     }
     carry_queued_native_stop(tx, thread, turn.id)?;
-    if let Some(cited) = cited {
-        crate::turn_environments::record_queued_in(tx, turn.id, &cited)?;
-    }
+    crate::turn_environments::record_queued_in(tx, turn.id, cited.as_ref())?;
     write_lease(tx, turn.id, owner, after(now, UNCLAIMED_LEASE))?;
     Ok(NativeResume::Started(Box::new(turn)))
 }
@@ -434,7 +454,7 @@ impl Db {
                 report: sender == Some(parent),
                 now: clock.now(),
             };
-            if let Some(deferred) = input.defer(tx, parent, limits, owner)? {
+            if let Some(deferred) = input.defer(tx, parent, (limits, model), owner)? {
                 return Ok(deferred);
             }
             input.submit(tx, model, owner).map(NativePrompt::Submitted)
@@ -613,7 +633,7 @@ impl Db {
             let prompts = if first_task {
                 Vec::new()
             } else {
-                take_queue(tx, child)?.0
+                take_queue(tx, child)?.contents
             };
             let (turn, _) = open_turn_with(tx, child, &model, &prompts, now)?;
             record_unstarted_native_outcome(tx, &turn, &TurnState::Cancelled, now)?;
