@@ -18,7 +18,7 @@ use crate::turns::{
     Submitted, ensure_accepts_prompt, has_turns, load_turn, open_turn_id, open_turn_with,
     set_turn_state, submit_in,
 };
-use crate::{Db, DbError};
+use crate::{Db, DbError, QueuePriority};
 
 pub fn clear_queued_native_stop(tx: &Transaction<'_>, thread: ThreadId) -> Result<(), DbError> {
     tx.execute(
@@ -449,12 +449,28 @@ impl Db {
         (expected, owner): (MutationVersion, LeaseOwnerId),
         limits: SubagentLimits,
     ) -> Result<NativeResume, DbError> {
+        self.resume_queued_subagent_in_order(
+            (thread, parent),
+            previous,
+            (expected, owner),
+            (limits, None),
+        )
+    }
+
+    /// Opens a follow-up only if the scheduler's view of priority still holds.
+    pub fn resume_queued_subagent_in_order(
+        &mut self,
+        (thread, parent): (ThreadId, ThreadId),
+        previous: Option<TurnId>,
+        (expected, owner): (MutationVersion, LeaseOwnerId),
+        (limits, priority): (SubagentLimits, Option<QueuePriority>),
+    ) -> Result<NativeResume, DbError> {
         self.write(|tx, clock| {
             let now = clock.now();
             if !can_resume_subagent(tx, thread, (previous, owner), now)? {
                 return Ok(NativeResume::Taken);
             }
-            if !crate::children::running_subagents(tx, now)?.admits(parent, limits) {
+            if !can_take_slot(tx, parent, now, limits, priority)? {
                 return Ok(NativeResume::Full);
             }
             open_resumed_subagent(tx, thread, previous, (expected, owner, now))
@@ -516,6 +532,18 @@ impl Db {
         (expected, owner): (MutationVersion, LeaseOwnerId),
         limits: SubagentLimits,
     ) -> Result<NativeTask, DbError> {
+        self.submit_native_task_in_order(child, content, model, (expected, owner), (limits, None))
+    }
+
+    /// Opens a delegated task only if the scheduler's view of priority still holds.
+    pub fn submit_native_task_in_order(
+        &mut self,
+        child: ThreadId,
+        content: Vec<ContentBlock>,
+        model: &ModelRef,
+        (expected, owner): (MutationVersion, LeaseOwnerId),
+        (limits, priority): (SubagentLimits, Option<QueuePriority>),
+    ) -> Result<NativeTask, DbError> {
         let content = self.redacted(content);
         self.write(|tx, clock| {
             let Some(parent) = crate::children::native_parent(tx, child)? else {
@@ -526,7 +554,7 @@ impl Db {
             }
             let now = clock.now();
             if crate::subagent_queue::can_admit(tx, child, owner, now)? == Some(false)
-                || !crate::children::running_subagents(tx, now)?.admits(parent, limits)
+                || !can_take_slot(tx, parent, now, limits, priority)?
             {
                 return Ok(NativeTask::Full);
             }
@@ -624,6 +652,21 @@ impl Db {
             Ok(Some(turn.id))
         })
     }
+}
+
+fn can_take_slot(
+    tx: &Transaction<'_>,
+    parent: ThreadId,
+    now: Timestamp,
+    limits: SubagentLimits,
+    priority: Option<QueuePriority>,
+) -> Result<bool, DbError> {
+    if let Some(expected) = priority
+        && crate::subagent_queue::priority(tx)? != expected
+    {
+        return Ok(false);
+    }
+    Ok(crate::children::running_subagents(tx, now)?.admits(parent, limits))
 }
 
 /// For a queued stop this worker can process, whether it stops the initial task.

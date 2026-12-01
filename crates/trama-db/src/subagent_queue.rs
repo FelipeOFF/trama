@@ -17,6 +17,7 @@ use std::time::Duration;
 use rusqlite::{OptionalExtension, ToSql, Transaction, params};
 use trama_core::{FailureCategory, LeaseOwnerId, ModelRef, ThreadId, Timestamp, TurnId, TurnState};
 
+use crate::children::RunningSubagents;
 use crate::leases::{UNCLAIMED_LEASE, after};
 use crate::native_subagents::expect_native_report;
 use crate::stored::parse;
@@ -116,9 +117,9 @@ pub fn queue_entry_in(
         None => (None, now),
     };
     let seq = if entry.front {
-        "(SELECT COALESCE(MIN(seq), 1) - 1 FROM subagent_queue)"
+        "(SELECT MIN(COALESCE(MIN(seq), 0), 0) - 1 FROM subagent_queue)"
     } else {
-        "(SELECT COALESCE(MAX(seq), 0) + 1 FROM subagent_queue)"
+        "(SELECT MAX(COALESCE(MAX(seq), 0), 0) + 1 FROM subagent_queue)"
     };
     tx.execute(
         &format!(
@@ -161,7 +162,7 @@ pub fn queue_entry_in(
     }
     if entry.front {
         tx.execute(
-            "UPDATE subagent_queue SET seq = (SELECT MIN(seq) - 1 FROM subagent_queue)
+            "UPDATE subagent_queue SET seq = (SELECT MIN(MIN(seq), 0) - 1 FROM subagent_queue)
              WHERE thread_id = ?1
                AND seq > (SELECT MIN(seq) FROM subagent_queue WHERE thread_id <> ?1)",
             [child.as_bytes()],
@@ -448,9 +449,45 @@ impl Db {
     /// turn, each with its oldest child first.
     pub fn subagent_queue(&self) -> Result<Vec<QueuedSubagent>, DbError> {
         let now = self.now();
+        self.read(|tx| read_queue(tx, now))
+    }
+
+    /// The occupied slots, the waiting children and the priority observed by the scheduler,
+    /// all from one read transaction.
+    pub fn subagent_admission(
+        &self,
+    ) -> Result<(RunningSubagents, Vec<QueuedSubagent>, QueuePriority), DbError> {
+        let now = self.now();
         self.read(|tx| {
-            let mut statement = tx.prepare(
-                "SELECT q.thread_id, q.parent_thread_id, q.task, q.provider_id, q.model_id,
+            Ok((
+                crate::children::running_subagents(tx, now)?,
+                read_queue(tx, now)?,
+                priority(tx)?,
+            ))
+        })
+    }
+}
+
+/// The latest priority entry observed by the scheduler, if one exists (L119).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QueuePriority(Option<ThreadId>);
+
+pub fn priority(tx: &Transaction<'_>) -> Result<QueuePriority, DbError> {
+    let id: Option<Vec<u8>> = tx
+        .query_row(
+            "SELECT thread_id FROM subagent_queue WHERE seq < 0 ORDER BY seq LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(QueuePriority(
+        id.as_deref().map(ThreadId::from_bytes).transpose()?,
+    ))
+}
+
+fn read_queue(tx: &Transaction<'_>, now: Timestamp) -> Result<Vec<QueuedSubagent>, DbError> {
+    let mut statement = tx.prepare(
+        "SELECT q.thread_id, q.parent_thread_id, q.task, q.provider_id, q.model_id,
                         q.model_effort, q.isolating, q.owner, q.owner_expires_at,
                         CASE WHEN q.task IS NULL THEN (
                             SELECT id FROM turns WHERE thread_id = q.thread_id
@@ -459,21 +496,21 @@ impl Db {
                  FROM subagent_queue q
                  JOIN subagent_queue_parents p ON p.parent_thread_id = q.parent_thread_id
                  ORDER BY p.position, q.seq",
-            )?;
-            let rows = statement.query_map([], |row| {
-                Ok((
-                    (row.get(0)?, row.get(1)?),
-                    row.get(2)?,
-                    (row.get(3)?, row.get(4)?, row.get(5)?),
-                    row.get(6)?,
-                    (row.get(7)?, row.get(8)?),
-                    row.get(9)?,
-                ))
-            })?;
-            rows.map(|row| queued(row?, now)).collect()
-        })
-    }
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok((
+            (row.get(0)?, row.get(1)?),
+            row.get(2)?,
+            (row.get(3)?, row.get(4)?, row.get(5)?),
+            row.get(6)?,
+            (row.get(7)?, row.get(8)?),
+            row.get(9)?,
+        ))
+    })?;
+    rows.map(|row| queued(row?, now)).collect()
+}
 
+impl Db {
     /// Renews the claim of `owner` on the children it queued for `ttl`, and says how many it
     /// claims.
     pub fn renew_subagent_claims(
@@ -518,6 +555,34 @@ impl Db {
                 ],
             )?;
             Ok(changed == 1)
+        })
+    }
+
+    /// Claims the queued work of the given children left by a runtime that went down. Recovery
+    /// can take responsibility before a slot is free (L121).
+    pub fn claim_unowned_queued_subagents(
+        &mut self,
+        children: &HashSet<ThreadId>,
+        (owner, ttl): (LeaseOwnerId, Duration),
+    ) -> Result<(), DbError> {
+        let children: Vec<&dyn ToSql> = children
+            .iter()
+            .map(|id| id.as_bytes() as &dyn ToSql)
+            .collect();
+        self.write(|tx, clock| {
+            let now = clock.now();
+            crate::batch::execute(
+                tx,
+                "UPDATE subagent_queue SET owner = ?1, owner_expires_at = ?2
+                 WHERE isolating = 0 AND (owner IS NULL OR owner_expires_at < ?3)
+                   AND thread_id IN ({list})",
+                &[
+                    owner.as_bytes(),
+                    &after(now, ttl).as_millis(),
+                    &now.as_millis(),
+                ],
+                &children,
+            )
         })
     }
 

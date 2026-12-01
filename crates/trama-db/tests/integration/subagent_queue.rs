@@ -418,6 +418,7 @@ fn a_send_now_left_by_a_lapsed_reservation_waits_at_the_front_of_the_queue() {
     assert!(admit(&mut env, holder, app, one));
     let waiting = child(&mut env, &second);
     queue_task(&mut env, waiting, app);
+    let (_, _, before_send_now) = env.db.subagent_admission().unwrap();
 
     let version = env.db.thread(stopped).unwrap().mutation_version;
     let sent = env
@@ -447,5 +448,27 @@ fn a_send_now_left_by_a_lapsed_reservation_waits_at_the_front_of_the_queue() {
     assert!(
         matches!(again, Some(trama_db::SendNow::Queued(_))),
         "asking again finds it queued"
+    );
+
+    let holding = env.db.open_turn(holder).unwrap().unwrap();
+    let version = env.db.thread(holder).unwrap().mutation_version;
+    env.db
+        .close_turn(holding.id, None, TurnState::Cancelled, None, version)
+        .unwrap();
+    let version = env.db.thread(waiting).unwrap().mutation_version;
+    assert!(
+        matches!(
+            env.db
+                .submit_native_task_in_order(
+                    waiting,
+                    text("Waiting task"),
+                    &model(),
+                    (version, app),
+                    (one, Some(before_send_now))
+                )
+                .unwrap(),
+            NativeTask::Full
+        ),
+        "a candidate picked before Send now cannot take the priority slot"
     );
 }

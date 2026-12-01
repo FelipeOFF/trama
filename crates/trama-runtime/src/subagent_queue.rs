@@ -31,7 +31,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use trama_core::{ModelRef, ThreadId, TurnId};
-use trama_db::{QueuedSubagent, QueuedTask, SubagentLimits};
+use trama_db::{QueuePriority, QueuedSubagent, QueuedTask, SubagentLimits};
 
 use crate::owner::Prepared;
 use crate::runtime::PreparedPrompt;
@@ -278,12 +278,8 @@ impl Runtime {
         let total = self.inner.subagent_total().unwrap_or(0);
         let mut tried = HashSet::new();
         loop {
-            let read = self
-                .inner
-                .db
-                .run(|db| Ok((db.running_subagents()?, db.subagent_queue()?)))
-                .await;
-            let (running, queued) = match read {
+            let read = self.inner.db.run(|db| db.subagent_admission()).await;
+            let (running, queued, priority) = match read {
                 Ok(read) => read,
                 Err(error) => {
                     tracing::warn!(%error, "the subagent queue could not be read");
@@ -319,7 +315,7 @@ impl Runtime {
                 return spawned;
             }
             let next = next.clone();
-            let outcome = match self.start_queued(&next).await {
+            let outcome = match self.start_queued(&next, priority).await {
                 Ok(Start::Started) => Ok(true),
                 Ok(Start::Full) => return spawned,
                 Err(not_started) => {
@@ -511,6 +507,20 @@ impl Runtime {
     async fn recover_and_admit(&self) {
         let _one = self.inner.subagent_queue.admitting.lock().await;
         self.recover_subagents().await;
+        if self.inner.subagent_watch == Watch::Descendants
+            && let Orphans::Of(children) = self.orphans().await
+            && !children.is_empty()
+        {
+            let lease = (self.inner.owner, self.inner.lease.ttl);
+            if let Err(error) = self
+                .inner
+                .db
+                .run(move |db| db.claim_unowned_queued_subagents(&children, lease))
+                .await
+            {
+                tracing::warn!(%error, "the orphaned subthreads were not claimed");
+            }
+        }
         self.admit_locked(None).await;
     }
 
@@ -598,14 +608,20 @@ impl Runtime {
     }
 
     /// Starts the child that left the queue: its first task or the prompts of its own queue.
-    async fn start_queued(&self, next: &QueuedSubagent) -> Result<Start, NotStarted> {
+    async fn start_queued(
+        &self,
+        next: &QueuedSubagent,
+        priority: QueuePriority,
+    ) -> Result<Start, NotStarted> {
         let (child, parent) = (next.child, next.parent);
         if next.owner.is_none() && !self.claim_orphan(child, next.previous).await {
             return Ok(Start::Full);
         }
         let Some(task) = &next.task else {
             self.inner.native_started.add_resume(child);
-            return self.resume_subagent(child, parent, next.previous).await;
+            return self
+                .resume_subagent(child, parent, next.previous, priority)
+                .await;
         };
         let delegated = if let Some(delegated) = self.inner.subagent_queue.take(child) {
             delegated
@@ -616,7 +632,7 @@ impl Runtime {
                 .await
                 .map_err(NotStarted::before_turn)?
         };
-        let (started, task) = self.start_waiting(child, delegated).await;
+        let (started, task) = self.start_waiting(child, delegated, priority).await;
         if let Some(task) = task {
             self.inner.subagent_queue.keep(child, task);
         }
@@ -662,6 +678,7 @@ impl Runtime {
         &self,
         child: ThreadId,
         task: DelegatedTask,
+        priority: QueuePriority,
     ) -> (Result<Start, NotStarted>, Option<DelegatedTask>) {
         let prepared = match task {
             DelegatedTask::New { prompt, model } => {
@@ -675,7 +692,7 @@ impl Runtime {
             }
             DelegatedTask::Prepared(prompt) => *prompt,
         };
-        let submitted = match self.submit_prepared(&prepared, true).await {
+        let submitted = match self.submit_prepared(&prepared, Some(priority)).await {
             Ok(submitted) => submitted,
             Err(RuntimeError::SubagentTaskTaken) => return (Ok(Start::Started), None),
             Err(RuntimeError::SubagentSlotsFull) => {
@@ -709,8 +726,12 @@ impl Runtime {
         child: ThreadId,
         parent: ThreadId,
         previous: Option<TurnId>,
+        priority: QueuePriority,
     ) -> Result<Start, NotStarted> {
-        match self.resume_subagent_turn(child, parent, previous).await {
+        match self
+            .resume_subagent_turn(child, parent, previous, priority)
+            .await
+        {
             Ok(Some(handle)) => {
                 self.inner.woken.start(child, || handle);
                 Ok(Start::Started)

@@ -13,6 +13,7 @@
 
 use std::fs;
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::json;
 use tokio::sync::Notify;
@@ -186,10 +187,11 @@ async fn a_run_takes_over_only_the_orphans_that_descend_from_its_thread() {
     let other_orphan = spawned(&gone, theirs, "other").await;
     assert!(own_orphan.queued() && other_orphan.queued());
     drop(gone);
-    open_gate(&scene, &gate, app, &[holder.thread]).await;
-    settled(app, theirs).await;
-
     scene.env.clock.advance(LAPSED);
+    let mut db = Db::open(&app.instance().database(), Arc::clone(&scene.env.clock)).unwrap();
+    let held_turn = db.open_turn(holder.thread).unwrap().unwrap();
+    db.renew_turn_lease(held_turn.id, app.lease_owner(), Duration::from_secs(30))
+        .unwrap();
     let run = scene
         .env
         .other_runtime(&scene.server, |options| {
@@ -197,6 +199,22 @@ async fn a_run_takes_over_only_the_orphans_that_descend_from_its_thread() {
         })
         .await;
     run.recover_subagents_of(mine);
+    wait_until(
+        "the run claiming its orphan with the only slot occupied",
+        async || {
+            db.subagent_queue()
+                .unwrap()
+                .iter()
+                .any(|queued| {
+                    queued.child == own_orphan.thread && queued.owner == Some(run.lease_owner())
+                })
+                .then_some(())
+        },
+    )
+    .await;
+    assert!(waiting(app, own_orphan.thread).await);
+    assert!(waiting(app, other_orphan.thread).await);
+    open_gate(&scene, &gate, app, &[holder.thread]).await;
     tokio::time::timeout(PATIENCE, run.wait_subagents())
         .await
         .expect("the run does not wait for another thread's work (L121)");
@@ -215,6 +233,92 @@ async fn a_run_takes_over_only_the_orphans_that_descend_from_its_thread() {
 
     let revived = recovering(&scene).await;
     started(&revived, other_orphan.thread).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_now_waits_ahead_of_other_subagents_when_the_old_reservation_expires() {
+    let (scene, gate) = gated(json!({ "subagents": { "max_total": 1 } })).await;
+    let app = &scene.env.runtime;
+    let mother = parent(&scene).await;
+    let other_mother = parent(&scene).await;
+    let holder = spawned(app, other_mother, "holder").await.thread;
+    started(app, holder).await;
+    let waiting_child = spawned(app, other_mother, "waiting").await;
+    assert!(waiting_child.queued());
+
+    let model = app.transcript(mother).await.unwrap().turns[0]
+        .turn
+        .model
+        .clone();
+    let mut db = Db::open(&app.instance().database(), Arc::clone(&scene.env.clock)).unwrap();
+    let version = db.thread(mother).unwrap().mutation_version;
+    let child = db
+        .create_native_child(
+            mother,
+            "scout",
+            true,
+            Some("Pending send now"),
+            version,
+            None,
+        )
+        .unwrap()
+        .id;
+    let version = db.thread(child).unwrap().mutation_version;
+    let lost_owner = LeaseOwnerId::new();
+    let task = vec![ContentBlock::Text {
+        text: "The old process was doing this.".to_owned(),
+    }];
+    let old = db
+        .submit_native_task(child, task, &model, (version, lost_owner), LIMITS)
+        .unwrap()
+        .submitted()
+        .unwrap()
+        .turn()
+        .unwrap()
+        .0;
+    db.renew_turn_lease(old.id, lost_owner, Duration::from_secs(1))
+        .unwrap();
+
+    let sender = other(&scene).await;
+    let message = "Run the replacement first.";
+    let (sent, ()) = tokio::time::timeout(PATIENCE, async {
+        tokio::join!(sender.send_now(child, Prompt::text(message)), async {
+            wait_until(
+                "Send now being persisted before the old lease expires",
+                async || db.turn_cancel_requested(old.id).unwrap().then_some(()),
+            )
+            .await;
+            scene.env.clock.advance(1_001);
+        })
+    })
+    .await
+    .expect("Send now returns when the lease expires");
+    assert!(matches!(sent.unwrap(), trama_runtime::Sent::Queued(_)));
+    assert_eq!(db.turn(old.id).unwrap().state, TurnState::Cancelled);
+    assert!(db.open_turn(child).unwrap().is_none());
+    let order: Vec<_> = db
+        .subagent_queue()
+        .unwrap()
+        .into_iter()
+        .map(|queued| queued.child)
+        .collect();
+    assert_eq!(order, [child, waiting_child.thread]);
+
+    open_gate(&scene, &gate, app, &[holder, waiting_child.thread]).await;
+    let requests: Vec<_> = scene
+        .server
+        .side_requests()
+        .into_iter()
+        .filter(crate::native_subagents::is_child)
+        .map(|request| String::from_utf8_lossy(&request.body).into_owned())
+        .collect();
+    let replacement = requests.iter().position(|body| body.contains(message));
+    let waiting = requests
+        .iter()
+        .position(|body| body.contains("Task waiting."));
+    assert!(
+        matches!((replacement, waiting), (Some(replacement), Some(waiting)) if replacement < waiting)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

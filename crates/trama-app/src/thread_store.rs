@@ -1261,6 +1261,15 @@ impl ThreadStore {
         })
     }
 
+    /// The sidebar also sees changes from other processes that this store's events cannot see.
+    pub(crate) fn native_queue_changed(&self, data: &crate::sidebar_data::SidebarData) -> bool {
+        data.all_threads().chain(&data.archived).any(|row| {
+            self.natives.get(&row.id).is_some_and(|native| {
+                native.queued != (row.progress == trama_runtime::Progress::Queued)
+            })
+        })
+    }
+
     /// Reads again how the native subagents of the thread stand (#184).
     pub(crate) fn reload_natives(&mut self, cx: &Context<Self>) {
         let runtime = self.host.runtime().clone();

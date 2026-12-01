@@ -661,7 +661,8 @@ impl TramaWindow {
 
     fn refresh_thread(&mut self, sidebar: Entity<Sidebar>, cx: &mut Context<Self>) {
         let Some(open) = &mut self.thread else { return };
-        let Some(row) = sidebar.read(cx).listed_thread(open.row.id).cloned() else {
+        let sidebar = sidebar.read(cx);
+        let Some(row) = sidebar.listed_thread(open.row.id).cloned() else {
             self.thread = None;
             self.sync_highlights(cx);
             cx.notify();
@@ -678,6 +679,8 @@ impl TramaWindow {
             || external_write
         {
             store.update(cx, ThreadStore::reload);
+        } else if store.read(cx).native_queue_changed(sidebar.data()) {
+            store.update(cx, |store, cx| store.reload_natives(cx));
         }
         let title_changed = row.title != open.row.title;
         open.row = row;

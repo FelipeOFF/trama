@@ -327,7 +327,12 @@ fn a_later_turn_waiting_for_a_slot_shows_queued_in_the_card_the_row_and_the_head
             stop: StopReason::EndTurn,
         },
     );
-    // The parent gives the child more work while the limits leave no slot for it (L104).
+    let (window, cx) = env.open(cx);
+    click(cx, format!("thread-children-{parent}"));
+    let view = open_thread(&window, parent, cx);
+    until(cx, |cx| shows(cx, format!("subagent-state-{child}-done")));
+
+    // A different database connection queues the child without sending an instance event.
     let mut db = db(&env);
     let version = db.thread(child).unwrap().mutation_version;
     let full = trama_db::SubagentLimits {
@@ -346,13 +351,11 @@ fn a_later_turn_waiting_for_a_slot_shows_queued_in_the_card_the_row_and_the_head
         )
         .unwrap();
     assert!(matches!(deferred, trama_db::NativePrompt::Deferred(_)));
-    let (window, cx) = env.open(cx);
-
-    click(cx, format!("thread-children-{parent}"));
     until(cx, |cx| {
+        cx.executor()
+            .advance_clock(trama_app::sidebar::REREAD_INTERVAL);
         shows(cx, format!("subagent-status-queued-{child}"))
     });
-    let view = open_thread(&window, parent, cx);
     until(cx, |cx| shows(cx, format!("subagent-state-{child}-queued")));
     drop(view);
     open_thread(&window, child, cx);

@@ -12,8 +12,8 @@ use trama_core::{
     QueuedMessage, ThreadId, Turn, TurnId, WorkspaceId, WorkspaceKind,
 };
 use trama_db::{
-    Db, DbError, Edited, NativePrompt, NativeResume, Opened, SendNow, SendNowRequest, Submitted,
-    WorkspaceAvailability,
+    Db, DbError, Edited, NativePrompt, NativeResume, Opened, QueuePriority, SendNow,
+    SendNowRequest, Submitted, WorkspaceAvailability,
 };
 
 use crate::TurnCancellation;
@@ -936,7 +936,7 @@ impl Runtime {
     ) -> Result<Sent, RuntimeError> {
         Box::pin(async {
             let prepared = self.prepare_existing(thread, prompt, None).await?;
-            let submitted = self.submit_prepared(&prepared, false).await?;
+            let submitted = self.submit_prepared(&prepared, None).await?;
             self.finish_prepared(prepared, submitted).await
         })
         .await
@@ -1027,7 +1027,7 @@ impl Runtime {
     pub(crate) async fn submit_prepared(
         &self,
         prompt: &PreparedPrompt,
-        native_task: bool,
+        priority: Option<QueuePriority>,
     ) -> Result<Submitted, RuntimeError> {
         crate::redaction::CURRENT
             .scope(
@@ -1037,11 +1037,7 @@ impl Runtime {
                     prompt.content.clone(),
                     prompt.model.clone(),
                     (prompt.cited.clone(), prompt.divergences.clone()),
-                    (
-                        prompt.found.first,
-                        native_task,
-                        prompt.found.place.1.clone(),
-                    ),
+                    (prompt.found.first, priority, prompt.found.place.1.clone()),
                     None,
                 ),
             )
@@ -1202,7 +1198,7 @@ impl Runtime {
                 content,
                 model,
                 (Vec::new(), Vec::new()),
-                (false, false, found.place.1.clone()),
+                (false, None, found.place.1.clone()),
                 match reason {
                     WakeReason::Agent(sender) => Some(sender),
                     _ => None,
@@ -1634,7 +1630,7 @@ impl Runtime {
         content: Vec<ContentBlock>,
         model: ModelRef,
         (cited, divergences): (Vec<environments::TurnEnvironment>, Vec<String>),
-        (first, native_task, settings_root): (bool, bool, Option<PathBuf>),
+        (first, priority, settings_root): (bool, Option<QueuePriority>, Option<PathBuf>),
         sender: Option<ThreadId>,
     ) -> Result<Submitted, RuntimeError> {
         let inner = Arc::clone(&self.inner);
@@ -1653,9 +1649,9 @@ impl Runtime {
                 if let Some(refusal) = refusal(db, thread)? {
                     return Ok(Err(refusal));
                 }
-                let result = if native_task {
+                let result = if let Some(priority) = priority {
                     input
-                        .delegated(db, &inner, version)?
+                        .delegated(db, &inner, version, priority)?
                         .map(|submitted| (submitted, None))
                 } else {
                     input.interactive(db, &inner, version)?
@@ -1690,6 +1686,7 @@ impl Runtime {
         child: ThreadId,
         parent: ThreadId,
         previous: Option<TurnId>,
+        priority: QueuePriority,
     ) -> Result<Option<TurnHandle>, (RuntimeError, Option<TurnId>)> {
         let found = self
             .find(child, false)
@@ -1706,11 +1703,11 @@ impl Runtime {
                     Ok(None) => return Ok(Ok(NativeResume::Taken)),
                     Err(error) => return Ok(Err(error)),
                 };
-                Ok(Ok(db.resume_queued_subagent(
+                Ok(Ok(db.resume_queued_subagent_in_order(
                     (child, parent),
                     previous,
                     (version, inner.owner),
-                    limits,
+                    (limits, Some(priority)),
                 )?))
             })
             .await
@@ -1787,18 +1784,19 @@ impl PromptWrite {
         db: &mut Db,
         inner: &Inner,
         version: trama_core::MutationVersion,
+        priority: QueuePriority,
     ) -> Result<Result<Submitted, RuntimeError>, DbError> {
         let limits = match native_limits(db, inner, self.thread, self.root.as_deref())? {
             Ok(Some((_, limits))) => limits,
             Ok(None) => return Ok(Err(RuntimeError::SubagentTaskTaken)),
             Err(error) => return Ok(Err(error)),
         };
-        let task = db.submit_native_task(
+        let task = db.submit_native_task_in_order(
             self.thread,
             self.content.clone(),
             &self.model,
             (version, inner.owner),
-            limits,
+            (limits, Some(priority)),
         )?;
         Ok(match task {
             trama_db::NativeTask::Submitted(submitted) => Ok(submitted),
