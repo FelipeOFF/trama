@@ -81,7 +81,6 @@ fn responses(main: &Value) -> BTreeMap<String, CliOutput> {
             format!("thread show {id} --format full"),
             ok(show_full(id, id, 2, 1)),
         );
-        responses.insert(format!("thread show {id} --format comments"), ok(json!([])));
         responses.insert(format!("thread tree {id} --json"), ok(tree(id, &[])));
     };
     thread("th-main", main.clone());

@@ -133,15 +133,20 @@ impl Runtime {
 /// Writes the file through a temporary file in its folder, so a reader never sees half of it. A
 /// file that exists stays as it is: an asset or an attachment does not change once kept.
 pub fn write_once(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    if path.exists() {
+    if path.is_file() {
         return Ok(());
     }
     let dir = path.parent().ok_or_else(|| io::Error::other("no folder"))?;
     fs::create_dir_all(dir)?;
     let mut temporary = tempfile::NamedTempFile::new_in(dir)?;
     io::Write::write_all(&mut temporary, bytes)?;
-    temporary.persist(path).map_err(|error| error.error)?;
-    Ok(())
+    match temporary.persist_noclobber(path) {
+        Ok(_) => Ok(()),
+        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists && path.is_file() => {
+            Ok(())
+        }
+        Err(error) => Err(error.error),
+    }
 }
 
 /// Fills in the image bytes for a model that reads images. An unreadable asset goes as a note.

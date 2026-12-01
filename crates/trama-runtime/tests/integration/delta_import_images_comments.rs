@@ -108,8 +108,8 @@ fn data(delta: &Delta, comments: bool) -> Value {
             "end": unresolved(turn, vazio - turn_at + 5),
         });
         let file = json!({
-            "start": {"$variant": "Diff", "$value": {"key": {"path": "src/main.rs"}}},
-            "end": {"$variant": "Diff", "$value": {"key": {"path": "src/main.rs"}}},
+            "start": {"$variant": "Diff", "$value": {"key": {"path": "src/main.rs"}}, "$resolved_offset": 1},
+            "end": {"$variant": "Diff", "$value": {"key": {"path": "src/main.rs"}}, "$resolved_offset": 3},
         });
         let thanks = delta.segments[2]["key"].clone();
         extra["comment_set"] = json!({
@@ -237,6 +237,63 @@ fn an_image_without_bytes_a_reference_or_a_known_type_stays_out() {
     assert!(unreferenced.additions.is_empty());
     assert_eq!(unknown_type.images_left, 2);
     assert!(unknown_type.assets.is_empty());
+}
+
+#[test]
+fn repeated_image_references_each_belong_to_the_message_that_contains_them() {
+    let mut delta = Delta::new();
+    delta
+        .user("![x](delta-img://1) ![x](delta-img://1)", T0)
+        .user("![x](delta-img://1)", T0 + 1_000);
+    let data = ThreadData::from_value(data(&delta, false)).unwrap();
+
+    let converted = convert::thread(&data, Timestamp::from_millis(1), &blobs());
+
+    assert_eq!(converted.additions.len(), 3);
+    assert_eq!(converted.assets.len(), 1);
+    assert_eq!(converted.images_left, 1);
+    assert_ne!(converted.additions[0].key(), converted.additions[1].key());
+    assert_ne!(converted.additions[1].key(), converted.additions[2].key());
+}
+
+#[test]
+fn the_comment_offset_skips_reply_markup_and_never_targets_the_markup_itself() {
+    let mut delta = Delta::new();
+    delta
+        .user("Veja", T0)
+        .turn(T0 + 1_000, Some(T0 + 9_000), "ag1")
+        .prose("<comment-reply>Resposta guardada</comment-reply>\nO main está vazio.")
+        .user("Obrigado", T0 + 20_000);
+    let mut value = data(&delta, true);
+    let turn = &delta.segments[1]["key"];
+    let start = delta.buffer.find("Resposta guardada").unwrap() as u64
+        - turn["$resolved_offset"].as_u64().unwrap();
+    let target = json!({
+        "start": unresolved(turn, start),
+        "end": unresolved(turn, start + 8),
+    });
+    value["comment_set"]["comments"]
+        .as_array_mut()
+        .unwrap()
+        .push(comment("c4", &target, 0..4, "pessoa-1", T0 + 15_000));
+    value["comment_deliveries"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "key": "c4", "value": delta.segments[2]["key"],
+        }));
+
+    let converted = convert::turns(
+        &ThreadData::from_value(value).unwrap(),
+        Timestamp::from_millis(1),
+    );
+
+    assert_eq!(converted.comments_left, 2);
+    let [ImportedAddition::Comments { group, .. }] = converted.additions.as_slice() else {
+        panic!("{:?}", converted.additions);
+    };
+    assert_eq!(group.offset, "O main está ".len());
+    assert_eq!(group.quote, "vazio");
 }
 
 #[test]
@@ -394,6 +451,100 @@ async fn a_thread_imported_before_receives_only_its_images_and_comments() {
         (created.thread, 0, 0, 1, 2)
     );
     assert_in_place(&env, created.thread).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_later_reply_extends_the_delivered_group_without_importing_a_pending_comment() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let mut delta = thread_with_image();
+    let mut first = data(&delta, true);
+    first["comment_set"]["comments"]
+        .as_array_mut()
+        .unwrap()
+        .remove(1);
+    first["agent_comment_replies"] = json!([]);
+    let report = imported(&env, &first, blobs()).await;
+    let thread = report.entries[0].status.thread().unwrap();
+    assert_eq!(report.totals().comments, 1);
+
+    delta
+        .turn(T0 + 24_000, Some(T0 + 27_000), "ag1")
+        .prose("Claro.\n<comment-reply>a de login</comment-reply>\nFim.");
+    let mut grown = data(&delta, true);
+    let target = grown["comment_set"]["comments"][0]["value"]["target"].clone();
+    grown["comment_set"]["comments"]
+        .as_array_mut()
+        .unwrap()
+        .push(comment("c4", &target, 0..4, "pessoa-1", T0 + 28_000));
+
+    let report = imported(&env, &grown, blobs()).await;
+
+    assert_eq!(report.totals().comments, 1);
+    assert_eq!(report.totals().comments_left, 2);
+    assert_in_place(&env, thread).await;
+    let transcript = env.runtime.transcript(thread).await.unwrap();
+    let content = serde_json::to_string(&transcript.turns[1].messages[1].content).unwrap();
+    assert!(content.contains("Claro.") && content.contains("Fim."));
+    assert!(!content.contains("comment-reply") && !content.contains("a de login"));
+    assert_eq!(
+        imported(&env, &grown, blobs()).await.entries[0].status,
+        ImportStatus::Unchanged(thread)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn comments_can_be_delivered_in_a_message_without_text() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let mut delta = Delta::new();
+    delta
+        .user("Veja", T0)
+        .turn(T0 + 1_000, Some(T0 + 9_000), "ag1")
+        .prose("O main está vazio.")
+        .user("", T0 + 20_000);
+
+    let report = imported(&env, &data(&delta, true), blobs()).await;
+
+    assert_eq!(report.totals().comments, 2);
+    let thread = report.entries[0].status.thread().unwrap();
+    let transcript = env.runtime.transcript(thread).await.unwrap();
+    let delivery = &transcript.turns[1].messages[0];
+    assert_eq!(delivery.role, Role::User);
+    assert!(matches!(
+        delivery.content.last(),
+        Some(ContentBlock::Comments(_))
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_image_that_fails_to_write_is_reported_and_imported_on_retry() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let main = data(&thread_with_image(), true);
+    let first = imported(&env, &main, BTreeMap::new()).await;
+    let thread = first.entries[0].status.thread().unwrap();
+    let folder = env.runtime.instance().thread_files(thread);
+    std::fs::create_dir_all(&folder).unwrap();
+    let assets = folder.join("assets");
+    std::fs::write(&assets, "um arquivo ocupa a pasta").unwrap();
+
+    let failed = imported(&env, &main, blobs()).await;
+
+    assert_eq!(failed.entries[0].status, ImportStatus::Unchanged(thread));
+    assert_eq!(failed.totals().images_left, 2);
+    assert!(
+        failed
+            .images_error
+            .unwrap()
+            .contains("não foi possível gravar a imagem")
+    );
+    std::fs::remove_file(assets).unwrap();
+
+    let retried = imported(&env, &main, blobs()).await;
+
+    assert_eq!(retried.totals().images, 1);
+    assert_in_place(&env, thread).await;
 }
 
 #[test]

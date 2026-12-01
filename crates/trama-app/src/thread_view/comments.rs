@@ -559,8 +559,7 @@ impl ThreadView {
     }
 
     fn locate_group(&self, group: &CommentGroup) -> Option<Range<usize>> {
-        self.document
-            .locate(group.message, &group.quote, group.offset)
+        self.document.locate_comment(group)
     }
 
     /// The delivered comment chains of the thread, as the transcript's cards show them.

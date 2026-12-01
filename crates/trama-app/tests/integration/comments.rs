@@ -682,7 +682,7 @@ fn imported_with_comment(env: &Env, checkout: trama_core::CheckoutId) -> ThreadI
             turn(
                 vec![
                     segment("u1", Role::User, "How does the parser work?", 1_000),
-                    segment("a1", Role::Assistant, ANSWER, 1_001),
+                    segment("a1", Role::Assistant, "x x", 1_001),
                 ],
                 1_000,
             ),
@@ -696,9 +696,9 @@ fn imported_with_comment(env: &Env, checkout: trama_core::CheckoutId) -> ThreadI
             group: CommentGroup {
                 id: None,
                 message: MessageId::new(),
-                offset: 0,
-                before: String::new(),
-                quote: "one token".to_owned(),
+                offset: 2,
+                before: "x ".to_owned(),
+                quote: "x".to_owned(),
                 after: String::new(),
                 comments: vec![CommentEntry::new(PERSON, "Why one?")],
             },
@@ -717,7 +717,7 @@ fn imported_with_comment(env: &Env, checkout: trama_core::CheckoutId) -> ThreadI
 }
 
 #[gpui::test]
-fn an_imported_comment_finds_its_excerpt_when_its_offset_is_an_estimate(cx: &mut TestAppContext) {
+fn an_imported_comment_goes_to_the_second_occurrence_of_its_excerpt(cx: &mut TestAppContext) {
     let env = Env::new();
     env.server.reply(answer(ANSWER));
     let local = env.answered("How does the parser work?");
@@ -729,9 +729,14 @@ fn an_imported_comment_finds_its_excerpt_when_its_offset_is_an_estimate(cx: &mut
     let view = open_thread(&window, thread, cx);
 
     until(cx, |cx| {
-        shows(cx, format!("comment-card-{answer_message}-0"))
+        shows(cx, format!("comment-card-{answer_message}-2"))
     });
     assert!(document(&view, cx).contains("1 comment"));
+    let second = document(&view, cx).find("x x").unwrap() + 2;
+    selected(&view, "1 comment", cx);
+    cx.simulate_keystrokes("alt-enter");
+    let range = view.read_with(cx, ThreadView::selected_range);
+    assert_eq!(range, second..second + 1);
 }
 
 /// The checkout the thread works in.

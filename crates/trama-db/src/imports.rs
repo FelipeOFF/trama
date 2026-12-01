@@ -20,8 +20,8 @@ use crate::stored::unknown;
 use crate::tags::{apply, insert_tag};
 use crate::threads::clean_title;
 use crate::turns::{
-    MESSAGE_COLUMNS, insert_turn_messages, load_message, local_runner_in, open_turn_id,
-    read_message, replace_content, state_columns,
+    MESSAGE_COLUMNS, insert_turn_messages, local_runner_in, open_turn_id, read_message,
+    replace_content, state_columns,
 };
 use crate::{Db, DbError};
 
@@ -157,6 +157,16 @@ impl Db {
     /// end. The title, the tag and the archive only enter a new thread; the summary, keywords and
     /// intents are refreshed whenever segments enter.
     pub fn import_thread(&mut self, thread: &ImportedThread) -> Result<ImportOutcome, DbError> {
+        self.import_thread_with_images(thread, |_, _| true)
+    }
+
+    /// Imports a thread and calls `keep_image` before storing each image and its import key.
+    /// A failed image can be tried again on the next import.
+    pub fn import_thread_with_images(
+        &mut self,
+        thread: &ImportedThread,
+        mut keep_image: impl FnMut(ThreadId, &ImageBlock) -> bool,
+    ) -> Result<ImportOutcome, DbError> {
         let mut seen = HashSet::new();
         let turns: Vec<ImportedTurn> = thread
             .turns
@@ -203,7 +213,7 @@ impl Db {
                 imported.segments += added.segments;
                 changed |= added.changed;
             }
-            changed |= import_additions(tx, &additions, &known, &mut imported)?;
+            changed |= import_additions(tx, &additions, &known, &mut imported, &mut keep_image)?;
             if created {
                 return Ok(ImportOutcome::Created(imported));
             }
@@ -356,13 +366,30 @@ fn import_additions(
     additions: &[ImportedAddition],
     known: &HashMap<String, KnownSegment>,
     imported: &mut Imported,
+    keep_image: &mut impl FnMut(ThreadId, &ImageBlock) -> bool,
 ) -> Result<bool, DbError> {
+    if additions.is_empty() {
+        return Ok(false);
+    }
+    let segments = known_segments(tx, imported.thread)?;
+    let mut writer = AdditionWriter {
+        tx,
+        thread: imported.thread,
+        segments: &segments,
+        messages: HashMap::new(),
+    };
     let mut changed = false;
     for addition in additions {
-        if known.contains_key(addition.key()) {
+        if let ImportedAddition::Image { image, .. } = addition
+            && !keep_image(imported.thread, image)
+        {
             continue;
         }
-        match add(tx, imported.thread, addition)? {
+        let already_added = known.contains_key(addition.key());
+        if already_added && matches!(addition, ImportedAddition::Image { .. }) {
+            continue;
+        }
+        match writer.add(addition, already_added)? {
             Some(Added::Image) => imported.images += 1,
             Some(Added::Comments(count)) => imported.comments += count,
             None => continue,
@@ -733,69 +760,100 @@ enum Added {
     Comments(usize),
 }
 
-/// Joins the addition to the message of its segment and keeps its key; `None` when the segment
-/// has no message in the thread, so a later import tries again.
-fn add(
-    tx: &Transaction<'_>,
+struct AdditionWriter<'a, 'conn> {
+    tx: &'a Transaction<'conn>,
     thread: ThreadId,
-    addition: &ImportedAddition,
-) -> Result<Option<Added>, DbError> {
-    let Some(turn) = segment_turn(tx, thread, addition.segment())? else {
-        return Ok(None);
-    };
-    let Some(message) = turn_messages(tx, turn, Role::User)?.into_iter().next() else {
-        return Ok(None);
-    };
-    let added = match addition {
-        ImportedAddition::Image {
-            reference, image, ..
-        } => {
-            let content = with_image(&message.content, reference, image);
-            replace_content(tx, message, content)?;
-            Added::Image
+    segments: &'a HashMap<String, KnownSegment>,
+    messages: HashMap<(TurnId, Role), Vec<Message>>,
+}
+
+impl AdditionWriter<'_, '_> {
+    fn messages(&mut self, turn: TurnId, role: Role) -> Result<&mut Vec<Message>, DbError> {
+        match self.messages.entry((turn, role)) {
+            std::collections::hash_map::Entry::Occupied(entry) => Ok(entry.into_mut()),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                Ok(entry.insert(turn_messages(self.tx, turn, role)?))
+            }
         }
-        ImportedAddition::Comments {
+    }
+
+    /// Joins the addition to its segment's message and keeps its key.
+    fn add(
+        &mut self,
+        addition: &ImportedAddition,
+        already_added: bool,
+    ) -> Result<Option<Added>, DbError> {
+        let Some(turn) = self
+            .segments
+            .get(addition.segment())
+            .map(|segment| segment.turn)
+        else {
+            return Ok(None);
+        };
+        let group = self.comment_group(addition)?;
+        let tx = self.tx;
+        let Some(message) = self.messages(turn, Role::User)?.first_mut() else {
+            return Ok(None);
+        };
+        let (content, added) = match (addition, group) {
+            (
+                ImportedAddition::Image {
+                    reference, image, ..
+                },
+                _,
+            ) => (with_image(&message.content, reference, image), Added::Image),
+            (_, Some((group, _))) if already_added => {
+                let Some((content, extra)) = extend_comments(&message.content, &group) else {
+                    return Ok(None);
+                };
+                (content, Added::Comments(extra))
+            }
+            (_, Some((group, count))) => (
+                with_comments(&message.content, group),
+                Added::Comments(count),
+            ),
+            _ => return Ok(None),
+        };
+        *message = replace_content(tx, message.clone(), content)?;
+        if !already_added {
+            tx.execute(
+                "INSERT INTO imported_segments (thread_id, source_key, turn_id, prose)
+                 VALUES (?1, ?2, ?3, NULL)",
+                params![self.thread.as_bytes(), addition.key(), turn.as_bytes()],
+            )?;
+        }
+        Ok(Some(added))
+    }
+
+    fn comment_group(
+        &mut self,
+        addition: &ImportedAddition,
+    ) -> Result<Option<(CommentGroup, usize)>, DbError> {
+        let ImportedAddition::Comments {
             target,
             target_role,
             group,
             comments,
             ..
-        } => {
-            let Some(target) = target_message(tx, thread, target, *target_role, &group.quote)?
-            else {
-                return Ok(None);
-            };
-            let mut group = group.clone();
-            group.message = target;
-            // The target may be the message that receives the group.
-            let message = load_message(tx, message.id)?;
-            let content = with_comments(&message.content, group);
-            replace_content(tx, message, content)?;
-            Added::Comments(*comments)
-        }
-    };
-    tx.execute(
-        "INSERT INTO imported_segments (thread_id, source_key, turn_id, prose)
-         VALUES (?1, ?2, ?3, NULL)",
-        params![thread.as_bytes(), addition.key(), turn.as_bytes()],
-    )?;
-    Ok(Some(added))
-}
-
-/// The turn the segment went into.
-fn segment_turn(
-    tx: &Transaction<'_>,
-    thread: ThreadId,
-    key: &str,
-) -> Result<Option<TurnId>, DbError> {
-    let turn: Option<Vec<u8>> = tx
-        .query_row(
-            "SELECT turn_id FROM imported_segments WHERE thread_id = ?1 AND source_key = ?2",
-            params![thread.as_bytes(), key],
-            |row| row.get(0),
+        } = addition
+        else {
+            return Ok(None);
+        };
+        let Some(turn) = self.segments.get(target).map(|segment| segment.turn) else {
+            return Ok(None);
+        };
+        let messages = self.messages(turn, *target_role)?;
+        Ok(
+            target_message(messages, target, *target_role, group).map(|(message, offset)| {
+                let group = CommentGroup {
+                    message,
+                    offset,
+                    ..group.clone()
+                };
+                (group, *comments)
+            }),
         )
-        .optional()?;
-    Ok(turn.map(|bytes| TurnId::from_bytes(&bytes)).transpose()?)
+    }
 }
 
 /// The turn's messages of the role, in order.
@@ -814,21 +872,79 @@ fn turn_messages(tx: &Transaction<'_>, turn: TurnId, role: Role) -> Result<Vec<M
 /// The message of the segment that holds the excerpt: the first of its turn and role whose text
 /// has it, or the first of them.
 fn target_message(
-    tx: &Transaction<'_>,
-    thread: ThreadId,
+    messages: &[Message],
     segment: &str,
     role: Role,
-    quote: &str,
-) -> Result<Option<MessageId>, DbError> {
-    let Some(turn) = segment_turn(tx, thread, segment)? else {
-        return Ok(None);
-    };
-    let messages = turn_messages(tx, turn, role)?;
-    Ok(messages
+    group: &CommentGroup,
+) -> Option<(MessageId, usize)> {
+    if role == Role::Assistant
+        && let Some(target) = external_target(messages, segment, group.offset, &group.quote)
+    {
+        return Some(target);
+    }
+    messages
         .iter()
-        .find(|message| message_text(&message.content).contains(quote))
+        .find(|message| message_text(&message.content).contains(&group.quote))
         .or_else(|| messages.first())
-        .map(|message| message.id))
+        .map(|message| (message.id, group.offset))
+}
+
+/// An incremental import can split one external segment over several Trama messages.
+fn external_target(
+    messages: &[Message],
+    segment: &str,
+    mut offset: usize,
+    quote: &str,
+) -> Option<(MessageId, usize)> {
+    for message in messages {
+        for block in &message.content {
+            let ContentBlock::External(ExternalBlock::Message(block)) = block else {
+                continue;
+            };
+            if block.message_id != segment {
+                continue;
+            }
+            for part in &block.content {
+                let ExternalContent::Text { text } = part else {
+                    continue;
+                };
+                if let Some(rest) = offset.checked_sub(text.len()) {
+                    offset = rest;
+                } else if text
+                    .get(offset..)
+                    .is_some_and(|tail| tail.starts_with(quote))
+                {
+                    return Some((message.id, offset));
+                } else {
+                    return None;
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extend_comments(
+    content: &[ContentBlock],
+    incoming: &CommentGroup,
+) -> Option<(Vec<ContentBlock>, usize)> {
+    let mut content = content.to_vec();
+    let group = content
+        .iter_mut()
+        .filter_map(|block| match block {
+            ContentBlock::Comments(comments) => Some(&mut comments.groups),
+            _ => None,
+        })
+        .flatten()
+        .find(|group| {
+            group.same_chain(incoming) && incoming.comments.starts_with(&group.comments)
+        })?;
+    let extra = &incoming.comments[group.comments.len()..];
+    if extra.is_empty() {
+        return None;
+    }
+    group.comments.extend_from_slice(extra);
+    Some((content, extra.len()))
 }
 
 /// The text of the blocks a person reads in the message.

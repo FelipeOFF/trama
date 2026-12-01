@@ -63,17 +63,20 @@ impl DeltaComment {
 }
 
 /// Os grupos de comentários da thread, presos aos segmentos dos `spans`.
-pub(super) fn additions(data: &ThreadData, spans: &[Span]) -> CommentAdditions {
+pub(super) fn additions(
+    data: &ThreadData,
+    spans: &[Span],
+    deliveries: &BTreeMap<String, usize>,
+) -> CommentAdditions {
     let mut result = CommentAdditions::default();
     let Some(set) = &data.comment_set else {
         return result;
     };
     let names = Names::of(data);
-    let deliveries = deliveries(data);
     let mut chains: Vec<Vec<DeltaComment>> = Vec::new();
     let mut by_target: BTreeMap<String, usize> = BTreeMap::new();
     for entry in &set.comments {
-        let Some(comment) = parse(entry, data, &set.buffer, &names, &deliveries) else {
+        let Some(comment) = parse(entry, data, &set.buffer, &names, deliveries) else {
             result.left_out += 1;
             continue;
         };
@@ -84,6 +87,15 @@ pub(super) fn additions(data: &ThreadData, spans: &[Span]) -> CommentAdditions {
         chains[index].push(comment);
     }
     for mut chain in chains {
+        let original = chain.len();
+        chain.retain(|comment| {
+            comment.agent
+                || comment
+                    .delivered_at
+                    .and_then(|at| deliverer(spans, at))
+                    .is_some()
+        });
+        result.left_out += original - chain.len();
         chain.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
         match chain_groups(data, spans, &chain) {
             Some(groups) => {
@@ -112,8 +124,8 @@ fn chain_groups(
         .get(from..to)
         .filter(|quote| !quote.is_empty())?;
     let span = spans.iter().find(|span| span.holds(from, to))?;
-    let offset = from - span.start;
-    let (before, after) = surrounding(&span.text, offset..offset + quote.len());
+    let (text, offset) = span.comment_text(from - span.start, quote.len())?;
+    let (before, after) = surrounding(&text, offset..offset + quote.len());
     // The person's comments by the message that delivered them, in the order of the transcript.
     let mut delivered: BTreeMap<usize, (&Span, usize)> = BTreeMap::new();
     for (index, comment) in chain.iter().enumerate() {
@@ -163,21 +175,15 @@ fn chain_groups(
     Some(groups)
 }
 
-/// A mensagem da pessoa que entregou o comentário em `at`: a que contém o ponto, ou a primeira
-/// depois dele.
+/// A mensagem da pessoa que contém a âncora da entrega.
 fn deliverer(spans: &[Span], at: usize) -> Option<&Span> {
-    let people = || spans.iter().filter(|span| span.role == Role::User);
-    people()
-        .find(|span| span.start <= at && at <= span.start + span.text.len())
-        .or_else(|| {
-            people()
-                .filter(|span| span.start >= at)
-                .min_by_key(|span| span.start)
-        })
+    spans
+        .iter()
+        .find(|span| span.role == Role::User && span.holds(at, at))
 }
 
 /// Onde cada comentário foi entregue no `buffer`, pelo id.
-fn deliveries(data: &ThreadData) -> BTreeMap<String, usize> {
+pub(super) fn deliveries(data: &ThreadData) -> BTreeMap<String, usize> {
     data.comment_deliveries
         .iter()
         .filter_map(|entry| {

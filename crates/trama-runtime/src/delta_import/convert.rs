@@ -14,9 +14,10 @@
 //! os bytes lidos da cópia do banco, e os comentários entram na mensagem da pessoa que os entregou
 //! ([`super::comments`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
+use trama_core::comment::{reply_omissions, without_replies};
 use trama_core::external::{
     self, ExternalContent, ExternalEvent, MessageKind, Patch, ToolCallPatch, ToolCallStatus,
 };
@@ -53,6 +54,7 @@ pub(super) struct Span {
     pub role: Role,
     pub start: usize,
     pub text: String,
+    prose: bool,
 }
 
 impl Span {
@@ -60,13 +62,37 @@ impl Span {
     pub(super) const fn holds(&self, from: usize, to: usize) -> bool {
         self.start <= from && to <= self.start + self.text.len()
     }
+
+    pub(super) fn comment_text(
+        &self,
+        offset: usize,
+        len: usize,
+    ) -> Option<(std::borrow::Cow<'_, str>, usize)> {
+        if !self.prose {
+            return Some((std::borrow::Cow::Borrowed(&self.text), offset));
+        }
+        let mut removed = 0;
+        for range in reply_omissions(&self.text) {
+            if range.start >= offset + len {
+                break;
+            }
+            if range.end > offset {
+                return None;
+            }
+            removed += range.len();
+        }
+        let offset = offset - removed;
+        let text = without_replies(&self.text);
+        (offset + len <= text.len()).then_some((std::borrow::Cow::Owned(text), offset))
+    }
 }
 
 /// A thread inteira: os turnos e as imagens e os comentários, com os bytes das imagens por `oid`.
 pub fn thread(data: &ThreadData, start: Timestamp, blobs: &BTreeMap<String, Vec<u8>>) -> Converted {
-    let (mut converted, spans) = build(data, start);
+    let deliveries = super::comments::deliveries(data);
+    let (mut converted, spans) = build(data, start, deliveries.values().copied().collect());
     images(data, &spans, blobs, &mut converted);
-    let comments = super::comments::additions(data, &spans);
+    let comments = super::comments::additions(data, &spans, &deliveries);
     converted.additions.extend(comments.additions);
     converted.comments_left = comments.left_out;
     converted
@@ -81,34 +107,48 @@ fn images(
     converted: &mut Converted,
 ) {
     for (url, oid) in data.image_blobs() {
-        let found = spans
-            .iter()
-            .filter(|span| span.role == Role::User)
-            .find_map(|span| Some((span, image_reference(&span.text, &url)?)));
         let block = blobs.get(&oid).and_then(|bytes| {
             let block = crate::assets::image_block(bytes, crate::assets::image_type(bytes)?)?;
             Some((block, bytes))
         });
-        let (Some((span, reference)), Some((image, bytes))) = (found, block) else {
+        let Some((image, bytes)) = block else {
             converted.images_left += 1;
             continue;
         };
-        converted.additions.push(ImportedAddition::Image {
-            key: format!("{}#image:{url}", span.key),
-            segment: span.key.clone(),
-            reference,
-            image: image.clone(),
-        });
-        converted.assets.push((image, bytes.clone()));
+        let previous = converted.additions.len();
+        for span in spans.iter().filter(|span| span.role == Role::User) {
+            for (index, reference) in image_references(&span.text, &url).into_iter().enumerate() {
+                let mut key = format!("{}#image:{url}", span.key);
+                if index > 0 {
+                    use std::fmt::Write as _;
+                    let _ = write!(key, "#{index}");
+                }
+                converted.additions.push(ImportedAddition::Image {
+                    key,
+                    segment: span.key.clone(),
+                    reference: reference.to_owned(),
+                    image: image.clone(),
+                });
+            }
+        }
+        if previous == converted.additions.len() {
+            converted.images_left += 1;
+        } else {
+            converted.assets.push((image, bytes.clone()));
+        }
     }
 }
 
 /// A referência markdown `![…](url)` à imagem no texto.
-fn image_reference(text: &str, url: &str) -> Option<String> {
+fn image_references<'a>(text: &'a str, url: &str) -> Vec<&'a str> {
     let target = format!("]({url})");
-    let close = text.find(&target)?;
-    let open = text[..close].rfind("![")?;
-    Some(text[open..close + target.len()].to_owned())
+    text.match_indices(&target)
+        .filter_map(|(close, _)| {
+            let open = text[..close].rfind("![")?;
+            let alt = &text[open + 2..close];
+            (!alt.contains(['[', ']', '\n'])).then(|| &text[open..close + target.len()])
+        })
+        .collect()
 }
 
 /// As variantes que viram conteúdo no Trama.
@@ -122,7 +162,11 @@ pub fn turns(data: &ThreadData, start: Timestamp) -> Converted {
     thread(data, start, &BTreeMap::new())
 }
 
-fn build(data: &ThreadData, start: Timestamp) -> (Converted, Vec<Span>) {
+fn build(
+    data: &ThreadData,
+    start: Timestamp,
+    deliveries: BTreeSet<usize>,
+) -> (Converted, Vec<Span>) {
     let mut segments: Vec<(u64, &Segment)> = Vec::with_capacity(data.messages.len());
     let mut left_out = BTreeMap::new();
     for segment in &data.messages {
@@ -146,6 +190,7 @@ fn build(data: &ThreadData, start: Timestamp) -> (Converted, Vec<Span>) {
         current: None,
         left_out,
         spans: Vec::new(),
+        deliveries,
     };
     let mut cursor = 0;
     let mut previous: Option<String> = None;
@@ -198,6 +243,7 @@ struct Builder<'a> {
     current: Option<Turn>,
     left_out: BTreeMap<String, usize>,
     spans: Vec<Span>,
+    deliveries: BTreeSet<usize>,
 }
 
 impl Builder<'_> {
@@ -208,8 +254,10 @@ impl Builder<'_> {
                 self.time = user.created_at.map_or(self.time, Timestamp::from_millis);
                 let end = segment.value.end().unwrap_or(offset);
                 let text = slice(&self.data.buffer, offset, end);
-                self.span(&key, Role::User, offset, text);
-                let content = if text.is_empty() {
+                self.span(&key, Role::User, offset, text, false);
+                let delivered_here =
+                    usize::try_from(offset).is_ok_and(|at| self.deliveries.contains(&at));
+                let content = if text.is_empty() && !delivered_here {
                     Vec::new()
                 } else {
                     vec![ContentBlock::Text {
@@ -239,13 +287,15 @@ impl Builder<'_> {
             return;
         }
         let key = format!("{key}#text");
-        self.span(&key, Role::Assistant, from, text);
+        self.span(&key, Role::Assistant, from, text, true);
+        let text = without_replies(text);
+        if text.trim().is_empty() {
+            return;
+        }
         let content = blocks(ExternalEvent::Message {
             kind: MessageKind::Agent,
             message_id: key.clone(),
-            content: vec![ExternalContent::Text {
-                text: text.to_owned(),
-            }],
+            content: vec![ExternalContent::Text { text }],
         });
         self.push(key, Role::Assistant, content);
     }
@@ -283,13 +333,14 @@ impl Builder<'_> {
     }
 
     /// Guarda o texto que o segmento pôs na mensagem, para os comentários acharem o trecho.
-    fn span(&mut self, key: &str, role: Role, start: u64, text: &str) {
+    fn span(&mut self, key: &str, role: Role, start: u64, text: &str, prose: bool) {
         if let Ok(start) = usize::try_from(start) {
             self.spans.push(Span {
                 key: key.to_owned(),
                 role,
                 start,
                 text: text.to_owned(),
+                prose,
             });
         }
     }
@@ -306,7 +357,7 @@ impl Builder<'_> {
         if text.is_empty() {
             return Vec::new();
         }
-        self.span(key, Role::Assistant, from.max(start), text);
+        self.span(key, Role::Assistant, from.max(start), text, false);
         blocks(ExternalEvent::Message {
             kind: MessageKind::Thought,
             message_id: key.to_owned(),

@@ -160,7 +160,7 @@ async fn the_import_writes_the_delta_threads_into_the_current_workspace() {
     );
     assert!(
         shown.contains(
-            "fica de fora: 2 imagem(ns) sem os bytes na cópia ou fora das mensagens da pessoa"
+            "fica de fora: 2 imagem(ns) indisponíveis, de tipo sem suporte ou fora das mensagens da pessoa"
         ),
         "{shown}"
     );
@@ -207,15 +207,22 @@ async fn the_dry_run_prints_what_enters_and_what_stays_out() {
     let run = delta.import(&["--dry-run"]).await;
 
     assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    let output = stdout(&run);
+    let (summary, rest) = output
+        .split_once("\nAs imagens ficaram de fora: não foi possível ler as imagens em ")
+        .unwrap();
+    let (_, tail) = rest.split_once('\n').unwrap();
     assert_eq!(
-        stdout(&run),
+        format!("{summary}{tail}"),
         "Prévia da importação do Delta: nada foi gravado no Trama.\n\
          \n\
          Entraria no Trama: 2 threads, com 3 mensagens.\n\
          \x20 th-root  Raiz\n\
-         \x20   2 mensagens · Delta · custom-kimi/kimi-for-coding · 2 imagens · 1 comentário\n\
+         \x20   2 mensagens · Delta · custom-kimi/kimi-for-coding\n\
+         \x20   fica de fora: 2 imagem(ns) indisponíveis, de tipo sem suporte ou fora das mensagens da pessoa, 1 comentário(s) de arquivo, sem trecho no transcript ou não entregues\n\
          \x20 th-fork  Fork (arquivada)\n\
          \x20   1 mensagem · Delta · fork de th-root\n\
+         \x20   fica de fora: a ligação de fork com th-root, no #195\n\
          \n\
          Fica de fora: 4 threads.\n\
          \x20 th-child  (sem título)\n\
@@ -256,9 +263,12 @@ async fn the_json_has_one_line_per_thread_and_one_with_the_totals() {
     assert_eq!(lines.len(), 7);
     assert_eq!(lines[0]["thread"], "th-root");
     assert_eq!(lines[0]["status"], "import");
+    assert_eq!(lines[0]["images"], 0);
+    assert_eq!(lines[0]["left_out"]["images"], 2);
     assert_eq!(lines[4]["reason"], "unloadable");
     assert_eq!(lines[6]["totals"]["import"], 2);
     assert_eq!(lines[6]["totals"]["skip"], 4);
+    assert!(lines[6]["images_error"].is_string());
     assert_eq!(lines[6]["dry_run"], true);
 }
 

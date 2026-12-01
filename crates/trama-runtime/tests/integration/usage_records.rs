@@ -8,16 +8,19 @@
 use crate::common;
 
 use std::fs;
+use std::sync::Arc;
 
 use common::anthropic::{
     block_start, cache_usage, delta, error_event, message_end, message_start, message_start_with,
     text_block,
 };
 use common::{
-    Ending, Env, Reply, START, TestServer, chat, eventually, finish, next, openai, tool_use_block,
+    Ending, Env, Piece, Reply, START, TestServer, chat, eventually, finish, next, openai,
+    tool_use_block,
 };
 use jiff::tz::{TimeZone, offset};
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 use trama_core::{
     CacheTtl, CacheWriteSplit, PricingTier, Purpose, ThreadId, TokenUsage, TurnState,
 };
@@ -335,11 +338,13 @@ fn tool_round(id: &str, input_tokens: u64) -> Reply {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_retry_after_tools_starts_a_new_round_and_counts_each_attempt_once() {
     let server = TestServer::start().await;
+    let cut = Arc::new(Notify::new());
     server.reply(
         Reply::sse(
             message_start("msg_1", 10)
                 + &tool_use_block(0, "toolu_1", "list_directory", &json!({ "path": "." })),
         )
+        .then(Piece::Wait(Arc::clone(&cut)))
         .ending(Ending::Cut),
     );
     server.reply(Reply::sse(
@@ -347,8 +352,17 @@ async fn a_retry_after_tools_starts_a_new_round_and_counts_each_attempt_once() {
     ));
     let env = env(&server).await;
 
-    let handle = env.start("Liste os arquivos").await;
+    let mut handle = env.start("Liste os arquivos").await;
     let (thread, turn) = (handle.thread(), handle.turn());
+    loop {
+        let event = next(&mut handle)
+            .await
+            .expect("a primeira ferramenta deve terminar");
+        if matches!(event, TurnEvent::ToolFinished { ref id, .. } if id == "toolu_1") {
+            break;
+        }
+    }
+    cut.notify_one();
     let (_, outcome) = finish(handle).await;
 
     let records = records(&env, thread);

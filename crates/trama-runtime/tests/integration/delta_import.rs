@@ -17,8 +17,8 @@ use trama_runtime::delta_import::formats::{
 };
 use trama_runtime::delta_import::{
     CliOutput, DATA_DIR_SETTING, DeltaImportError, DeltaImportSettings, EXECUTABLE_SETTING,
-    LEFT_OUT, Outcome, ProcessInfo, Report, SANDBOX_PROFILE, SkipReason, ThreadPreview, export,
-    open_on, processes_from_file, running_processes, serving,
+    LEFT_OUT, LeftOutOfThread, Outcome, ProcessInfo, Report, SANDBOX_PROFILE, SkipReason,
+    ThreadPreview, export, open_on, processes_from_file, running_processes, serving,
 };
 
 use crate::common::delta::{
@@ -286,13 +286,14 @@ fn list_tree_and_show_read_their_shapes() {
     assert_eq!(many.into_thread("b").unwrap().id, "b");
 }
 
-const fn preview(messages: usize, harness: Harness) -> ThreadPreview {
+fn preview(messages: usize, harness: Harness) -> ThreadPreview {
     ThreadPreview {
         messages,
         harness,
         model: None,
         images: 0,
         comments: 0,
+        left_out: LeftOutOfThread::default(),
         parent: None,
         agent_spawned: false,
         segments: BTreeMap::new(),
@@ -322,8 +323,11 @@ fn the_report_says_what_enters_and_what_stays_out_with_the_reason() {
             provider: "custom-kimi".to_owned(),
             model: "kimi-for-coding".to_owned(),
         }),
-        images: 2,
-        comments: 1,
+        left_out: LeftOutOfThread {
+            images: 2,
+            comments: 1,
+            ..LeftOutOfThread::default()
+        },
         segments: [
             ("AssistantTurn", 1),
             ("Thinking", 1),
@@ -337,6 +341,10 @@ fn the_report_says_what_enters_and_what_stays_out_with_the_reason() {
     };
     let fork = ThreadPreview {
         parent: Some("th-root".to_owned()),
+        left_out: LeftOutOfThread {
+            parent: Some("th-root".to_owned()),
+            ..LeftOutOfThread::default()
+        },
         segments: std::iter::once(("User".to_owned(), 1)).collect(),
         ..preview(1, Harness::Delta)
     };
@@ -385,7 +393,7 @@ fn the_report_says_what_enters_and_what_stays_out_with_the_reason() {
         ),
         (6, 2, 4, 1, 1, 1)
     );
-    assert_eq!((totals.messages, totals.images, totals.comments), (3, 2, 1));
+    assert_eq!((totals.messages, totals.images, totals.comments), (3, 0, 0));
 }
 
 #[test]
@@ -430,7 +438,8 @@ fn the_json_report_has_one_line_per_thread_and_one_with_the_totals() {
             "thread": "th-root", "title": "Raiz", "archived": false, "status": "import",
             "messages": 2, "agent": "Delta", "agent_id": null,
             "model": {"provider": "custom-kimi", "model": "kimi-for-coding"},
-            "images": 2, "comments": 1, "parent": null, "agent_spawned": false,
+            "images": 0, "comments": 0, "parent": null, "agent_spawned": false,
+            "left_out": {"segments": {}, "images": 2, "comments": 1, "parent": null, "agent_spawned": false},
             "segments": {"AssistantTurn": 1, "Thinking": 1, "ToolUse": 1, "User": 1}
         })
     );
@@ -457,9 +466,10 @@ fn the_json_report_has_one_line_per_thread_and_one_with_the_totals() {
         lines[6]["totals"],
         json!({
             "threads": 6, "import": 2, "skip": 4, "empty": 1, "unloadable": 1, "failed": 1,
-            "messages": 3, "images": 2, "comments": 1
+            "messages": 3, "images": 0, "comments": 0
         })
     );
+    assert_eq!(lines[6]["images_error"], Value::Null);
     assert_eq!(lines[6]["dry_run"], true);
     let left_out: Vec<&str> = lines[6]["not_imported"]
         .as_array()

@@ -497,7 +497,6 @@ fn child_thread(put: &mut impl FnMut(&str, CliOutput)) {
         "thread show th-child --format full",
         ok(show_full("th-child", "", 2, 0)),
     );
-    put("thread show th-child --format comments", ok(json!([])));
     put("thread tree th-child --json", ok(tree("th-child", &[])));
 }
 
@@ -520,7 +519,6 @@ fn fork_thread(put: &mut impl FnMut(&str, CliOutput)) {
         "thread show th-fork --format full",
         ok(show_full("th-fork", "Fork", 1, 0)),
     );
-    put("thread show th-fork --format comments", ok(json!([])));
     put("thread tree th-fork --json", ok(tree("th-fork", &[])));
 }
 

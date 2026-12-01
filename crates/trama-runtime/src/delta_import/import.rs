@@ -41,7 +41,7 @@ pub struct Target {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ImportReport {
     pub entries: Vec<ImportEntry>,
-    /// Por que a cópia do banco não deu os bytes das imagens, quando não deu.
+    /// A primeira falha ao ler ou gravar as imagens.
     pub images_error: Option<String>,
 }
 
@@ -112,7 +112,11 @@ pub struct LeftOutOfThread {
 }
 
 impl LeftOutOfThread {
-    fn of(id: &str, content: &ThreadContent, parents: &BTreeMap<String, (String, bool)>) -> Self {
+    pub(super) fn of(
+        id: &str,
+        content: &ThreadContent,
+        parents: &BTreeMap<String, (String, bool)>,
+    ) -> Self {
         let (parent, agent_spawned) = parent_of(id, content, parents);
         Self {
             segments: BTreeMap::new(),
@@ -137,7 +141,7 @@ impl LeftOutOfThread {
             .collect();
         if self.images > 0 {
             parts.push(format!(
-                "{} imagem(ns) sem os bytes na cópia ou fora das mensagens da pessoa",
+                "{} imagem(ns) indisponíveis, de tipo sem suporte ou fora das mensagens da pessoa",
                 self.images
             ));
         }
@@ -158,7 +162,7 @@ impl LeftOutOfThread {
         parts.join(", ")
     }
 
-    fn json(&self) -> Value {
+    pub(super) fn json(&self) -> Value {
         json!({
             "segments": self.segments,
             "images": self.images,
@@ -205,18 +209,21 @@ pub async fn import(
     let parents = parents(export);
     let now = Timestamp::from_millis(runtime.local_now().timestamp().as_millisecond());
     let mut entries = Vec::with_capacity(export.threads.len());
+    let mut images_error = export.images_error.clone();
     for thread in &export.threads {
         if cancel.is_cancelled() {
             return Err(DeltaImportError::Cancelled);
         }
-        entries.push(import_one(runtime, export, thread, &parents, target, now).await);
+        let (entry, error) = import_one(runtime, export, thread, &parents, target, now).await;
+        entries.push(entry);
+        images_error = images_error.or(error);
     }
     if cancel.is_cancelled() {
         return Err(DeltaImportError::Cancelled);
     }
     Ok(ImportReport {
         entries,
-        images_error: export.images_error.clone(),
+        images_error,
     })
 }
 
@@ -228,8 +235,9 @@ async fn import_one(
     parents: &BTreeMap<String, (String, bool)>,
     target: Target,
     now: Timestamp,
-) -> ImportEntry {
+) -> (ImportEntry, Option<String>) {
     let mut title = thread.listed.title();
+    let mut images_error = None;
     let (status, left_out) = match plan(thread, parents, target, now, &export.blobs) {
         Err(skipped) => (ImportStatus::Skipped(skipped), LeftOutOfThread::default()),
         Ok(planned) if planned.thread.turns.is_empty() => (
@@ -244,34 +252,71 @@ async fn import_one(
             if let Some(name) = &imported.title {
                 title.clone_from(name);
             }
-            let status = match runtime.import_thread(imported).await {
-                Ok(ImportOutcome::Created(imported)) => ImportStatus::Imported(imported),
-                Ok(ImportOutcome::Updated(imported)) => ImportStatus::Updated(imported),
-                Ok(ImportOutcome::Unchanged(thread)) => ImportStatus::Unchanged(thread),
-                Err(error) => ImportStatus::Skipped(Skipped::Write(error.to_string())),
-            };
-            if let Some(id) = status.thread() {
-                // Every import keeps the assets again: a file kept before stays as it is.
-                for (image, bytes) in assets {
-                    if runtime
-                        .save_image(id, bytes, &image.media_type)
-                        .await
-                        .is_err()
-                    {
-                        left_out.images += 1;
+            let status = match store(runtime, imported, assets).await {
+                Ok((outcome, images)) => {
+                    left_out.images += images.failed;
+                    images_error = images.first_error;
+                    match outcome {
+                        ImportOutcome::Created(imported) => ImportStatus::Imported(imported),
+                        ImportOutcome::Updated(imported) => ImportStatus::Updated(imported),
+                        ImportOutcome::Unchanged(thread) => ImportStatus::Unchanged(thread),
                     }
                 }
-            }
+                Err(error) => ImportStatus::Skipped(Skipped::Write(error.to_string())),
+            };
             (status, left_out)
         }
     };
-    ImportEntry {
+    let entry = ImportEntry {
         id: thread.listed.id.clone(),
         title,
         archived: thread.listed.archived,
         status,
         left_out,
-    }
+    };
+    (entry, images_error)
+}
+
+#[derive(Default)]
+struct ImageWrites {
+    failed: usize,
+    first_error: Option<String>,
+}
+
+async fn store(
+    runtime: &Runtime,
+    thread: ImportedThread,
+    assets: Vec<(ImageBlock, Vec<u8>)>,
+) -> Result<(ImportOutcome, ImageWrites), crate::RuntimeError> {
+    let instance = runtime.instance().clone();
+    let assets: BTreeMap<_, _> = assets
+        .into_iter()
+        .map(|(image, bytes)| (image.asset, bytes))
+        .collect();
+    runtime
+        .store_import(move |db| {
+            let mut images = ImageWrites::default();
+            let outcome = db.import_thread_with_images(&thread, |id, image| {
+                let result = crate::assets::file(&instance, id, &image.asset)
+                    .map_err(|error| error.to_string())
+                    .and_then(|path| {
+                        let bytes = assets
+                            .get(&image.asset)
+                            .ok_or_else(|| "bytes ausentes".to_owned())?;
+                        crate::assets::write_once(&path, bytes).map_err(|error| error.to_string())
+                    });
+                if let Err(error) = result {
+                    images.failed += 1;
+                    images.first_error.get_or_insert_with(|| {
+                        format!("não foi possível gravar a imagem {}: {error}", image.asset)
+                    });
+                    return false;
+                }
+                true
+            })?;
+            Ok((outcome, images))
+        })
+        .await
 }
 
 impl ImportStatus {
@@ -326,7 +371,7 @@ pub fn plan(
     let mut left = LeftOutOfThread::of(&listed.id, content, parents);
     left.segments = left_out;
     left.images = images_left;
-    left.comments = comments_left;
+    left.comments = content.comments_left(comments_left);
     let imported = ImportedThread {
         source: SOURCE.to_owned(),
         source_id: listed.id.clone(),

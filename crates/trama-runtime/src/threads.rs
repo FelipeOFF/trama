@@ -581,13 +581,25 @@ impl Runtime {
         &self,
         thread: ImportedThread,
     ) -> Result<ImportOutcome, RuntimeError> {
-        let (outcome, workspace) = self
+        let (outcome, ()) = self
+            .store_import(move |db| Ok((db.import_thread(&thread)?, ())))
+            .await?;
+        Ok(outcome)
+    }
+
+    pub(crate) async fn store_import<T: Send + 'static>(
+        &self,
+        write: impl FnOnce(&mut trama_db::Db) -> Result<(ImportOutcome, T), trama_db::DbError>
+        + Send
+        + 'static,
+    ) -> Result<(ImportOutcome, T), RuntimeError> {
+        let (outcome, workspace, details) = self
             .inner
             .db
             .run(move |db| {
-                let outcome = db.import_thread(&thread)?;
+                let (outcome, details) = write(db)?;
                 let workspace = db.thread(outcome.thread())?.workspace_id;
-                Ok((outcome, workspace))
+                Ok((outcome, workspace, details))
             })
             .await?;
         match outcome {
@@ -605,7 +617,7 @@ impl Runtime {
             }
             ImportOutcome::Unchanged(_) => {}
         }
-        Ok(outcome)
+        Ok((outcome, details))
     }
 
     /// O transcript da thread: os turnos em ordem, cada um com as suas mensagens.

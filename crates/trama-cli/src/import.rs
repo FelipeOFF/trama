@@ -218,6 +218,9 @@ fn preview(report: &Report, json: bool) -> String {
     for entry in &report.entries {
         if let Outcome::Import(preview) = &entry.outcome {
             let _ = writeln!(out, "  {}\n    {}", heading(entry), details(preview));
+            if !preview.left_out.is_empty() {
+                let _ = writeln!(out, "    fica de fora: {}", preview.left_out.describe());
+            }
         }
     }
     let _ = writeln!(
@@ -229,6 +232,9 @@ fn preview(report: &Report, json: bool) -> String {
         if let Outcome::Skip(reason) = &entry.outcome {
             let _ = writeln!(out, "  {}\n    {}", heading(entry), reason.describe());
         }
+    }
+    if let Some(error) = &report.images_error {
+        let _ = writeln!(out, "\nAs imagens ficaram de fora: {error}");
     }
     not_imported(&mut out);
     out

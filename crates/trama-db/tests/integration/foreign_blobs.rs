@@ -36,7 +36,7 @@ fn delta_database(dir: &Path) -> std::path::PathBuf {
     .unwrap();
     conn.execute(
         "INSERT INTO local_history_blobs (history_key, oid, contents) VALUES ('h1', ?1, ?2)",
-        params!["0a1b", b"no arquivo principal".as_slice()],
+        params!["0a1B", b"no arquivo principal".as_slice()],
     )
     .unwrap();
     conn.pragma_update(None, "wal_checkpoint", "TRUNCATE")

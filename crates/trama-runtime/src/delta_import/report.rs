@@ -161,12 +161,12 @@ impl ThreadContent {
         }
     }
 
-    pub(super) fn comment_count(&self) -> usize {
+    pub(super) fn comments_left(&self, converted: usize) -> usize {
         self.data
             .comment_set
             .as_ref()
             .filter(|set| !set.comments.is_empty())
-            .map_or(self.show.comments.len(), |set| set.comments.len())
+            .map_or(self.show.comments.len(), |_| converted)
     }
 }
 
@@ -302,6 +302,7 @@ fn skip(message: String) -> SkipReason {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Report {
     pub entries: Vec<ReportEntry>,
+    pub images_error: Option<String>,
 }
 
 /// Uma thread do relatório.
@@ -329,6 +330,7 @@ pub struct ThreadPreview {
     pub model: Option<ModelRef>,
     pub images: usize,
     pub comments: usize,
+    pub left_out: super::import::LeftOutOfThread,
     /// A thread mãe, de um fork ou de uma subthread.
     pub parent: Option<String>,
     /// Se a thread é de um subagente da mãe.
@@ -355,34 +357,26 @@ impl Report {
     /// O relatório das threads lidas.
     pub fn of(export: &Export) -> Self {
         let parents = parents(export);
-        let entries = export
-            .threads
-            .iter()
-            .map(|thread| ReportEntry {
-                id: thread.listed.id.clone(),
-                title: thread.listed.title(),
-                archived: thread.listed.archived,
-                outcome: match thread
-                    .content
-                    .as_ref()
-                    .map_err(Clone::clone)
-                    .and_then(|content| {
-                        content.check_harness()?;
-                        if content.show.messages.is_empty()
-                            && convert::turns(&content.data, Timestamp::from_millis(0))
-                                .turns
-                                .is_empty()
-                        {
-                            return Err(SkipReason::Empty);
-                        }
-                        Ok(content)
-                    }) {
-                    Ok(content) => Outcome::Import(preview(&thread.listed.id, content, &parents)),
-                    Err(reason) => Outcome::Skip(reason),
-                },
-            })
-            .collect();
-        Self { entries }
+        let entries =
+            export
+                .threads
+                .iter()
+                .map(|thread| ReportEntry {
+                    id: thread.listed.id.clone(),
+                    title: thread.listed.title(),
+                    archived: thread.listed.archived,
+                    outcome: match thread.content.as_ref().map_err(Clone::clone).and_then(
+                        |content| preview(&thread.listed.id, content, &parents, &export.blobs),
+                    ) {
+                        Ok(preview) => Outcome::Import(preview),
+                        Err(reason) => Outcome::Skip(reason),
+                    },
+                })
+                .collect();
+        Self {
+            entries,
+            images_error: export.images_error.clone(),
+        }
     }
 
     /// As somas das threads.
@@ -434,6 +428,7 @@ impl Report {
                 .iter()
                 .map(|left| json!({"what": left.what, "why": left.why}))
                 .collect::<Vec<_>>(),
+            "images_error": self.images_error,
             "dry_run": true,
         }));
         lines
@@ -461,6 +456,7 @@ fn entry_json(entry: &ReportEntry) -> Value {
                 "model": preview.model,
                 "images": preview.images,
                 "comments": preview.comments,
+                "left_out": preview.left_out.json(),
                 "parent": preview.parent,
                 "agent_spawned": preview.agent_spawned,
                 "segments": preview.segments,
@@ -517,16 +513,36 @@ fn preview(
     id: &str,
     content: &ThreadContent,
     parents: &BTreeMap<String, (String, bool)>,
-) -> ThreadPreview {
-    let (parent, agent_spawned) = parent_of(id, content, parents);
-    ThreadPreview {
+    blobs: &BTreeMap<String, Vec<u8>>,
+) -> Result<ThreadPreview, SkipReason> {
+    content.check_harness()?;
+    let converted = convert::thread(&content.data, Timestamp::from_millis(0), blobs);
+    if converted.turns.is_empty() {
+        return Err(SkipReason::Empty);
+    }
+    let mut left_out = super::import::LeftOutOfThread::of(id, content, parents);
+    left_out.images = converted.images_left;
+    left_out.comments = content.comments_left(converted.comments_left);
+    left_out.segments = converted.left_out;
+    let mut images = 0;
+    let mut comments = 0;
+    for addition in &converted.additions {
+        match addition {
+            trama_db::ImportedAddition::Image { .. } => images += 1,
+            trama_db::ImportedAddition::Comments {
+                comments: count, ..
+            } => comments += count,
+        }
+    }
+    Ok(ThreadPreview {
         messages: content.show.messages.len(),
         harness: content.data.harness(),
         model: content.data.model(),
-        images: content.data.image_count(),
-        comments: content.comment_count(),
-        parent,
-        agent_spawned,
+        images,
+        comments,
+        parent: left_out.parent.clone(),
+        agent_spawned: left_out.agent_spawned,
         segments: content.data.segment_counts(),
-    }
+        left_out,
+    })
 }

@@ -60,12 +60,12 @@ impl Anchors {
     pub fn resolve(&self, anchor: &Value, len: usize) -> Option<usize> {
         let len = u64::try_from(len).ok()?;
         let offset = match anchor.get("$variant").and_then(Value::as_str) {
+            Some("Diff") => return None,
             _ if anchor.get("$resolved_offset").is_some() => {
                 anchor.get("$resolved_offset")?.as_u64()?
             }
             Some("Start") => 0,
             Some("End") => len,
-            Some("Diff") => return None,
             _ => self.nearest(anchor)?,
         };
         (offset <= len)

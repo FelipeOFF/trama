@@ -608,3 +608,64 @@ fn a_second_group_joins_the_comments_of_the_message_and_falls_back_to_the_first_
     assert_eq!(groups.len(), 2);
     assert_eq!(groups[1].message, person.id);
 }
+
+#[test]
+fn a_comment_targets_the_occurrence_in_the_later_suffix_of_a_segment() {
+    use trama_core::external::{self, ExternalContent, ExternalEvent, MessageKind};
+
+    let mut env = env();
+    let prose = |text: &str| {
+        let mut segment = segment("a1", Role::Assistant, "", 1);
+        external::apply(
+            &mut segment.content,
+            ExternalEvent::Message {
+                kind: MessageKind::Agent,
+                message_id: "a1".to_owned(),
+                content: vec![ExternalContent::Text {
+                    text: text.to_owned(),
+                }],
+            },
+        );
+        segment
+    };
+    let mut thread = delta_thread(
+        &env,
+        "th-root",
+        vec![turn(
+            vec![segment("u1", Role::User, "Veja", 0), prose("OK")],
+            0,
+        )],
+    );
+    let id = env.db.import_thread(&thread).unwrap().thread();
+    thread.turns[0].segments[1] = prose("OK e OK");
+    thread
+        .turns
+        .push(turn(vec![segment("u2", Role::User, "Obrigado", 12)], 12));
+    thread.additions.push(ImportedAddition::Comments {
+        key: "comment:c1".to_owned(),
+        segment: "u2".to_owned(),
+        target: "a1".to_owned(),
+        target_role: Role::Assistant,
+        group: CommentGroup {
+            id: None,
+            message: MessageId::new(),
+            offset: "OK e ".len(),
+            before: "OK e ".to_owned(),
+            quote: "OK".to_owned(),
+            after: String::new(),
+            comments: vec![CommentEntry::new("Pessoa", "Qual OK?")],
+        },
+        comments: 1,
+    });
+
+    env.db.import_thread(&thread).unwrap();
+
+    let transcript = env.db.load_transcript(id).unwrap();
+    let target = &transcript.turns[0].messages[2];
+    let Some(ContentBlock::Comments(comments)) = transcript.turns[1].messages[0].content.last()
+    else {
+        panic!("entrega sem comentários");
+    };
+    assert_eq!(comments.groups[0].message, target.id);
+    assert_eq!(comments.groups[0].offset, " e ".len());
+}

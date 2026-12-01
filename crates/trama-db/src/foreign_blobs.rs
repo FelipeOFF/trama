@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use rusqlite::{Connection, OpenFlags};
 
 use crate::DbError;
 
@@ -24,35 +24,29 @@ pub fn read_delta_blobs<'a>(
         database,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
+    let wanted: BTreeMap<_, _> = oids
+        .into_iter()
+        .filter(|oid| {
+            !oid.is_empty()
+                && oid.len().is_multiple_of(2)
+                && oid.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+        .map(|oid| (oid, oid.to_ascii_lowercase()))
+        .collect();
+    let keys = serde_json::json!(wanted.values().collect::<Vec<_>>()).to_string();
+    // The Delta index starts with history_key, so searching for every oid would rescan the table.
     let mut statement = conn.prepare(
-        "SELECT contents FROM local_history_blobs WHERE oid IN (?1, ?2, ?3)
-         AND contents IS NOT NULL LIMIT 1",
+        "SELECT lower(CASE typeof(oid) WHEN 'blob' THEN hex(oid) ELSE oid END) AS hex_oid,
+                contents FROM local_history_blobs
+         WHERE contents IS NOT NULL AND hex_oid IN (SELECT value FROM json_each(?1))",
     )?;
-    let mut found = BTreeMap::new();
-    for oid in oids {
-        if found.contains_key(oid) {
-            continue;
-        }
-        let lower = oid.to_ascii_lowercase();
-        let upper = oid.to_ascii_uppercase();
-        let raw = decode_hex(oid);
-        let contents: Option<Vec<u8>> = statement
-            .query_row(rusqlite::params![lower, upper, raw], |row| row.get(0))
-            .optional()?;
-        if let Some(contents) = contents {
-            found.insert(oid.to_owned(), contents);
-        }
+    let mut rows = statement.query([keys])?;
+    let mut by_hex = BTreeMap::<String, Vec<u8>>::new();
+    while let Some(row) = rows.next()? {
+        by_hex.entry(row.get(0)?).or_insert(row.get(1)?);
     }
-    Ok(found)
-}
-
-/// The bytes of an even-length hex text.
-fn decode_hex(text: &str) -> Option<Vec<u8>> {
-    if text.is_empty() || !text.len().is_multiple_of(2) {
-        return None;
-    }
-    (0..text.len())
-        .step_by(2)
-        .map(|at| u8::from_str_radix(text.get(at..at + 2)?, 16).ok())
-        .collect()
+    Ok(wanted
+        .into_iter()
+        .filter_map(|(oid, hex)| Some((oid.to_owned(), by_hex.get(&hex)?.clone())))
+        .collect())
 }

@@ -262,6 +262,15 @@ pub fn comment_replies(text: &str) -> Vec<ParsedReply> {
         .collect()
 }
 
+/// The transcript byte ranges occupied by reply markup, including a reply still streaming.
+pub fn reply_omissions(text: &str) -> impl Iterator<Item = Range<usize>> {
+    let (blocks, open) = reply_blocks(text);
+    blocks
+        .into_iter()
+        .map(|(block, _)| block)
+        .chain(open.map(|start| start..text.len()))
+}
+
 /// The `<comment-reply>` blocks of the agent's text while it streams: the closed ones and the one
 /// still open, as far as its answer came, once its selectors are complete.
 fn streaming_replies(text: &str) -> Vec<ParsedReply> {

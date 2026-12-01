@@ -15,8 +15,8 @@ use trama_core::external::{
     ExternalBlock, ExternalContent, MessageKind, SessionId, SessionState, ToolKind,
 };
 use trama_core::{
-    Comments, ContentBlock, LandOutcome, LandReport, Message, MessageId, Reasoning, Role, ThreadId,
-    TurnState,
+    CommentGroup, Comments, ContentBlock, LandOutcome, LandReport, Message, MessageId, Reasoning,
+    Role, ThreadId, TurnState,
 };
 pub(crate) use trama_runtime::is_context_notice as is_notice;
 
@@ -1064,10 +1064,6 @@ impl Document {
     }
 
     /// Where the excerpt sits at its saved offset, if that text is visible in the message.
-    ///
-    /// When the text at the offset is another, the nearest visible occurrence of the excerpt in
-    /// the message stands for it: the offset of a comment brought from another app (#193) is only
-    /// an estimate of where the Trama shows its excerpt.
     pub fn locate(&self, message: MessageId, excerpt: &str, offset: usize) -> Option<Range<usize>> {
         let range = self.message_range(message)?;
         if excerpt.is_empty() {
@@ -1083,23 +1079,59 @@ impl Document {
                 return None;
             }
         }
-        let visible = |start: usize| {
-            let end = start.checked_add(excerpt.len())?;
-            (end <= range.end
-                && self.text.get(start..end) == Some(excerpt)
-                && !self
-                    .folds_in(range.clone())
-                    .any(|(_, at, _)| start < at && at < end))
-            .then_some(start..end)
-        };
-        if let Some(found) = visible(start) {
-            return Some(found);
+        let end = start.checked_add(excerpt.len())?;
+        (end <= range.end
+            && self.text.get(start..end) == Some(excerpt)
+            && !self
+                .folds_in(range)
+                .any(|(_, at, _)| start < at && at < end))
+        .then_some(start..end)
+    }
+
+    /// Imported comments carry offsets in Delta's text and context around their quote.
+    pub(crate) fn locate_comment(&self, group: &CommentGroup) -> Option<Range<usize>> {
+        if group.id.is_some() {
+            return self.locate(group.message, &group.quote, group.offset);
         }
-        self.text
-            .get(range.clone())?
-            .match_indices(excerpt)
-            .filter_map(|(at, _)| visible(range.start + at))
-            .min_by_key(|found| found.start.abs_diff(start))
+        let range = self.message_range(group.message)?;
+        let text = self.text.get(range.clone())?;
+        if group.quote.is_empty() {
+            return None;
+        }
+        let before = group
+            .before
+            .split_once("\"/>")
+            .map_or(group.before.as_str(), |(_, text)| text);
+        let after = group
+            .after
+            .split_once("<omitted-context ")
+            .map_or(group.after.as_str(), |(text, _)| text);
+        let mut matches = text
+            .match_indices(&group.quote)
+            .map(|(start, quote)| {
+                let end = start + quote.len();
+                let score = u8::from(!before.is_empty() && text[..start].ends_with(before))
+                    + u8::from(!after.is_empty() && text[end..].starts_with(after));
+                (score, range.start + start..range.start + end)
+            })
+            .filter(|(_, excerpt)| {
+                !self
+                    .folds_in(range.clone())
+                    .any(|(_, at, _)| excerpt.start < at && at < excerpt.end)
+            });
+        let (mut score, mut best) = matches.next()?;
+        let mut tied = false;
+        for (other, excerpt) in matches {
+            match other.cmp(&score) {
+                std::cmp::Ordering::Greater => {
+                    (score, best) = (other, excerpt);
+                    tied = false;
+                }
+                std::cmp::Ordering::Equal => tied = true,
+                std::cmp::Ordering::Less => {}
+            }
+        }
+        (!tied).then_some(best)
     }
 
     pub(crate) fn closed_folds(&self, message: MessageId) -> impl Iterator<Item = &str> {
