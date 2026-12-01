@@ -392,6 +392,8 @@ fn the_migration_keeps_the_children_of_the_external_agent() {
          ALTER TABLE send_now_requests DROP COLUMN prompt_skill;
          ALTER TABLE queued_messages DROP COLUMN skill_invocation;
          ALTER TABLE queued_messages DROP COLUMN native_edit;
+         DROP TABLE imported_segments;
+         DROP TABLE imported_threads;
          DROP TABLE subagent_queued_sends;
              DELETE FROM schema_migrations WHERE version >= 61;
              PRAGMA user_version = 60;",

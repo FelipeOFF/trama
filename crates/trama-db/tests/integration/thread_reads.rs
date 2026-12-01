@@ -73,6 +73,8 @@ fn the_upgrade_counts_the_threads_that_exist_as_read() {
          ALTER TABLE send_now_requests DROP COLUMN prompt_skill;
          ALTER TABLE queued_messages DROP COLUMN skill_invocation;
          ALTER TABLE queued_messages DROP COLUMN native_edit;
+         DROP TABLE imported_segments;
+         DROP TABLE imported_threads;
          DROP TABLE subagent_queued_sends;
          DELETE FROM schema_migrations WHERE version > 35;
          PRAGMA user_version = 35;",

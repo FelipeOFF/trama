@@ -125,6 +125,8 @@ DROP TABLE turn_checkout_threads;
          ALTER TABLE send_now_requests DROP COLUMN prompt_skill;
          ALTER TABLE queued_messages DROP COLUMN skill_invocation;
          ALTER TABLE queued_messages DROP COLUMN native_edit;
+         DROP TABLE imported_segments;
+         DROP TABLE imported_threads;
          DROP TABLE subagent_queued_sends;
          DELETE FROM schema_migrations WHERE version > 21;
          PRAGMA user_version = 21;",

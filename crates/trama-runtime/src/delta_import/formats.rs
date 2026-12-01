@@ -341,10 +341,36 @@ pub struct Segment {
 }
 
 /// Uma âncora do Delta sobre o `buffer`, já resolvida pelo CLI.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct Anchor {
     #[serde(rename = "$resolved_offset", default)]
     pub resolved_offset: Option<u64>,
+    /// O lugar da âncora no CRDT do Delta: o fragmento e o deslocamento nele, que não mudam
+    /// quando o texto antes dela muda.
+    #[serde(rename = "$value", default)]
+    pub place: Option<Value>,
+}
+
+impl Anchor {
+    /// Uma chave que não muda entre exportações: o fragmento da âncora no CRDT, ou o lugar
+    /// inteiro quando ele não tem fragmento. `None` numa âncora só com o deslocamento.
+    pub fn stable_key(&self) -> Option<String> {
+        let place = self.place.as_ref()?;
+        Some(place.get("fragment_id").unwrap_or(place).to_string())
+    }
+}
+
+/// O maior deslocamento resolvido dentro de `value`: o fim da faixa que um `layout` ou um
+/// `enclosure` do Delta marca no `buffer`.
+pub fn max_offset(value: &Value) -> Option<u64> {
+    match value {
+        Value::Object(object) => {
+            let own = object.get("$resolved_offset").and_then(Value::as_u64);
+            object.values().filter_map(max_offset).chain(own).max()
+        }
+        Value::Array(items) => items.iter().filter_map(max_offset).max(),
+        _ => None,
+    }
 }
 
 /// O nome de uma variante simples do Delta: `{"$variant": "Succeeded"}` ou `"Succeeded"`.
@@ -407,6 +433,34 @@ impl SegmentValue {
             Self::ComposerDraft(_) => "ComposerDraft",
             Self::WorktreesUpdated(_) => "WorktreesUpdated",
             Self::Other { variant, .. } => variant,
+        }
+    }
+
+    /// Onde termina no `buffer` a faixa que o segmento ocupa, além do texto da âncora: o texto
+    /// da pessoa, o bloco de thinking ou o espaço reservado de uma tool ou de um aviso. `None` num
+    /// segmento que só marca um ponto, como o começo de um turno.
+    pub fn end(&self) -> Option<u64> {
+        match self {
+            Self::User(user) => user.enclosure.as_ref().and_then(max_offset),
+            Self::AssistantTurn(_) => None,
+            Self::Thinking(thinking) => [&thinking.range_end, &thinking.content_end]
+                .into_iter()
+                .flatten()
+                .filter_map(|anchor| anchor.resolved_offset)
+                .max(),
+            Self::ToolUse(tool) => tool.layout.as_ref().and_then(max_offset),
+            Self::AgentMessage(message) => message.layout.as_ref().and_then(max_offset),
+            Self::SessionMessage(message) => message.layout.as_ref().and_then(max_offset),
+            Self::ExternalEdits(value)
+            | Self::Notice(value)
+            | Self::InteractiveShell(value)
+            | Self::HarnessNotice(value)
+            | Self::ComposerDraft(value)
+            | Self::WorktreesUpdated(value)
+            | Self::Other { value, .. } => ["layout", "enclosure"]
+                .into_iter()
+                .filter_map(|field| value.get(field).and_then(max_offset))
+                .max(),
         }
     }
 
@@ -523,6 +577,10 @@ pub struct ToolUseSegment {
     /// O `ExternalToolCallStateStub` de uma thread ACP.
     #[serde(default)]
     pub state: Option<Value>,
+    /// As faixas que a tool reserva no `buffer`, só com espaço: o nome, o input e a saída ficam
+    /// nos campos.
+    #[serde(default)]
+    pub layout: Option<Value>,
 }
 
 /// Uma mensagem entre agentes (`Completion` ou `Direct`).
@@ -536,6 +594,8 @@ pub struct AgentMessageSegment {
     pub sender_title: Option<String>,
     #[serde(default)]
     pub message_id: Option<Value>,
+    #[serde(default)]
+    pub layout: Option<Value>,
 }
 
 /// Uma mensagem de sessão com outra thread (`Sent` ou `Received`).
@@ -547,6 +607,8 @@ pub struct SessionMessageSegment {
     pub peer_thread_id: Option<RelatedThreadId>,
     #[serde(default)]
     pub peer_title: Option<String>,
+    #[serde(default)]
+    pub layout: Option<Value>,
 }
 
 /// Referência a outra thread dentro do `data`.

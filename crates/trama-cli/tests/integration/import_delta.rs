@@ -1,5 +1,6 @@
-//! O `trama import delta --dry-run` (#191): a prévia da importação do Delta sobre o Delta falso
-//! do runtime, com a cópia numa pasta temporária do teste e os processos da máquina num arquivo.
+//! O `trama import delta` (#191, #192): a prévia e a gravação da importação do Delta sobre o
+//! Delta falso do runtime, com a cópia numa pasta temporária do teste e os processos da máquina
+//! num arquivo.
 
 #![cfg(target_os = "macos")]
 // Asserções e preparação de fixtures devem falhar imediatamente no teste.
@@ -125,19 +126,65 @@ fn is_empty(dir: &Path) -> bool {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn without_dry_run_the_import_is_a_usage_error() {
+async fn the_import_writes_the_delta_threads_into_the_current_workspace() {
     let delta = DeltaCli::new();
+    let before = snapshot(&delta.real);
 
     let run = delta.import(&[]).await;
 
-    assert_eq!(run.status.code(), Some(2), "{}", stderr(&run));
-    assert_eq!(
-        stderr(&run),
-        "erro: por enquanto o `trama import delta` só mostra a prévia: rode com --dry-run; a \
-         gravação no Trama vem no #192\n"
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    let shown = stdout(&run);
+    assert!(
+        shown.starts_with(&format!(
+            "Importação do Delta: 2 importadas, 0 atualizadas, 0 sem mudança e 4 puladas.\n\
+             As threads novas entraram no workspace de {}, com a tag \"Delta\".\n\
+             \n\
+             Importadas:\n\
+             \x20 th-root  Raiz\n",
+            delta.cli.project().canonicalize().unwrap().display()
+        )),
+        "{shown}"
     );
-    assert!(stdout(&run).is_empty());
-    assert!(delta.delta.calls().is_empty());
+    assert!(
+        shown.contains(
+            "  th-child  (sem título)\n    thread do agente ACP claude-acp: a importação dela vem \
+             no #194\n"
+        ),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("fica de fora: 2 imagem(ns), no #193, 1 comentário(s), no #193"),
+        "{shown}"
+    );
+    assert!(shown.contains("  th-fork  Fork (arquivada)\n"), "{shown}");
+    assert!(
+        shown.contains("a ligação de fork com th-root, no #195"),
+        "{shown}"
+    );
+    assert!(shown.contains("\nO import não traz:\n"), "{shown}");
+    assert_eq!(snapshot(&delta.real), before);
+    assert!(is_empty(&delta.temp));
+    let db = delta.cli.db();
+    let threads = db.thread_tags().unwrap();
+    assert_eq!(threads.tags.len(), 1);
+    assert_eq!(threads.tags[0].name, "Delta");
+    assert_eq!(threads.applied.len(), 2);
+
+    let again = delta.import(&["--json"]).await;
+
+    assert_eq!(again.status.code(), Some(0), "{}", stderr(&again));
+    let lines: Vec<Value> = stdout(&again)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 7);
+    assert_eq!(lines[0]["thread"], "th-root");
+    assert_eq!(lines[0]["status"], "unchanged");
+    assert_eq!(lines[1]["reason"], "acp");
+    assert_eq!(lines[6]["totals"]["unchanged"], 2);
+    assert_eq!(lines[6]["totals"]["skipped"], 4);
+    assert_eq!(lines[6]["dry_run"], false);
+    assert_eq!(delta.cli.db().thread_tags().unwrap().tags.len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

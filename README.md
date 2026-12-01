@@ -35,9 +35,15 @@ done
 iconutil -c icns AppIcon.iconset -o AppIcon.icns && rm -r AppIcon.iconset
 ```
 
-## Prévia da importação do Delta
+## Importar do Delta
 
-No macOS, feche o Delta e rode `trama import delta --dry-run`. A prévia lê uma cópia temporária pelo CLI do Delta e lista as threads que entrariam, as que ficam de fora e os motivos. Use `--json` para receber um registro por linha, com os totais na última. Os caminhos do executável e dos dados podem ser ajustados nas [settings da instância](docs/settings.md#importar-do-delta).
+No macOS, feche o Delta e rode `trama import delta` dentro do projeto em que as threads devem entrar. O comando copia os dados do Delta para uma pasta temporária e lê a cópia pelo CLI do Delta, num sandbox sem escrita na pasta original e sem rede. Depois grava no workspace do diretório atual cada thread do motor do Delta, com a tag "Delta". Os caminhos do executável e dos dados ficam nas [settings da instância](docs/settings.md#importar-do-delta).
+
+- **O que entra:** as mensagens da pessoa e do agente, o thinking e as tool calls (input, saída e status), na ordem do transcript e com os horários do Delta. Entram também o título, o resumo, as keywords e os intents. Cada turno mostra o modelo que usou no Delta. Ao continuar a thread, o Trama usa o mesmo modelo se algum provider configurado o oferece; se nenhum oferece, usa o modelo padrão.
+- **Rodar de novo:** a thread guarda o id que tinha no Delta, e cada trecho do transcript guarda uma chave própria. Uma thread sem novidade fica como está, e uma que cresceu no Delta recebe só os trechos novos.
+- **O que ainda fica de fora:** as threads de agentes ACP, como o Claude Agent; as imagens e os comentários; a ligação de forks e subagentes com a thread mãe (cada um entra como thread solta); e os trechos de mensagens entre agentes, avisos, edições externas, shells e drafts. O relatório conta cada um por thread.
+- **`--dry-run`:** mostra o que entraria e o que fica de fora, com o motivo, sem gravar nada.
+- **`--json`:** imprime um registro por linha, um por thread, e os totais na última. Na gravação, cada linha traz `thread` (o id no Delta), `title`, `archived` e `status`. O `status` é `imported`, `updated`, `unchanged` ou `skipped`. Uma thread pulada traz `reason` e `detail`. As outras trazem `trama_thread`, `turns`, `segments` e `left_out`. A linha de totais traz `totals`, `not_imported` e `dry_run`.
 
 ## Desenvolvimento
 

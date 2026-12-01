@@ -185,17 +185,34 @@ impl Inner {
         crate::redaction::current().unwrap_or_else(|| self.secrets.redactions().clone())
     }
 
-    /// O modelo do último turno da thread.
+    /// O modelo do último turno da thread. Um turno importado de outro app guarda o modelo de lá
+    /// (L126): a thread continua nele se um provider do Trama o tem, e senão sem modelo, para a
+    /// escolha cair nas settings ou no padrão.
     pub async fn thread_model(&self, thread: ThreadId) -> Result<Option<ModelRef>, RuntimeError> {
-        self.db
+        let (model, imported) = self
+            .db
             .run(move |db| {
                 let transcript = db.load_transcript(thread)?;
-                Ok(transcript
+                let model = transcript
                     .turns
                     .last()
-                    .map(|record| record.turn.model.clone()))
+                    .map(|record| record.turn.model.clone());
+                let imported = match model {
+                    Some(_) if db.last_turn_imported(thread)? => {
+                        Some(db.workspace_root(transcript.thread.workspace_id)?)
+                    }
+                    _ => None,
+                };
+                Ok((model, imported))
             })
-            .await
+            .await?;
+        match (model, imported) {
+            (Some(model), Some(root)) => {
+                let settings = self.live_settings(root.as_deref())?;
+                Ok(crate::imported_model::continuation(&self.providers, &settings, model).await)
+            }
+            (model, _) => Ok(model),
+        }
     }
 
     /// As settings da instância com as do workspace nesta raiz e, na frente delas, as dadas na

@@ -10,7 +10,10 @@ use trama_core::{
     Checkout, MergeIndicator, QueuedMessage, Thread, ThreadId, ThreadMetadata, ThreadStatus,
     Timestamp, TurnId, Workspace, WorkspaceId,
 };
-use trama_db::{Db, DbError, Opened, ThreadState, Transcript, WorkspaceAvailability};
+use trama_db::{
+    Db, DbError, ImportOutcome, ImportedThread, Opened, ThreadState, Transcript,
+    WorkspaceAvailability,
+};
 
 use crate::instance_events::InstanceEvent;
 use crate::runtime::Inner;
@@ -573,6 +576,39 @@ impl Runtime {
     }
 
     /// O transcript da thread: os turnos em ordem, cada um com as suas mensagens.
+    /// Grava uma thread que veio de outro app (#192): nova, ou, se ela já foi importada, só com
+    /// os segmentos que ainda não tinha.
+    pub async fn import_thread(
+        &self,
+        thread: ImportedThread,
+    ) -> Result<ImportOutcome, RuntimeError> {
+        let (outcome, workspace) = self
+            .inner
+            .db
+            .run(move |db| {
+                let outcome = db.import_thread(&thread)?;
+                let workspace = db.thread(outcome.thread())?.workspace_id;
+                Ok((outcome, workspace))
+            })
+            .await?;
+        match outcome {
+            ImportOutcome::Created(imported) => {
+                self.inner.events.send(InstanceEvent::ThreadCreated {
+                    thread: imported.thread,
+                    workspace,
+                });
+                self.inner.events.send(InstanceEvent::TagsChanged);
+            }
+            ImportOutcome::Updated(imported) => {
+                self.inner.events.send(InstanceEvent::ThreadChanged {
+                    thread: imported.thread,
+                });
+            }
+            ImportOutcome::Unchanged(_) => {}
+        }
+        Ok(outcome)
+    }
+
     pub async fn transcript(&self, thread: ThreadId) -> Result<Transcript, RuntimeError> {
         self.inner
             .db

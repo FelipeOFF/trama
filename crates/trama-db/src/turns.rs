@@ -76,15 +76,15 @@ pub struct TurnRecord {
 }
 
 /// As colunas de estado de um turno: estado, motivo de parada, categoria, mensagem e volta.
-struct StateColumns {
-    state: &'static str,
-    stop: Option<&'static str>,
-    category: Option<&'static str>,
-    message: Option<String>,
-    resume_at: Option<i64>,
+pub struct StateColumns {
+    pub state: &'static str,
+    pub stop: Option<&'static str>,
+    pub category: Option<&'static str>,
+    pub message: Option<String>,
+    pub resume_at: Option<i64>,
 }
 
-fn state_columns(state: &TurnState) -> StateColumns {
+pub fn state_columns(state: &TurnState) -> StateColumns {
     let mut columns = StateColumns {
         state: state.as_str(),
         stop: None,

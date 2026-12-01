@@ -22,6 +22,7 @@ mod external_edits;
 mod fork;
 mod git;
 mod highlights;
+mod imports;
 mod inbox;
 mod isolation;
 mod land_results;
@@ -79,6 +80,7 @@ pub use external_edits::{
     BaseChange, BaseFile, BaseWrite, EditWriter, ExternalEditBase, GitHead, SeenFiles,
 };
 pub use fork::{ChildKind, ForkKind, remap_comment_targets};
+pub use imports::{ImportOutcome, Imported, ImportedSegment, ImportedThread, ImportedTurn};
 pub use inbox::{
     InboxPage, NewNotification, NotificationId, NotificationSubject, StoredNotification,
 };

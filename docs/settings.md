@@ -491,7 +491,7 @@ Quem precisa trocar a máquina medida — a suíte de testes do Trama, por exemp
 
 ## Importar do Delta
 
-O `trama import delta --dry-run` mostra o que a importação do histórico do Delta traria, sem gravar nada no Trama. A gravação vem no #192, e sem o `--dry-run` o comando sai com erro de uso. As settings `import.delta.executable` e `import.delta.data_dir` dizem onde ficam o CLI do Delta e a pasta de dados dele, e valem só no arquivo da instância.
+O `trama import delta` grava no workspace do diretório atual as threads do motor do Delta, e com `--dry-run` só mostra o que entraria, sem gravar nada no Trama. As settings `import.delta.executable` e `import.delta.data_dir` dizem onde ficam o CLI do Delta e a pasta de dados dele, e valem só no arquivo da instância.
 
 O import nunca escreve nos dados do Delta:
 

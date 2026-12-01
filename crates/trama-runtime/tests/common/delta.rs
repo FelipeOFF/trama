@@ -119,6 +119,178 @@ pub fn tool_use(offset: u64, status: &str, state: Value) -> Value {
     )
 }
 
+/// Uma âncora num fragmento próprio do CRDT, com a forma do `key` dos segmentos: o fragmento não
+/// muda quando o texto antes dela muda, e o deslocamento resolvido muda.
+pub fn placed(fragment: u64, offset: usize) -> Value {
+    json!({
+        "$variant": "Local",
+        "$value": {
+            "buffer_id": {"$variant": "History", "$value": {"$variant": "Main", "$value": "b0"}},
+            "fragment_id": {
+                "insertion_id": {
+                    "delta_id": {"timestamp": fragment, "actor_id": {"$variant": "User", "$value": "a1"}},
+                    "is_base": false
+                },
+                "offset": 0
+            },
+            "bias": {"$variant": "Left"}
+        },
+        "$resolved_offset": offset
+    })
+}
+
+/// O transcript de uma thread montado como o Delta monta o `buffer` (spike do #192): os blocos
+/// separados por `"\n\n"`, a mensagem da pessoa num `enclosure`, o thinking com o rótulo
+/// `"Thinking\n"` antes do conteúdo e a tool só com o espaço que ela reserva.
+#[derive(Debug, Default)]
+pub struct Transcript {
+    pub buffer: String,
+    pub segments: Vec<Value>,
+    fragments: u64,
+}
+
+impl Transcript {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Uma âncora nova no fim do `buffer`.
+    fn anchor(&mut self) -> Value {
+        self.fragments += 1;
+        placed(self.fragments, self.buffer.len())
+    }
+
+    fn segment(&mut self, key: Value, variant: &str, value: Value) -> &mut Self {
+        self.segments
+            .push(json!({"key": key, "value": {"$variant": variant, "$value": value}}));
+        self
+    }
+
+    /// As faixas que uma tool ou um aviso reserva: só espaço.
+    fn layout(&mut self) -> Value {
+        let start = self.anchor();
+        self.buffer.push_str("\n\n\n");
+        let end = self.anchor();
+        json!({"range": {"start": start, "end": end}, "meta_range": null, "result_range": null})
+    }
+
+    pub fn user(&mut self, text: &str, created_at: i64) -> &mut Self {
+        let storage_start = self.anchor();
+        self.buffer
+            .push_str(if self.buffer.is_empty() { "\n" } else { "\n\n" });
+        let key = self.anchor();
+        self.buffer.push_str(text);
+        let content_end = self.anchor();
+        self.buffer.push('\n');
+        self.segment(
+            key,
+            "User",
+            json!({
+                "author_uuid": {"$variant": "User", "$value": "u1"},
+                "author_name": "Pessoa",
+                "llm_token_voucher": null,
+                "owns_preceding_separator": false,
+                "enclosure": {"storage_start": storage_start, "content_end": content_end},
+                "routed_submission": null,
+                "created_at": created_at
+            }),
+        )
+    }
+
+    /// O começo de um turno do agente, que termina em `completed_at` quando há.
+    pub fn turn(&mut self, created_at: i64, completed_at: Option<i64>, actor: &str) -> &mut Self {
+        let key = self.anchor();
+        self.segment(
+            key,
+            "AssistantTurn",
+            json!({
+                "agent_actor_id": {"$variant": "Actor", "$value": actor},
+                "automatic_request": null,
+                "identity": null,
+                "created_at": created_at,
+                "request_context": null,
+                "continuation_of": null,
+                "unsettled_file_changes": null,
+                "completed_at": completed_at,
+                "agent_notices": [],
+                "agent_plans": [],
+                "prompt_updates": null
+            }),
+        )
+    }
+
+    /// O texto do agente, que não tem segmento próprio.
+    pub fn prose(&mut self, text: &str) -> &mut Self {
+        self.buffer.push_str("\n\n");
+        self.buffer.push_str(text);
+        self
+    }
+
+    pub fn thinking(&mut self, text: &str) -> &mut Self {
+        let key = self.anchor();
+        self.buffer.push_str("\n\nThinking\n");
+        let title_end = self.anchor();
+        self.buffer.push_str(text);
+        let content_end = self.anchor();
+        self.buffer.push('\n');
+        let range_end = self.anchor();
+        self.segment(
+            key,
+            "Thinking",
+            json!({
+                "content_end": content_end,
+                "range_end": range_end,
+                "legacy_signature": "",
+                "status": {"$variant": "Complete"},
+                "title_end": title_end,
+                "signature": null,
+                "action_group_title_range": null
+            }),
+        )
+    }
+
+    pub fn tool(&mut self, id: &str, input: &str, output: &str, status: &str) -> &mut Self {
+        let key = self.anchor();
+        let layout = self.layout();
+        self.segment(
+            key,
+            "ToolUse",
+            json!({
+                "id": id,
+                "name": "read_file",
+                "input": input,
+                "layout": layout,
+                "status": {"$variant": status},
+                "thought_signature": null,
+                "state": null,
+                "executed_by": {"$variant": "Actor", "$value": "ag1"},
+                "output": output,
+                "invalid_json_diagnostic": null,
+                "input_status": {"$variant": "Complete"}
+            }),
+        )
+    }
+
+    /// Um segmento de uma variante que o import ainda não traz, com o texto dentro da faixa dele.
+    pub fn unsupported(&mut self, variant: &str, text: &str) -> &mut Self {
+        let key = self.anchor();
+        let start = self.anchor();
+        self.buffer.push_str("\n\n");
+        self.buffer.push_str(text);
+        let end = self.anchor();
+        self.segment(
+            key,
+            variant,
+            json!({"layout": {"range": {"start": start, "end": end}}}),
+        )
+    }
+
+    /// O `thread data` deste transcript, com os campos de `extra` por cima.
+    pub fn data(&self, extra: &Value) -> Value {
+        thread_data(&self.buffer, &self.segments, extra)
+    }
+}
+
 /// O `thread data` de uma thread com conteúdo, com os campos dos retratos que o import não lê.
 pub fn thread_data(buffer: &str, messages: &[Value], extra: &Value) -> Value {
     let mut data = json!({

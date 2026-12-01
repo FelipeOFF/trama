@@ -16,6 +16,7 @@ mod evolution;
 mod external_edits;
 mod fork;
 mod git_revision;
+mod imported_threads;
 mod instances;
 mod leases;
 mod limits;

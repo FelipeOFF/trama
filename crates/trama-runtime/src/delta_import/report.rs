@@ -72,7 +72,7 @@ pub struct ExportedThread {
 pub struct ThreadContent {
     pub data: ThreadData,
     pub show: ShowFull,
-    /// A saída do `show --format comments`, que o #192 grava como comentários (L130).
+    /// A saída do `show --format comments`, que o #193 grava como comentários (L130).
     pub comments: Value,
     pub tree: Vec<ThreadTree>,
 }
@@ -400,7 +400,7 @@ fn entry_json(entry: &ReportEntry) -> Value {
 }
 
 /// A mãe e o `agent_spawned` de cada thread que aparece como filha numa árvore.
-fn parents(export: &Export) -> BTreeMap<String, (String, bool)> {
+pub(super) fn parents(export: &Export) -> BTreeMap<String, (String, bool)> {
     export
         .threads
         .iter()
@@ -414,13 +414,13 @@ fn parents(export: &Export) -> BTreeMap<String, (String, bool)> {
         .collect()
 }
 
-/// O que entraria da thread `id`.
-fn preview(
+/// A mãe da thread `id`, pela árvore ou pelo `parent` do `data`, e se ela é de um subagente.
+pub(super) fn parent_of(
     id: &str,
     content: &ThreadContent,
     parents: &BTreeMap<String, (String, bool)>,
-) -> ThreadPreview {
-    let (parent, agent_spawned) = parents
+) -> (Option<String>, bool) {
+    parents
         .get(id)
         .cloned()
         .or_else(|| {
@@ -430,7 +430,16 @@ fn preview(
             };
             Some((id.clone(), parent.agent_spawned))
         })
-        .map_or((None, false), |(parent, spawned)| (Some(parent), spawned));
+        .map_or((None, false), |(parent, spawned)| (Some(parent), spawned))
+}
+
+/// O que entraria da thread `id`.
+fn preview(
+    id: &str,
+    content: &ThreadContent,
+    parents: &BTreeMap<String, (String, bool)>,
+) -> ThreadPreview {
+    let (parent, agent_spawned) = parent_of(id, content, parents);
     ThreadPreview {
         messages: content.show.messages.len(),
         harness: content.data.harness(),

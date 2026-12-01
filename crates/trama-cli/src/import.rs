@@ -1,22 +1,22 @@
-//! O `trama import delta --dry-run` (#191): a prévia da importação do histórico do Delta, sem
-//! gravar nada no Trama. A gravação vem no #192.
+//! O `trama import delta`: grava no Trama as threads do motor do Delta (#192), ou, com
+//! `--dry-run`, só mostra a prévia, sem gravar nada (#191).
 //!
-//! A cópia, o sandbox e a leitura ficam no `trama_runtime::delta_import`; o CLI só lê as settings
-//! da instância e mostra o relatório, em texto ou, com `--json`, uma linha por thread e uma com os
-//! totais.
+//! A cópia, o sandbox, a leitura e a gravação ficam no `trama_runtime::delta_import`; o CLI lê as
+//! settings da instância, abre o workspace do diretório atual, onde as threads novas entram, e
+//! mostra o relatório, em texto ou, com `--json`, uma linha por thread e uma com os totais.
 
 use std::fmt::Write as _;
 use std::io::{self, Write};
 
 use trama_runtime::delta_import::formats::Harness;
 use trama_runtime::delta_import::{
-    self, DeltaImportError, DeltaImportSettings, LEFT_OUT, Outcome, Report, ReportEntry,
-    ThreadPreview,
+    self, DeltaImportError, DeltaImportSettings, Export, ImportReport, ImportStatus, LEFT_OUT,
+    Outcome, Report, ReportEntry, TAG, Target, ThreadPreview,
 };
-use trama_runtime::{CancellationToken, Instance};
+use trama_runtime::{CancellationToken, Instance, Runtime, RuntimeError};
 
 use crate::args::{DeltaImportArgs, ImportArgs, ImportCommand};
-use crate::extensions;
+use crate::extensions::{self, CurrentDirError};
 use crate::interrupts::Interrupts;
 use crate::output;
 
@@ -26,15 +26,20 @@ pub async fn run(args: ImportArgs) -> u8 {
     delta(args).await
 }
 
+/// O erro do comando: o da instância, o da importação ou o do diretório atual.
+#[derive(Debug, thiserror::Error)]
+enum ImportError {
+    #[error(transparent)]
+    Runtime(#[from] RuntimeError),
+    #[error(transparent)]
+    Import(#[from] DeltaImportError),
+    #[error(transparent)]
+    CurrentDir(#[from] CurrentDirError),
+    #[error("a leitura do Delta parou: {0}")]
+    Task(String),
+}
+
 async fn delta(args: DeltaImportArgs) -> u8 {
-    if !args.dry_run {
-        let _ = writeln!(
-            io::stderr(),
-            "erro: por enquanto o `trama import delta` só mostra a prévia: rode com --dry-run; a \
-             gravação no Trama vem no #192"
-        );
-        return output::USAGE;
-    }
     let mut interrupts = match Interrupts::listen() {
         Ok(interrupts) => interrupts,
         Err(error) => {
@@ -42,62 +47,144 @@ async fn delta(args: DeltaImportArgs) -> u8 {
             return output::FAILED;
         }
     };
+    let shown = match read(&mut interrupts).await {
+        Ok(exported) if args.dry_run => Ok(preview(&Report::of(&exported), args.json)),
+        Ok(exported) => write(&exported, args.json).await,
+        Err(error) => Err(error),
+    };
+    match shown {
+        Ok(shown) => {
+            extensions::print(&shown);
+            output::COMPLETED
+        }
+        Err(error) => {
+            let _ = writeln!(io::stderr(), "erro: {error}");
+            output::FAILED
+        }
+    }
+}
+
+/// Lê as threads de uma cópia dos dados do Delta, com as settings da instância; o Ctrl-C para a
+/// leitura e apaga a cópia.
+async fn read(interrupts: &mut Interrupts) -> Result<Export, ImportError> {
     let cancel = CancellationToken::new();
-    let preview_cancel = cancel.clone();
-    let mut task = tokio::task::spawn_blocking(move || preview(&preview_cancel));
-    let report = tokio::select! {
-        report = &mut task => report,
+    let reading = cancel.clone();
+    let mut task = tokio::task::spawn_blocking(move || {
+        let settings = DeltaImportSettings::load(&Instance::from_env()?)?;
+        Ok::<_, ImportError>(delta_import::read_copy(&settings, &reading)?)
+    });
+    let exported = tokio::select! {
+        exported = &mut task => exported,
         () = interrupts.next() => {
             cancel.cancel();
             task.await
         }
     };
-    match report {
-        Ok(Ok(report)) => {
-            extensions::print(&if args.json {
-                json(&report)
-            } else {
-                text(&report)
-            });
-            output::COMPLETED
-        }
-        Ok(Err(error)) => {
-            let _ = writeln!(io::stderr(), "erro: {error}");
-            output::FAILED
-        }
-        Err(error) => {
-            let _ = writeln!(io::stderr(), "erro: a prévia do Delta falhou: {error}");
-            output::FAILED
-        }
-    }
+    exported.map_err(|error| ImportError::Task(error.to_string()))?
 }
 
-/// O erro da prévia: o da instância ou o da importação.
-#[derive(Debug, thiserror::Error)]
-enum PreviewError {
-    #[error(transparent)]
-    Instance(#[from] trama_runtime::RuntimeError),
-    #[error(transparent)]
-    Import(#[from] DeltaImportError),
+/// Grava as threads no workspace do diretório atual e devolve o relatório.
+async fn write(exported: &Export, json: bool) -> Result<String, ImportError> {
+    let runtime = Runtime::open(Instance::from_env()?).await?;
+    let dir = extensions::current_dir()?;
+    let opened = runtime.open_workspace(&dir).await?;
+    let member = opened.opened.checkout.id;
+    let target = match opened.virtual_root {
+        Some(root) => Target {
+            checkout: root,
+            primary: Some(member),
+        },
+        None => Target {
+            checkout: member,
+            primary: None,
+        },
+    };
+    let report = delta_import::import(&runtime, exported, target).await;
+    Ok(if json {
+        lines(report.json_lines())
+    } else {
+        imported(&report, &opened.opened.checkout.root)
+    })
 }
 
-/// A prévia com as settings da instância.
-fn preview(cancel: &CancellationToken) -> Result<Report, PreviewError> {
-    let settings = DeltaImportSettings::load(&Instance::from_env()?)?;
-    Ok(delta_import::dry_run(&settings, cancel)?)
-}
-
-/// O relatório em JSON, uma linha por thread e uma com os totais.
-fn json(report: &Report) -> String {
+/// As linhas JSON, uma por linha.
+fn lines(lines: Vec<serde_json::Value>) -> String {
     let mut out = String::new();
-    for line in report.json_lines() {
+    for line in lines {
         let _ = writeln!(out, "{line}");
     }
     out
 }
 
-/// O relatório em texto.
-fn text(report: &Report) -> String {
+/// O relatório da gravação em texto.
+fn imported(report: &ImportReport, root: &std::path::Path) -> String {
+    let totals = report.totals();
+    let mut out = format!(
+        "Importação do Delta: {} importadas, {} atualizadas, {} sem mudança e {} puladas.\n",
+        totals.imported, totals.updated, totals.unchanged, totals.skipped
+    );
+    let _ = writeln!(
+        out,
+        "As threads novas entraram no workspace de {}, com a tag \"{TAG}\".",
+        root.display()
+    );
+    let sections = ["Importadas", "Atualizadas", "Sem mudança", "Puladas"];
+    for (index, name) in sections.into_iter().enumerate() {
+        let entries: Vec<_> = report
+            .entries
+            .iter()
+            .filter(|entry| section(&entry.status) == index)
+            .collect();
+        if entries.is_empty() {
+            continue;
+        }
+        let _ = writeln!(out, "\n{name}:");
+        for entry in entries {
+            let archived = if entry.archived { " (arquivada)" } else { "" };
+            let _ = writeln!(out, "  {}  {}{archived}", entry.id, entry.title);
+            let detail = match &entry.status {
+                ImportStatus::Imported(imported) | ImportStatus::Updated(imported) => format!(
+                    "{} no Trama: {}, {}",
+                    imported.thread,
+                    count(imported.turns, "turno novo", "turnos novos"),
+                    count(imported.segments, "segmento", "segmentos")
+                ),
+                ImportStatus::Unchanged(thread) => format!("{thread} no Trama"),
+                ImportStatus::Skipped(skipped) => skipped.describe(),
+            };
+            let _ = writeln!(out, "    {detail}");
+            if !entry.left_out.is_empty() {
+                let _ = writeln!(out, "    fica de fora: {}", entry.left_out.describe());
+            }
+        }
+    }
+    not_imported(&mut out);
+    out
+}
+
+/// A seção do relatório em texto em que a thread aparece, na ordem das seções.
+const fn section(status: &ImportStatus) -> usize {
+    match status {
+        ImportStatus::Imported(_) => 0,
+        ImportStatus::Updated(_) => 1,
+        ImportStatus::Unchanged(_) => 2,
+        ImportStatus::Skipped(_) => 3,
+    }
+}
+
+/// O que o import não traz, no fim do relatório em texto.
+fn not_imported(out: &mut String) {
+    out.push_str("\nO import não traz:\n");
+    for left in LEFT_OUT {
+        let _ = writeln!(out, "  - {}: {}", left.what, left.why);
+    }
+}
+
+/// O relatório da prévia: em JSON, uma linha por thread e uma com os totais; senão, em texto.
+fn preview(report: &Report, json: bool) -> String {
+    if json {
+        return lines(report.json_lines());
+    }
     let totals = report.totals();
     let mut out = String::from("Prévia da importação do Delta: nada foi gravado no Trama.\n");
     let _ = writeln!(
@@ -121,10 +208,7 @@ fn text(report: &Report) -> String {
             let _ = writeln!(out, "  {}\n    {}", heading(entry), reason.describe());
         }
     }
-    out.push_str("\nO import não traz:\n");
-    for left in LEFT_OUT {
-        let _ = writeln!(out, "  - {}: {}", left.what, left.why);
-    }
+    not_imported(&mut out);
     out
 }
 

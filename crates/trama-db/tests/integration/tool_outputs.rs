@@ -62,6 +62,8 @@ const REWIND_TO_ELEVEN: &str = "DROP TABLE usage_daily;
      ALTER TABLE queued_messages DROP COLUMN native_report_pending;
      ALTER TABLE queued_messages DROP COLUMN skill_invocation;
      ALTER TABLE queued_messages DROP COLUMN native_edit;
+     DROP TABLE imported_segments;
+     DROP TABLE imported_threads;
      DROP TABLE subagent_queued_sends;
      ALTER TABLE turns DROP COLUMN native_start_failed;
      DROP TABLE subagent_queue_parents;

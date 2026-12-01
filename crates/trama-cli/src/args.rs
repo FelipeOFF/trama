@@ -133,16 +133,17 @@ pub struct ImportArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum ImportCommand {
-    /// Mostra o que a importação das threads do Delta traria, sem gravar nada no Trama: copia a
-    /// pasta de dados do Delta numa pasta temporária e lê a cópia pelo CLI do Delta, num sandbox
-    /// sem escrita na pasta original e sem rede. Recusa rodar com o Delta aberto.
+    /// Importa as threads do motor do Delta para o workspace do diretório atual, com a tag
+    /// "Delta": copia a pasta de dados do Delta numa pasta temporária e lê a cópia pelo CLI do
+    /// Delta, num sandbox sem escrita na pasta original e sem rede. Recusa rodar com o Delta
+    /// aberto. Rodar de novo não duplica nada: uma thread que cresceu recebe só o que é novo.
     Delta(DeltaImportArgs),
 }
 
 /// O `trama import delta`.
 #[derive(Debug, Args)]
 pub struct DeltaImportArgs {
-    /// Só mostra a prévia. Por enquanto é obrigatório: a gravação no Trama vem no #192.
+    /// Só mostra a prévia, sem gravar nada no Trama.
     #[arg(long)]
     pub dry_run: bool,
     /// Imprime o relatório em JSON: uma linha por thread e uma com os totais.

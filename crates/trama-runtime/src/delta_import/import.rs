@@ -1,0 +1,405 @@
+//! A gravação das threads do motor do Delta no Trama (#192) e o relatório dela.
+//!
+//! Cada thread lida vira uma thread do Trama no checkout de destino, marcada com a tag "Delta",
+//! como a referência marca com "Conductor" as threads do `thread import conductor`. A thread
+//! guarda o id que tinha no Delta, e cada segmento uma chave estável: rodar de novo não muda
+//! nada, e uma thread que cresceu recebe só os segmentos novos. O relatório tem uma linha por
+//! thread, importada, atualizada, sem mudança ou pulada com o motivo, e uma com os totais.
+
+use std::collections::BTreeMap;
+
+use serde_json::{Value, json};
+use trama_core::{CheckoutId, TagColor, ThreadId, ThreadMetadata, Timestamp};
+use trama_db::{ImportOutcome, Imported, ImportedThread};
+
+use super::convert::{self, Converted};
+use super::formats::{Harness, ListedThread};
+use super::report::{parent_of, parents};
+use super::{Export, ExportedThread, LEFT_OUT, SkipReason, ThreadContent};
+use crate::Runtime;
+
+/// O app de origem que as threads importadas guardam.
+pub const SOURCE: &str = "delta";
+/// A tag das threads importadas do Delta, criada uma vez.
+pub const TAG: &str = "Delta";
+/// A cor da tag, quando o import a cria.
+pub const TAG_COLOR: TagColor = TagColor::Purple;
+
+/// Onde as threads novas entram: o checkout e, num membro de um workspace virtual, o membro
+/// principal (K35).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Target {
+    pub checkout: CheckoutId,
+    pub primary: Option<CheckoutId>,
+}
+
+/// O relatório da importação, uma entrada por thread, na ordem do `thread list`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ImportReport {
+    pub entries: Vec<ImportEntry>,
+}
+
+/// Uma thread do relatório da importação.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportEntry {
+    pub id: String,
+    pub title: String,
+    pub archived: bool,
+    pub status: ImportStatus,
+    /// O que a thread tem e ainda não entra.
+    pub left_out: LeftOutOfThread,
+}
+
+/// O que aconteceu com a thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImportStatus {
+    /// Entrou como thread nova.
+    Imported(Imported),
+    /// Já estava no Trama e recebeu segmentos novos.
+    Updated(Imported),
+    /// Já estava no Trama e não tem nada novo.
+    Unchanged(ThreadId),
+    /// Ficou de fora, com o motivo.
+    Skipped(Skipped),
+}
+
+/// Por que uma thread ficou de fora da importação.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Skipped {
+    /// A leitura pelo CLI do Delta a deixou de fora (L129).
+    Export(SkipReason),
+    /// A thread é de um agente ACP, que vem no #194.
+    Acp { agent_id: Option<String> },
+    /// O Trama não conseguiu gravar a thread.
+    Write(String),
+}
+
+impl Skipped {
+    /// O código do motivo no JSON.
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::Export(reason) => reason.code(),
+            Self::Acp { .. } => "acp",
+            Self::Write(_) => "write_failed",
+        }
+    }
+
+    /// O motivo para a pessoa.
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Export(reason) => reason.describe(),
+            Self::Acp { agent_id } => format!(
+                "thread do agente ACP {}: a importação dela vem no #194",
+                agent_id.as_deref().unwrap_or("?")
+            ),
+            Self::Write(message) => format!("o Trama não gravou a thread: {message}"),
+        }
+    }
+}
+
+/// O que uma thread tem e esta importação ainda não traz.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LeftOutOfThread {
+    /// Os segmentos de cada variante sem suporte ainda.
+    pub segments: BTreeMap<String, usize>,
+    /// As imagens, que vêm no #193.
+    pub images: usize,
+    /// Os comentários, que vêm no #193.
+    pub comments: usize,
+    /// A mãe de um fork ou de um subagente: a thread entra solta, e a ligação vem no #195.
+    pub parent: Option<String>,
+    pub agent_spawned: bool,
+}
+
+impl LeftOutOfThread {
+    fn of(id: &str, content: &ThreadContent, parents: &BTreeMap<String, (String, bool)>) -> Self {
+        let (parent, agent_spawned) = parent_of(id, content, parents);
+        Self {
+            segments: BTreeMap::new(),
+            images: content.data.image_count(),
+            comments: content.show.comments.len(),
+            parent,
+            agent_spawned,
+        }
+    }
+
+    /// Se a thread não deixa nada de fora.
+    pub fn is_empty(&self) -> bool {
+        self.segments.is_empty() && self.images == 0 && self.comments == 0 && self.parent.is_none()
+    }
+
+    /// O que fica de fora, numa frase para a pessoa.
+    pub fn describe(&self) -> String {
+        let mut parts: Vec<String> = self
+            .segments
+            .iter()
+            .map(|(variant, count)| format!("{count} {variant}"))
+            .collect();
+        if self.images > 0 {
+            parts.push(format!("{} imagem(ns), no #193", self.images));
+        }
+        if self.comments > 0 {
+            parts.push(format!("{} comentário(s), no #193", self.comments));
+        }
+        if let Some(parent) = &self.parent {
+            let kind = if self.agent_spawned {
+                "subagente"
+            } else {
+                "fork"
+            };
+            parts.push(format!("a ligação de {kind} com {parent}, no #195"));
+        }
+        parts.join(", ")
+    }
+
+    fn json(&self) -> Value {
+        json!({
+            "segments": self.segments,
+            "images": self.images,
+            "comments": self.comments,
+            "parent": self.parent,
+            "agent_spawned": self.agent_spawned,
+        })
+    }
+}
+
+/// As somas do relatório da importação.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ImportTotals {
+    pub threads: usize,
+    pub imported: usize,
+    pub updated: usize,
+    pub unchanged: usize,
+    pub skipped: usize,
+    /// Os turnos criados.
+    pub turns: usize,
+    /// Os segmentos que entraram.
+    pub segments: usize,
+    /// Os segmentos de cada variante sem suporte, das threads gravadas.
+    pub left_out: BTreeMap<String, usize>,
+    pub images: usize,
+    pub comments: usize,
+    /// As threads que entram soltas, sem a ligação com a mãe.
+    pub unlinked: usize,
+}
+
+/// Grava as threads lidas no Trama, uma transação por thread, e devolve o relatório. As threads
+/// de agentes ACP e as que a leitura deixou de fora ficam de fora; a falha de uma thread não para
+/// as outras.
+pub async fn import(runtime: &Runtime, export: &Export, target: Target) -> ImportReport {
+    let parents = parents(export);
+    let now = Timestamp::from_millis(runtime.local_now().timestamp().as_millisecond());
+    let mut entries = Vec::with_capacity(export.threads.len());
+    for thread in &export.threads {
+        let (status, left_out) = match plan(thread, &parents, target, now) {
+            Err(skipped) => (ImportStatus::Skipped(skipped), LeftOutOfThread::default()),
+            Ok((imported, left_out)) => {
+                let status = match runtime.import_thread(imported).await {
+                    Ok(ImportOutcome::Created(imported)) => ImportStatus::Imported(imported),
+                    Ok(ImportOutcome::Updated(imported)) => ImportStatus::Updated(imported),
+                    Ok(ImportOutcome::Unchanged(thread)) => ImportStatus::Unchanged(thread),
+                    Err(error) => ImportStatus::Skipped(Skipped::Write(error.to_string())),
+                };
+                (status, left_out)
+            }
+        };
+        entries.push(ImportEntry {
+            id: thread.listed.id.clone(),
+            title: thread.listed.title(),
+            archived: thread.listed.archived,
+            status,
+            left_out,
+        });
+    }
+    ImportReport { entries }
+}
+
+/// A thread do Trama que a thread do Delta vira, e o que fica de fora dela; ou o motivo de ela
+/// toda ficar de fora.
+pub fn plan(
+    thread: &ExportedThread,
+    parents: &BTreeMap<String, (String, bool)>,
+    target: Target,
+    now: Timestamp,
+) -> Result<(ImportedThread, LeftOutOfThread), Skipped> {
+    let content = thread
+        .content
+        .as_ref()
+        .map_err(|reason| Skipped::Export(reason.clone()))?;
+    if let Harness::Acp { agent_id } = content.data.harness() {
+        return Err(Skipped::Acp { agent_id });
+    }
+    let listed = &thread.listed;
+    let created_at = listed
+        .created_at_utc
+        .as_deref()
+        .and_then(|text| text.parse::<jiff::Timestamp>().ok())
+        .map_or(now, |time| Timestamp::from_millis(time.as_millisecond()));
+    let Converted { turns, left_out } = convert::turns(&content.data, created_at);
+    let mut left = LeftOutOfThread::of(&listed.id, content, parents);
+    left.segments = left_out;
+    let imported = ImportedThread {
+        source: SOURCE.to_owned(),
+        source_id: listed.id.clone(),
+        checkout: target.checkout,
+        primary: target.primary,
+        title: title(listed, content),
+        archived: listed.archived,
+        created_at,
+        metadata: metadata(listed, content),
+        tag: Some((TAG.to_owned(), TAG_COLOR)),
+        turns,
+    };
+    Ok((imported, left))
+}
+
+/// O título: o nome da thread, ou o título que o Delta gerou.
+fn title(listed: &ListedThread, content: &ThreadContent) -> Option<String> {
+    let generated = content
+        .data
+        .search_summary
+        .as_ref()
+        .and_then(|summary| summary.generated_title.clone());
+    [
+        listed.name.clone(),
+        content.data.name.clone(),
+        listed.generated_title.clone(),
+        generated,
+    ]
+    .into_iter()
+    .flatten()
+    .map(|title| title.trim().to_owned())
+    .find(|title| !title.is_empty())
+}
+
+/// O resumo, as keywords e os intents que o Delta gerou, do `thread list` ou do `data`.
+fn metadata(listed: &ListedThread, content: &ThreadContent) -> Option<ThreadMetadata> {
+    let search = content.data.search_summary.clone().unwrap_or_default();
+    let pick = |first: &[String], second: Vec<String>| {
+        if first.is_empty() {
+            second
+        } else {
+            first.to_vec()
+        }
+    };
+    let metadata = ThreadMetadata {
+        summary: listed
+            .summary
+            .clone()
+            .or(search.summary)
+            .unwrap_or_default(),
+        keywords: pick(&listed.keywords, search.keywords),
+        intents: pick(&listed.intents, search.intents),
+    };
+    (metadata != ThreadMetadata::default()).then_some(metadata)
+}
+
+impl ImportReport {
+    /// As somas das threads.
+    pub fn totals(&self) -> ImportTotals {
+        let mut totals = ImportTotals {
+            threads: self.entries.len(),
+            ..ImportTotals::default()
+        };
+        for entry in &self.entries {
+            let written = match &entry.status {
+                ImportStatus::Imported(imported) => {
+                    totals.imported += 1;
+                    Some(imported)
+                }
+                ImportStatus::Updated(imported) => {
+                    totals.updated += 1;
+                    Some(imported)
+                }
+                ImportStatus::Unchanged(_) => {
+                    totals.unchanged += 1;
+                    None
+                }
+                ImportStatus::Skipped(_) => {
+                    totals.skipped += 1;
+                    continue;
+                }
+            };
+            if let Some(imported) = written {
+                totals.turns += imported.turns;
+                totals.segments += imported.segments;
+            }
+            for (variant, count) in &entry.left_out.segments {
+                *totals.left_out.entry(variant.clone()).or_insert(0) += count;
+            }
+            totals.images += entry.left_out.images;
+            totals.comments += entry.left_out.comments;
+            totals.unlinked += usize::from(entry.left_out.parent.is_some());
+        }
+        totals
+    }
+
+    /// O relatório em JSON, como o `thread import conductor` do Delta: uma linha por thread e
+    /// uma com os totais e o que o import não traz.
+    pub fn json_lines(&self) -> Vec<Value> {
+        let mut lines: Vec<Value> = self.entries.iter().map(entry_json).collect();
+        let totals = self.totals();
+        lines.push(json!({
+            "totals": {
+                "threads": totals.threads,
+                "imported": totals.imported,
+                "updated": totals.updated,
+                "unchanged": totals.unchanged,
+                "skipped": totals.skipped,
+                "turns": totals.turns,
+                "segments": totals.segments,
+                "left_out": {
+                    "segments": totals.left_out,
+                    "images": totals.images,
+                    "comments": totals.comments,
+                    "unlinked": totals.unlinked,
+                },
+            },
+            "not_imported": LEFT_OUT
+                .iter()
+                .map(|left| json!({"what": left.what, "why": left.why}))
+                .collect::<Vec<_>>(),
+            "dry_run": false,
+        }));
+        lines
+    }
+}
+
+/// A linha JSON de uma thread.
+fn entry_json(entry: &ImportEntry) -> Value {
+    let mut line = json!({
+        "thread": entry.id,
+        "title": entry.title,
+        "archived": entry.archived,
+    });
+    let written = |status: &str, imported: &Imported| {
+        json!({
+            "status": status,
+            "trama_thread": imported.thread.to_string(),
+            "turns": imported.turns,
+            "segments": imported.segments,
+        })
+    };
+    let fields = match &entry.status {
+        ImportStatus::Imported(imported) => written("imported", imported),
+        ImportStatus::Updated(imported) => written("updated", imported),
+        ImportStatus::Unchanged(thread) => json!({
+            "status": "unchanged",
+            "trama_thread": thread.to_string(),
+            "turns": 0,
+            "segments": 0,
+        }),
+        ImportStatus::Skipped(skipped) => json!({
+            "status": "skipped",
+            "reason": skipped.code(),
+            "detail": skipped.describe(),
+        }),
+    };
+    if let (Some(line), Value::Object(fields)) = (line.as_object_mut(), fields) {
+        line.extend(fields);
+        if !matches!(entry.status, ImportStatus::Skipped(_)) {
+            line.insert("left_out".to_owned(), entry.left_out.json());
+        }
+    }
+    line
+}

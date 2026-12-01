@@ -97,7 +97,12 @@ fn free_name(tx: &Transaction<'_>, name: &str, except: Option<TagId>) -> Result<
     Ok(name.to_owned())
 }
 
-fn insert_tag(tx: &Transaction<'_>, name: &str, color: TagColor, at: i64) -> Result<Tag, DbError> {
+pub fn insert_tag(
+    tx: &Transaction<'_>,
+    name: &str,
+    color: TagColor,
+    at: i64,
+) -> Result<Tag, DbError> {
     let name = name.trim().to_owned();
     let id = TagId::new();
     tx.execute(
@@ -107,7 +112,7 @@ fn insert_tag(tx: &Transaction<'_>, name: &str, color: TagColor, at: i64) -> Res
     Ok(Tag { id, name, color })
 }
 
-fn apply(tx: &Transaction<'_>, thread: ThreadId, tag: TagId, at: i64) -> Result<bool, DbError> {
+pub fn apply(tx: &Transaction<'_>, thread: ThreadId, tag: TagId, at: i64) -> Result<bool, DbError> {
     let inserted = tx.execute(
         "INSERT INTO thread_tags (thread_id, tag_id, applied_at) VALUES (?1, ?2, ?3)
          ON CONFLICT (thread_id, tag_id) DO NOTHING",

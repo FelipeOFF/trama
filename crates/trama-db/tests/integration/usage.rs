@@ -277,6 +277,8 @@ fn upgrading_from_version_twenty_starts_the_tracking_empty_and_keeps_the_old_usa
          ALTER TABLE send_now_requests DROP COLUMN prompt_skill;
          ALTER TABLE queued_messages DROP COLUMN skill_invocation;
          ALTER TABLE queued_messages DROP COLUMN native_edit;
+         DROP TABLE imported_segments;
+         DROP TABLE imported_threads;
          DROP TABLE subagent_queued_sends;
          DELETE FROM schema_migrations WHERE version > 20;
          PRAGMA user_version = 20;",
@@ -422,6 +424,8 @@ fn downgrade_to_usage_version_23(conn: &rusqlite::Connection) {
          ALTER TABLE send_now_requests DROP COLUMN prompt_skill;
          ALTER TABLE queued_messages DROP COLUMN skill_invocation;
          ALTER TABLE queued_messages DROP COLUMN native_edit;
+         DROP TABLE imported_segments;
+         DROP TABLE imported_threads;
          DROP TABLE subagent_queued_sends;
          DELETE FROM schema_migrations WHERE version > 23;
          PRAGMA user_version = 23;",
@@ -590,6 +594,8 @@ fn rebuilding_the_usage_tables_for_the_auto_tag_purpose_keeps_every_row() {
          ALTER TABLE send_now_requests DROP COLUMN prompt_skill;
          ALTER TABLE queued_messages DROP COLUMN skill_invocation;
          ALTER TABLE queued_messages DROP COLUMN native_edit;
+         DROP TABLE imported_segments;
+         DROP TABLE imported_threads;
          DROP TABLE subagent_queued_sends;
          DELETE FROM schema_migrations WHERE version >= 54;
          PRAGMA user_version = 53;",

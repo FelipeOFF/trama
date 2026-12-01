@@ -95,8 +95,14 @@ fn thread_data_reads_every_variant_the_spike_counted() {
     let SegmentValue::Thinking(thinking) = &data.messages[2].value else {
         panic!("o terceiro segmento não é thinking");
     };
-    assert_eq!(thinking.title_end.unwrap().resolved_offset, Some(15));
-    assert_eq!(thinking.content_end.unwrap().resolved_offset, Some(27));
+    assert_eq!(
+        thinking.title_end.as_ref().unwrap().resolved_offset,
+        Some(15)
+    );
+    assert_eq!(
+        thinking.content_end.as_ref().unwrap().resolved_offset,
+        Some(27)
+    );
     assert_eq!(thinking.signature.as_deref(), Some("sig-1"));
     let SegmentValue::ToolUse(tool) = &data.messages[3].value else {
         panic!("o quarto segmento não é tool");

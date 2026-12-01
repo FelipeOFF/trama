@@ -38,6 +38,7 @@ mod declared_agents;
 mod default_model;
 mod delta_import;
 mod delta_import_isolation;
+mod delta_import_threads;
 mod edit_message;
 mod edit_tools;
 mod environment_connections;

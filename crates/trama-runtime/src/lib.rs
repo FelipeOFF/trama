@@ -162,6 +162,7 @@ mod hook_mcp;
 mod hook_model;
 mod hook_secrets;
 mod hooks;
+mod imported_model;
 mod inbox;
 mod instance;
 mod instance_events;

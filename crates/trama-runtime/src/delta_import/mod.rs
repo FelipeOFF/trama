@@ -1,5 +1,5 @@
-//! A importação do histórico do Delta (#179), na parte do #191: a exportação isolada e a prévia
-//! (`trama import delta --dry-run`).
+//! A importação do histórico do Delta (#179): a exportação isolada e a prévia
+//! (`trama import delta --dry-run`, #191) e a gravação das threads do motor do Delta (#192).
 //!
 //! O isolamento repete o spike (L132, `docs/research/m6-delta-import-spike.md`):
 //!
@@ -11,11 +11,14 @@
 //! 4. lê `thread list`, `thread data`, `thread show --format full|comments` e `thread tree` de cada
 //!    thread ([`export`]) e monta o relatório ([`Report`], L129).
 //!
-//! O CLI do Delta fica atrás do [`DeltaCli`], que os testes trocam por um falso. Nada aqui grava no
-//! banco do Trama: a gravação é o #192.
+//! O CLI do Delta fica atrás do [`DeltaCli`], que os testes trocam por um falso. A gravação no
+//! Trama (#192) converte cada thread do motor do Delta ([`convert`]) e a grava pelo runtime
+//! ([`import()`]), com o relatório dela ([`ImportReport`]).
 
+pub mod convert;
 mod copy;
 pub mod formats;
+mod import;
 mod processes;
 mod report;
 mod sandbox;
@@ -24,6 +27,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 pub use copy::{ACCOUNT_FILES, ROOT_FILES, StagedCopy};
+pub use import::{
+    ImportEntry, ImportReport, ImportStatus, ImportTotals, LeftOutOfThread, SOURCE, Skipped, TAG,
+    TAG_COLOR, Target, import, plan,
+};
 pub use processes::{ProcessInfo, open_on, running_processes, serving};
 pub use report::{
     Export, ExportedThread, LEFT_OUT, LeftOut, Outcome, Report, ReportEntry, SkipReason,
@@ -161,13 +168,22 @@ pub fn dry_run(
     settings: &DeltaImportSettings,
     cancel: &CancellationToken,
 ) -> Result<Report, DeltaImportError> {
+    Ok(Report::of(&read_copy(settings, cancel)?))
+}
+
+/// Copia, lê todas as threads pelo CLI do Delta no sandbox e devolve o que ele leu, para a
+/// gravação no Trama (#192). A cópia sai no fim, inclusive num erro.
+pub fn read_copy(
+    settings: &DeltaImportSettings,
+    cancel: &CancellationToken,
+) -> Result<Export, DeltaImportError> {
     let simulated = std::env::var_os(PROCESSES_FILE_VAR)
         .map(|file| processes_from_file(Path::new(&file)))
         .transpose()?
         .unwrap_or_default();
     let detect =
         |root: &Path| open_on(&simulated, root).or_else(|| open_on(&running_processes(), root));
-    preview(settings, detect, &std::env::temp_dir(), cancel)
+    read(settings, detect, &std::env::temp_dir(), cancel)
 }
 
 /// Os processos do arquivo de [`PROCESSES_FILE_VAR`].
@@ -206,15 +222,16 @@ pub fn dry_run_with(
     detect: impl Fn(&Path) -> Option<u32>,
     temp_parent: &Path,
 ) -> Result<Report, DeltaImportError> {
-    preview(settings, detect, temp_parent, &CancellationToken::new())
+    let exported = read(settings, detect, temp_parent, &CancellationToken::new())?;
+    Ok(Report::of(&exported))
 }
 
-fn preview(
+fn read(
     settings: &DeltaImportSettings,
     detect: impl Fn(&Path) -> Option<u32>,
     temp_parent: &Path,
     cancel: &CancellationToken,
-) -> Result<Report, DeltaImportError> {
+) -> Result<Export, DeltaImportError> {
     if !cfg!(target_os = "macos") {
         return Err(DeltaImportError::UnsupportedPlatform);
     }
@@ -248,5 +265,5 @@ fn preview(
         exported
     })();
     staged.close()?;
-    Ok(Report::of(&exported?))
+    exported
 }

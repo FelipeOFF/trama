@@ -453,6 +453,13 @@ fn copy_transcript(
          JOIN fork_ids AS mapping ON mapping.original = turn_id AND mapping.kind = 'turn'",
         [],
     )?;
+    // A copied turn that ran in another app keeps its model there for display (L126).
+    tx.execute(
+        "INSERT INTO imported_segments (thread_id, source_key, turn_id)
+         SELECT ?1, source_key, mapping.copy FROM imported_segments
+         JOIN fork_ids AS mapping ON mapping.original = turn_id AND mapping.kind = 'turn'",
+        [fork.as_bytes()],
+    )?;
     tx.execute(
         "INSERT INTO tool_durations (turn_id, tool_use_id, duration_ms)
          SELECT mapping.copy, tool_use_id, duration_ms FROM tool_durations
