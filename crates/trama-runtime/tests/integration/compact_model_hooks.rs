@@ -737,6 +737,8 @@ async fn sending_now_in_another_model_also_passes_through_pre_model_switch() {
             Prompt::text("Já").with_model(haiku().parse().unwrap()),
         )
         .await
+        .unwrap()
+        .started()
         .unwrap();
     let (events, outcome) = finish(handle).await;
 

@@ -504,6 +504,8 @@ async fn send_now_asks_for_the_title_of_the_turn_it_opens() {
         .runtime
         .send_now(thread, Prompt::text("Refaça agora"))
         .await
+        .unwrap()
+        .started()
         .unwrap();
     let (_, outcome) = finish(now).await;
     env.runtime.wait_titles().await;

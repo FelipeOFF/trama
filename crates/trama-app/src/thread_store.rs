@@ -35,7 +35,8 @@ use crate::host::Host;
 use crate::mention_picker::{SkillChoice, ThreadChoice};
 use crate::terminal::ThreadTerminals;
 use crate::transcript::{
-    Piece, SubagentCard, card_state, content_pieces, pieces, recorded_pieces, with_durations,
+    Piece, SubagentCard, SubagentKey, SubagentState, card_state, content_pieces, pieces,
+    recorded_pieces, with_durations,
 };
 
 #[path = "thread_store_comment_draft.rs"]
@@ -389,6 +390,9 @@ pub struct ThreadStore {
     finding_merge_skills: Option<Task<()>>,
     /// The results of the thread's land threads, the oldest first.
     lands: Vec<trama_core::LandResult>,
+    /// The native subagents the thread started (#184), as their threads stand, for their cards.
+    natives: HashMap<ThreadId, trama_runtime::NativeSubagent>,
+    reading_natives: Option<Task<()>>,
     _events: Task<()>,
 }
 
@@ -495,6 +499,8 @@ impl ThreadStore {
             merge_skills: MergeSkills::Unknown,
             finding_merge_skills: None,
             lands: Vec::new(),
+            natives: HashMap::new(),
+            reading_natives: None,
             _events: events,
         };
         this.reload_requests();
@@ -1195,28 +1201,101 @@ impl ThreadStore {
     }
 
     /// The pieces of a turn now in `state`: each subagent's card with the state the turn left it
-    /// in, and what a parent sent its subagent only in the subagent's thread (#169).
+    /// in, and what a parent sent its subagent only in the subagent's thread (#169). A native
+    /// subagent's card follows the `spawn_subthread` result that started it, with the state its
+    /// own thread has now (#184).
     fn settled(&self, pieces: Vec<Piece>, state: &TurnState) -> Vec<Piece> {
         let subagent = self.subagent_parent.is_some();
-        pieces
-            .into_iter()
-            .filter(|piece| match piece {
-                Piece::Delegated { recipient, .. } => {
-                    subagent
-                        && recipient.as_ref().is_none_or(|recipient| {
-                            self.subagent_session.as_ref() == Some(recipient)
-                        })
-                }
-                _ => true,
-            })
-            .map(|piece| match piece {
+        let mut spawns = HashSet::new();
+        let mut settled = Vec::with_capacity(pieces.len());
+        for piece in pieces {
+            match piece {
+                Piece::Delegated { recipient, .. }
+                    if !subagent
+                        || recipient.as_ref().is_some_and(|recipient| {
+                            self.subagent_session.as_ref() != Some(recipient)
+                        }) => {}
                 Piece::Subagent(mut card) => {
                     card.state = card_state(card.state.session(), state);
-                    Piece::Subagent(card)
+                    settled.push(Piece::Subagent(card));
                 }
-                piece => piece,
+                Piece::Tool {
+                    ref id, ref name, ..
+                } if name == trama_runtime::SPAWN_SUBTHREAD => {
+                    spawns.insert(id.clone());
+                    settled.push(piece);
+                }
+                Piece::Output {
+                    ref id,
+                    ref content,
+                    failed: false,
+                    ..
+                } if spawns.remove(id) => {
+                    let card = crate::transcript::spawned_child(content)
+                        .and_then(|(thread, failed)| self.native_card(thread, failed));
+                    settled.push(piece);
+                    settled.extend(card.map(Piece::Subagent));
+                }
+                piece => settled.push(piece),
+            }
+        }
+        settled
+    }
+
+    /// The card of the native subagent of the thread, as its thread stands when the store read
+    /// it, or as its start went before that.
+    fn native_card(&self, thread: ThreadId, failed: bool) -> Option<SubagentCard> {
+        let native = self.natives.get(&thread)?;
+        let state = if failed && !native.started {
+            SubagentState::Failed
+        } else {
+            crate::transcript::native_card_state(native)
+        };
+        Some(SubagentCard {
+            key: SubagentKey::Thread(thread),
+            title: native
+                .title
+                .clone()
+                .unwrap_or_else(|| crate::transcript::UNTITLED_SUBAGENT.to_owned()),
+            state,
+        })
+    }
+
+    /// The sidebar also sees changes from other processes that this store's events cannot see.
+    pub(crate) fn native_queue_changed(&self, data: &crate::sidebar_data::SidebarData) -> bool {
+        data.all_threads().chain(&data.archived).any(|row| {
+            self.natives.get(&row.id).is_some_and(|native| {
+                native.queued != (row.progress == trama_runtime::Progress::Queued)
             })
-            .collect()
+        })
+    }
+
+    /// Reads again how the native subagents of the thread stand (#184).
+    pub(crate) fn reload_natives(&mut self, cx: &Context<Self>) {
+        let runtime = self.host.runtime().clone();
+        let thread = self.thread;
+        let read = self
+            .host
+            .spawn(async move { runtime.native_subagents(thread).await });
+        self.reading_natives = Some(cx.spawn(async move |this, cx| {
+            let read = read.await;
+            this.update(cx, |this, cx| match flatten(read) {
+                Ok(natives) => {
+                    let natives: HashMap<_, _> = natives
+                        .into_iter()
+                        .map(|native| (native.thread, native))
+                        .collect();
+                    if natives != this.natives {
+                        this.natives = natives;
+                        cx.notify();
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(%thread, %error, "the thread's subagents could not be read");
+                }
+            })
+            .ok();
+        }));
     }
 
     /// The subagents the thread's turns started (#169), each once, with its latest state, for the
@@ -1225,7 +1304,7 @@ impl ThreadStore {
         let mut cards: Vec<SubagentCard> = Vec::new();
         for piece in self.turns().into_iter().flatten() {
             if let Piece::Subagent(card) = piece {
-                match cards.iter_mut().find(|known| known.session == card.session) {
+                match cards.iter_mut().find(|known| known.key == card.key) {
                     Some(known) => *known = card,
                     None => cards.push(card),
                 }
@@ -1255,8 +1334,15 @@ impl ThreadStore {
         true
     }
 
-    /// Opens the thread of the subagent of the session (#169), once the runtime finds it.
-    pub fn open_subagent(&self, session: external::SessionId, cx: &Context<Self>) {
+    /// Opens the thread of the subagent (#169, #184), once the runtime finds the one of a session.
+    pub fn open_subagent(&self, key: SubagentKey, cx: &mut Context<Self>) {
+        let session = match key {
+            SubagentKey::Thread(thread) => {
+                cx.emit(ThreadStoreEvent::Open(thread));
+                return;
+            }
+            SubagentKey::Session(session) => session,
+        };
         let runtime = self.host.runtime().clone();
         let parent = self.thread;
         let found = self
@@ -1274,14 +1360,25 @@ impl ThreadStore {
         .detach();
     }
 
-    /// "Stop Subagent" (#169): asks the agent to stop the subagent of the session, whose card then
-    /// says "Stopped" once it ends.
-    pub fn stop_subagent(&mut self, session: external::SessionId, cx: &mut Context<Self>) {
+    /// "Stop Subagent" (#169, #187): asks the agent to stop the subagent of the session, or stops
+    /// the turn of the native subagent, whose card says "Stopped" once it ends.
+    pub fn stop_subagent(&mut self, key: SubagentKey, cx: &mut Context<Self>) {
         let runtime = self.host.runtime().clone();
         let parent = self.thread;
+        let idle = if matches!(&key, SubagentKey::Thread(_)) {
+            "The subagent is no longer running."
+        } else {
+            SUBAGENT_NOT_RUNNING
+        };
         let stopped = self.host.spawn(async move {
-            let Some(thread) = runtime.subagent_thread(parent, session).await? else {
-                return Ok(false);
+            let thread = match key {
+                SubagentKey::Thread(thread) => thread,
+                SubagentKey::Session(session) => {
+                    let Some(thread) = runtime.subagent_thread(parent, session).await? else {
+                        return Ok(false);
+                    };
+                    thread
+                }
             };
             runtime.stop_subagent(thread).await
         });
@@ -1289,7 +1386,7 @@ impl ThreadStore {
             let stopped = stopped.await;
             this.update(cx, |this, cx| match flatten(stopped) {
                 Ok(true) => {}
-                Ok(false) => this.fail(SUBAGENT_NOT_RUNNING, cx),
+                Ok(false) => this.fail(idle, cx),
                 Err(error) => this.fail(&error, cx),
             })
             .ok();
@@ -1377,7 +1474,7 @@ impl ThreadStore {
             this.update(cx, |this, cx| {
                 this.edit = None;
                 match sent {
-                    Ok(Ok(handle)) => {
+                    Ok(Ok(Sent::Started(handle))) => {
                         let kept = this
                             .recorded
                             .iter()
@@ -1387,6 +1484,8 @@ impl ThreadStore {
                         this.live.clear();
                         this.follow(handle, edit.text, cx);
                     }
+                    // A native child waits for a slot for the edited turn (L122), "Queued".
+                    Ok(Ok(Sent::Queued(_))) => this.reload(cx),
                     Ok(Err(error)) => {
                         this.rejected.push(edit.text);
                         let stale = matches!(
@@ -1482,7 +1581,7 @@ impl ThreadStore {
                 let sent = host
                     .spawn(async move {
                         if submission.now {
-                            runtime.send_now(thread, prompt).await.map(Sent::Started)
+                            runtime.send_now(thread, prompt).await
                         } else {
                             runtime.prompt_thread(thread, prompt).await
                         }
@@ -1805,6 +1904,7 @@ impl ThreadStore {
     /// ends. With no turn followed, the live pieces give way to what was recorded.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         self.reload_highlights(cx);
+        self.reload_natives(cx);
         if self.reloading {
             self.reload_again = true;
             return;
@@ -2044,12 +2144,23 @@ impl ThreadStore {
         let mut events = host.runtime().subscribe();
         cx.spawn(async move |this, cx| {
             loop {
-                let change = match events.recv().await {
-                    Ok(event) => concerns(&event, thread),
-                    Err(RecvError::Lagged(_)) => Some(Change::All),
+                let (change, event_thread) = match events.recv().await {
+                    Ok(event) => (concerns(&event, thread), other_thread(&event)),
+                    Err(RecvError::Lagged(_)) => (Some(Change::All), None),
                     Err(RecvError::Closed) => break,
                 };
-                let Some(change) = change else { continue };
+                let Some(change) = change else {
+                    // A known native subagent of the thread changed.
+                    let child = this.update(cx, |this, cx| {
+                        if event_thread.is_some_and(|changed| this.natives.contains_key(&changed)) {
+                            this.reload_natives(cx);
+                        }
+                    });
+                    if child.is_err() {
+                        break;
+                    }
+                    continue;
+                };
                 let updated = this.update(cx, |this, cx| {
                     if matches!(change, Change::Requests | Change::Both | Change::All) {
                         this.reload_requests();
@@ -2084,6 +2195,18 @@ enum Change {
     Highlights,
     /// The projects attached to the thread (#150).
     Place,
+}
+
+/// The thread whose native subagent card may have changed.
+const fn other_thread(event: &InstanceEvent) -> Option<ThreadId> {
+    match event {
+        InstanceEvent::ThreadChanged { thread }
+        | InstanceEvent::ThreadDeleted { thread }
+        | InstanceEvent::TurnStarted { thread, .. }
+        | InstanceEvent::TurnEnded { thread, .. }
+        | InstanceEvent::StatusChanged { thread, .. } => Some(*thread),
+        _ => None,
+    }
 }
 
 fn concerns(event: &InstanceEvent, thread: ThreadId) -> Option<Change> {

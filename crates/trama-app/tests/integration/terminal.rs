@@ -263,12 +263,15 @@ fn the_terminal_takes_the_width_of_the_transcript(cx: &mut gpui::TestAppContext)
     until(cx, |cx| {
         terminal.read_with(cx, |terminal, _| terminal.info().size.columns) != 80
     });
-    let columns = terminal.read_with(cx, |terminal, _| terminal.info().size.columns);
     cx.simulate_input("stty size");
     cx.simulate_keystrokes("enter");
 
+    // On a loaded machine the layout can settle in more than one resize, so the answer is
+    // compared with the size the terminal has when the shell prints it.
     until(cx, |cx| {
-        screen(&terminal, cx).contains(&format!("12 {columns}"))
+        let size = terminal.read_with(cx, |terminal, _| terminal.info().size);
+        size.columns != 80
+            && screen(&terminal, cx).contains(&format!("{} {}", size.rows, size.columns))
     });
 }
 

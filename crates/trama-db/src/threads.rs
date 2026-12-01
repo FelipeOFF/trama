@@ -36,10 +36,35 @@ pub struct ThreadState {
     pub last_response_at: Option<Timestamp>,
     /// What kind of child thread it is, or `None` for a top-level thread (#144, L53).
     pub child_kind: Option<crate::ChildKind>,
-    /// Whether the thread has a turn: a subagent's thread without one is still queued (#169).
-    pub started: bool,
-    /// Whether its last turn was cancelled, as a subagent stopped before it returned (#169).
-    pub stopped: bool,
+    /// How far the thread's turns went, which the row of a subagent shows (#169).
+    pub progress: Progress,
+}
+
+/// How far the turns of a thread went (#169).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Progress {
+    /// No turn yet, as a subagent that has not started working, or a native subagent whose turn
+    /// waits for a slot of the limits (L104), for its first task or any later one.
+    Queued,
+    /// The last turn was cancelled, as a subagent stopped before it returned.
+    Stopped,
+    /// It has turns, and the last was not cancelled.
+    #[default]
+    Started,
+}
+
+impl Progress {
+    /// The progress of a thread whose last turn is `last`, and that waits in the queue of the
+    /// native subagents if `queued`.
+    const fn of(last: &LastTurn, queued: bool) -> Self {
+        if queued || !last.started {
+            Self::Queued
+        } else if last.stopped {
+            Self::Stopped
+        } else {
+            Self::Started
+        }
+    }
 }
 
 /// A visible thread of the instance, with its parent and its state.
@@ -71,16 +96,16 @@ const LAST_RESPONSE: &str = "(SELECT max(finished_at) FROM turns
 
 /// What the sidebar reads of the thread's last turn: the status it gives the thread, the usage
 /// limit it waits for, whether there is one and whether it was cancelled.
-struct LastTurn {
-    status: ThreadStatus,
+pub struct LastTurn {
+    pub status: ThreadStatus,
     resume_at: Option<Timestamp>,
-    started: bool,
-    stopped: bool,
+    pub started: bool,
+    pub stopped: bool,
 }
 
 impl LastTurn {
     /// The state of the thread whose last turn is `turn`, or of one with no turn yet.
-    fn of(turn: Option<&RawTurn>) -> Result<Self, DbError> {
+    pub fn of(turn: Option<&RawTurn>) -> Result<Self, DbError> {
         let Some(turn) = turn else {
             return Ok(Self {
                 status: ThreadStatus::Idle,
@@ -135,6 +160,7 @@ fn listed_threads(
     workspace: Option<WorkspaceId>,
 ) -> Result<Vec<ListedThread>, DbError> {
     let mut statuses = latest_statuses(tx, archived, workspace)?;
+    let queued = crate::subagent_queue::queued_threads(tx)?;
     let unread = UNREAD.replace("{thread}", "threads.id");
     let last_response = LAST_RESPONSE.replace("{thread}", "threads.id");
     let marks = crate::thread_marks::MARKS.replace("{thread}", "threads.id");
@@ -173,6 +199,7 @@ fn listed_threads(
             None => LastTurn::of(None)?,
         };
         let parent = parent.as_deref().map(ThreadId::from_bytes).transpose()?;
+        let waiting = queued.contains(&thread.id);
         Ok(ListedThread {
             thread,
             parent,
@@ -186,8 +213,7 @@ fn listed_threads(
                     .as_deref()
                     .map(crate::ChildKind::parse)
                     .transpose()?,
-                started: last.started,
-                stopped: last.stopped,
+                progress: Progress::of(&last, waiting),
             },
             without_project,
         })
@@ -325,7 +351,7 @@ pub fn claim_version(
 
 /// O que a thread apagada leva junto, na ordem em que as referências deixam apagar: cada statement
 /// recebe a lista das threads apagadas em `{list}`.
-const ERASED: [&str; 36] = [
+const ERASED: [&str; 38] = [
     "DELETE FROM thread_land_results WHERE thread_id IN ({list})",
     "DELETE FROM thread_attachments WHERE thread_id IN ({list})",
     "DELETE FROM thread_highlights WHERE thread_id IN ({list})",
@@ -362,6 +388,8 @@ const ERASED: [&str; 36] = [
     "DELETE FROM queued_messages WHERE thread_id IN ({list})",
     "DELETE FROM thread_metadata WHERE thread_id IN ({list})",
     "DELETE FROM thread_settings WHERE thread_id IN ({list})",
+    "DELETE FROM subagent_queue WHERE thread_id IN ({list})",
+    "DELETE FROM subagent_queue_parents WHERE parent_thread_id IN ({list})",
     "DELETE FROM thread_children WHERE thread_id IN ({list})",
     "DELETE FROM thread_forks WHERE thread_id IN ({list})",
     "DELETE FROM turns WHERE thread_id IN ({list})",
@@ -486,8 +514,10 @@ impl Db {
                     .as_deref()
                     .map(crate::ChildKind::parse)
                     .transpose()?,
-                started: last.started,
-                stopped: last.stopped,
+                progress: Progress::of(
+                    &last,
+                    crate::subagent_queue::queued_threads(tx)?.contains(&thread),
+                ),
             })
         })
     }
@@ -815,6 +845,12 @@ fn delete_family_in(
     for statement in ERASED {
         batch::execute(tx, statement, &[], &values)?;
     }
+    tx.execute(
+        "DELETE FROM subagent_queue_parents
+         WHERE NOT EXISTS (SELECT 1 FROM subagent_queue q
+                           WHERE q.parent_thread_id = subagent_queue_parents.parent_thread_id)",
+        [],
+    )?;
     if let Some(checked) = checked {
         discard_family_checkouts(tx, checked)?;
     }

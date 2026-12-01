@@ -589,6 +589,8 @@ fn send_now_from_another_process(env: &Env, thread: ThreadId) -> TurnId {
         owner: LeaseOwnerId::new(),
         model: ModelRef::new("claude-agent", "default"),
         content: common::text_blocks("Agora"),
+        environments: None,
+        skill: None,
     };
     assert_eq!(
         db.request_send_now(thread, &request, version).unwrap(),

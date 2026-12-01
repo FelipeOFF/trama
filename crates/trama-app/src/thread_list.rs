@@ -245,7 +245,7 @@ impl SubthreadFilter {
             ChildKind::Plain => Some(Self::Plain),
             ChildKind::Review => Some(Self::Reviews),
             ChildKind::Land => Some(Self::Land),
-            ChildKind::Subagent => Some(Self::Subagents),
+            ChildKind::Subagent | ChildKind::NativeSubagent => Some(Self::Subagents),
             _ => None,
         }
     }

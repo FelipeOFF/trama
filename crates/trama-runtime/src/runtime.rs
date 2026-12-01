@@ -9,9 +9,12 @@ use tokio::sync::mpsc;
 use trama_core::redaction::Source;
 use trama_core::{
     Availability, Checkout, CheckoutId, Clock, ContentBlock, LeaseOwnerId, MessageId, ModelRef,
-    ThreadId, Turn, TurnId, WorkspaceId, WorkspaceKind,
+    QueuedMessage, ThreadId, Turn, TurnId, WorkspaceId, WorkspaceKind,
 };
-use trama_db::{Db, DbError, Opened, SendNowRequest, Submitted, WorkspaceAvailability};
+use trama_db::{
+    Db, DbError, Edited, NativePrompt, NativeResume, Opened, QueuePriority, SendNow,
+    SendNowRequest, Submitted, WorkspaceAvailability,
+};
 
 use crate::TurnCancellation;
 use crate::agents::Agents;
@@ -135,6 +138,12 @@ pub struct Inner {
     /// The turns this runtime opened by itself for the agent's background commands (#175), for a
     /// view to follow.
     pub woken: crate::agent_terminals::WokenTurns,
+    /// The native subagents this runtime started (#184), which `trama run` waits for.
+    pub(crate) native_started: crate::subagents::Started,
+    /// The native subagents waiting for a slot of the limits (#186, L104).
+    pub(crate) subagent_queue: crate::subagent_queue::Queue,
+    /// Which native subagents the runtime watches (#189).
+    pub(crate) subagent_watch: crate::subagent_queue::Watch,
 }
 
 /// A [`Runtime`] that does not keep it open: its background tasks end with the last clone.
@@ -301,10 +310,17 @@ impl Runtime {
                 background_terminals: options.background_terminals,
                 subagent_stops: crate::children::SubagentStops::default(),
                 woken: crate::agent_terminals::WokenTurns::default(),
+                native_started: crate::subagents::Started::default(),
+                subagent_queue: crate::subagent_queue::Queue::default(),
+                subagent_watch: options.subagent_watch,
             }),
         };
+
         if runtime.inner.background_terminals {
             crate::agent_terminals::listen(&runtime);
+        }
+        if runtime.inner.subagent_watch == crate::subagent_queue::Watch::Instance {
+            runtime.drive_subagents();
         }
         Ok(runtime)
     }
@@ -775,6 +791,9 @@ impl Runtime {
     async fn recovered(&self, found: &Found, events: &mpsc::UnboundedSender<crate::TurnEvent>) {
         if let Some(turn) = &found.recovered {
             turn_end::expired(&self.inner, turn, events.clone()).await;
+            // A native child's turn owes its parent the report, and its prompts left wait for a
+            // slot (#189).
+            self.report_recovered(turn.clone());
         }
     }
 
@@ -915,22 +934,38 @@ impl Runtime {
         thread: ThreadId,
         prompt: Prompt,
     ) -> Result<Sent, RuntimeError> {
+        Box::pin(async {
+            let prepared = self.prepare_existing(thread, prompt, None).await?;
+            let submitted = self.submit_prepared(&prepared, None).await?;
+            self.finish_prepared(prepared, submitted).await
+        })
+        .await
+    }
+
+    pub(crate) async fn prepare_existing(
+        &self,
+        thread: ThreadId,
+        prompt: Prompt,
+        native_model: Option<(ModelRef, Prepared)>,
+    ) -> Result<PreparedPrompt, RuntimeError> {
         let found = self.find(thread, true).await?;
         let redactions = refresh_redaction(&self.inner, found.checkout).await?;
         crate::redaction::CURRENT
             .scope(
-                redactions,
-                Box::pin(self.submit_in_checkout(thread, prompt, found)),
+                redactions.clone(),
+                Box::pin(self.prepare_in_checkout(thread, prompt, found, native_model, redactions)),
             )
             .await
     }
 
-    async fn submit_in_checkout(
+    async fn prepare_in_checkout(
         &self,
         thread: ThreadId,
         prompt: Prompt,
         found: Found,
-    ) -> Result<Sent, RuntimeError> {
+        native_model: Option<(ModelRef, Prepared)>,
+        redactions: trama_core::Redactions,
+    ) -> Result<PreparedPrompt, RuntimeError> {
         let requested = prompt.model().cloned();
         let mode = prompt.checkout();
         let content = prompt.into_content();
@@ -949,9 +984,12 @@ impl Runtime {
             Box::pin(self.preflight(found.checkout, &found.place.0, &attached.environments))
                 .await?;
         notify(&events.0, &checked);
-        let (model, prepared, switched) = self
-            .prompt_model(&found, thread, requested, &events.0)
-            .await?;
+        let (model, prepared, switched) = if let Some((model, prepared)) = native_model {
+            (model, Some(prepared), Vec::new())
+        } else {
+            self.prompt_model(&found, thread, requested, &events.0)
+                .await?
+        };
         let provider = self.on_provider(&found, prepared.as_ref())?;
         let target = Target {
             thread,
@@ -970,17 +1008,72 @@ impl Runtime {
             )
             .await?;
         let content = with_notices(expanded.content, switched);
-        let submitted = self
-            .submit(
-                thread,
-                content,
-                model.clone(),
-                (cited, checked.divergences),
-                found.first,
+        Ok(PreparedPrompt {
+            thread,
+            found,
+            events,
+            content,
+            model,
+            prepared,
+            cited,
+            divergences: checked.divergences,
+            invocation: expanded.invocation,
+            named,
+            mode,
+            redactions,
+        })
+    }
+
+    pub(crate) async fn submit_prepared(
+        &self,
+        prompt: &PreparedPrompt,
+        priority: Option<QueuePriority>,
+    ) -> Result<Submitted, RuntimeError> {
+        crate::redaction::CURRENT
+            .scope(
+                prompt.redactions.clone(),
+                self.submit(
+                    prompt.thread,
+                    prompt.content.clone(),
+                    prompt.model.clone(),
+                    (prompt.cited.clone(), prompt.divergences.clone()),
+                    (prompt.found.first, priority, prompt.found.place.1.clone()),
+                    None,
+                ),
             )
-            .await?;
-        expanded.invocation.record(&self.inner, thread).await?;
-        let mut named = named;
+            .await
+    }
+
+    pub(crate) async fn finish_prepared(
+        &self,
+        prompt: PreparedPrompt,
+        submitted: Submitted,
+    ) -> Result<Sent, RuntimeError> {
+        crate::redaction::CURRENT
+            .scope(
+                prompt.redactions.clone(),
+                self.finish_in_checkout(prompt, submitted),
+            )
+            .await
+    }
+
+    async fn finish_in_checkout(
+        &self,
+        prompt: PreparedPrompt,
+        submitted: Submitted,
+    ) -> Result<Sent, RuntimeError> {
+        let PreparedPrompt {
+            thread,
+            found,
+            events,
+            model,
+            prepared,
+            invocation,
+            mut named,
+            mode,
+            ..
+        } = prompt;
+        invocation.record(&self.inner, thread).await?;
         let turn = match (submitted, found.adopted) {
             (Submitted::Started { turn, .. }, _) => *turn,
             (Submitted::Queued(_), Some(adopted)) => {
@@ -1017,12 +1110,59 @@ impl Runtime {
         thread: ThreadId,
         content: Vec<ContentBlock>,
     ) -> Result<(), RuntimeError> {
+        self.wake(thread, content, WakeReason::Background).await
+    }
+
+    pub(crate) async fn wake_with_agent_message(
+        &self,
+        sender: ThreadId,
+        recipient: ThreadId,
+        content: Vec<ContentBlock>,
+    ) -> Result<(), RuntimeError> {
+        let runtime = self.clone();
+        // Once accepted, delivery and starting the recipient must survive a cancelled sender.
+        tokio::spawn(async move {
+            runtime
+                .wake(recipient, content, WakeReason::Agent(sender))
+                .await
+        })
+        .await
+        .map_err(|_| RuntimeError::Stopped)?
+    }
+
+    pub(crate) async fn wake_with_native_report(
+        &self,
+        parent: ThreadId,
+        child_turn: TurnId,
+        content: Vec<ContentBlock>,
+    ) -> Result<(), RuntimeError> {
+        if let Err(error) = self
+            .wake(parent, content.clone(), WakeReason::Report(child_turn))
+            .await
+        {
+            self.inner
+                .db
+                .write(parent, move |db, version| {
+                    db.submit_native_report((parent, child_turn), content.clone(), None, version)
+                })
+                .await?;
+            tracing::warn!(%parent, %child_turn, %error, "queued the subthread report without waking the parent");
+        }
+        Ok(())
+    }
+
+    async fn wake(
+        &self,
+        thread: ThreadId,
+        content: Vec<ContentBlock>,
+        reason: WakeReason,
+    ) -> Result<(), RuntimeError> {
         let found = self.find(thread, true).await?;
         let redactions = refresh_redaction(&self.inner, found.checkout).await?;
         crate::redaction::CURRENT
             .scope(
                 redactions,
-                Box::pin(self.wake_in_checkout(thread, content, found)),
+                Box::pin(self.wake_in_checkout(thread, content, found, reason)),
             )
             .await
     }
@@ -1032,30 +1172,96 @@ impl Runtime {
         thread: ThreadId,
         content: Vec<ContentBlock>,
         found: Found,
+        reason: WakeReason,
     ) -> Result<(), RuntimeError> {
         let events = mpsc::unbounded_channel();
         self.recovered(&found, &events.0).await;
         let (model, prepared, switched) =
             self.prompt_model(&found, thread, None, &events.0).await?;
         let content = with_notices(content, switched);
-        let submitted = self
-            .submit(thread, content, model, (Vec::new(), Vec::new()), false)
-            .await?;
+        let submitted = if let WakeReason::Report(child_turn) = reason {
+            let submitted = self
+                .submit_waking_report(
+                    (thread, child_turn),
+                    content,
+                    model,
+                    found.place.1.as_deref(),
+                )
+                .await?;
+            let Some(submitted) = submitted else {
+                return Ok(());
+            };
+            submitted
+        } else {
+            self.submit(
+                thread,
+                content,
+                model,
+                (Vec::new(), Vec::new()),
+                (false, None, found.place.1.clone()),
+                match reason {
+                    WakeReason::Agent(sender) => Some(sender),
+                    _ => None,
+                },
+            )
+            .await?
+        };
         let turn = match (submitted, found.adopted) {
             (Submitted::Started { turn, .. }, _) => *turn,
             (Submitted::Queued(_), Some(adopted)) => adopted,
             (Submitted::Queued(_), None) => return Ok(()),
         };
         match self.ready(&turn, prepared, found.place).await {
-            Ok(prepared) => self
-                .inner
-                .woken
-                .start(thread, || self.spawn_with(turn, prepared, events)),
+            Ok(prepared) => self.inner.woken.start(thread, || {
+                if !matches!(reason, WakeReason::Background) {
+                    self.inner.native_started.add_wake(thread, turn.id);
+                }
+                self.spawn_with(turn, prepared, events)
+            }),
             Err(error) => {
-                tracing::warn!(%thread, %error, "could not run the turn with terminal notices");
+                tracing::warn!(%thread, %error, "could not run the turn from an agent notification");
             }
         }
         Ok(())
+    }
+
+    async fn submit_waking_report(
+        &self,
+        (thread, child_turn): (ThreadId, TurnId),
+        content: Vec<ContentBlock>,
+        model: ModelRef,
+        root: Option<&Path>,
+    ) -> Result<Option<Submitted>, RuntimeError> {
+        let inner = Arc::clone(&self.inner);
+        let settings_root = root.map(Path::to_path_buf);
+        let delivered = self
+            .inner
+            .db
+            .write(thread, move |db, version| {
+                let limits = match native_limits(db, &inner, thread, settings_root.as_deref())? {
+                    Ok(limits) => limits,
+                    Err(error) => return Ok(Err(error)),
+                };
+                let grandparent = limits.map(|(parent, _)| parent);
+                let report = db.submit_native_report_in_limits(
+                    (thread, child_turn),
+                    content.clone(),
+                    Some((&model, inner.owner)),
+                    version,
+                    limits,
+                )?;
+                Ok(Ok(report.map(|(submitted, deferred)| {
+                    (submitted, grandparent.filter(|_| deferred))
+                })))
+            })
+            .await??;
+        let Some((submitted, deferred)) = delivered else {
+            return Ok(None);
+        };
+        if deferred.is_some() {
+            self.drive_subagents();
+        }
+        Ok(Some(submitted))
     }
 
     /// The model of the turn a prompt opened, prepared already, or of the turn it adopted.
@@ -1083,11 +1289,11 @@ impl Runtime {
     ///
     /// O modelo é o pedido no prompt, o do último turno da thread ou o das settings (H17). Uma
     /// thread arquivada ou com o checkout indisponível recusa o prompt.
-    pub async fn send_now(
-        &self,
-        thread: ThreadId,
-        prompt: Prompt,
-    ) -> Result<TurnHandle, RuntimeError> {
+    ///
+    /// In a native child, the turn waits in the queue for a slot of the limits when it would
+    /// need one that is not free, or while the child's first task waits (L119, L122):
+    /// [`Sent::Queued`] says so, and the card and the sidebar show "Queued".
+    pub async fn send_now(&self, thread: ThreadId, prompt: Prompt) -> Result<Sent, RuntimeError> {
         let found = self.find(thread, false).await?;
         let redactions = refresh_redaction(&self.inner, found.checkout).await?;
         crate::redaction::CURRENT
@@ -1103,7 +1309,7 @@ impl Runtime {
         thread: ThreadId,
         prompt: Prompt,
         found: Found,
-    ) -> Result<TurnHandle, RuntimeError> {
+    ) -> Result<Sent, RuntimeError> {
         let requested = prompt.model().cloned();
         let mode = prompt.checkout();
         let content = prompt.into_content();
@@ -1156,23 +1362,25 @@ impl Runtime {
             owner: self.inner.owner,
             model,
             content: with_notices(expanded.content, switch.notices),
+            environments: Some(environments::prompt_environments(
+                &cited,
+                &checked.divergences,
+            )),
+            skill: expanded.invocation.into_skill(),
         });
-        let turn = loop {
-            let request = Arc::clone(&request);
-            let ready = self
-                .inner
-                .db
-                .write(thread, move |db, version| {
-                    db.request_send_now(thread, &request, version)
-                })
-                .await?;
-            if let Some(turn) = ready {
-                break turn;
+        let request_id = request.turn;
+        let sent = self
+            .await_send_now(thread, request, found.place.1.clone())
+            .await?;
+        let turn = match sent {
+            SendNow::Started(turn) => *turn,
+            // The child waits for a slot (L119, L122): its turn opens from the queue.
+            SendNow::Queued(queued) => {
+                let sent = self.left_for_slot(thread, queued);
+                self.deliver_queued_send_report(request_id).await;
+                return Ok(sent);
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
         };
-        self.record_cited(turn.id, cited, checked).await?;
-        expanded.invocation.record(&self.inner, thread).await?;
         self.first_isolation(
             &turn,
             (found.checkout, found.place.1.as_deref()),
@@ -1182,7 +1390,63 @@ impl Runtime {
         )
         .await?;
         self.sent(thread, turn.model.clone(), Some(&prepared));
-        Ok(self.spawn_with(turn, prepared, events))
+        Ok(Sent::Started(self.spawn_with(turn, prepared, events)))
+    }
+
+    /// Asks for the "Send now" until the turn under way ends and its replacement opens, or waits
+    /// in the queue for a slot (L119, L122).
+    async fn await_send_now(
+        &self,
+        thread: ThreadId,
+        request: Arc<SendNowRequest>,
+        root: Option<PathBuf>,
+    ) -> Result<SendNow, RuntimeError> {
+        loop {
+            let request = Arc::clone(&request);
+            let inner = Arc::clone(&self.inner);
+            let root = root.clone();
+            let ready = self
+                .inner
+                .db
+                .write(thread, move |db, version| {
+                    let limits = match native_limits(db, &inner, thread, root.as_deref())? {
+                        Ok(limits) => limits.map(|(_, limits)| limits),
+                        Err(error) => return Ok(Err(error)),
+                    };
+                    Ok(Ok(db.request_send_now_in_limits(
+                        thread, &request, version, limits,
+                    )?))
+                })
+                .await??;
+            if let Some(sent) = ready {
+                return Ok(sent);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// Wakes the scheduler for a prompt that waits in a native child's queue (L119, L122).
+    fn left_for_slot(&self, thread: ThreadId, queued: QueuedMessage) -> Sent {
+        self.inner
+            .events
+            .send(crate::InstanceEvent::ThreadChanged { thread });
+        self.drive_subagents();
+        Sent::Queued(queued)
+    }
+
+    async fn deliver_queued_send_report(&self, request: TurnId) {
+        match self
+            .inner
+            .db
+            .run(move |db| db.report_for_queued_send(request))
+            .await
+        {
+            Ok(Some(turn)) => self.deliver_finished_subagent(turn).await,
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(%error, "the cancelled subthread report could not be read");
+            }
+        }
     }
 
     /// Edits the person's message `message`, a prompt that opened a turn of the thread (L17): the
@@ -1195,13 +1459,14 @@ impl Runtime {
     /// [`DbError::EditWhileRunning`] (the app stops the turn first), a message that did not open a
     /// turn of the person with [`DbError::MessageNotEditable`], and a message that is gone with
     /// [`DbError::NotFound`]. The external agent's session, which saw the removed messages, gives
-    /// way to a new one.
+    /// way to a new one. In a native child with no free slot, the edited turn waits in the queue
+    /// for one (L122), and [`Sent::Queued`] says so.
     pub async fn edit_message(
         &self,
         thread: ThreadId,
         message: MessageId,
         prompt: Prompt,
-    ) -> Result<TurnHandle, RuntimeError> {
+    ) -> Result<Sent, RuntimeError> {
         let found = self.find(thread, false).await?;
         if found.open.is_some() {
             return Err(DbError::EditWhileRunning {
@@ -1224,7 +1489,7 @@ impl Runtime {
         message: MessageId,
         prompt: Prompt,
         found: Found,
-    ) -> Result<TurnHandle, RuntimeError> {
+    ) -> Result<Sent, RuntimeError> {
         let requested = prompt.model().cloned();
         let content = prompt.into_content();
         let events = mpsc::unbounded_channel();
@@ -1272,21 +1537,41 @@ impl Runtime {
             .await?;
         let content = with_notices(expanded.content, switch.notices);
         let edited = model.clone();
-        let (turn, _) = self
+        let environments = environments::prompt_environments(&cited, &checked.divergences);
+        let skill = expanded.invocation.into_skill();
+        let inner = Arc::clone(&self.inner);
+        let root = found.place.1.clone();
+        let outcome = self
             .inner
             .db
             .write(thread, move |db, version| {
-                db.edit_message(thread, message, content.clone(), edited.clone(), version)
+                let limits = match native_limits(db, &inner, thread, root.as_deref())? {
+                    Ok(limits) => limits.map(|(_, limits)| (limits, inner.owner)),
+                    Err(error) => return Ok(Err(error)),
+                };
+                Ok(Ok(db.edit_message_in_limits(
+                    thread,
+                    message,
+                    content.clone(),
+                    edited.clone(),
+                    version,
+                    (limits, Some(&environments), skill.as_ref()),
+                )?))
             })
-            .await?;
+            .await??;
         self.inner.agents.forget_session(thread);
+        let turn = match outcome {
+            Edited::Started(started) => started.0,
+            // The child waits for a slot for the edited turn (L122).
+            Edited::Queued(queued) => {
+                return Ok(self.left_for_slot(thread, queued));
+            }
+        };
         self.inner
             .events
             .send(crate::InstanceEvent::ThreadChanged { thread });
-        self.record_cited(turn.id, cited, checked).await?;
-        expanded.invocation.record(&self.inner, thread).await?;
         self.sent(thread, turn.model.clone(), Some(&prepared));
-        Ok(self.spawn_with(turn, prepared, events))
+        Ok(Sent::Started(self.spawn_with(turn, prepared, events)))
     }
 
     /// A thread que vai receber um prompt: recusa a thread arquivada ou com o checkout
@@ -1347,34 +1632,102 @@ impl Runtime {
         content: Vec<ContentBlock>,
         model: ModelRef,
         (cited, divergences): (Vec<environments::TurnEnvironment>, Vec<String>),
-        first: bool,
+        (first, priority, settings_root): (bool, Option<QueuePriority>, Option<PathBuf>),
+        sender: Option<ThreadId>,
     ) -> Result<Submitted, RuntimeError> {
-        let owner = first.then_some(self.inner.owner);
-        self.inner
+        let inner = Arc::clone(&self.inner);
+        let input = PromptWrite {
+            thread,
+            content,
+            model,
+            first,
+            sender,
+            root: settings_root.clone(),
+        };
+        let (submitted, deferred) = self
+            .inner
             .db
             .write(thread, move |db, version| {
                 if let Some(refusal) = refusal(db, thread)? {
                     return Ok(Err(refusal));
                 }
-                let submitted = db.submit_prompt_with_owner(
-                    thread,
-                    content.clone(),
-                    model.clone(),
-                    version,
-                    owner,
-                )?;
-                match &submitted {
-                    Submitted::Started { turn, .. } => {
-                        environments::record(db, turn.id, &cited, &divergences)?;
-                    }
-                    Submitted::Queued(queued) if !cited.is_empty() => {
-                        environments::record_queued(db, queued.id, &cited, &divergences)?;
-                    }
-                    Submitted::Queued(_) => {}
-                }
-                Ok(Ok(submitted))
+                let result = if let Some(priority) = priority {
+                    input
+                        .delegated(db, &inner, version, priority)?
+                        .map(|submitted| (submitted, None))
+                } else {
+                    input.interactive(db, &inner, version)?
+                };
+                let (submitted, deferred) = match result {
+                    Ok(result) => result,
+                    Err(error) => return Ok(Err(error)),
+                };
+                environments::record_submission(db, &submitted, &cited, &divergences)?;
+                Ok(Ok((submitted, deferred)))
             })
-            .await?
+            .await??;
+        if deferred.is_some() {
+            self.drive_subagents();
+        }
+        Ok(submitted)
+    }
+
+    /// Opens the turn of the prompts waiting in a native child's queue, in a slot of the limits,
+    /// and runs it here; `None` when nothing waits any more. A start that opened the turn and
+    /// could not run it says which turn it opened.
+    pub(crate) async fn resume_subagent_turn(
+        &self,
+        child: ThreadId,
+        parent: ThreadId,
+        previous: Option<TurnId>,
+        priority: QueuePriority,
+    ) -> Result<Option<TurnHandle>, (RuntimeError, Option<TurnId>)> {
+        let found = self
+            .find(child, false)
+            .await
+            .map_err(|error| (error, None))?;
+        let inner = Arc::clone(&self.inner);
+        let root = found.place.1.clone();
+        let resumed = self
+            .inner
+            .db
+            .write(child, move |db, version| {
+                let limits = match native_limits(db, &inner, child, root.as_deref())? {
+                    Ok(Some((_, limits))) => limits,
+                    Ok(None) => return Ok(Ok(NativeResume::Taken)),
+                    Err(error) => return Ok(Err(error)),
+                };
+                Ok(Ok(db.resume_queued_subagent_in_order(
+                    (child, parent),
+                    previous,
+                    (version, inner.owner),
+                    (limits, Some(priority)),
+                )?))
+            })
+            .await
+            .and_then(|resumed| resumed)
+            .map_err(|error| (error, None))?;
+        match resumed {
+            NativeResume::Started(turn) => {
+                let prepared = self
+                    .prepare_adopted(&turn, found.place)
+                    .await
+                    .map_err(|error| (error, Some(turn.id)))?;
+                Ok(Some(self.spawn(*turn, prepared)))
+            }
+            NativeResume::Full => Err((RuntimeError::SubagentSlotsFull, None)),
+            NativeResume::Taken => Ok(None),
+        }
+    }
+
+    /// The model of a native child's first task that another process queued, prepared here.
+    pub(crate) async fn prepare_model(
+        &self,
+        thread: ThreadId,
+        model: ModelRef,
+    ) -> Result<(ModelRef, Prepared), RuntimeError> {
+        let found = self.find(thread, false).await?;
+        self.prepare(found.place, Some(model), None).await
     }
 
     /// Prepara o modelo de um turno assumido com a reserva segurada: a preparação pode levar mais
@@ -1398,6 +1751,86 @@ impl Runtime {
         place: (PathBuf, Option<PathBuf>),
     ) -> Result<Prepared, RuntimeError> {
         Ok(self.prepare(place, Some(turn.model.clone()), None).await?.1)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum WakeReason {
+    Background,
+    Agent(ThreadId),
+    Report(TurnId),
+}
+
+type InteractiveSubmission = Result<(Submitted, Option<ThreadId>), RuntimeError>;
+
+struct PromptWrite {
+    thread: ThreadId,
+    content: Vec<ContentBlock>,
+    model: ModelRef,
+    first: bool,
+    sender: Option<ThreadId>,
+    root: Option<PathBuf>,
+}
+
+impl PromptWrite {
+    fn delegated(
+        &self,
+        db: &mut Db,
+        inner: &Inner,
+        version: trama_core::MutationVersion,
+        priority: QueuePriority,
+    ) -> Result<Result<Submitted, RuntimeError>, DbError> {
+        let limits = match native_limits(db, inner, self.thread, self.root.as_deref())? {
+            Ok(Some((_, limits))) => limits,
+            Ok(None) => return Ok(Err(RuntimeError::SubagentTaskTaken)),
+            Err(error) => return Ok(Err(error)),
+        };
+        let task = db.submit_native_task_in_order(
+            self.thread,
+            self.content.clone(),
+            &self.model,
+            (version, inner.owner),
+            (limits, Some(priority)),
+        )?;
+        Ok(match task {
+            trama_db::NativeTask::Submitted(submitted) => Ok(submitted),
+            trama_db::NativeTask::Taken => Err(RuntimeError::SubagentTaskTaken),
+            trama_db::NativeTask::Full => Err(RuntimeError::SubagentSlotsFull),
+        })
+    }
+
+    fn interactive(
+        &self,
+        db: &mut Db,
+        inner: &Inner,
+        version: trama_core::MutationVersion,
+    ) -> Result<InteractiveSubmission, DbError> {
+        let (parent, limits) = match native_limits(db, inner, self.thread, self.root.as_deref())? {
+            Ok(Some(found)) => found,
+            Ok(None) => {
+                let submitted = db.submit_prompt_with_owner(
+                    self.thread,
+                    self.content.clone(),
+                    self.model.clone(),
+                    version,
+                    self.first.then_some(inner.owner),
+                )?;
+                return Ok(Ok((submitted, None)));
+            }
+            Err(error) => return Ok(Err(error)),
+        };
+        let prompt = db.submit_subagent_prompt(
+            (self.thread, parent),
+            self.content.clone(),
+            &self.model,
+            (version, inner.owner),
+            (limits, self.sender),
+        )?;
+        let result = match prompt {
+            NativePrompt::Submitted(submitted) => (submitted, None),
+            NativePrompt::Deferred(prompt) => (Submitted::Queued(prompt), Some(parent)),
+        };
+        Ok(Ok(result))
     }
 }
 
@@ -1434,6 +1867,7 @@ type Channel = (
 /// A thread que vai receber um prompt: onde ela trabalha, o turno aberto dela e, se este runtime
 /// acabou de assumi-lo, o turno que a fila de um processo que parou abriu, e o turno de reserva
 /// vencida que este runtime encerrou.
+#[derive(Debug)]
 struct Found {
     /// O checkout da thread.
     checkout: CheckoutId,
@@ -1443,6 +1877,23 @@ struct Found {
     open: Option<Turn>,
     adopted: Option<Turn>,
     recovered: Option<Turn>,
+}
+
+/// A prompt with preflight and hooks complete, ready to submit once a slot is available.
+#[derive(Debug)]
+pub struct PreparedPrompt {
+    thread: ThreadId,
+    found: Found,
+    events: Channel,
+    content: Vec<ContentBlock>,
+    model: ModelRef,
+    prepared: Option<Prepared>,
+    cited: Vec<environments::TurnEnvironment>,
+    divergences: Vec<String>,
+    invocation: skill_command::Invocation,
+    named: Option<String>,
+    mode: Option<crate::CheckoutMode>,
+    redactions: trama_core::Redactions,
 }
 
 /// Where the thread works: its checkout, the root of its workspace and whether its first turn
@@ -1461,11 +1912,33 @@ fn refusal(db: &Db, id: ThreadId) -> Result<Option<RuntimeError>, DbError> {
     if thread.archived {
         return Ok(Some(RuntimeError::ThreadArchived { thread: id }));
     }
+    if db.native_child(id)?.is_some_and(|child| !child.shared)
+        && !db.isolation(id)?.is_some_and(|copy| copy.is_live())
+    {
+        return Ok(Some(RuntimeError::NotIsolated { thread: id }));
+    }
     if db.checkout_availability(thread.checkout_id)? == Availability::Unavailable {
         let root = db.checkout(thread.checkout_id)?.root;
         return Ok(Some(RuntimeError::CheckoutUnavailable { thread: id, root }));
     }
     Ok(None)
+}
+
+/// The parent of a native child and the limits its turns take a slot within (L104), read from
+/// the live settings in the write that takes the slot; `None` for any other thread. Every write
+/// that opens or queues a native child's turn reads them here.
+fn native_limits(
+    db: &Db,
+    inner: &Inner,
+    thread: ThreadId,
+    root: Option<&Path>,
+) -> Result<Result<Option<(ThreadId, trama_db::SubagentLimits)>, RuntimeError>, DbError> {
+    let Some(child) = db.native_child(thread)? else {
+        return Ok(Ok(None));
+    };
+    Ok(inner
+        .subagent_limits(root)
+        .map(|limits| Some((child.parent, limits))))
 }
 
 /// The redaction of one checkout's turns and prompts (#161): the rules of its checkout, and the
@@ -1547,22 +2020,6 @@ fn checkout_place(
     dirs.sort();
     dirs.dedup();
     Ok((dirs, db.workspace_root(record.workspace_id)?))
-}
-
-impl Runtime {
-    /// Grava os ambientes que o prompt que abriu o turno citou, com as divergências da
-    /// conferência, antes de o turno rodar.
-    async fn record_cited(
-        &self,
-        turn: TurnId,
-        cited: Vec<environments::TurnEnvironment>,
-        checked: environments::Preflight,
-    ) -> Result<(), RuntimeError> {
-        self.inner
-            .db
-            .run(move |db| environments::record(db, turn, &cited, &checked.divergences))
-            .await
-    }
 }
 
 /// Os avisos da conferência dos ambientes do turno, como eventos dele.

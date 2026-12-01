@@ -62,6 +62,18 @@ fn the_upgrade_counts_the_threads_that_exist_as_read() {
          DROP TABLE no_project_workspaces;
          DROP TABLE thread_attachments; DROP TABLE thread_highlights; DROP TABLE inbox_notifications; DROP TABLE thread_tags; DROP TABLE tags; DROP TABLE thread_marks;
          DROP TABLE thread_reads;
+         ALTER TABLE turns DROP COLUMN native_report_pending;
+         ALTER TABLE turns DROP COLUMN native_stop_by_agent;
+         ALTER TABLE queued_messages DROP COLUMN native_report_pending;
+         ALTER TABLE turns DROP COLUMN native_start_failed;
+         DROP TABLE subagent_queue_parents;
+         DROP TABLE subagent_queue;
+         ALTER TABLE send_now_requests DROP COLUMN queued_id;
+         ALTER TABLE send_now_requests DROP COLUMN prompt_environments;
+         ALTER TABLE send_now_requests DROP COLUMN prompt_skill;
+         ALTER TABLE queued_messages DROP COLUMN skill_invocation;
+         ALTER TABLE queued_messages DROP COLUMN native_edit;
+         DROP TABLE subagent_queued_sends;
          DELETE FROM schema_migrations WHERE version > 35;
          PRAGMA user_version = 35;",
     )

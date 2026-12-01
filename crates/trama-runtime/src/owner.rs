@@ -72,6 +72,8 @@ pub async fn run(
     let mut current = (turn.thread_id, turn.id);
     let first = turn.id;
     let outcome = turns(runtime, turn, prepared, cancel, events, &mut current).await;
+    ended.inner.native_started.finish(current.0);
+    ended.inner.native_started.finish_wake(first);
     // The last turn ends here, with its outcome or with the error that stopped it.
     crate::instance_events::turn_ended(&ended.inner, current.0, current.1).await;
     if let Ok(outcome) = &outcome {
@@ -82,6 +84,9 @@ pub async fn run(
         .as_ref()
         .is_ok_and(|outcome| outcome.turn.state != trama_core::TurnState::Cancelled);
     ended.inner.terminals.turn_finished(current.0, first, wake);
+    // The prompts a native child's turn left wait for a slot in the queue, which this runtime
+    // claims (#189).
+    ended.drive_subagents();
     outcome
 }
 
@@ -123,6 +128,7 @@ async fn turns(
                                 provider_turn::TurnStart {
                                     settings: settings.clone(),
                                     environments,
+                                    runtime: Some(runtime.downgrade()),
                                 },
                                 stop,
                                 events.clone(),
@@ -146,6 +152,7 @@ async fn turns(
                 }),
             )
             .await?;
+        crate::subagents::turn_ended(&runtime, &outcome.turn).await;
         let Some(next) = queued_turn(&inner, &outcome.turn).await? else {
             return Ok(outcome);
         };

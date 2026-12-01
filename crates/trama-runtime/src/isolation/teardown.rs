@@ -163,7 +163,7 @@ pub async fn sync_copies(inner: &Inner, thread: ThreadId) -> Vec<SyncWarning> {
     let synced = inner
         .db
         .run(move |db| {
-            let isolation = db.isolation(thread)?;
+            let isolation = db.working_isolation(thread)?;
             Ok(sync_in(db, isolation.as_slice()))
         })
         .await;

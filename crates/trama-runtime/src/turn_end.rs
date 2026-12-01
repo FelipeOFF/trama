@@ -55,9 +55,14 @@ pub async fn thread_hooks(
     let settings = inner.live_settings(workspace_root)?;
     let warned = hooks::Warned::default();
     let cancel = CancellationToken::new();
+    let parent = inner
+        .db
+        .run(move |db| Ok(db.native_child(thread)?.map(|child| child.parent)))
+        .await?;
     let check = Check {
         inner,
         thread,
+        parent,
         root: &root,
         events: &events,
         cancel: &cancel,
@@ -78,7 +83,8 @@ pub async fn thread_hooks(
         tracing::debug!(%problem, "hook left out outside the turn");
     }
     let mcp = hook_mcp(inner, thread, &root, &list.catalog, &settings).await;
-    let hooks = Hooks::new(inner, Arc::new(list.catalog), thread, root, events, warned);
+    let hooks = Hooks::new(inner, Arc::new(list.catalog), thread, root, events, warned)
+        .map(|hooks| hooks.in_child_of(parent));
     Ok(ThreadHooks {
         hooks: match (hooks, mcp) {
             (Some(hooks), Some(mcp)) => Some(hooks.with_mcp(mcp)),

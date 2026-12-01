@@ -128,7 +128,11 @@ async fn a_tool_call_runs_and_the_next_round_sends_the_result_until_the_model_st
             "terminal",
             "trama_settings",
             "skill",
-            "merge_checkout"
+            "merge_checkout",
+            "send_agent_message",
+            "spawn_subthread",
+            "list_subagent_models",
+            "stop_subthread"
         ]
     );
     assert_eq!(
@@ -634,6 +638,8 @@ async fn send_now_waits_for_running_tools_and_gives_the_next_turn_their_cancella
             .await
             .unwrap()
             .unwrap()
+            .unwrap()
+            .started()
             .unwrap();
         finish(now).await;
         let (_, cancelled) = finish(old).await;

@@ -14,6 +14,7 @@ use trama_core::{
 use crate::compactions::{self, load_compactions};
 use crate::content::{self, Evolved};
 use crate::leases::{UNCLAIMED_LEASE, after, pass_lease, write_lease};
+use crate::native_subagents::{expect_native_report, native_stop, queue_native_follow_up};
 use crate::queue::{decode_queue, enqueue, read_queue, take_queue};
 use crate::stored::{non_negative, parse, saturated, unknown};
 use crate::threads::{claim_version, load_thread};
@@ -470,6 +471,35 @@ pub enum TurnReply {
     },
 }
 
+pub fn submit_in(
+    tx: &Transaction<'_>,
+    thread: ThreadId,
+    content: Vec<ContentBlock>,
+    model: &ModelRef,
+    expected: MutationVersion,
+    owner: Option<LeaseOwnerId>,
+    now: Timestamp,
+) -> Result<Submitted, DbError> {
+    let current = load_thread(tx, thread)?;
+    ensure_accepts_prompt(tx, &current)?;
+    let has_open_turn = open_turn_id(tx, thread)?.is_some();
+    claim_version(tx, thread, expected, now)?;
+    if has_open_turn {
+        return Ok(Submitted::Queued(enqueue(tx, thread, &content, now)?));
+    }
+    let (turn, mut messages) = open_turn_after_queue(tx, thread, model, content, now)?;
+    if let Some(owner) = owner {
+        write_lease(tx, turn.id, owner, after(now, UNCLAIMED_LEASE))?;
+    }
+    let message = messages
+        .pop()
+        .ok_or_else(|| unknown("messages", "o prompt não gerou mensagem"))?;
+    Ok(Submitted::Started {
+        turn: Box::new(turn),
+        message: Box::new(message),
+    })
+}
+
 impl Db {
     /// A resposta sem os segredos do conjunto de redação.
     /// O estado com a mensagem de uma falha redigida: a do provider pode citar o que o request
@@ -610,6 +640,14 @@ impl Submitted {
     }
 }
 
+pub fn has_turns(tx: &Transaction<'_>, thread: ThreadId) -> Result<bool, DbError> {
+    Ok(tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM turns WHERE thread_id = ?1)",
+        [thread.as_bytes()],
+        |row| row.get(0),
+    )?)
+}
+
 /// Abre um turno `pending` na thread, com uma mensagem `user` para cada conteúdo, em ordem.
 pub fn open_turn_with(
     tx: &Transaction<'_>,
@@ -668,9 +706,20 @@ pub fn open_turn_after_queue(
     content: Vec<ContentBlock>,
     now: Timestamp,
 ) -> Result<(Turn, Vec<Message>), DbError> {
-    let mut contents = take_queue(tx, thread)?;
+    let cited = crate::turn_environments::queued_environments(tx, thread)?;
+    let crate::queue::QueueContents {
+        mut contents,
+        report,
+        skills,
+    } = take_queue(tx, thread)?;
     contents.push(content);
-    open_turn_with(tx, thread, model, &contents, now)
+    let opened = open_turn_with(tx, thread, model, &contents, now)?;
+    crate::skill_invocations::record_invocations(tx, &opened.0, &skills, now)?;
+    crate::turn_environments::record_queued_in(tx, opened.0.id, cited.as_ref())?;
+    if report {
+        expect_native_report(tx, opened.0.id)?;
+    }
+    Ok(opened)
 }
 
 /// Leva o turno a `next` dentro da transação: confere a transição, sobe a `mutation_version`,
@@ -686,12 +735,7 @@ pub fn advance_in(
     now: Timestamp,
 ) -> Result<Turn, DbError> {
     let current = load_turn(tx, turn)?;
-    let sending_now = next.is_final() && crate::send_now::requested(tx, turn)?;
-    let next = if sending_now {
-        &TurnState::Cancelled
-    } else {
-        next
-    };
+    let (next, sending_now) = state_after_stop(tx, turn, next)?;
     current.state.check_transition(next)?;
     claim_version(tx, current.thread_id, expected, now)?;
     set_turn_state(tx, turn, next, usage, now)?;
@@ -706,19 +750,48 @@ pub fn advance_in(
     load_turn(tx, turn)
 }
 
+fn state_after_stop<'a>(
+    tx: &Transaction<'_>,
+    turn: TurnId,
+    next: &'a TurnState,
+) -> Result<(&'a TurnState, bool), DbError> {
+    if next.is_open() {
+        return Ok((next, false));
+    }
+    let sending_now = crate::send_now::requested(tx, turn)?;
+    let cancelled = sending_now || native_stop(tx, turn)?.is_some();
+    Ok((
+        if cancelled {
+            &TurnState::Cancelled
+        } else {
+            next
+        },
+        sending_now,
+    ))
+}
+
 /// D30: numa thread que recusa prompt, a fila fica guardada para o próximo envio. O turno que a
 /// fila abre fica com os ambientes que as mensagens dela citavam.
 fn open_queued_turn(tx: &Transaction<'_>, ended: &Turn, now: Timestamp) -> Result<(), DbError> {
     if prompt_refusal(tx, &load_thread(tx, ended.thread_id)?)?.is_some() {
         return Ok(());
     }
+    if queue_native_follow_up(tx, ended, now)? {
+        return Ok(());
+    }
     let cited = crate::turn_environments::queued_environments(tx, ended.thread_id)?;
-    let queue = take_queue(tx, ended.thread_id)?;
-    if !queue.is_empty() {
-        let (opened, _) = open_turn_with(tx, ended.thread_id, &ended.model, &queue, now)?;
-        if let Some(cited) = cited {
-            crate::turn_environments::record_queued_in(tx, opened.id, &cited)?;
+    let crate::queue::QueueContents {
+        contents,
+        report,
+        skills,
+    } = take_queue(tx, ended.thread_id)?;
+    if !contents.is_empty() {
+        let (opened, _) = open_turn_with(tx, ended.thread_id, &ended.model, &contents, now)?;
+        crate::skill_invocations::record_invocations(tx, &opened, &skills, now)?;
+        if report {
+            expect_native_report(tx, opened.id)?;
         }
+        crate::turn_environments::record_queued_in(tx, opened.id, cited.as_ref())?;
         pass_lease(tx, ended.id, opened.id, now)?;
     }
     Ok(())
@@ -826,27 +899,7 @@ impl Db {
         owner: Option<LeaseOwnerId>,
     ) -> Result<Submitted, DbError> {
         let content = self.redacted(content);
-        self.write(|tx, clock| {
-            let now = clock.now();
-            let current = load_thread(tx, thread)?;
-            ensure_accepts_prompt(tx, &current)?;
-            let has_open_turn = open_turn_id(tx, thread)?.is_some();
-            claim_version(tx, thread, expected, now)?;
-            if has_open_turn {
-                return Ok(Submitted::Queued(enqueue(tx, thread, &content, now)?));
-            }
-            let (turn, mut messages) = open_turn_after_queue(tx, thread, &model, content, now)?;
-            if let Some(owner) = owner {
-                write_lease(tx, turn.id, owner, after(now, UNCLAIMED_LEASE))?;
-            }
-            let message = messages
-                .pop()
-                .ok_or_else(|| unknown("messages", "o prompt não gerou mensagem"))?;
-            Ok(Submitted::Started {
-                turn: Box::new(turn),
-                message: Box::new(message),
-            })
-        })
+        self.write(|tx, clock| submit_in(tx, thread, content, &model, expected, owner, clock.now()))
     }
 
     /// Leva o turno a outro estado, se a transição for permitida, e grava o uso de tokens.

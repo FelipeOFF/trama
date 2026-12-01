@@ -544,8 +544,9 @@ async fn a_remote_path_that_leaves_the_remote_checkout_fails_like_a_local_one() 
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_remote_terminal_runs_there_without_sandbox_and_the_turn_warns_once() {
+    // The cap has room for `pwd` and `echo` on a loaded machine; only `sleep 30` reaches it.
     let scene = Scene::with(
-        |_| json!({ "sandbox": { "enabled": true }, "terminal": { "max_timeout_ms": 300 } }),
+        |_| json!({ "sandbox": { "enabled": true }, "terminal": { "max_timeout_ms": 5_000 } }),
     )
     .await;
 
@@ -567,7 +568,7 @@ async fn the_remote_terminal_runs_there_without_sandbox_and_the_turn_warns_once(
         .await;
 
     let long = ran.answer("long").0;
-    assert!(long.contains("timed out after 300 ms"), "{long}");
+    assert!(long.contains("timed out after 5000 ms"), "{long}");
     assert!(ran.ok("again").contains("de novo"), "{}", ran.ok("again"));
     let pwd = ran.ok("pwd");
     assert!(pwd.contains(&scene.remote().display().to_string()), "{pwd}");

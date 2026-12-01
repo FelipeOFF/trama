@@ -174,13 +174,14 @@ impl Call {
         };
         let inner = &self.runtime.inner;
         let thread = self.thread;
-        let (turn, place, checkout) = inner
+        let (turn, place, checkout, parent) = inner
             .db
             .run(move |db| {
                 Ok((
                     db.open_turn(thread)?,
                     crate::system_prompt::place(db, thread)?,
                     db.thread(thread)?.checkout_id,
+                    db.native_child(thread)?.map(|child| child.parent),
                 ))
             })
             .await?;
@@ -217,7 +218,8 @@ impl Call {
             },
             settings: None,
             skills: None,
-            hooks: hooks(inner, &settings, thread, &place.root),
+            hooks: hooks(inner, &settings, thread, &place.root)
+                .map(|hooks| hooks.in_child_of(parent)),
             redactions: redactions.clone(),
             environments: Arc::new(environments),
             machine: None,

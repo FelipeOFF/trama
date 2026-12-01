@@ -383,6 +383,8 @@ async fn send_now_cancels_the_open_turn_keeping_its_partial_and_opens_one_with_t
     let now = other
         .send_now(thread, Prompt::text("Pare e faça isto"))
         .await
+        .unwrap()
+        .started()
         .unwrap();
     let (_, outcome) = finish(now).await;
     let (_, cancelled) = finish(first).await;
@@ -440,6 +442,8 @@ async fn send_now_on_an_idle_thread_opens_the_turn_with_the_message() {
         .runtime
         .send_now(thread, Prompt::text("De novo"))
         .await
+        .unwrap()
+        .started()
         .unwrap();
     let (_, outcome) = finish(now).await;
 
@@ -611,6 +615,8 @@ async fn send_now_in_the_same_runtime_does_not_give_its_turn_to_the_previous_han
         .runtime
         .send_now(thread, Prompt::text("Agora"))
         .await
+        .unwrap()
+        .started()
         .unwrap();
     next(&mut now).await;
 
@@ -654,7 +660,12 @@ async fn send_now_keeps_the_partial_that_has_not_reached_the_database_yet() {
     assert!(reply(&env.other_connection().load_transcript(thread).unwrap()).is_none());
     let other = env.other_runtime(&server, |options| options).await;
 
-    let now = other.send_now(thread, Prompt::text("Agora")).await.unwrap();
+    let now = other
+        .send_now(thread, Prompt::text("Agora"))
+        .await
+        .unwrap()
+        .started()
+        .unwrap();
     finish(now).await;
     let (_, cancelled) = finish(first).await;
 

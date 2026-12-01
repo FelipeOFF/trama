@@ -196,6 +196,8 @@ fn the_open_thread_shows_the_cli_queue_and_follows_a_replacement(cx: &mut TestAp
     let next = env
         .tokio
         .block_on(replacement.send_now(thread, Prompt::text("Replace it")))
+        .unwrap()
+        .started()
         .unwrap();
 
     until(cx, |cx| {

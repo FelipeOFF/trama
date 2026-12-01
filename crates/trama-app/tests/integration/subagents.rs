@@ -11,7 +11,7 @@ use serde_json::json;
 use trama_app::thread_store::{
     SUBAGENT_CANT_CONTINUE, SUBAGENT_CANT_FORK, SUBAGENT_CANT_REVERT, SUBAGENT_NOT_RUNNING,
 };
-use trama_app::transcript::{SubagentState, card_state};
+use trama_app::transcript::{SubagentKey, SubagentState, card_state};
 use trama_app::{ThreadView, TramaWindow};
 use trama_core::external::{
     ExternalBlock, ExternalContent, ExternalMessage, MessageKind, SessionId, SessionMessage,
@@ -459,8 +459,8 @@ fn the_bottom_bar_lists_the_subagents_of_the_thread(cx: &mut TestAppContext) {
     });
     // No turn of the app runs the subagent that finished: "Stop Subagent" says so.
     store.update(cx, |store, cx| {
-        store.stop_subagent(SessionId::new("done-1"), cx);
-        store.open_subagent(SessionId::new("unknown"), cx);
+        store.stop_subagent(SubagentKey::Session(SessionId::new("done-1")), cx);
+        store.open_subagent(SubagentKey::Session(SessionId::new("unknown")), cx);
     });
     until(cx, |cx| {
         store.read_with(cx, |store, _| store.error() == Some(SUBAGENT_NOT_RUNNING))

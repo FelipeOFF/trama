@@ -620,7 +620,19 @@ impl Runtime {
     /// the turn of this process that runs it. The subagent's session goes on, and its parent may
     /// put it to work again. Whether a running turn took the request: none does for a thread that
     /// is not a subagent's, or when no turn of its parent runs here.
+    ///
+    /// A native subagent stops cooperatively across runtimes, even while queued for its first
+    /// slot. Its parent receives the report with `status="cancelled"` (#187, L101).
     pub async fn stop_subagent(&self, thread: ThreadId) -> Result<bool, RuntimeError> {
+        if self
+            .inner
+            .db
+            .run(move |db| db.native_child(thread))
+            .await?
+            .is_some()
+        {
+            return self.stop_native_subagent(thread, false).await;
+        }
         let Some(reply) = self.inner.subagent_stops.send(thread) else {
             return Ok(false);
         };

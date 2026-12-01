@@ -76,6 +76,7 @@ pub const fn halts(event: HookEvent) -> bool {
     !matches!(
         event,
         HookEvent::Notification
+            | HookEvent::SubagentStart
             | HookEvent::MessageDisplay
             | HookEvent::ConfigChange
             | HookEvent::PreCompact

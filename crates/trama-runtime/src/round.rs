@@ -86,6 +86,10 @@ pub struct TurnContext {
     pub external_edits: Arc<crate::external_edits::ExternalEdits>,
     /// Whether the person was told that the model does not read the turn's images (L40).
     pub images_noticed: AtomicBool,
+    /// The subagent tools the turn started with (L108, L112), which it keeps for the whole turn.
+    pub subagents: crate::subagents::TurnSubagents,
+    /// The runtime that runs the turn, which `spawn_subthread` starts a child in (#184).
+    pub runtime: Option<crate::runtime::WeakRuntime>,
 }
 
 impl TurnContext {
@@ -131,6 +135,7 @@ impl TurnContext {
                 thread: self.turn.thread_id,
                 events: self.events.clone(),
                 settings_root: self.settings_root.clone(),
+                runtime: self.runtime.clone(),
             }),
             external_edits: Some(Arc::clone(&self.external_edits)),
         }
@@ -154,7 +159,12 @@ impl TurnContext {
             self.events.clone(),
             Arc::clone(&self.hook_warnings),
         )
-        .map(|hooks| hooks.with_mcp(self.mcp.clone()).with_model(&model))
+        .map(|hooks| {
+            hooks
+                .with_mcp(self.mcp.clone())
+                .with_model(&model)
+                .in_child_of(self.subagents.parent())
+        })
     }
 
     /// A rodada em curso no registro de uso.

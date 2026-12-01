@@ -20,9 +20,9 @@ pub const STOPPED_BEFORE_RESULT: &str = "The delegated task was stopped before i
 /// How far left of the title the guide runs: under the middle of the parent's chevron.
 const GUIDE_OFFSET: f32 = 28.;
 
-/// Whether the row is a subagent's.
+/// Whether the row is a subagent's, of the external agent or a native one (#184).
 pub(super) fn is_subagent(row: &ThreadRow) -> bool {
-    row.kind == Some(ChildKind::Subagent)
+    row.kind.is_some_and(ChildKind::is_subagent)
 }
 
 /// What a subagent's row shows before its title: the guide down from a parent it sits below, and

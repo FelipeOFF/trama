@@ -24,6 +24,102 @@
       "default": true,
       "description": "Num limite de uso com horário de volta, o turno espera em `waiting` e retoma no horário. Desligada, o turno termina `failed` com o horário da volta."
     },
+    "subagents": {
+      "type": ["object", "null"],
+      "x-scope": "instance_and_workspace",
+      "additionalProperties": false,
+      "description": "Os subagentes nativos do agente do Trama (#170): as threads filhas que o turno de provider abre com a tool `spawn_subthread`, como a seção Subagents da referência.",
+      "properties": {
+        "allow_parent_model_override": {
+          "type": ["boolean", "null"],
+          "default": true,
+          "description": "Deixa o agente da mãe escolher o modelo do subagente pelo parâmetro `model` do `spawn_subthread`, como o \"Allow the parent agent to choose a different model than the profile specifies.\" da referência. O modelo do subagente sai, nesta ordem: do `model` pedido, se esta setting deixar; do `overrides.<provider>` do perfil para o provider da mãe; do `model` do perfil; e, por fim, do modelo da mãe. Desligada, o `model` pedido é ignorado. Um modelo pedido que o provider não lista recusa o spawn com \"the requested subagent model is unavailable\", e um modelo do perfil, com \"subagent model `<provider/model-id>` is unavailable\". O `[effort=<level>]` do seletor, ou o `thinking` do perfil, precisa ser um dos níveis que o modelo aceita. Vale no próximo spawn."
+        },
+        "delegation": {
+          "enum": ["never", "on_request", "automatic", null],
+          "default": "automatic",
+          "description": "Quão pronto o agente entrega trabalho a subagentes, como o \"Delegation\" da referência. `never` tira as tools `spawn_subthread`, `list_subagent_models` e `stop_subthread` dos turnos. `on_request` mostra a tool e põe no prompt de sistema \"Use subagent tools only when the user's current request explicitly asks for delegation. Otherwise, complete the work yourself.\". `automatic` mostra a tool e põe \"You may use subagents proactively when delegation would help; an explicit user request is not required.\". O `trama run` que roda sozinho espera os subagentes que abriu, e o turno que o relatório deles abre na mãe, antes de sair. Vale no próximo turno; um turno que já começou e vê a delegação em `never` recusa o spawn com \"subagent delegation changed during this turn; retry the request in a new turn\"."
+        },
+        "max_per_thread": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "maximum": 4294967295,
+          "default": 4,
+          "description": "Quantos subagentes de uma mesma thread rodam ao mesmo tempo, sem contar a mãe, como o \"Max Agents Per Thread\" da referência. Conta só os subagentes com turno rodando, não os que existem: um subagente que já entregou o relatório não ocupa vaga. Acima do limite, o subagente novo não falha: espera numa fila, com o status \"Queued\" no cartão e na sidebar, e as vagas giram entre as mães. 0 pausa: o `spawn_subthread` recusa com \"subagent spawning is paused by the concurrency settings\", e os que esperam ficam na fila. Vale na hora: uma vaga nova admite a fila."
+        },
+        "max_total": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "maximum": 4294967295,
+          "x-scope": "instance",
+          "default": 8,
+          "description": "Quantos subagentes rodam ao mesmo tempo na instância inteira, como o \"Max Agents Overall\" da referência, que conta por processo. O Trama conta pelos turnos vivos no banco, então o app e cada `trama run` dividem as vagas; o turno de um processo que caiu sai da conta quando a reserva dele vence. Conta só os subagentes com turno rodando. Acima do limite, o subagente novo espera na fila, com o status \"Queued\". 0 pausa: o `spawn_subthread` recusa com \"subagent spawning is paused by the concurrency settings\". Vale na hora: uma vaga nova admite a fila."
+        },
+        "profiles": {
+          "type": ["object", "null"],
+          "x-key": "id",
+          "propertyNames": {
+            "pattern": "^[a-z0-9][a-z0-9_-]*$",
+            "x-form": "letras minúsculas ASCII, dígitos, `-` e `_`, começando por letra ou dígito"
+          },
+          "default": {},
+          "description": "Os perfis dos subagentes, pelo id, como os da referência. Os embutidos são `worker` (todas as tools, cópia isolada do checkout, o padrão), `scout` (terminal e web, sem as tools de edição nem as de spawn, no checkout vivo da mãe) e `reviewer` (terminal e web, sem as tools de edição, cópia isolada). Uma entrada com o id de um embutido ajusta o embutido; um id novo cria um perfil próprio, com as tools do `worker`, que pode criar filhas. Cabem até 10 perfis, contando os três embutidos. As tools de uma filha ficam as do perfil com que ela nasceu, e o `spawn_subthread` lista os perfis, com a descrição de cada um, no próximo turno da mãe. Um perfil que não vale faz o spawn recusar com o motivo, e o `trama settings check` aponta a chave e o arquivo.",
+          "additionalProperties": {
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "description": "Um perfil: um embutido ajustado ou um perfil próprio.",
+            "properties": {
+              "name": {
+                "type": ["string", "null"],
+                "description": "O nome para mostrar: uma linha, sem caracteres de controle, não vazio, até 64 bytes em UTF-8. Sem ele, vale o nome do embutido ou o id."
+              },
+              "description": {
+                "type": ["string", "null"],
+                "description": "Quando delegar a este perfil, o texto que a mãe vê no catálogo do `spawn_subthread`. Obrigatória num perfil próprio, que sem ela recusa com \"custom profile `<id>` needs a `description`\"; não vazia, até 1.000 bytes em UTF-8."
+              },
+              "checkout": {
+                "enum": ["isolated", "shared", null],
+                "description": "Onde a filha trabalha: `isolated`, numa cópia isolada do checkout de onde a mãe trabalha, cujas mudanças voltam à mãe só pelo `merge_checkout`; ou `shared`, no checkout vivo da mãe, sem cópia. Sem ele, vale o do embutido (`shared` no `scout`, `isolated` no `worker` e no `reviewer`) ou `isolated` num perfil próprio. Vale para as filhas criadas depois; uma filha guarda o checkout com que nasceu."
+              },
+              "prompt": {
+                "type": ["string", "null"],
+                "description": "Instruções que a filha recebe depois do prompt de sistema de base, numa seção `## Subagent profile`. Não vazio, até 64 KiB."
+              },
+              "model": {
+                "type": ["string", "null"],
+                "pattern": "^[^/\\s\\[\\]]+/[^\\[\\]]+$",
+                "x-form": "`provider/model-id`, sem `[effort=…]`",
+                "description": "O modelo fixo do perfil, `provider/model-id`, que vale quando a mãe não pede um e o perfil não tem um `overrides` para o provider dela. Sem ele, a filha usa o modelo da mãe."
+              },
+              "thinking": {
+                "enum": ["minimal", "low", "medium", "high", "xhigh", "max", null],
+                "description": "O esforço do `model` do perfil, que precisa ser um dos níveis que o modelo aceita. Exige `model`: sem ele, o perfil recusa com \"`thinking` requires a `model`\". Sem ele, vale o padrão do provider."
+              },
+              "overrides": {
+                "type": ["object", "null"],
+                "x-key": "provider",
+                "description": "O modelo do perfil quando a mãe roda no provider da chave, antes do `model` do perfil.",
+                "additionalProperties": {
+                  "type": ["object", "null"],
+                  "additionalProperties": false,
+                  "description": "O modelo deste provider.",
+                  "properties": {
+                    "model": {
+                      "type": ["string", "null"],
+                      "description": "O id do modelo no provider da chave, sem o provider."
+                    },
+                    "thinking": {
+                      "enum": ["minimal", "low", "medium", "high", "xhigh", "max", null],
+                      "description": "O esforço deste modelo, um dos níveis que ele aceita; sem ele, vale o padrão do provider."
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "sandbox": {
       "type": ["object", "null"],
       "x-scope": "instance_and_workspace",
@@ -238,7 +334,7 @@
       "x-scope": "instance_and_workspace",
       "additionalProperties": false,
       "x-unknown": "block",
-      "description": "Os hooks, no schema do Claude Code e com os nomes dele em camelCase: cada evento leva uma lista de grupos `{matcher, hooks}`, e cada hook do grupo roda quando o matcher casa. Os hooks da instância, os do workspace e os dos arquivos do Claude Code se somam, em vez de uma fonte sobrescrever a outra, e um hook repetido entre elas roda uma vez. Só rodam nos turnos de provider. A seção Hooks de docs/settings.md descreve o contrato.",
+      "description": "Os hooks, no schema do Claude Code e com os nomes dele em camelCase: cada evento leva uma lista de grupos `{matcher, hooks}`, e cada hook do grupo roda quando o matcher casa. Os hooks da instância, os do workspace e os dos arquivos do Claude Code se somam, em vez de uma fonte sobrescrever a outra, e um hook repetido entre elas roda uma vez. Numa filha nativa, os hooks recebem o `session_id` e o `transcript_path` da filha e o id da mãe em `trama_parent_session_id`. A seção Hooks de docs/settings.md descreve o contrato.",
       "properties": {
         "PreToolUse": {
           "$ref": "#/$defs/hook_event",
@@ -270,7 +366,7 @@
         },
         "SessionStart": {
           "$ref": "#/$defs/hook_event",
-          "description": "Quando o processo começa a executar uma thread num turno de provider, uma vez por thread em cada processo, com o `source`, que o matcher casa (`startup` no primeiro turno da thread e `resume` nos outros), e o `model`; e depois de cada compactação da thread, com `compact`. O `additionalContext` e o texto puro com exit 0 entram numa mensagem `user` que o request seguinte leva: no começo do turno, logo depois do marcador da compactação ou, na compactação nativa, no começo da rodada seguinte. O contexto de um hook em segundo plano que a thread já tem não entra de novo. Numa thread de agente externo, os hooks são do agente."
+          "description": "Quando o processo começa a executar uma thread num turno de provider, uma vez por thread em cada processo, com o `source`, que o matcher casa (`startup` no primeiro turno da thread e `resume` nos outros), e o `model`; e depois de cada compactação da thread, com `compact`. O `additionalContext` e o texto puro com exit 0 entram numa mensagem `user` que o request seguinte leva: no começo do turno, logo depois do marcador da compactação ou, na compactação nativa, no começo da rodada seguinte. O contexto de um hook em segundo plano que a thread já tem não entra de novo. Uma filha nativa também dispara, como sessão própria, com o contexto antes do contexto do `SubagentStart`. Numa thread de agente externo, os hooks são do agente."
         },
         "SessionEnd": {
           "$ref": "#/$defs/hook_event",
@@ -278,7 +374,7 @@
         },
         "Stop": {
           "$ref": "#/$defs/hook_event",
-          "description": "Antes de fechar um turno de provider `completed` sem `max_tokens`, com `stop_hook_active` e `last_assistant_message`. Um bloqueio continua o turno com o motivo numa mensagem `user`, e um `additionalContext` também, como lembrete, até `max_stop_hook_continuations` vezes seguidas. Um turno que o freio de repetição ou um hook já parou fecha mesmo com o bloqueio. Um turno cancelado não dispara."
+          "description": "Antes de fechar um turno de provider `completed` sem `max_tokens`, com `stop_hook_active` e `last_assistant_message`. Um bloqueio continua o turno com o motivo numa mensagem `user`, e um `additionalContext` também, como lembrete, até `max_stop_hook_continuations` vezes seguidas. Um turno que o freio de repetição ou um hook já parou fecha mesmo com o bloqueio. Um turno cancelado não dispara. Numa filha nativa, o `SubagentStop` dispara no lugar dele."
         },
         "StopFailure": {
           "$ref": "#/$defs/hook_event",
@@ -286,11 +382,11 @@
         },
         "SubagentStart": {
           "$ref": "#/$defs/hook_event",
-          "description": "Aceito e sem disparar: o turno de provider não abre subagente."
+          "description": "A cada turno novo de provider de uma filha nativa criada pelo `spawn_subthread`, venha ele da mãe, de um `send_agent_message` ou da pessoa, depois do `SessionStart` da filha, com o `agent_id`, o id da filha, e o `agent_type`, o id do perfil dela, como `worker`, que o matcher casa. O `additionalContext` entra numa mensagem `user` antes do prompt do turno se o contexto da filha ainda não tem esse lembrete. Não bloqueia: o exit 2 só avisa a pessoa. A filha de um agente externo não dispara, porque quem roda os hooks dela é o agente."
         },
         "SubagentStop": {
           "$ref": "#/$defs/hook_event",
-          "description": "Aceito e sem disparar: o turno de provider não abre subagente."
+          "description": "No lugar do `Stop`, numa filha nativa: antes de fechar um turno `completed` sem `max_tokens` da filha, com `stop_hook_active`, `last_assistant_message`, `agent_id`, `agent_type`, o id do perfil, que o matcher casa, e `agent_transcript_path`. Um bloqueio mantém a filha rodando, com o motivo como a próxima instrução, e um `additionalContext` também, como lembrete, até `max_stop_hook_continuations` vezes seguidas; o relatório vai à mãe quando a filha fecha o turno. Um turno cancelado não dispara."
         },
         "PreCompact": {
           "$ref": "#/$defs/hook_event",
@@ -427,7 +523,7 @@
       "x-scope": "instance_and_workspace",
       "minimum": 0,
       "default": 8,
-      "description": "Quantas vezes seguidas um hook `Stop` continua o turno de provider, contadas desde a última rodada com tools. Na seguinte, o turno fecha mesmo com o bloqueio, e o stderr avisa. 0 tira o limite; o freio de repetição continua valendo."
+      "description": "Quantas vezes seguidas `Stop` ou `SubagentStop` podem continuar o turno de provider, contando desde a última rodada com tools. Na seguinte, o turno fecha mesmo com o bloqueio, e o stderr avisa. 0 tira o limite; o freio de repetição continua valendo."
     },
     "mcp": {
       "type": ["object", "null"],

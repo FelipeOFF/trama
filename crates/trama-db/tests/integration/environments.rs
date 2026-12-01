@@ -114,6 +114,18 @@ DROP TABLE turn_checkout_threads;
          ALTER TABLE thread_compactions DROP COLUMN without_usage;
          ALTER TABLE request_usage DROP COLUMN explicit_cache_marker;
          ALTER TABLE request_usage DROP COLUMN cache_print;
+         ALTER TABLE turns DROP COLUMN native_report_pending;
+         ALTER TABLE turns DROP COLUMN native_stop_by_agent;
+         ALTER TABLE queued_messages DROP COLUMN native_report_pending;
+         ALTER TABLE turns DROP COLUMN native_start_failed;
+         DROP TABLE subagent_queue_parents;
+         DROP TABLE subagent_queue;
+         ALTER TABLE send_now_requests DROP COLUMN queued_id;
+         ALTER TABLE send_now_requests DROP COLUMN prompt_environments;
+         ALTER TABLE send_now_requests DROP COLUMN prompt_skill;
+         ALTER TABLE queued_messages DROP COLUMN skill_invocation;
+         ALTER TABLE queued_messages DROP COLUMN native_edit;
+         DROP TABLE subagent_queued_sends;
          DELETE FROM schema_migrations WHERE version > 21;
          PRAGMA user_version = 21;",
     )

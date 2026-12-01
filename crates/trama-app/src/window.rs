@@ -661,7 +661,8 @@ impl TramaWindow {
 
     fn refresh_thread(&mut self, sidebar: Entity<Sidebar>, cx: &mut Context<Self>) {
         let Some(open) = &mut self.thread else { return };
-        let Some(row) = sidebar.read(cx).listed_thread(open.row.id).cloned() else {
+        let sidebar = sidebar.read(cx);
+        let Some(row) = sidebar.listed_thread(open.row.id).cloned() else {
             self.thread = None;
             self.sync_highlights(cx);
             cx.notify();
@@ -678,6 +679,8 @@ impl TramaWindow {
             || external_write
         {
             store.update(cx, ThreadStore::reload);
+        } else if store.read(cx).native_queue_changed(sidebar.data()) {
+            store.update(cx, |store, cx| store.reload_natives(cx));
         }
         let title_changed = row.title != open.row.title;
         open.row = row;
@@ -784,6 +787,9 @@ impl TramaWindow {
                 this.child(Label::new(title.to_owned()).color(Color::Muted).truncate())
             })
             .child(div().flex_1())
+            .when_some(self.stoppable_subagent(), |this, (child, view)| {
+                this.child(stop_subagent_header(child, view))
+            })
             .when_some(
                 // A thread without a project has nothing to merge (L42), and Merge hides where
                 // Start Review does (#160): the reference's `can_start_review_or_land` leaves out
@@ -799,11 +805,24 @@ impl TramaWindow {
             })
     }
 
-    /// The parent of the open thread when it is a subagent's (#169), for the way back.
+    /// The open thread when it is a native subagent that runs or waits for a slot, which its
+    /// header can stop (L114), with its view.
+    fn stoppable_subagent(&self) -> Option<(ThreadId, Entity<ThreadView>)> {
+        self.thread
+            .as_ref()
+            .filter(|open| {
+                open.row.kind == Some(ChildKind::NativeSubagent)
+                    && (open.row.progress == trama_runtime::Progress::Queued
+                        || open.row.status == trama_core::ThreadStatus::Running)
+            })
+            .map(|open| (open.row.id, open.view.clone()))
+    }
+
+    /// The parent of the open thread when it is a subagent's (#169, #184), for the way back.
     fn subagent_parent(&self) -> Option<ThreadId> {
         self.thread
             .as_ref()
-            .filter(|open| open.row.kind == Some(ChildKind::Subagent))
+            .filter(|open| open.row.kind.is_some_and(ChildKind::is_subagent))
             .and_then(|open| open.row.parent)
     }
 
@@ -913,6 +932,26 @@ fn parent_navigation(parent: ThreadId, cx: &Context<TramaWindow>) -> impl IntoEl
                     this.sidebar
                         .update(cx, |sidebar, cx| sidebar.open_linked_thread(parent, cx));
                 })),
+        )
+}
+
+/// "Stop Subagent" in the header of a native subagent's thread (L114), as the reference's
+/// `subagent-header-controls`: it stops the child as the card in its parent does.
+fn stop_subagent_header(child: ThreadId, view: Entity<ThreadView>) -> impl IntoElement {
+    div()
+        .debug_selector(|| "subagent-header-controls".to_owned())
+        .child(
+            div()
+                .debug_selector(move || format!("stop-subagent-header-{child}"))
+                .child(
+                    Button::new("stop-subagent-header", crate::thread_view::STOP_SUBAGENT)
+                        .size(ButtonSize::Compact)
+                        .start_icon(Icon::new(IconName::Stop).size(IconSize::XSmall))
+                        .on_click(move |_, _, cx| {
+                            let key = crate::transcript::SubagentKey::Thread(child);
+                            view.update(cx, |view, cx| view.stop_subagent(key, cx));
+                        }),
+                ),
         )
 }
 

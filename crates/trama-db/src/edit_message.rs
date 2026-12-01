@@ -3,7 +3,8 @@
 
 use rusqlite::{Transaction, params};
 use trama_core::{
-    ContentBlock, Message, MessageId, ModelRef, MutationVersion, Role, ThreadId, Turn,
+    ContentBlock, LeaseOwnerId, Message, MessageId, ModelRef, MutationVersion, QueuedMessage, Role,
+    ThreadId, Timestamp, Turn,
 };
 
 use crate::threads::{claim_version, load_thread};
@@ -11,7 +12,7 @@ use crate::turns::{
     MESSAGE_COLUMNS, ensure_accepts_prompt, load_message, open_turn_id, open_turn_with,
     read_message,
 };
-use crate::{Db, DbError};
+use crate::{Db, DbError, InvokedSkill, SubagentLimits, TurnEnvironments};
 
 /// What the thread loses with any removed turn, first, as the session refers to its turns.
 const RESET: [&str; 2] = [
@@ -47,6 +48,19 @@ const REMOVED: [&str; 15] = [
 
 const REMOVED_TURNS: &str = "SELECT id FROM turns WHERE thread_id = ?1 AND turn_index >= ?2";
 
+/// What became of an edit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Edited {
+    /// The edited prompt opened a turn; the message is the edited one.
+    Started(Box<(Turn, Message)>),
+    /// The thread is a native child whose turn waits for a slot of the limits (L122): the
+    /// prompts of the edited turn wait in its queue, the edited one last.
+    Queued(QueuedMessage),
+}
+
+/// Who edits a native child, and within which limits its new turn takes a slot.
+pub type EditLimits = Option<(SubagentLimits, LeaseOwnerId)>;
+
 impl Db {
     /// Replaces the person's message `message`, which opened a turn of the thread, and every
     /// message after it with a new turn: the prompts that opened that turn before the message,
@@ -65,6 +79,37 @@ impl Db {
         model: ModelRef,
         expected: MutationVersion,
     ) -> Result<(Turn, Message), DbError> {
+        match self.edit_message_in_limits(
+            thread,
+            message,
+            content,
+            model,
+            expected,
+            (None, None, None),
+        )? {
+            Edited::Started(started) => Ok(*started),
+            Edited::Queued(queued) => Err(DbError::NotFound {
+                entity: "turn",
+                id: queued.id.to_string(),
+            }),
+        }
+    }
+
+    /// Edits a message of a thread that may be a native child: with `limits`, the new turn of a
+    /// child opens only in a free slot, and otherwise waits in the queue for one (L122).
+    pub fn edit_message_in_limits(
+        &mut self,
+        thread: ThreadId,
+        message: MessageId,
+        content: Vec<ContentBlock>,
+        model: ModelRef,
+        expected: MutationVersion,
+        (limits, environments, skill): (
+            EditLimits,
+            Option<&TurnEnvironments>,
+            Option<&InvokedSkill>,
+        ),
+    ) -> Result<Edited, DbError> {
         let content = self.redacted(content);
         self.write(|tx, clock| {
             let now = clock.now();
@@ -76,17 +121,103 @@ impl Db {
                 });
             }
             let (index, mut contents) = editable(tx, thread, message)?;
+            let waits = waits_for_slot(tx, thread, limits, now)?;
             claim_version(tx, thread, expected, now)?;
             remove_turns_from(tx, thread, index)?;
             contents.push(content);
-            let (turn, mut messages) = open_turn_with(tx, thread, &model, &contents, now)?;
-            let edited = messages.pop().ok_or_else(|| DbError::NotFound {
-                entity: "message",
-                id: message.to_string(),
-            })?;
-            Ok((turn, edited))
+            let metadata = (environments, skill);
+            if let Some((parent, owner)) = waits {
+                let queued = queue_edit(tx, (thread, parent), &contents, (&model, owner), now)?;
+                crate::queue::record_prompt_metadata(tx, queued.id, metadata)?;
+                return Ok(Edited::Queued(queued));
+            }
+            open_edited_turn(tx, (thread, message), &model, &contents, now, metadata)
         })
     }
+}
+
+fn open_edited_turn(
+    tx: &Transaction<'_>,
+    (thread, message): (ThreadId, MessageId),
+    model: &ModelRef,
+    contents: &[Vec<ContentBlock>],
+    now: Timestamp,
+    (environments, skill): (Option<&TurnEnvironments>, Option<&InvokedSkill>),
+) -> Result<Edited, DbError> {
+    let (turn, mut messages) = open_turn_with(tx, thread, model, contents, now)?;
+    if let Some(skill) = skill {
+        crate::skill_invocations::record_invocations(tx, &turn, std::slice::from_ref(skill), now)?;
+    }
+    crate::turn_environments::record_queued_in(tx, turn.id, environments)?;
+    let edited = messages.pop().ok_or_else(|| DbError::NotFound {
+        entity: "message",
+        id: message.to_string(),
+    })?;
+    Ok(Edited::Started(Box::new((turn, edited))))
+}
+
+/// The parent of a native child whose edited turn must wait for a slot, as when the running
+/// children fill a limit or others wait before it (L113), with who edits it.
+fn waits_for_slot(
+    tx: &Transaction<'_>,
+    thread: ThreadId,
+    limits: EditLimits,
+    now: Timestamp,
+) -> Result<Option<(ThreadId, LeaseOwnerId)>, DbError> {
+    let Some((limits, owner)) = limits else {
+        return Ok(None);
+    };
+    let Some(parent) = crate::children::native_parent(tx, thread)? else {
+        return Ok(None);
+    };
+    let room = crate::subagent_queue::slot_free(tx, parent, limits, now)?;
+    Ok((!room).then_some((parent, owner)))
+}
+
+/// Leaves the prompts of the edited turn in the child's queue, and the child in the queue of the
+/// instance with the edit's model, claimed by `owner`. Returns the edited prompt's message.
+fn queue_edit(
+    tx: &Transaction<'_>,
+    (thread, parent): (ThreadId, ThreadId),
+    contents: &[Vec<ContentBlock>],
+    (model, owner): (&ModelRef, LeaseOwnerId),
+    now: Timestamp,
+) -> Result<QueuedMessage, DbError> {
+    let count = u32::try_from(contents.len())
+        .map_err(|error| crate::stored::unknown("queued_messages.seq", error))?;
+    // The edit replaces earlier history. Messages already waiting still come after it.
+    let after_backlog = crate::queue::next_position(tx, thread)?;
+    let offset = i64::from(after_backlog) + i64::from(count);
+    tx.execute(
+        "UPDATE queued_messages SET seq = seq + ?2 WHERE thread_id = ?1",
+        params![thread.as_bytes(), offset],
+    )?;
+    let mut last = None;
+    for (seq, content) in (0..count).zip(contents) {
+        last = Some(crate::queue::enqueue_at(tx, thread, content, now, seq)?);
+    }
+    tx.execute(
+        "UPDATE queued_messages SET seq = seq - ?2 + ?3 WHERE thread_id = ?1 AND seq >= ?2",
+        params![thread.as_bytes(), offset, count],
+    )?;
+    let entry = crate::subagent_queue::Entry {
+        model: Some(model),
+        ..crate::subagent_queue::Entry::default()
+    };
+    let claim = Some((
+        owner,
+        crate::leases::after(now, crate::leases::UNCLAIMED_LEASE),
+    ));
+    crate::subagent_queue::queue_entry_in(tx, (thread, parent), entry, claim, now)?;
+    let edited = last.ok_or_else(|| DbError::NotFound {
+        entity: "message",
+        id: thread.to_string(),
+    })?;
+    tx.execute(
+        "UPDATE queued_messages SET native_edit = 1 WHERE id = ?1",
+        [edited.id.as_bytes()],
+    )?;
+    Ok(edited)
 }
 
 /// The index of the turn the message opened and the contents of the prompts before it in that

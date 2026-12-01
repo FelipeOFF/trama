@@ -59,6 +59,9 @@ pub const AUTO_RESUME_SETTING: &str = "auto_resume";
 pub struct TurnStart {
     pub settings: TurnSettings,
     pub environments: TurnEnvironments,
+    /// The runtime that runs the turn, for what its tools start beside it, as a native
+    /// subagent's turn (#184); `None` leaves those tools refusing.
+    pub runtime: Option<crate::runtime::WeakRuntime>,
 }
 
 /// O que as settings do workspace decidem num turno de provider.
@@ -142,6 +145,7 @@ async fn rounds(
     TurnStart {
         settings,
         environments,
+        runtime,
     }: TurnStart,
     cancel: CancellationToken,
     events: mpsc::UnboundedSender<TurnEvent>,
@@ -150,12 +154,13 @@ async fn rounds(
         Ok(model) => model,
         Err(failure) => {
             let state = round::final_state(Outcome::Failed(failure));
-            return close(&inner, &turn, None, state, None).await;
+            return close(&inner, &turn, None, state, None, None).await;
         }
     };
     let begun = TurnStart {
         environments: environments.with_events(events.clone()),
         settings,
+        runtime,
     };
     let (context, system, settings) =
         Box::pin(start(inner, turn, &model, begun, cancel, events)).await?;
@@ -369,7 +374,7 @@ async fn begin_round(
             .db
             .run(move |db| db.follows_manual_compaction(thread, index))
             .await?;
-    session::start(context, compacted_between_turns).await?;
+    session::start(context, opening, compacted_between_turns).await?;
     if opening {
         opened(context, compacted_between_turns).await?;
     } else if after_compaction {
@@ -423,6 +428,7 @@ async fn start(
     TurnStart {
         settings,
         environments,
+        runtime,
     }: TurnStart,
     cancel: CancellationToken,
     events: mpsc::UnboundedSender<TurnEvent>,
@@ -463,7 +469,22 @@ async fn start(
     let skill_settings = SkillSettings::read(&inner.live_settings(settings_root.as_deref())?)?;
     let window = model.model.context_window;
     let (skills, listing) = skills::for_turn(&inner, &turn, &skill_settings, window).await?;
-    let tools = skills.tools(crate::isolation::tool::offered(tools));
+    let native = inner.db.run(move |db| db.native_child(thread)).await?;
+    let live = inner.live_settings(settings_root.as_deref())?;
+    let subagents = crate::subagents::TurnSubagents::read(&live, native.as_ref())?;
+    let tools = skills.tools(crate::subagents::offered(
+        crate::isolation::tool::offered(tools),
+        &subagents,
+    ));
+    let profile = native.as_ref().and_then(|child| {
+        let profiles = crate::subagent_profiles::Profiles::read(&live).ok()?;
+        profiles.get(Some(&child.profile)).ok().cloned()
+    });
+    sections.extend(crate::subagents::sections(
+        &subagents,
+        native.as_ref(),
+        profile.as_ref(),
+    ));
     sections.extend(listing);
     let system = SystemPrompt {
         text: system_prompt::joined(&sections),
@@ -497,6 +518,8 @@ async fn start(
         round: Arc::default(),
         external_edits,
         images_noticed: AtomicBool::new(false),
+        subagents,
+        runtime,
     };
     Ok((context, system, settings))
 }
@@ -743,22 +766,38 @@ async fn closing(
     usage: Option<TokenUsage>,
 ) -> Result<TurnOutcome, RuntimeError> {
     machine::record(context, None).await?;
-    close(&context.inner, &context.turn, reply, state, usage).await
+    // Only a native child's Stop decides its report to the parent (L123): elsewhere a reply that
+    // completed is kept as completed.
+    let stop = context
+        .subagents
+        .profile()
+        .is_some()
+        .then_some(&context.cancel);
+    close(&context.inner, &context.turn, reply, state, usage, stop).await
 }
 
-/// Fecha o turno: a resposta final, o estado e o uso de todas as rodadas numa transação só.
+/// Fecha o turno: a resposta final, o estado e o uso de todas as rodadas numa transação só. With
+/// `stop`, a turn that completed after that cancellation fired is recorded cancelled.
 async fn close(
     inner: &Inner,
     turn: &Turn,
     reply: Option<TurnReply>,
     state: TurnState,
     usage: Option<TokenUsage>,
+    stop: Option<&CancellationToken>,
 ) -> Result<TurnOutcome, RuntimeError> {
     let id = turn.id;
+    let stop = stop.cloned();
     let closed = inner
         .db
         .write(turn.thread_id, move |db, version| {
-            db.close_turn(id, reply.clone(), state.clone(), usage, version)
+            let stopped = stop.as_ref().is_some_and(CancellationToken::is_cancelled);
+            let state = if stopped && matches!(state, TurnState::Completed { .. }) {
+                TurnState::Cancelled
+            } else {
+                state.clone()
+            };
+            db.close_turn(id, reply.clone(), state, usage, version)
         })
         .await?;
     Ok(TurnOutcome { turn: closed })

@@ -91,6 +91,7 @@ async fn a_recovered_pending_turn_returns_its_outcome_before_either_runner_can_c
                         external_edits: crate::external_edits::ExternalEditsSettings::default(),
                     },
                     environments: crate::environments::TurnEnvironments::default(),
+                    runtime: None,
                 },
                 cancel,
                 events,

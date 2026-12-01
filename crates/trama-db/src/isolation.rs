@@ -438,6 +438,11 @@ impl Db {
             if let CopyTarget::FirstTurn(turn, owner) = target {
                 check_turn_lease(tx, turn, owner, now)?;
             }
+            if crate::children::shared_checkout_working(tx, thread, now)? {
+                return Err(DbError::ThreadRunning {
+                    thread: thread.to_string(),
+                });
+            }
             if matches!(target, CopyTarget::Remount) {
                 crate::threads::claim_version(tx, thread, found.mutation_version, now)?;
                 tx.execute(
@@ -447,10 +452,7 @@ impl Db {
             }
             let now = now.as_millis();
             if let Some(checkout) = works_in {
-                tx.execute(
-                    "UPDATE threads SET checkout_id = ?2 WHERE id = ?1",
-                    params![thread.as_bytes(), checkout.as_bytes()],
-                )?;
+                crate::children::move_checkout(tx, thread, checkout)?;
             }
             tx.execute(
                 "INSERT INTO thread_isolations
@@ -524,6 +526,14 @@ impl Db {
     /// O checkout isolado da thread, vivo ou recolhido, se ela já teve um.
     pub fn isolation(&self, thread: ThreadId) -> Result<Option<Isolation>, DbError> {
         self.read(|tx| isolation_of(tx, thread))
+    }
+
+    /// The live copy the thread works in, including the copy it shares with its parent.
+    pub fn working_isolation(&self, thread: ThreadId) -> Result<Option<Isolation>, DbError> {
+        self.read(|tx| {
+            let owner = crate::children::checkout_owner(tx, thread)?;
+            Ok(isolation_of(tx, owner)?.filter(Isolation::is_live))
+        })
     }
 
     /// The isolated checkouts, live or removed, of the thread and of the threads deleting it
@@ -626,10 +636,7 @@ impl Db {
                 .filter_map(|piece| piece.checkout)
                 .collect();
             if pieces_checkouts.contains(&current) {
-                tx.execute(
-                    "UPDATE threads SET checkout_id = ?2 WHERE id = ?1",
-                    params![thread.as_bytes(), isolation.origin.as_bytes()],
-                )?;
+                crate::children::move_checkout(tx, thread, isolation.origin)?;
             }
             drop_checkouts_in(tx, &pieces_checkouts)?;
             tx.execute(
@@ -749,6 +756,16 @@ impl Db {
         thread: ThreadId,
         label: &str,
     ) -> Result<TimelineMerge, DbError> {
+        self.merge_isolated_into(thread, label, None)
+    }
+
+    /// Merges a subthread's timeline into a piece of its parent's live checkout.
+    pub fn merge_isolated_into(
+        &mut self,
+        thread: ThreadId,
+        label: &str,
+        destination: Option<CheckoutId>,
+    ) -> Result<TimelineMerge, DbError> {
         let piece = self
             .read(|tx| pieces(tx, thread))?
             .into_iter()
@@ -757,7 +774,11 @@ impl Db {
                 entity: "peça do checkout isolado",
                 id: label.to_owned(),
             })?;
-        for checkout in piece.checkout.into_iter().chain([piece.origin]) {
+        for checkout in piece
+            .checkout
+            .into_iter()
+            .chain([destination.unwrap_or(piece.origin)])
+        {
             // Um checkout indisponível fica de fora, e o merge avisa.
             let _ = self.sync_only(checkout);
         }
@@ -765,7 +786,11 @@ impl Db {
         // edição que chega no meio não passa a contar como mesclada.
         self.write(|tx, clock| {
             let (fork, origin) = timelines_of(tx, thread, label)?;
-            let origin = origin.ok_or_else(|| DbError::NotFound {
+            let origin = match destination {
+                Some(checkout) => trees::mounted(tx, checkout)?.map(|timeline| timeline.id),
+                None => origin,
+            }
+            .ok_or_else(|| DbError::NotFound {
                 entity: "linha do tempo do checkout de origem",
                 id: label.to_owned(),
             })?;
@@ -777,16 +802,18 @@ impl Db {
             )?;
             let both = both_changed(tx, (fork, origin), fork_mark, origin_mark)?;
             let merged = crate::merge::merge_in(tx, clock, fork, origin)?;
-            tx.execute(
-                "UPDATE isolated_checkouts SET fork_mark = ?3, origin_mark = ?4
+            if destination.is_none() {
+                tx.execute(
+                    "UPDATE isolated_checkouts SET fork_mark = ?3, origin_mark = ?4
                  WHERE thread_id = ?1 AND label = ?2",
-                params![
-                    thread.as_bytes(),
-                    label,
-                    trees::heads(tx, fork)?.to_bytes(),
-                    trees::heads(tx, origin)?.to_bytes()
-                ],
-            )?;
+                    params![
+                        thread.as_bytes(),
+                        label,
+                        trees::heads(tx, fork)?.to_bytes(),
+                        trees::heads(tx, origin)?.to_bytes()
+                    ],
+                )?;
+            }
             Ok(TimelineMerge { merged, both })
         })
     }

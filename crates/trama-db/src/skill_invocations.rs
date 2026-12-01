@@ -13,9 +13,9 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, ToSql, Transaction, params};
 use serde_json::Value;
-use trama_core::{MutationVersion, ThreadId, Timestamp, TurnId};
+use trama_core::{MutationVersion, QueuedId, ThreadId, Timestamp, Turn, TurnId};
 
 use crate::stored::{non_negative, unknown};
 use crate::threads::{claim_version, load_thread};
@@ -38,6 +38,69 @@ pub struct SkillInvocation {
     /// As posições, entre os hooks do bloco, dos hooks `once` que já rodaram bem, em ordem.
     pub spent: Vec<usize>,
     pub invoked_at: Timestamp,
+}
+
+/// A skill already expanded in a prompt, ready to be recorded when the prompt is delivered.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct InvokedSkill {
+    pub name: String,
+    pub path: String,
+    pub hooks: Option<Value>,
+}
+
+pub fn queue_invocation(
+    tx: &Transaction<'_>,
+    queued: QueuedId,
+    skill: &InvokedSkill,
+) -> Result<(), DbError> {
+    let json = serde_json::to_string(skill)
+        .map_err(|error| unknown("queued_messages.skill_invocation", error))?;
+    tx.execute(
+        "UPDATE queued_messages SET skill_invocation = ?2 WHERE id = ?1",
+        params![queued.as_bytes(), json],
+    )?;
+    Ok(())
+}
+
+pub fn record_invocations(
+    tx: &Transaction<'_>,
+    turn: &Turn,
+    skills: &[InvokedSkill],
+    now: Timestamp,
+) -> Result<(), DbError> {
+    let at = now.as_millis();
+    let hooks: Vec<_> = skills
+        .iter()
+        .map(|skill| skill.hooks.as_ref().map(Value::to_string))
+        .collect();
+    let rows: Vec<[&dyn ToSql; 6]> = skills
+        .iter()
+        .zip(&hooks)
+        .map(|(skill, hooks)| -> [&dyn ToSql; 6] {
+            [
+                turn.thread_id.as_bytes(),
+                turn.id.as_bytes(),
+                &skill.name,
+                &skill.path,
+                &at,
+                hooks,
+            ]
+        })
+        .collect();
+    crate::batch::insert(
+        tx,
+        "skill_invocations",
+        [
+            "thread_id",
+            "turn_id",
+            "name",
+            "path",
+            "invoked_at",
+            "hooks",
+        ],
+        "",
+        &rows,
+    )
 }
 
 impl Db {

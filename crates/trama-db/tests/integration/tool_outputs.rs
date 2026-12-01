@@ -15,6 +15,60 @@ fn pages(texts: &[&str]) -> Vec<String> {
     texts.iter().map(|text| (*text).to_owned()).collect()
 }
 
+/// Takes the database back to version 11, undoing what every later migration added.
+const REWIND_TO_ELEVEN: &str = "DROP TABLE usage_daily;
+     DROP TABLE request_usage;
+     DROP TABLE usage_state;
+     ALTER TABLE turns DROP COLUMN cache_write_1h_tokens;
+     ALTER TABLE turns DROP COLUMN cache_write_5m_tokens;
+     DROP TABLE thread_settings;
+     DROP TABLE skill_hooks_spent;
+     DROP TABLE skill_invocations;
+     DROP TABLE thread_metadata;
+     DROP TABLE thread_children;
+     DROP TABLE send_now_requests;
+     DROP TABLE queue_successors;
+     DROP TABLE thread_compactions;
+     DROP INDEX messages_id_thread;
+     DROP TABLE tool_output_pages;
+     DROP TABLE tool_outputs;
+     DROP TABLE tool_environments;
+     ALTER TABLE queued_messages DROP COLUMN divergences;
+     ALTER TABLE queued_messages DROP COLUMN principal;
+     ALTER TABLE queued_messages DROP COLUMN environments;
+     DROP TABLE thread_land_results; DROP TABLE thread_forks;
+     DROP TABLE no_project_workspaces;
+     DROP TABLE thread_attachments; DROP TABLE thread_highlights; DROP TABLE inbox_notifications; DROP TABLE thread_tags; DROP TABLE tags; DROP TABLE thread_marks; DROP TABLE thread_reads;
+     DROP TABLE thread_state_blocks;
+     DROP TABLE external_edit_writes;
+     DROP TABLE isolated_checkouts;
+     DROP TABLE thread_isolations;
+     DROP TABLE external_edit_files;
+     DROP TABLE external_edit_roots;
+     DROP TABLE external_edit_contents;
+     ALTER TABLE threads DROP COLUMN primary_checkout_id;
+     DROP INDEX checkouts_member_alias;
+     ALTER TABLE checkouts DROP COLUMN member_alias;
+     ALTER TABLE workspaces DROP COLUMN kind;
+     DROP TABLE turn_checkout_threads;
+     DROP TABLE agent_provisional_usage;
+     DROP TABLE agent_cost_baselines;
+     DROP TABLE agent_turn_costs;
+     ALTER TABLE turns DROP COLUMN agent_without_usage;
+     DROP TABLE turn_environments;
+     DROP TABLE environment_state;
+     ALTER TABLE turns DROP COLUMN native_report_pending;
+     ALTER TABLE turns DROP COLUMN native_stop_by_agent;
+     ALTER TABLE queued_messages DROP COLUMN native_report_pending;
+     ALTER TABLE queued_messages DROP COLUMN skill_invocation;
+     ALTER TABLE queued_messages DROP COLUMN native_edit;
+     DROP TABLE subagent_queued_sends;
+     ALTER TABLE turns DROP COLUMN native_start_failed;
+     DROP TABLE subagent_queue_parents;
+     DROP TABLE subagent_queue;
+     DELETE FROM schema_migrations WHERE version > 11;
+     PRAGMA user_version = 11;";
+
 #[test]
 fn upgrading_from_version_eleven_to_twelve_keeps_data_and_adds_readable_output_pages() {
     let mut env = env();
@@ -37,52 +91,7 @@ fn upgrading_from_version_eleven_to_twelve_keeps_data_and_adds_readable_output_p
         .unwrap();
     let before = env.db.load_transcript(thread.id).unwrap();
     let conn = rusqlite::Connection::open(env.db_path()).unwrap();
-    conn.execute_batch(
-        "DROP TABLE usage_daily;
-         DROP TABLE request_usage;
-         DROP TABLE usage_state;
-         ALTER TABLE turns DROP COLUMN cache_write_1h_tokens;
-         ALTER TABLE turns DROP COLUMN cache_write_5m_tokens;
-         DROP TABLE thread_settings;
-         DROP TABLE skill_hooks_spent;
-         DROP TABLE skill_invocations;
-         DROP TABLE thread_metadata;
-         DROP TABLE thread_children;
-         DROP TABLE send_now_requests;
-         DROP TABLE queue_successors;
-         DROP TABLE thread_compactions;
-         DROP INDEX messages_id_thread;
-         DROP TABLE tool_output_pages;
-         DROP TABLE tool_outputs;
-         DROP TABLE tool_environments;
-         ALTER TABLE queued_messages DROP COLUMN divergences;
-         ALTER TABLE queued_messages DROP COLUMN principal;
-         ALTER TABLE queued_messages DROP COLUMN environments;
-         DROP TABLE thread_land_results; DROP TABLE thread_forks;
-         DROP TABLE no_project_workspaces;
-         DROP TABLE thread_attachments; DROP TABLE thread_highlights; DROP TABLE inbox_notifications; DROP TABLE thread_tags; DROP TABLE tags; DROP TABLE thread_marks; DROP TABLE thread_reads;
-         DROP TABLE thread_state_blocks;
-         DROP TABLE external_edit_writes;
-         DROP TABLE isolated_checkouts;
-         DROP TABLE thread_isolations;
-         DROP TABLE external_edit_files;
-         DROP TABLE external_edit_roots;
-         DROP TABLE external_edit_contents;
-         ALTER TABLE threads DROP COLUMN primary_checkout_id;
-         DROP INDEX checkouts_member_alias;
-         ALTER TABLE checkouts DROP COLUMN member_alias;
-         ALTER TABLE workspaces DROP COLUMN kind;
-         DROP TABLE turn_checkout_threads;
-         DROP TABLE agent_provisional_usage;
-         DROP TABLE agent_cost_baselines;
-         DROP TABLE agent_turn_costs;
-         ALTER TABLE turns DROP COLUMN agent_without_usage;
-         DROP TABLE turn_environments;
-         DROP TABLE environment_state;
-         DELETE FROM schema_migrations WHERE version > 11;
-         PRAGMA user_version = 11;",
-    )
-    .unwrap();
+    conn.execute_batch(REWIND_TO_ELEVEN).unwrap();
     assert_eq!(env.db.info().unwrap().schema_version, 11);
     let previous = migration_history(&conn);
 

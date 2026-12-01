@@ -693,10 +693,7 @@ async fn thread_operation(runtime: &Runtime, operation: wire::ThreadOperation) -
 
 async fn thread_prompt(runtime: &Runtime, sent: Send) -> Called {
     let sent = if sent.now {
-        runtime
-            .send_now(sent.thread, sent.prompt)
-            .await
-            .map(Sent::Started)
+        runtime.send_now(sent.thread, sent.prompt).await
     } else {
         runtime.prompt_thread(sent.thread, sent.prompt).await
     };

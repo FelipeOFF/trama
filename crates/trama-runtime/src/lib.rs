@@ -208,6 +208,11 @@ mod skills;
 mod state_block;
 mod stop_hook;
 mod stream_redaction;
+mod subagent_control;
+mod subagent_models;
+mod subagent_profiles;
+mod subagent_queue;
+mod subagents;
 mod system_prompt;
 mod terminals;
 mod thread_settings;
@@ -268,7 +273,7 @@ pub use machine_sampler::{
 pub use mcp::{DISABLED_MCPJSON_SERVERS_SETTING, McpList, SECTION as MCP_SETTING};
 pub use mcp_elicitation::McpElicitationPrompt;
 pub use mcp_servers::McpTest;
-pub use mention_links::{documentation_mention, thread_mention};
+pub use mention_links::{THREAD_LINK, documentation_mention, thread_mention};
 pub use model::{
     ChosenModel, DEFAULT_MODEL, DEFAULT_PROVIDER, MODEL_SETTING, ModelSource, ModelSpec,
     ModelSpecError,
@@ -292,6 +297,22 @@ pub use skills::{
 };
 pub use state_block::is_context_notice;
 pub use stop_hook::MAX_STOP_CONTINUATIONS_SETTING;
+pub use subagent_control::{SEND_AGENT_MESSAGE, STOP_SUBTHREAD, agent_message};
+pub use subagent_models::{LIST_SUBAGENT_MODELS, REQUESTED_MODEL_UNAVAILABLE, SubagentModel};
+pub use subagent_profiles::{
+    MAX_PROFILES, OVERRIDE_SETTING as SUBAGENT_OVERRIDE_SETTING,
+    PROFILES_SETTING as SUBAGENT_PROFILES_SETTING, Profile, ProfileCheckout, Profiles, REVIEWER,
+    SCOUT, WORKER,
+};
+pub use subagent_queue::{
+    MAX_PER_THREAD_SETTING as SUBAGENT_MAX_PER_THREAD_SETTING,
+    MAX_TOTAL_SETTING as SUBAGENT_MAX_TOTAL_SETTING, SPAWNING_PAUSED,
+};
+pub use subagents::{
+    AGENT_STOPPED, AUTOMATIC_POLICY, DELEGATION_SETTING, Delegation, ISOLATION_INTERRUPTED,
+    NO_FINAL_MESSAGE, NativeSubagent, ON_REQUEST_POLICY, SPAWN_SUBTHREAD, STOPPED_BY_USER,
+    SpawnRequest, SpawnStatus, Spawned, spawn_result, subagent_update,
+};
 pub use terminals::{
     AgentTerminal, AgentTerminalStatus, LocalPty, PtyChannels, PtyCommand, PtyHost, PtyInput,
     SHELL_SETTING as TERMINAL_SHELL_SETTING, TerminalId, TerminalInfo, TerminalOutput,

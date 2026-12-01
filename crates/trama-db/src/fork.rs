@@ -65,8 +65,10 @@ pub enum ChildKind {
     Review,
     /// A fork that runs the land skill (the Merge button, #153).
     Land,
-    /// The thread of a subagent of its parent (H11).
+    /// The thread of a subagent of the external agent of its parent (H11).
     Subagent,
+    /// The thread of a native subagent of the Trama agent (#184), which the person can continue.
+    NativeSubagent,
 }
 
 impl ChildKind {
@@ -76,13 +78,22 @@ impl ChildKind {
             "review" => Ok(Self::Review),
             "land" => Ok(Self::Land),
             "subagent" => Ok(Self::Subagent),
+            "native_subagent" => Ok(Self::NativeSubagent),
             other => Err(crate::stored::unknown("thread_forks.kind", other)),
         }
+    }
+
+    /// Whether it is the thread of a subagent, of the external agent or a native one.
+    pub const fn is_subagent(self) -> bool {
+        matches!(self, Self::Subagent | Self::NativeSubagent)
     }
 }
 
 /// The kind of the thread `{thread}` as a child, or `NULL` for a top-level thread.
 pub const CHILD_KIND: &str = "(CASE
+    WHEN EXISTS (SELECT 1 FROM thread_children WHERE thread_children.thread_id = {thread}
+                 AND thread_children.profile IS NOT NULL)
+        THEN 'native_subagent'
     WHEN EXISTS (SELECT 1 FROM thread_children WHERE thread_children.thread_id = {thread})
         THEN 'subagent'
     ELSE (SELECT kind FROM thread_forks WHERE thread_forks.thread_id = {thread}) END)";

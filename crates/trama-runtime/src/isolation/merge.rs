@@ -5,8 +5,8 @@
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-use trama_core::ThreadId;
-use trama_db::{IsolatedPiece, IsolationKind, MergeWarning};
+use trama_core::{CheckoutId, ThreadId};
+use trama_db::{IsolatedPiece, Isolation, IsolationKind, MergeWarning};
 
 use super::git::{self, Merging};
 use crate::{Runtime, RuntimeError};
@@ -241,19 +241,31 @@ pub async fn merge(
     inner: &crate::runtime::Inner,
     thread: ThreadId,
 ) -> Result<MergeReport, RuntimeError> {
+    merge_into(inner, thread, None).await
+}
+
+pub(super) async fn merge_into(
+    inner: &crate::runtime::Inner,
+    thread: ThreadId,
+    parent: Option<(ThreadId, PathBuf)>,
+) -> Result<MergeReport, RuntimeError> {
     let _lock = super::lock_checkout(inner, thread)?;
+    let _parent_lock = parent
+        .as_ref()
+        .map(|(parent, _)| super::lock_checkout(inner, *parent))
+        .transpose()?;
     let isolation = inner
         .db
         .run(move |db| db.isolation(thread))
         .await?
         .ok_or(RuntimeError::NotIsolated { thread })?;
     let env = git::environment(inner.home.as_deref());
-    let origins = super::teardown::origins(inner, &isolation).await?;
+    let destinations = destinations(inner, &isolation, parent).await?;
     let mut pieces = Vec::new();
     // Numa cópia viva, as peças recolhidas de uma cópia de antes ficam de fora: o merge leva só a
     // cópia de agora. Numa cópia recolhida, as peças guardam o trabalho, e o merge as leva.
     let live = isolation.is_live();
-    for (piece, origin) in isolation.pieces.into_iter().zip(origins) {
+    for (piece, (destination, origin)) in isolation.pieces.into_iter().zip(destinations) {
         if live && piece.removed_at.is_some() {
             continue;
         }
@@ -263,7 +275,7 @@ pub async fn merge(
                 let label = piece.label.clone();
                 match inner
                     .db
-                    .run(move |db| db.merge_isolated(thread, &label))
+                    .run(move |db| db.merge_isolated_into(thread, &label, destination))
                     .await
                 {
                     Ok(merged) => PieceOutcome::Timeline {
@@ -296,6 +308,85 @@ pub async fn merge(
         .events
         .send(crate::InstanceEvent::ThreadChanged { thread });
     Ok(report)
+}
+
+async fn destinations(
+    inner: &crate::runtime::Inner,
+    child: &Isolation,
+    parent: Option<(ThreadId, PathBuf)>,
+) -> Result<Vec<(Option<CheckoutId>, PathBuf)>, RuntimeError> {
+    let pieces: Vec<_> = child
+        .pieces
+        .iter()
+        .map(|piece| (piece.label.clone(), piece.origin))
+        .collect();
+    let origin = child.origin;
+    let found = inner
+        .db
+        .run(move |db| {
+            let mut targets = Vec::new();
+            if let Some((parent, expected)) = parent {
+                let record = db.thread(parent)?;
+                let copy = db.isolation(parent)?.filter(Isolation::is_live);
+                let current_origin = copy.as_ref().map_or(record.checkout_id, |copy| copy.origin);
+                if record.archived
+                    || current_origin != origin
+                    || active_root(db, record.checkout_id, copy.as_ref())? != expected
+                {
+                    return Ok(None);
+                }
+                if let Some(copy) = copy {
+                    for (label, origin) in &pieces {
+                        let checkout = copy
+                            .pieces
+                            .iter()
+                            .find(|piece| piece.label == *label && piece.origin == *origin)
+                            .and_then(|piece| piece.checkout);
+                        let Some(checkout) = checkout else {
+                            return Ok(None);
+                        };
+                        targets.push(checkout);
+                    }
+                }
+            }
+            let ids: Vec<_> = if targets.is_empty() {
+                pieces.iter().map(|(_, origin)| *origin).collect()
+            } else {
+                targets.clone()
+            };
+            let roots = db.checkout_roots(&ids)?;
+            Ok(Some(
+                roots
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, root)| (targets.get(i).copied(), root))
+                    .collect(),
+            ))
+        })
+        .await?;
+    found.ok_or_else(|| RuntimeError::IsolationRefused {
+        thread: child.thread,
+        reason: "the parent's current checkout no longer matches the subthread's source".to_owned(),
+    })
+}
+
+fn active_root(
+    db: &trama_db::Db,
+    checkout: CheckoutId,
+    copy: Option<&Isolation>,
+) -> Result<PathBuf, trama_db::DbError> {
+    match copy {
+        Some(copy) => Ok(copy.root.clone()),
+        None => Ok(db.checkout(checkout)?.root),
+    }
+}
+
+pub(super) fn parent_root(
+    db: &trama_db::Db,
+    parent: ThreadId,
+) -> Result<PathBuf, trama_db::DbError> {
+    let parent_copy = db.isolation(parent)?.filter(Isolation::is_live);
+    active_root(db, db.thread(parent)?.checkout_id, parent_copy.as_ref())
 }
 
 /// O merge de um worktree: confere que ele está limpo e roda o `git merge --no-ff`.

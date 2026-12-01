@@ -485,6 +485,8 @@ async fn an_attached_binary_resource_is_left_out_with_a_note_and_send_now_attach
         .runtime
         .send_now(thread, Prompt::text("@fake:file:///logo.png"))
         .await
+        .unwrap()
+        .started()
         .unwrap();
     finish(now).await;
 

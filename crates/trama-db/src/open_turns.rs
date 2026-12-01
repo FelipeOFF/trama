@@ -227,6 +227,14 @@ pub fn family_working(
     now: Timestamp,
 ) -> Result<bool, DbError> {
     let threads = crate::threads::attached_family(tx, thread)?;
+    any_working(tx, &threads, now)
+}
+
+pub fn any_working(
+    tx: &Transaction<'_>,
+    threads: &[ThreadId],
+    now: Timestamp,
+) -> Result<bool, DbError> {
     let ids: Vec<&[u8; 16]> = threads.iter().map(ThreadId::as_bytes).collect();
     let values: Vec<&dyn ToSql> = ids.iter().map(|id| id as &dyn ToSql).collect();
     let unclaimed = i64::try_from(UNCLAIMED_LEASE.as_millis()).unwrap_or(i64::MAX);

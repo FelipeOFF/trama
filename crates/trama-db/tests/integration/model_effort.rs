@@ -98,6 +98,15 @@ fn upgrading_from_version_eight_keeps_turns_and_adds_the_pending_migrations() {
          DROP TABLE acp_sessions;
          DROP INDEX turns_id_thread;
          ALTER TABLE turns DROP COLUMN model_effort;
+         ALTER TABLE turns DROP COLUMN native_report_pending;
+         ALTER TABLE turns DROP COLUMN native_stop_by_agent;
+         ALTER TABLE queued_messages DROP COLUMN native_report_pending;
+         ALTER TABLE queued_messages DROP COLUMN skill_invocation;
+         ALTER TABLE queued_messages DROP COLUMN native_edit;
+         DROP TABLE subagent_queued_sends;
+         ALTER TABLE turns DROP COLUMN native_start_failed;
+         DROP TABLE subagent_queue_parents;
+         DROP TABLE subagent_queue;
          DELETE FROM schema_migrations WHERE version > 8;
          PRAGMA user_version = 8;",
     )
