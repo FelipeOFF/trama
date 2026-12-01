@@ -786,6 +786,35 @@
         }
       }
     },
+    "import": {
+      "type": ["object", "null"],
+      "x-scope": "instance",
+      "additionalProperties": false,
+      "description": "A importação do histórico de outro app, pelo `trama import`.",
+      "properties": {
+        "delta": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "description": "O Delta, de onde o `trama import delta` traz as threads. O import copia a pasta de dados numa pasta temporária e roda o CLI do Delta sobre a cópia, num sandbox sem escrita na pasta original e sem rede.",
+          "properties": {
+            "executable": {
+              "type": ["string", "null"],
+              "pattern": "^(/|~/)",
+              "x-form": "um caminho absoluto ou que começa por `~/`",
+              "default": "/Applications/Delta.app/Contents/MacOS/delta",
+              "description": "O CLI do Delta que lê as threads da cópia, o que vem no bundle do app. Vale no próximo `trama import delta`."
+            },
+            "data_dir": {
+              "type": ["string", "null"],
+              "pattern": "^(/|~/)",
+              "x-form": "um caminho absoluto ou que começa por `~/`",
+              "default": "~/Library/Application Support/delta",
+              "description": "A pasta de dados do Delta, com o `current-user` e a pasta de cada conta. O import recusa rodar com o Delta aberto sobre ela, copia os arquivos da raiz e a pasta da conta de `current-user`, sem o `acp/` e sem as worktrees, e nunca escreve nela, salvo o lock em `installation-locks/` que o CLI do Delta abre. Vale no próximo `trama import delta`."
+            }
+          }
+        }
+      }
+    },
     "sidebar": {
       "type": ["object", "null"],
       "x-scope": "instance",

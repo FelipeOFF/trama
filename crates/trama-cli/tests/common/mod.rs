@@ -14,6 +14,8 @@ pub mod anthropic;
 pub mod app;
 #[path = "../../../trama-llm/tests/common/copilot.rs"]
 pub mod copilot;
+#[path = "../../../trama-runtime/tests/common/delta.rs"]
+pub mod delta;
 #[path = "../../../trama-environments/tests/common/fakes.rs"]
 pub mod fakes;
 #[path = "../../../trama-llm/tests/common/keys.rs"]

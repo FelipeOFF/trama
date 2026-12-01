@@ -1,0 +1,434 @@
+//! A leitura das threads pelo CLI do Delta e o relatório da prévia (L129): o que entraria no
+//! Trama e o que fica de fora, com o motivo.
+
+use std::collections::BTreeMap;
+
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
+use super::formats::{
+    Harness, ListPage, ListedThread, ModelRef, ShowFull, ShowOutput, ThreadData, ThreadTree,
+};
+use super::{CliOutput, DeltaCli, DeltaImportError};
+
+/// O erro do Delta para uma thread cujo conteúdo não está no disco.
+const UNLOADABLE: &str = "holds no deltas for timeline";
+
+/// O que o import não traz do Delta, com o motivo (#179).
+pub const LEFT_OUT: [LeftOut; 7] = [
+    LeftOut {
+        what: "uso e custo",
+        why: "o Delta só guarda o agregado diário, e inventar registros quebraria o tracking_since",
+    },
+    LeftOut {
+        what: "colaboradores e share",
+        why: "dependem da conta e do servidor do Delta",
+    },
+    LeftOut {
+        what: "versões de worktree",
+        why: "as worktrees do Delta não vêm na cópia",
+    },
+    LeftOut {
+        what: "notas de código",
+        why: "o Trama não tem onde guardá-las",
+    },
+    LeftOut {
+        what: "timelines e reverts",
+        why: "entra só a linha do tempo atual de cada thread",
+    },
+    LeftOut {
+        what: "segredos redigidos",
+        why: "o Delta não exporta o valor redigido",
+    },
+    LeftOut {
+        what: "drafts",
+        why: "o rascunho do compositor não é uma mensagem enviada",
+    },
+];
+
+/// Uma parte do Delta que o import não traz.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LeftOut {
+    pub what: &'static str,
+    pub why: &'static str,
+}
+
+/// O que o CLI do Delta devolveu de todas as threads da cópia.
+#[derive(Debug, Clone, Default)]
+pub struct Export {
+    pub threads: Vec<ExportedThread>,
+}
+
+/// Uma thread do `thread list` e o conteúdo dela, ou o motivo de ficar de fora.
+#[derive(Debug, Clone)]
+pub struct ExportedThread {
+    pub listed: ListedThread,
+    pub content: Result<ThreadContent, SkipReason>,
+}
+
+/// O conteúdo de uma thread: `data`, `show --format full`, `show --format comments` e a árvore.
+#[derive(Debug, Clone)]
+pub struct ThreadContent {
+    pub data: ThreadData,
+    pub show: ShowFull,
+    /// A saída do `show --format comments`, que o #192 grava como comentários (L130).
+    pub comments: Value,
+    pub tree: Vec<ThreadTree>,
+}
+
+/// Por que uma thread fica de fora.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SkipReason {
+    /// O `buffer` vazio e nenhum segmento.
+    Empty,
+    /// O Delta não carrega a thread: o conteúdo não está no disco.
+    Unloadable(String),
+    /// Outra falha do CLI ou um formato que o Trama não lê.
+    Failed(String),
+}
+
+impl SkipReason {
+    /// O código do motivo no JSON.
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::Empty => "empty",
+            Self::Unloadable(_) => "unloadable",
+            Self::Failed(_) => "failed",
+        }
+    }
+
+    /// O motivo para a pessoa.
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Empty => "thread vazia, sem mensagens".to_owned(),
+            Self::Unloadable(message) => format!("o Delta não carrega a thread: {message}"),
+            Self::Failed(message) => format!("o Delta não leu a thread: {message}"),
+        }
+    }
+}
+
+/// Lê todas as threads da cópia pelo CLI do Delta.
+///
+/// Uma falha no `thread list` para tudo; a de uma thread a deixa de fora, com o motivo.
+pub fn export<C: DeltaCli + ?Sized>(cli: &C) -> Result<Export, DeltaImportError> {
+    let threads = list_threads(cli)?
+        .into_iter()
+        .map(|listed| {
+            let content = read_thread(cli, &listed.id)?;
+            Ok(ExportedThread { listed, content })
+        })
+        .collect::<Result<_, DeltaImportError>>()?;
+    Ok(Export { threads })
+}
+
+/// Todas as páginas do `thread list --json`.
+fn list_threads<C: DeltaCli + ?Sized>(cli: &C) -> Result<Vec<ListedThread>, DeltaImportError> {
+    let mut threads = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let mut args = vec!["thread", "list", "--json"];
+        if let Some(cursor) = &cursor {
+            args.extend(["--cursor", cursor]);
+        }
+        let page: ListPage = match read_json(cli, &args)? {
+            Ok(page) => page,
+            Err(reason) => return Err(DeltaImportError::List { message: reason }),
+        };
+        let (page, next) = page.into_parts();
+        threads.extend(page);
+        // Um cursor repetido acabaria num laço sem fim.
+        if next.is_none() || next == cursor {
+            return Ok(threads);
+        }
+        cursor = next;
+    }
+}
+
+/// O conteúdo de uma thread, ou o motivo de ela ficar de fora.
+fn read_thread<C: DeltaCli + ?Sized>(
+    cli: &C,
+    id: &str,
+) -> Result<Result<ThreadContent, SkipReason>, DeltaImportError> {
+    let data: ThreadData = match read_json(cli, &["thread", "data", id, "--json"])? {
+        Ok(data) => data,
+        Err(message) => return Ok(Err(skip(message))),
+    };
+    if data.is_empty() {
+        return Ok(Err(SkipReason::Empty));
+    }
+    let show: ShowOutput = match read_json(cli, &["thread", "show", id, "--format", "full"])? {
+        Ok(show) => show,
+        Err(message) => return Ok(Err(skip(message))),
+    };
+    let comments: Value = match read_json(cli, &["thread", "show", id, "--format", "comments"])? {
+        Ok(comments) => comments,
+        Err(message) => return Ok(Err(skip(message))),
+    };
+    let tree = match read_tree(cli, id)? {
+        Ok(tree) => tree,
+        Err(message) => return Ok(Err(skip(message))),
+    };
+    Ok(Ok(ThreadContent {
+        data,
+        show: show.into_thread(id).unwrap_or_default(),
+        comments,
+        tree,
+    }))
+}
+
+/// As páginas do `thread tree <id> --json`.
+fn read_tree<C: DeltaCli + ?Sized>(
+    cli: &C,
+    id: &str,
+) -> Result<Result<Vec<ThreadTree>, String>, DeltaImportError> {
+    let mut pages: Vec<ThreadTree> = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let mut args = vec!["thread", "tree", id, "--json"];
+        if let Some(cursor) = &cursor {
+            args.extend(["--cursor", cursor]);
+        }
+        let page: ThreadTree = match read_json(cli, &args)? {
+            Ok(page) => page,
+            Err(message) => return Ok(Err(message)),
+        };
+        let next = page.next_cursor();
+        pages.push(page);
+        if next.is_none() || next == cursor {
+            return Ok(Ok(pages));
+        }
+        cursor = next;
+    }
+}
+
+/// Roda o comando e lê a saída como `T`; uma falha do CLI ou um JSON que não é `T` volta como a
+/// mensagem.
+fn read_json<C: DeltaCli + ?Sized, T: DeserializeOwned>(
+    cli: &C,
+    args: &[&str],
+) -> Result<Result<T, String>, DeltaImportError> {
+    Ok(match cli.run(args)? {
+        CliOutput::Success(out) => serde_json::from_str(&out).map_err(|error| {
+            format!(
+                "a saída de `delta {}` não está no formato esperado: {error}",
+                args.join(" ")
+            )
+        }),
+        CliOutput::Failure(message) => Err(message),
+    })
+}
+
+/// O motivo de uma falha do CLI: a thread que o Delta não carrega, ou outra falha.
+fn skip(message: String) -> SkipReason {
+    if message.contains(UNLOADABLE) {
+        SkipReason::Unloadable(message)
+    } else {
+        SkipReason::Failed(message)
+    }
+}
+
+/// O relatório da prévia, uma entrada por thread, na ordem do `thread list`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Report {
+    pub entries: Vec<ReportEntry>,
+}
+
+/// Uma thread do relatório.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReportEntry {
+    pub id: String,
+    pub title: String,
+    pub archived: bool,
+    pub outcome: Outcome,
+}
+
+/// O que acontece com a thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    Import(ThreadPreview),
+    Skip(SkipReason),
+}
+
+/// O que entraria de uma thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadPreview {
+    /// As mensagens do `show`, da pessoa e do agente.
+    pub messages: usize,
+    pub harness: Harness,
+    pub model: Option<ModelRef>,
+    pub images: usize,
+    pub comments: usize,
+    /// A thread mãe, de um fork ou de uma subthread.
+    pub parent: Option<String>,
+    /// Se a thread é de um subagente da mãe.
+    pub agent_spawned: bool,
+    /// Os segmentos de cada variante do `data`.
+    pub segments: BTreeMap<String, usize>,
+}
+
+/// As somas do relatório.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Totals {
+    pub threads: usize,
+    pub import: usize,
+    pub skip: usize,
+    pub empty: usize,
+    pub unloadable: usize,
+    pub failed: usize,
+    pub messages: usize,
+    pub images: usize,
+    pub comments: usize,
+}
+
+impl Report {
+    /// O relatório das threads lidas.
+    pub fn of(export: &Export) -> Self {
+        let parents = parents(export);
+        let entries = export
+            .threads
+            .iter()
+            .map(|thread| ReportEntry {
+                id: thread.listed.id.clone(),
+                title: thread.listed.title(),
+                archived: thread.listed.archived,
+                outcome: match &thread.content {
+                    Ok(content) => Outcome::Import(preview(&thread.listed.id, content, &parents)),
+                    Err(reason) => Outcome::Skip(reason.clone()),
+                },
+            })
+            .collect();
+        Self { entries }
+    }
+
+    /// As somas das threads.
+    pub fn totals(&self) -> Totals {
+        let mut totals = Totals {
+            threads: self.entries.len(),
+            ..Totals::default()
+        };
+        for entry in &self.entries {
+            match &entry.outcome {
+                Outcome::Import(preview) => {
+                    totals.import += 1;
+                    totals.messages += preview.messages;
+                    totals.images += preview.images;
+                    totals.comments += preview.comments;
+                }
+                Outcome::Skip(reason) => {
+                    totals.skip += 1;
+                    match reason {
+                        SkipReason::Empty => totals.empty += 1,
+                        SkipReason::Unloadable(_) => totals.unloadable += 1,
+                        SkipReason::Failed(_) => totals.failed += 1,
+                    }
+                }
+            }
+        }
+        totals
+    }
+
+    /// O relatório em JSON, como o `thread import conductor` do Delta: uma linha por thread e uma
+    /// com os totais e o que o import não traz.
+    pub fn json_lines(&self) -> Vec<Value> {
+        let mut lines: Vec<Value> = self.entries.iter().map(entry_json).collect();
+        let totals = self.totals();
+        lines.push(json!({
+            "totals": {
+                "threads": totals.threads,
+                "import": totals.import,
+                "skip": totals.skip,
+                "empty": totals.empty,
+                "unloadable": totals.unloadable,
+                "failed": totals.failed,
+                "messages": totals.messages,
+                "images": totals.images,
+                "comments": totals.comments,
+            },
+            "not_imported": LEFT_OUT
+                .iter()
+                .map(|left| json!({"what": left.what, "why": left.why}))
+                .collect::<Vec<_>>(),
+            "dry_run": true,
+        }));
+        lines
+    }
+}
+
+/// A linha JSON de uma thread.
+fn entry_json(entry: &ReportEntry) -> Value {
+    let mut line = json!({
+        "thread": entry.id,
+        "title": entry.title,
+        "archived": entry.archived,
+    });
+    let fields = match &entry.outcome {
+        Outcome::Import(preview) => {
+            let (agent, agent_id) = match &preview.harness {
+                Harness::Delta => ("Delta", None),
+                Harness::Acp { agent_id } => ("Acp", agent_id.as_deref()),
+            };
+            json!({
+                "status": "import",
+                "messages": preview.messages,
+                "agent": agent,
+                "agent_id": agent_id,
+                "model": preview.model,
+                "images": preview.images,
+                "comments": preview.comments,
+                "parent": preview.parent,
+                "agent_spawned": preview.agent_spawned,
+                "segments": preview.segments,
+            })
+        }
+        Outcome::Skip(reason) => json!({
+            "status": "skip",
+            "reason": reason.code(),
+            "detail": reason.describe(),
+        }),
+    };
+    if let (Some(line), Value::Object(fields)) = (line.as_object_mut(), fields) {
+        line.extend(fields);
+    }
+    line
+}
+
+/// A mãe e o `agent_spawned` de cada thread que aparece como filha numa árvore.
+fn parents(export: &Export) -> BTreeMap<String, (String, bool)> {
+    export
+        .threads
+        .iter()
+        .filter_map(|thread| thread.content.as_ref().ok())
+        .flat_map(|content| &content.tree)
+        .flat_map(|tree| &tree.threads)
+        .filter_map(|node| {
+            let parent = node.parent_id.clone()?;
+            Some((node.id.clone(), (parent, node.agent_spawned)))
+        })
+        .collect()
+}
+
+/// O que entraria da thread `id`.
+fn preview(
+    id: &str,
+    content: &ThreadContent,
+    parents: &BTreeMap<String, (String, bool)>,
+) -> ThreadPreview {
+    let declared = content
+        .data
+        .parent
+        .as_ref()
+        .and_then(|parent| Some((parent.thread_id.clone()?, parent.agent_spawned)));
+    let (parent, agent_spawned) = declared
+        .or_else(|| parents.get(id).cloned())
+        .map_or((None, false), |(parent, spawned)| (Some(parent), spawned));
+    ThreadPreview {
+        messages: content.show.messages.len(),
+        harness: content.data.harness(),
+        model: content.data.model(),
+        images: content.data.image_count(),
+        comments: content.show.comments.len(),
+        parent,
+        agent_spawned,
+        segments: content.data.segment_counts(),
+    }
+}

@@ -1,0 +1,604 @@
+//! Os formatos JSON do CLI do Delta 0.29.1, como o spike do #179 os viu
+//! (`docs/research/m6-delta-import-spike.md` e `docs/research/delta-shapes/`).
+//!
+//! Os tipos leem só o que o importador usa e ignoram os campos que não conhecem. Um campo que falta
+//! ou chega `null` fica com o valor vazio, porque o Delta muda o formato entre versões. Os enums
+//! do Delta chegam como `{"$variant": nome, "$value": conteúdo}`, e as âncoras sobre o `buffer`
+//! chegam já resolvidas em `$resolved_offset`.
+
+use std::collections::BTreeMap;
+
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
+
+/// Lê o campo como `T` e troca o `null` pelo valor padrão.
+fn or_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Option::unwrap_or_default)
+}
+
+/// Uma página do `thread list --json`: a lista das threads ou um objeto com a lista e o cursor da
+/// página seguinte.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum ListPage {
+    Threads(Vec<ListedThread>),
+    Page {
+        #[serde(default, deserialize_with = "or_default")]
+        threads: Vec<ListedThread>,
+        #[serde(default)]
+        next_cursor: Option<Value>,
+    },
+}
+
+impl ListPage {
+    /// As threads da página e o cursor da seguinte, quando há uma.
+    pub fn into_parts(self) -> (Vec<ListedThread>, Option<String>) {
+        match self {
+            Self::Threads(threads) => (threads, None),
+            Self::Page {
+                threads,
+                next_cursor,
+            } => (threads, next_cursor.as_ref().and_then(cursor)),
+        }
+    }
+}
+
+/// O cursor de uma página, em texto, para o `--cursor`; `None` sem página seguinte.
+fn cursor(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) if !text.is_empty() => Some(text.clone()),
+        Value::Number(number) => Some(number.to_string()),
+        _ => None,
+    }
+}
+
+/// Uma thread do `thread list --json`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct ListedThread {
+    pub id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default, deserialize_with = "or_default")]
+    pub archived: bool,
+    #[serde(default)]
+    pub join_id: Option<String>,
+    #[serde(default)]
+    pub created_at_utc: Option<String>,
+    #[serde(default)]
+    pub generated_title: Option<String>,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default, deserialize_with = "or_default")]
+    pub keywords: Vec<String>,
+    #[serde(default, deserialize_with = "or_default")]
+    pub intents: Vec<String>,
+}
+
+impl ListedThread {
+    /// O título que a pessoa vê: o nome, ou o título gerado quando a thread não tem nome.
+    pub fn title(&self) -> String {
+        [&self.name, &self.generated_title]
+            .into_iter()
+            .flatten()
+            .map(|title| title.trim())
+            .find(|title| !title.is_empty())
+            .unwrap_or("(sem título)")
+            .to_owned()
+    }
+}
+
+/// O `thread tree <id> --json`: a raiz e as threads abaixo dela.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct ThreadTree {
+    pub root_id: String,
+    #[serde(default)]
+    pub root_name: Option<String>,
+    #[serde(default, deserialize_with = "or_default")]
+    pub threads: Vec<TreeNode>,
+    #[serde(default)]
+    pub next_cursor: Option<Value>,
+}
+
+impl ThreadTree {
+    /// O cursor da página seguinte, quando há uma.
+    pub fn next_cursor(&self) -> Option<String> {
+        self.next_cursor.as_ref().and_then(cursor)
+    }
+}
+
+/// Uma thread da árvore: um fork, uma subthread ou a de um subagente (`agent_spawned`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct TreeNode {
+    pub id: String,
+    #[serde(default)]
+    pub parent_id: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default, deserialize_with = "or_default")]
+    pub archived: bool,
+    #[serde(default, deserialize_with = "or_default")]
+    pub agent_spawned: bool,
+}
+
+/// O `thread data <id> --json`: o `ThreadData` inteiro, a fonte de verdade da thread.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ThreadData {
+    /// O transcript inteiro, como texto.
+    #[serde(default, deserialize_with = "or_default")]
+    pub buffer: String,
+    /// Os segmentos do transcript, cada um com a âncora no `buffer`.
+    #[serde(default, deserialize_with = "or_default")]
+    pub messages: Vec<Segment>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub model: Option<ModelRef>,
+    #[serde(default, deserialize_with = "or_default")]
+    pub agent_actors: Vec<Entry<AgentActor>>,
+    #[serde(default)]
+    pub search_summary: Option<SearchSummary>,
+    #[serde(default)]
+    pub parent: Option<ParentRef>,
+    /// `Delta` ou `Acp{agent_id}`, quando o Delta grava a escolha.
+    #[serde(default)]
+    pub harness_selection: Option<Value>,
+    /// `delta-img://<uuid>` → `oid`; os bytes ficam no `data.sqlite` (L125).
+    #[serde(default)]
+    pub image_blobs: Option<Value>,
+    #[serde(default)]
+    pub images: Option<Value>,
+    #[serde(default)]
+    pub comment_set: Option<CommentSet>,
+    #[serde(default)]
+    pub token_usage: Option<TokenUsage>,
+    #[serde(default)]
+    pub thinking_enabled: Option<bool>,
+    #[serde(default, deserialize_with = "or_default")]
+    pub turn_summaries: Vec<Value>,
+}
+
+impl ThreadData {
+    /// Se a thread está vazia: o `buffer` vazio e nenhum segmento.
+    pub const fn is_empty(&self) -> bool {
+        self.buffer.is_empty() && self.messages.is_empty()
+    }
+
+    /// O agente da thread: o `harness_selection` e, sem ele, a identidade dos atores.
+    pub fn harness(&self) -> Harness {
+        if let Some(selection) = &self.harness_selection {
+            return Harness::from_selection(selection);
+        }
+        self.agent_actors
+            .iter()
+            .filter_map(|actor| actor.value.identity.as_ref())
+            .map(Harness::from_selection)
+            .find(|harness| matches!(harness, Harness::Acp { .. }))
+            .unwrap_or(Harness::Delta)
+    }
+
+    /// O modelo da thread e, sem ele, o do primeiro ator que diz um.
+    pub fn model(&self) -> Option<ModelRef> {
+        self.model.clone().or_else(|| {
+            self.agent_actors
+                .iter()
+                .find_map(|actor| actor.value.model.clone())
+        })
+    }
+
+    /// Quantas imagens a thread guarda.
+    pub fn image_count(&self) -> usize {
+        self.image_blobs
+            .as_ref()
+            .or(self.images.as_ref())
+            .map_or(0, |images| match images {
+                Value::Array(items) => items.len(),
+                Value::Object(items) => items.len(),
+                _ => 0,
+            })
+    }
+
+    /// Quantos segmentos há de cada variante, pelo nome do Delta.
+    pub fn segment_counts(&self) -> BTreeMap<String, usize> {
+        let mut counts = BTreeMap::new();
+        for segment in &self.messages {
+            *counts
+                .entry(segment.value.variant().to_owned())
+                .or_insert(0) += 1;
+        }
+        counts
+    }
+}
+
+/// Um par de um mapa do Delta, que o JSON traz como lista de `{key, value}`.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Entry<T> {
+    #[serde(default)]
+    pub key: Value,
+    pub value: T,
+}
+
+/// Um ator de agente da thread.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct AgentActor {
+    #[serde(default)]
+    pub model: Option<ModelRef>,
+    #[serde(default)]
+    pub identity: Option<Value>,
+}
+
+/// O modelo: o provider do Delta e o id do modelo nele.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ModelRef {
+    #[serde(default, deserialize_with = "or_default")]
+    pub provider: String,
+    #[serde(default, deserialize_with = "or_default")]
+    pub model: String,
+}
+
+/// O resumo de busca que o Delta gera.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct SearchSummary {
+    #[serde(default)]
+    pub generated_title: Option<String>,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default, deserialize_with = "or_default")]
+    pub keywords: Vec<String>,
+    #[serde(default, deserialize_with = "or_default")]
+    pub intents: Vec<String>,
+}
+
+/// A thread mãe de um fork ou de uma subthread.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct ParentRef {
+    #[serde(default)]
+    pub thread_id: Option<String>,
+    #[serde(default)]
+    pub kind: Option<Value>,
+    #[serde(default, deserialize_with = "or_default")]
+    pub agent_spawned: bool,
+}
+
+/// Os comentários da thread.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct CommentSet {
+    #[serde(default, deserialize_with = "or_default")]
+    pub comments: Vec<Value>,
+}
+
+/// O uso de tokens somado da thread.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+pub struct TokenUsage {
+    #[serde(default, deserialize_with = "or_default")]
+    pub input_tokens: u64,
+    #[serde(default, deserialize_with = "or_default")]
+    pub output_tokens: u64,
+    #[serde(default, deserialize_with = "or_default")]
+    pub cache_creation_input_tokens: u64,
+    #[serde(default, deserialize_with = "or_default")]
+    pub cache_read_input_tokens: u64,
+}
+
+/// O agente que roda a thread no Delta.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Harness {
+    /// O motor do próprio Delta.
+    Delta,
+    /// Um agente ACP, como o `claude-acp`.
+    Acp { agent_id: Option<String> },
+}
+
+impl Harness {
+    /// O agente de uma escolha do Delta: `"Delta"`, `{"$variant": "Acp", "$value": {...}}` ou
+    /// `{"Acp": {...}}`.
+    fn from_selection(selection: &Value) -> Self {
+        let (name, content) = match selection {
+            Value::String(name) => (name.as_str(), &Value::Null),
+            Value::Object(object) => match object.get("$variant").and_then(Value::as_str) {
+                Some(name) => (name, object.get("$value").unwrap_or(&Value::Null)),
+                None => object
+                    .iter()
+                    .next()
+                    .map_or(("", &Value::Null), |(name, content)| {
+                        (name.as_str(), content)
+                    }),
+            },
+            _ => ("", &Value::Null),
+        };
+        if name == "Acp" {
+            let agent_id = content
+                .get("agent_id")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            Self::Acp { agent_id }
+        } else {
+            Self::Delta
+        }
+    }
+}
+
+/// Um segmento do transcript: a âncora no `buffer` e o conteúdo.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Segment {
+    #[serde(default)]
+    pub key: Anchor,
+    pub value: SegmentValue,
+}
+
+/// Uma âncora do Delta sobre o `buffer`, já resolvida pelo CLI.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+pub struct Anchor {
+    #[serde(rename = "$resolved_offset", default)]
+    pub resolved_offset: Option<u64>,
+}
+
+/// O nome de uma variante simples do Delta: `{"$variant": "Succeeded"}` ou `"Succeeded"`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Tag(pub String);
+
+impl<'de> Deserialize<'de> for Tag {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Repr {
+            Plain(String),
+            Tagged {
+                #[serde(rename = "$variant")]
+                variant: String,
+            },
+        }
+        Ok(match Repr::deserialize(deserializer)? {
+            Repr::Plain(variant) | Repr::Tagged { variant } => Self(variant),
+        })
+    }
+}
+
+/// O conteúdo de um segmento, pelas variantes que o spike contou nas threads.
+#[derive(Debug, Clone)]
+pub enum SegmentValue {
+    User(UserSegment),
+    AssistantTurn(AssistantTurnSegment),
+    Thinking(ThinkingSegment),
+    ToolUse(ToolUseSegment),
+    AgentMessage(AgentMessageSegment),
+    SessionMessage(SessionMessageSegment),
+    ExternalEdits(Value),
+    Notice(Value),
+    InteractiveShell(Value),
+    HarnessNotice(Value),
+    ComposerDraft(Value),
+    WorktreesUpdated(Value),
+    /// Uma variante que o spike não viu, com o conteúdo como veio.
+    Other {
+        variant: String,
+        value: Value,
+    },
+}
+
+impl SegmentValue {
+    /// O nome da variante no Delta.
+    pub fn variant(&self) -> &str {
+        match self {
+            Self::User(_) => "User",
+            Self::AssistantTurn(_) => "AssistantTurn",
+            Self::Thinking(_) => "Thinking",
+            Self::ToolUse(_) => "ToolUse",
+            Self::AgentMessage(_) => "AgentMessage",
+            Self::SessionMessage(_) => "SessionMessage",
+            Self::ExternalEdits(_) => "ExternalEdits",
+            Self::Notice(_) => "Notice",
+            Self::InteractiveShell(_) => "InteractiveShell",
+            Self::HarnessNotice(_) => "HarnessNotice",
+            Self::ComposerDraft(_) => "ComposerDraft",
+            Self::WorktreesUpdated(_) => "WorktreesUpdated",
+            Self::Other { variant, .. } => variant,
+        }
+    }
+
+    /// O segmento de uma variante e do conteúdo dela.
+    fn from_tagged(variant: String, value: Value) -> Result<Self, serde_json::Error> {
+        Ok(match variant.as_str() {
+            "User" => Self::User(serde_json::from_value(value)?),
+            "AssistantTurn" => Self::AssistantTurn(serde_json::from_value(value)?),
+            "Thinking" => Self::Thinking(serde_json::from_value(value)?),
+            "ToolUse" => Self::ToolUse(serde_json::from_value(value)?),
+            "AgentMessage" => Self::AgentMessage(serde_json::from_value(value)?),
+            "SessionMessage" => Self::SessionMessage(serde_json::from_value(value)?),
+            _ => Self::untyped(variant, value),
+        })
+    }
+
+    /// O segmento de uma variante que o import guarda como veio.
+    fn untyped(variant: String, value: Value) -> Self {
+        let build: fn(Value) -> Self = match variant.as_str() {
+            "ExternalEdits" => Self::ExternalEdits,
+            "Notice" => Self::Notice,
+            "InteractiveShell" => Self::InteractiveShell,
+            "HarnessNotice" => Self::HarnessNotice,
+            "ComposerDraft" => Self::ComposerDraft,
+            "WorktreesUpdated" => Self::WorktreesUpdated,
+            _ => return Self::Other { variant, value },
+        };
+        build(value)
+    }
+}
+
+impl<'de> Deserialize<'de> for SegmentValue {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Tagged {
+            #[serde(rename = "$variant")]
+            variant: String,
+            #[serde(rename = "$value", default)]
+            value: Value,
+        }
+        let tagged = Tagged::deserialize(deserializer)?;
+        // Uma variante sem conteúdo lê como um objeto vazio, com os campos no padrão.
+        let value = match tagged.value {
+            Value::Null => Value::Object(serde_json::Map::new()),
+            value => value,
+        };
+        Self::from_tagged(tagged.variant, value).map_err(D::Error::custom)
+    }
+}
+
+/// Uma mensagem da pessoa.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct UserSegment {
+    #[serde(default)]
+    pub author_name: Option<String>,
+    /// Em milissegundos desde a época.
+    #[serde(default)]
+    pub created_at: Option<i64>,
+    #[serde(default)]
+    pub enclosure: Option<Value>,
+    #[serde(default)]
+    pub routed_submission: Option<Value>,
+}
+
+/// O começo de um turno do agente.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct AssistantTurnSegment {
+    #[serde(default)]
+    pub agent_actor_id: Option<Value>,
+    #[serde(default)]
+    pub identity: Option<Value>,
+    #[serde(default)]
+    pub created_at: Option<i64>,
+    #[serde(default)]
+    pub completed_at: Option<i64>,
+    #[serde(default)]
+    pub request_context: Option<Value>,
+    #[serde(default, deserialize_with = "or_default")]
+    pub agent_plans: Vec<Value>,
+}
+
+/// Um bloco de thinking: o texto é a faixa do `buffer` até as âncoras.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ThinkingSegment {
+    #[serde(default)]
+    pub title_end: Option<Anchor>,
+    #[serde(default)]
+    pub content_end: Option<Anchor>,
+    #[serde(default)]
+    pub range_end: Option<Anchor>,
+    #[serde(default)]
+    pub signature: Option<String>,
+    #[serde(default)]
+    pub legacy_signature: Option<String>,
+}
+
+/// Uma tool call com o input e a saída guardada.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ToolUseSegment {
+    #[serde(default, deserialize_with = "or_default")]
+    pub id: String,
+    #[serde(default, deserialize_with = "or_default")]
+    pub name: String,
+    /// O input, um JSON em texto.
+    #[serde(default, deserialize_with = "or_default")]
+    pub input: String,
+    #[serde(default)]
+    pub output: Option<String>,
+    /// `Succeeded`, `Failed` ou `Canceled`.
+    #[serde(default)]
+    pub status: Option<Tag>,
+    #[serde(default)]
+    pub thought_signature: Option<String>,
+    /// O `ExternalToolCallStateStub` de uma thread ACP.
+    #[serde(default)]
+    pub state: Option<Value>,
+}
+
+/// Uma mensagem entre agentes (`Completion` ou `Direct`).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct AgentMessageSegment {
+    #[serde(default)]
+    pub kind: Option<Tag>,
+    #[serde(default)]
+    pub sender_thread_id: Option<String>,
+    #[serde(default)]
+    pub sender_title: Option<String>,
+    #[serde(default)]
+    pub message_id: Option<Value>,
+}
+
+/// Uma mensagem de sessão com outra thread (`Sent` ou `Received`).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct SessionMessageSegment {
+    #[serde(default)]
+    pub direction: Option<Tag>,
+    #[serde(default)]
+    pub peer_thread_id: Option<String>,
+    #[serde(default)]
+    pub peer_title: Option<String>,
+}
+
+/// O `thread show <id> --format full`: o Delta devolve uma lista com a thread.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum ShowOutput {
+    Many(Vec<ShowFull>),
+    One(ShowFull),
+}
+
+impl ShowOutput {
+    /// A thread `id` da saída, ou a primeira quando nenhuma tem o id.
+    pub fn into_thread(self, id: &str) -> Option<ShowFull> {
+        match self {
+            Self::One(show) => Some(show),
+            Self::Many(shows) => {
+                let position = shows.iter().position(|show| show.id == id).unwrap_or(0);
+                shows.into_iter().nth(position)
+            }
+        }
+    }
+}
+
+/// Uma thread do `show --format full`: as mensagens com horário e os comentários.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ShowFull {
+    #[serde(default, deserialize_with = "or_default")]
+    pub id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default, deserialize_with = "or_default")]
+    pub buffer: String,
+    #[serde(default, deserialize_with = "or_default")]
+    pub messages: Vec<ShownMessage>,
+    #[serde(default, deserialize_with = "or_default")]
+    pub comments: Vec<ShownComment>,
+    #[serde(default, deserialize_with = "or_default")]
+    pub participant_names: Vec<String>,
+}
+
+/// Uma mensagem do `show`: o número, o papel, a faixa no `buffer` e o horário em UTC.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct ShownMessage {
+    #[serde(default, deserialize_with = "or_default")]
+    pub number: u64,
+    #[serde(default, deserialize_with = "or_default")]
+    pub role: String,
+    #[serde(default)]
+    pub start_byte: Option<u64>,
+    #[serde(default)]
+    pub end_byte: Option<u64>,
+    #[serde(default)]
+    pub created_at_utc: Option<String>,
+}
+
+/// Os comentários de uma mensagem do `show`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct ShownComment {
+    #[serde(default)]
+    pub message: Option<u64>,
+    #[serde(default)]
+    pub comments: Option<String>,
+}

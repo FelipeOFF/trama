@@ -15,6 +15,7 @@ pub mod anthropic;
 pub mod chat;
 #[path = "../../../trama-llm/tests/common/copilot.rs"]
 pub mod copilot;
+pub mod delta;
 #[path = "../../../trama-environments/tests/common/fakes.rs"]
 pub mod fakes;
 #[path = "../../../trama-llm/tests/common/gemini.rs"]

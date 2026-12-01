@@ -49,6 +49,8 @@ pub enum Command {
     /// Mostra o uso dos modelos nos últimos dias: os requests, os tokens, as leituras e a
     /// gravação de cache e o custo, pelos preços embutidos e pelos de `models.<id>.pricing`.
     Usage(UsageArgs),
+    /// Traz o histórico de threads de outro app.
+    Import(ImportArgs),
     /// O servidor MCP `trama-env` da thread, que o agente ACP sobe pelo stdio (J37).
     #[command(name = "env-mcp", hide = true)]
     EnvMcp(EnvMcpArgs),
@@ -120,6 +122,32 @@ impl From<CheckoutArg> for trama_runtime::CheckoutMode {
             CheckoutArg::Isolated => Self::Isolated,
         }
     }
+}
+
+/// O `trama import`.
+#[derive(Debug, Args)]
+pub struct ImportArgs {
+    #[command(subcommand)]
+    pub command: ImportCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ImportCommand {
+    /// Mostra o que a importação das threads do Delta traria, sem gravar nada no Trama: copia a
+    /// pasta de dados do Delta numa pasta temporária e lê a cópia pelo CLI do Delta, num sandbox
+    /// sem escrita na pasta original e sem rede. Recusa rodar com o Delta aberto.
+    Delta(DeltaImportArgs),
+}
+
+/// O `trama import delta`.
+#[derive(Debug, Args)]
+pub struct DeltaImportArgs {
+    /// Só mostra a prévia. Por enquanto é obrigatório: a gravação no Trama vem no #192.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Imprime o relatório em JSON: uma linha por thread e uma com os totais.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// O `trama env-mcp`, escondido: a thread cujo turno aberto diz os ambientes das chamadas.

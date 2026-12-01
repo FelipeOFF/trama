@@ -489,6 +489,18 @@ O monitor só avisa (K03): ele nunca impede nem atrasa uma thread, um turno, um 
 
 Quem precisa trocar a máquina medida — a suíte de testes do Trama, por exemplo — aponta a variável de ambiente `TRAMA_MACHINE_SAMPLE_FILE` para um arquivo JSON com os campos `cpu_percent`, `memory_percent`, `swap_percent`, `disk_free_gib` e `cores`: com ela no ambiente, o monitor lê o arquivo no lugar da máquina real, e um arquivo ausente ou inválido vale como amostra vazia. Fora dos testes, a variável não deve estar ligada: nela o aviso reflete o arquivo, não a máquina.
 
+## Importar do Delta
+
+O `trama import delta --dry-run` mostra o que a importação do histórico do Delta traria, sem gravar nada no Trama. A gravação vem no #192, e sem o `--dry-run` o comando sai com erro de uso. As settings `import.delta.executable` e `import.delta.data_dir` dizem onde ficam o CLI do Delta e a pasta de dados dele, e valem só no arquivo da instância.
+
+O import nunca escreve nos dados do Delta:
+
+- **Delta aberto:** o import recusa rodar com o app do Delta aberto, salvo quando ele usa outra pasta de dados (`--database-dir`), e com um `delta-app` sem janela sobre a mesma pasta. Nada é copiado.
+- **Cópia:** os arquivos da raiz (`current-user`, `system_id`, `settings.json` e `installation_record.json`) e a pasta da conta de `current-user` (`data.sqlite`, `-wal`, `-shm` e `settings.json`) vão para uma pasta temporária, por clone do APFS quando o volume aceita e por cópia comum quando não. O `acp/` e as worktrees ficam de fora. A pasta temporária sai no fim, inclusive num erro.
+- **Sandbox:** o CLI do Delta lê a cópia (`--database-dir <cópia>`) dentro do `sandbox-exec`, sem escrita na pasta de dados, salvo em `installation-locks/`, onde ele abre o lock de instalação, e sem conexão de rede para fora da máquina.
+
+O relatório lista cada thread com o número de mensagens, o agente (o motor do Delta ou um agente ACP), o modelo, as imagens, os comentários e a thread mãe. Ficam de fora, com o motivo, a thread vazia, a que o próprio Delta não carrega ("holds no deltas for timeline") e a que o CLI não conseguiu ler. O fim do relatório diz o que o import não traz: uso e custo, colaboradores e share, versões de worktree, notas de código, timelines e reverts, segredos redigidos e drafts. Com `--json`, sai uma linha por thread e uma com os totais.
+
 ## Chaves
 
 Escopo **instância** quer dizer que a chave só vale no arquivo da instância; **instância e workspace**, que vale nos dois, com o workspace na frente. Em `<id>` entra o id do provider, do agente ou do servidor MCP, e em `<nome>`, o nome do header ou da variável.
@@ -586,6 +598,10 @@ Escopo **instância** quer dizer que a chave só vale no arquivo da instância; 
 | `hooks.WorktreeCreate` | lista de objeto | — | instância e workspace | Aceito e sem disparar: o Trama ainda não cria checkout por thread. |
 | `hooks.WorktreeRemove` | lista de objeto | — | instância e workspace | Aceito e sem disparar: o Trama ainda não cria checkout por thread. |
 | `httpHookAllowedEnvVars` | lista de texto | nenhuma: vale o `allowedEnvVars` de cada hook | instância e workspace | As variáveis que os `headers` dos hooks `http` podem expandir, do ambiente ou do cofre. Definida, um hook só expande a variável que está no `allowedEnvVars` dele e nesta lista, e as outras viram vazio. As listas da instância, do workspace e, com `claude_code.enabled` ligada, as dos arquivos do Claude Code se somam. Sem a chave em nenhuma fonte, vale o `allowedEnvVars` de cada hook. |
+| `import` | objeto | — | instância | A importação do histórico de outro app, pelo `trama import`. |
+| `import.delta` | objeto | — | instância | O Delta, de onde o `trama import delta` traz as threads. O import copia a pasta de dados numa pasta temporária e roda o CLI do Delta sobre a cópia, num sandbox sem escrita na pasta original e sem rede. |
+| `import.delta.data_dir` | texto | `"~/Library/Application Support/delta"` | instância | A pasta de dados do Delta, com o `current-user` e a pasta de cada conta. O import recusa rodar com o Delta aberto sobre ela, copia os arquivos da raiz e a pasta da conta de `current-user`, sem o `acp/` e sem as worktrees, e nunca escreve nela, salvo o lock em `installation-locks/` que o CLI do Delta abre. Vale no próximo `trama import delta`. |
+| `import.delta.executable` | texto | `"/Applications/Delta.app/Contents/MacOS/delta"` | instância | O CLI do Delta que lê as threads da cópia, o que vem no bundle do app. Vale no próximo `trama import delta`. |
 | `machine` | objeto | — | instância | O monitor do uso da máquina: cada processo `trama run` com turno aberto mede a máquina local e avisa a pessoa no terminal e o agente num bloco `<machine-load>` quando o uso chega perto do teto, sugerindo menos jobs paralelos. O monitor só avisa: nunca impede nem atrasa uma thread, um turno, um subagente ou um processo. |
 | `machine.disk_min_free_gib` | inteiro ≥ 0 | `20` | instância | O mínimo de GiB livres no disco: abaixo dele o disco fica `acima`, e abaixo dele mais `warn_margin_percent` GiB, `perto`. Vale na próxima amostra. |
 | `machine.interval_ms` | inteiro ≥ 1 | `5000` | instância | O intervalo entre duas amostras, em milissegundos. Vale depois da amostra em curso. |

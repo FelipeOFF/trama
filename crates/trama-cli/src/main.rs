@@ -8,7 +8,7 @@
 //! Os comandos são `run`, `thread list|show`, `auth login|logout|status` (H09),
 //! `settings check` (H44), `secret set|list|remove|import` (I51), `skills list`, `hooks list`,
 //! `plugins list`, `mcp list|add|remove|test` (I44), `env add|list|path|remove|test|disconnect`
-//! (R21) e `usage [clear]` (J23). Com `TRAMA_ASKPASS_ENVIRONMENT` no ambiente, o `trama` é o
+//! (R21), `usage [clear]` (J23) e `import delta --dry-run` (#191). Com `TRAMA_ASKPASS_ENVIRONMENT` no ambiente, o `trama` é o
 //! askpass do `ssh` de um ambiente e só devolve a senha guardada dele (J07). O `env-mcp`,
 //! escondido, é o servidor MCP `trama-env` que um agente ACP sobe pelo stdio (J37).
 
@@ -22,6 +22,7 @@ mod env_mcp;
 mod extensions;
 mod external;
 mod hooks;
+mod import;
 mod interrupts;
 mod isolation;
 mod keys;
@@ -92,14 +93,26 @@ async fn dispatch(command: Command) -> u8 {
         Command::Auth(args) => auth::run(args).await,
         Command::Settings(args) => settings::run(args).await,
         Command::Secret(args) => vault::run(args).await,
+        listing @ (Command::Skills(_)
+        | Command::Hooks(_)
+        | Command::Plugins(_)
+        | Command::Mcp(_)) => extension(listing).await,
+        Command::Env(args) => env::run(args).await,
+        Command::Usage(args) => usage::run(args).await,
+        Command::Import(args) => import::run(args).await,
+        Command::Workspace(args) => workspace::run(args).await,
+        Command::Checkout(args) => isolation::checkout(args).await,
+        Command::EnvMcp(args) => env_mcp::run(args).await,
+    }
+}
+
+/// Roda um dos comandos das extensões de um turno: skills, hooks, plugins e servidores MCP.
+async fn extension(command: Command) -> u8 {
+    match command {
         Command::Skills(args) => skills::run(args).await,
         Command::Hooks(args) => hooks::run(args).await,
         Command::Plugins(args) => plugins::run(args).await,
         Command::Mcp(args) => mcp::run(args).await,
-        Command::Env(args) => env::run(args).await,
-        Command::Usage(args) => usage::run(args).await,
-        Command::Workspace(args) => workspace::run(args).await,
-        Command::Checkout(args) => isolation::checkout(args).await,
-        Command::EnvMcp(args) => env_mcp::run(args).await,
+        _ => unreachable!("o dispatch só manda os comandos das extensões"),
     }
 }

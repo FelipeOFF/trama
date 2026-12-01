@@ -24,6 +24,7 @@ mod environment_tools;
 mod environments;
 mod hook_sources;
 mod hooks;
+mod import_delta;
 mod interrupt;
 mod isolation;
 mod machine_load;

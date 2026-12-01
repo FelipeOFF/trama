@@ -146,6 +146,7 @@ mod comments;
 mod compaction;
 mod config_change;
 mod credentials;
+pub mod delta_import;
 mod disk_state;
 mod draft;
 pub mod environments;
