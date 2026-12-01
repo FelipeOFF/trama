@@ -8,15 +8,16 @@
 use std::fmt::Write as _;
 use std::io::{self, Write};
 
-use trama_runtime::Instance;
 use trama_runtime::delta_import::formats::Harness;
 use trama_runtime::delta_import::{
     self, DeltaImportError, DeltaImportSettings, LEFT_OUT, Outcome, Report, ReportEntry,
     ThreadPreview,
 };
+use trama_runtime::{CancellationToken, Instance};
 
 use crate::args::{DeltaImportArgs, ImportArgs, ImportCommand};
 use crate::extensions;
+use crate::interrupts::Interrupts;
 use crate::output;
 
 /// Roda o comando e devolve o código de saída do processo.
@@ -34,7 +35,23 @@ async fn delta(args: DeltaImportArgs) -> u8 {
         );
         return output::USAGE;
     }
-    let report = tokio::task::spawn_blocking(preview).await;
+    let mut interrupts = match Interrupts::listen() {
+        Ok(interrupts) => interrupts,
+        Err(error) => {
+            let _ = writeln!(io::stderr(), "erro: não foi possível ouvir Ctrl-C: {error}");
+            return output::FAILED;
+        }
+    };
+    let cancel = CancellationToken::new();
+    let preview_cancel = cancel.clone();
+    let mut task = tokio::task::spawn_blocking(move || preview(&preview_cancel));
+    let report = tokio::select! {
+        report = &mut task => report,
+        () = interrupts.next() => {
+            cancel.cancel();
+            task.await
+        }
+    };
     match report {
         Ok(Ok(report)) => {
             extensions::print(&if args.json {
@@ -48,7 +65,10 @@ async fn delta(args: DeltaImportArgs) -> u8 {
             let _ = writeln!(io::stderr(), "erro: {error}");
             output::FAILED
         }
-        Err(error) => std::panic::resume_unwind(error.into_panic()),
+        Err(error) => {
+            let _ = writeln!(io::stderr(), "erro: a prévia do Delta falhou: {error}");
+            output::FAILED
+        }
     }
 }
 
@@ -62,9 +82,9 @@ enum PreviewError {
 }
 
 /// A prévia com as settings da instância.
-fn preview() -> Result<Report, PreviewError> {
+fn preview(cancel: &CancellationToken) -> Result<Report, PreviewError> {
     let settings = DeltaImportSettings::load(&Instance::from_env()?)?;
-    Ok(delta_import::dry_run(&settings)?)
+    Ok(delta_import::dry_run(&settings, cancel)?)
 }
 
 /// O relatório em JSON, uma linha por thread e uma com os totais.

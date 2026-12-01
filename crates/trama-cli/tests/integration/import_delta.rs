@@ -1,11 +1,14 @@
 //! O `trama import delta --dry-run` (#191): a prévia da importação do Delta sobre o Delta falso
 //! do runtime, com a cópia numa pasta temporária do teste e os processos da máquina num arquivo.
 
+#![cfg(target_os = "macos")]
 // Asserções e preparação de fixtures devem falhar imediatamente no teste.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -50,17 +53,71 @@ impl DeltaCli {
     }
 
     async fn import(&self, args: &[&str]) -> std::process::Output {
-        output(
-            self.cli
-                .bare()
-                .env("TRAMA_HOME", self.cli.instance())
-                .env("TMPDIR", &self.temp)
-                .env("TRAMA_DELTA_PROCESSES_FILE", &self.processes)
-                .args(["import", "delta"])
-                .args(args),
-        )
-        .await
+        output(self.command().args(args)).await
     }
+
+    fn command(&self) -> tokio::process::Command {
+        let mut command = self.cli.bare();
+        command
+            .env("TRAMA_HOME", self.cli.instance())
+            .env("TMPDIR", &self.temp)
+            .env("TRAMA_DELTA_PROCESSES_FILE", &self.processes)
+            .args(["import", "delta"]);
+        command
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ctrl_c_stops_the_cli_and_removes_the_copy() {
+    let delta = DeltaCli::new();
+    let ready = delta.cli.dir.path().join("delta-ready");
+    fs::write(
+        &delta.delta.executable,
+        "#!/bin/sh\nprintf '%s\\n' \"$$\" > \"$FAKE_READY\"\nexec /bin/sleep 120\n",
+    )
+    .unwrap();
+    let child = delta
+        .command()
+        .arg("--dry-run")
+        .env("FAKE_READY", &ready)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let trama_pid = child
+        .id()
+        .and_then(|id| i32::try_from(id).ok())
+        .and_then(rustix::process::Pid::from_raw)
+        .unwrap();
+    let deadline = Duration::from_secs(30);
+    let delta_pid = tokio::time::timeout(deadline, async {
+        loop {
+            if let Ok(contents) = fs::read_to_string(&ready)
+                && let Ok(pid) = contents.trim().parse()
+                && let Some(pid) = rustix::process::Pid::from_raw(pid)
+            {
+                break pid;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!is_empty(&delta.temp));
+    rustix::process::kill_process(trama_pid, rustix::process::Signal::INT).unwrap();
+    let run = tokio::time::timeout(deadline, child.wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(run.status.code(), Some(1));
+    assert!(stderr(&run).contains("a importação do Delta foi interrompida"));
+    assert!(stdout(&run).is_empty());
+    assert!(is_empty(&delta.temp));
+    assert_eq!(
+        rustix::process::test_kill_process(delta_pid),
+        Err(rustix::io::Errno::SRCH)
+    );
 }
 
 fn is_empty(dir: &Path) -> bool {

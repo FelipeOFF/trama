@@ -2,20 +2,26 @@
 //! `delta-app` headless que o CLI sobe sobre a cópia, parado antes de a cópia sair.
 
 use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
-use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+use sysinfo::{Process, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System, UpdateKind};
+
+use super::DeltaImportError;
 
 /// O nome do executável do app do Delta, com janela ou headless.
 const APP_NAME: &str = "delta-app";
 /// O bundle do Delta.
 const BUNDLE: &str = "Delta.app";
-/// O CLI do Delta, que só fala com o app e não abre o banco.
-const CLI_NAME: &str = "delta";
 /// A flag que escolhe o diretório de dados.
 const DATABASE_DIR_FLAG: &str = "--database-dir";
 /// A flag do app sem janela, que o CLI sobe para atender um pedido.
 const HEADLESS_FLAG: &str = "--no-window";
+
+pub(super) const STOP_TIMEOUT: Duration = Duration::from_secs(10);
+pub(super) const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 /// Um processo da máquina: o pid, o executável e os argumentos.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,6 +29,7 @@ pub struct ProcessInfo {
     pub pid: u32,
     pub exe: Option<PathBuf>,
     pub cmd: Vec<OsString>,
+    pub cwd: Option<PathBuf>,
 }
 
 /// Um app do Delta em execução.
@@ -36,35 +43,40 @@ struct DeltaApp {
 /// Os processos da máquina, com o executável e os argumentos.
 pub fn running_processes() -> Vec<ProcessInfo> {
     let mut system = System::new();
-    system.refresh_processes_specifics(
-        ProcessesToUpdate::All,
-        true,
-        ProcessRefreshKind::nothing()
-            .with_cmd(UpdateKind::Always)
-            .with_exe(UpdateKind::Always),
-    );
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, refresh_kind());
     system
         .processes()
-        .iter()
-        .map(|(pid, process)| ProcessInfo {
-            pid: pid.as_u32(),
-            exe: process.exe().map(Path::to_path_buf),
-            cmd: process.cmd().to_vec(),
-        })
+        .values()
+        .filter(|process| process.status() != ProcessStatus::Zombie)
+        .map(process_info)
         .collect()
+}
+
+fn refresh_kind() -> ProcessRefreshKind {
+    ProcessRefreshKind::nothing()
+        .with_cmd(UpdateKind::Always)
+        .with_exe(UpdateKind::Always)
+        .with_cwd(UpdateKind::Always)
+}
+
+fn process_info(process: &Process) -> ProcessInfo {
+    ProcessInfo {
+        pid: process.pid().as_u32(),
+        exe: process.exe().map(Path::to_path_buf),
+        cmd: process.cmd().to_vec(),
+        cwd: process.cwd().map(Path::to_path_buf),
+    }
 }
 
 /// O primeiro processo do Delta que pode estar usando a pasta de dados `root`.
 ///
-/// O app com janela conta sempre, salvo quando um `--database-dir` o põe em outra pasta: ele pode
-/// trocar de banco sem reabrir. O headless conta só quando o `--database-dir` dele é `root` ou fica
-/// dentro dela; os outros servem a outras cópias.
+/// Sem um diretório identificável, o app pode estar usando a pasta padrão.
 pub fn open_on(processes: &[ProcessInfo], root: &Path) -> Option<u32> {
     processes.iter().find_map(|process| {
         let app = delta_app(process)?;
         let uses_root = match &app.database_dir {
-            Some(dir) => same_or_inside(dir, root),
-            None => !app.headless,
+            Some(dir) if dir.is_absolute() => same_or_inside(dir, root),
+            _ => true,
         };
         uses_root.then_some(process.pid)
     })
@@ -74,29 +86,46 @@ pub fn open_on(processes: &[ProcessInfo], root: &Path) -> Option<u32> {
 pub fn serving(processes: &[ProcessInfo], copy: &Path) -> Vec<u32> {
     processes
         .iter()
-        .filter(|process| {
-            delta_app(process)
-                .and_then(|app| app.database_dir)
-                .is_some_and(|dir| same_or_inside(&dir, copy))
-        })
+        .filter(|process| serves_copy(process, copy))
         .map(|process| process.pid)
         .collect()
 }
 
+fn serves_copy(process: &ProcessInfo, copy: &Path) -> bool {
+    delta_app(process).is_some_and(|app| {
+        app.headless
+            && app
+                .database_dir
+                .is_some_and(|dir| dir.is_absolute() && same_or_inside(&dir, copy))
+    })
+}
+
 /// Mata os apps do Delta que servem a cópia e espera cada um sair.
-pub fn stop_serving(copy: &Path) {
-    let pids = serving(&running_processes(), copy);
-    if pids.is_empty() {
-        return;
-    }
+pub(super) fn stop_serving(copy: &Path) -> Result<(), DeltaImportError> {
+    let started = Instant::now();
     let mut system = System::new();
-    let pids: Vec<sysinfo::Pid> = pids.into_iter().map(sysinfo::Pid::from_u32).collect();
-    system.refresh_processes(ProcessesToUpdate::Some(&pids), true);
-    for pid in pids {
-        if let Some(process) = system.process(pid) {
-            // O app só tem a cópia, que vai ser apagada; o SIGKILL não perde nada.
-            let _ = process.kill_and_wait();
+    loop {
+        system.refresh_processes_specifics(ProcessesToUpdate::All, true, refresh_kind());
+        let mut pending = system
+            .processes()
+            .values()
+            .filter(|process| {
+                process.status() != ProcessStatus::Zombie
+                    && serves_copy(&process_info(process), copy)
+            })
+            .peekable();
+        let Some(first) = pending.peek() else {
+            return Ok(());
+        };
+        if started.elapsed() >= STOP_TIMEOUT {
+            return Err(DeltaImportError::Headless {
+                pid: first.pid().as_u32(),
+            });
         }
+        for process in pending {
+            let _ = process.kill();
+        }
+        std::thread::sleep(POLL_INTERVAL);
     }
 }
 
@@ -110,16 +139,19 @@ fn delta_app(process: &ProcessInfo) -> Option<DeltaApp> {
     let in_bundle = program
         .components()
         .any(|part| part.as_os_str() == OsStr::new(BUNDLE));
-    let is_app = name == OsStr::new(APP_NAME) || (in_bundle && name != OsStr::new(CLI_NAME));
+    let is_app = name == OsStr::new(APP_NAME) || (in_bundle && name == OsStr::new("Delta"));
     is_app.then(|| DeltaApp {
-        database_dir: database_dir(&process.cmd),
+        database_dir: database_dir(&process.cmd).map(|dir| match &process.cwd {
+            Some(cwd) if dir.is_relative() => cwd.join(dir),
+            _ => dir,
+        }),
         headless: process.cmd.iter().any(|arg| arg == HEADLESS_FLAG),
     })
 }
 
 /// O valor do `--database-dir`, separado ou em `--database-dir=<dir>`.
 fn database_dir(cmd: &[OsString]) -> Option<PathBuf> {
-    let mut args = cmd.iter();
+    let mut args = cmd.iter().skip(1).take_while(|arg| *arg != "--");
     while let Some(arg) = args.next() {
         if arg == DATABASE_DIR_FLAG {
             return args.next().map(PathBuf::from);
@@ -136,7 +168,14 @@ fn database_dir(cmd: &[OsString]) -> Option<PathBuf> {
 }
 
 /// Se `path` é `root` ou fica dentro dela, comparando os caminhos resolvidos quando existem.
-fn same_or_inside(path: &Path, root: &Path) -> bool {
+pub(super) fn same_or_inside(path: &Path, root: &Path) -> bool {
     let resolve = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    resolve(path).starts_with(resolve(root))
+    let path = resolve(path);
+    let root = resolve(root);
+    path.starts_with(&root)
+        || fs::metadata(root).is_ok_and(|root| {
+            path.ancestors().any(|dir| {
+                fs::metadata(dir).is_ok_and(|m| m.dev() == root.dev() && m.ino() == root.ino())
+            })
+        })
 }

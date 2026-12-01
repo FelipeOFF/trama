@@ -215,7 +215,7 @@ pub fn listed(id: &str, name: &str, archived: bool) -> Value {
 
 /// As respostas do CLI do Delta falso, pelo comando depois de `--database-dir <cópia>`.
 ///
-/// São seis threads, em duas páginas do `list`: `th-root`, no motor do Delta, com imagens e um
+/// São seis threads: `th-root`, no motor do Delta, com imagens e um
 /// comentário, mãe de `th-child`, um subagente no `claude-acp`, e de `th-fork`, um fork arquivado;
 /// `th-empty`, vazia; `th-broken`, que o Delta não carrega; e `th-odd`, cujo `show` falha.
 pub fn responses() -> BTreeMap<String, CliOutput> {
@@ -226,25 +226,14 @@ pub fn responses() -> BTreeMap<String, CliOutput> {
     };
     put(
         "thread list --json",
-        ok(json!({
-            "threads": [
-                listed("th-root", "Raiz", false),
-                listed("th-child", "", false),
-                listed("th-fork", "Fork", true)
-            ],
-            "next_cursor": "2"
-        })),
-    );
-    put(
-        "thread list --json --cursor 2",
-        ok(json!({
-            "threads": [
-                listed("th-empty", "Vazia", false),
-                listed("th-broken", "Quebrada", false),
-                listed("th-odd", "Estranha", false)
-            ],
-            "next_cursor": null
-        })),
+        ok(json!([
+            listed("th-root", "Raiz", false),
+            listed("th-child", "", false),
+            listed("th-fork", "Fork", true),
+            listed("th-empty", "Vazia", false),
+            listed("th-broken", "Quebrada", false),
+            listed("th-odd", "Estranha", false)
+        ])),
     );
     root_thread(&mut put);
     child_thread(&mut put);

@@ -29,10 +29,10 @@ pub use report::{
     Export, ExportedThread, LEFT_OUT, LeftOut, Outcome, Report, ReportEntry, SkipReason,
     ThreadContent, ThreadPreview, Totals, export,
 };
-pub use sandbox::{INSTALLATION_LOCKS, SANDBOX_EXEC, SandboxedDelta, sandbox_profile};
+pub use sandbox::{INSTALLATION_LOCKS, SANDBOX_EXEC, SANDBOX_PROFILE, SandboxedDelta};
 
-use crate::Instance;
 use crate::settings::{Scope, Settings, SettingsError};
+use crate::{CancellationToken, Instance};
 
 /// A setting do executável do CLI do Delta.
 pub const EXECUTABLE_SETTING: &str = "import.delta.executable";
@@ -45,8 +45,8 @@ pub const DEFAULT_DATA_DIR: &str = "~/Library/Application Support/delta";
 
 /// A variável com o arquivo JSON dos processos da máquina, a seam dos testes do binário.
 ///
-/// A prévia lê os processos do arquivo, no lugar da máquina real. O arquivo é uma lista de
-/// `{"pid", "exe", "cmd"}`; um arquivo que não vale não tem processo nenhum.
+/// O arquivo acrescenta processos de teste à inspeção da máquina. Cada entrada pode conter
+/// `{"pid", "exe", "cmd", "cwd"}`.
 pub const PROCESSES_FILE_VAR: &str = "TRAMA_DELTA_PROCESSES_FILE";
 
 /// Um erro da importação do Delta.
@@ -58,15 +58,29 @@ pub enum DeltaImportError {
         root.display()
     )]
     DeltaOpen { root: PathBuf, pid: u32 },
+    #[error("o Delta abriu {} durante a cópia (processo {pid}); feche o Delta e rode de novo", root.display())]
+    DeltaOpenedDuringCopy { root: PathBuf, pid: u32 },
+    #[error("os dados do Delta mudaram durante a cópia em {}; feche o Delta e rode de novo", path.display())]
+    SourceChanged { path: PathBuf },
+    #[error("não foi possível encerrar o Delta que servia a cópia (processo {pid})")]
+    Headless { pid: u32 },
+    #[error("a importação do Delta foi interrompida")]
+    Cancelled,
+    #[error("a importação do Delta requer o sandbox do macOS")]
+    UnsupportedPlatform,
     /// A pasta de dados, ou um arquivo dela, não pôde ser lida.
     #[error("não foi possível ler os dados do Delta em {}: {source}", path.display())]
     DataDir { path: PathBuf, source: io::Error },
+    #[error("não foi possível ler a lista de processos em {}: {source}", path.display())]
+    ProcessList { path: PathBuf, source: io::Error },
     /// O `current-user` não aponta uma conta com banco.
     #[error("{} não aponta uma conta do Delta com o data.sqlite", path.display())]
     Account { path: PathBuf },
     /// A cópia falhou.
     #[error("não foi possível copiar {}: {source}", path.display())]
     Copy { path: PathBuf, source: io::Error },
+    #[error("não foi possível apagar a pasta temporária do Delta em {}: {source}", path.display())]
+    Cleanup { path: PathBuf, source: io::Error },
     /// O CLI do Delta não pôde ser rodado.
     #[error("não foi possível rodar o CLI do Delta {}: {source}", executable.display())]
     Spawn {
@@ -143,19 +157,21 @@ fn expand(path: &str, home: Option<&Path>) -> PathBuf {
 
 /// A prévia da importação: copia, lê pelo CLI do Delta no sandbox e devolve o relatório, sem
 /// gravar nada no Trama. A cópia sai no fim, inclusive num erro.
-///
-/// Com [`PROCESSES_FILE_VAR`] no ambiente, os processos da máquina saem do arquivo, e não da
-/// máquina.
-pub fn dry_run(settings: &DeltaImportSettings) -> Result<Report, DeltaImportError> {
-    let processes = match std::env::var_os(PROCESSES_FILE_VAR) {
-        Some(file) => processes_from_file(Path::new(&file)),
-        None => running_processes(),
-    };
-    dry_run_with(settings, &processes, &std::env::temp_dir())
+pub fn dry_run(
+    settings: &DeltaImportSettings,
+    cancel: &CancellationToken,
+) -> Result<Report, DeltaImportError> {
+    let simulated = std::env::var_os(PROCESSES_FILE_VAR)
+        .map(|file| processes_from_file(Path::new(&file)))
+        .transpose()?
+        .unwrap_or_default();
+    let detect =
+        |root: &Path| open_on(&simulated, root).or_else(|| open_on(&running_processes(), root));
+    preview(settings, detect, &std::env::temp_dir(), cancel)
 }
 
 /// Os processos do arquivo de [`PROCESSES_FILE_VAR`].
-pub fn processes_from_file(file: &Path) -> Vec<ProcessInfo> {
+pub fn processes_from_file(file: &Path) -> Result<Vec<ProcessInfo>, DeltaImportError> {
     #[derive(serde::Deserialize)]
     struct Listed {
         pid: u32,
@@ -163,28 +179,45 @@ pub fn processes_from_file(file: &Path) -> Vec<ProcessInfo> {
         exe: Option<PathBuf>,
         #[serde(default)]
         cmd: Vec<String>,
+        #[serde(default)]
+        cwd: Option<PathBuf>,
     }
-    let listed: Vec<Listed> = std::fs::read(file)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default();
-    listed
+    let list_error = |source| DeltaImportError::ProcessList {
+        path: file.to_path_buf(),
+        source,
+    };
+    let bytes = std::fs::read(file).map_err(list_error)?;
+    let listed: Vec<Listed> = serde_json::from_slice(&bytes)
+        .map_err(|error| list_error(io::Error::new(io::ErrorKind::InvalidData, error)))?;
+    Ok(listed
         .into_iter()
         .map(|process| ProcessInfo {
             pid: process.pid,
             exe: process.exe,
             cmd: process.cmd.into_iter().map(Into::into).collect(),
+            cwd: process.cwd,
         })
-        .collect()
+        .collect())
 }
 
-/// A prévia com os processos da máquina dados e a cópia numa pasta temporária dentro de
-/// `temp_parent`.
+/// A prévia com a inspeção de processos injetada e a cópia em `temp_parent`.
 pub fn dry_run_with(
     settings: &DeltaImportSettings,
-    processes: &[ProcessInfo],
+    detect: impl Fn(&Path) -> Option<u32>,
     temp_parent: &Path,
 ) -> Result<Report, DeltaImportError> {
+    preview(settings, detect, temp_parent, &CancellationToken::new())
+}
+
+fn preview(
+    settings: &DeltaImportSettings,
+    detect: impl Fn(&Path) -> Option<u32>,
+    temp_parent: &Path,
+    cancel: &CancellationToken,
+) -> Result<Report, DeltaImportError> {
+    if !cfg!(target_os = "macos") {
+        return Err(DeltaImportError::UnsupportedPlatform);
+    }
     let root = settings
         .data_dir
         .canonicalize()
@@ -192,16 +225,28 @@ pub fn dry_run_with(
             path: settings.data_dir.clone(),
             source,
         })?;
-    if let Some(pid) = open_on(processes, &root) {
+    if let Some(pid) = detect(&root) {
         return Err(DeltaImportError::DeltaOpen { root, pid });
     }
+    if cancel.is_cancelled() {
+        return Err(DeltaImportError::Cancelled);
+    }
     let staged = StagedCopy::create_in(&root, temp_parent)?;
-    let cli = SandboxedDelta::new(
-        &settings.executable,
-        staged.root(),
-        &staged.output_dir(),
-        &root,
-    )?;
-    let export = export(&cli)?;
-    Ok(Report::of(&export))
+    let exported = (|| {
+        if let Some(pid) = detect(&root) {
+            return Err(DeltaImportError::DeltaOpenedDuringCopy { root, pid });
+        }
+        let cli = SandboxedDelta::new(
+            &settings.executable,
+            staged.root(),
+            &staged.output_dir(),
+            &root,
+        )?
+        .with_cancellation(cancel.clone());
+        let exported = export(&cli);
+        processes::stop_serving(staged.root())?;
+        exported
+    })();
+    staged.close()?;
+    Ok(Report::of(&exported?))
 }

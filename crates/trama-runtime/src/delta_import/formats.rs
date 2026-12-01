@@ -28,10 +28,10 @@ where
 pub enum ListPage {
     Threads(Vec<ListedThread>),
     Page {
-        #[serde(default, deserialize_with = "or_default")]
+        #[serde(deserialize_with = "or_default")]
         threads: Vec<ListedThread>,
         #[serde(default)]
-        next_cursor: Option<Value>,
+        next_cursor: Option<PageCursor>,
     },
 }
 
@@ -43,17 +43,25 @@ impl ListPage {
             Self::Page {
                 threads,
                 next_cursor,
-            } => (threads, next_cursor.as_ref().and_then(cursor)),
+            } => (threads, next_cursor.as_ref().and_then(PageCursor::argument)),
         }
     }
 }
 
 /// O cursor de uma página, em texto, para o `--cursor`; `None` sem página seguinte.
-fn cursor(value: &Value) -> Option<String> {
-    match value {
-        Value::String(text) if !text.is_empty() => Some(text.clone()),
-        Value::Number(number) => Some(number.to_string()),
-        _ => None,
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum PageCursor {
+    Index(u64),
+    Token(String),
+}
+
+impl PageCursor {
+    fn argument(&self) -> Option<String> {
+        match self {
+            Self::Index(index) => Some(index.to_string()),
+            Self::Token(token) => (!token.is_empty()).then(|| token.clone()),
+        }
     }
 }
 
@@ -101,13 +109,13 @@ pub struct ThreadTree {
     #[serde(default, deserialize_with = "or_default")]
     pub threads: Vec<TreeNode>,
     #[serde(default)]
-    pub next_cursor: Option<Value>,
+    pub next_cursor: Option<PageCursor>,
 }
 
 impl ThreadTree {
     /// O cursor da página seguinte, quando há uma.
     pub fn next_cursor(&self) -> Option<String> {
-        self.next_cursor.as_ref().and_then(cursor)
+        self.next_cursor.as_ref().and_then(PageCursor::argument)
     }
 }
 
@@ -259,7 +267,7 @@ pub struct SearchSummary {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct ParentRef {
     #[serde(default)]
-    pub thread_id: Option<String>,
+    pub thread_id: Option<RelatedThreadId>,
     #[serde(default)]
     pub kind: Option<Value>,
     #[serde(default, deserialize_with = "or_default")]
@@ -523,7 +531,7 @@ pub struct AgentMessageSegment {
     #[serde(default)]
     pub kind: Option<Tag>,
     #[serde(default)]
-    pub sender_thread_id: Option<String>,
+    pub sender_thread_id: Option<RelatedThreadId>,
     #[serde(default)]
     pub sender_title: Option<String>,
     #[serde(default)]
@@ -536,9 +544,26 @@ pub struct SessionMessageSegment {
     #[serde(default)]
     pub direction: Option<Tag>,
     #[serde(default)]
-    pub peer_thread_id: Option<String>,
+    pub peer_thread_id: Option<RelatedThreadId>,
     #[serde(default)]
     pub peer_title: Option<String>,
+}
+
+/// Referência a outra thread dentro do `data`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum RelatedThreadId {
+    History {
+        history_id: String,
+        timeline_id: TimelineId,
+    },
+    Text(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct TimelineId {
+    pub timestamp: u64,
+    pub actor_id: Value,
 }
 
 /// O `thread show <id> --format full`: o Delta devolve uma lista com a thread.
@@ -550,14 +575,11 @@ pub enum ShowOutput {
 }
 
 impl ShowOutput {
-    /// A thread `id` da saída, ou a primeira quando nenhuma tem o id.
+    /// A thread `id` da saída.
     pub fn into_thread(self, id: &str) -> Option<ShowFull> {
         match self {
-            Self::One(show) => Some(show),
-            Self::Many(shows) => {
-                let position = shows.iter().position(|show| show.id == id).unwrap_or(0);
-                shows.into_iter().nth(position)
-            }
+            Self::One(show) => (show.id == id).then_some(show),
+            Self::Many(shows) => shows.into_iter().find(|show| show.id == id),
         }
     }
 }

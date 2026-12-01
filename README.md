@@ -35,6 +35,10 @@ done
 iconutil -c icns AppIcon.iconset -o AppIcon.icns && rm -r AppIcon.iconset
 ```
 
+## Prévia da importação do Delta
+
+No macOS, feche o Delta e rode `trama import delta --dry-run`. A prévia lê uma cópia temporária pelo CLI do Delta e lista as threads que entrariam, as que ficam de fora e os motivos. Use `--json` para receber um registro por linha, com os totais na última. Os caminhos do executável e dos dados podem ser ajustados nas [settings da instância](docs/settings.md#importar-do-delta).
+
 ## Desenvolvimento
 
 O portão local usa Rust estável, Python 3.9+ (somente biblioteca padrão) e estas ferramentas de desenvolvimento:

@@ -2,17 +2,21 @@
 //! worktrees, o CLI do Delta no `sandbox-exec` de verdade, com um executável falso, e a pasta
 //! temporária apagada no fim, inclusive num erro.
 
+#![cfg(target_os = "macos")]
 // Asserções e preparação de fixtures devem falhar imediatamente no teste.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::cell::Cell;
 use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use trama_runtime::delta_import::{
     CliOutput, DeltaCli, DeltaImportError, DeltaImportSettings, Outcome, ProcessInfo, SANDBOX_EXEC,
-    SandboxedDelta, SkipReason, StagedCopy, dry_run_with,
+    SANDBOX_PROFILE, SandboxedDelta, SkipReason, StagedCopy, dry_run_with, open_on,
+    running_processes,
 };
 
 use crate::common::delta::{FakeDelta, UNLOADABLE, data_root, responses, snapshot};
@@ -160,15 +164,19 @@ fn the_sandboxed_command_runs_the_cli_on_the_copy() {
 
     assert_eq!(command.get_program(), SANDBOX_EXEC);
     let args: Vec<&std::ffi::OsStr> = command.get_args().collect();
-    assert_eq!(args[0], "-p");
-    assert!(
-        args[1]
-            .to_str()
-            .unwrap()
-            .contains("(deny file-write* (subpath \"/dados/delta\"))")
+    assert_eq!(
+        args[..6],
+        [
+            "-D",
+            "ROOT=/dados/delta",
+            "-D",
+            "LOCKS=/dados/delta/installation-locks",
+            "-p",
+            SANDBOX_PROFILE
+        ]
     );
     assert_eq!(
-        args[2..],
+        args[6..],
         [
             "/Applications/Delta.app/Contents/MacOS/delta",
             "--database-dir",
@@ -238,7 +246,7 @@ fn the_dry_run_reads_the_copy_in_the_sandbox_and_leaves_the_original_as_it_was()
     let fixture = fixture(&responses());
     let before = snapshot(&fixture.real);
 
-    let report = dry_run_with(&fixture.settings, &[], &fixture.temp).unwrap();
+    let report = dry_run_with(&fixture.settings, |_| None, &fixture.temp).unwrap();
 
     let ids: Vec<(&str, bool)> = report
         .entries
@@ -294,7 +302,7 @@ fn a_failed_dry_run_also_removes_the_copy() {
     );
     let fixture = fixture(&responses);
 
-    let error = dry_run_with(&fixture.settings, &[], &fixture.temp).unwrap_err();
+    let error = dry_run_with(&fixture.settings, |_| None, &fixture.temp).unwrap_err();
 
     assert!(matches!(error, DeltaImportError::List { .. }), "{error}");
     assert_eq!(fixture.delta.calls().len(), 1);
@@ -310,9 +318,15 @@ fn with_the_delta_open_nothing_is_copied_and_the_cli_does_not_run() {
             "/Applications/Delta.app/Contents/MacOS/delta-app",
         )),
         cmd: vec![OsString::from("delta-app")],
+        cwd: None,
     };
 
-    let error = dry_run_with(&fixture.settings, &[open], &fixture.temp).unwrap_err();
+    let error = dry_run_with(
+        &fixture.settings,
+        |root| open_on(std::slice::from_ref(&open), root),
+        &fixture.temp,
+    )
+    .unwrap_err();
 
     let root = fixture.real.canonicalize().unwrap();
     assert!(
@@ -335,7 +349,7 @@ fn a_missing_data_folder_or_executable_is_an_error() {
     let mut fixture = fixture(&responses());
 
     fixture.settings.executable = fixture.temp.join("sem-delta");
-    let missing_cli = dry_run_with(&fixture.settings, &[], &fixture.temp).unwrap_err();
+    let missing_cli = dry_run_with(&fixture.settings, |_| None, &fixture.temp).unwrap_err();
     assert!(
         matches!(missing_cli, DeltaImportError::List { .. }),
         "{missing_cli}"
@@ -343,7 +357,7 @@ fn a_missing_data_folder_or_executable_is_an_error() {
     assert!(is_empty(&fixture.temp));
 
     fixture.settings.data_dir = fixture.real.join("nao-existe");
-    let missing_root = dry_run_with(&fixture.settings, &[], &fixture.temp).unwrap_err();
+    let missing_root = dry_run_with(&fixture.settings, |_| None, &fixture.temp).unwrap_err();
     assert!(
         matches!(missing_root, DeltaImportError::DataDir { .. }),
         "{missing_root}"
@@ -370,4 +384,169 @@ fn a_cli_that_exits_without_a_message_reports_the_code() {
         gone.run(&["thread"]),
         Err(DeltaImportError::Spawn { .. })
     ));
+}
+
+#[test]
+fn the_sandbox_protects_a_data_folder_with_spaces_quotes_and_backslashes() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path().join("origem com \"aspas\" e \\ barra");
+    let real = data_root(&parent);
+    let fake = FakeDelta::new(&dir.path().join("fake"), &real, &responses());
+    let settings = DeltaImportSettings {
+        executable: fake.executable,
+        data_dir: real.clone(),
+    };
+    let before = snapshot(&real);
+    let report = dry_run_with(&settings, |_| None, dir.path()).unwrap();
+
+    assert_eq!(report.totals().import, 3);
+    assert!(!real.join("escrito-pelo-delta").exists());
+    assert!(real.join("installation-locks/lock").is_file());
+    assert_eq!(snapshot(&real), before);
+}
+
+#[test]
+fn the_temporary_folder_must_be_outside_the_source() {
+    let fixture = fixture(&responses());
+    let nested = fixture.real.join("tmp");
+    fs::create_dir(&nested).unwrap();
+    let alias = fixture.temp.join("alias");
+    std::os::unix::fs::symlink(&nested, &alias).unwrap();
+    let before = snapshot(&fixture.real);
+
+    assert!(matches!(
+        dry_run_with(&fixture.settings, |_| None, &alias),
+        Err(DeltaImportError::Copy { .. })
+    ));
+    assert_eq!(snapshot(&fixture.real), before);
+    assert!(is_empty(&nested));
+    assert!(fixture.delta.calls().is_empty());
+}
+
+#[test]
+fn a_symbolic_link_to_source_data_is_refused() {
+    let fixture = fixture(&responses());
+    let settings = fixture.real.join("settings.json");
+    fs::remove_file(&settings).unwrap();
+    std::os::unix::fs::symlink(fixture.real.join("current-user"), &settings).unwrap();
+
+    assert!(matches!(
+        dry_run_with(&fixture.settings, |_| None, &fixture.temp),
+        Err(DeltaImportError::Copy { .. })
+    ));
+    assert!(is_empty(&fixture.temp));
+    assert!(fixture.delta.calls().is_empty());
+}
+
+#[test]
+fn a_cli_that_does_not_exit_times_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("delta");
+    fs::write(&script, "#!/bin/sh\nexec /bin/sleep 120\n").unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let delta =
+        SandboxedDelta::new(&script, dir.path(), dir.path(), &dir.path().join("real")).unwrap();
+    let error = delta
+        .run_with_timeout(&["thread", "list", "--json"], Duration::ZERO)
+        .unwrap_err();
+    assert!(
+        matches!(error, DeltaImportError::Spawn { source, .. } if source.kind() == std::io::ErrorKind::TimedOut)
+    );
+}
+
+#[test]
+fn a_hard_link_to_source_data_is_refused() {
+    let fixture = fixture(&responses());
+    let data = fixture.real.join("user_abc/data.sqlite");
+    let alias = fixture.temp.with_file_name("alias");
+    fs::hard_link(&data, &alias).unwrap();
+
+    assert!(matches!(
+        dry_run_with(&fixture.settings, |_| None, &fixture.temp),
+        Err(DeltaImportError::Copy { path, .. }) if path.ends_with("data.sqlite")
+    ));
+    assert_eq!(fs::read(&alias).unwrap(), b"banco");
+    assert!(is_empty(&fixture.temp));
+}
+
+#[test]
+fn a_delta_that_opens_during_the_copy_stops_the_export() {
+    let fixture = fixture(&responses());
+    let detected_copy = Cell::new(false);
+    let detect = |_: &Path| {
+        let copied = !is_empty(&fixture.temp);
+        detected_copy.set(copied);
+        copied.then_some(4242)
+    };
+    let error = dry_run_with(&fixture.settings, detect, &fixture.temp).unwrap_err();
+
+    assert!(matches!(
+        error,
+        DeltaImportError::DeltaOpenedDuringCopy { pid: 4242, .. }
+    ));
+    assert!(detected_copy.get());
+    assert!(is_empty(&fixture.temp));
+    assert!(fixture.delta.calls().is_empty());
+}
+
+#[test]
+fn the_headless_app_is_stopped_when_export_succeeds_or_fails() {
+    for exit in [0, 1] {
+        let fixture = fixture(&responses());
+        let app = fixture.delta.executable.with_file_name("delta-app");
+        let ready = app.with_file_name("app-pid");
+        fs::copy("/bin/zsh", &app).unwrap();
+        // A assinatura da cópia permite executar o binário fora do volume do sistema.
+        let signature = std::process::Command::new("/usr/bin/codesign")
+            .args(["--force", "--sign", "-"])
+            .arg(&app)
+            .output()
+            .unwrap();
+        assert!(signature.status.success(), "{signature:?}");
+        fs::write(&fixture.delta.executable, format!(
+            r#"#!/bin/sh
+'{app}' -f -c 'zmodload zsh/zselect && printf "%s\n" "$$" > "$3" && zselect -t 12000' --no-window --database-dir "$2" '{ready}' &
+app_pid=$!
+until [ -s '{ready}' ]; do
+    kill -0 "$app_pid" || exit 2
+    sleep 0.02
+done
+printf '[]\n'
+exit {exit}
+"#,
+            app = app.display(),
+            ready = ready.display(),
+        )).unwrap();
+
+        let result = dry_run_with(&fixture.settings, |_| None, &fixture.temp);
+        let pid: u32 = fs::read_to_string(&ready)
+            .unwrap_or_else(|error| panic!("o app falso não iniciou: {error}; {result:?}"))
+            .trim()
+            .parse()
+            .unwrap();
+        assert_eq!(result.is_ok(), exit == 0, "{result:?}");
+        assert!(running_processes().iter().all(|process| process.pid != pid));
+        assert!(is_empty(&fixture.temp));
+    }
+}
+
+#[test]
+fn the_sandbox_denies_an_ip_connection() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port().to_string();
+    let script = root.join("delta");
+    fs::write(
+        &script,
+        "#!/bin/sh\nshift 2\nexec /usr/bin/nc -z -v -w 10 127.0.0.1 \"$1\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let delta = SandboxedDelta::new(&script, &root, &root, &root.join("origem")).unwrap();
+
+    let result = delta.run(&[&port]).unwrap();
+    assert!(
+        matches!(result, CliOutput::Failure(message) if message.contains("Operation not permitted"))
+    );
 }

@@ -1,13 +1,14 @@
 //! A leitura das threads pelo CLI do Delta e o relatório da prévia (L129): o que entraria no
 //! Trama e o que fica de fora, com o motivo.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::formats::{
-    Harness, ListPage, ListedThread, ModelRef, ShowFull, ShowOutput, ThreadData, ThreadTree,
+    Harness, ListPage, ListedThread, ModelRef, RelatedThreadId, ShowFull, ShowOutput, ThreadData,
+    ThreadTree,
 };
 use super::{CliOutput, DeltaCli, DeltaImportError};
 
@@ -123,25 +124,12 @@ pub fn export<C: DeltaCli + ?Sized>(cli: &C) -> Result<Export, DeltaImportError>
 
 /// Todas as páginas do `thread list --json`.
 fn list_threads<C: DeltaCli + ?Sized>(cli: &C) -> Result<Vec<ListedThread>, DeltaImportError> {
-    let mut threads = Vec::new();
-    let mut cursor: Option<String> = None;
-    loop {
-        let mut args = vec!["thread", "list", "--json"];
-        if let Some(cursor) = &cursor {
-            args.extend(["--cursor", cursor]);
-        }
-        let page: ListPage = match read_json(cli, &args)? {
-            Ok(page) => page,
-            Err(reason) => return Err(DeltaImportError::List { message: reason }),
-        };
-        let (page, next) = page.into_parts();
-        threads.extend(page);
-        // Um cursor repetido acabaria num laço sem fim.
-        if next.is_none() || next == cursor {
-            return Ok(threads);
-        }
-        cursor = next;
-    }
+    let pages = read_pages(cli, &["thread", "list", "--json"], ListPage::into_parts)?;
+    Ok(pages
+        .map_err(|message| DeltaImportError::List { message })?
+        .into_iter()
+        .flatten()
+        .collect())
 }
 
 /// O conteúdo de uma thread, ou o motivo de ela ficar de fora.
@@ -160,44 +148,63 @@ fn read_thread<C: DeltaCli + ?Sized>(
         Ok(show) => show,
         Err(message) => return Ok(Err(skip(message))),
     };
+    let Some(show) = show.into_thread(id) else {
+        return Ok(Err(SkipReason::Failed(format!(
+            "a saída de `delta thread show --format full` não contém a thread {id}"
+        ))));
+    };
     let comments: Value = match read_json(cli, &["thread", "show", id, "--format", "comments"])? {
         Ok(comments) => comments,
         Err(message) => return Ok(Err(skip(message))),
     };
-    let tree = match read_tree(cli, id)? {
+    let tree = match read_pages(
+        cli,
+        &["thread", "tree", id, "--json"],
+        |page: ThreadTree| {
+            let next = page.next_cursor();
+            (page, next)
+        },
+    )? {
         Ok(tree) => tree,
         Err(message) => return Ok(Err(skip(message))),
     };
     Ok(Ok(ThreadContent {
         data,
-        show: show.into_thread(id).unwrap_or_default(),
+        show,
         comments,
         tree,
     }))
 }
 
-/// As páginas do `thread tree <id> --json`.
-fn read_tree<C: DeltaCli + ?Sized>(
+fn read_pages<C: DeltaCli + ?Sized, T: DeserializeOwned, P>(
     cli: &C,
-    id: &str,
-) -> Result<Result<Vec<ThreadTree>, String>, DeltaImportError> {
-    let mut pages: Vec<ThreadTree> = Vec::new();
+    command: &[&str],
+    into_parts: impl Fn(T) -> (P, Option<String>),
+) -> Result<Result<Vec<P>, String>, DeltaImportError> {
+    let mut pages = Vec::new();
     let mut cursor: Option<String> = None;
+    let mut seen = BTreeSet::new();
     loop {
-        let mut args = vec!["thread", "tree", id, "--json"];
+        let mut args = command.to_vec();
         if let Some(cursor) = &cursor {
             args.extend(["--cursor", cursor]);
         }
-        let page: ThreadTree = match read_json(cli, &args)? {
+        let page = match read_json(cli, &args)? {
             Ok(page) => page,
             Err(message) => return Ok(Err(message)),
         };
-        let next = page.next_cursor();
+        let (page, next) = into_parts(page);
         pages.push(page);
-        if next.is_none() || next == cursor {
+        let Some(next) = next else {
             return Ok(Ok(pages));
+        };
+        if !seen.insert(next.clone()) {
+            return Ok(Err(format!(
+                "`delta {}` repetiu o cursor {next:?}",
+                command.join(" ")
+            )));
         }
-        cursor = next;
+        cursor = Some(next);
     }
 }
 
@@ -413,13 +420,16 @@ fn preview(
     content: &ThreadContent,
     parents: &BTreeMap<String, (String, bool)>,
 ) -> ThreadPreview {
-    let declared = content
-        .data
-        .parent
-        .as_ref()
-        .and_then(|parent| Some((parent.thread_id.clone()?, parent.agent_spawned)));
-    let (parent, agent_spawned) = declared
-        .or_else(|| parents.get(id).cloned())
+    let (parent, agent_spawned) = parents
+        .get(id)
+        .cloned()
+        .or_else(|| {
+            let parent = content.data.parent.as_ref()?;
+            let RelatedThreadId::Text(id) = parent.thread_id.as_ref()? else {
+                return None;
+            };
+            Some((id.clone(), parent.agent_spawned))
+        })
         .map_or((None, false), |(parent, spawned)| (Some(parent), spawned));
     ThreadPreview {
         messages: content.show.messages.len(),

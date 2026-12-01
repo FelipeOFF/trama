@@ -12,12 +12,13 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use trama_runtime::Settings;
 use trama_runtime::delta_import::formats::{
-    Harness, ListPage, ModelRef, SegmentValue, ShowOutput, Tag, ThreadData, ThreadTree,
+    Harness, ListPage, ModelRef, RelatedThreadId, SegmentValue, ShowOutput, Tag, ThreadData,
+    ThreadTree, TimelineId,
 };
 use trama_runtime::delta_import::{
     CliOutput, DATA_DIR_SETTING, DeltaImportError, DeltaImportSettings, EXECUTABLE_SETTING,
-    LEFT_OUT, Outcome, ProcessInfo, Report, SkipReason, ThreadPreview, export, open_on,
-    processes_from_file, running_processes, sandbox_profile, serving,
+    LEFT_OUT, Outcome, ProcessInfo, Report, SANDBOX_PROFILE, SkipReason, ThreadPreview, export,
+    open_on, processes_from_file, running_processes, serving,
 };
 
 use crate::common::delta::{
@@ -106,17 +107,59 @@ fn thread_data_reads_every_variant_the_spike_counted() {
     );
     assert_eq!(tool.output.as_deref(), Some("fn main() {}"));
     assert_eq!(tool.status, Some(Tag("Succeeded".to_owned())));
-    let SegmentValue::AgentMessage(message) = &data.messages[4].value else {
-        panic!("o quinto segmento não é mensagem de agente");
-    };
-    assert_eq!(message.kind, Some(Tag("Completion".to_owned())));
-    assert_eq!(message.sender_thread_id.as_deref(), Some("th-2"));
-    let SegmentValue::SessionMessage(session) = &data.messages[5].value else {
-        panic!("o sexto segmento não é mensagem de sessão");
-    };
-    assert_eq!(session.direction, Some(Tag("Sent".to_owned())));
     assert!(data.turn_summaries.is_empty());
     assert_eq!(data.token_usage.unwrap().input_tokens, 120);
+}
+
+#[test]
+fn thread_data_reads_the_structured_thread_ids_from_the_spike() {
+    let actor = json!({"$variant": "User", "$value": "actor-1"});
+    let history =
+        |id| json!({"history_id": id, "timeline_id": {"timestamp": 42, "actor_id": actor}});
+    let segments = [
+        segment(
+            0,
+            "AgentMessage",
+            json!({
+                "kind": {"$variant": "Completion"},
+                "sender_thread_id": history("history-2")
+            }),
+        ),
+        segment(
+            1,
+            "SessionMessage",
+            json!({
+                "direction": {"$variant": "Sent"},
+                "peer_thread_id": history("history-3")
+            }),
+        ),
+    ];
+    let data: ThreadData = serde_json::from_value(thread_data(
+        "transcript",
+        &segments,
+        &json!({"parent": {"thread_id": history("history-1"), "agent_spawned": true}}),
+    ))
+    .unwrap();
+    let expected = |id: &str| {
+        Some(RelatedThreadId::History {
+            history_id: id.to_owned(),
+            timeline_id: TimelineId {
+                timestamp: 42,
+                actor_id: actor.clone(),
+            },
+        })
+    };
+    let SegmentValue::AgentMessage(message) = &data.messages[0].value else {
+        panic!("o primeiro segmento não é mensagem de agente");
+    };
+    assert_eq!(message.kind, Some(Tag("Completion".to_owned())));
+    assert_eq!(message.sender_thread_id, expected("history-2"));
+    let SegmentValue::SessionMessage(session) = &data.messages[1].value else {
+        panic!("o segundo segmento não é mensagem de sessão");
+    };
+    assert_eq!(session.direction, Some(Tag("Sent".to_owned())));
+    assert_eq!(session.peer_thread_id, expected("history-3"));
+    assert_eq!(data.parent.unwrap().thread_id, expected("history-1"));
 }
 
 #[test]
@@ -211,6 +254,8 @@ fn list_tree_and_show_read_their_shapes() {
     let last: ListPage =
         serde_json::from_value(json!({"threads": null, "next_cursor": ""})).unwrap();
     assert_eq!(last.into_parts(), (Vec::new(), None));
+    assert!(serde_json::from_value::<ListPage>(json!({"error": "NoActiveDatabase"})).is_err());
+    assert!(serde_json::from_value::<ListPage>(json!({"threads": [], "next_cursor": {}})).is_err());
 
     let tree: ThreadTree = serde_json::from_value(tree("r", &[("c", "plain", true)])).unwrap();
     assert_eq!(tree.root_id, "r");
@@ -228,7 +273,9 @@ fn list_tree_and_show_read_their_shapes() {
     );
     assert_eq!(show.comments.len(), 2);
     let one: ShowOutput = serde_json::from_value(json!({"id": "x", "messages": []})).unwrap();
-    assert_eq!(one.into_thread("y").unwrap().id, "x");
+    assert!(one.into_thread("y").is_none());
+    let one: ShowOutput = serde_json::from_value(json!({"id": "x"})).unwrap();
+    assert_eq!(one.into_thread("x").unwrap().id, "x");
     let many: ShowOutput = serde_json::from_value(json!([{"id": "a"}, {"id": "b"}])).unwrap();
     assert_eq!(many.into_thread("b").unwrap().id, "b");
 }
@@ -492,20 +539,15 @@ fn an_unknown_format_leaves_the_thread_out_with_the_reason() {
 }
 
 #[test]
-fn the_list_and_the_tree_follow_the_cursor_until_it_ends_or_repeats() {
+fn the_tree_follows_the_cursor_until_the_last_page() {
     let mut responses = responses();
-    responses.insert(
-        "thread list --json --cursor 2".to_owned(),
-        CliOutput::Success(json!({"threads": [], "next_cursor": "2"}).to_string()),
-    );
     let mut first = tree("th-root", &[("th-child", "plain", true)]);
     first["next_cursor"] = json!(5);
     responses.insert(
         "thread tree th-root --json".to_owned(),
         CliOutput::Success(first.to_string()),
     );
-    let mut second = tree("th-root", &[("th-fork", "fork", false)]);
-    second["next_cursor"] = json!(5);
+    let second = tree("th-root", &[("th-fork", "fork", false)]);
     responses.insert(
         "thread tree th-root --json --cursor 5".to_owned(),
         CliOutput::Success(second.to_string()),
@@ -514,7 +556,7 @@ fn the_list_and_the_tree_follow_the_cursor_until_it_ends_or_repeats() {
 
     let export = export(&cli).unwrap();
 
-    assert_eq!(export.threads.len(), 3);
+    assert_eq!(export.threads.len(), 6);
     let content = export.threads[0].content.as_ref().unwrap();
     assert_eq!(content.tree.len(), 2);
     assert_eq!(
@@ -522,7 +564,7 @@ fn the_list_and_the_tree_follow_the_cursor_until_it_ends_or_repeats() {
             .iter()
             .filter(|call| call.starts_with("thread list"))
             .count(),
-        2
+        1
     );
     assert_eq!(
         content.comments,
@@ -530,10 +572,67 @@ fn the_list_and_the_tree_follow_the_cursor_until_it_ends_or_repeats() {
     );
 }
 
+#[test]
+fn cyclic_cursors_fail_instead_of_returning_a_partial_report() {
+    let mut replies = responses();
+    for (args, cursor) in [
+        ("thread list --json", "A"),
+        ("thread list --json --cursor A", "B"),
+        ("thread list --json --cursor B", "A"),
+    ] {
+        replies.insert(
+            args.to_owned(),
+            CliOutput::Success(
+                json!({
+                    "threads": [],
+                    "next_cursor": cursor,
+                })
+                .to_string(),
+            ),
+        );
+    }
+    let cli = FakeCli::new(replies);
+    let error = export(&cli).unwrap_err();
+    assert!(
+        matches!(error, DeltaImportError::List { message } if message.contains("repetiu o cursor"))
+    );
+    assert_eq!(cli.calls().len(), 3);
+
+    let mut replies = responses();
+    let mut page = tree("th-root", &[]);
+    page["next_cursor"] = json!(5);
+    for args in [
+        "thread tree th-root --json",
+        "thread tree th-root --json --cursor 5",
+    ] {
+        replies.insert(args.to_owned(), CliOutput::Success(page.to_string()));
+    }
+    let report = Report::of(&export(&FakeCli::new(replies)).unwrap());
+    assert!(
+        matches!(&report.entries[0].outcome, Outcome::Skip(SkipReason::Failed(message)) if message.contains("repetiu o cursor"))
+    );
+}
+
+#[test]
+fn show_must_return_the_requested_thread() {
+    for output in [json!([]), show_full("th-other", "Outra", 2, 1)] {
+        let mut replies = responses();
+        replies.insert(
+            "thread show th-root --format full".to_owned(),
+            CliOutput::Success(output.to_string()),
+        );
+        let report = Report::of(&export(&FakeCli::new(replies)).unwrap());
+        assert!(
+            matches!(&report.entries[0].outcome, Outcome::Skip(SkipReason::Failed(message)) if message.contains("não contém a thread th-root"))
+        );
+    }
+}
+
 fn process(pid: u32, program: &str, args: &[&str]) -> ProcessInfo {
     ProcessInfo {
         pid,
         exe: None,
+        cwd: None,
         cmd: std::iter::once(program)
             .chain(args.iter().copied())
             .map(OsString::from)
@@ -566,7 +665,19 @@ fn the_delta_app_with_a_window_blocks_unless_it_is_on_another_folder() {
 }
 
 #[test]
-fn a_headless_delta_app_blocks_only_on_the_same_folder() {
+fn a_relative_database_dir_is_resolved_from_the_apps_working_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Delta");
+    std::fs::create_dir(&root).unwrap();
+    let process = ProcessInfo {
+        cwd: Some(dir.path().to_path_buf()),
+        ..process(13, APP, &["--database-dir=Delta", "--no-window"])
+    };
+    assert_eq!(open_on(&[process], &root), Some(13));
+}
+
+#[test]
+fn a_headless_delta_app_blocks_on_the_same_or_unknown_folder() {
     let root = Path::new("/dados/delta");
     let headless = |pid, dir: &str| {
         process(
@@ -579,7 +690,7 @@ fn a_headless_delta_app_blocks_only_on_the_same_folder() {
     assert_eq!(open_on(&[headless(20, "/tmp/copia")], root), None);
     assert_eq!(
         open_on(&[process(21, "delta-app", &["--no-window"])], root),
-        None
+        Some(21)
     );
     assert_eq!(
         open_on(
@@ -608,6 +719,7 @@ fn only_a_delta_app_can_block() {
             pid: 33,
             exe: None,
             cmd: Vec::new(),
+            cwd: None,
         },
         process(34, "delta-app", &["--database-dir"]),
     ];
@@ -655,19 +767,11 @@ fn the_running_processes_include_this_one() {
 #[test]
 fn the_sandbox_profile_denies_writing_on_the_root_except_the_locks_and_the_network() {
     assert_eq!(
-        sandbox_profile("/Users/p/Library/Application Support/delta"),
+        SANDBOX_PROFILE,
         "(version 1)\n\
          (allow default)\n\
-         (deny file-write* (subpath \"/Users/p/Library/Application Support/delta\"))\n\
-         (allow file-write* (subpath \"/Users/p/Library/Application Support/delta/installation-locks\"))\n\
-         (deny network-outbound (remote ip))\n"
-    );
-    assert_eq!(
-        sandbox_profile("/a\"b\\c"),
-        "(version 1)\n\
-         (allow default)\n\
-         (deny file-write* (subpath \"/a\\\"b\\\\c\"))\n\
-         (allow file-write* (subpath \"/a\\\"b\\\\c/installation-locks\"))\n\
+         (deny file-write* (subpath (param \"ROOT\")))\n\
+         (allow file-write* (subpath (param \"LOCKS\")))\n\
          (deny network-outbound (remote ip))\n"
     );
 }
@@ -712,7 +816,7 @@ fn the_processes_file_lists_the_processes_of_the_test() {
     .unwrap();
 
     assert_eq!(
-        processes_from_file(&file),
+        processes_from_file(&file).unwrap(),
         [
             ProcessInfo {
                 exe: Some(PathBuf::from(APP)),
@@ -721,11 +825,18 @@ fn the_processes_file_lists_the_processes_of_the_test() {
             ProcessInfo {
                 pid: 8,
                 exe: None,
-                cmd: Vec::new()
+                cmd: Vec::new(),
+                cwd: None,
             }
         ]
     );
     std::fs::write(&file, "nada").unwrap();
-    assert!(processes_from_file(&file).is_empty());
-    assert!(processes_from_file(&dir.path().join("sem-arquivo")).is_empty());
+    assert!(matches!(
+        processes_from_file(&file),
+        Err(DeltaImportError::ProcessList { .. })
+    ));
+    assert!(matches!(
+        processes_from_file(&dir.path().join("sem-arquivo")),
+        Err(DeltaImportError::ProcessList { .. })
+    ));
 }
