@@ -8,7 +8,7 @@
 //!    sem as worktrees ([`StagedCopy`]), apagada no fim, inclusive num erro;
 //! 3. roda o CLI do Delta sobre a cópia, num sandbox sem escrita na pasta original, salvo
 //!    `installation-locks/`, e sem rede externa ([`SandboxedDelta`]);
-//! 4. lê `thread list`, `thread data`, `thread show --format full|comments` e `thread tree` de cada
+//! 4. lê `thread list`, `thread data`, `thread show --format full` e `thread tree` de cada
 //!    thread ([`export`]) e monta o relatório ([`Report`], L129).
 //!
 //! O CLI do Delta fica atrás do [`DeltaCli`], que os testes trocam por um falso. A gravação no

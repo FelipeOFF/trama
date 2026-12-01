@@ -69,13 +69,14 @@ pub struct ExportedThread {
     pub content: Result<ThreadContent, SkipReason>,
 }
 
-/// O conteúdo de uma thread: `data`, `show --format full`, `show --format comments` e a árvore.
+/// O conteúdo de uma thread: `data`, `show --format full` e a árvore.
+///
+/// Os comentários saem do `comment_set` do `data`: o `show --format comments` do Delta real não
+/// imprime JSON.
 #[derive(Debug, Clone)]
 pub struct ThreadContent {
     pub data: ThreadData,
     pub show: ShowFull,
-    /// A saída do `show --format comments`, que o #193 grava como comentários (L130).
-    pub comments: Value,
     pub tree: Vec<ThreadTree>,
 }
 
@@ -179,10 +180,6 @@ fn read_thread<C: DeltaCli + ?Sized>(
             "a saída de `delta thread show --format full` não contém a thread {id}"
         ))));
     };
-    let comments: Value = match read_json(cli, &["thread", "show", id, "--format", "comments"])? {
-        Ok(comments) => comments,
-        Err(message) => return Ok(Err(skip(message))),
-    };
     let tree = match read_pages(
         cli,
         &["thread", "tree", id, "--json"],
@@ -194,12 +191,7 @@ fn read_thread<C: DeltaCli + ?Sized>(
         Ok(tree) => tree,
         Err(message) => return Ok(Err(skip(message))),
     };
-    Ok(Ok(ThreadContent {
-        data,
-        show,
-        comments,
-        tree,
-    }))
+    Ok(Ok(ThreadContent { data, show, tree }))
 }
 
 fn read_pages<C: DeltaCli + ?Sized, T: DeserializeOwned, P>(

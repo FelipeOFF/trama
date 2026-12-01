@@ -403,7 +403,6 @@ fn only_a_thread_with_content_is_read_beyond_data() {
         [
             "thread data th-root --json",
             "thread show th-root --format full",
-            "thread show th-root --format comments",
             "thread tree th-root --json",
         ]
     );
@@ -565,9 +564,11 @@ fn the_tree_follows_the_cursor_until_the_last_page() {
             .count(),
         1
     );
-    assert_eq!(
-        content.comments,
-        json!([{"message": 1, "comments": [{"author": "Pessoa", "text": "revise isto"}]}])
+    assert!(
+        cli.calls()
+            .iter()
+            .all(|call| !call.contains("--format comments")),
+        "o show --format comments do Delta real não imprime JSON"
     );
 }
 

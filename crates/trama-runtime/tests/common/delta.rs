@@ -456,7 +456,8 @@ fn root_thread(put: &mut impl FnMut(&str, CliOutput)) {
     );
     put(
         "thread show th-root --format comments",
-        ok(json!([{"message": 1, "comments": [{"author": "Pessoa", "text": "revise isto"}]}])),
+        // O Delta real imprime texto, não JSON.
+        CliOutput::Success("Pessoa: revise isto\n".to_owned()),
     );
     put(
         "thread tree th-root --json",
