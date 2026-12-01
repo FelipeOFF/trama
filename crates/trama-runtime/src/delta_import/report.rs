@@ -56,10 +56,45 @@ pub struct LeftOut {
     pub why: &'static str,
 }
 
-/// O que o CLI do Delta devolveu de todas as threads da cópia.
+/// O que o CLI do Delta devolveu de todas as threads da cópia, e os bytes das imagens lidos da
+/// cópia do banco (L125).
 #[derive(Debug, Clone, Default)]
 pub struct Export {
     pub threads: Vec<ExportedThread>,
+    /// Os bytes de cada imagem, pelo `oid` em hex.
+    pub blobs: BTreeMap<String, Vec<u8>>,
+    /// Por que a cópia do banco não deu os bytes, quando não deu.
+    pub images_error: Option<String>,
+}
+
+impl Export {
+    /// Os `oid` das imagens das threads lidas.
+    pub fn image_oids(&self) -> BTreeSet<String> {
+        self.threads
+            .iter()
+            .filter_map(|thread| thread.content.as_ref().ok())
+            .flat_map(|content| content.data.image_blobs())
+            .map(|(_, oid)| oid)
+            .collect()
+    }
+
+    /// Lê da cópia do banco os bytes das imagens das threads; uma falha deixa as imagens de fora,
+    /// com o motivo, sem parar a importação.
+    pub fn read_images(&mut self, database: &std::path::Path) {
+        let oids = self.image_oids();
+        if oids.is_empty() {
+            return;
+        }
+        match trama_db::read_delta_blobs(database, oids.iter().map(String::as_str)) {
+            Ok(blobs) => self.blobs = blobs,
+            Err(error) => {
+                self.images_error = Some(format!(
+                    "não foi possível ler as imagens em {}: {error}",
+                    database.display()
+                ));
+            }
+        }
+    }
 }
 
 /// Uma thread do `thread list` e o conteúdo dela, ou o motivo de ficar de fora.
@@ -146,7 +181,10 @@ pub fn export<C: DeltaCli + ?Sized>(cli: &C) -> Result<Export, DeltaImportError>
             Ok(ExportedThread { listed, content })
         })
         .collect::<Result<_, DeltaImportError>>()?;
-    Ok(Export { threads })
+    Ok(Export {
+        threads,
+        ..Export::default()
+    })
 }
 
 /// Todas as páginas do `thread list --json`.
@@ -164,10 +202,18 @@ fn read_thread<C: DeltaCli + ?Sized>(
     cli: &C,
     id: &str,
 ) -> Result<Result<ThreadContent, SkipReason>, DeltaImportError> {
-    let data: ThreadData = match read_json(cli, &["thread", "data", id, "--json"])? {
-        Ok(data) => data,
-        Err(message) => return Ok(Err(skip(message))),
-    };
+    let data =
+        match read_json::<_, Value>(cli, &["thread", "data", id, "--json"])?.and_then(|value| {
+            ThreadData::from_value(value).map_err(|error| {
+                format!(
+                    "a saída de `delta thread data {id} --json` não está no formato esperado: \
+                     {error}"
+                )
+            })
+        }) {
+            Ok(data) => data,
+            Err(message) => return Ok(Err(skip(message))),
+        };
     if data.is_empty() {
         return Ok(Err(SkipReason::Empty));
     }

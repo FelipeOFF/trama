@@ -645,3 +645,105 @@ fn the_agents_reply_streams_into_the_comments_card(cx: &mut TestAppContext) {
     release.notify_one();
     until(cx, |cx| !running(&view, cx));
 }
+
+/// A thread brought from another app (#193) whose comment was saved with an offset that is only
+/// an estimate of where the transcript shows its excerpt.
+fn imported_with_comment(env: &Env, checkout: trama_core::CheckoutId) -> ThreadId {
+    use trama_core::{ContentBlock, MessageId, ModelRef, Role, StopReason, Timestamp, TurnState};
+    use trama_db::{ImportedAddition, ImportedSegment, ImportedThread, ImportedTurn};
+    let segment = |key: &str, role, text: &str, at| ImportedSegment {
+        key: key.to_owned(),
+        role,
+        content: vec![ContentBlock::Text {
+            text: text.to_owned(),
+        }],
+        created_at: Timestamp::from_millis(at),
+    };
+    let turn = |segments, at| ImportedTurn {
+        model: ModelRef::new("delta", "unknown"),
+        state: TurnState::Completed {
+            stop: StopReason::EndTurn,
+        },
+        started_at: Timestamp::from_millis(at),
+        finished_at: Timestamp::from_millis(at + 1),
+        segments,
+    };
+    let thread = ImportedThread {
+        source: "delta".to_owned(),
+        source_id: "th-comentada".to_owned(),
+        checkout,
+        primary: None,
+        title: Some("Importada".to_owned()),
+        archived: false,
+        created_at: Timestamp::from_millis(1_000),
+        metadata: None,
+        tag: None,
+        turns: vec![
+            turn(
+                vec![
+                    segment("u1", Role::User, "How does the parser work?", 1_000),
+                    segment("a1", Role::Assistant, ANSWER, 1_001),
+                ],
+                1_000,
+            ),
+            turn(vec![segment("u2", Role::User, "Thanks", 2_000)], 2_000),
+        ],
+        additions: vec![ImportedAddition::Comments {
+            key: "comment:c1".to_owned(),
+            segment: "u2".to_owned(),
+            target: "a1".to_owned(),
+            target_role: Role::Assistant,
+            group: CommentGroup {
+                id: None,
+                message: MessageId::new(),
+                offset: 0,
+                before: String::new(),
+                quote: "one token".to_owned(),
+                after: String::new(),
+                comments: vec![CommentEntry::new(PERSON, "Why one?")],
+            },
+            comments: 1,
+        }],
+    };
+    let runtime = env.runtime().clone();
+    env.tokio
+        .block_on(
+            env.host
+                .spawn(async move { runtime.import_thread(thread).await }),
+        )
+        .unwrap()
+        .unwrap()
+        .thread()
+}
+
+#[gpui::test]
+fn an_imported_comment_finds_its_excerpt_when_its_offset_is_an_estimate(cx: &mut TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer(ANSWER));
+    let local = env.answered("How does the parser work?");
+    let checkout = chains_checkout(&env, local);
+    let thread = imported_with_comment(&env, checkout);
+    let answer_message = chains(&env, thread).remove(0).group.message;
+    let (window, cx) = env.open(cx);
+
+    let view = open_thread(&window, thread, cx);
+
+    until(cx, |cx| {
+        shows(cx, format!("comment-card-{answer_message}-0"))
+    });
+    assert!(document(&view, cx).contains("1 comment"));
+}
+
+/// The checkout the thread works in.
+fn chains_checkout(env: &Env, thread: ThreadId) -> trama_core::CheckoutId {
+    let runtime = env.runtime().clone();
+    env.tokio
+        .block_on(
+            env.host
+                .spawn(async move { runtime.transcript(thread).await }),
+        )
+        .unwrap()
+        .unwrap()
+        .thread
+        .checkout_id
+}

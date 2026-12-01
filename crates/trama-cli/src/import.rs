@@ -155,12 +155,19 @@ fn imported(report: &ImportReport, root: &std::path::Path) -> String {
             let archived = if entry.archived { " (arquivada)" } else { "" };
             let _ = writeln!(out, "  {}  {}{archived}", entry.id, entry.title);
             let detail = match &entry.status {
-                ImportStatus::Imported(imported) | ImportStatus::Updated(imported) => format!(
-                    "{} no Trama: {}, {}",
-                    imported.thread,
-                    count(imported.turns, "turno novo", "turnos novos"),
-                    count(imported.segments, "segmento", "segmentos")
-                ),
+                ImportStatus::Imported(imported) | ImportStatus::Updated(imported) => {
+                    let mut parts = vec![
+                        count(imported.turns, "turno novo", "turnos novos"),
+                        count(imported.segments, "segmento", "segmentos"),
+                    ];
+                    if imported.images > 0 {
+                        parts.push(count(imported.images, "imagem", "imagens"));
+                    }
+                    if imported.comments > 0 {
+                        parts.push(count(imported.comments, "comentário", "comentários"));
+                    }
+                    format!("{} no Trama: {}", imported.thread, parts.join(", "))
+                }
                 ImportStatus::Unchanged(thread) => format!("{thread} no Trama"),
                 ImportStatus::Skipped(skipped) => skipped.describe(),
             };
@@ -169,6 +176,9 @@ fn imported(report: &ImportReport, root: &std::path::Path) -> String {
                 let _ = writeln!(out, "    fica de fora: {}", entry.left_out.describe());
             }
         }
+    }
+    if let Some(error) = &report.images_error {
+        let _ = writeln!(out, "\nAs imagens ficaram de fora: {error}");
     }
     not_imported(&mut out);
     out

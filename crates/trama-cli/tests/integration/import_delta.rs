@@ -1,5 +1,5 @@
-//! O `trama import delta` (#191, #192): a prévia e a gravação da importação do Delta sobre o
-//! Delta falso do runtime, com a cópia numa pasta temporária do teste e os processos da máquina
+//! O `trama import delta` (#191, #192, #193): a prévia e a gravação da importação do Delta sobre
+//! o Delta falso do runtime, com a cópia numa pasta temporária do teste e os processos da máquina
 //! num arquivo.
 
 #![cfg(target_os = "macos")]
@@ -13,7 +13,9 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::common::delta::{FakeDelta, data_root, responses, snapshot};
+use trama_runtime::delta_import::CliOutput;
+
+use crate::common::delta::{FakeDelta, Transcript, data_root, responses, snapshot};
 use crate::common::{Cli, output, stderr, stdout};
 
 /// A instância com as settings do Delta falso, a pasta temporária e o arquivo dos processos.
@@ -27,11 +29,15 @@ struct DeltaCli {
 
 impl DeltaCli {
     fn new() -> Self {
+        Self::with(&responses())
+    }
+
+    fn with(responses: &std::collections::BTreeMap<String, CliOutput>) -> Self {
         let cli = Cli::new();
         let real = data_root(cli.dir.path());
         let temp = cli.dir.path().join("tmp");
         fs::create_dir(&temp).unwrap();
-        let delta = FakeDelta::new(&cli.dir.path().join("fake"), &real, &responses());
+        let delta = FakeDelta::new(&cli.dir.path().join("fake"), &real, responses);
         fs::create_dir_all(cli.instance()).unwrap();
         fs::write(
             cli.instance().join("settings.json"),
@@ -153,7 +159,13 @@ async fn the_import_writes_the_delta_threads_into_the_current_workspace() {
         "{shown}"
     );
     assert!(
-        shown.contains("fica de fora: 2 imagem(ns), no #193, 1 comentário(s), no #193"),
+        shown.contains(
+            "fica de fora: 2 imagem(ns) sem os bytes na cópia ou fora das mensagens da pessoa"
+        ),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("\nAs imagens ficaram de fora: não foi possível ler as imagens em "),
         "{shown}"
     );
     assert!(shown.contains("  th-fork  Fork (arquivada)\n"), "{shown}");
@@ -312,4 +324,114 @@ async fn invalid_settings_are_an_error() {
         stderr(&run)
     );
     assert!(delta.delta.calls().is_empty());
+}
+
+/// Um PNG sintético: a assinatura e alguns bytes.
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRsintetico";
+
+/// Troca o banco da conta por um `SQLite` de verdade em WAL, com a linha da imagem só no WAL,
+/// como o Delta deixa o banco enquanto está aberto.
+fn blob_database(real: &Path, scratch: &Path) {
+    fs::create_dir_all(scratch).unwrap();
+    let conn = rusqlite::Connection::open(scratch.join("data.sqlite")).unwrap();
+    conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+    conn.execute_batch(
+        "CREATE TABLE local_history_blobs (history_key TEXT NOT NULL, oid TEXT NOT NULL,
+         contents BLOB, pending_upload INTEGER NOT NULL DEFAULT 0);",
+    )
+    .unwrap();
+    conn.pragma_update(None, "wal_checkpoint", "TRUNCATE")
+        .unwrap();
+    conn.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+    conn.execute(
+        "INSERT INTO local_history_blobs (history_key, oid, contents) VALUES ('h', '0a1b', ?1)",
+        [PNG],
+    )
+    .unwrap();
+    let account = real.join("user_abc");
+    for file in ["data.sqlite", "data.sqlite-wal", "data.sqlite-shm"] {
+        fs::copy(scratch.join(file), account.join(file)).unwrap();
+    }
+    drop(conn);
+}
+
+/// Os arquivos abaixo de `dir` com o conteúdo `bytes`.
+fn files_with(dir: &Path, bytes: &[u8]) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if fs::read(&path).is_ok_and(|read| read == bytes) {
+                found.push(path);
+            }
+        }
+    }
+    found
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_import_reads_the_images_from_the_copy_through_the_wal() {
+    let mut responses = responses();
+    let mut thread = Transcript::new();
+    thread
+        .user("Veja ![tela](delta-img://1)", 1_764_000_000_000)
+        .turn(1_764_000_001_000, Some(1_764_000_002_000), "ag1")
+        .prose("Vi a tela.");
+    responses.insert(
+        "thread data th-root --json".to_owned(),
+        CliOutput::Success(
+            thread
+                .data(&json!({
+                    "harness_selection": "Delta",
+                    "image_blobs": [
+                        {"key": "delta-img://1", "value": {"oid": "0A1B"}},
+                        {"key": "delta-img://2", "value": "2c3d"}
+                    ]
+                }))
+                .to_string(),
+        ),
+    );
+    let delta = DeltaCli::with(&responses);
+    blob_database(&delta.real, &delta.cli.dir.path().join("rascunho"));
+    let before = snapshot(&delta.real);
+
+    let run = delta.import(&["--json"]).await;
+
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    let lines: Vec<Value> = stdout(&run)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(lines[0]["thread"], "th-root");
+    assert_eq!(lines[0]["status"], "imported");
+    assert_eq!(lines[0]["images"], 1);
+    assert_eq!(lines[0]["left_out"]["images"], 1);
+    let totals = &lines.last().unwrap();
+    assert_eq!(totals["totals"]["images"], 1);
+    assert_eq!(totals["images_error"], Value::Null);
+    assert_eq!(snapshot(&delta.real), before);
+    assert!(is_empty(&delta.temp));
+    assert_eq!(files_with(&delta.cli.instance(), PNG).len(), 1);
+    let thread: trama_core::ThreadId = lines[0]["trama_thread"].as_str().unwrap().parse().unwrap();
+    let transcript = delta.cli.db().load_transcript(thread).unwrap();
+    let person = &transcript.turns[0].messages[0];
+    assert!(
+        matches!(
+            person.content.as_slice(),
+            [trama_core::ContentBlock::Text { text }, trama_core::ContentBlock::Image(_)]
+                if text == "Veja "
+        ),
+        "{:?}",
+        person.content
+    );
+
+    let again = delta.import(&["--json"]).await;
+
+    assert_eq!(again.status.code(), Some(0), "{}", stderr(&again));
+    let again: Value = serde_json::from_str(stdout(&again).lines().next().unwrap()).unwrap();
+    assert_eq!(again["status"], "unchanged");
+    assert_eq!(delta.cli.db().load_transcript(thread).unwrap(), transcript);
 }

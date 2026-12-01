@@ -405,3 +405,26 @@ fn an_identical_reply_to_another_comment_appears_while_streaming() {
     assert_eq!(shown[0].replies.len(), 1);
     assert_eq!(shown[1].replies[0].text, "Yes.");
 }
+
+#[test]
+fn a_comment_keeps_its_time_only_when_it_has_one() {
+    let written = CommentEntry::new("Pessoa", "revise").at(Timestamp::from_millis(7));
+    let plain = CommentEntry::new("Pessoa", "revise");
+
+    let json = serde_json::to_value(&written).unwrap();
+
+    assert_eq!(json["created_at"], 7);
+    assert!(
+        serde_json::to_value(&plain)
+            .unwrap()
+            .get("created_at")
+            .is_none()
+    );
+    let read: CommentEntry =
+        serde_json::from_value(serde_json::json!({"from": "Pessoa", "text": "revise"})).unwrap();
+    assert_eq!(read, plain);
+    assert_eq!(
+        serde_json::from_value::<CommentEntry>(json).unwrap(),
+        written
+    );
+}

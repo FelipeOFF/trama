@@ -1064,8 +1064,15 @@ impl Document {
     }
 
     /// Where the excerpt sits at its saved offset, if that text is visible in the message.
+    ///
+    /// When the text at the offset is another, the nearest visible occurrence of the excerpt in
+    /// the message stands for it: the offset of a comment brought from another app (#193) is only
+    /// an estimate of where the Trama shows its excerpt.
     pub fn locate(&self, message: MessageId, excerpt: &str, offset: usize) -> Option<Range<usize>> {
         let range = self.message_range(message)?;
+        if excerpt.is_empty() {
+            return None;
+        }
         let mut start = range.start.checked_add(offset)?;
         for (_, at, hidden) in self.folds_in(range.clone()) {
             if start < at {
@@ -1076,14 +1083,23 @@ impl Document {
                 return None;
             }
         }
-        let end = start.checked_add(excerpt.len())?;
-        (!excerpt.is_empty()
-            && end <= range.end
-            && self.text.get(start..end) == Some(excerpt)
-            && !self
-                .folds_in(range)
-                .any(|(_, at, _)| start < at && at < end))
-        .then_some(start..end)
+        let visible = |start: usize| {
+            let end = start.checked_add(excerpt.len())?;
+            (end <= range.end
+                && self.text.get(start..end) == Some(excerpt)
+                && !self
+                    .folds_in(range.clone())
+                    .any(|(_, at, _)| start < at && at < end))
+            .then_some(start..end)
+        };
+        if let Some(found) = visible(start) {
+            return Some(found);
+        }
+        self.text
+            .get(range.clone())?
+            .match_indices(excerpt)
+            .filter_map(|(at, _)| visible(range.start + at))
+            .min_by_key(|found| found.start.abs_diff(start))
     }
 
     pub(crate) fn closed_folds(&self, message: MessageId) -> impl Iterator<Item = &str> {

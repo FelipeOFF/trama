@@ -12,6 +12,8 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+pub use super::anchors::Anchors;
+
 /// Lê o campo como `T` e troca o `null` pelo valor padrão.
 fn or_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
@@ -164,15 +166,55 @@ pub struct ThreadData {
     pub images: Option<Value>,
     #[serde(default)]
     pub comment_set: Option<CommentSet>,
+    /// Where each comment was delivered: the comment's id and an anchor on the `buffer`.
+    #[serde(default, deserialize_with = "or_default")]
+    pub comment_deliveries: Vec<Value>,
+    /// The agent's `<comment-reply>` blocks: an anchor on the `buffer` and the id of the reply.
+    #[serde(default, deserialize_with = "or_default")]
+    pub agent_comment_replies: Vec<Value>,
     #[serde(default)]
     pub token_usage: Option<TokenUsage>,
     #[serde(default)]
     pub thinking_enabled: Option<bool>,
     #[serde(default, deserialize_with = "or_default")]
     pub turn_summaries: Vec<Value>,
+    /// The resolved anchors of the whole `data`, which resolve the anchors the CLI leaves without
+    /// `$resolved_offset`, such as the targets of the comments.
+    #[serde(skip)]
+    pub anchors: Anchors,
 }
 
 impl ThreadData {
+    /// The `data` from its JSON, with the index of its resolved anchors.
+    pub fn from_value(value: Value) -> Result<Self, serde_json::Error> {
+        let anchors = Anchors::collect(&value);
+        let mut data: Self = serde_json::from_value(value)?;
+        data.anchors = anchors;
+        Ok(data)
+    }
+
+    /// The images of the thread: the `delta-img://` URL of each and the `oid` of its bytes in
+    /// hex, in the order of the `data`.
+    pub fn image_blobs(&self) -> Vec<(String, String)> {
+        let Some(blobs) = &self.image_blobs else {
+            return Vec::new();
+        };
+        let pairs: Vec<(Option<&str>, &Value)> = match blobs {
+            Value::Array(items) => items
+                .iter()
+                .map(|item| (item.get("key").and_then(Value::as_str), &item["value"]))
+                .collect(),
+            Value::Object(items) => items
+                .iter()
+                .map(|(url, value)| (Some(url.as_str()), value))
+                .collect(),
+            _ => Vec::new(),
+        };
+        pairs
+            .into_iter()
+            .filter_map(|(url, value)| Some((url?.to_owned(), oid_hex(value)?)))
+            .collect()
+    }
     /// Se a thread está vazia: o `buffer` vazio e nenhum segmento.
     pub const fn is_empty(&self) -> bool {
         self.buffer.is_empty() && self.messages.is_empty()
@@ -274,11 +316,33 @@ pub struct ParentRef {
     pub agent_spawned: bool,
 }
 
-/// Os comentários da thread.
+/// Os comentários da thread: cada um com o alvo no `buffer` da thread e o texto no `buffer`
+/// próprio do conjunto.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct CommentSet {
     #[serde(default, deserialize_with = "or_default")]
+    pub buffer: String,
+    #[serde(default, deserialize_with = "or_default")]
     pub comments: Vec<Value>,
+}
+
+/// O `oid` de uma imagem em hex: o texto, os bytes ou o `oid` de um `BlobRef`.
+fn oid_hex(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) if !text.is_empty() => Some(text.to_ascii_lowercase()),
+        Value::Array(bytes) if !bytes.is_empty() => bytes
+            .iter()
+            .map(|byte| {
+                let byte = u8::try_from(byte.as_u64()?).ok()?;
+                Some(format!("{byte:02x}"))
+            })
+            .collect(),
+        Value::Object(object) => object
+            .get("oid")
+            .or_else(|| object.get("$value"))
+            .and_then(oid_hex),
+        _ => None,
+    }
 }
 
 /// O uso de tokens somado da thread.
@@ -537,6 +601,9 @@ impl<'de> Deserialize<'de> for SegmentValue {
 pub struct UserSegment {
     #[serde(default)]
     pub author_name: Option<String>,
+    /// O ator da pessoa, o mesmo do `creator` dos comentários dela.
+    #[serde(default)]
+    pub author_uuid: Option<Value>,
     /// Em milissegundos desde a época.
     #[serde(default)]
     pub created_at: Option<i64>,

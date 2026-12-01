@@ -5,11 +5,15 @@
 //! guarda o id que tinha no Delta, e cada segmento uma chave estável: rodar de novo não muda
 //! nada, e uma thread que cresceu recebe só os segmentos novos. O relatório tem uma linha por
 //! thread, importada, atualizada, sem mudança ou pulada com o motivo, e uma com os totais.
+//!
+//! As imagens entram como assets da thread, com os bytes lidos da cópia do banco do Delta, e os
+//! comentários como comentários do Trama (#193); cada um com a própria chave, então uma thread
+//! importada antes deles os recebe numa importação seguinte.
 
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
-use trama_core::{CheckoutId, TagColor, ThreadId, ThreadMetadata, Timestamp};
+use trama_core::{CheckoutId, ImageBlock, TagColor, ThreadId, ThreadMetadata, Timestamp};
 use trama_db::{ImportOutcome, Imported, ImportedThread};
 
 use super::convert::{self, Converted};
@@ -37,6 +41,8 @@ pub struct Target {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ImportReport {
     pub entries: Vec<ImportEntry>,
+    /// Por que a cópia do banco não deu os bytes das imagens, quando não deu.
+    pub images_error: Option<String>,
 }
 
 /// Uma thread do relatório da importação.
@@ -95,9 +101,10 @@ impl Skipped {
 pub struct LeftOutOfThread {
     /// Os segmentos de cada variante sem suporte ainda.
     pub segments: BTreeMap<String, usize>,
-    /// As imagens, que vêm no #193.
+    /// As imagens sem os bytes na cópia, de um tipo que os modelos não leem ou fora das
+    /// mensagens da pessoa.
     pub images: usize,
-    /// Os comentários, que vêm no #193.
+    /// Os comentários sobre arquivos, sem trecho num texto importado ou nunca entregues.
     pub comments: usize,
     /// A mãe de um fork ou de um subagente: a thread entra solta, e a ligação vem no #195.
     pub parent: Option<String>,
@@ -109,8 +116,8 @@ impl LeftOutOfThread {
         let (parent, agent_spawned) = parent_of(id, content, parents);
         Self {
             segments: BTreeMap::new(),
-            images: content.data.image_count(),
-            comments: content.comment_count(),
+            images: 0,
+            comments: 0,
             parent,
             agent_spawned,
         }
@@ -129,10 +136,16 @@ impl LeftOutOfThread {
             .map(|(variant, count)| format!("{count} {variant}"))
             .collect();
         if self.images > 0 {
-            parts.push(format!("{} imagem(ns), no #193", self.images));
+            parts.push(format!(
+                "{} imagem(ns) sem os bytes na cópia ou fora das mensagens da pessoa",
+                self.images
+            ));
         }
         if self.comments > 0 {
-            parts.push(format!("{} comentário(s), no #193", self.comments));
+            parts.push(format!(
+                "{} comentário(s) de arquivo, sem trecho no transcript ou não entregues",
+                self.comments
+            ));
         }
         if let Some(parent) = &self.parent {
             let kind = if self.agent_spawned {
@@ -170,8 +183,12 @@ pub struct ImportTotals {
     pub segments: usize,
     /// Os segmentos de cada variante sem suporte, quando o conteúdo foi lido.
     pub left_out: BTreeMap<String, usize>,
+    /// As imagens e os comentários que entraram.
     pub images: usize,
     pub comments: usize,
+    /// As imagens e os comentários que ficaram de fora.
+    pub images_left: usize,
+    pub comments_left: usize,
     /// As threads que entram soltas, sem a ligação com a mãe.
     pub unlinked: usize,
 }
@@ -192,48 +209,101 @@ pub async fn import(
         if cancel.is_cancelled() {
             return Err(DeltaImportError::Cancelled);
         }
-        let mut title = thread.listed.title();
-        let (status, left_out) = match plan(thread, &parents, target, now) {
-            Err(skipped) => (ImportStatus::Skipped(skipped), LeftOutOfThread::default()),
-            Ok((imported, left_out)) if imported.turns.is_empty() => (
-                ImportStatus::Skipped(Skipped::Export(SkipReason::Empty)),
-                left_out,
-            ),
-            Ok((imported, left_out)) => {
-                if let Some(name) = &imported.title {
-                    title.clone_from(name);
-                }
-                let status = match runtime.import_thread(imported).await {
-                    Ok(ImportOutcome::Created(imported)) => ImportStatus::Imported(imported),
-                    Ok(ImportOutcome::Updated(imported)) => ImportStatus::Updated(imported),
-                    Ok(ImportOutcome::Unchanged(thread)) => ImportStatus::Unchanged(thread),
-                    Err(error) => ImportStatus::Skipped(Skipped::Write(error.to_string())),
-                };
-                (status, left_out)
-            }
-        };
-        entries.push(ImportEntry {
-            id: thread.listed.id.clone(),
-            title,
-            archived: thread.listed.archived,
-            status,
-            left_out,
-        });
+        entries.push(import_one(runtime, export, thread, &parents, target, now).await);
     }
     if cancel.is_cancelled() {
         return Err(DeltaImportError::Cancelled);
     }
-    Ok(ImportReport { entries })
+    Ok(ImportReport {
+        entries,
+        images_error: export.images_error.clone(),
+    })
 }
 
-/// A thread do Trama que a thread do Delta vira, e o que fica de fora dela; ou o motivo de ela
-/// toda ficar de fora.
+/// Grava uma thread e os assets das imagens dela.
+async fn import_one(
+    runtime: &Runtime,
+    export: &Export,
+    thread: &ExportedThread,
+    parents: &BTreeMap<String, (String, bool)>,
+    target: Target,
+    now: Timestamp,
+) -> ImportEntry {
+    let mut title = thread.listed.title();
+    let (status, left_out) = match plan(thread, parents, target, now, &export.blobs) {
+        Err(skipped) => (ImportStatus::Skipped(skipped), LeftOutOfThread::default()),
+        Ok(planned) if planned.thread.turns.is_empty() => (
+            ImportStatus::Skipped(Skipped::Export(SkipReason::Empty)),
+            planned.left_out,
+        ),
+        Ok(Planned {
+            thread: imported,
+            mut left_out,
+            assets,
+        }) => {
+            if let Some(name) = &imported.title {
+                title.clone_from(name);
+            }
+            let status = match runtime.import_thread(imported).await {
+                Ok(ImportOutcome::Created(imported)) => ImportStatus::Imported(imported),
+                Ok(ImportOutcome::Updated(imported)) => ImportStatus::Updated(imported),
+                Ok(ImportOutcome::Unchanged(thread)) => ImportStatus::Unchanged(thread),
+                Err(error) => ImportStatus::Skipped(Skipped::Write(error.to_string())),
+            };
+            if let Some(id) = status.thread() {
+                // Every import keeps the assets again: a file kept before stays as it is.
+                for (image, bytes) in assets {
+                    if runtime
+                        .save_image(id, bytes, &image.media_type)
+                        .await
+                        .is_err()
+                    {
+                        left_out.images += 1;
+                    }
+                }
+            }
+            (status, left_out)
+        }
+    };
+    ImportEntry {
+        id: thread.listed.id.clone(),
+        title,
+        archived: thread.listed.archived,
+        status,
+        left_out,
+    }
+}
+
+impl ImportStatus {
+    /// A thread do Trama, quando a thread entrou ou já estava lá.
+    pub const fn thread(&self) -> Option<ThreadId> {
+        match self {
+            Self::Imported(imported) | Self::Updated(imported) => Some(imported.thread),
+            Self::Unchanged(thread) => Some(*thread),
+            Self::Skipped(_) => None,
+        }
+    }
+}
+
+/// O que uma thread do Delta vira no Trama.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Planned {
+    pub thread: ImportedThread,
+    /// O que fica de fora dela.
+    pub left_out: LeftOutOfThread,
+    /// Os bytes de cada imagem que entra, para os assets da thread.
+    pub assets: Vec<(ImageBlock, Vec<u8>)>,
+}
+
+/// A thread do Trama que a thread do Delta vira, com as imagens de `blobs` (os bytes por `oid`),
+/// e o que fica de fora dela; ou o motivo de ela toda ficar de fora.
 pub fn plan(
     thread: &ExportedThread,
     parents: &BTreeMap<String, (String, bool)>,
     target: Target,
     now: Timestamp,
-) -> Result<(ImportedThread, LeftOutOfThread), Skipped> {
+    blobs: &BTreeMap<String, Vec<u8>>,
+) -> Result<Planned, Skipped> {
     let content = thread
         .content
         .as_ref()
@@ -245,9 +315,18 @@ pub fn plan(
         .as_deref()
         .and_then(|text| text.parse::<jiff::Timestamp>().ok())
         .map_or(now, |time| Timestamp::from_millis(time.as_millisecond()));
-    let Converted { turns, left_out } = convert::turns(&content.data, created_at);
+    let Converted {
+        turns,
+        left_out,
+        additions,
+        assets,
+        images_left,
+        comments_left,
+    } = convert::thread(&content.data, created_at, blobs);
     let mut left = LeftOutOfThread::of(&listed.id, content, parents);
     left.segments = left_out;
+    left.images = images_left;
+    left.comments = comments_left;
     let imported = ImportedThread {
         source: SOURCE.to_owned(),
         source_id: listed.id.clone(),
@@ -259,8 +338,13 @@ pub fn plan(
         metadata: metadata(listed, content),
         tag: Some((TAG.to_owned(), TAG_COLOR)),
         turns,
+        additions,
     };
-    Ok((imported, left))
+    Ok(Planned {
+        thread: imported,
+        left_out: left,
+        assets,
+    })
 }
 
 /// O título: o nome da thread, ou o título que o Delta gerou.
@@ -333,12 +417,14 @@ impl ImportReport {
             if let Some(imported) = written {
                 totals.turns += imported.turns;
                 totals.segments += imported.segments;
+                totals.images += imported.images;
+                totals.comments += imported.comments;
             }
             for (variant, count) in &entry.left_out.segments {
                 *totals.left_out.entry(variant.clone()).or_insert(0) += count;
             }
-            totals.images += entry.left_out.images;
-            totals.comments += entry.left_out.comments;
+            totals.images_left += entry.left_out.images;
+            totals.comments_left += entry.left_out.comments;
             totals.unlinked += usize::from(entry.left_out.parent.is_some());
         }
         totals
@@ -358,13 +444,16 @@ impl ImportReport {
                 "skipped": totals.skipped,
                 "turns": totals.turns,
                 "segments": totals.segments,
+                "images": totals.images,
+                "comments": totals.comments,
                 "left_out": {
                     "segments": totals.left_out,
-                    "images": totals.images,
-                    "comments": totals.comments,
+                    "images": totals.images_left,
+                    "comments": totals.comments_left,
                     "unlinked": totals.unlinked,
                 },
             },
+            "images_error": self.images_error,
             "not_imported": LEFT_OUT
                 .iter()
                 .map(|left| json!({"what": left.what, "why": left.why}))
@@ -388,6 +477,8 @@ fn entry_json(entry: &ImportEntry) -> Value {
             "trama_thread": imported.thread.to_string(),
             "turns": imported.turns,
             "segments": imported.segments,
+            "images": imported.images,
+            "comments": imported.comments,
         })
     };
     let fields = match &entry.status {
@@ -398,6 +489,8 @@ fn entry_json(entry: &ImportEntry) -> Value {
             "trama_thread": thread.to_string(),
             "turns": 0,
             "segments": 0,
+            "images": 0,
+            "comments": 0,
         }),
         ImportStatus::Skipped(skipped) => json!({
             "status": "skipped",

@@ -13,7 +13,7 @@ use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{CommentId, ContentBlock, Message, MessageId, Role};
+use crate::{CommentId, ContentBlock, Message, MessageId, Role, Timestamp};
 
 /// Who the agent's replies are from in a chain sent back to it.
 pub const AGENT_AUTHOR: &str = "agent";
@@ -58,6 +58,10 @@ pub struct CommentGroup {
 pub struct CommentEntry {
     pub from: String,
     pub text: String,
+    /// When it was written, kept for a comment brought from another app (#193); a comment written
+    /// in the Trama goes with the message that delivers it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<Timestamp>,
 }
 
 impl CommentEntry {
@@ -65,7 +69,15 @@ impl CommentEntry {
         Self {
             from: from.into(),
             text: text.into(),
+            created_at: None,
         }
+    }
+
+    /// The comment, written at `at`.
+    #[must_use]
+    pub const fn at(mut self, at: Timestamp) -> Self {
+        self.created_at = Some(at);
+        self
     }
 }
 

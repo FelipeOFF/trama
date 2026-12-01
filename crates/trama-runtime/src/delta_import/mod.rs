@@ -15,6 +15,8 @@
 //! Trama (#192) converte cada thread do motor do Delta ([`convert`]) e a grava pelo runtime
 //! ([`import()`]), com o relatório dela ([`ImportReport`]).
 
+mod anchors;
+mod comments;
 pub mod convert;
 mod copy;
 pub mod formats;
@@ -26,10 +28,10 @@ mod sandbox;
 use std::io;
 use std::path::{Path, PathBuf};
 
-pub use copy::{ACCOUNT_FILES, ROOT_FILES, StagedCopy};
+pub use copy::{ACCOUNT_FILES, DATABASE, ROOT_FILES, StagedCopy};
 pub use import::{
-    ImportEntry, ImportReport, ImportStatus, ImportTotals, LeftOutOfThread, SOURCE, Skipped, TAG,
-    TAG_COLOR, Target, import, plan,
+    ImportEntry, ImportReport, ImportStatus, ImportTotals, LeftOutOfThread, Planned, SOURCE,
+    Skipped, TAG, TAG_COLOR, Target, import, plan,
 };
 pub use processes::{ProcessInfo, open_on, running_processes, serving};
 pub use report::{
@@ -262,7 +264,9 @@ fn read(
         .with_cancellation(cancel.clone());
         let exported = export(&cli);
         processes::stop_serving(staged.root())?;
-        exported
+        let mut exported = exported?;
+        exported.read_images(&staged.account_dir().join(DATABASE));
+        Ok(exported)
     })();
     staged.close()?;
     exported

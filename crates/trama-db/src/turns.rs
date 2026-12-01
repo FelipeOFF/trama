@@ -461,7 +461,7 @@ pub fn load_message(tx: &Transaction<'_>, id: MessageId) -> Result<Message, DbEr
 }
 
 /// Troca o conteúdo da mensagem, mantendo a posição e o instante de criação.
-fn replace_content(
+pub fn replace_content(
     tx: &Transaction<'_>,
     mut message: Message,
     content: Vec<ContentBlock>,

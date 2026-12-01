@@ -32,7 +32,7 @@ pub const ACCOUNT_FILES: [&str; 4] = [
 /// O arquivo da raiz que diz a pasta da conta.
 const CURRENT_USER: &str = "current-user";
 /// O banco da conta.
-const DATABASE: &str = "data.sqlite";
+pub const DATABASE: &str = "data.sqlite";
 /// O prefixo da pasta temporária.
 const PREFIX: &str = "trama-delta-import-";
 /// A pasta da cópia dentro da temporária.

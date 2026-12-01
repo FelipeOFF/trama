@@ -9,11 +9,12 @@ use crate::common;
 
 use common::{env, model, text};
 use trama_core::{
-    CheckoutId, ContentBlock, ModelRef, Role, StopReason, TagColor, ThreadMetadata, Timestamp,
-    TurnState,
+    CheckoutId, CommentEntry, CommentGroup, Comments, ContentBlock, ImageBlock, MessageId,
+    ModelRef, Role, StopReason, TagColor, ThreadMetadata, Timestamp, TurnState,
 };
 use trama_db::{
-    DbError, ForkKind, ImportOutcome, Imported, ImportedSegment, ImportedThread, ImportedTurn,
+    DbError, ForkKind, ImportOutcome, Imported, ImportedAddition, ImportedSegment, ImportedThread,
+    ImportedTurn,
 };
 
 const fn at(seconds: i64) -> Timestamp {
@@ -61,6 +62,7 @@ fn delta_thread(env: &common::Env, id: &str, turns: Vec<ImportedTurn>) -> Import
         }),
         tag: Some(("Delta".to_owned(), TagColor::Gray)),
         turns,
+        additions: Vec::new(),
     }
 }
 
@@ -182,6 +184,8 @@ fn a_thread_that_grew_receives_only_the_new_segments() {
             thread: first.thread(),
             turns: 1,
             segments: 3,
+            images: 0,
+            comments: 0,
         })
     );
     let transcript = env.db.load_transcript(first.thread()).unwrap();
@@ -322,7 +326,9 @@ fn completion_alone_updates_an_imported_turn_once() {
         ImportOutcome::Updated(Imported {
             thread: id,
             turns: 0,
-            segments: 0
+            segments: 0,
+            images: 0,
+            comments: 0,
         })
     );
     let stored = env.db.load_transcript(id).unwrap();
@@ -425,4 +431,180 @@ fn a_missing_checkout_is_refused() {
         ),
         "{refused:?}"
     );
+}
+
+fn image(asset: &str) -> ImageBlock {
+    ImageBlock {
+        asset: asset.to_owned(),
+        media_type: "image/png".to_owned(),
+        data: None,
+    }
+}
+
+/// The turn of the person with a reference to an image in the middle of the text.
+fn turn_with_image() -> ImportedTurn {
+    turn(
+        vec![
+            segment("u1", Role::User, "Veja ![tela](delta-img://1) e diga", 0),
+            segment("a1", Role::Assistant, "A tela mostra um erro.", 1),
+        ],
+        0,
+    )
+}
+
+fn additions() -> Vec<ImportedAddition> {
+    vec![
+        ImportedAddition::Image {
+            key: "u1#image:delta-img://1".to_owned(),
+            segment: "u1".to_owned(),
+            reference: "![tela](delta-img://1)".to_owned(),
+            image: image("aa.png"),
+        },
+        ImportedAddition::Image {
+            key: "u1#image:delta-img://2".to_owned(),
+            segment: "u1".to_owned(),
+            reference: "![](delta-img://2)".to_owned(),
+            image: image("bb.png"),
+        },
+        ImportedAddition::Comments {
+            key: "comment:c1".to_owned(),
+            segment: "u1".to_owned(),
+            target: "a1".to_owned(),
+            target_role: Role::Assistant,
+            group: CommentGroup {
+                id: None,
+                message: MessageId::new(),
+                offset: 2,
+                before: "A ".to_owned(),
+                quote: "tela".to_owned(),
+                after: " mostra um erro.".to_owned(),
+                comments: vec![
+                    CommentEntry::new("Pessoa", "qual tela?").at(at(5)),
+                    CommentEntry::new("agent", "a de login").at(at(6)),
+                ],
+            },
+            comments: 2,
+        },
+        ImportedAddition::Image {
+            key: "x9#image:delta-img://3".to_owned(),
+            segment: "x9".to_owned(),
+            reference: String::new(),
+            image: image("cc.png"),
+        },
+    ]
+}
+
+#[test]
+fn the_images_and_the_comments_join_the_messages_of_their_segments() {
+    let mut env = env();
+    let mut thread = delta_thread(&env, "th-root", vec![turn_with_image()]);
+    thread.additions = additions();
+
+    let outcome = env.db.import_thread(&thread).unwrap();
+
+    let ImportOutcome::Created(imported) = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!((imported.images, imported.comments), (2, 2));
+    let transcript = env.db.load_transcript(imported.thread).unwrap();
+    let messages = &transcript.turns[0].messages;
+    let answer = messages[1].id;
+    let ContentBlock::Comments(comments) = &messages[0].content[4] else {
+        panic!("{:?}", messages[0].content);
+    };
+    assert_eq!(comments.groups.len(), 1);
+    let group = &comments.groups[0];
+    assert_eq!(group.message, answer);
+    assert_eq!(group.quote, "tela");
+    assert_eq!(group.comments[0].created_at, Some(at(5)));
+    assert_eq!(
+        messages[0].content[..4],
+        [
+            ContentBlock::Text {
+                text: "Veja ".to_owned()
+            },
+            ContentBlock::Image(image("aa.png")),
+            ContentBlock::Text {
+                text: " e diga".to_owned()
+            },
+            ContentBlock::Image(image("bb.png")),
+        ]
+    );
+
+    let again = env.db.import_thread(&thread).unwrap();
+
+    assert_eq!(again, ImportOutcome::Unchanged(imported.thread));
+}
+
+#[test]
+fn a_thread_imported_before_receives_only_its_images_and_comments() {
+    let mut env = env();
+    let mut thread = delta_thread(&env, "th-root", vec![turn_with_image()]);
+    let first = env.db.import_thread(&thread).unwrap();
+    thread.additions = additions();
+
+    let outcome = env.db.import_thread(&thread).unwrap();
+
+    assert_eq!(
+        outcome,
+        ImportOutcome::Updated(Imported {
+            thread: first.thread(),
+            turns: 0,
+            segments: 0,
+            images: 2,
+            comments: 2,
+        })
+    );
+    let transcript = env.db.load_transcript(first.thread()).unwrap();
+    assert_eq!(transcript.turns.len(), 1);
+    let messages = &transcript.turns[0].messages;
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0].content.len(), 5);
+    assert_eq!(
+        env.db.import_thread(&thread).unwrap(),
+        ImportOutcome::Unchanged(first.thread())
+    );
+}
+
+#[test]
+fn a_second_group_joins_the_comments_of_the_message_and_falls_back_to_the_first_target() {
+    let mut env = env();
+    let mut thread = delta_thread(&env, "th-root", vec![turn_with_image()]);
+    let mut additions = additions();
+    let ImportedAddition::Comments { group, .. } = additions[2].clone() else {
+        unreachable!();
+    };
+    let mut other = group.clone();
+    other.quote = "um texto que não está na resposta".to_owned();
+    additions.push(ImportedAddition::Comments {
+        key: "comment:c2".to_owned(),
+        segment: "u1".to_owned(),
+        target: "u1".to_owned(),
+        target_role: Role::User,
+        group: other,
+        comments: 1,
+    });
+    additions.push(ImportedAddition::Comments {
+        key: "comment:c3".to_owned(),
+        segment: "u1".to_owned(),
+        target: "x9".to_owned(),
+        target_role: Role::Assistant,
+        group,
+        comments: 1,
+    });
+    thread.additions = additions;
+
+    let outcome = env.db.import_thread(&thread).unwrap();
+
+    let ImportOutcome::Created(imported) = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(imported.comments, 3);
+    let transcript = env.db.load_transcript(imported.thread).unwrap();
+    let person = &transcript.turns[0].messages[0];
+    let Some(ContentBlock::Comments(Comments { groups })) = person.content.last() else {
+        panic!("{:?}", person.content);
+    };
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[1].message, person.id);
 }

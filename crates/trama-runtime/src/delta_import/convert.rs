@@ -8,6 +8,11 @@
 //! da âncora até o fim do `enclosure`, o thinking do fim do título até o fim do conteúdo, e o
 //! texto do agente é o que fica entre os segmentos, fora das faixas que as tools e os avisos
 //! reservam. O Delta separa os blocos com `"\n\n"`, que sai nas pontas de cada texto.
+//!
+//! As imagens e os comentários (#193) juntam-se às mensagens dos segmentos depois deles
+//! ([`ImportedAddition`]): a referência `![…](delta-img://…)` no texto da pessoa vira a imagem, com
+//! os bytes lidos da cópia do banco, e os comentários entram na mensagem da pessoa que os entregou
+//! ([`super::comments`]).
 
 use std::collections::BTreeMap;
 
@@ -15,8 +20,8 @@ use serde_json::Value;
 use trama_core::external::{
     self, ExternalContent, ExternalEvent, MessageKind, Patch, ToolCallPatch, ToolCallStatus,
 };
-use trama_core::{ContentBlock, ModelRef, Role, StopReason, Timestamp, TurnState};
-use trama_db::{ImportedSegment, ImportedTurn};
+use trama_core::{ContentBlock, ImageBlock, ModelRef, Role, StopReason, Timestamp, TurnState};
+use trama_db::{ImportedAddition, ImportedSegment, ImportedTurn};
 
 use super::formats::{
     AssistantTurnSegment, Segment, SegmentValue, ThinkingSegment, ThreadData, ToolUseSegment,
@@ -32,6 +37,78 @@ pub const UNKNOWN_MODEL: &str = "unknown";
 pub struct Converted {
     pub turns: Vec<ImportedTurn>,
     pub left_out: BTreeMap<String, usize>,
+    /// As imagens e os comentários que se juntam às mensagens.
+    pub additions: Vec<ImportedAddition>,
+    /// Os bytes de cada imagem que entra, para os assets da thread.
+    pub assets: Vec<(ImageBlock, Vec<u8>)>,
+    /// As imagens e os comentários que ficam de fora.
+    pub images_left: usize,
+    pub comments_left: usize,
+}
+
+/// O texto que um segmento pôs na mensagem e onde ele começa no `buffer`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Span {
+    pub key: String,
+    pub role: Role,
+    pub start: usize,
+    pub text: String,
+}
+
+impl Span {
+    /// Se o trecho `[from, to)` do `buffer` está no texto do segmento.
+    pub(super) const fn holds(&self, from: usize, to: usize) -> bool {
+        self.start <= from && to <= self.start + self.text.len()
+    }
+}
+
+/// A thread inteira: os turnos e as imagens e os comentários, com os bytes das imagens por `oid`.
+pub fn thread(data: &ThreadData, start: Timestamp, blobs: &BTreeMap<String, Vec<u8>>) -> Converted {
+    let (mut converted, spans) = build(data, start);
+    images(data, &spans, blobs, &mut converted);
+    let comments = super::comments::additions(data, &spans);
+    converted.additions.extend(comments.additions);
+    converted.comments_left = comments.left_out;
+    converted
+}
+
+/// Cada imagem referenciada no texto de uma mensagem da pessoa, com os bytes na cópia, vira um
+/// anexo dela; as outras ficam de fora.
+fn images(
+    data: &ThreadData,
+    spans: &[Span],
+    blobs: &BTreeMap<String, Vec<u8>>,
+    converted: &mut Converted,
+) {
+    for (url, oid) in data.image_blobs() {
+        let found = spans
+            .iter()
+            .filter(|span| span.role == Role::User)
+            .find_map(|span| Some((span, image_reference(&span.text, &url)?)));
+        let block = blobs.get(&oid).and_then(|bytes| {
+            let block = crate::assets::image_block(bytes, crate::assets::image_type(bytes)?)?;
+            Some((block, bytes))
+        });
+        let (Some((span, reference)), Some((image, bytes))) = (found, block) else {
+            converted.images_left += 1;
+            continue;
+        };
+        converted.additions.push(ImportedAddition::Image {
+            key: format!("{}#image:{url}", span.key),
+            segment: span.key.clone(),
+            reference,
+            image: image.clone(),
+        });
+        converted.assets.push((image, bytes.clone()));
+    }
+}
+
+/// A referência markdown `![…](url)` à imagem no texto.
+fn image_reference(text: &str, url: &str) -> Option<String> {
+    let target = format!("]({url})");
+    let close = text.find(&target)?;
+    let open = text[..close].rfind("![")?;
+    Some(text[open..close + target.len()].to_owned())
 }
 
 /// As variantes que viram conteúdo no Trama.
@@ -42,6 +119,10 @@ pub const SUPPORTED: [&str; 4] = ["User", "AssistantTurn", "Thinking", "ToolUse"
 /// O que vem antes da primeira mensagem da pessoa forma um turno sem ela. Um segmento sem horário
 /// fica com o do segmento anterior, e o primeiro, com `start`.
 pub fn turns(data: &ThreadData, start: Timestamp) -> Converted {
+    thread(data, start, &BTreeMap::new())
+}
+
+fn build(data: &ThreadData, start: Timestamp) -> (Converted, Vec<Span>) {
     let mut segments: Vec<(u64, &Segment)> = Vec::with_capacity(data.messages.len());
     let mut left_out = BTreeMap::new();
     for segment in &data.messages {
@@ -64,6 +145,7 @@ pub fn turns(data: &ThreadData, start: Timestamp) -> Converted {
         turns: Vec::new(),
         current: None,
         left_out,
+        spans: Vec::new(),
     };
     let mut cursor = 0;
     let mut previous: Option<String> = None;
@@ -73,7 +155,7 @@ pub fn turns(data: &ThreadData, start: Timestamp) -> Converted {
             .start()
             .map_or(offset, |start| start.min(offset));
         if let Some(key) = &previous {
-            builder.prose(key, slice(&data.buffer, cursor, start));
+            builder.prose(key, cursor, slice(&data.buffer, cursor, start));
         }
         let key = key(offset, segment);
         builder.segment(offset.max(cursor), key.clone(), segment);
@@ -83,7 +165,11 @@ pub fn turns(data: &ThreadData, start: Timestamp) -> Converted {
         previous = Some(key);
     }
     if let Some(key) = previous {
-        builder.prose(&key, slice(&data.buffer, cursor, data.buffer.len() as u64));
+        builder.prose(
+            &key,
+            cursor,
+            slice(&data.buffer, cursor, data.buffer.len() as u64),
+        );
     }
     builder.finish()
 }
@@ -111,6 +197,7 @@ struct Builder<'a> {
     turns: Vec<ImportedTurn>,
     current: Option<Turn>,
     left_out: BTreeMap<String, usize>,
+    spans: Vec<Span>,
 }
 
 impl Builder<'_> {
@@ -121,6 +208,7 @@ impl Builder<'_> {
                 self.time = user.created_at.map_or(self.time, Timestamp::from_millis);
                 let end = segment.value.end().unwrap_or(offset);
                 let text = slice(&self.data.buffer, offset, end);
+                self.span(&key, Role::User, offset, text);
                 let content = if text.is_empty() {
                     Vec::new()
                 } else {
@@ -143,13 +231,15 @@ impl Builder<'_> {
     }
 
     /// O texto do agente depois do segmento, até o seguinte.
-    fn prose(&mut self, key: &str, text: &str) {
-        let text = text.strip_prefix("\n\n").unwrap_or(text);
-        let text = text.strip_suffix("\n\n").unwrap_or(text);
+    fn prose(&mut self, key: &str, from: u64, text: &str) {
+        let stripped = text.strip_prefix("\n\n").unwrap_or(text);
+        let from = from + (text.len() - stripped.len()) as u64;
+        let text = stripped.strip_suffix("\n\n").unwrap_or(stripped);
         if text.trim().is_empty() {
             return;
         }
         let key = format!("{key}#text");
+        self.span(&key, Role::Assistant, from, text);
         let content = blocks(ExternalEvent::Message {
             kind: MessageKind::Agent,
             message_id: key.clone(),
@@ -192,7 +282,19 @@ impl Builder<'_> {
             .map(|model| ModelRef::new(model.provider, model.model))
     }
 
-    fn thinking(&self, start: u64, key: &str, thinking: &ThinkingSegment) -> Vec<ContentBlock> {
+    /// Guarda o texto que o segmento pôs na mensagem, para os comentários acharem o trecho.
+    fn span(&mut self, key: &str, role: Role, start: u64, text: &str) {
+        if let Ok(start) = usize::try_from(start) {
+            self.spans.push(Span {
+                key: key.to_owned(),
+                role,
+                start,
+                text: text.to_owned(),
+            });
+        }
+    }
+
+    fn thinking(&mut self, start: u64, key: &str, thinking: &ThinkingSegment) -> Vec<ContentBlock> {
         let offset = |anchor: &Option<super::formats::Anchor>| {
             anchor.as_ref().and_then(|anchor| anchor.resolved_offset)
         };
@@ -204,6 +306,7 @@ impl Builder<'_> {
         if text.is_empty() {
             return Vec::new();
         }
+        self.span(key, Role::Assistant, from.max(start), text);
         blocks(ExternalEvent::Message {
             kind: MessageKind::Thought,
             message_id: key.to_owned(),
@@ -267,12 +370,14 @@ impl Builder<'_> {
         });
     }
 
-    fn finish(mut self) -> Converted {
+    fn finish(mut self) -> (Converted, Vec<Span>) {
         self.close();
-        Converted {
+        let converted = Converted {
             turns: self.turns,
             left_out: self.left_out,
-        }
+            ..Converted::default()
+        };
+        (converted, self.spans)
     }
 }
 

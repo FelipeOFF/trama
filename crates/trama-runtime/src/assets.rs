@@ -31,6 +31,39 @@ const IMAGE_TYPES: [(&str, &str); 4] = [
     ("image/webp", "webp"),
 ];
 
+/// The block of an image of a type the models read, with the name of its asset: the image's
+/// bytes name it, so the same image is kept once.
+pub fn image_block(bytes: &[u8], media_type: &str) -> Option<ImageBlock> {
+    let &(media_type, extension) = IMAGE_TYPES.iter().find(|(known, _)| *known == media_type)?;
+    let digest = Sha256::digest(bytes);
+    let mut asset = String::new();
+    for byte in digest.iter().take(16) {
+        let _ = write!(asset, "{byte:02x}");
+    }
+    let _ = write!(asset, ".{extension}");
+    Some(ImageBlock {
+        asset,
+        media_type: media_type.to_owned(),
+        data: None,
+    })
+}
+
+/// The type of the image by the signature at the start of its bytes, among the types the models
+/// read.
+pub fn image_type(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
 /// The folder of the thread's assets.
 fn folder(instance: &Instance, thread: ThreadId) -> PathBuf {
     instance.thread_files(thread).join(ASSETS)
@@ -68,9 +101,7 @@ impl Runtime {
         bytes: Vec<u8>,
         media_type: &str,
     ) -> Result<ImageBlock, RuntimeError> {
-        let Some(&(media_type, extension)) =
-            IMAGE_TYPES.iter().find(|(known, _)| *known == media_type)
-        else {
+        let Some(block) = image_block(&bytes, media_type) else {
             return Err(asset_error(
                 thread,
                 "",
@@ -78,23 +109,14 @@ impl Runtime {
             ));
         };
         self.inner.db.run(move |db| db.thread(thread)).await?;
-        let digest = Sha256::digest(&bytes);
-        let mut asset = String::new();
-        for byte in digest.iter().take(16) {
-            let _ = write!(asset, "{byte:02x}");
-        }
-        let _ = write!(asset, ".{extension}");
+        let asset = block.asset.clone();
         let path = file(&self.inner.instance, thread, &asset)?;
         let written = tokio::task::spawn_blocking(move || write_once(&path, &bytes))
             .await
             .map_err(io::Error::other)
             .and_then(|written| written);
         written.map_err(|error| asset_error(thread, &asset, error.to_string()))?;
-        Ok(ImageBlock {
-            asset,
-            media_type: media_type.to_owned(),
-            data: None,
-        })
+        Ok(block)
     }
 
     /// The bytes of the thread's image asset.

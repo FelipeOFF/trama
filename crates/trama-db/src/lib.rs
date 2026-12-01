@@ -19,6 +19,7 @@ mod edit_message;
 mod environments;
 mod error;
 mod external_edits;
+mod foreign_blobs;
 mod fork;
 mod git;
 mod highlights;
@@ -79,8 +80,11 @@ pub use error::DbError;
 pub use external_edits::{
     BaseChange, BaseFile, BaseWrite, EditWriter, ExternalEditBase, GitHead, SeenFiles,
 };
+pub use foreign_blobs::read_delta_blobs;
 pub use fork::{ChildKind, ForkKind, remap_comment_targets};
-pub use imports::{ImportOutcome, Imported, ImportedSegment, ImportedThread, ImportedTurn};
+pub use imports::{
+    ImportOutcome, Imported, ImportedAddition, ImportedSegment, ImportedThread, ImportedTurn,
+};
 pub use inbox::{
     InboxPage, NewNotification, NotificationId, NotificationSubject, StoredNotification,
 };
