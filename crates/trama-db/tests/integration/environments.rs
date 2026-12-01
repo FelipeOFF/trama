@@ -78,6 +78,7 @@ fn the_migration_runs_on_an_existing_database_and_keeps_its_data() {
     let mut env = env();
     let thread = env.thread();
     let conn = rusqlite::Connection::open(env.db_path()).unwrap();
+    crate::common::undo_imported_threads(&conn);
     conn.execute_batch(
         "DROP TABLE thread_land_results; DROP TABLE thread_forks;
          ALTER TABLE thread_metadata DROP COLUMN title_invalidated_through;
@@ -125,8 +126,6 @@ DROP TABLE turn_checkout_threads;
          ALTER TABLE send_now_requests DROP COLUMN prompt_skill;
          ALTER TABLE queued_messages DROP COLUMN skill_invocation;
          ALTER TABLE queued_messages DROP COLUMN native_edit;
-         DROP TABLE imported_segments;
-         DROP TABLE imported_threads;
          DROP TABLE subagent_queued_sends;
          DELETE FROM schema_migrations WHERE version > 21;
          PRAGMA user_version = 21;",

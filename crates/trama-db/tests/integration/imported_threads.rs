@@ -106,13 +106,12 @@ fn a_new_thread_enters_with_its_turns_metadata_and_tag() {
         .iter()
         .map(|message| (message.role, message.content.clone(), message.created_at))
         .collect();
-    let mut reply = text("Resposta");
-    reply.extend(text("Thinking"));
     assert_eq!(
         messages,
         [
             (Role::User, text("Oi"), at(0)),
-            (Role::Assistant, reply, at(1))
+            (Role::Assistant, text("Resposta"), at(1)),
+            (Role::Assistant, text("Thinking"), at(2)),
         ]
     );
     assert_eq!(
@@ -190,7 +189,7 @@ fn a_thread_that_grew_receives_only_the_new_segments() {
     assert_eq!(transcript.thread.last_prompted_at, Some(at(20)));
     assert_eq!(transcript.turns.len(), 2);
     let appended = transcript.turns[0].messages.last().unwrap();
-    assert_eq!((appended.seq, appended.content.clone()), (2, text("Mais")));
+    assert_eq!((appended.seq, appended.content.clone()), (3, text("Mais")));
     let texts: Vec<Vec<ContentBlock>> = transcript.turns[1]
         .messages
         .iter()
@@ -245,6 +244,98 @@ fn a_turn_the_trama_ran_after_the_import_is_not_imported() {
         .unwrap();
 
     assert!(!env.db.last_turn_imported(imported.thread()).unwrap());
+}
+
+#[test]
+fn duplicate_source_keys_only_write_the_first_segment() {
+    let mut env = env();
+    let mut first = first_turn();
+    first.segments.push(first.segments[1].clone());
+    let repeat = turn(vec![first.segments[1].clone()], 20);
+    let thread = delta_thread(&env, "duplicate", vec![first, repeat]);
+
+    let ImportOutcome::Created(created) = env.db.import_thread(&thread).unwrap() else {
+        panic!("esperava uma thread nova");
+    };
+    assert_eq!((created.turns, created.segments), (1, 4));
+    let stored = env.db.load_transcript(created.thread).unwrap();
+    assert_eq!(stored.turns[0].messages.len(), 3);
+    assert_eq!(
+        env.db.import_thread(&thread).unwrap(),
+        ImportOutcome::Unchanged(created.thread)
+    );
+}
+
+#[test]
+fn importing_a_new_turn_while_a_local_turn_is_open_rolls_back() {
+    let mut env = env();
+    let imported = env
+        .db
+        .import_thread(&delta_thread(&env, "active", vec![first_turn()]))
+        .unwrap();
+    let id = imported.thread();
+    let version = env.db.thread(id).unwrap().mutation_version;
+    env.db
+        .submit_prompt(id, text("continua"), model(), version)
+        .unwrap();
+    let before = env.db.load_transcript(id).unwrap();
+
+    let mut first = first_turn();
+    first
+        .segments
+        .push(segment("a2", Role::Assistant, "mais", 4));
+    let second = turn(vec![segment("u2", Role::User, "de novo", 20)], 20);
+    let grown = delta_thread(&env, "active", vec![first, second]);
+    assert!(matches!(
+        env.db.import_thread(&grown),
+        Err(DbError::ImportWhileRunning { .. })
+    ));
+    assert_eq!(env.db.load_transcript(id).unwrap(), before);
+
+    let open = env.db.open_turn(id).unwrap().unwrap();
+    env.db
+        .advance_turn(
+            open.id,
+            TurnState::Cancelled,
+            None,
+            before.thread.mutation_version,
+        )
+        .unwrap();
+    assert!(matches!(
+        env.db.import_thread(&grown).unwrap(),
+        ImportOutcome::Updated(_)
+    ));
+}
+
+#[test]
+fn completion_alone_updates_an_imported_turn_once() {
+    let mut env = env();
+    let mut partial = first_turn();
+    partial.state = TurnState::Cancelled;
+    partial.finished_at = at(3);
+    let initial = delta_thread(&env, "completion", vec![partial]);
+    let id = env.db.import_thread(&initial).unwrap().thread();
+    let finished = delta_thread(&env, "completion", vec![first_turn()]);
+
+    assert_eq!(
+        env.db.import_thread(&finished).unwrap(),
+        ImportOutcome::Updated(Imported {
+            thread: id,
+            turns: 0,
+            segments: 0
+        })
+    );
+    let stored = env.db.load_transcript(id).unwrap();
+    assert_eq!(stored.turns[0].turn.finished_at, Some(at(9)));
+    assert_eq!(
+        env.db.import_thread(&finished).unwrap(),
+        ImportOutcome::Unchanged(id)
+    );
+    assert_eq!(
+        env.db.import_thread(&initial).unwrap(),
+        ImportOutcome::Unchanged(id)
+    );
+    assert_eq!(env.db.load_transcript(id).unwrap(), stored);
 }
 
 #[test]

@@ -232,6 +232,7 @@ fn upgrading_from_version_twenty_starts_the_tracking_empty_and_keeps_the_old_usa
         .close_turn(turn.id, None, completed(), Some(old), env.version(&thread))
         .unwrap();
     let conn = rusqlite::Connection::open(env.db_path()).unwrap();
+    crate::common::undo_imported_threads(&conn);
     conn.execute_batch(
         "DROP TABLE usage_daily;
          DROP TABLE request_usage;
@@ -277,8 +278,6 @@ fn upgrading_from_version_twenty_starts_the_tracking_empty_and_keeps_the_old_usa
          ALTER TABLE send_now_requests DROP COLUMN prompt_skill;
          ALTER TABLE queued_messages DROP COLUMN skill_invocation;
          ALTER TABLE queued_messages DROP COLUMN native_edit;
-         DROP TABLE imported_segments;
-         DROP TABLE imported_threads;
          DROP TABLE subagent_queued_sends;
          DELETE FROM schema_migrations WHERE version > 20;
          PRAGMA user_version = 20;",
@@ -381,6 +380,7 @@ fn a_smaller_retention_on_the_same_day_prunes_again() {
 }
 
 fn downgrade_to_usage_version_23(conn: &rusqlite::Connection) {
+    crate::common::undo_imported_threads(conn);
     conn.execute_batch(
         "ALTER TABLE usage_state DROP COLUMN last_prune_kept_from;
          ALTER TABLE usage_daily DROP COLUMN acp_agent;
@@ -424,8 +424,6 @@ fn downgrade_to_usage_version_23(conn: &rusqlite::Connection) {
          ALTER TABLE send_now_requests DROP COLUMN prompt_skill;
          ALTER TABLE queued_messages DROP COLUMN skill_invocation;
          ALTER TABLE queued_messages DROP COLUMN native_edit;
-         DROP TABLE imported_segments;
-         DROP TABLE imported_threads;
          DROP TABLE subagent_queued_sends;
          DELETE FROM schema_migrations WHERE version > 23;
          PRAGMA user_version = 23;",
@@ -582,6 +580,7 @@ fn rebuilding_the_usage_tables_for_the_auto_tag_purpose_keeps_every_row() {
         [],
     )
     .unwrap();
+    crate::common::undo_imported_threads(&conn);
     conn.execute_batch(
         "ALTER TABLE turns DROP COLUMN native_report_pending;
          ALTER TABLE turns DROP COLUMN native_stop_by_agent;
@@ -594,8 +593,6 @@ fn rebuilding_the_usage_tables_for_the_auto_tag_purpose_keeps_every_row() {
          ALTER TABLE send_now_requests DROP COLUMN prompt_skill;
          ALTER TABLE queued_messages DROP COLUMN skill_invocation;
          ALTER TABLE queued_messages DROP COLUMN native_edit;
-         DROP TABLE imported_segments;
-         DROP TABLE imported_threads;
          DROP TABLE subagent_queued_sends;
          DELETE FROM schema_migrations WHERE version >= 54;
          PRAGMA user_version = 53;",

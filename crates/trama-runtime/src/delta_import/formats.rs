@@ -360,17 +360,15 @@ impl Anchor {
     }
 }
 
-/// O maior deslocamento resolvido dentro de `value`: o fim da faixa que um `layout` ou um
-/// `enclosure` do Delta marca no `buffer`.
-pub fn max_offset(value: &Value) -> Option<u64> {
-    match value {
-        Value::Object(object) => {
-            let own = object.get("$resolved_offset").and_then(Value::as_u64);
-            object.values().filter_map(max_offset).chain(own).max()
-        }
-        Value::Array(items) => items.iter().filter_map(max_offset).max(),
-        _ => None,
-    }
+fn named_offset(value: &Value, field: &str) -> Option<u64> {
+    value.get(field)?.get("$resolved_offset")?.as_u64()
+}
+
+fn layout_offset(layout: &Value, field: &str) -> Option<u64> {
+    layout
+        .get("range")
+        .and_then(|range| named_offset(range, field))
+        .or_else(|| named_offset(layout, field))
 }
 
 /// O nome de uma variante simples do Delta: `{"$variant": "Succeeded"}` ou `"Succeeded"`.
@@ -436,31 +434,54 @@ impl SegmentValue {
         }
     }
 
-    /// Onde termina no `buffer` a faixa que o segmento ocupa, além do texto da âncora: o texto
-    /// da pessoa, o bloco de thinking ou o espaço reservado de uma tool ou de um aviso. `None` num
-    /// segmento que só marca um ponto, como o começo de um turno.
+    /// A primeira posição que o segmento reserva, incluindo a quebra antes de um enclosure.
+    pub fn start(&self) -> Option<u64> {
+        self.enclosure()
+            .and_then(|enclosure| named_offset(enclosure, "storage_start"))
+            .or_else(|| {
+                self.layout()
+                    .and_then(|layout| layout_offset(layout, "start"))
+            })
+    }
+
+    /// O fim da faixa reservada, sem as âncoras de metadados internos ou de grupos de ações.
     pub fn end(&self) -> Option<u64> {
         match self {
-            Self::User(user) => user.enclosure.as_ref().and_then(max_offset),
-            Self::AssistantTurn(_) => None,
             Self::Thinking(thinking) => [&thinking.range_end, &thinking.content_end]
                 .into_iter()
                 .flatten()
                 .filter_map(|anchor| anchor.resolved_offset)
                 .max(),
-            Self::ToolUse(tool) => tool.layout.as_ref().and_then(max_offset),
-            Self::AgentMessage(message) => message.layout.as_ref().and_then(max_offset),
-            Self::SessionMessage(message) => message.layout.as_ref().and_then(max_offset),
+            _ => self
+                .enclosure()
+                .and_then(|enclosure| named_offset(enclosure, "content_end"))
+                .or_else(|| {
+                    self.layout()
+                        .and_then(|layout| layout_offset(layout, "end"))
+                }),
+        }
+    }
+
+    fn enclosure(&self) -> Option<&Value> {
+        match self {
+            Self::User(user) => user.enclosure.as_ref(),
+            Self::ComposerDraft(value) | Self::Other { value, .. } => value.get("enclosure"),
+            _ => None,
+        }
+    }
+
+    fn layout(&self) -> Option<&Value> {
+        match self {
+            Self::ToolUse(tool) => tool.layout.as_ref(),
+            Self::AgentMessage(message) => message.layout.as_ref(),
+            Self::SessionMessage(message) => message.layout.as_ref(),
             Self::ExternalEdits(value)
             | Self::Notice(value)
             | Self::InteractiveShell(value)
             | Self::HarnessNotice(value)
-            | Self::ComposerDraft(value)
             | Self::WorktreesUpdated(value)
-            | Self::Other { value, .. } => ["layout", "enclosure"]
-                .into_iter()
-                .filter_map(|field| value.get(field).and_then(max_offset))
-                .max(),
+            | Self::Other { value, .. } => value.get("layout"),
+            _ => None,
         }
     }
 

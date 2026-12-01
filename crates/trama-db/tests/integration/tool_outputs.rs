@@ -62,8 +62,6 @@ const REWIND_TO_ELEVEN: &str = "DROP TABLE usage_daily;
      ALTER TABLE queued_messages DROP COLUMN native_report_pending;
      ALTER TABLE queued_messages DROP COLUMN skill_invocation;
      ALTER TABLE queued_messages DROP COLUMN native_edit;
-     DROP TABLE imported_segments;
-     DROP TABLE imported_threads;
      DROP TABLE subagent_queued_sends;
      ALTER TABLE turns DROP COLUMN native_start_failed;
      DROP TABLE subagent_queue_parents;
@@ -93,6 +91,7 @@ fn upgrading_from_version_eleven_to_twelve_keeps_data_and_adds_readable_output_p
         .unwrap();
     let before = env.db.load_transcript(thread.id).unwrap();
     let conn = rusqlite::Connection::open(env.db_path()).unwrap();
+    crate::common::undo_imported_threads(&conn);
     conn.execute_batch(REWIND_TO_ELEVEN).unwrap();
     assert_eq!(env.db.info().unwrap().schema_version, 11);
     let previous = migration_history(&conn);

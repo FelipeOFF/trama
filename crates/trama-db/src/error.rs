@@ -74,6 +74,9 @@ pub enum DbError {
     /// A thread, ou uma filha dela, tem um turno aberto e não pode ser apagada; nada foi apagado.
     #[error("a thread {thread} tem um turno aberto e não pode ser apagada")]
     ThreadRunning { thread: String },
+    /// Importing a new turn would put a final turn after the current open turn.
+    #[error("a thread {thread} tem um turno aberto; tente importar novamente quando ele terminar")]
+    ImportWhileRunning { thread: String },
     /// The family or its checkouts changed after the runtime checked for unmerged work.
     #[error("the family of thread {thread} changed while it was being deleted. Try again")]
     ThreadFamilyChanged { thread: String },

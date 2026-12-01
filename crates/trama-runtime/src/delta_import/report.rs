@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use trama_core::Timestamp;
 
+use super::convert;
 use super::formats::{
     Harness, ListPage, ListedThread, ModelRef, RelatedThreadId, ShowFull, ShowOutput, ThreadData,
     ThreadTree,
@@ -82,6 +84,8 @@ pub struct ThreadContent {
 pub enum SkipReason {
     /// O `buffer` vazio e nenhum segmento.
     Empty,
+    /// Threads de agentes ACP entram no #194.
+    Acp { agent_id: Option<String> },
     /// O Delta não carrega a thread: o conteúdo não está no disco.
     Unloadable(String),
     /// Outra falha do CLI ou um formato que o Trama não lê.
@@ -93,6 +97,7 @@ impl SkipReason {
     pub const fn code(&self) -> &'static str {
         match self {
             Self::Empty => "empty",
+            Self::Acp { .. } => "acp",
             Self::Unloadable(_) => "unloadable",
             Self::Failed(_) => "failed",
         }
@@ -102,9 +107,30 @@ impl SkipReason {
     pub fn describe(&self) -> String {
         match self {
             Self::Empty => "thread vazia, sem mensagens".to_owned(),
+            Self::Acp { agent_id } => format!(
+                "thread do agente ACP {}: a importação dela vem no #194",
+                agent_id.as_deref().unwrap_or("?")
+            ),
             Self::Unloadable(message) => format!("o Delta não carrega a thread: {message}"),
             Self::Failed(message) => format!("o Delta não leu a thread: {message}"),
         }
+    }
+}
+
+impl ThreadContent {
+    pub(super) fn check_harness(&self) -> Result<(), SkipReason> {
+        match self.data.harness() {
+            Harness::Acp { agent_id } => Err(SkipReason::Acp { agent_id }),
+            Harness::Delta => Ok(()),
+        }
+    }
+
+    pub(super) fn comment_count(&self) -> usize {
+        self.data
+            .comment_set
+            .as_ref()
+            .filter(|set| !set.comments.is_empty())
+            .map_or(self.show.comments.len(), |set| set.comments.len())
     }
 }
 
@@ -298,9 +324,23 @@ impl Report {
                 id: thread.listed.id.clone(),
                 title: thread.listed.title(),
                 archived: thread.listed.archived,
-                outcome: match &thread.content {
+                outcome: match thread
+                    .content
+                    .as_ref()
+                    .map_err(Clone::clone)
+                    .and_then(|content| {
+                        content.check_harness()?;
+                        if content.show.messages.is_empty()
+                            && convert::turns(&content.data, Timestamp::from_millis(0))
+                                .turns
+                                .is_empty()
+                        {
+                            return Err(SkipReason::Empty);
+                        }
+                        Ok(content)
+                    }) {
                     Ok(content) => Outcome::Import(preview(&thread.listed.id, content, &parents)),
-                    Err(reason) => Outcome::Skip(reason.clone()),
+                    Err(reason) => Outcome::Skip(reason),
                 },
             })
             .collect();
@@ -325,6 +365,7 @@ impl Report {
                     totals.skip += 1;
                     match reason {
                         SkipReason::Empty => totals.empty += 1,
+                        SkipReason::Acp { .. } => {}
                         SkipReason::Unloadable(_) => totals.unloadable += 1,
                         SkipReason::Failed(_) => totals.failed += 1,
                     }
@@ -445,7 +486,7 @@ fn preview(
         harness: content.data.harness(),
         model: content.data.model(),
         images: content.data.image_count(),
-        comments: content.show.comments.len(),
+        comments: content.comment_count(),
         parent,
         agent_spawned,
         segments: content.data.segment_counts(),

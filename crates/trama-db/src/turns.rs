@@ -50,6 +50,7 @@ pub struct ThreadModelContext {
     pub checkout: CheckoutId,
     pub workspace_root: Option<PathBuf>,
     pub latest_model: Option<ModelRef>,
+    pub latest_imported: bool,
 }
 
 /// Um turno, as suas mensagens e os marcadores das compactações feitas nele, em ordem.
@@ -389,23 +390,40 @@ pub fn insert_messages(
     contents: &[Vec<ContentBlock>],
     now: Timestamp,
 ) -> Result<Vec<Message>, DbError> {
+    insert_turn_messages(
+        tx,
+        turn.thread_id,
+        turn.id,
+        contents
+            .iter()
+            .map(|content| (role, content.as_slice(), now)),
+    )
+}
+
+pub fn insert_turn_messages<'a>(
+    tx: &Transaction<'_>,
+    thread: ThreadId,
+    turn: TurnId,
+    contents: impl IntoIterator<Item = (Role, &'a [ContentBlock], Timestamp)>,
+) -> Result<Vec<Message>, DbError> {
     let base: u32 = tx.query_row(
         "SELECT COALESCE(MAX(seq) + 1, 0) FROM messages WHERE turn_id = ?1",
-        [turn.id.as_bytes()],
+        [turn.as_bytes()],
         |row| row.get(0),
     )?;
     let mut statement = tx.prepare(
         "INSERT INTO messages (id, thread_id, turn_id, seq, role, content_json, content_version,
          created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
     )?;
-    let mut messages = Vec::with_capacity(contents.len());
-    for (seq, content) in (base..).zip(contents) {
+    let contents = contents.into_iter();
+    let mut messages = Vec::with_capacity(contents.size_hint().0);
+    for (seq, (role, content, now)) in (base..).zip(contents) {
         let id = MessageId::new();
         let (version, json) = content::encode(content)?;
         statement.execute(params![
             id.as_bytes(),
-            turn.thread_id.as_bytes(),
-            turn.id.as_bytes(),
+            thread.as_bytes(),
+            turn.as_bytes(),
             seq,
             role.as_str(),
             json,
@@ -414,11 +432,11 @@ pub fn insert_messages(
         ])?;
         messages.push(Message {
             id,
-            thread_id: turn.thread_id,
-            turn_id: turn.id,
+            thread_id: thread,
+            turn_id: turn,
             seq,
             role,
-            content: content.clone(),
+            content: content.to_vec(),
             created_at: now,
         });
     }
@@ -1256,22 +1274,28 @@ impl Db {
         self.read(|tx| {
             let thread = load_thread(tx, thread)?;
             let workspace_root = crate::repositories::workspace_root(tx, thread.workspace_id)?;
-            let latest_model = tx
+            let latest = tx
                 .query_row(
                     &format!(
-                        "SELECT {TURN_COLUMNS} FROM turns WHERE thread_id = ?1
+                        "SELECT {TURN_COLUMNS}, EXISTS (SELECT 1 FROM imported_segments
+                         WHERE turn_id = turns.id) FROM turns WHERE thread_id = ?1
                          ORDER BY turn_index DESC LIMIT 1"
                     ),
                     [thread.id.as_bytes()],
-                    RawModel::read,
+                    |row| {
+                        Ok((
+                            RawModel::read(row)?,
+                            row.get::<_, bool>(row.as_ref().column_count() - 1)?,
+                        ))
+                    },
                 )
-                .optional()?
-                .map(RawModel::into_model)
-                .transpose()?;
+                .optional()?;
+            let (latest_model, latest_imported) = latest.unzip();
             Ok(ThreadModelContext {
                 checkout: thread.checkout_id,
                 workspace_root,
-                latest_model,
+                latest_model: latest_model.map(RawModel::into_model).transpose()?,
+                latest_imported: latest_imported.unwrap_or_default(),
             })
         })
     }

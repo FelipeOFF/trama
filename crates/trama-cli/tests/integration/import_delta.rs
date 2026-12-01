@@ -199,15 +199,15 @@ async fn the_dry_run_prints_what_enters_and_what_stays_out() {
         stdout(&run),
         "Prévia da importação do Delta: nada foi gravado no Trama.\n\
          \n\
-         Entraria no Trama: 3 threads, com 5 mensagens.\n\
+         Entraria no Trama: 2 threads, com 3 mensagens.\n\
          \x20 th-root  Raiz\n\
          \x20   2 mensagens · Delta · custom-kimi/kimi-for-coding · 2 imagens · 1 comentário\n\
-         \x20 th-child  (sem título)\n\
-         \x20   2 mensagens · ACP claude-acp · subagente de th-root\n\
          \x20 th-fork  Fork (arquivada)\n\
          \x20   1 mensagem · Delta · fork de th-root\n\
          \n\
-         Fica de fora: 3 threads.\n\
+         Fica de fora: 4 threads.\n\
+         \x20 th-child  (sem título)\n\
+         \x20   thread do agente ACP claude-acp: a importação dela vem no #194\n\
          \x20 th-empty  Vazia\n\
          \x20   thread vazia, sem mensagens\n\
          \x20 th-broken  Quebrada\n\
@@ -245,8 +245,8 @@ async fn the_json_has_one_line_per_thread_and_one_with_the_totals() {
     assert_eq!(lines[0]["thread"], "th-root");
     assert_eq!(lines[0]["status"], "import");
     assert_eq!(lines[4]["reason"], "unloadable");
-    assert_eq!(lines[6]["totals"]["import"], 3);
-    assert_eq!(lines[6]["totals"]["skip"], 3);
+    assert_eq!(lines[6]["totals"]["import"], 2);
+    assert_eq!(lines[6]["totals"]["skip"], 4);
     assert_eq!(lines[6]["dry_run"], true);
 }
 

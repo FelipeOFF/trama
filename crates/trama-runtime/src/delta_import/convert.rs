@@ -37,16 +37,25 @@ pub struct Converted {
 /// As variantes que viram conteúdo no Trama.
 pub const SUPPORTED: [&str; 4] = ["User", "AssistantTurn", "Thinking", "ToolUse"];
 
-/// Os turnos da thread: um a cada mensagem da pessoa, com o que vem depois dela.
+/// Os turnos da thread começam com a mensagem da pessoa, ou com uma resposta autônoma.
 ///
 /// O que vem antes da primeira mensagem da pessoa forma um turno sem ela. Um segmento sem horário
 /// fica com o do segmento anterior, e o primeiro, com `start`.
 pub fn turns(data: &ThreadData, start: Timestamp) -> Converted {
     let mut segments: Vec<(u64, &Segment)> = Vec::with_capacity(data.messages.len());
-    let mut last = 0;
+    let mut left_out = BTreeMap::new();
     for segment in &data.messages {
-        last = segment.key.resolved_offset.unwrap_or(last);
-        segments.push((last, segment));
+        let variant = segment.value.variant();
+        if !SUPPORTED.contains(&variant) {
+            *left_out.entry(variant.to_owned()).or_insert(0) += 1;
+        }
+        let offset = segment
+            .key
+            .resolved_offset
+            .or_else(|| segment.value.start());
+        if let Some(offset) = offset {
+            segments.push((offset, segment));
+        }
     }
     segments.sort_by_key(|(offset, _)| *offset);
     let mut builder = Builder {
@@ -54,36 +63,37 @@ pub fn turns(data: &ThreadData, start: Timestamp) -> Converted {
         time: start,
         turns: Vec::new(),
         current: None,
-        left_out: BTreeMap::new(),
+        left_out,
     };
-    for (index, (offset, segment)) in segments.iter().enumerate() {
-        let next = segments
-            .get(index + 1)
-            .map_or(data.buffer.len() as u64, |(next, _)| *next);
-        let end = segment.value.end().unwrap_or(*offset).max(*offset);
-        let key = key(*offset, segment);
-        builder.segment(*offset, key.clone(), segment);
-        builder.prose(&key, slice(&data.buffer, end, next));
+    let mut cursor = 0;
+    let mut previous: Option<String> = None;
+    for (offset, segment) in segments {
+        let start = segment
+            .value
+            .start()
+            .map_or(offset, |start| start.min(offset));
+        if let Some(key) = &previous {
+            builder.prose(key, slice(&data.buffer, cursor, start));
+        }
+        let key = key(offset, segment);
+        builder.segment(offset.max(cursor), key.clone(), segment);
+        cursor = cursor
+            .max(offset)
+            .max(segment.value.end().unwrap_or(offset));
+        previous = Some(key);
+    }
+    if let Some(key) = previous {
+        builder.prose(&key, slice(&data.buffer, cursor, data.buffer.len() as u64));
     }
     builder.finish()
 }
 
-/// A faixa `[from, to)` do `buffer`, nas fronteiras de caractere, sem as quebras das pontas.
+/// A faixa de bytes `[from, to)` do `buffer`.
 fn slice(buffer: &str, from: u64, to: u64) -> &str {
-    let boundary = |offset: u64| {
-        let mut offset = usize::try_from(offset)
-            .unwrap_or(usize::MAX)
-            .min(buffer.len());
-        while !buffer.is_char_boundary(offset) {
-            offset -= 1;
-        }
-        offset
-    };
-    let (from, to) = (boundary(from), boundary(to));
-    if from >= to {
+    let (Ok(from), Ok(to)) = (usize::try_from(from), usize::try_from(to)) else {
         return "";
-    }
-    buffer[from..to].trim()
+    };
+    buffer.get(from..to).unwrap_or_default()
 }
 
 /// O turno em montagem.
@@ -122,19 +132,21 @@ impl Builder<'_> {
             }
             SegmentValue::AssistantTurn(turn) => self.assistant_turn(key, turn),
             SegmentValue::Thinking(thinking) => {
-                let content = self.thinking(&key, thinking);
+                let content = self.thinking(offset, &key, thinking);
                 self.push(key, Role::Assistant, content);
             }
             SegmentValue::ToolUse(tool) => {
                 self.push(key.clone(), Role::Assistant, tool_call(key, tool));
             }
-            other => *self.left_out.entry(other.variant().to_owned()).or_insert(0) += 1,
+            _ => {}
         }
     }
 
     /// O texto do agente depois do segmento, até o seguinte.
     fn prose(&mut self, key: &str, text: &str) {
-        if text.is_empty() {
+        let text = text.strip_prefix("\n\n").unwrap_or(text);
+        let text = text.strip_suffix("\n\n").unwrap_or(text);
+        if text.trim().is_empty() {
             return;
         }
         let key = format!("{key}#text");
@@ -149,12 +161,19 @@ impl Builder<'_> {
     }
 
     fn assistant_turn(&mut self, key: String, turn: &AssistantTurnSegment) {
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|turn| turn.answered.is_some())
+        {
+            self.close();
+        }
         self.time = turn.created_at.map_or(self.time, Timestamp::from_millis);
         let model = self.actor_model(turn);
         let completed = turn.completed_at.map(Timestamp::from_millis);
         let current = self.current();
-        current.model = current.model.take().or(model);
-        current.answered = Some(completed.is_some() || current.answered == Some(true));
+        current.model = model;
+        current.answered = Some(completed.is_some());
         if let Some(completed) = completed {
             current.finished_at = current.finished_at.max(completed);
         }
@@ -173,7 +192,7 @@ impl Builder<'_> {
             .map(|model| ModelRef::new(model.provider, model.model))
     }
 
-    fn thinking(&self, key: &str, thinking: &ThinkingSegment) -> Vec<ContentBlock> {
+    fn thinking(&self, start: u64, key: &str, thinking: &ThinkingSegment) -> Vec<ContentBlock> {
         let offset = |anchor: &Option<super::formats::Anchor>| {
             anchor.as_ref().and_then(|anchor| anchor.resolved_offset)
         };
@@ -181,7 +200,7 @@ impl Builder<'_> {
         else {
             return Vec::new();
         };
-        let text = slice(&self.data.buffer, from, to);
+        let text = slice(&self.data.buffer, from.max(start), to);
         if text.is_empty() {
             return Vec::new();
         }

@@ -365,10 +365,10 @@ fn the_migration_keeps_the_children_of_the_external_agent() {
         .child_thread(parent.id, &SessionId::new("kept"), version)
         .unwrap();
     // The table as version 60 had it, with the child in it, so opening the database migrates it.
-    rusqlite::Connection::open(env.db_path())
-        .unwrap()
-        .execute_batch(
-            "CREATE TABLE old_children AS SELECT thread_id, parent_thread_id, session_id,
+    let conn = rusqlite::Connection::open(env.db_path()).unwrap();
+    crate::common::undo_imported_threads(&conn);
+    conn.execute_batch(
+        "CREATE TABLE old_children AS SELECT thread_id, parent_thread_id, session_id,
                     created_at FROM thread_children;
              DROP TABLE thread_children;
              CREATE TABLE thread_children (
@@ -392,13 +392,11 @@ fn the_migration_keeps_the_children_of_the_external_agent() {
          ALTER TABLE send_now_requests DROP COLUMN prompt_skill;
          ALTER TABLE queued_messages DROP COLUMN skill_invocation;
          ALTER TABLE queued_messages DROP COLUMN native_edit;
-         DROP TABLE imported_segments;
-         DROP TABLE imported_threads;
          DROP TABLE subagent_queued_sends;
              DELETE FROM schema_migrations WHERE version >= 61;
              PRAGMA user_version = 60;",
-        )
-        .unwrap();
+    )
+    .unwrap();
     env.reopen();
 
     assert_eq!(

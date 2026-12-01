@@ -149,6 +149,7 @@ fn upgrading_from_version_seventeen_keeps_the_threads_and_starts_without_invocat
     let (thread, turn) = env.streaming();
     let before = env.db.load_transcript(thread.id).unwrap();
     let conn = rusqlite::Connection::open(env.db_path()).unwrap();
+    crate::common::undo_imported_threads(&conn);
     conn.execute_batch(
         "DROP TABLE usage_daily;
          DROP TABLE request_usage;
@@ -197,8 +198,6 @@ fn upgrading_from_version_seventeen_keeps_the_threads_and_starts_without_invocat
          ALTER TABLE send_now_requests DROP COLUMN prompt_skill;
          ALTER TABLE queued_messages DROP COLUMN skill_invocation;
          ALTER TABLE queued_messages DROP COLUMN native_edit;
-         DROP TABLE imported_segments;
-         DROP TABLE imported_threads;
          DROP TABLE subagent_queued_sends;
          DELETE FROM schema_migrations WHERE version > 17;
          PRAGMA user_version = 17;",
@@ -345,6 +344,7 @@ fn upgrading_from_version_eighteen_keeps_the_invocations_without_hooks() {
         .record_skill_invocation(turn.id, "pdf", file, None, env.version(&thread))
         .unwrap();
     let conn = rusqlite::Connection::open(env.db_path()).unwrap();
+    crate::common::undo_imported_threads(&conn);
     conn.execute_batch(
         "DROP TABLE usage_daily;
          DROP TABLE request_usage;
@@ -393,8 +393,6 @@ fn upgrading_from_version_eighteen_keeps_the_invocations_without_hooks() {
          ALTER TABLE send_now_requests DROP COLUMN prompt_skill;
          ALTER TABLE queued_messages DROP COLUMN skill_invocation;
          ALTER TABLE queued_messages DROP COLUMN native_edit;
-         DROP TABLE imported_segments;
-         DROP TABLE imported_threads;
          DROP TABLE subagent_queued_sends;
          DELETE FROM schema_migrations WHERE version > 18;
          PRAGMA user_version = 18;",

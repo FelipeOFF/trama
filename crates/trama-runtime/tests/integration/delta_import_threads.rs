@@ -11,14 +11,16 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 use trama_core::external::{ExternalBlock, ExternalContent, MessageKind};
 use trama_core::{ContentBlock, ModelRef, Role, StopReason, Timestamp, TurnState};
-use trama_runtime::ModelSource;
 use trama_runtime::delta_import::formats::ThreadData;
 use trama_runtime::delta_import::{
-    CliOutput, ImportReport, ImportStatus, SkipReason, Skipped, TAG, Target, convert, export,
-    import,
+    CliOutput, DeltaImportError, ImportReport, ImportStatus, Outcome, Report, SkipReason, Skipped,
+    TAG, Target, convert, export, import,
 };
+use trama_runtime::{CancellationToken, ModelSource};
 
-use crate::common::delta::{FakeCli, Transcript as Delta, listed, show_full, tree};
+use crate::common::delta::{
+    FakeCli, Transcript as Delta, anchor, listed, show_full, thread_data, tree,
+};
 use crate::common::{Env, TestServer};
 
 const T0: i64 = 1_764_000_000_000;
@@ -226,6 +228,36 @@ fn the_buffer_becomes_messages_thinking_and_tool_calls_in_its_order() {
 }
 
 #[test]
+fn the_buffer_preserves_content_and_excludes_only_reserved_ranges() {
+    let mut delta = Delta::new();
+    delta
+        .user("  ação\n", T0)
+        .turn(T0 + 10, Some(T0 + 20), "ag1")
+        .prose("    código")
+        .thinking("  pensar\n")
+        .tool("tool", "{}", "resultado", "Succeeded")
+        .prose("texto após a tool");
+    let end = delta.buffer.len();
+    delta.segments[0]["value"]["$value"]["enclosure"]["metadata"] = anchor(end as u64, "Right");
+    delta.segments[3]["value"]["$value"]["layout"]["action_group_title_range"] =
+        json!({"end": anchor(end as u64, "Right")});
+
+    let converted = convert::turns(
+        &parsed(&delta_data(&delta, ("zed.dev", "example"))),
+        Timestamp::from_millis(1),
+    );
+    let blocks: Vec<_> = converted.turns[0]
+        .segments
+        .iter()
+        .flat_map(|segment| segment.content.iter().map(describe))
+        .collect();
+    assert_eq!(blocks[0], "text:   ação\n");
+    assert_eq!(blocks[1], "agent:     código");
+    assert_eq!(blocks[2], "thought:   pensar\n");
+    assert_eq!(blocks[4], "agent: texto após a tool");
+}
+
+#[test]
 fn the_keys_of_the_segments_do_not_depend_on_where_the_text_lands() {
     let keys = |delta: &Delta| -> Vec<String> {
         convert::turns(
@@ -276,7 +308,12 @@ fn a_tool_without_a_status_or_a_json_input_and_a_thread_without_a_model() {
 #[test]
 fn the_model_of_the_turn_comes_from_its_actor_when_the_delta_kept_it() {
     let mut delta = Delta::new();
-    delta.user("Oi", T0).turn(T0, Some(T0), "ag9").prose("Olá");
+    delta
+        .user("Oi", T0)
+        .turn(T0, Some(T0), "ag9")
+        .prose("Olá")
+        .turn(T0 + 10, Some(T0 + 20), "ag1")
+        .prose("Resposta autônoma");
     let data = parsed(&delta.data(&json!({
         "model": {"provider": "zed.dev", "model": "gpt-5.6-sol"},
         "agent_actors": [{
@@ -291,16 +328,34 @@ fn the_model_of_the_turn_comes_from_its_actor_when_the_delta_kept_it() {
         converted.turns[0].model,
         ModelRef::new("lmstudio", "inkling")
     );
+    assert_eq!(
+        converted.turns[1].model,
+        ModelRef::new("zed.dev", "gpt-5.6-sol")
+    );
+    assert_eq!(
+        converted.turns[1].started_at,
+        Timestamp::from_millis(T0 + 10)
+    );
 }
 
 async fn imported(env: &Env, main: &Value) -> ImportReport {
+    let cli = FakeCli::new(responses(main));
+    import(
+        &env.runtime,
+        &export(&cli).unwrap(),
+        import_target(env).await,
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap()
+}
+
+async fn import_target(env: &Env) -> Target {
     let opened = env.runtime.open_workspace(env.project()).await.unwrap();
-    let target = Target {
+    Target {
         checkout: opened.opened.checkout.id,
         primary: None,
-    };
-    let cli = FakeCli::new(responses(main));
-    import(&env.runtime, &export(&cli).unwrap(), target).await
+    }
 }
 
 fn status_of<'a>(report: &'a ImportReport, id: &str) -> &'a ImportStatus {
@@ -316,7 +371,8 @@ fn status_of<'a>(report: &'a ImportReport, id: &str) -> &'a ImportStatus {
 async fn the_import_writes_the_delta_threads_and_skips_the_others() {
     let server = TestServer::start().await;
     let env = Env::new(&server).await;
-    let main = delta_data(&main_thread(), ("zed.dev", "gpt-5.6-sol"));
+    let mut main = delta_data(&main_thread(), ("zed.dev", "gpt-5.6-sol"));
+    main["comment_set"] = json!({"comments": [{"key": "one"}, {"key": "two"}]});
 
     let report = imported(&env, &main).await;
 
@@ -326,9 +382,9 @@ async fn the_import_writes_the_delta_threads_and_skips_the_others() {
     assert_eq!((created.turns, created.segments), (2, 7));
     assert_eq!(
         status_of(&report, "th-acp"),
-        &ImportStatus::Skipped(Skipped::Acp {
+        &ImportStatus::Skipped(Skipped::Export(SkipReason::Acp {
             agent_id: Some("claude-acp".to_owned())
-        })
+        }))
     );
     assert_eq!(
         status_of(&report, "th-empty"),
@@ -363,7 +419,7 @@ async fn the_import_writes_the_delta_threads_and_skips_the_others() {
         entry.left_out.segments,
         BTreeMap::from([("Notice".to_owned(), 1)])
     );
-    assert_eq!(entry.left_out.comments, 1);
+    assert_eq!(entry.left_out.comments, 2);
     let totals = report.totals();
     assert_eq!(
         (
@@ -377,6 +433,7 @@ async fn the_import_writes_the_delta_threads_and_skips_the_others() {
     let lines = report.json_lines();
     assert_eq!(lines.len(), 4);
     assert_eq!(lines[0]["status"], "imported");
+    assert_eq!(lines[0]["title"], "Main");
     assert_eq!(lines[0]["trama_thread"], created.thread.to_string());
     assert_eq!(lines[0]["left_out"]["segments"]["Notice"], 1);
     assert_eq!(lines[1]["reason"], "acp");
@@ -424,7 +481,7 @@ async fn a_thread_that_grew_receives_only_the_new_segments() {
 
     let report = imported(
         &env,
-        &delta_data(&grown_thread(), ("zed.dev", "gpt-5.6-sol")),
+        &delta_data(&grown_thread(), ("zed.dev", "gpt-5.6-new")),
     )
     .await;
 
@@ -434,6 +491,15 @@ async fn a_thread_that_grew_receives_only_the_new_segments() {
     assert_eq!((updated.turns, updated.segments), (0, 3));
     let transcript = env.runtime.transcript(updated.thread).await.unwrap();
     assert_eq!(transcript.turns.len(), 2);
+    let turn = &transcript.turns[1].turn;
+    assert_eq!(
+        turn.state,
+        TurnState::Completed {
+            stop: StopReason::EndTurn
+        }
+    );
+    assert_eq!(turn.finished_at, Some(Timestamp::from_millis(T0 + 25_000)));
+    assert_eq!(turn.model, ModelRef::new("zed.dev", "gpt-5.6-new"));
     let added: Vec<String> = transcript.turns[1]
         .messages
         .iter()
@@ -448,6 +514,90 @@ async fn a_thread_that_grew_receives_only_the_new_segments() {
         ]
     );
     assert_eq!(report.json_lines()[0]["status"], "updated");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reimport_appends_only_the_suffix_of_a_known_assistant_span() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let mut partial = Delta::new();
+    partial
+        .user("Oi", T0)
+        .turn(T0 + 10, None, "ag1")
+        .prose("Olá");
+    imported(&env, &delta_data(&partial, ("zed.dev", "example"))).await;
+
+    let mut completed = Delta::new();
+    completed
+        .user("Oi", T0)
+        .turn(T0 + 10, Some(T0 + 20), "ag1")
+        .prose("Olá de novo");
+    let completed = delta_data(&completed, ("zed.dev", "example"));
+    let report = imported(&env, &completed).await;
+    let ImportStatus::Updated(update) = status_of(&report, "th-main") else {
+        panic!("a resposta cresceu: {report:?}");
+    };
+    let transcript = env.runtime.transcript(update.thread).await.unwrap();
+    let record = &transcript.turns[0];
+    assert_eq!(
+        record.turn.finished_at,
+        Some(Timestamp::from_millis(T0 + 20))
+    );
+    let blocks: Vec<_> = record
+        .messages
+        .iter()
+        .flat_map(|message| message.content.iter().map(describe))
+        .collect();
+    assert_eq!(blocks, ["text: Oi", "agent: Olá", "agent:  de novo"]);
+    assert_eq!(
+        status_of(&imported(&env, &completed).await, "th-main"),
+        &ImportStatus::Unchanged(update.thread)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn draft_only_threads_stay_out_and_an_interrupted_import_writes_nothing() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let draft = json!({
+        "key": anchor(2, "Left"),
+        "value": {"$variant": "ComposerDraft", "$value": {"enclosure": {
+            "storage_start": anchor(0, "Left"), "content_end": anchor(12, "Right")
+        }}}
+    });
+    let data = thread_data("\n\nRascunho!!\n", &[draft], &json!({}));
+    let mut fixture = responses(&data);
+    fixture.insert(
+        "thread show th-main --format full".to_owned(),
+        CliOutput::Success(show_full("th-main", "Draft", 0, 0).to_string()),
+    );
+    let exported = export(&FakeCli::new(fixture)).unwrap();
+    assert_eq!(
+        Report::of(&exported).entries[0].outcome,
+        Outcome::Skip(SkipReason::Empty)
+    );
+    let target = import_target(&env).await;
+    let cancel = CancellationToken::new();
+    let report = import(&env.runtime, &exported, target, &cancel)
+        .await
+        .unwrap();
+    let lines = report.json_lines();
+    assert_eq!(lines[0]["reason"], "empty");
+    assert_eq!(lines[0]["left_out"]["segments"]["ComposerDraft"], 1);
+
+    let valid = delta_data(&main_thread(), ("zed.dev", "example"));
+    let exported = export(&FakeCli::new(responses(&valid))).unwrap();
+    cancel.cancel();
+    assert!(matches!(
+        import(&env.runtime, &exported, target, &cancel).await,
+        Err(DeltaImportError::Cancelled)
+    ));
+    assert_eq!(
+        env.other_connection()
+            .imported_thread("delta", "th-main")
+            .unwrap(),
+        None
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

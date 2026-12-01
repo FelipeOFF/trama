@@ -125,6 +125,7 @@ fn upgrading_from_version_ten_keeps_the_session_and_adds_turn_leases() {
         .unwrap();
     let before = env.db.load_transcript(thread.id).unwrap();
     let conn = rusqlite::Connection::open(env.db_path()).unwrap();
+    crate::common::undo_imported_threads(&conn);
     conn.execute_batch(
         "DROP TABLE usage_daily;
          DROP TABLE request_usage;
@@ -175,8 +176,6 @@ fn upgrading_from_version_ten_keeps_the_session_and_adds_turn_leases() {
          ALTER TABLE queued_messages DROP COLUMN native_report_pending;
          ALTER TABLE queued_messages DROP COLUMN skill_invocation;
          ALTER TABLE queued_messages DROP COLUMN native_edit;
-         DROP TABLE imported_segments;
-         DROP TABLE imported_threads;
          DROP TABLE subagent_queued_sends;
          ALTER TABLE turns DROP COLUMN native_start_failed;
          DROP TABLE subagent_queue_parents;

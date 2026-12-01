@@ -13,10 +13,10 @@ use trama_core::{CheckoutId, TagColor, ThreadId, ThreadMetadata, Timestamp};
 use trama_db::{ImportOutcome, Imported, ImportedThread};
 
 use super::convert::{self, Converted};
-use super::formats::{Harness, ListedThread};
+use super::formats::ListedThread;
 use super::report::{parent_of, parents};
-use super::{Export, ExportedThread, LEFT_OUT, SkipReason, ThreadContent};
-use crate::Runtime;
+use super::{DeltaImportError, Export, ExportedThread, LEFT_OUT, SkipReason, ThreadContent};
+use crate::{CancellationToken, Runtime};
 
 /// O app de origem que as threads importadas guardam.
 pub const SOURCE: &str = "delta";
@@ -68,8 +68,6 @@ pub enum ImportStatus {
 pub enum Skipped {
     /// A leitura pelo CLI do Delta a deixou de fora (L129).
     Export(SkipReason),
-    /// A thread é de um agente ACP, que vem no #194.
-    Acp { agent_id: Option<String> },
     /// O Trama não conseguiu gravar a thread.
     Write(String),
 }
@@ -79,7 +77,6 @@ impl Skipped {
     pub const fn code(&self) -> &'static str {
         match self {
             Self::Export(reason) => reason.code(),
-            Self::Acp { .. } => "acp",
             Self::Write(_) => "write_failed",
         }
     }
@@ -88,10 +85,6 @@ impl Skipped {
     pub fn describe(&self) -> String {
         match self {
             Self::Export(reason) => reason.describe(),
-            Self::Acp { agent_id } => format!(
-                "thread do agente ACP {}: a importação dela vem no #194",
-                agent_id.as_deref().unwrap_or("?")
-            ),
             Self::Write(message) => format!("o Trama não gravou a thread: {message}"),
         }
     }
@@ -117,7 +110,7 @@ impl LeftOutOfThread {
         Self {
             segments: BTreeMap::new(),
             images: content.data.image_count(),
-            comments: content.show.comments.len(),
+            comments: content.comment_count(),
             parent,
             agent_spawned,
         }
@@ -175,7 +168,7 @@ pub struct ImportTotals {
     pub turns: usize,
     /// Os segmentos que entraram.
     pub segments: usize,
-    /// Os segmentos de cada variante sem suporte, das threads gravadas.
+    /// Os segmentos de cada variante sem suporte, quando o conteúdo foi lido.
     pub left_out: BTreeMap<String, usize>,
     pub images: usize,
     pub comments: usize,
@@ -186,14 +179,30 @@ pub struct ImportTotals {
 /// Grava as threads lidas no Trama, uma transação por thread, e devolve o relatório. As threads
 /// de agentes ACP e as que a leitura deixou de fora ficam de fora; a falha de uma thread não para
 /// as outras.
-pub async fn import(runtime: &Runtime, export: &Export, target: Target) -> ImportReport {
+pub async fn import(
+    runtime: &Runtime,
+    export: &Export,
+    target: Target,
+    cancel: &CancellationToken,
+) -> Result<ImportReport, DeltaImportError> {
     let parents = parents(export);
     let now = Timestamp::from_millis(runtime.local_now().timestamp().as_millisecond());
     let mut entries = Vec::with_capacity(export.threads.len());
     for thread in &export.threads {
+        if cancel.is_cancelled() {
+            return Err(DeltaImportError::Cancelled);
+        }
+        let mut title = thread.listed.title();
         let (status, left_out) = match plan(thread, &parents, target, now) {
             Err(skipped) => (ImportStatus::Skipped(skipped), LeftOutOfThread::default()),
+            Ok((imported, left_out)) if imported.turns.is_empty() => (
+                ImportStatus::Skipped(Skipped::Export(SkipReason::Empty)),
+                left_out,
+            ),
             Ok((imported, left_out)) => {
+                if let Some(name) = &imported.title {
+                    title.clone_from(name);
+                }
                 let status = match runtime.import_thread(imported).await {
                     Ok(ImportOutcome::Created(imported)) => ImportStatus::Imported(imported),
                     Ok(ImportOutcome::Updated(imported)) => ImportStatus::Updated(imported),
@@ -205,13 +214,16 @@ pub async fn import(runtime: &Runtime, export: &Export, target: Target) -> Impor
         };
         entries.push(ImportEntry {
             id: thread.listed.id.clone(),
-            title: thread.listed.title(),
+            title,
             archived: thread.listed.archived,
             status,
             left_out,
         });
     }
-    ImportReport { entries }
+    if cancel.is_cancelled() {
+        return Err(DeltaImportError::Cancelled);
+    }
+    Ok(ImportReport { entries })
 }
 
 /// A thread do Trama que a thread do Delta vira, e o que fica de fora dela; ou o motivo de ela
@@ -226,9 +238,7 @@ pub fn plan(
         .content
         .as_ref()
         .map_err(|reason| Skipped::Export(reason.clone()))?;
-    if let Harness::Acp { agent_id } = content.data.harness() {
-        return Err(Skipped::Acp { agent_id });
-    }
+    content.check_harness().map_err(Skipped::Export)?;
     let listed = &thread.listed;
     let created_at = listed
         .created_at_utc
@@ -317,7 +327,7 @@ impl ImportReport {
                 }
                 ImportStatus::Skipped(_) => {
                     totals.skipped += 1;
-                    continue;
+                    None
                 }
             };
             if let Some(imported) = written {
@@ -397,7 +407,7 @@ fn entry_json(entry: &ImportEntry) -> Value {
     };
     if let (Some(line), Value::Object(fields)) = (line.as_object_mut(), fields) {
         line.extend(fields);
-        if !matches!(entry.status, ImportStatus::Skipped(_)) {
+        if !matches!(entry.status, ImportStatus::Skipped(_)) || !entry.left_out.is_empty() {
             line.insert("left_out".to_owned(), entry.left_out.json());
         }
     }

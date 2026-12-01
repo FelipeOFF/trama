@@ -47,10 +47,15 @@ async fn delta(args: DeltaImportArgs) -> u8 {
             return output::FAILED;
         }
     };
-    let shown = match read(&mut interrupts).await {
-        Ok(exported) if args.dry_run => Ok(preview(&Report::of(&exported), args.json)),
-        Ok(exported) => write(&exported, args.json).await,
-        Err(error) => Err(error),
+    let cancel = CancellationToken::new();
+    let mut task = Box::pin(import(args, &cancel));
+    let shown = tokio::select! {
+        biased;
+        () = interrupts.next() => {
+            cancel.cancel();
+            task.await
+        }
+        shown = &mut task => shown,
     };
     match shown {
         Ok(shown) => {
@@ -64,27 +69,34 @@ async fn delta(args: DeltaImportArgs) -> u8 {
     }
 }
 
-/// Lê as threads de uma cópia dos dados do Delta, com as settings da instância; o Ctrl-C para a
-/// leitura e apaga a cópia.
-async fn read(interrupts: &mut Interrupts) -> Result<Export, ImportError> {
-    let cancel = CancellationToken::new();
+async fn import(args: DeltaImportArgs, cancel: &CancellationToken) -> Result<String, ImportError> {
+    let exported = read(cancel).await?;
+    if cancel.is_cancelled() {
+        return Err(DeltaImportError::Cancelled.into());
+    }
+    if args.dry_run {
+        return Ok(preview(&Report::of(&exported), args.json));
+    }
+    write(&exported, args.json, cancel).await
+}
+
+/// Lê as threads de uma cópia dos dados do Delta, com as settings da instância.
+async fn read(cancel: &CancellationToken) -> Result<Export, ImportError> {
     let reading = cancel.clone();
-    let mut task = tokio::task::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         let settings = DeltaImportSettings::load(&Instance::from_env()?)?;
         Ok::<_, ImportError>(delta_import::read_copy(&settings, &reading)?)
-    });
-    let exported = tokio::select! {
-        exported = &mut task => exported,
-        () = interrupts.next() => {
-            cancel.cancel();
-            task.await
-        }
-    };
-    exported.map_err(|error| ImportError::Task(error.to_string()))?
+    })
+    .await
+    .map_err(|error| ImportError::Task(error.to_string()))?
 }
 
 /// Grava as threads no workspace do diretório atual e devolve o relatório.
-async fn write(exported: &Export, json: bool) -> Result<String, ImportError> {
+async fn write(
+    exported: &Export,
+    json: bool,
+    cancel: &CancellationToken,
+) -> Result<String, ImportError> {
     let runtime = Runtime::open(Instance::from_env()?).await?;
     let dir = extensions::current_dir()?;
     let opened = runtime.open_workspace(&dir).await?;
@@ -99,7 +111,7 @@ async fn write(exported: &Export, json: bool) -> Result<String, ImportError> {
             primary: None,
         },
     };
-    let report = delta_import::import(&runtime, exported, target).await;
+    let report = delta_import::import(&runtime, exported, target, cancel).await?;
     Ok(if json {
         lines(report.json_lines())
     } else {

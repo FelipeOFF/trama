@@ -335,20 +335,6 @@ fn the_report_says_what_enters_and_what_stays_out_with_the_reason() {
         .collect(),
         ..preview(2, Harness::Delta)
     };
-    let child = ThreadPreview {
-        parent: Some("th-root".to_owned()),
-        agent_spawned: true,
-        segments: [("AssistantTurn", 1), ("ToolUse", 1), ("User", 1)]
-            .into_iter()
-            .map(|(name, count)| (name.to_owned(), count))
-            .collect(),
-        ..preview(
-            2,
-            Harness::Acp {
-                agent_id: Some("claude-acp".to_owned()),
-            },
-        )
-    };
     let fork = ThreadPreview {
         parent: Some("th-root".to_owned()),
         segments: std::iter::once(("User".to_owned(), 1)).collect(),
@@ -358,7 +344,14 @@ fn the_report_says_what_enters_and_what_stays_out_with_the_reason() {
         outcomes,
         [
             ("th-root", "Raiz", false, &Outcome::Import(root)),
-            ("th-child", "(sem título)", false, &Outcome::Import(child)),
+            (
+                "th-child",
+                "(sem título)",
+                false,
+                &Outcome::Skip(SkipReason::Acp {
+                    agent_id: Some("claude-acp".to_owned())
+                }),
+            ),
             ("th-fork", "Fork", true, &Outcome::Import(fork)),
             (
                 "th-empty",
@@ -390,9 +383,9 @@ fn the_report_says_what_enters_and_what_stays_out_with_the_reason() {
             totals.unloadable,
             totals.failed
         ),
-        (6, 3, 3, 1, 1, 1)
+        (6, 2, 4, 1, 1, 1)
     );
-    assert_eq!((totals.messages, totals.images, totals.comments), (5, 2, 1));
+    assert_eq!((totals.messages, totals.images, totals.comments), (3, 2, 1));
 }
 
 #[test]
@@ -442,8 +435,8 @@ fn the_json_report_has_one_line_per_thread_and_one_with_the_totals() {
             "segments": {"AssistantTurn": 1, "Thinking": 1, "ToolUse": 1, "User": 1}
         })
     );
-    assert_eq!(lines[1]["agent"], "Acp");
-    assert_eq!(lines[1]["agent_id"], "claude-acp");
+    assert_eq!(lines[1]["reason"], "acp");
+    assert!(lines[1]["detail"].as_str().unwrap().contains("claude-acp"));
     assert_eq!(
         lines[3],
         json!({
@@ -464,8 +457,8 @@ fn the_json_report_has_one_line_per_thread_and_one_with_the_totals() {
     assert_eq!(
         lines[6]["totals"],
         json!({
-            "threads": 6, "import": 3, "skip": 3, "empty": 1, "unloadable": 1, "failed": 1,
-            "messages": 5, "images": 2, "comments": 1
+            "threads": 6, "import": 2, "skip": 4, "empty": 1, "unloadable": 1, "failed": 1,
+            "messages": 3, "images": 2, "comments": 1
         })
     );
     assert_eq!(lines[6]["dry_run"], true);

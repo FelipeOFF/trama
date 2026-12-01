@@ -2,18 +2,20 @@
 //! segment of its transcript a stable key, so importing again changes nothing and a thread that
 //! grew there receives only the new segments.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use rusqlite::{OptionalExtension, Transaction, params};
+use trama_core::external::{ExternalBlock, ExternalContent, MessageKind};
 use trama_core::{
-    CheckoutId, ContentBlock, ModelRef, Role, TagColor, TagId, ThreadId, ThreadMetadata, Timestamp,
-    Turn, TurnId, TurnState, tag_name_key,
+    CheckoutId, ContentBlock, ModelRef, Role, RunnerId, TagColor, TagId, ThreadId, ThreadMetadata,
+    Timestamp, TurnId, TurnState, tag_name_key,
 };
 
 use crate::stored::unknown;
 use crate::tags::{apply, insert_tag};
 use crate::threads::clean_title;
-use crate::turns::{insert_messages, load_turn, local_runner_in, state_columns};
+use crate::turns::{insert_turn_messages, local_runner_in, open_turn_id, state_columns};
 use crate::{Db, DbError};
 
 /// A thread of another app to import, with its turns in order.
@@ -97,6 +99,7 @@ impl Db {
     /// end. The title, the tag and the archive only enter a new thread; the summary, keywords and
     /// intents are refreshed whenever segments enter.
     pub fn import_thread(&mut self, thread: &ImportedThread) -> Result<ImportOutcome, DbError> {
+        let mut seen = HashSet::new();
         let turns: Vec<ImportedTurn> = thread
             .turns
             .iter()
@@ -104,6 +107,7 @@ impl Db {
                 segments: turn
                     .segments
                     .iter()
+                    .filter(|segment| seen.insert(segment.key.as_str()))
                     .map(|segment| ImportedSegment {
                         content: self.redacted(segment.content.clone()),
                         ..segment.clone()
@@ -125,15 +129,18 @@ impl Db {
                 turns: 0,
                 segments: 0,
             };
+            let mut changed = false;
+            let mut next_turn = None;
             for turn in &turns {
-                let added = import_turn(tx, id, turn, &known, now)?;
+                let added = import_turn(tx, id, turn, &known, now, &mut next_turn)?;
                 imported.turns += usize::from(added.created);
                 imported.segments += added.segments;
+                changed |= added.changed;
             }
             if created {
                 return Ok(ImportOutcome::Created(imported));
             }
-            if imported.segments == 0 {
+            if !changed {
                 return Ok(ImportOutcome::Unchanged(id));
             }
             tx.execute(
@@ -280,19 +287,40 @@ fn store_metadata(
 }
 
 /// The keys of the thread's imported segments and the turn each one went into.
+struct KnownSegment {
+    turn: TurnId,
+    completed: bool,
+    prose: Option<String>,
+}
+
 fn known_segments(
     tx: &Transaction<'_>,
     thread: ThreadId,
-) -> Result<HashMap<String, TurnId>, DbError> {
-    let mut statement =
-        tx.prepare("SELECT source_key, turn_id FROM imported_segments WHERE thread_id = ?1")?;
+) -> Result<HashMap<String, KnownSegment>, DbError> {
+    let mut statement = tx.prepare(
+        "SELECT source_key, turn_id, turns.state = 'completed', prose FROM imported_segments
+         JOIN turns ON turns.id = imported_segments.turn_id
+         WHERE imported_segments.thread_id = ?1",
+    )?;
     let rows = statement.query_map([thread.as_bytes()], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, Vec<u8>>(1)?,
+            row.get(2)?,
+            row.get(3)?,
+        ))
     })?;
     let mut known = HashMap::new();
     for row in rows {
-        let (key, turn) = row?;
-        known.insert(key, TurnId::from_bytes(&turn)?);
+        let (key, turn, completed, prose) = row?;
+        known.insert(
+            key,
+            KnownSegment {
+                turn: TurnId::from_bytes(&turn)?,
+                completed,
+                prose,
+            },
+        );
     }
     Ok(known)
 }
@@ -300,7 +328,42 @@ fn known_segments(
 /// What entered from one turn.
 struct Added {
     created: bool,
+    changed: bool,
     segments: usize,
+}
+
+struct SegmentWrite<'a> {
+    source: &'a ImportedSegment,
+    content: Cow<'a, [ContentBlock]>,
+}
+
+/// The prose saved for a stable span lets a later export append its new suffix.
+fn prose(segment: &ImportedSegment) -> Option<&str> {
+    match segment.content.as_slice() {
+        [ContentBlock::External(ExternalBlock::Message(message))]
+            if message.kind == MessageKind::Agent =>
+        {
+            match message.content.as_slice() {
+                [ExternalContent::Text { text }] => Some(text),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn suffix(segment: &ImportedSegment, previous: &KnownSegment) -> Option<Vec<ContentBlock>> {
+    let text = prose(segment)?.strip_prefix(previous.prose.as_deref()?)?;
+    if text.is_empty() {
+        return None;
+    }
+    let mut content = segment.content.clone();
+    if let [ContentBlock::External(ExternalBlock::Message(message))] = content.as_mut_slice() {
+        message.content = vec![ExternalContent::Text {
+            text: text.to_owned(),
+        }];
+    }
+    Some(content)
 }
 
 /// Imports the turn's new segments: in the turn that has some of its segments already, or in a
@@ -309,59 +372,157 @@ fn import_turn(
     tx: &Transaction<'_>,
     thread: ThreadId,
     turn: &ImportedTurn,
-    known: &HashMap<String, TurnId>,
+    known: &HashMap<String, KnownSegment>,
     now: Timestamp,
+    next_turn: &mut Option<NextTurn>,
 ) -> Result<Added, DbError> {
-    let fresh: Vec<&ImportedSegment> = turn
+    let fresh: Vec<_> = turn
         .segments
         .iter()
-        .filter(|segment| !known.contains_key(&segment.key))
+        .filter_map(|segment| {
+            let content = match known.get(&segment.key) {
+                Some(previous) => Cow::Owned(suffix(segment, previous)?),
+                None => Cow::Borrowed(segment.content.as_slice()),
+            };
+            Some(SegmentWrite {
+                source: segment,
+                content,
+            })
+        })
         .collect();
-    if fresh.is_empty() {
-        return Ok(Added {
-            created: false,
-            segments: 0,
-        });
-    }
     let existing = turn
         .segments
         .iter()
-        .find_map(|segment| known.get(&segment.key).copied());
+        .find_map(|segment| known.get(&segment.key));
+    if fresh.is_empty() {
+        return Ok(Added {
+            created: false,
+            changed: match existing {
+                Some(previous)
+                    if !previous.completed && matches!(turn.state, TurnState::Completed { .. }) =>
+                {
+                    refresh_turn(tx, previous.turn, turn, false)?
+                }
+                _ => false,
+            },
+            segments: 0,
+        });
+    }
     let (target, created) = match existing {
-        Some(id) => (load_turn(tx, id)?, false),
-        None => (insert_turn(tx, thread, turn, now)?, true),
+        Some(previous) => {
+            refresh_turn(tx, previous.turn, turn, true)?;
+            (previous.turn, false)
+        }
+        None => (insert_turn(tx, thread, turn, now, next_turn)?, true),
     };
-    let mut seen = HashSet::new();
-    let mut statement = tx.prepare(
-        "INSERT INTO imported_segments (thread_id, source_key, turn_id) VALUES (?1, ?2, ?3)
-         ON CONFLICT (thread_id, source_key) DO NOTHING",
-    )?;
-    for segment in &fresh {
-        if seen.insert(segment.key.as_str()) {
-            statement.execute(params![
-                thread.as_bytes(),
-                segment.key,
-                target.id.as_bytes()
-            ])?;
-        }
-    }
-    for (role, created_at, content) in messages(&fresh) {
-        let mut inserted = insert_messages(tx, &target, role, &[content], created_at)?;
-        let message = inserted
-            .pop()
-            .ok_or_else(|| unknown("messages", "nenhuma mensagem gravada"))?;
-        if role == Role::User {
-            tx.execute(
-                "UPDATE threads SET last_prompted_at = MAX(COALESCE(last_prompted_at, ?2), ?2)
-                 WHERE id = ?1",
-                params![thread.as_bytes(), message.created_at.as_millis()],
-            )?;
-        }
-    }
+    store_segments(tx, thread, target, &fresh)?;
     Ok(Added {
         created,
-        segments: seen.len(),
+        changed: true,
+        segments: fresh.len(),
     })
+}
+
+fn store_segments(
+    tx: &Transaction<'_>,
+    thread: ThreadId,
+    turn: TurnId,
+    fresh: &[SegmentWrite<'_>],
+) -> Result<(), DbError> {
+    let mut statement = tx.prepare(
+        "INSERT INTO imported_segments (thread_id, source_key, turn_id, prose) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (thread_id, source_key) DO UPDATE SET prose = excluded.prose",
+    )?;
+    for segment in fresh {
+        statement.execute(params![
+            thread.as_bytes(),
+            segment.source.key,
+            turn.as_bytes(),
+            prose(segment.source)
+        ])?;
+    }
+    let messages = messages(fresh);
+    if !messages.is_empty() {
+        insert_turn_messages(
+            tx,
+            thread,
+            turn,
+            messages
+                .iter()
+                .map(|(role, at, blocks)| (*role, blocks.as_slice(), *at)),
+        )?;
+    }
+    if let Some(last_prompt) = messages
+        .iter()
+        .filter(|(role, _, _)| *role == Role::User)
+        .map(|(_, at, _)| *at)
+        .max()
+    {
+        tx.execute(
+            "UPDATE threads SET last_prompted_at = MAX(COALESCE(last_prompted_at, ?2), ?2)
+             WHERE id = ?1",
+            params![thread.as_bytes(), last_prompt.as_millis()],
+        )?;
+    }
+    Ok(())
+}
+
+/// A newer export can finish a turn first observed without its response.
+fn refresh_turn(
+    tx: &Transaction<'_>,
+    id: TurnId,
+    turn: &ImportedTurn,
+    has_new_segments: bool,
+) -> Result<bool, DbError> {
+    if turn.state.is_open() {
+        return Err(unknown("turns.state", turn.state.as_str()));
+    }
+    let completed = if let TurnState::Completed { stop } = turn.state {
+        tx.execute(
+            "UPDATE turns SET state = 'completed', stop_reason = ?2
+             WHERE id = ?1 AND state = 'cancelled'",
+            params![id.as_bytes(), stop.as_str()],
+        )? != 0
+    } else {
+        false
+    };
+    let changed = tx.execute(
+        "UPDATE turns SET provider_id = ?2, model_id = ?3, model_effort = ?4,
+         finished_at = MAX(finished_at, ?5)
+         WHERE id = ?1 AND (state != 'completed' OR ?6) AND ?7",
+        params![
+            id.as_bytes(),
+            turn.model.provider_id,
+            turn.model.model_id,
+            turn.model.effort.map(trama_core::Effort::as_str),
+            turn.finished_at.as_millis(),
+            matches!(turn.state, TurnState::Completed { .. }),
+            has_new_segments || completed,
+        ],
+    )? != 0;
+    Ok(changed)
+}
+
+struct NextTurn {
+    runner: RunnerId,
+    index: u32,
+}
+
+impl NextTurn {
+    fn load(tx: &Transaction<'_>, thread: ThreadId, now: Timestamp) -> Result<Self, DbError> {
+        if open_turn_id(tx, thread)?.is_some() {
+            return Err(DbError::ImportWhileRunning {
+                thread: thread.to_string(),
+            });
+        }
+        let runner = local_runner_in(tx, now)?.id;
+        let index = tx.query_row(
+            "SELECT COALESCE(MAX(turn_index) + 1, 0) FROM turns WHERE thread_id = ?1",
+            [thread.as_bytes()],
+            |row| row.get(0),
+        )?;
+        Ok(Self { runner, index })
+    }
 }
 
 /// Inserts the turn, already final, at the end of the thread.
@@ -370,16 +531,15 @@ fn insert_turn(
     thread: ThreadId,
     turn: &ImportedTurn,
     now: Timestamp,
-) -> Result<Turn, DbError> {
+    next_turn: &mut Option<NextTurn>,
+) -> Result<TurnId, DbError> {
     if turn.state.is_open() {
         return Err(unknown("turns.state", turn.state.as_str()));
     }
-    let runner = local_runner_in(tx, now)?;
-    let index: u32 = tx.query_row(
-        "SELECT COALESCE(MAX(turn_index) + 1, 0) FROM turns WHERE thread_id = ?1",
-        [thread.as_bytes()],
-        |row| row.get(0),
-    )?;
+    let next = match next_turn {
+        Some(next) => next,
+        None => next_turn.insert(NextTurn::load(tx, thread, now)?),
+    };
     let id = TurnId::new();
     let columns = state_columns(&turn.state);
     tx.execute(
@@ -389,8 +549,8 @@ fn insert_turn(
         params![
             id.as_bytes(),
             thread.as_bytes(),
-            index,
-            runner.id.as_bytes(),
+            next.index,
+            next.runner.as_bytes(),
             turn.model.provider_id,
             turn.model.model_id,
             columns.state,
@@ -407,22 +567,26 @@ fn insert_turn(
         "UPDATE threads SET updated_at = MAX(updated_at, ?2) WHERE id = ?1",
         params![thread.as_bytes(), turn.finished_at.as_millis()],
     )?;
-    load_turn(tx, id)
+    next.index += 1;
+    Ok(id)
 }
 
 /// The segments as messages: the blocks of the consecutive segments of the same role in one
 /// message, created when the first of them was.
-fn messages(segments: &[&ImportedSegment]) -> Vec<(Role, Timestamp, Vec<ContentBlock>)> {
+fn messages(segments: &[SegmentWrite<'_>]) -> Vec<(Role, Timestamp, Vec<ContentBlock>)> {
     let mut messages: Vec<(Role, Timestamp, Vec<ContentBlock>)> = Vec::new();
-    for segment in segments
+    for SegmentWrite {
+        source: segment,
+        content: blocks,
+    } in segments
         .iter()
         .filter(|segment| !segment.content.is_empty())
     {
         match messages.last_mut() {
-            Some((role, _, content)) if *role == segment.role => {
-                content.extend(segment.content.iter().cloned());
+            Some((role, at, content)) if *role == segment.role && *at == segment.created_at => {
+                content.extend(blocks.iter().cloned());
             }
-            _ => messages.push((segment.role, segment.created_at, segment.content.clone())),
+            _ => messages.push((segment.role, segment.created_at, blocks.to_vec())),
         }
     }
     messages

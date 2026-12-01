@@ -189,29 +189,16 @@ impl Inner {
     /// (L126): a thread continua nele se um provider do Trama o tem, e senão sem modelo, para a
     /// escolha cair nas settings ou no padrão.
     pub async fn thread_model(&self, thread: ThreadId) -> Result<Option<ModelRef>, RuntimeError> {
-        let (model, imported) = self
+        let context = self
             .db
-            .run(move |db| {
-                let transcript = db.load_transcript(thread)?;
-                let model = transcript
-                    .turns
-                    .last()
-                    .map(|record| record.turn.model.clone());
-                let imported = match model {
-                    Some(_) if db.last_turn_imported(thread)? => {
-                        Some(db.workspace_root(transcript.thread.workspace_id)?)
-                    }
-                    _ => None,
-                };
-                Ok((model, imported))
-            })
+            .run(move |db| db.thread_model_context(thread))
             .await?;
-        match (model, imported) {
-            (Some(model), Some(root)) => {
-                let settings = self.live_settings(root.as_deref())?;
+        match context.latest_model {
+            Some(model) if context.latest_imported => {
+                let settings = self.live_settings(context.workspace_root.as_deref())?;
                 Ok(crate::imported_model::continuation(&self.providers, &settings, model).await)
             }
-            (model, _) => Ok(model),
+            model => Ok(model),
         }
     }
 

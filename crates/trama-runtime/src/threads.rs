@@ -575,7 +575,6 @@ impl Runtime {
             .await
     }
 
-    /// O transcript da thread: os turnos em ordem, cada um com as suas mensagens.
     /// Grava uma thread que veio de outro app (#192): nova, ou, se ela já foi importada, só com
     /// os segmentos que ainda não tinha.
     pub async fn import_thread(
@@ -609,6 +608,7 @@ impl Runtime {
         Ok(outcome)
     }
 
+    /// O transcript da thread: os turnos em ordem, cada um com as suas mensagens.
     pub async fn transcript(&self, thread: ThreadId) -> Result<Transcript, RuntimeError> {
         self.inner
             .db
