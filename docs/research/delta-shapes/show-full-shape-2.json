@@ -1,0 +1,39 @@
+[
+ "1\u00d7",
+ {
+  "id": "str(60)",
+  "name": "str(17)",
+  "buffer": "str(1001767)",
+  "transcript_sections": [
+   "37\u00d7",
+   {
+    "start_byte": "int",
+    "end_byte": "int",
+    "label": "str(14)"
+   }
+  ],
+  "messages": [
+   "86\u00d7",
+   {
+    "number": "int",
+    "role": "str(4)",
+    "start_byte": "int",
+    "end_byte": "int",
+    "created_at_utc": "str(24)"
+   }
+  ],
+  "generated_title": "NoneType",
+  "summary": "NoneType",
+  "comments": [
+   "15\u00d7",
+   {
+    "message": "int",
+    "comments": "str(12767)"
+   }
+  ],
+  "participant_names": [
+   "1\u00d7",
+   "str(9)"
+  ]
+ }
+]

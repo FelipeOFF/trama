@@ -232,6 +232,21 @@ A revisão do #170 teve dois eixos, padrões e spec. As decisões abaixo fecham 
 | L123 `cancelled-only-for-native-children` | **Decisão do Felipe (30/11), no #190:** um turno que termina `Completed` depois do Stop é gravado `Cancelled` só nas filhas nativas, onde isso decide o status do relatório à mãe. Nas outras threads, a resposta completa vale como `Completed`. A referência não mostrou esse caso. |
 | L124 `stop-subthread-native-only` | **Decisão do Felipe (30/11), no #190, restringe a L102:** o `stop_subthread` para só descendentes nativos. O subagente do Claude Agent fica fora do alcance da tool, que recusa com uma mensagem clara. O Stop do #169 continua com a pessoa. |
 
+## Rodada 20: importar o histórico do Delta (#179)
+
+O spike rodou sobre uma cópia dos dados do Felipe, com o CLI do Delta 0.29.1 num sandbox (`docs/research/m6-delta-import-spike.md`). O precedente da referência é o `thread import conductor`: importa como threads gravadas, marca com a tag "Conductor", é incremental e imprime uma linha JSON por chat e uma de totais (`docs/research/m6-delta-import-research.md`, seção 4).
+
+| Id | Decisão |
+|---|---|
+| L125 `delta-images-from-blob-table` | **Decisão do Felipe (01/12), no #179:** o CLI não exporta os bytes das imagens, só o `oid`. O importador lê os PNGs da tabela `local_history_blobs` da cópia do banco, em modo somente leitura e aplicando o WAL. É a única leitura direta do banco do Delta. |
+| L126 `delta-model-mapping` | **Decisão do Felipe (01/12), no #179:** cada turno importado guarda o modelo original para exibição. Ao continuar, a thread usa o mesmo modelo se ele existir num provider do Trama; senão, o modelo padrão, e a pessoa troca pelo seletor. |
+| L127 `delta-acp-threads` | **Decisão do Felipe (01/12), no #179:** uma thread do Claude Agent entra como thread do Claude Agent, com o histórico visível. O próximo prompt abre uma sessão nova, e o Trama avisa que o agente não tem a memória da conversa antiga. |
+| L128 `delta-children-and-forks` | **Decisão do Felipe (01/12), no #179:** pelo `thread tree`, uma filha com `agent_spawned` vira subagente nativo da mãe (L101); as outras viram forks. |
+| L129 `delta-skip-empty-and-broken` | **Decisão do Felipe (01/12), no #179:** uma thread vazia, ou que o próprio Delta não carrega, fica de fora e aparece no relatório final com o motivo. |
+| L130 `delta-comments` | **Decisão do Felipe (01/12), no #179:** os comentários do Delta entram como comentários do Trama (#177), na mesma mensagem. |
+| L131 `delta-import-entry-points` | **Decisão do Felipe (01/12), no #179:** o comando é `trama import delta`. O item "Import from Delta…" no menu entra com os menus do M6b (#163). |
+| L132 `delta-import-isolation` | **Decisão do Felipe (01/12), no #179:** o importador repete o isolamento do spike. Ele copia os dados por clone, roda o CLI do Delta num sandbox sem escrita na pasta original (salvo `installation-locks/`) e sem rede externa, e recusa rodar com o Delta aberto. |
+
 ## Apêndice: as sete telas, descritas em detalhe
 
 Cópia de `docs/research/m6-screenshots.md`, incluída aqui a pedido do Felipe.

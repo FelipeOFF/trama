@@ -1,0 +1,428 @@
+{
+ "buffer": "str(419537)",
+ "messages": [
+  "53\u00d7",
+  {
+   "key": {
+    "$variant": "str(8)",
+    "$value": {
+     "buffer_id": {
+      "$variant": "str(7)",
+      "$value": "{2 keys}"
+     },
+     "fragment_id": {
+      "insertion_id": "{2 keys}",
+      "offset": "int"
+     },
+     "bias": {
+      "$variant": "str(4)"
+     }
+    },
+    "$resolved_offset": "int"
+   },
+   "value": {
+    "$variant": "str(4)",
+    "$value": {
+     "author_uuid": {
+      "$variant": "str(4)",
+      "$value": "str(32)"
+     },
+     "author_name": "str(9)",
+     "llm_token_voucher": "NoneType",
+     "owns_preceding_separator": "bool",
+     "enclosure": {
+      "storage_start": "{3 keys}",
+      "content_end": "{3 keys}"
+     },
+     "submitted_assistant_turn": {
+      "$variant": "str(8)",
+      "$value": "{3 keys}",
+      "$resolved_offset": "int"
+     },
+     "routed_submission": "NoneType",
+     "created_at": "int"
+    }
+   }
+  }
+ ],
+ "legacy_worktrees": [],
+ "token_usage": {
+  "input_tokens": "int",
+  "output_tokens": "int",
+  "cache_creation_input_tokens": "int",
+  "cache_read_input_tokens": "int",
+  "coverage": "NoneType"
+ },
+ "name": "str(24)",
+ "model_id": "NoneType",
+ "images": [],
+ "thinking_enabled": "bool",
+ "agent_actors": [
+  "2\u00d7",
+  {
+   "key": {
+    "$variant": "str(4)",
+    "$value": "str(32)"
+   },
+   "value": {
+    "model_id": "NoneType",
+    "model": {
+     "provider": "str(71)",
+     "model": "str(15)"
+    },
+    "identity": {
+     "$variant": "str(5)",
+     "$value": {
+      "model": "{2 keys}"
+     }
+    }
+   }
+  }
+ ],
+ "error_message": "NoneType",
+ "legacy_fast_mode": "bool",
+ "thinking_effort": "NoneType",
+ "reasoning_details": [],
+ "last_compaction_anchor": "NoneType",
+ "assistant_message_boundaries": [
+  "21\u00d7",
+  {
+   "key": {
+    "$variant": "str(8)",
+    "$value": {
+     "buffer_id": {
+      "$variant": "str(7)",
+      "$value": "{2 keys}"
+     },
+     "fragment_id": {
+      "insertion_id": "{2 keys}",
+      "offset": "int"
+     },
+     "bias": {
+      "$variant": "str(4)"
+     }
+    },
+    "$resolved_offset": "int"
+   },
+   "value": "NoneType"
+  }
+ ],
+ "legacy_thinking_settings_by_model": [],
+ "generation_state": {
+  "$variant": "str(9)",
+  "$value": {
+   "owner": {
+    "$variant": "str(4)",
+    "$value": "str(32)"
+   },
+   "assistant_turn": {
+    "$variant": "str(8)",
+    "$value": {
+     "buffer_id": {
+      "$variant": "str(7)",
+      "$value": "{2 keys}"
+     },
+     "fragment_id": {
+      "insertion_id": "{2 keys}",
+      "offset": "int"
+     },
+     "bias": {
+      "$variant": "str(4)"
+     }
+    },
+    "$resolved_offset": "int"
+   },
+   "insert_anchor": {
+    "$variant": "str(8)",
+    "$value": {
+     "buffer_id": {
+      "$variant": "str(7)",
+      "$value": "{2 keys}"
+     },
+     "fragment_id": {
+      "insertion_id": "{2 keys}",
+      "offset": "int"
+     },
+     "bias": {
+      "$variant": "str(5)"
+     }
+    },
+    "$resolved_offset": "int"
+   },
+   "round_start": "NoneType",
+   "epoch": "int",
+   "runner_binding_id": "NoneType",
+   "requested_by": {
+    "$variant": "str(4)",
+    "$value": "str(32)"
+   },
+   "attempt": "int"
+  }
+ },
+ "search_summary": {
+  "generated_title": "str(36)",
+  "summary": "str(672)",
+  "keywords": [
+   "20\u00d7",
+   "str(9)"
+  ],
+  "intents": [
+   "5\u00d7",
+   "str(55)"
+  ],
+  "source_version": [
+   "1\u00d7",
+   {
+    "timestamp": "int",
+    "actor_id": {
+     "$variant": "str(4)",
+     "$value": "str(32)"
+    }
+   }
+  ],
+  "source_version_was_current": "bool"
+ },
+ "model": {
+  "provider": "str(71)",
+  "model": "str(15)"
+ },
+ "thinking_settings_by_model": [
+  "2\u00d7",
+  {
+   "key": {
+    "provider": "str(71)",
+    "model": "str(26)"
+   },
+   "value": {
+    "enabled": "bool",
+    "effort": "NoneType"
+   }
+  }
+ ],
+ "legacy_worktree_refs": [],
+ "segment_worktree_versions": [
+  "51\u00d7",
+  {
+   "key": {
+    "$variant": "str(8)",
+    "$value": {
+     "buffer_id": {
+      "$variant": "str(7)",
+      "$value": "{2 keys}"
+     },
+     "fragment_id": {
+      "insertion_id": "{2 keys}",
+      "offset": "int"
+     },
+     "bias": {
+      "$variant": "str(4)"
+     }
+    },
+    "$resolved_offset": "int"
+   },
+   "value": [
+    "1\u00d7",
+    {
+     "field[0]": "str(32)",
+     "field[1]": {
+      "stub": "{4 keys}",
+      "repository_id": "str(42)",
+      "attachment_index": "int",
+      "remote_repository_id": "str(32)"
+     }
+    }
+   ]
+  }
+ ],
+ "artifact_files": [],
+ "external_changes_heads": [
+  "1\u00d7",
+  {
+   "key": {
+    "label": "str(32)",
+    "actor": {
+     "$variant": "str(4)",
+     "$value": "str(32)"
+    }
+   },
+   "value": {
+    "worktree_id": {
+     "timestamp": "int",
+     "actor_id": {
+      "$variant": "str(4)",
+      "$value": "str(32)"
+     }
+    },
+    "version": [
+     "1\u00d7",
+     {
+      "timestamp": "int",
+      "actor_id": "{2 keys}"
+     }
+    ],
+    "timeline_id": {
+     "timestamp": "int",
+     "actor_id": {
+      "$variant": "str(4)",
+      "$value": "str(32)"
+     }
+    }
+   }
+  }
+ ],
+ "generation_epoch": "int",
+ "legacy_revert_epoch": "int",
+ "legacy_revert_anchors": [],
+ "legacy_observed_revert_epochs": [],
+ "generation_progress": [
+  "8\u00d7",
+  {
+   "key": {
+    "assistant_turn": {
+     "$variant": "str(8)",
+     "$value": {
+      "buffer_id": "{2 keys}",
+      "fragment_id": "{2 keys}",
+      "bias": "{1 keys}"
+     },
+     "$resolved_offset": "int"
+    },
+    "owner": {
+     "$variant": "str(4)",
+     "$value": "str(32)"
+    },
+    "epoch": "int"
+   },
+   "value": {
+    "$variant": "str(8)"
+   }
+  }
+ ],
+ "segment_worktree_versions_at_insertion": [
+  "26\u00d7",
+  {
+   "key": {
+    "$variant": "str(8)",
+    "$value": {
+     "buffer_id": {
+      "$variant": "str(7)",
+      "$value": "{2 keys}"
+     },
+     "fragment_id": {
+      "insertion_id": "{2 keys}",
+      "offset": "int"
+     },
+     "bias": {
+      "$variant": "str(5)"
+     }
+    },
+    "$resolved_offset": "int"
+   },
+   "value": [
+    "1\u00d7",
+    {
+     "field[0]": "str(32)",
+     "field[1]": {
+      "stub": "{4 keys}",
+      "repository_id": "str(42)",
+      "attachment_index": "int",
+      "remote_repository_id": "str(32)"
+     }
+    }
+   ]
+  }
+ ],
+ "comment_set": {
+  "buffer": "str(8)",
+  "comments": [],
+  "in_progress": []
+ },
+ "comment_deliveries": [],
+ "redactions": [],
+ "cloud_runner_provisioned": "bool",
+ "skills": [
+  "1\u00d7",
+  {
+   "key": {
+    "$variant": "str(8)",
+    "$value": {
+     "buffer_id": {
+      "$variant": "str(7)",
+      "$value": "{2 keys}"
+     },
+     "fragment_id": {
+      "insertion_id": "{2 keys}",
+      "offset": "int"
+     },
+     "bias": {
+      "$variant": "str(4)"
+     }
+    },
+    "$resolved_offset": "int"
+   },
+   "value": {
+    "name": "str(7)",
+    "description": "str(428)",
+    "source": {
+     "$variant": "str(6)",
+     "$value": {
+      "path": "str(33)"
+     }
+    },
+    "content": "str(3176)",
+    "user_invocable": "bool",
+    "disable_model_invocation": "bool",
+    "action": "NoneType",
+    "frontmatter": "str(464)"
+   }
+  }
+ ],
+ "worktree_attachments": [
+  "1\u00d7",
+  {
+   "key": "str(32)",
+   "value": {
+    "attachment_index": "int",
+    "state": {
+     "$variant": "str(8)",
+     "$value": {
+      "repository_id": "str(42)",
+      "stub": "{4 keys}",
+      "remote_repository_id": "str(32)",
+      "creation_source": "NoneType"
+     }
+    }
+   }
+  }
+ ],
+ "agent_comment_replies": [],
+ "attached_subagents": {
+  "timeline_entries": [],
+  "pending_completion_merges": [],
+  "pending_agent_message_ids": []
+ },
+ "welcome_tutorial_stage": "NoneType",
+ "turn_summaries": [
+  "4\u00d7",
+  {
+   "key": {
+    "$variant": "str(8)",
+    "$value": {
+     "buffer_id": {
+      "$variant": "str(7)",
+      "$value": "{2 keys}"
+     },
+     "fragment_id": {
+      "insertion_id": "{2 keys}",
+      "offset": "int"
+     },
+     "bias": {
+      "$variant": "str(4)"
+     }
+    },
+    "$resolved_offset": "int"
+   },
+   "value": "str(260)"
+  }
+ ]
+}

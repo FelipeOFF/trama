@@ -1,0 +1,33 @@
+[
+ "1\u00d7",
+ {
+  "id": "str(60)",
+  "name": "str(24)",
+  "buffer": "str(419537)",
+  "transcript_sections": [
+   "8\u00d7",
+   {
+    "start_byte": "int",
+    "end_byte": "int",
+    "label": "str(14)"
+   }
+  ],
+  "messages": [
+   "15\u00d7",
+   {
+    "number": "int",
+    "role": "str(4)",
+    "start_byte": "int",
+    "end_byte": "int",
+    "created_at_utc": "str(24)"
+   }
+  ],
+  "generated_title": "str(36)",
+  "summary": "str(672)",
+  "comments": [],
+  "participant_names": [
+   "1\u00d7",
+   "str(9)"
+  ]
+ }
+]

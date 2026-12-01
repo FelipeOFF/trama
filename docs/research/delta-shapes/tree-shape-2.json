@@ -1,0 +1,18 @@
+{
+ "root_id": "str(60)",
+ "root_name": "str(17)",
+ "current_id": "NoneType",
+ "threads": [
+  "7\u00d7",
+  {
+   "id": "str(60)",
+   "parent_id": "str(60)",
+   "name": "str(29)",
+   "kind": "str(5)",
+   "archived": "bool",
+   "agent_spawned": "bool",
+   "current": "bool"
+  }
+ ],
+ "next_cursor": "NoneType"
+}
