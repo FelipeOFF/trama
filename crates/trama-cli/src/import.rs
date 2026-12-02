@@ -1,5 +1,5 @@
-//! O `trama import delta`: grava no Trama as threads do motor do Delta (#192), ou, com
-//! `--dry-run`, só mostra a prévia, sem gravar nada (#191).
+//! O `trama import delta`: grava no Trama as threads do Delta, do motor dele (#192) e dos agentes
+//! ACP (#194), ou, com `--dry-run`, só mostra a prévia, sem gravar nada (#191).
 //!
 //! A cópia, o sandbox, a leitura e a gravação ficam no `trama_runtime::delta_import`; o CLI lê as
 //! settings da instância, abre o workspace do diretório atual, onde as threads novas entram, e
@@ -10,8 +10,8 @@ use std::io::{self, Write};
 
 use trama_runtime::delta_import::formats::Harness;
 use trama_runtime::delta_import::{
-    self, DeltaImportError, DeltaImportSettings, Export, ImportReport, ImportStatus, LEFT_OUT,
-    Outcome, Report, ReportEntry, TAG, Target, ThreadPreview,
+    self, AgentMap, DeltaImportError, DeltaImportSettings, Export, ImportReport, ImportStatus,
+    LEFT_OUT, Outcome, Report, ReportEntry, TAG, Target, ThreadPreview,
 };
 use trama_runtime::{CancellationToken, Instance, Runtime, RuntimeError};
 
@@ -70,22 +70,25 @@ async fn delta(args: DeltaImportArgs) -> u8 {
 }
 
 async fn import(args: DeltaImportArgs, cancel: &CancellationToken) -> Result<String, ImportError> {
-    let exported = read(cancel).await?;
+    let (exported, agents) = read(cancel).await?;
     if cancel.is_cancelled() {
         return Err(DeltaImportError::Cancelled.into());
     }
     if args.dry_run {
-        return Ok(preview(&Report::of(&exported), args.json));
+        return Ok(preview(&Report::with_agents(&exported, &agents), args.json));
     }
     write(&exported, args.json, cancel).await
 }
 
-/// Lê as threads de uma cópia dos dados do Delta, com as settings da instância.
-async fn read(cancel: &CancellationToken) -> Result<Export, ImportError> {
+/// Lê as threads de uma cópia dos dados do Delta, com as settings da instância, e os agentes ACP
+/// que elas declaram, para a prévia.
+async fn read(cancel: &CancellationToken) -> Result<(Export, AgentMap), ImportError> {
     let reading = cancel.clone();
     tokio::task::spawn_blocking(move || {
-        let settings = DeltaImportSettings::load(&Instance::from_env()?)?;
-        Ok::<_, ImportError>(delta_import::read_copy(&settings, &reading)?)
+        let instance = Instance::from_env()?;
+        let settings = DeltaImportSettings::load(&instance)?;
+        let agents = AgentMap::load(&instance)?;
+        Ok::<_, ImportError>((delta_import::read_copy(&settings, &reading)?, agents))
     })
     .await
     .map_err(|error| ImportError::Task(error.to_string()))?
@@ -172,6 +175,9 @@ fn imported(report: &ImportReport, root: &std::path::Path) -> String {
                 ImportStatus::Skipped(skipped) => skipped.describe(),
             };
             let _ = writeln!(out, "    {detail}");
+            if let Some(agent) = &entry.agent {
+                let _ = writeln!(out, "    {}", agent.describe());
+            }
             if !entry.left_out.is_empty() {
                 let _ = writeln!(out, "    fica de fora: {}", entry.left_out.describe());
             }
@@ -218,6 +224,9 @@ fn preview(report: &Report, json: bool) -> String {
     for entry in &report.entries {
         if let Outcome::Import(preview) = &entry.outcome {
             let _ = writeln!(out, "  {}\n    {}", heading(entry), details(preview));
+            if let Some(agent) = &preview.agent {
+                let _ = writeln!(out, "    {}", agent.describe());
+            }
             if !preview.left_out.is_empty() {
                 let _ = writeln!(out, "    fica de fora: {}", preview.left_out.describe());
             }

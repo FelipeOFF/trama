@@ -1916,6 +1916,9 @@ fn refusal(db: &Db, id: ThreadId) -> Result<Option<RuntimeError>, DbError> {
     if thread.archived {
         return Ok(Some(RuntimeError::ThreadArchived { thread: id }));
     }
+    if let Some(reason) = db.imported_read_only(id)? {
+        return Ok(Some(RuntimeError::ImportedReadOnly { thread: id, reason }));
+    }
     if db.native_child(id)?.is_some_and(|child| !child.shared)
         && !db.isolation(id)?.is_some_and(|copy| copy.is_live())
     {

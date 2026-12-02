@@ -106,6 +106,9 @@ pub enum RuntimeError {
         /// as the confirmation.
         seal: crate::isolation::UnmergedSeal,
     },
+    /// A thread importada de outro app não continua no Trama (#194), com o motivo dela.
+    #[error("a thread {thread} é somente leitura: {reason}")]
+    ImportedReadOnly { thread: ThreadId, reason: String },
     /// A thread está arquivada e não aceita prompt até ser desarquivada (D10).
     #[error("a thread {thread} está arquivada e não aceita prompt até ser desarquivada")]
     ThreadArchived { thread: ThreadId },

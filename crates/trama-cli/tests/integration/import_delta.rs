@@ -142,7 +142,7 @@ async fn the_import_writes_the_delta_threads_into_the_current_workspace() {
     let shown = stdout(&run);
     assert!(
         shown.starts_with(&format!(
-            "Importação do Delta: 2 importadas, 0 atualizadas, 0 sem mudança e 4 puladas.\n\
+            "Importação do Delta: 3 importadas, 0 atualizadas, 0 sem mudança e 3 puladas.\n\
              As threads novas entraram no workspace de {}, com a tag \"Delta\".\n\
              \n\
              Importadas:\n\
@@ -151,17 +151,19 @@ async fn the_import_writes_the_delta_threads_into_the_current_workspace() {
         )),
         "{shown}"
     );
-    assert!(
-        shown.contains(
-            "  th-child  (sem título)\n    thread do agente ACP claude-acp: a importação dela vem \
-             no #194\n"
-        ),
+    let child = shown.split_once("  th-child  Thread\n").unwrap().1;
+    let child: Vec<&str> = child.lines().take(3).collect();
+    assert!(child[0].contains(" no Trama: 2 turnos novos, "), "{shown}");
+    assert_eq!(
+        child[1..],
+        [
+            "    agente ACP claude-acp do Delta: continua no Claude Agent, numa sessão nova",
+            "    fica de fora: a ligação de subagente com th-root, no #195",
+        ],
         "{shown}"
     );
     assert!(
-        shown.contains(
-            "fica de fora: 2 imagem(ns) indisponíveis, de tipo sem suporte ou fora das mensagens da pessoa"
-        ),
+        shown.contains("fica de fora: 2 imagem(ns) sem os bytes na cópia do banco"),
         "{shown}"
     );
     assert!(
@@ -180,7 +182,7 @@ async fn the_import_writes_the_delta_threads_into_the_current_workspace() {
     let threads = db.thread_tags().unwrap();
     assert_eq!(threads.tags.len(), 1);
     assert_eq!(threads.tags[0].name, "Delta");
-    assert_eq!(threads.applied.len(), 2);
+    assert_eq!(threads.applied.len(), 3);
 
     let again = delta.import(&["--json"]).await;
 
@@ -192,9 +194,10 @@ async fn the_import_writes_the_delta_threads_into_the_current_workspace() {
     assert_eq!(lines.len(), 7);
     assert_eq!(lines[0]["thread"], "th-root");
     assert_eq!(lines[0]["status"], "unchanged");
-    assert_eq!(lines[1]["reason"], "acp");
-    assert_eq!(lines[6]["totals"]["unchanged"], 2);
-    assert_eq!(lines[6]["totals"]["skipped"], 4);
+    assert_eq!(lines[1]["status"], "unchanged");
+    assert_eq!(lines[1]["acp"]["trama_agent"], "claude-agent");
+    assert_eq!(lines[6]["totals"]["unchanged"], 3);
+    assert_eq!(lines[6]["totals"]["skipped"], 3);
     assert_eq!(lines[6]["dry_run"], false);
     assert_eq!(delta.cli.db().thread_tags().unwrap().tags.len(), 1);
 }
@@ -216,17 +219,19 @@ async fn the_dry_run_prints_what_enters_and_what_stays_out() {
         format!("{summary}{tail}"),
         "Prévia da importação do Delta: nada foi gravado no Trama.\n\
          \n\
-         Entraria no Trama: 2 threads, com 3 mensagens.\n\
+         Entraria no Trama: 3 threads, com 5 mensagens.\n\
          \x20 th-root  Raiz\n\
          \x20   2 mensagens · Delta · custom-kimi/kimi-for-coding\n\
-         \x20   fica de fora: 2 imagem(ns) indisponíveis, de tipo sem suporte ou fora das mensagens da pessoa, 1 comentário(s) de arquivo, sem trecho no transcript ou não entregues\n\
+         \x20   fica de fora: 2 imagem(ns) sem os bytes na cópia do banco, 1 comentário(s) de arquivo, sem trecho no transcript ou não entregues\n\
+         \x20 th-child  (sem título)\n\
+         \x20   2 mensagens · ACP claude-acp · subagente de th-root\n\
+         \x20   agente ACP claude-acp do Delta: continua no Claude Agent, numa sessão nova\n\
+         \x20   fica de fora: a ligação de subagente com th-root, no #195\n\
          \x20 th-fork  Fork (arquivada)\n\
          \x20   1 mensagem · Delta · fork de th-root\n\
          \x20   fica de fora: a ligação de fork com th-root, no #195\n\
          \n\
-         Fica de fora: 4 threads.\n\
-         \x20 th-child  (sem título)\n\
-         \x20   thread do agente ACP claude-acp: a importação dela vem no #194\n\
+         Fica de fora: 3 threads.\n\
          \x20 th-empty  Vazia\n\
          \x20   thread vazia, sem mensagens\n\
          \x20 th-broken  Quebrada\n\
@@ -264,10 +269,11 @@ async fn the_json_has_one_line_per_thread_and_one_with_the_totals() {
     assert_eq!(lines[0]["thread"], "th-root");
     assert_eq!(lines[0]["status"], "import");
     assert_eq!(lines[0]["images"], 0);
-    assert_eq!(lines[0]["left_out"]["images"], 2);
+    assert_eq!(lines[0]["left_out"]["images"]["missing"], 2);
+    assert_eq!(lines[1]["acp"]["trama_agent"], "claude-agent");
     assert_eq!(lines[4]["reason"], "unloadable");
-    assert_eq!(lines[6]["totals"]["import"], 2);
-    assert_eq!(lines[6]["totals"]["skip"], 4);
+    assert_eq!(lines[6]["totals"]["import"], 3);
+    assert_eq!(lines[6]["totals"]["skip"], 3);
     assert!(lines[6]["images_error"].is_string());
     assert_eq!(lines[6]["dry_run"], true);
 }
@@ -418,7 +424,7 @@ async fn the_import_reads_the_images_from_the_copy_through_the_wal() {
     assert_eq!(lines[0]["thread"], "th-root");
     assert_eq!(lines[0]["status"], "imported");
     assert_eq!(lines[0]["images"], 1);
-    assert_eq!(lines[0]["left_out"]["images"], 1);
+    assert_eq!(lines[0]["left_out"]["images"]["missing"], 1);
     let totals = &lines.last().unwrap();
     assert_eq!(totals["totals"]["images"], 1);
     assert_eq!(totals["images_error"], Value::Null);

@@ -1,4 +1,4 @@
-//! Uma thread do motor do Delta como uma thread do Trama (#192).
+//! Uma thread do Delta como uma thread do Trama (#192), do motor dele ou de um agente ACP (#194).
 //!
 //! Os segmentos do `thread data`, na ordem do `buffer`, viram os turnos, com a mensagem da pessoa
 //! e o conteúdo externo do agente montado pelos mesmos eventos de um agente ACP
@@ -20,6 +20,7 @@ use serde_json::Value;
 use trama_core::comment::{reply_omissions, without_replies};
 use trama_core::external::{
     self, ExternalContent, ExternalEvent, MessageKind, Patch, ToolCallPatch, ToolCallStatus,
+    ToolKind,
 };
 use trama_core::{ContentBlock, ImageBlock, ModelRef, Role, StopReason, Timestamp, TurnState};
 use trama_db::{ImportedAddition, ImportedSegment, ImportedTurn};
@@ -42,9 +43,83 @@ pub struct Converted {
     pub additions: Vec<ImportedAddition>,
     /// Os bytes de cada imagem que entra, para os assets da thread.
     pub assets: Vec<(ImageBlock, Vec<u8>)>,
-    /// As imagens e os comentários que ficam de fora.
-    pub images_left: usize,
+    /// As imagens que ficam de fora, pelo motivo, e os comentários que ficam de fora.
+    pub images_left: ImagesLeft,
     pub comments_left: usize,
+}
+
+/// As imagens de uma thread que ficam de fora, pelo motivo (#194).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ImagesLeft {
+    /// Sem os bytes na tabela `local_history_blobs` da cópia do banco (L125).
+    pub missing: usize,
+    /// De um tipo que o Trama não guarda como imagem.
+    pub unsupported: usize,
+    /// Citadas fora de uma mensagem da pessoa: quantas em cada variante de segmento do Delta.
+    pub outside: BTreeMap<String, usize>,
+    /// Sem referência no transcript.
+    pub unreferenced: usize,
+    /// As que o Trama não conseguiu gravar como asset da thread.
+    pub unwritten: usize,
+}
+
+impl ImagesLeft {
+    /// Quantas ficam de fora.
+    pub fn total(&self) -> usize {
+        self.missing
+            + self.unsupported
+            + self.outside.values().sum::<usize>()
+            + self.unreferenced
+            + self.unwritten
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.total() == 0
+    }
+
+    /// Soma as de `other`.
+    pub fn add(&mut self, other: &Self) {
+        self.missing += other.missing;
+        self.unsupported += other.unsupported;
+        for (variant, count) in &other.outside {
+            *self.outside.entry(variant.clone()).or_insert(0) += count;
+        }
+        self.unreferenced += other.unreferenced;
+        self.unwritten += other.unwritten;
+    }
+
+    /// Cada motivo numa frase para a pessoa.
+    pub fn describe(&self) -> Vec<String> {
+        let mut parts = Vec::new();
+        let mut push = |count: usize, why: String| {
+            if count > 0 {
+                parts.push(format!("{count} imagem(ns) {why}"));
+            }
+        };
+        push(self.missing, "sem os bytes na cópia do banco".to_owned());
+        push(self.unsupported, "de tipo sem suporte".to_owned());
+        for (variant, count) in &self.outside {
+            push(
+                *count,
+                format!("citada(s) fora de uma mensagem da pessoa, num segmento {variant}"),
+            );
+        }
+        push(self.unreferenced, "sem referência no transcript".to_owned());
+        push(self.unwritten, "que o Trama não gravou".to_owned());
+        parts
+    }
+
+    /// Os motivos em JSON.
+    pub fn json(&self) -> Value {
+        serde_json::json!({
+            "total": self.total(),
+            "missing": self.missing,
+            "unsupported": self.unsupported,
+            "outside_user_message": self.outside,
+            "unreferenced": self.unreferenced,
+            "unwritten": self.unwritten,
+        })
+    }
 }
 
 /// O texto que um segmento pôs na mensagem e onde ele começa no `buffer`.
@@ -107,12 +182,14 @@ fn images(
     converted: &mut Converted,
 ) {
     for (url, oid) in data.image_blobs() {
-        let block = blobs.get(&oid).and_then(|bytes| {
-            let block = crate::assets::image_block(bytes, crate::assets::image_type(bytes)?)?;
-            Some((block, bytes))
-        });
-        let Some((image, bytes)) = block else {
-            converted.images_left += 1;
+        let Some(bytes) = blobs.get(&oid) else {
+            converted.images_left.missing += 1;
+            continue;
+        };
+        let block = crate::assets::image_type(bytes)
+            .and_then(|kind| crate::assets::image_block(bytes, kind));
+        let Some(image) = block else {
+            converted.images_left.unsupported += 1;
             continue;
         };
         let previous = converted.additions.len();
@@ -132,11 +209,32 @@ fn images(
             }
         }
         if previous == converted.additions.len() {
-            converted.images_left += 1;
+            match reference_variant(data, &url) {
+                Some(variant) => {
+                    *converted.images_left.outside.entry(variant).or_insert(0) += 1;
+                }
+                None => converted.images_left.unreferenced += 1,
+            }
         } else {
             converted.assets.push((image, bytes.clone()));
         }
     }
+}
+
+/// A variante do segmento em cujo texto o `buffer` cita a imagem fora de uma mensagem da pessoa:
+/// o segmento cuja faixa tem a citação, ou `AssistantTurn` no texto do agente entre os segmentos.
+/// `None` quando o `buffer` não cita a imagem.
+fn reference_variant(data: &ThreadData, url: &str) -> Option<String> {
+    let at = data.buffer.find(url)? as u64;
+    let variant = data
+        .messages
+        .iter()
+        .find(|segment| {
+            let start = segment.value.start().or(segment.key.resolved_offset);
+            matches!((start, segment.value.end()), (Some(start), Some(end)) if start <= at && at < end)
+        })
+        .map_or("AssistantTurn", |segment| segment.value.variant());
+    Some(variant.to_owned())
 }
 
 /// A referência markdown `![…](url)` à imagem no texto.
@@ -461,6 +559,12 @@ fn tool_call(key: String, tool: &ToolUseSegment) -> Vec<ContentBlock> {
         patch.name = Patch::Set(tool.name.clone());
         patch.title = Patch::Set(tool.name.clone());
     }
+    if let Some(title) = tool.acp_title() {
+        patch.title = Patch::Set(title.to_owned());
+    }
+    if let Some(kind) = tool.acp_kind() {
+        patch.kind = Patch::Set(tool_kind(kind));
+    }
     patch.status = Patch::Set(match tool.status.as_ref().map(|tag| tag.0.as_str()) {
         Some("Succeeded") => ToolCallStatus::Completed,
         Some("Failed") => ToolCallStatus::Failed,
@@ -475,4 +579,20 @@ fn tool_call(key: String, tool: &ToolUseSegment) -> Vec<ContentBlock> {
         patch.raw_output = Patch::Set(Value::String(output.clone()));
     }
     blocks(ExternalEvent::ToolCall(patch))
+}
+
+/// O tipo ACP de uma tool call, pelo nome da variante do Delta ou do fio do ACP.
+fn tool_kind(kind: &str) -> ToolKind {
+    match kind.to_ascii_lowercase().replace('_', "").as_str() {
+        "read" => ToolKind::Read,
+        "edit" => ToolKind::Edit,
+        "delete" => ToolKind::Delete,
+        "move" => ToolKind::Move,
+        "search" => ToolKind::Search,
+        "execute" => ToolKind::Execute,
+        "think" => ToolKind::Think,
+        "fetch" => ToolKind::Fetch,
+        "switchmode" => ToolKind::SwitchMode,
+        _ => ToolKind::Other,
+    }
 }

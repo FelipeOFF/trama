@@ -271,6 +271,44 @@ impl Transcript {
         )
     }
 
+    /// Uma tool call de um agente ACP, com o `state` (`ExternalToolCallStateStub`) do retrato
+    /// `ToolUse` de `docs/research/delta-shapes/message-variants.json`: o título e o tipo que o
+    /// agente deu, o status e as seções.
+    pub fn acp_tool(&mut self, id: &str, title: &str, kind: &str, output: &str) -> &mut Self {
+        let key = self.anchor();
+        let layout = self.layout();
+        self.segment(
+            key,
+            "ToolUse",
+            json!({
+                "id": id,
+                "name": "Read",
+                "input": "{\"file_path\":\"src/main.rs\"}",
+                "layout": layout,
+                "status": {"$variant": "Succeeded"},
+                "thought_signature": null,
+                "state": {
+                    "$type": "ExternalToolCallStateStub",
+                    "$value": {
+                        "name": title,
+                        "kind": {"$variant": kind},
+                        "status": {"$variant": "Completed"},
+                        "sections": [{"$variant": "Content", "$value": {"text": output}}],
+                        "locations": [],
+                        "terminals": [],
+                        "outlives_turn": false,
+                        "background": {"$variant": "Foreground"},
+                        "stop_requested": false
+                    }
+                },
+                "executed_by": {"$variant": "Actor", "$value": "ag-acp"},
+                "output": output,
+                "invalid_json_diagnostic": null,
+                "input_status": {"$variant": "Complete"}
+            }),
+        )
+    }
+
     /// Um segmento de uma variante que o import ainda não traz, com o texto dentro da faixa dele.
     pub fn unsupported(&mut self, variant: &str, text: &str) -> &mut Self {
         let key = self.anchor();
@@ -289,6 +327,26 @@ impl Transcript {
     pub fn data(&self, extra: &Value) -> Value {
         thread_data(&self.buffer, &self.segments, extra)
     }
+}
+
+/// Os campos do `thread data` de uma thread do agente ACP `agent_id`: o `harness_selection` e o
+/// ator com a identidade do agente, com o modelo da sessão dele quando há um.
+pub fn acp_fields(agent_id: &str, model: Option<&str>) -> Value {
+    json!({
+        "harness_selection": {"$variant": "Acp", "$value": {"agent_id": agent_id}},
+        "model": {"provider": "custom-kimi", "model": "kimi-for-coding"},
+        "agent_actors": [{
+            "key": {"$variant": "Actor", "$value": "ag-acp"},
+            "value": {
+                "model_id": null,
+                "model": {"provider": "custom-kimi", "model": "kimi-for-coding"},
+                "identity": {"$variant": "Acp", "$value": {
+                    "agent_id": agent_id, "name": "Agente", "version": null,
+                    "model": model, "icon_url": null
+                }}
+            }
+        }]
+    })
 }
 
 /// O `thread data` de uma thread com conteúdo, com os campos dos retratos que o import não lê.

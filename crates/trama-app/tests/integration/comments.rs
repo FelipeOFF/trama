@@ -678,6 +678,7 @@ fn imported_with_comment(env: &Env, checkout: trama_core::CheckoutId) -> ThreadI
         created_at: Timestamp::from_millis(1_000),
         metadata: None,
         tag: None,
+        read_only: None,
         turns: vec![
             turn(
                 vec![

@@ -233,6 +233,17 @@ impl ThreadData {
             .unwrap_or(Harness::Delta)
     }
 
+    /// O modelo que o Delta guardou da sessão do agente ACP, na identidade de um ator.
+    pub fn acp_model(&self) -> Option<String> {
+        self.agent_actors
+            .iter()
+            .filter_map(|actor| actor.value.identity.as_ref())
+            .find_map(|identity| match tagged(identity) {
+                ("Acp", content) => content.get("model").and_then(model_name),
+                _ => None,
+            })
+    }
+
     /// O modelo da thread e, sem ele, o do primeiro ator que diz um.
     pub fn model(&self) -> Option<ModelRef> {
         self.model.clone().or_else(|| {
@@ -367,23 +378,40 @@ pub enum Harness {
     Acp { agent_id: Option<String> },
 }
 
+/// O nome e o conteúdo de uma variante do Delta: `"Nome"`, `{"$variant": "Nome", "$value": ...}`
+/// ou `{"Nome": ...}`.
+fn tagged(value: &Value) -> (&str, &Value) {
+    match value {
+        Value::String(name) => (name.as_str(), &Value::Null),
+        Value::Object(object) => match object.get("$variant").and_then(Value::as_str) {
+            Some(name) => (name, object.get("$value").unwrap_or(&Value::Null)),
+            None => object
+                .iter()
+                .next()
+                .map_or(("", &Value::Null), |(name, content)| {
+                    (name.as_str(), content)
+                }),
+        },
+        _ => ("", &Value::Null),
+    }
+}
+
+/// O nome de um modelo: o texto, ou o `model` ou `id` de um objeto.
+fn model_name(value: &Value) -> Option<String> {
+    match value {
+        Value::String(name) => Some(name.trim().to_owned()).filter(|name| !name.is_empty()),
+        Value::Object(object) => ["model", "id", "$value"]
+            .into_iter()
+            .find_map(|field| object.get(field).and_then(model_name)),
+        _ => None,
+    }
+}
+
 impl Harness {
     /// O agente de uma escolha do Delta: `"Delta"`, `{"$variant": "Acp", "$value": {...}}` ou
     /// `{"Acp": {...}}`.
     fn from_selection(selection: &Value) -> Self {
-        let (name, content) = match selection {
-            Value::String(name) => (name.as_str(), &Value::Null),
-            Value::Object(object) => match object.get("$variant").and_then(Value::as_str) {
-                Some(name) => (name, object.get("$value").unwrap_or(&Value::Null)),
-                None => object
-                    .iter()
-                    .next()
-                    .map_or(("", &Value::Null), |(name, content)| {
-                        (name.as_str(), content)
-                    }),
-            },
-            _ => ("", &Value::Null),
-        };
+        let (name, content) = tagged(selection);
         if name == "Acp" {
             let agent_id = content
                 .get("agent_id")
@@ -662,13 +690,38 @@ pub struct ToolUseSegment {
     pub status: Option<Tag>,
     #[serde(default)]
     pub thought_signature: Option<String>,
-    /// O `ExternalToolCallStateStub` de uma thread ACP.
+    /// O `ExternalToolCallStateStub` de uma thread ACP: o título e o tipo que o agente deu.
     #[serde(default)]
     pub state: Option<Value>,
     /// As faixas que a tool reserva no `buffer`, só com espaço: o nome, o input e a saída ficam
     /// nos campos.
     #[serde(default)]
     pub layout: Option<Value>,
+}
+
+impl ToolUseSegment {
+    /// O título que o agente ACP deu à tool call, no `state`.
+    pub fn acp_title(&self) -> Option<&str> {
+        self.acp_state()?
+            .get("name")?
+            .as_str()
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+    }
+
+    /// O tipo ACP da tool call (`Read`, `Edit`, `Execute`…), no `state`.
+    pub fn acp_kind(&self) -> Option<&str> {
+        let (kind, _) = tagged(self.acp_state()?.get("kind")?);
+        (!kind.is_empty()).then_some(kind)
+    }
+
+    fn acp_state(&self) -> Option<&Value> {
+        let state = self.state.as_ref()?;
+        state
+            .get("$value")
+            .or(Some(state))
+            .filter(|state| state.is_object())
+    }
 }
 
 /// Uma mensagem entre agentes (`Completion` ou `Direct`).

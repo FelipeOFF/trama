@@ -1,5 +1,6 @@
 //! A importação do histórico do Delta (#179): a exportação isolada e a prévia
-//! (`trama import delta --dry-run`, #191) e a gravação das threads do motor do Delta (#192).
+//! (`trama import delta --dry-run`, #191) e a gravação das threads do motor do Delta (#192) e dos
+//! agentes ACP (#194).
 //!
 //! O isolamento repete o spike (L132, `docs/research/m6-delta-import-spike.md`):
 //!
@@ -12,9 +13,11 @@
 //!    thread ([`export`]) e monta o relatório ([`Report`], L129).
 //!
 //! O CLI do Delta fica atrás do [`DeltaCli`], que os testes trocam por um falso. A gravação no
-//! Trama (#192) converte cada thread do motor do Delta ([`convert`]) e a grava pelo runtime
-//! ([`import()`]), com o relatório dela ([`ImportReport`]).
+//! Trama (#192) converte cada thread ([`convert`]) e a grava pelo runtime ([`import()`]), com o
+//! relatório dela ([`ImportReport`]). Uma thread de agente ACP (#194) continua no agente do Trama
+//! equivalente, numa sessão nova, ou entra somente leitura ([`agents`]).
 
+pub mod agents;
 mod anchors;
 mod comments;
 pub mod convert;
@@ -28,10 +31,12 @@ mod sandbox;
 use std::io;
 use std::path::{Path, PathBuf};
 
+pub use agents::{AcpAgent, AgentMap, NOTICE_KEY, TramaAgent};
+pub use convert::ImagesLeft;
 pub use copy::{ACCOUNT_FILES, DATABASE, ROOT_FILES, StagedCopy};
 pub use import::{
-    ImportEntry, ImportReport, ImportStatus, ImportTotals, LeftOutOfThread, Planned, SOURCE,
-    Skipped, TAG, TAG_COLOR, Target, import, plan,
+    Context, ImportEntry, ImportReport, ImportStatus, ImportTotals, LeftOutOfThread, Planned,
+    SOURCE, Skipped, TAG, TAG_COLOR, Target, import, plan,
 };
 pub use processes::{ProcessInfo, open_on, running_processes, serving};
 pub use report::{

@@ -46,6 +46,9 @@ pub struct ImportedThread {
     pub turns: Vec<ImportedTurn>,
     /// The images and the comments that join the messages of the segments, in order.
     pub additions: Vec<ImportedAddition>,
+    /// Why a new thread cannot be continued in the Trama, such as the thread of an agent the Trama
+    /// does not run (#194): the thread refuses every prompt with it. `None` for the others.
+    pub read_only: Option<String>,
 }
 
 /// What joins the message of an imported segment, under its own stable key, which shares the
@@ -271,6 +274,20 @@ impl Db {
         })
     }
 
+    /// Why the imported thread cannot be continued, if it is read-only (#194).
+    pub fn imported_read_only(&self, thread: ThreadId) -> Result<Option<String>, DbError> {
+        self.read(|tx| {
+            Ok(tx
+                .query_row(
+                    "SELECT read_only FROM imported_threads WHERE thread_id = ?1",
+                    [thread.as_bytes()],
+                    |row| row.get::<_, Option<String>>(0),
+                )
+                .optional()?
+                .flatten())
+        })
+    }
+
     /// The thread imported from `source` with the id `source_id` there, if there is one.
     pub fn imported_thread(
         &self,
@@ -295,7 +312,8 @@ fn find(tx: &Transaction<'_>, source: &str, source_id: &str) -> Result<Option<Th
         .transpose()?)
 }
 
-/// Creates the thread with its title, archive, metadata and tag, and keeps where it came from.
+/// Creates the thread with its title, archive, metadata and tag, and keeps where it came from and
+/// why it is read-only, when it is.
 fn create(
     tx: &Transaction<'_>,
     thread: &ImportedThread,
@@ -324,13 +342,17 @@ fn create(
     }
     crate::compaction_modes::store_automatic_default(tx, id, None)?;
     tx.execute(
-        "INSERT INTO imported_threads (thread_id, source, source_id, imported_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?4)",
+        "INSERT INTO imported_threads (thread_id, source, source_id, imported_at, updated_at,
+         read_only) VALUES (?1, ?2, ?3, ?4, ?4, ?5)",
         params![
             id.as_bytes(),
             thread.source,
             thread.source_id,
-            now.as_millis()
+            now.as_millis(),
+            thread
+                .read_only
+                .as_deref()
+                .filter(|reason| !reason.is_empty()),
         ],
     )?;
     if let Some(metadata) = &thread.metadata {

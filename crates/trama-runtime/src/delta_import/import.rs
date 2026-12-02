@@ -1,4 +1,5 @@
-//! A gravação das threads do motor do Delta no Trama (#192) e o relatório dela.
+//! A gravação das threads do Delta no Trama, do motor dele (#192) e dos agentes ACP (#194), e o
+//! relatório dela.
 //!
 //! Cada thread lida vira uma thread do Trama no checkout de destino, marcada com a tag "Delta",
 //! como a referência marca com "Conductor" as threads do `thread import conductor`. A thread
@@ -16,7 +17,8 @@ use serde_json::{Value, json};
 use trama_core::{CheckoutId, ImageBlock, TagColor, ThreadId, ThreadMetadata, Timestamp};
 use trama_db::{ImportOutcome, Imported, ImportedThread};
 
-use super::convert::{self, Converted};
+use super::agents::{self, AcpAgent, AgentMap};
+use super::convert::{self, Converted, ImagesLeft};
 use super::formats::ListedThread;
 use super::report::{parent_of, parents};
 use super::{DeltaImportError, Export, ExportedThread, LEFT_OUT, SkipReason, ThreadContent};
@@ -54,6 +56,8 @@ pub struct ImportEntry {
     pub status: ImportStatus,
     /// O que a thread tem e ainda não entra.
     pub left_out: LeftOutOfThread,
+    /// O agente do Trama de uma thread de agente ACP, ou por que ela entra somente leitura.
+    pub agent: Option<AcpAgent>,
 }
 
 /// O que aconteceu com a thread.
@@ -101,9 +105,8 @@ impl Skipped {
 pub struct LeftOutOfThread {
     /// Os segmentos de cada variante sem suporte ainda.
     pub segments: BTreeMap<String, usize>,
-    /// As imagens sem os bytes na cópia, de um tipo que os modelos não leem ou fora das
-    /// mensagens da pessoa.
-    pub images: usize,
+    /// As imagens que ficam de fora, pelo motivo.
+    pub images: ImagesLeft,
     /// Os comentários sobre arquivos, sem trecho num texto importado ou nunca entregues.
     pub comments: usize,
     /// A mãe de um fork ou de um subagente: a thread entra solta, e a ligação vem no #195.
@@ -120,7 +123,7 @@ impl LeftOutOfThread {
         let (parent, agent_spawned) = parent_of(id, content, parents);
         Self {
             segments: BTreeMap::new(),
-            images: 0,
+            images: ImagesLeft::default(),
             comments: 0,
             parent,
             agent_spawned,
@@ -129,7 +132,10 @@ impl LeftOutOfThread {
 
     /// Se a thread não deixa nada de fora.
     pub fn is_empty(&self) -> bool {
-        self.segments.is_empty() && self.images == 0 && self.comments == 0 && self.parent.is_none()
+        self.segments.is_empty()
+            && self.images.is_empty()
+            && self.comments == 0
+            && self.parent.is_none()
     }
 
     /// O que fica de fora, numa frase para a pessoa.
@@ -139,12 +145,7 @@ impl LeftOutOfThread {
             .iter()
             .map(|(variant, count)| format!("{count} {variant}"))
             .collect();
-        if self.images > 0 {
-            parts.push(format!(
-                "{} imagem(ns) indisponíveis, de tipo sem suporte ou fora das mensagens da pessoa",
-                self.images
-            ));
-        }
+        parts.extend(self.images.describe());
         if self.comments > 0 {
             parts.push(format!(
                 "{} comentário(s) de arquivo, sem trecho no transcript ou não entregues",
@@ -165,7 +166,7 @@ impl LeftOutOfThread {
     pub(super) fn json(&self) -> Value {
         json!({
             "segments": self.segments,
-            "images": self.images,
+            "images": self.images.json(),
             "comments": self.comments,
             "parent": self.parent,
             "agent_spawned": self.agent_spawned,
@@ -191,21 +192,24 @@ pub struct ImportTotals {
     pub images: usize,
     pub comments: usize,
     /// As imagens e os comentários que ficaram de fora.
-    pub images_left: usize,
+    pub images_left: ImagesLeft,
     pub comments_left: usize,
     /// As threads que entram soltas, sem a ligação com a mãe.
     pub unlinked: usize,
 }
 
-/// Grava as threads lidas no Trama, uma transação por thread, e devolve o relatório. As threads
-/// de agentes ACP e as que a leitura deixou de fora ficam de fora; a falha de uma thread não para
-/// as outras.
+/// Grava as threads lidas no Trama, uma transação por thread, e devolve o relatório.
+///
+/// As threads que a leitura deixou de fora ficam de fora; a falha de uma thread não para as
+/// outras. Uma thread de agente ACP continua no agente do Trama que as settings do workspace de
+/// destino declaram, ou entra somente leitura ([`AgentMap`]).
 pub async fn import(
     runtime: &Runtime,
     export: &Export,
     target: Target,
     cancel: &CancellationToken,
 ) -> Result<ImportReport, DeltaImportError> {
+    let agents = target_agents(runtime, target.checkout).await;
     let parents = parents(export);
     let now = Timestamp::from_millis(runtime.local_now().timestamp().as_millisecond());
     let mut entries = Vec::with_capacity(export.threads.len());
@@ -214,7 +218,13 @@ pub async fn import(
         if cancel.is_cancelled() {
             return Err(DeltaImportError::Cancelled);
         }
-        let (entry, error) = import_one(runtime, export, thread, &parents, target, now).await;
+        let context = Context {
+            parents: &parents,
+            target,
+            now,
+            agents: &agents,
+        };
+        let (entry, error) = import_one(runtime, export, thread, &context).await;
         entries.push(entry);
         images_error = images_error.or(error);
     }
@@ -227,18 +237,46 @@ pub async fn import(
     })
 }
 
+/// Os agentes ACP que o workspace do checkout de destino declara; sem as settings dele, os da
+/// instância, e sem elas, só o Claude Agent.
+async fn target_agents(runtime: &Runtime, checkout: CheckoutId) -> AgentMap {
+    let inner = &runtime.inner;
+    let root = inner
+        .db
+        .run(move |db| {
+            let workspace = db.checkout(checkout)?.workspace_id;
+            db.workspace_root(workspace)
+        })
+        .await
+        .ok()
+        .flatten();
+    inner
+        .live_settings(root.as_deref())
+        .or_else(|_| inner.live_settings(None))
+        .map(|settings| AgentMap::from_settings(&settings))
+        .unwrap_or_default()
+}
+
+/// O que vale para todas as threads de uma importação.
+#[derive(Debug, Clone, Copy)]
+pub struct Context<'a> {
+    pub parents: &'a BTreeMap<String, (String, bool)>,
+    pub target: Target,
+    pub now: Timestamp,
+    pub agents: &'a AgentMap,
+}
+
 /// Grava uma thread e os assets das imagens dela.
 async fn import_one(
     runtime: &Runtime,
     export: &Export,
     thread: &ExportedThread,
-    parents: &BTreeMap<String, (String, bool)>,
-    target: Target,
-    now: Timestamp,
+    context: &Context<'_>,
 ) -> (ImportEntry, Option<String>) {
     let mut title = thread.listed.title();
     let mut images_error = None;
-    let (status, left_out) = match plan(thread, parents, target, now, &export.blobs) {
+    let mut agent = None;
+    let (status, left_out) = match plan(thread, context, &export.blobs) {
         Err(skipped) => (ImportStatus::Skipped(skipped), LeftOutOfThread::default()),
         Ok(planned) if planned.thread.turns.is_empty() => (
             ImportStatus::Skipped(Skipped::Export(SkipReason::Empty)),
@@ -248,13 +286,15 @@ async fn import_one(
             thread: imported,
             mut left_out,
             assets,
+            agent: acp,
         }) => {
+            agent = acp;
             if let Some(name) = &imported.title {
                 title.clone_from(name);
             }
             let status = match store(runtime, imported, assets).await {
                 Ok((outcome, images)) => {
-                    left_out.images += images.failed;
+                    left_out.images.unwritten += images.failed;
                     images_error = images.first_error;
                     match outcome {
                         ImportOutcome::Created(imported) => ImportStatus::Imported(imported),
@@ -273,6 +313,7 @@ async fn import_one(
         archived: thread.listed.archived,
         status,
         left_out,
+        agent,
     };
     (entry, images_error)
 }
@@ -338,22 +379,31 @@ pub struct Planned {
     pub left_out: LeftOutOfThread,
     /// Os bytes de cada imagem que entra, para os assets da thread.
     pub assets: Vec<(ImageBlock, Vec<u8>)>,
+    /// O agente do Trama de uma thread de agente ACP, ou por que ela entra somente leitura.
+    pub agent: Option<AcpAgent>,
 }
 
 /// A thread do Trama que a thread do Delta vira, com as imagens de `blobs` (os bytes por `oid`),
 /// e o que fica de fora dela; ou o motivo de ela toda ficar de fora.
+///
+/// A thread de um agente ACP (L127) fica com os turnos no agente do Trama que a continua, ou no
+/// id do agente do Delta quando o Trama não o roda, e ganha no fim o turno do aviso da sessão
+/// nova ou do somente leitura.
 pub fn plan(
     thread: &ExportedThread,
-    parents: &BTreeMap<String, (String, bool)>,
-    target: Target,
-    now: Timestamp,
+    context: &Context<'_>,
     blobs: &BTreeMap<String, Vec<u8>>,
 ) -> Result<Planned, Skipped> {
+    let Context {
+        parents,
+        target,
+        now,
+        agents,
+    } = *context;
     let content = thread
         .content
         .as_ref()
         .map_err(|reason| Skipped::Export(reason.clone()))?;
-    content.check_harness().map_err(Skipped::Export)?;
     let listed = &thread.listed;
     let created_at = listed
         .created_at_utc
@@ -361,13 +411,23 @@ pub fn plan(
         .and_then(|text| text.parse::<jiff::Timestamp>().ok())
         .map_or(now, |time| Timestamp::from_millis(time.as_millisecond()));
     let Converted {
-        turns,
+        mut turns,
         left_out,
         additions,
         assets,
         images_left,
         comments_left,
     } = convert::thread(&content.data, created_at, blobs);
+    let agent = content.acp_agent(agents);
+    if let Some(agent) = &agent
+        && let Some(last) = turns.iter().map(|turn| turn.finished_at).max()
+    {
+        let model = agents::model(agent, content.data.acp_model());
+        for turn in &mut turns {
+            turn.model = model.clone();
+        }
+        turns.push(agent.notice_turn(model, last));
+    }
     let mut left = LeftOutOfThread::of(&listed.id, content, parents);
     left.segments = left_out;
     left.images = images_left;
@@ -384,11 +444,13 @@ pub fn plan(
         tag: Some((TAG.to_owned(), TAG_COLOR)),
         turns,
         additions,
+        read_only: agent.as_ref().and_then(AcpAgent::read_only),
     };
     Ok(Planned {
         thread: imported,
         left_out: left,
         assets,
+        agent,
     })
 }
 
@@ -468,7 +530,7 @@ impl ImportReport {
             for (variant, count) in &entry.left_out.segments {
                 *totals.left_out.entry(variant.clone()).or_insert(0) += count;
             }
-            totals.images_left += entry.left_out.images;
+            totals.images_left.add(&entry.left_out.images);
             totals.comments_left += entry.left_out.comments;
             totals.unlinked += usize::from(entry.left_out.parent.is_some());
         }
@@ -493,7 +555,7 @@ impl ImportReport {
                 "comments": totals.comments,
                 "left_out": {
                     "segments": totals.left_out,
-                    "images": totals.images_left,
+                    "images": totals.images_left.json(),
                     "comments": totals.comments_left,
                     "unlinked": totals.unlinked,
                 },
@@ -547,6 +609,9 @@ fn entry_json(entry: &ImportEntry) -> Value {
         line.extend(fields);
         if !matches!(entry.status, ImportStatus::Skipped(_)) || !entry.left_out.is_empty() {
             line.insert("left_out".to_owned(), entry.left_out.json());
+        }
+        if let Some(agent) = &entry.agent {
+            line.insert("acp".to_owned(), agent.json());
         }
     }
     line

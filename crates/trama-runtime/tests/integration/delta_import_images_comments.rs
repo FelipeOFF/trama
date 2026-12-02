@@ -15,7 +15,7 @@ use trama_db::ImportedAddition;
 use trama_runtime::CancellationToken;
 use trama_runtime::delta_import::formats::ThreadData;
 use trama_runtime::delta_import::{
-    CliOutput, Export, ImportReport, ImportStatus, Target, convert, export, import,
+    CliOutput, Export, ImagesLeft, ImportReport, ImportStatus, Target, convert, export, import,
 };
 
 use crate::common::delta::{FakeCli, Transcript as Delta, listed, show_full, tree};
@@ -155,7 +155,16 @@ fn the_image_and_the_comments_join_the_messages_of_their_segments() {
 
     let converted = convert::thread(&data, Timestamp::from_millis(1), &blobs());
 
-    assert_eq!((converted.images_left, converted.comments_left), (1, 1));
+    assert_eq!(
+        (converted.images_left.clone(), converted.comments_left),
+        (
+            ImagesLeft {
+                missing: 1,
+                ..ImagesLeft::default()
+            },
+            1
+        )
+    );
     let person = converted.turns[0].segments[0].key.clone();
     let answer = converted.turns[0].segments[2].key.clone();
     let thanks = converted.turns[1].segments[0].key.clone();
@@ -220,7 +229,7 @@ fn the_image_and_the_comments_join_the_messages_of_their_segments() {
 }
 
 #[test]
-fn an_image_without_bytes_a_reference_or_a_known_type_stays_out() {
+fn an_image_without_bytes_a_reference_or_a_known_type_stays_out_with_its_reason() {
     let mut delta = Delta::new();
     delta.user("Sem imagem no texto", T0);
     let data = ThreadData::from_value(data(&delta, false)).unwrap();
@@ -233,10 +242,75 @@ fn an_image_without_bytes_a_reference_or_a_known_type_stays_out() {
         &not_an_image,
     );
 
-    assert_eq!(unreferenced.images_left, 2);
+    assert_eq!(
+        unreferenced.images_left,
+        ImagesLeft {
+            missing: 1,
+            unreferenced: 1,
+            ..ImagesLeft::default()
+        }
+    );
     assert!(unreferenced.additions.is_empty());
-    assert_eq!(unknown_type.images_left, 2);
+    assert_eq!(
+        unknown_type.images_left,
+        ImagesLeft {
+            missing: 1,
+            unsupported: 1,
+            ..ImagesLeft::default()
+        }
+    );
     assert!(unknown_type.assets.is_empty());
+}
+
+#[test]
+fn an_image_cited_outside_the_persons_message_says_in_which_variant() {
+    let mut in_prose = Delta::new();
+    in_prose
+        .user("Veja", T0)
+        .turn(T0 + 1_000, Some(T0 + 9_000), "ag1")
+        .prose("Aqui está ![tela](delta-img://1)");
+    let mut in_agent_message = Delta::new();
+    in_agent_message
+        .user("Veja", T0)
+        .unsupported("AgentMessage", "o subagente mandou ![tela](delta-img://1)");
+
+    let left = |delta: &Delta| {
+        let data = ThreadData::from_value(data(delta, false)).unwrap();
+        convert::thread(&data, Timestamp::from_millis(1), &blobs()).images_left
+    };
+
+    let outside = |variant: &str| ImagesLeft {
+        missing: 1,
+        outside: BTreeMap::from([(variant.to_owned(), 1)]),
+        ..ImagesLeft::default()
+    };
+    assert_eq!(left(&in_prose), outside("AssistantTurn"));
+    assert_eq!(left(&in_agent_message), outside("AgentMessage"));
+    let both = {
+        let mut both = left(&in_prose);
+        both.add(&left(&in_agent_message));
+        both
+    };
+    assert_eq!(both.total(), 4);
+    assert_eq!(
+        both.describe(),
+        [
+            "2 imagem(ns) sem os bytes na cópia do banco",
+            "1 imagem(ns) citada(s) fora de uma mensagem da pessoa, num segmento AgentMessage",
+            "1 imagem(ns) citada(s) fora de uma mensagem da pessoa, num segmento AssistantTurn",
+        ]
+    );
+    assert_eq!(
+        both.json(),
+        json!({
+            "total": 4,
+            "missing": 2,
+            "unsupported": 0,
+            "outside_user_message": {"AgentMessage": 1, "AssistantTurn": 1},
+            "unreferenced": 0,
+            "unwritten": 0,
+        })
+    );
 }
 
 #[test]
@@ -251,7 +325,7 @@ fn repeated_image_references_each_belong_to_the_message_that_contains_them() {
 
     assert_eq!(converted.additions.len(), 3);
     assert_eq!(converted.assets.len(), 1);
-    assert_eq!(converted.images_left, 1);
+    assert_eq!(converted.images_left.missing, 1);
     assert_ne!(converted.additions[0].key(), converted.additions[1].key());
     assert_ne!(converted.additions[1].key(), converted.additions[2].key());
 }
@@ -401,14 +475,15 @@ async fn the_import_brings_the_images_and_the_comments_once() {
         (lines[0]["images"].clone(), lines[0]["comments"].clone()),
         (json!(1), json!(2))
     );
-    assert_eq!(lines[0]["left_out"]["images"], 1);
+    assert_eq!(lines[0]["left_out"]["images"]["total"], 1);
+    assert_eq!(lines[0]["left_out"]["images"]["missing"], 1);
     assert_eq!(lines[0]["left_out"]["comments"], 1);
     let totals = &lines[1]["totals"];
     assert_eq!(
         (totals["images"].clone(), totals["comments"].clone()),
         (json!(1), json!(2))
     );
-    assert_eq!(totals["left_out"]["images"], 1);
+    assert_eq!(totals["left_out"]["images"]["missing"], 1);
     assert_eq!(lines[1]["images_error"], Value::Null);
     let before = env.runtime.transcript(created.thread).await.unwrap();
 
@@ -433,7 +508,7 @@ async fn a_thread_imported_before_receives_only_its_images_and_comments() {
     let ImportStatus::Imported(created) = &first.entries[0].status else {
         panic!("{first:?}");
     };
-    assert_eq!(first.entries[0].left_out.images, 2);
+    assert_eq!(first.entries[0].left_out.images.missing, 2);
 
     let report = imported(&env, &data(&thread_with_image(), true), blobs()).await;
 
@@ -532,7 +607,22 @@ async fn an_image_that_fails_to_write_is_reported_and_imported_on_retry() {
     let failed = imported(&env, &main, blobs()).await;
 
     assert_eq!(failed.entries[0].status, ImportStatus::Unchanged(thread));
-    assert_eq!(failed.totals().images_left, 2);
+    assert_eq!(
+        failed.totals().images_left,
+        ImagesLeft {
+            missing: 1,
+            unwritten: 1,
+            ..ImagesLeft::default()
+        }
+    );
+    assert!(
+        failed.entries[0]
+            .left_out
+            .describe()
+            .contains("1 imagem(ns) que o Trama não gravou"),
+        "{}",
+        failed.entries[0].left_out.describe()
+    );
     assert!(
         failed
             .images_error

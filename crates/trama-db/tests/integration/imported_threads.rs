@@ -63,6 +63,7 @@ fn delta_thread(env: &common::Env, id: &str, turns: Vec<ImportedTurn>) -> Import
         tag: Some(("Delta".to_owned(), TagColor::Gray)),
         turns,
         additions: Vec::new(),
+        read_only: None,
     }
 }
 
@@ -360,6 +361,34 @@ fn an_archived_thread_without_title_metadata_or_tag_enters_as_it_is() {
     assert!(stored.archived);
     assert_eq!(env.db.thread_metadata(outcome.thread()).unwrap(), None);
     assert!(env.db.tags_for_thread(outcome.thread()).unwrap().is_empty());
+}
+
+#[test]
+fn a_read_only_thread_keeps_why_and_a_later_import_keeps_it() {
+    let mut env = env();
+    let mut thread = delta_thread(&env, "th-gemini", vec![first_turn()]);
+    thread.read_only = Some("no equivalent agent".to_owned());
+    let writable = delta_thread(&env, "th-root", vec![first_turn()]);
+
+    let first = env.db.import_thread(&thread).unwrap();
+    let other = env.db.import_thread(&writable).unwrap();
+    thread.read_only = None;
+    let again = env.db.import_thread(&thread).unwrap();
+
+    assert_eq!(again, ImportOutcome::Unchanged(first.thread()));
+    assert_eq!(
+        env.db
+            .imported_read_only(first.thread())
+            .unwrap()
+            .as_deref(),
+        Some("no equivalent agent")
+    );
+    assert_eq!(env.db.imported_read_only(other.thread()).unwrap(), None);
+    let fork = env
+        .db
+        .fork_thread(first.thread(), None, ForkKind::Plain)
+        .unwrap();
+    assert_eq!(env.db.imported_read_only(fork.id).unwrap(), None);
 }
 
 #[test]

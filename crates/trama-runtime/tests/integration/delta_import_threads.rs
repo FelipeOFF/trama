@@ -367,7 +367,7 @@ fn status_of<'a>(report: &'a ImportReport, id: &str) -> &'a ImportStatus {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_import_writes_the_delta_threads_and_skips_the_others() {
+async fn the_import_writes_the_delta_and_acp_threads_and_skips_the_empty_one() {
     let server = TestServer::start().await;
     let env = Env::new(&server).await;
     let mut main = delta_data(&main_thread(), ("zed.dev", "gpt-5.6-sol"));
@@ -379,12 +379,10 @@ async fn the_import_writes_the_delta_threads_and_skips_the_others() {
         panic!("a thread do Delta entra: {report:?}");
     };
     assert_eq!((created.turns, created.segments), (2, 7));
-    assert_eq!(
-        status_of(&report, "th-acp"),
-        &ImportStatus::Skipped(Skipped::Export(SkipReason::Acp {
-            agent_id: Some("claude-acp".to_owned())
-        }))
-    );
+    let ImportStatus::Imported(acp) = status_of(&report, "th-acp") else {
+        panic!("a thread do Claude Agent entra: {report:?}");
+    };
+    assert_eq!((acp.turns, acp.segments), (2, 4));
     assert_eq!(
         status_of(&report, "th-empty"),
         &ImportStatus::Skipped(Skipped::Export(SkipReason::Empty))
@@ -427,7 +425,7 @@ async fn the_import_writes_the_delta_threads_and_skips_the_others() {
             totals.turns,
             totals.segments
         ),
-        (1, 2, 2, 7)
+        (2, 1, 4, 11)
     );
     let lines = report.json_lines();
     assert_eq!(lines.len(), 4);
@@ -435,9 +433,11 @@ async fn the_import_writes_the_delta_threads_and_skips_the_others() {
     assert_eq!(lines[0]["title"], "Main");
     assert_eq!(lines[0]["trama_thread"], created.thread.to_string());
     assert_eq!(lines[0]["left_out"]["segments"]["Notice"], 1);
-    assert_eq!(lines[1]["reason"], "acp");
+    assert_eq!(lines[0]["acp"], Value::Null);
+    assert_eq!(lines[1]["status"], "imported");
+    assert_eq!(lines[1]["acp"]["trama_agent"], "claude-agent");
     assert_eq!(lines[2]["reason"], "empty");
-    assert_eq!(lines[3]["totals"]["imported"], 1);
+    assert_eq!(lines[3]["totals"]["imported"], 2);
     assert_eq!(lines[3]["totals"]["left_out"]["segments"]["Notice"], 1);
     assert_eq!(lines[3]["dry_run"], false);
 }
@@ -465,7 +465,7 @@ async fn a_second_import_changes_nothing_and_the_tag_is_made_once() {
     let tags = db.tags().unwrap();
     assert_eq!(tags.len(), 1);
     assert_eq!(second.json_lines()[0]["status"], "unchanged");
-    assert_eq!(second.totals().unchanged, 1);
+    assert_eq!(second.totals().unchanged, 2);
 }
 
 #[tokio::test(flavor = "multi_thread")]

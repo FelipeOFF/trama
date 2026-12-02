@@ -331,6 +331,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "imported_threads",
         sql: include_str!("../migrations/0062_imported_threads.sql"),
     },
+    Migration {
+        version: 63,
+        name: "imported_read_only",
+        sql: include_str!("../migrations/0063_imported_read_only.sql"),
+    },
 ];
 
 /// A versão de schema mais nova que este binário conhece.

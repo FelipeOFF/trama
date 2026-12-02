@@ -7,6 +7,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use trama_core::Timestamp;
 
+use super::agents::{AcpAgent, AgentMap};
 use super::convert;
 use super::formats::{
     Harness, ListPage, ListedThread, ModelRef, RelatedThreadId, ShowFull, ShowOutput, ThreadData,
@@ -120,8 +121,6 @@ pub struct ThreadContent {
 pub enum SkipReason {
     /// O `buffer` vazio e nenhum segmento.
     Empty,
-    /// Threads de agentes ACP entram no #194.
-    Acp { agent_id: Option<String> },
     /// O Delta não carrega a thread: o conteúdo não está no disco.
     Unloadable(String),
     /// Outra falha do CLI ou um formato que o Trama não lê.
@@ -133,7 +132,6 @@ impl SkipReason {
     pub const fn code(&self) -> &'static str {
         match self {
             Self::Empty => "empty",
-            Self::Acp { .. } => "acp",
             Self::Unloadable(_) => "unloadable",
             Self::Failed(_) => "failed",
         }
@@ -143,10 +141,6 @@ impl SkipReason {
     pub fn describe(&self) -> String {
         match self {
             Self::Empty => "thread vazia, sem mensagens".to_owned(),
-            Self::Acp { agent_id } => format!(
-                "thread do agente ACP {}: a importação dela vem no #194",
-                agent_id.as_deref().unwrap_or("?")
-            ),
             Self::Unloadable(message) => format!("o Delta não carrega a thread: {message}"),
             Self::Failed(message) => format!("o Delta não leu a thread: {message}"),
         }
@@ -154,10 +148,11 @@ impl SkipReason {
 }
 
 impl ThreadContent {
-    pub(super) fn check_harness(&self) -> Result<(), SkipReason> {
+    /// O agente do Trama de uma thread de agente ACP, ou por que ela entra somente leitura.
+    pub(super) fn acp_agent(&self, agents: &AgentMap) -> Option<AcpAgent> {
         match self.data.harness() {
-            Harness::Acp { agent_id } => Err(SkipReason::Acp { agent_id }),
-            Harness::Delta => Ok(()),
+            Harness::Acp { agent_id } => Some(agents.resolve(agent_id.as_deref())),
+            Harness::Delta => None,
         }
     }
 
@@ -317,7 +312,7 @@ pub struct ReportEntry {
 /// O que acontece com a thread.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
-    Import(ThreadPreview),
+    Import(Box<ThreadPreview>),
     Skip(SkipReason),
 }
 
@@ -327,6 +322,8 @@ pub struct ThreadPreview {
     /// As mensagens do `show`, da pessoa e do agente.
     pub messages: usize,
     pub harness: Harness,
+    /// O agente do Trama de uma thread de agente ACP, ou por que ela entraria somente leitura.
+    pub agent: Option<AcpAgent>,
     pub model: Option<ModelRef>,
     pub images: usize,
     pub comments: usize,
@@ -354,8 +351,13 @@ pub struct Totals {
 }
 
 impl Report {
-    /// O relatório das threads lidas.
+    /// O relatório das threads lidas, com só o Claude Agent entre os agentes ACP do Trama.
     pub fn of(export: &Export) -> Self {
+        Self::with_agents(export, &AgentMap::default())
+    }
+
+    /// O relatório das threads lidas, com os agentes ACP que o Trama roda.
+    pub fn with_agents(export: &Export, agents: &AgentMap) -> Self {
         let parents = parents(export);
         let entries =
             export
@@ -366,9 +368,11 @@ impl Report {
                     title: thread.listed.title(),
                     archived: thread.listed.archived,
                     outcome: match thread.content.as_ref().map_err(Clone::clone).and_then(
-                        |content| preview(&thread.listed.id, content, &parents, &export.blobs),
+                        |content| {
+                            preview(&thread.listed.id, content, &parents, &export.blobs, agents)
+                        },
                     ) {
-                        Ok(preview) => Outcome::Import(preview),
+                        Ok(preview) => Outcome::Import(Box::new(preview)),
                         Err(reason) => Outcome::Skip(reason),
                     },
                 })
@@ -397,7 +401,6 @@ impl Report {
                     totals.skip += 1;
                     match reason {
                         SkipReason::Empty => totals.empty += 1,
-                        SkipReason::Acp { .. } => {}
                         SkipReason::Unloadable(_) => totals.unloadable += 1,
                         SkipReason::Failed(_) => totals.failed += 1,
                     }
@@ -460,6 +463,7 @@ fn entry_json(entry: &ReportEntry) -> Value {
                 "parent": preview.parent,
                 "agent_spawned": preview.agent_spawned,
                 "segments": preview.segments,
+                "acp": preview.agent.as_ref().map(AcpAgent::json),
             })
         }
         Outcome::Skip(reason) => json!({
@@ -514,8 +518,8 @@ fn preview(
     content: &ThreadContent,
     parents: &BTreeMap<String, (String, bool)>,
     blobs: &BTreeMap<String, Vec<u8>>,
+    agents: &AgentMap,
 ) -> Result<ThreadPreview, SkipReason> {
-    content.check_harness()?;
     let converted = convert::thread(&content.data, Timestamp::from_millis(0), blobs);
     if converted.turns.is_empty() {
         return Err(SkipReason::Empty);
@@ -537,6 +541,7 @@ fn preview(
     Ok(ThreadPreview {
         messages: content.show.messages.len(),
         harness: content.data.harness(),
+        agent: content.acp_agent(agents),
         model: content.data.model(),
         images,
         comments,

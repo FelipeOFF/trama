@@ -16,9 +16,10 @@ use trama_runtime::delta_import::formats::{
     ThreadTree, TimelineId,
 };
 use trama_runtime::delta_import::{
-    CliOutput, DATA_DIR_SETTING, DeltaImportError, DeltaImportSettings, EXECUTABLE_SETTING,
-    LEFT_OUT, LeftOutOfThread, Outcome, ProcessInfo, Report, SANDBOX_PROFILE, SkipReason,
-    ThreadPreview, export, open_on, processes_from_file, running_processes, serving,
+    AcpAgent, CliOutput, DATA_DIR_SETTING, DeltaImportError, DeltaImportSettings,
+    EXECUTABLE_SETTING, ImagesLeft, LEFT_OUT, LeftOutOfThread, Outcome, ProcessInfo, Report,
+    SANDBOX_PROFILE, SkipReason, ThreadPreview, TramaAgent, export, open_on, processes_from_file,
+    running_processes, serving,
 };
 
 use crate::common::delta::{
@@ -290,6 +291,7 @@ fn preview(messages: usize, harness: Harness) -> ThreadPreview {
     ThreadPreview {
         messages,
         harness,
+        agent: None,
         model: None,
         images: 0,
         comments: 0,
@@ -297,6 +299,37 @@ fn preview(messages: usize, harness: Harness) -> ThreadPreview {
         parent: None,
         agent_spawned: false,
         segments: BTreeMap::new(),
+    }
+}
+
+/// O que entraria de `th-child`, o subagente de `th-root` no `claude-acp`: uma thread do Claude
+/// Agent.
+fn child_preview() -> ThreadPreview {
+    ThreadPreview {
+        agent: Some(AcpAgent {
+            agent_id: Some("claude-acp".to_owned()),
+            trama: Some(TramaAgent {
+                provider: "claude-agent".to_owned(),
+                name: "Claude Agent".to_owned(),
+            }),
+        }),
+        parent: Some("th-root".to_owned()),
+        agent_spawned: true,
+        left_out: LeftOutOfThread {
+            parent: Some("th-root".to_owned()),
+            agent_spawned: true,
+            ..LeftOutOfThread::default()
+        },
+        segments: [("AssistantTurn", 1), ("ToolUse", 1), ("User", 1)]
+            .into_iter()
+            .map(|(name, count)| (name.to_owned(), count))
+            .collect(),
+        ..preview(
+            2,
+            Harness::Acp {
+                agent_id: Some("claude-acp".to_owned()),
+            },
+        )
     }
 }
 
@@ -324,7 +357,10 @@ fn the_report_says_what_enters_and_what_stays_out_with_the_reason() {
             model: "kimi-for-coding".to_owned(),
         }),
         left_out: LeftOutOfThread {
-            images: 2,
+            images: ImagesLeft {
+                missing: 2,
+                ..ImagesLeft::default()
+            },
             comments: 1,
             ..LeftOutOfThread::default()
         },
@@ -348,19 +384,18 @@ fn the_report_says_what_enters_and_what_stays_out_with_the_reason() {
         segments: std::iter::once(("User".to_owned(), 1)).collect(),
         ..preview(1, Harness::Delta)
     };
+    let child = child_preview();
     assert_eq!(
         outcomes,
         [
-            ("th-root", "Raiz", false, &Outcome::Import(root)),
+            ("th-root", "Raiz", false, &Outcome::Import(Box::new(root))),
             (
                 "th-child",
                 "(sem título)",
                 false,
-                &Outcome::Skip(SkipReason::Acp {
-                    agent_id: Some("claude-acp".to_owned())
-                }),
+                &Outcome::Import(Box::new(child))
             ),
-            ("th-fork", "Fork", true, &Outcome::Import(fork)),
+            ("th-fork", "Fork", true, &Outcome::Import(Box::new(fork))),
             (
                 "th-empty",
                 "Vazia",
@@ -391,9 +426,9 @@ fn the_report_says_what_enters_and_what_stays_out_with_the_reason() {
             totals.unloadable,
             totals.failed
         ),
-        (6, 2, 4, 1, 1, 1)
+        (6, 3, 3, 1, 1, 1)
     );
-    assert_eq!((totals.messages, totals.images, totals.comments), (3, 0, 0));
+    assert_eq!((totals.messages, totals.images, totals.comments), (5, 0, 0));
 }
 
 #[test]
@@ -439,12 +474,24 @@ fn the_json_report_has_one_line_per_thread_and_one_with_the_totals() {
             "messages": 2, "agent": "Delta", "agent_id": null,
             "model": {"provider": "custom-kimi", "model": "kimi-for-coding"},
             "images": 0, "comments": 0, "parent": null, "agent_spawned": false,
-            "left_out": {"segments": {}, "images": 2, "comments": 1, "parent": null, "agent_spawned": false},
-            "segments": {"AssistantTurn": 1, "Thinking": 1, "ToolUse": 1, "User": 1}
+            "left_out": {
+                "segments": {},
+                "images": {
+                    "total": 2, "missing": 2, "unsupported": 0, "outside_user_message": {},
+                    "unreferenced": 0, "unwritten": 0
+                },
+                "comments": 1, "parent": null, "agent_spawned": false
+            },
+            "segments": {"AssistantTurn": 1, "Thinking": 1, "ToolUse": 1, "User": 1},
+            "acp": null
         })
     );
-    assert_eq!(lines[1]["reason"], "acp");
-    assert!(lines[1]["detail"].as_str().unwrap().contains("claude-acp"));
+    assert_eq!(lines[1]["status"], "import");
+    assert_eq!(lines[1]["agent_id"], "claude-acp");
+    assert_eq!(
+        lines[1]["acp"],
+        json!({"delta_agent": "claude-acp", "trama_agent": "claude-agent", "read_only": null})
+    );
     assert_eq!(
         lines[3],
         json!({
@@ -465,8 +512,8 @@ fn the_json_report_has_one_line_per_thread_and_one_with_the_totals() {
     assert_eq!(
         lines[6]["totals"],
         json!({
-            "threads": 6, "import": 2, "skip": 4, "empty": 1, "unloadable": 1, "failed": 1,
-            "messages": 3, "images": 0, "comments": 0
+            "threads": 6, "import": 3, "skip": 3, "empty": 1, "unloadable": 1, "failed": 1,
+            "messages": 5, "images": 0, "comments": 0
         })
     );
     assert_eq!(lines[6]["images_error"], Value::Null);

@@ -1,6 +1,10 @@
 //! O modelo em que continua uma thread importada de outro app (L126). O último turno guarda o
 //! modelo de lá para exibição; o turno seguinte usa o mesmo modelo se um provider do Trama o
 //! oferece, e senão escolhe como uma thread sem modelo, pelas settings ou pelo padrão.
+//!
+//! A thread de um agente externo (L127, #194) continua no mesmo agente, numa sessão nova, no
+//! modelo configurado dele: o Trama não sabe quais modelos o agente oferece antes de a sessão
+//! abrir, e um modelo que ele não oferece falharia o turno.
 
 use trama_core::ModelRef;
 
@@ -14,6 +18,12 @@ pub async fn continuation(
     settings: &Settings,
     model: ModelRef,
 ) -> Option<ModelRef> {
+    if crate::agents::external(settings, &model.provider_id).unwrap_or(false) {
+        return Some(ModelRef::new(
+            model.provider_id,
+            crate::agents::CONFIGURED_MODEL,
+        ));
+    }
     let mut candidates = Vec::new();
     if providers::exists(&model.provider_id, settings) {
         candidates.push(model.provider_id.clone());

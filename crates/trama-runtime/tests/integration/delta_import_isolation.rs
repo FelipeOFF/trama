@@ -262,7 +262,7 @@ fn the_dry_run_reads_the_copy_in_the_sandbox_and_leaves_the_original_as_it_was()
         ids,
         [
             ("th-root", true),
-            ("th-child", false),
+            ("th-child", true),
             ("th-fork", true),
             ("th-empty", false),
             ("th-broken", false),
@@ -399,7 +399,7 @@ fn the_sandbox_protects_a_data_folder_with_spaces_quotes_and_backslashes() {
     let before = snapshot(&real);
     let report = dry_run_with(&settings, |_| None, dir.path()).unwrap();
 
-    assert_eq!(report.totals().import, 2);
+    assert_eq!(report.totals().import, 3);
     assert!(!real.join("escrito-pelo-delta").exists());
     assert!(real.join("installation-locks/lock").is_file());
     assert_eq!(snapshot(&real), before);
