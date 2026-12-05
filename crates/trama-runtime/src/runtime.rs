@@ -196,7 +196,13 @@ impl Inner {
         match context.latest_model {
             Some(model) if context.latest_imported => {
                 let settings = self.live_settings(context.workspace_root.as_deref())?;
-                Ok(crate::imported_model::continuation(&self.providers, &settings, model).await)
+                Ok(crate::imported_model::continuation(
+                    &self.providers,
+                    &settings,
+                    model,
+                    context.imported_acp_provider,
+                )
+                .await)
             }
             model => Ok(model),
         }
@@ -1144,6 +1150,9 @@ impl Runtime {
             .wake(parent, content.clone(), WakeReason::Report(child_turn))
             .await
         {
+            if matches!(error, RuntimeError::ImportedReadOnly { .. }) {
+                return Err(error);
+            }
             self.inner
                 .db
                 .write(parent, move |db, version| {
@@ -1913,11 +1922,11 @@ fn place_of(db: &Db, thread: ThreadId) -> Result<(Checkout, Option<PathBuf>, boo
 /// nesta ordem.
 fn refusal(db: &Db, id: ThreadId) -> Result<Option<RuntimeError>, DbError> {
     let thread = db.thread(id)?;
-    if thread.archived {
-        return Ok(Some(RuntimeError::ThreadArchived { thread: id }));
-    }
     if let Some(reason) = db.imported_read_only(id)? {
         return Ok(Some(RuntimeError::ImportedReadOnly { thread: id, reason }));
+    }
+    if thread.archived {
+        return Ok(Some(RuntimeError::ThreadArchived { thread: id }));
     }
     if db.native_child(id)?.is_some_and(|child| !child.shared)
         && !db.isolation(id)?.is_some_and(|copy| copy.is_live())

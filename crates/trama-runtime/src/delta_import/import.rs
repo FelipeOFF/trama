@@ -209,7 +209,7 @@ pub async fn import(
     target: Target,
     cancel: &CancellationToken,
 ) -> Result<ImportReport, DeltaImportError> {
-    let agents = target_agents(runtime, target.checkout).await;
+    let agents = target_agents(runtime, target.checkout).await?;
     let parents = parents(export);
     let now = Timestamp::from_millis(runtime.local_now().timestamp().as_millisecond());
     let mut entries = Vec::with_capacity(export.threads.len());
@@ -237,9 +237,11 @@ pub async fn import(
     })
 }
 
-/// Os agentes ACP que o workspace do checkout de destino declara; sem as settings dele, os da
-/// instância, e sem elas, só o Claude Agent.
-async fn target_agents(runtime: &Runtime, checkout: CheckoutId) -> AgentMap {
+/// Os agentes ACP das settings que valem no checkout de destino.
+async fn target_agents(
+    runtime: &Runtime,
+    checkout: CheckoutId,
+) -> Result<AgentMap, crate::RuntimeError> {
     let inner = &runtime.inner;
     let root = inner
         .db
@@ -247,14 +249,9 @@ async fn target_agents(runtime: &Runtime, checkout: CheckoutId) -> AgentMap {
             let workspace = db.checkout(checkout)?.workspace_id;
             db.workspace_root(workspace)
         })
-        .await
-        .ok()
-        .flatten();
-    inner
-        .live_settings(root.as_deref())
-        .or_else(|_| inner.live_settings(None))
-        .map(|settings| AgentMap::from_settings(&settings))
-        .unwrap_or_default()
+        .await?;
+    let settings = inner.live_settings(root.as_deref())?;
+    Ok(AgentMap::from_settings(&settings))
 }
 
 /// O que vale para todas as threads de uma importação.
@@ -293,7 +290,10 @@ async fn import_one(
                 title.clone_from(name);
             }
             let status = match store(runtime, imported, assets).await {
-                Ok((outcome, images)) => {
+                Ok((outcome, (images, read_only))) => {
+                    if let Some(agent) = &mut agent {
+                        agent.use_stored_refusal(read_only);
+                    }
                     left_out.images.unwritten += images.failed;
                     images_error = images.first_error;
                     match outcome {
@@ -328,7 +328,7 @@ async fn store(
     runtime: &Runtime,
     thread: ImportedThread,
     assets: Vec<(ImageBlock, Vec<u8>)>,
-) -> Result<(ImportOutcome, ImageWrites), crate::RuntimeError> {
+) -> Result<(ImportOutcome, (ImageWrites, Option<String>)), crate::RuntimeError> {
     let instance = runtime.instance().clone();
     let assets: BTreeMap<_, _> = assets
         .into_iter()
@@ -337,7 +337,7 @@ async fn store(
     runtime
         .store_import(move |db| {
             let mut images = ImageWrites::default();
-            let outcome = db.import_thread_with_images(&thread, |id, image| {
+            let (outcome, read_only) = db.import_thread_with_refusal(&thread, |id, image| {
                 let result = crate::assets::file(&instance, id, &image.asset)
                     .map_err(|error| error.to_string())
                     .and_then(|path| {
@@ -355,7 +355,7 @@ async fn store(
                 }
                 true
             })?;
-            Ok((outcome, images))
+            Ok((outcome, (images, read_only)))
         })
         .await
 }
@@ -410,6 +410,7 @@ pub fn plan(
         .as_deref()
         .and_then(|text| text.parse::<jiff::Timestamp>().ok())
         .map_or(now, |time| Timestamp::from_millis(time.as_millisecond()));
+    let agent = content.acp_agent(agents);
     let Converted {
         mut turns,
         left_out,
@@ -417,15 +418,11 @@ pub fn plan(
         assets,
         images_left,
         comments_left,
-    } = convert::thread(&content.data, created_at, blobs);
-    let agent = content.acp_agent(agents);
+    } = convert::thread_with_agent(&content.data, created_at, blobs, agent.as_ref());
     if let Some(agent) = &agent
         && let Some(last) = turns.iter().map(|turn| turn.finished_at).max()
     {
         let model = agents::model(agent, content.data.acp_model());
-        for turn in &mut turns {
-            turn.model = model.clone();
-        }
         turns.push(agent.notice_turn(model, last));
     }
     let mut left = LeftOutOfThread::of(&listed.id, content, parents);
@@ -444,7 +441,7 @@ pub fn plan(
         tag: Some((TAG.to_owned(), TAG_COLOR)),
         turns,
         additions,
-        read_only: agent.as_ref().and_then(AcpAgent::read_only),
+        read_only: agent.as_ref().and_then(|agent| agent.read_only.clone()),
     };
     Ok(Planned {
         thread: imported,

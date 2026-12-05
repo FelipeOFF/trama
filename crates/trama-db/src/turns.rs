@@ -51,6 +51,7 @@ pub struct ThreadModelContext {
     pub workspace_root: Option<PathBuf>,
     pub latest_model: Option<ModelRef>,
     pub latest_imported: bool,
+    pub imported_acp_provider: Option<String>,
 }
 
 /// Um turno, as suas mensagens e os marcadores das compactações feitas nele, em ordem.
@@ -1278,24 +1279,30 @@ impl Db {
                 .query_row(
                     &format!(
                         "SELECT {TURN_COLUMNS}, EXISTS (SELECT 1 FROM imported_segments
-                         WHERE turn_id = turns.id) FROM turns WHERE thread_id = ?1
+                         WHERE turn_id = turns.id), (SELECT notice.provider_id
+                         FROM imported_segments AS marker JOIN turns AS notice ON marker.turn_id = notice.id
+                         WHERE marker.thread_id = ?1 AND marker.source_key = ?2)
+                         FROM turns WHERE thread_id = ?1
                          ORDER BY turn_index DESC LIMIT 1"
                     ),
-                    [thread.id.as_bytes()],
+                    params![thread.id.as_bytes(), crate::ACP_SESSION_NOTICE_KEY],
                     |row| {
                         Ok((
                             RawModel::read(row)?,
-                            row.get::<_, bool>(row.as_ref().column_count() - 1)?,
+                            row.get::<_, bool>(row.as_ref().column_count() - 2)?,
+                            row.get(row.as_ref().column_count() - 1)?,
                         ))
                     },
                 )
                 .optional()?;
-            let (latest_model, latest_imported) = latest.unzip();
+            let (latest_model, latest_imported, imported_acp_provider) = latest
+                .map_or((None, false, None), |(model, imported, agent)| (Some(model), imported, agent));
             Ok(ThreadModelContext {
                 checkout: thread.checkout_id,
                 workspace_root,
                 latest_model: latest_model.map(RawModel::into_model).transpose()?,
-                latest_imported: latest_imported.unwrap_or_default(),
+                latest_imported,
+                imported_acp_provider,
             })
         })
     }

@@ -112,6 +112,8 @@ pub enum DeltaImportError {
     NonUtf8 { path: PathBuf },
     #[error(transparent)]
     Settings(#[from] SettingsError),
+    #[error("não foi possível resolver os agentes do workspace de destino: {0}")]
+    Destination(#[from] crate::RuntimeError),
 }
 
 /// O que uma chamada ao CLI do Delta devolveu.

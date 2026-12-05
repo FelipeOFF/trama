@@ -5,12 +5,14 @@
 //! sobre o Delta falso de `common::delta` e o agente falso do `trama-acp`.
 
 // Asserções e preparação de fixtures devem falhar imediatamente no teste.
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
 
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
-use trama_core::external::{ExternalBlock, ExternalContent, MessageKind, NoticeSeverity, ToolKind};
+use trama_core::external::{
+    ExternalBlock, ExternalContent, MessageKind, NoticeSeverity, ToolCallStatus, ToolKind,
+};
 use trama_core::{ContentBlock, ModelRef, ThreadId, Timestamp};
 use trama_runtime::delta_import::formats::ThreadData;
 use trama_runtime::delta_import::{
@@ -134,6 +136,7 @@ fn claude_agent() -> AcpAgent {
             provider: "claude-agent".to_owned(),
             name: "Claude Agent".to_owned(),
         }),
+        read_only: None,
     }
 }
 
@@ -207,6 +210,85 @@ fn every_acp_tool_kind_maps_to_the_trama_kind() {
             "um título vazio fica com o nome"
         );
     }
+}
+
+#[test]
+fn a_tool_in_progress_keeps_its_acp_status_from_the_state() {
+    let mut data = acp_thread().data(&acp_fields("claude-acp", None));
+    let tool = data["messages"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|segment| segment["value"]["$variant"] == "ToolUse")
+        .unwrap();
+    tool["value"]["$value"]["state"]["$value"]["status"] = json!({"$variant": "InProgress"});
+    let converted = convert::turns(
+        &ThreadData::from_value(data).unwrap(),
+        Timestamp::from_millis(1),
+    );
+    let status = converted.turns[0]
+        .segments
+        .iter()
+        .flat_map(|segment| &segment.content)
+        .find_map(|block| match block {
+            ContentBlock::External(ExternalBlock::ToolCall(call)) => Some(call.status),
+            _ => None,
+        });
+    assert_eq!(status, Some(ToolCallStatus::InProgress));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_import_keeps_native_and_acp_models_from_each_actor() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let mut delta = Delta::new();
+    delta
+        .user("First", T0)
+        .turn(T0 + 1, Some(T0 + 2), "native")
+        .prose("First answer")
+        .user("Second", T0 + 3)
+        .turn(T0 + 4, Some(T0 + 5), "ag-acp")
+        .prose("Second answer");
+    let mut fields = acp_fields("claude-acp", Some("claude-opus-4-5"));
+    fields["agent_actors"].as_array_mut().unwrap().insert(
+        0,
+        json!({
+            "key": {"$variant": "Actor", "$value": "native"},
+            "value": {"model": {"provider": "delta", "model": "model-in-native-turn"}}
+        }),
+    );
+    let thread = created(&imported(&env, &delta.data(&fields)).await);
+    let transcript = env.runtime.transcript(thread).await.unwrap();
+    assert_eq!(
+        transcript.turns[0].turn.model,
+        ModelRef::new("delta", "model-in-native-turn")
+    );
+    assert_eq!(
+        transcript.turns[1].turn.model,
+        ModelRef::new("claude-agent", "claude-opus-4-5")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_native_provider_id_matching_an_acp_agent_does_not_route_the_thread_to_acp() {
+    let server = TestServer::start().await;
+    let env = Env::with(&server, |options| {
+        options.with_setting("agents.gemini-acp", json!({"command": "gemini"}))
+    })
+    .await;
+    let data = acp_thread().data(&json!({
+        "harness_selection": "Delta",
+        "model": {"provider": "gemini-acp", "model": "claude-opus-5-5"}
+    }));
+    let thread = created(&imported(&env, &data).await);
+    let opened = env.runtime.open_workspace(env.project()).await.unwrap();
+    let chosen = env
+        .runtime
+        .choose_model(opened.opened.checkout.workspace_id, Some(thread), None)
+        .await
+        .unwrap();
+    assert_eq!(chosen.spec.provider, "anthropic");
+    assert_eq!(chosen.spec.model, "claude-opus-5-5");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -285,9 +367,13 @@ async fn a_second_import_changes_nothing_and_a_grown_thread_receives_only_the_ne
     assert_eq!((updated.turns, updated.segments), (1, 3));
     let transcript = env.runtime.transcript(thread).await.unwrap();
     assert_eq!(transcript.turns.len(), 3);
-    assert_eq!(transcript.turns[..2], before.turns[..]);
+    assert_eq!(transcript.turns[0], before.turns[0]);
+    assert_eq!(transcript.turns[1].turn.index, 1);
+    assert_eq!(transcript.turns[2].turn.index, 2);
+    assert_eq!(transcript.turns[2].turn.id, before.turns[1].turn.id);
+    assert_eq!(transcript.turns[2].messages, before.turns[1].messages);
     assert_eq!(
-        transcript.turns[2].turn.model,
+        transcript.turns[1].turn.model,
         ModelRef::new("claude-agent", "default")
     );
     let notices = transcript
@@ -309,7 +395,17 @@ async fn the_first_prompt_opens_a_new_claude_agent_session_with_the_conversation
         .chunk("sess-novo", "msg-1", "Continuando")
         .idle("sess-novo", "end_turn")]);
     let env = Env::with_agent(&server, &fake).await;
-    let data = acp_thread().data(&acp_fields("claude-acp", Some("claude-opus-4-5")));
+    let mut delta = acp_thread();
+    let output = "x".repeat(64 * 1024);
+    for index in 0..16 {
+        delta.acp_tool(
+            &format!("large-{index}"),
+            "Read large output",
+            "Read",
+            &output,
+        );
+    }
+    let data = delta.data(&acp_fields("claude-acp", Some("claude-opus-4-5")));
     let thread = created(&imported(&env, &data).await);
 
     let sent = env
@@ -338,6 +434,11 @@ async fn the_first_prompt_opens_a_new_claude_agent_session_with_the_conversation
     assert!(history.starts_with("<trama-thread-history>"), "{history}");
     assert!(history.contains("Leia o main"), "{history}");
     assert!(history.contains("O main está vazio."), "{history}");
+    assert_eq!(history.matches(&output).count(), 16);
+    eprintln!(
+        "Synthetic 1 MiB transcript handoff: {} UTF-8 bytes",
+        history.len()
+    );
     assert!(
         !history.contains("hasn't seen this conversation"),
         "{history}"
@@ -388,6 +489,19 @@ async fn a_thread_of_an_agent_the_trama_does_not_run_is_read_only_with_the_reaso
         "{refused:?}"
     );
     assert!(refused.to_string().contains("somente leitura"), "{refused}");
+    let sent_now = env.runtime.send_now(thread, Prompt::text("Continue")).await;
+    assert!(matches!(
+        sent_now,
+        Err(RuntimeError::ImportedReadOnly { .. })
+    ));
+    let original_prompt = transcript.turns[0].messages[0].id;
+    let edited = env
+        .runtime
+        .edit_message(thread, original_prompt, Prompt::text("Edited"))
+        .await;
+    assert!(matches!(edited, Err(RuntimeError::ImportedReadOnly { .. })));
+    let fork = env.runtime.fork_thread(thread, None).await.unwrap();
+    assert_eq!(db.imported_read_only(fork.id).unwrap(), None);
     let lines = report.json_lines();
     assert_eq!(lines[0]["acp"]["delta_agent"], "gemini-acp");
     assert_eq!(lines[0]["acp"]["trama_agent"], Value::Null);
@@ -396,6 +510,15 @@ async fn a_thread_of_an_agent_the_trama_does_not_run_is_read_only_with_the_reaso
         report.entries[0].agent.as_ref().unwrap().describe(),
         "agente ACP gemini-acp do Delta, sem equivalente no Trama: entra somente leitura"
     );
+
+    std::fs::write(
+        env.runtime.instance().settings(),
+        json!({"agents": {"gemini-acp": {"command": "gemini"}}}).to_string(),
+    )
+    .unwrap();
+    let again = imported(&env, &data).await;
+    assert_eq!(again.entries[0].status, ImportStatus::Unchanged(thread));
+    assert_eq!(again.json_lines()[0]["acp"], lines[0]["acp"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -503,6 +626,7 @@ fn the_dry_run_says_which_agent_continues_each_acp_thread() {
         AcpAgent {
             agent_id: Some("quebrado".to_owned()),
             trama: None,
+            read_only: Some("It ran on quebrado in Delta, and Trama has no equivalent agent, so it can't be continued here.".to_owned()),
         }
     );
     let anon = AgentMap::default().resolve(None);

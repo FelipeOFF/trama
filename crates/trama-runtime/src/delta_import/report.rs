@@ -538,11 +538,22 @@ fn preview(
             } => comments += count,
         }
     }
+    let agent = content.acp_agent(agents);
+    let model = agent.as_ref().map_or_else(
+        || content.data.model(),
+        |agent| {
+            let model = super::agents::model(agent, content.data.acp_model());
+            Some(ModelRef {
+                provider: model.provider_id,
+                model: model.model_id,
+            })
+        },
+    );
     Ok(ThreadPreview {
         messages: content.show.messages.len(),
         harness: content.data.harness(),
-        agent: content.acp_agent(agents),
-        model: content.data.model(),
+        agent,
+        model,
         images,
         comments,
         parent: left_out.parent.clone(),

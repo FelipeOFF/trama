@@ -26,7 +26,8 @@ use trama_core::{ContentBlock, ImageBlock, ModelRef, Role, StopReason, Timestamp
 use trama_db::{ImportedAddition, ImportedSegment, ImportedTurn};
 
 use super::formats::{
-    AssistantTurnSegment, Segment, SegmentValue, ThinkingSegment, ThreadData, ToolUseSegment,
+    AssistantTurnSegment, Harness, Segment, SegmentValue, ThinkingSegment, ThreadData,
+    ToolUseSegment, acp_model_name,
 };
 
 /// O provider de um turno cujo modelo o Delta não guardou.
@@ -164,8 +165,17 @@ impl Span {
 
 /// A thread inteira: os turnos e as imagens e os comentários, com os bytes das imagens por `oid`.
 pub fn thread(data: &ThreadData, start: Timestamp, blobs: &BTreeMap<String, Vec<u8>>) -> Converted {
+    thread_with_agent(data, start, blobs, None)
+}
+
+pub(super) fn thread_with_agent(
+    data: &ThreadData,
+    start: Timestamp,
+    blobs: &BTreeMap<String, Vec<u8>>,
+    agent: Option<&super::agents::AcpAgent>,
+) -> Converted {
     let deliveries = super::comments::deliveries(data);
-    let (mut converted, spans) = build(data, start, deliveries.values().copied().collect());
+    let (mut converted, spans) = build(data, start, deliveries.values().copied().collect(), agent);
     images(data, &spans, blobs, &mut converted);
     let comments = super::comments::additions(data, &spans, &deliveries);
     converted.additions.extend(comments.additions);
@@ -194,7 +204,7 @@ fn images(
         };
         let previous = converted.additions.len();
         for span in spans.iter().filter(|span| span.role == Role::User) {
-            for (index, reference) in image_references(&span.text, &url).into_iter().enumerate() {
+            for (index, range) in image_references(&span.text, &url).enumerate() {
                 let mut key = format!("{}#image:{url}", span.key);
                 if index > 0 {
                     use std::fmt::Write as _;
@@ -203,50 +213,62 @@ fn images(
                 converted.additions.push(ImportedAddition::Image {
                     key,
                     segment: span.key.clone(),
-                    reference: reference.to_owned(),
+                    reference: span.text[range].to_owned(),
                     image: image.clone(),
                 });
             }
         }
-        if previous == converted.additions.len() {
-            match reference_variant(data, &url) {
-                Some(variant) => {
-                    *converted.images_left.outside.entry(variant).or_insert(0) += 1;
-                }
-                None => converted.images_left.unreferenced += 1,
-            }
-        } else {
+        report_image_references(data, spans, &url, &mut converted.images_left);
+        if previous != converted.additions.len() {
             converted.assets.push((image, bytes.clone()));
         }
     }
 }
 
-/// A variante do segmento em cujo texto o `buffer` cita a imagem fora de uma mensagem da pessoa:
-/// o segmento cuja faixa tem a citação, ou `AssistantTurn` no texto do agente entre os segmentos.
-/// `None` quando o `buffer` não cita a imagem.
-fn reference_variant(data: &ThreadData, url: &str) -> Option<String> {
-    let at = data.buffer.find(url)? as u64;
-    let variant = data
+fn report_image_references(data: &ThreadData, spans: &[Span], url: &str, left: &mut ImagesLeft) {
+    let mut references = image_references(&data.buffer, url).peekable();
+    if references.peek().is_none() {
+        left.unreferenced += 1;
+        return;
+    }
+    for range in references {
+        if !spans
+            .iter()
+            .any(|span| span.role == Role::User && span.holds(range.start, range.end))
+        {
+            let variant = reference_variant(data, range.start as u64);
+            *left.outside.entry(variant.to_owned()).or_insert(0) += 1;
+        }
+    }
+}
+
+/// The enclosing segment, or assistant prose between segments.
+fn reference_variant(data: &ThreadData, at: u64) -> &str {
+    data
         .messages
         .iter()
         .find(|segment| {
             let start = segment.value.start().or(segment.key.resolved_offset);
             matches!((start, segment.value.end()), (Some(start), Some(end)) if start <= at && at < end)
         })
-        .map_or("AssistantTurn", |segment| segment.value.variant());
-    Some(variant.to_owned())
+        .map_or("AssistantTurn", |segment| segment.value.variant())
 }
 
 /// A referência markdown `![…](url)` à imagem no texto.
-fn image_references<'a>(text: &'a str, url: &str) -> Vec<&'a str> {
+fn image_references<'a>(
+    text: &'a str,
+    url: &str,
+) -> impl Iterator<Item = std::ops::Range<usize>> + 'a {
     let target = format!("]({url})");
-    text.match_indices(&target)
-        .filter_map(|(close, _)| {
-            let open = text[..close].rfind("![")?;
-            let alt = &text[open + 2..close];
-            (!alt.contains(['[', ']', '\n'])).then(|| &text[open..close + target.len()])
-        })
-        .collect()
+    // Return offsets into the buffer, so reporting and attachment use the same Markdown match.
+    text.match_indices("](").filter_map(move |(close, _)| {
+        if !text[close..].starts_with(&target) {
+            return None;
+        }
+        let open = text[..close].rfind("![")?;
+        let alt = &text[open + 2..close];
+        (!alt.contains(['[', ']', '\n'])).then_some(open..close + target.len())
+    })
 }
 
 /// As variantes que viram conteúdo no Trama.
@@ -264,6 +286,7 @@ fn build(
     data: &ThreadData,
     start: Timestamp,
     deliveries: BTreeSet<usize>,
+    agent: Option<&super::agents::AcpAgent>,
 ) -> (Converted, Vec<Span>) {
     let mut segments: Vec<(u64, &Segment)> = Vec::with_capacity(data.messages.len());
     let mut left_out = BTreeMap::new();
@@ -283,6 +306,7 @@ fn build(
     segments.sort_by_key(|(offset, _)| *offset);
     let mut builder = Builder {
         data,
+        fallback_model: fallback_model(data, agent),
         time: start,
         turns: Vec::new(),
         current: None,
@@ -317,6 +341,22 @@ fn build(
     builder.finish()
 }
 
+fn fallback_model(data: &ThreadData, agent: Option<&super::agents::AcpAgent>) -> ModelRef {
+    if let Some(agent) = agent {
+        return super::agents::model(agent, data.acp_model());
+    }
+    match data.harness() {
+        Harness::Acp { .. } => ModelRef::new(UNKNOWN_PROVIDER, UNKNOWN_MODEL),
+        Harness::Delta => data
+            .model()
+            .filter(|model| !model.provider.is_empty() && !model.model.is_empty())
+            .map_or_else(
+                || ModelRef::new(UNKNOWN_PROVIDER, UNKNOWN_MODEL),
+                |model| ModelRef::new(model.provider, model.model),
+            ),
+    }
+}
+
 /// A faixa de bytes `[from, to)` do `buffer`.
 fn slice(buffer: &str, from: u64, to: u64) -> &str {
     let (Ok(from), Ok(to)) = (usize::try_from(from), usize::try_from(to)) else {
@@ -336,6 +376,7 @@ struct Turn {
 
 struct Builder<'a> {
     data: &'a ThreadData,
+    fallback_model: ModelRef,
     time: Timestamp,
     turns: Vec<ImportedTurn>,
     current: Option<Turn>,
@@ -421,11 +462,26 @@ impl Builder<'_> {
     /// O modelo do ator do turno, quando o Delta o guardou.
     fn actor_model(&self, turn: &AssistantTurnSegment) -> Option<ModelRef> {
         let actor = turn.agent_actor_id.as_ref()?;
-        self.data
+        let actor = self
+            .data
             .agent_actors
             .iter()
-            .find(|entry| entry.key == *actor)
-            .and_then(|entry| entry.value.model.clone())
+            .find(|entry| entry.key == *actor)?;
+        if let Some(identity) = actor.value.acp_identity() {
+            let provider = identity.get("agent_id").and_then(Value::as_str).map_or(
+                self.fallback_model.provider_id.as_str(),
+                super::agents::provider_id,
+            );
+            return Some(ModelRef::new(
+                provider,
+                acp_model_name(identity)
+                    .unwrap_or_else(|| crate::agents::CONFIGURED_MODEL.to_owned()),
+            ));
+        }
+        actor
+            .value
+            .model
+            .clone()
             .filter(|model| !model.provider.is_empty() && !model.model.is_empty())
             .map(|model| ModelRef::new(model.provider, model.model))
     }
@@ -501,15 +557,7 @@ impl Builder<'_> {
         } else {
             TurnState::Cancelled
         };
-        let model = turn
-            .model
-            .or_else(|| {
-                self.data
-                    .model()
-                    .filter(|model| !model.provider.is_empty() && !model.model.is_empty())
-                    .map(|model| ModelRef::new(model.provider, model.model))
-            })
-            .unwrap_or_else(|| ModelRef::new(UNKNOWN_PROVIDER, UNKNOWN_MODEL));
+        let model = turn.model.unwrap_or_else(|| self.fallback_model.clone());
         self.turns.push(ImportedTurn {
             model,
             state,
@@ -565,11 +613,18 @@ fn tool_call(key: String, tool: &ToolUseSegment) -> Vec<ContentBlock> {
     if let Some(kind) = tool.acp_kind() {
         patch.kind = Patch::Set(tool_kind(kind));
     }
-    patch.status = Patch::Set(match tool.status.as_ref().map(|tag| tag.0.as_str()) {
-        Some("Succeeded") => ToolCallStatus::Completed,
-        Some("Failed") => ToolCallStatus::Failed,
-        _ => ToolCallStatus::Cancelled,
-    });
+    patch.status = Patch::Set(
+        match tool
+            .acp_status()
+            .or_else(|| tool.status.as_ref().map(|tag| tag.0.as_str()))
+        {
+            Some("Pending") => ToolCallStatus::Pending,
+            Some("InProgress" | "Running") => ToolCallStatus::InProgress,
+            Some("Succeeded" | "Completed") => ToolCallStatus::Completed,
+            Some("Failed") => ToolCallStatus::Failed,
+            _ => ToolCallStatus::Cancelled,
+        },
+    );
     if !tool.input.trim().is_empty() {
         let input =
             serde_json::from_str(&tool.input).unwrap_or_else(|_| Value::String(tool.input.clone()));

@@ -286,6 +286,23 @@ fn an_image_cited_outside_the_persons_message_says_in_which_variant() {
     };
     assert_eq!(left(&in_prose), outside("AssistantTurn"));
     assert_eq!(left(&in_agent_message), outside("AgentMessage"));
+    let mut repeated = Delta::new();
+    repeated
+        .user("Veja ![tela](delta-img://1)", T0)
+        .turn(T0 + 1_000, Some(T0 + 9_000), "ag1")
+        .prose("Aqui está ![tela](delta-img://1)")
+        .unsupported("AgentMessage", "o subagente mandou ![tela](delta-img://1)");
+    assert_eq!(
+        left(&repeated).outside,
+        BTreeMap::from([
+            ("AgentMessage".to_owned(), 1),
+            ("AssistantTurn".to_owned(), 1)
+        ])
+    );
+    let mut plain = Delta::new();
+    plain.user("URL delta-img://1 e imagem ![outra](delta-img://10)", T0);
+    assert_eq!(left(&plain).unreferenced, 1);
+    assert!(left(&plain).outside.is_empty());
     let both = {
         let mut both = left(&in_prose);
         both.add(&left(&in_agent_message));

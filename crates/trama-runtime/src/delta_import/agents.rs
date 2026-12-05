@@ -20,14 +20,20 @@ use crate::agents::{self, CONFIGURED_MODEL};
 use crate::claude_agent;
 use crate::settings::{Scope, Settings};
 
-/// A chave do turno do aviso no fim de uma thread ACP importada, a mesma em toda importação.
-pub const NOTICE_KEY: &str = "trama:acp-session-notice";
+pub use trama_db::ACP_SESSION_NOTICE_KEY as NOTICE_KEY;
 
 /// O nome do Claude Agent nos avisos, como a interface o mostra.
 const CLAUDE_AGENT_NAME: &str = "Claude Agent";
 
 /// O provider dos turnos de um agente ACP que o Delta não identificou.
 const UNKNOWN_AGENT: &str = "acp";
+
+pub(super) fn provider_id(agent_id: &str) -> &str {
+    match agent_id {
+        trama_acp::install::AGENT_ID => claude_agent::PROVIDER,
+        id => id,
+    }
+}
 
 /// Os agentes ACP que o Trama roda: o Claude Agent e os declarados nas settings.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -62,7 +68,7 @@ impl AgentMap {
     /// Como entra a thread do agente `agent_id` do Delta.
     pub fn resolve(&self, agent_id: Option<&str>) -> AcpAgent {
         let trama = match agent_id {
-            Some(trama_acp::install::AGENT_ID | claude_agent::PROVIDER) => Some(TramaAgent {
+            Some(trama_acp::install::AGENT_ID) => Some(TramaAgent {
                 provider: claude_agent::PROVIDER.to_owned(),
                 name: CLAUDE_AGENT_NAME.to_owned(),
             }),
@@ -72,10 +78,19 @@ impl AgentMap {
             }),
             _ => None,
         };
-        AcpAgent {
+        let mut agent = AcpAgent {
             agent_id: agent_id.map(str::to_owned),
             trama,
+            read_only: None,
+        };
+        if agent.trama.is_none() {
+            agent.read_only = Some(format!(
+                "It ran on {} in Delta, and Trama has no equivalent agent, so it can't be \
+                 continued here.",
+                agent.delta_name()
+            ));
         }
+        agent
     }
 }
 
@@ -83,8 +98,10 @@ impl AgentMap {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AcpAgent {
     pub agent_id: Option<String>,
-    /// `None` quando o Trama não roda o agente: a thread entra somente leitura.
+    /// O agente, se está declarado e a thread pode continuar.
     pub trama: Option<TramaAgent>,
+    /// Motivo gravado na primeira importação, quando a thread entrou somente leitura.
+    pub read_only: Option<String>,
 }
 
 /// O agente do Trama que continua a thread, numa sessão nova.
@@ -110,15 +127,11 @@ impl AcpAgent {
         self.agent_id.as_deref().unwrap_or("an unknown ACP agent")
     }
 
-    /// Por que a thread não continua no Trama, quando não continua.
-    pub fn read_only(&self) -> Option<String> {
-        self.trama.is_none().then(|| {
-            format!(
-                "It ran on {} in Delta, and Trama has no equivalent agent, so it can't be \
-                 continued here.",
-                self.delta_name()
-            )
-        })
+    pub(super) fn use_stored_refusal(&mut self, read_only: Option<String>) {
+        if read_only.is_some() {
+            self.trama = None;
+        }
+        self.read_only = read_only;
     }
 
     /// O aviso no fim da thread importada: a sessão nova do agente, ou por que ela é somente
@@ -136,7 +149,7 @@ impl AcpAgent {
             None => Notice {
                 severity: NoticeSeverity::Warning,
                 title: "This thread is read-only".to_owned(),
-                description: self.read_only(),
+                description: self.read_only.clone(),
             },
         }
     }
@@ -167,7 +180,7 @@ impl AcpAgent {
         json!({
             "delta_agent": self.agent_id,
             "trama_agent": self.trama.as_ref().map(|trama| &trama.provider),
-            "read_only": self.read_only(),
+            "read_only": self.read_only,
         })
     }
 
@@ -182,9 +195,10 @@ impl AcpAgent {
                 "agente {delta} do Delta: continua no {}, numa sessão nova",
                 trama.name
             ),
-            None => {
+            None if self.read_only.is_some() => {
                 format!("agente {delta} do Delta, sem equivalente no Trama: entra somente leitura")
             }
+            None => format!("agente {delta} do Delta indisponível nas settings atuais"),
         }
     }
 }

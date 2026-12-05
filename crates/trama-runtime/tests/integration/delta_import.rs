@@ -312,6 +312,11 @@ fn child_preview() -> ThreadPreview {
                 provider: "claude-agent".to_owned(),
                 name: "Claude Agent".to_owned(),
             }),
+            read_only: None,
+        }),
+        model: Some(trama_runtime::delta_import::formats::ModelRef {
+            provider: "claude-agent".to_owned(),
+            model: "default".to_owned(),
         }),
         parent: Some("th-root".to_owned()),
         agent_spawned: true,

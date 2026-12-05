@@ -83,7 +83,8 @@ pub use external_edits::{
 pub use foreign_blobs::read_delta_blobs;
 pub use fork::{ChildKind, ForkKind, remap_comment_targets};
 pub use imports::{
-    ImportOutcome, Imported, ImportedAddition, ImportedSegment, ImportedThread, ImportedTurn,
+    ACP_SESSION_NOTICE_KEY, ImportOutcome, Imported, ImportedAddition, ImportedSegment,
+    ImportedThread, ImportedTurn,
 };
 pub use inbox::{
     InboxPage, NewNotification, NotificationId, NotificationSubject, StoredNotification,

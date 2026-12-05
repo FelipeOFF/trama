@@ -17,12 +17,12 @@ pub async fn continuation(
     providers: &Providers,
     settings: &Settings,
     model: ModelRef,
+    acp_provider: Option<String>,
 ) -> Option<ModelRef> {
-    if crate::agents::external(settings, &model.provider_id).unwrap_or(false) {
-        return Some(ModelRef::new(
-            model.provider_id,
-            crate::agents::CONFIGURED_MODEL,
-        ));
+    if let Some(provider) = acp_provider
+        && crate::agents::external(settings, &provider).unwrap_or(false)
+    {
+        return Some(ModelRef::new(provider, crate::agents::CONFIGURED_MODEL));
     }
     let mut candidates = Vec::new();
     if providers::exists(&model.provider_id, settings) {

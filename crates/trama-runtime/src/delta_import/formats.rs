@@ -237,11 +237,8 @@ impl ThreadData {
     pub fn acp_model(&self) -> Option<String> {
         self.agent_actors
             .iter()
-            .filter_map(|actor| actor.value.identity.as_ref())
-            .find_map(|identity| match tagged(identity) {
-                ("Acp", content) => content.get("model").and_then(model_name),
-                _ => None,
-            })
+            .filter_map(|actor| actor.value.acp_identity())
+            .find_map(acp_model_name)
     }
 
     /// O modelo da thread e, sem ele, o do primeiro ator que diz um.
@@ -292,6 +289,17 @@ pub struct AgentActor {
     pub model: Option<ModelRef>,
     #[serde(default)]
     pub identity: Option<Value>,
+}
+
+impl AgentActor {
+    pub(super) fn acp_identity(&self) -> Option<&Value> {
+        let (kind, content) = tagged(self.identity.as_ref()?);
+        (kind == "Acp").then_some(content)
+    }
+}
+
+pub(super) fn acp_model_name(identity: &Value) -> Option<String> {
+    identity.get("model").and_then(model_name)
 }
 
 /// O modelo: o provider do Delta e o id do modelo nele.
@@ -713,6 +721,11 @@ impl ToolUseSegment {
     pub fn acp_kind(&self) -> Option<&str> {
         let (kind, _) = tagged(self.acp_state()?.get("kind")?);
         (!kind.is_empty()).then_some(kind)
+    }
+
+    pub(super) fn acp_status(&self) -> Option<&str> {
+        let (status, _) = tagged(self.acp_state()?.get("status")?);
+        (!status.is_empty()).then_some(status)
     }
 
     fn acp_state(&self) -> Option<&Value> {

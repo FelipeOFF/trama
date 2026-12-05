@@ -25,6 +25,9 @@ use crate::turns::{
 };
 use crate::{Db, DbError};
 
+/// Stable import key of the ACP session notice.
+pub const ACP_SESSION_NOTICE_KEY: &str = "trama:acp-session-notice";
+
 /// A thread of another app to import, with its turns in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportedThread {
@@ -168,8 +171,18 @@ impl Db {
     pub fn import_thread_with_images(
         &mut self,
         thread: &ImportedThread,
-        mut keep_image: impl FnMut(ThreadId, &ImageBlock) -> bool,
+        keep_image: impl FnMut(ThreadId, &ImageBlock) -> bool,
     ) -> Result<ImportOutcome, DbError> {
+        self.import_thread_with_refusal(thread, keep_image)
+            .map(|(outcome, _)| outcome)
+    }
+
+    /// Imports a thread and returns its effective read-only reason from the same transaction.
+    pub fn import_thread_with_refusal(
+        &mut self,
+        thread: &ImportedThread,
+        mut keep_image: impl FnMut(ThreadId, &ImageBlock) -> bool,
+    ) -> Result<(ImportOutcome, Option<String>), DbError> {
         let mut seen = HashSet::new();
         let turns: Vec<ImportedTurn> = thread
             .turns
@@ -196,9 +209,13 @@ impl Db {
         self.write(|tx, clock| {
             let now = clock.now();
             let existing = find(tx, &thread.source, &thread.source_id)?;
-            let (id, created) = match existing {
-                Some(id) => (id, false),
-                None => (create(tx, thread, now)?, true),
+            let (id, read_only, created) = match existing {
+                Some((id, reason)) => (id, reason, false),
+                None => (
+                    create(tx, thread, now)?,
+                    read_only_reason(thread).map(str::to_owned),
+                    true,
+                ),
             };
             let known = known_segments(tx, id)?;
             let mut imported = Imported {
@@ -209,7 +226,7 @@ impl Db {
                 comments: 0,
             };
             let mut changed = false;
-            let mut next_turn = None;
+            let mut next_turn = reserve_before_notice(tx, id, &turns, &known, now)?;
             for turn in &turns {
                 let added = import_turn(tx, id, turn, &known, now, &mut next_turn)?;
                 imported.turns += usize::from(added.created);
@@ -218,13 +235,13 @@ impl Db {
             }
             changed |= import_additions(tx, &additions, &known, &mut imported, &mut keep_image)?;
             if created {
-                return Ok(ImportOutcome::Created(imported));
+                return Ok((ImportOutcome::Created(imported), read_only));
             }
             if !changed {
-                return Ok(ImportOutcome::Unchanged(id));
+                return Ok((ImportOutcome::Unchanged(id), read_only));
             }
             mark_updated(tx, id, thread.metadata.as_ref(), now)?;
-            Ok(ImportOutcome::Updated(imported))
+            Ok((ImportOutcome::Updated(imported), read_only))
         })
     }
 
@@ -294,22 +311,33 @@ impl Db {
         source: &str,
         source_id: &str,
     ) -> Result<Option<ThreadId>, DbError> {
-        self.read(|tx| find(tx, source, source_id))
+        self.read(|tx| Ok(find(tx, source, source_id)?.map(|(id, _)| id)))
     }
 }
 
 /// The thread imported from `source` with the id `source_id` there.
-fn find(tx: &Transaction<'_>, source: &str, source_id: &str) -> Result<Option<ThreadId>, DbError> {
-    let found: Option<Vec<u8>> = tx
+fn find(
+    tx: &Transaction<'_>,
+    source: &str,
+    source_id: &str,
+) -> Result<Option<(ThreadId, Option<String>)>, DbError> {
+    let found: Option<(Vec<u8>, Option<String>)> = tx
         .query_row(
-            "SELECT thread_id FROM imported_threads WHERE source = ?1 AND source_id = ?2",
+            "SELECT thread_id, read_only FROM imported_threads WHERE source = ?1 AND source_id = ?2",
             params![source, source_id],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
     Ok(found
-        .map(|bytes| ThreadId::from_bytes(&bytes))
+        .map(|(bytes, reason)| ThreadId::from_bytes(&bytes).map(|id| (id, reason)))
         .transpose()?)
+}
+
+fn read_only_reason(thread: &ImportedThread) -> Option<&str> {
+    thread
+        .read_only
+        .as_deref()
+        .filter(|reason| !reason.is_empty())
 }
 
 /// Creates the thread with its title, archive, metadata and tag, and keeps where it came from and
@@ -349,10 +377,7 @@ fn create(
             thread.source,
             thread.source_id,
             now.as_millis(),
-            thread
-                .read_only
-                .as_deref()
-                .filter(|reason| !reason.is_empty()),
+            read_only_reason(thread),
         ],
     )?;
     if let Some(metadata) = &thread.metadata {
@@ -689,6 +714,42 @@ fn refresh_turn(
 struct NextTurn {
     runner: RunnerId,
     index: u32,
+}
+
+/// Makes room before the trailing notice while a thread still awaits its first local prompt.
+fn reserve_before_notice(
+    tx: &Transaction<'_>,
+    thread: ThreadId,
+    turns: &[ImportedTurn],
+    known: &HashMap<String, KnownSegment>,
+    now: Timestamp,
+) -> Result<Option<NextTurn>, DbError> {
+    let Some(notice) = known.get(ACP_SESSION_NOTICE_KEY) else {
+        return Ok(None);
+    };
+    let added = turns
+        .iter()
+        .filter(|turn| {
+            !turn.segments.is_empty()
+                && turn
+                    .segments
+                    .iter()
+                    .all(|segment| !known.contains_key(&segment.key))
+        })
+        .count();
+    if added == 0 {
+        return Ok(None);
+    }
+    let mut next = NextTurn::load(tx, thread, now)?;
+    let moved = tx.execute(
+        "UPDATE turns SET turn_index = turn_index + ?3
+         WHERE id = ?1 AND turn_index + 1 = ?2",
+        params![notice.turn.as_bytes(), next.index, added],
+    )? != 0;
+    if moved {
+        next.index -= 1;
+    }
+    Ok(Some(next))
 }
 
 impl NextTurn {

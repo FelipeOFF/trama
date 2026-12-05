@@ -224,7 +224,7 @@ async fn the_dry_run_prints_what_enters_and_what_stays_out() {
          \x20   2 mensagens · Delta · custom-kimi/kimi-for-coding\n\
          \x20   fica de fora: 2 imagem(ns) sem os bytes na cópia do banco, 1 comentário(s) de arquivo, sem trecho no transcript ou não entregues\n\
          \x20 th-child  (sem título)\n\
-         \x20   2 mensagens · ACP claude-acp · subagente de th-root\n\
+         \x20   2 mensagens · ACP claude-acp · claude-agent/default · subagente de th-root\n\
          \x20   agente ACP claude-acp do Delta: continua no Claude Agent, numa sessão nova\n\
          \x20   fica de fora: a ligação de subagente com th-root, no #195\n\
          \x20 th-fork  Fork (arquivada)\n\
@@ -271,6 +271,10 @@ async fn the_json_has_one_line_per_thread_and_one_with_the_totals() {
     assert_eq!(lines[0]["images"], 0);
     assert_eq!(lines[0]["left_out"]["images"]["missing"], 2);
     assert_eq!(lines[1]["acp"]["trama_agent"], "claude-agent");
+    assert_eq!(
+        lines[1]["model"],
+        json!({"provider": "claude-agent", "model": "default"})
+    );
     assert_eq!(lines[4]["reason"], "unloadable");
     assert_eq!(lines[6]["totals"]["import"], 3);
     assert_eq!(lines[6]["totals"]["skip"], 3);
