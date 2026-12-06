@@ -38,6 +38,7 @@ mod declared_agents;
 mod default_model;
 mod delta_import;
 mod delta_import_acp_threads;
+mod delta_import_comment_quotes;
 mod delta_import_images_comments;
 mod delta_import_isolation;
 mod delta_import_links;

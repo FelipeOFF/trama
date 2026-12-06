@@ -487,7 +487,8 @@ fn the_json_report_has_one_line_per_thread_and_one_with_the_totals() {
                     "unreferenced": 0, "unwritten": 0
                 },
                 "comments": {
-                    "total": 1, "file": 0, "unresolved": 0, "undelivered": 0, "unreadable": 1
+                    "total": 1, "file": 0, "unresolved": 0, "in_reply": 0, "undelivered": 0,
+                    "unreadable": 1
                 },
                 "unlinked": null
             },

@@ -182,6 +182,12 @@ pub struct ThreadData {
     /// `$resolved_offset`, such as the targets of the comments.
     #[serde(skip)]
     pub anchors: Anchors,
+    /// The comments that each person's message delivered to the agent, as the `show --format
+    /// full` prints them: the message's range on the `buffer` and its `<comments>` blocks. The
+    /// delivered `<quote>` is the passage of a comment whose target no resolved anchor reaches
+    /// (L130).
+    #[serde(skip)]
+    pub(super) delivered_comments: Vec<(std::ops::Range<usize>, String)>,
 }
 
 impl ThreadData {
@@ -191,6 +197,26 @@ impl ThreadData {
         let mut data: Self = serde_json::from_value(value)?;
         data.anchors = anchors;
         Ok(data)
+    }
+
+    /// The `data` with the comments that the `show --format full` of the same thread says each
+    /// person's message delivered.
+    #[must_use]
+    pub fn with_show(mut self, show: &ShowFull) -> Self {
+        self.delivered_comments = show
+            .comments
+            .iter()
+            .filter_map(|shown| {
+                let message = show
+                    .messages
+                    .iter()
+                    .find(|message| Some(message.number) == shown.message)?;
+                let start = usize::try_from(message.start_byte?).ok()?;
+                let end = usize::try_from(message.end_byte?).ok()?;
+                Some((start..end, shown.comments.clone()?))
+            })
+            .collect();
+        self
     }
 
     /// The images of the thread: the `delta-img://` URL of each and the `oid` of its bytes in

@@ -387,7 +387,7 @@ fn the_comment_offset_skips_reply_markup_and_never_targets_the_markup_itself() {
         converted.comments_left,
         CommentsLeft {
             file: 1,
-            unresolved: 1,
+            in_reply: 1,
             ..CommentsLeft::default()
         }
     );
@@ -426,6 +426,7 @@ fn a_comment_never_delivered_or_without_a_resolvable_target_stays_out() {
         CommentsLeft {
             file: 1,
             unresolved: 0,
+            in_reply: 0,
             undelivered: 3,
             unreadable: 1,
         }
@@ -515,7 +516,7 @@ async fn the_import_brings_the_images_and_the_comments_once() {
     assert_eq!(lines[0]["left_out"]["images"]["missing"], 1);
     assert_eq!(
         lines[0]["left_out"]["comments"],
-        json!({"total": 1, "file": 1, "unresolved": 0, "undelivered": 0, "unreadable": 0})
+        json!({"total": 1, "file": 1, "unresolved": 0, "in_reply": 0, "undelivered": 0, "unreadable": 0})
     );
     let totals = &lines[1]["totals"];
     assert_eq!(

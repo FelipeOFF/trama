@@ -5,7 +5,8 @@
 //! deslocamento, ou um `Diff` sobre um arquivo. Um fragmento é o trecho de uma inserção do CRDT,
 //! e o `offset` dele conta a partir do começo da inserção. Uma âncora resolvida da mesma inserção
 //! no mesmo buffer dá onde a inserção está no texto, e a âncora sem resolução fica à mesma
-//! distância dela.
+//! distância dela. Numa thread real do Claude Agent, nenhuma âncora resolvida alcança a inserção
+//! do alvo, e o trecho sai da citação entregue com o comentário ([`super::comments`]).
 
 use std::collections::HashMap;
 

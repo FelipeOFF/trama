@@ -243,7 +243,11 @@ fn read_thread<C: DeltaCli + ?Sized>(
         Ok(tree) => tree,
         Err(message) => return Ok(Err(skip(message))),
     };
-    Ok(Ok(ThreadContent { data, show, tree }))
+    Ok(Ok(ThreadContent {
+        data: data.with_show(&show),
+        show,
+        tree,
+    }))
 }
 
 fn read_pages<C: DeltaCli + ?Sized, T: DeserializeOwned, P>(
