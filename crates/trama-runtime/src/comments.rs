@@ -1,8 +1,8 @@
 //! The comment chains of a thread (#177): the comments the person's messages delivered, each with
-//! the agent's `<comment-reply>` answers since, read back from the transcript, and the comment the
-//! person has not sent yet, kept so it comes back when the thread opens again (L87).
+//! the agent's `<comment-reply>` answers since, read back from the transcript, and the comments
+//! the person has not sent yet, kept so they come back when the thread opens again (L87, #196).
 
-use trama_core::{CommentGroup, CommentThread, ThreadId, comment_threads};
+use trama_core::{CommentGroup, CommentThread, ContentBlock, ThreadId, TurnId, comment_threads};
 
 use crate::{Runtime, RuntimeError};
 
@@ -18,27 +18,30 @@ impl Runtime {
         ))
     }
 
-    /// The comment the person writes on an excerpt of the thread and has not sent: the excerpt's
-    /// group, with the comment being written as the last entry of its chain.
-    pub async fn comment_draft(
+    /// The comments the person writes on excerpts of the thread and has not sent: each the
+    /// excerpt's group, with the comment being written as the last entry of its chain.
+    pub async fn pending_comments(
         &self,
         thread: ThreadId,
-    ) -> Result<Option<CommentGroup>, RuntimeError> {
-        self.inner.db.run(move |db| db.comment_draft(thread)).await
+    ) -> Result<Vec<CommentGroup>, RuntimeError> {
+        self.inner
+            .db
+            .run(move |db| db.pending_comments(thread))
+            .await
     }
 
-    /// Keeps the comment the person has not sent, in place of the one the thread had; `None`
-    /// drops it, once it is sent, cancelled or turned into a note.
-    pub async fn set_comment_draft(
+    /// Keeps the comments the person has not sent, in place of the ones the thread had; an empty
+    /// list drops them, once they are sent, cancelled or turned into notes.
+    pub async fn set_pending_comments(
         &self,
         thread: ThreadId,
-        draft: Option<CommentGroup>,
+        pending: Vec<CommentGroup>,
     ) -> Result<(), RuntimeError> {
-        let clearing = draft.is_none();
+        let clearing = pending.is_empty();
         let write = self
             .inner
             .db
-            .run(move |db| db.set_comment_draft(thread, draft.as_ref()));
+            .run(move |db| db.set_pending_comments(thread, &pending));
         if clearing {
             return write.await;
         }
@@ -49,5 +52,20 @@ impl Runtime {
             .await?;
         let redactions = crate::runtime::refresh_redaction(&self.inner, checkout).await?;
         crate::redaction::CURRENT.scope(redactions, write).await
+    }
+
+    /// Takes back the turn the person interrupted before the agent answered (#196), as the
+    /// reference's `interrupt_generation`: the turn goes away, its comments go back to the
+    /// thread's unsent comments, and its prompts' content comes back for the draft. `None` leaves
+    /// the thread as it was: the agent answered, another turn followed, or the turn is open.
+    pub async fn withdraw_unanswered_turn(
+        &self,
+        thread: ThreadId,
+        turn: TurnId,
+    ) -> Result<Option<Vec<ContentBlock>>, RuntimeError> {
+        self.inner
+            .db
+            .run(move |db| db.withdraw_unanswered_turn(thread, turn))
+            .await
     }
 }

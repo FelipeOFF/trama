@@ -386,9 +386,14 @@ fn editing_bindings() -> Vec<KeyBinding> {
 /// keys send it, the fork keys send it to a fork and ⎋ cancels it. Last, so they win over the
 /// composer's in the comment's editor.
 fn comment_bindings() -> Vec<KeyBinding> {
-    use thread_view::{COMMENT_CONTEXT, COMMENT_SENDS_WITH_ENTER, COMMENT_SENDS_WITH_MODIFIER};
+    use thread_view::{
+        COMMENT_CONTEXT, COMMENT_SENDS_WITH_ENTER, COMMENT_SENDS_WITH_MODIFIER,
+        PENDING_ITEM_CONTEXT,
+    };
     let with_modifier = format!("{COMMENT_SENDS_WITH_MODIFIER} > Editor");
     let with_enter = format!("{COMMENT_SENDS_WITH_ENTER} > Editor");
+    let item_with_modifier = format!("{PENDING_ITEM_CONTEXT} && {COMMENT_SENDS_WITH_MODIFIER}");
+    let item_with_enter = format!("{PENDING_ITEM_CONTEXT} && {COMMENT_SENDS_WITH_ENTER}");
     vec![
         // ⌥⌘M, as the reference's in its "Text editor" context.
         KeyBinding::new(
@@ -417,6 +422,25 @@ fn comment_bindings() -> Vec<KeyBinding> {
             CancelComment,
             Some(&format!("{COMMENT_CONTEXT} > Editor")),
         ),
+        // An item of the stack of the comments not sent (#196), as the comment's card.
+        KeyBinding::new(
+            composer_settings::send_keys(),
+            SendComment,
+            Some(&item_with_modifier),
+        ),
+        KeyBinding::new(
+            composer_settings::fork_keys(),
+            SendCommentToSubthread,
+            Some(&item_with_modifier),
+        ),
+        KeyBinding::new("enter", SendComment, Some(&item_with_enter)),
+        KeyBinding::new(
+            composer_settings::send_keys(),
+            SendCommentToSubthread,
+            Some(&item_with_enter),
+        ),
+        KeyBinding::new("escape", CancelComment, Some(PENDING_ITEM_CONTEXT)),
+        KeyBinding::new("alt-enter", ViewComment, Some(PENDING_ITEM_CONTEXT)),
     ]
 }
 

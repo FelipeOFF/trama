@@ -26,6 +26,7 @@ mod login_path;
 mod markdown;
 mod native_subagents;
 mod new_thread_in;
+mod pending_comments;
 mod prefixes;
 mod project_menu;
 mod rail_card;

@@ -332,8 +332,11 @@ pub struct ThreadStore {
     /// live turn as they stream (L87).
     recorded_comment_threads: Arc<[CommentThread]>,
     comment_threads: Arc<[CommentThread]>,
-    /// The comment the person has not sent, kept with the thread (L87).
+    /// The comments the person has not sent, kept with the thread (L87, #196).
     comment_draft: comment_draft::CommentDraft,
+    /// The turn the store's last message opened, which the person may interrupt before the
+    /// agent answers (#196).
+    sent_turn: Option<comment_draft::SentTurn>,
     rail_messages: HashMap<MessageId, (usize, usize)>,
     queue: Vec<QueuedMessage>,
     place: Option<Place>,
@@ -462,6 +465,7 @@ impl ThreadStore {
             recorded_comment_threads: Arc::from([]),
             comment_threads: Arc::from([]),
             comment_draft: comment_draft::CommentDraft::new(&host_for_draft, thread),
+            sent_turn: None,
             rail_messages: HashMap::new(),
             queue: Vec::new(),
             place: None,
@@ -1593,7 +1597,14 @@ impl ThreadStore {
                         this.finish_comment_delivery(revision, sent.is_ok());
                     }
                     match sent {
-                        Ok(Sent::Started(handle)) => this.follow(handle, submission.text, cx),
+                        Ok(Sent::Started(handle)) => {
+                            this.sent_turn = Some(comment_draft::SentTurn {
+                                turn: handle.turn(),
+                                text: submission.text.clone(),
+                                interrupted: false,
+                            });
+                            this.follow(handle, submission.text, cx);
+                        }
                         Ok(Sent::Queued(_)) => this.reload(cx),
                         Err(error) => {
                             this.rejected.push(submission.text);
@@ -1764,9 +1775,15 @@ impl ThreadStore {
         self.fail(error, cx);
     }
 
-    /// Cancels the turn shown by this store, even if its handle has already advanced.
-    pub fn cancel(&self) {
+    /// Cancels the turn shown by this store, even if its handle has already advanced. The
+    /// person's message interrupted before the agent answers goes back to the draft (#196).
+    pub fn cancel(&mut self) {
         if let (Some(cancel), Some(live)) = (&self.cancel, self.live.last()) {
+            if let Some(sent) = &mut self.sent_turn
+                && sent.turn == live.turn
+            {
+                sent.interrupted = true;
+            }
             cancel.cancel_turn(live.turn);
         }
     }
@@ -1777,6 +1794,11 @@ impl ThreadStore {
 
     pub(crate) fn take_rejected_comment(&mut self) -> Option<CommentGroup> {
         self.rejected_comments.pop_front()
+    }
+
+    /// Puts back a comment a view took and does not restore, for another view of the thread.
+    pub(crate) fn return_rejected_comment(&mut self, group: CommentGroup) {
+        self.rejected_comments.push_front(group);
     }
 
     /// Shows the error of the view in the thread, as the store's own.
@@ -1890,6 +1912,7 @@ impl ThreadStore {
             Forward::Ended => {
                 self.cancel = None;
                 self.reload(cx);
+                self.withdraw_interrupted(cx);
                 if self.edit.is_some() {
                     self.send_edit(cx);
                 } else {

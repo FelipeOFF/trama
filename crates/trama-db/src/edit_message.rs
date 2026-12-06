@@ -1,10 +1,11 @@
 //! Editing an earlier message of the person (L17, #141): the message that opened a turn and
 //! everything after it make way for a new turn with the edited content, in one transaction.
 
+use rusqlite::OptionalExtension;
 use rusqlite::{Transaction, params};
 use trama_core::{
-    ContentBlock, LeaseOwnerId, Message, MessageId, ModelRef, MutationVersion, QueuedMessage, Role,
-    ThreadId, Timestamp, Turn,
+    CommentGroup, ContentBlock, LeaseOwnerId, Message, MessageId, ModelRef, MutationVersion,
+    QueuedMessage, Role, ThreadId, Timestamp, Turn, TurnId,
 };
 
 use crate::threads::{claim_version, load_thread};
@@ -134,6 +135,88 @@ impl Db {
             open_edited_turn(tx, (thread, message), &model, &contents, now, metadata)
         })
     }
+}
+
+impl Db {
+    /// Takes back the person's turn that she interrupted before the agent answered (#196), as the
+    /// reference's `interrupt_generation`: when `turn` is the thread's last turn, ended
+    /// `cancelled` and holds no message of the agent, it goes away with what refers to it, and its
+    /// comments go back to the thread's unsent comments, after the ones it has. It returns the
+    /// content of the turn's prompts, for the draft to take back; `None` leaves the thread as it
+    /// was, as for a turn that got an answer, one followed by another or one still open.
+    pub fn withdraw_unanswered_turn(
+        &mut self,
+        thread: ThreadId,
+        turn: TurnId,
+    ) -> Result<Option<Vec<ContentBlock>>, DbError> {
+        self.write(|tx, clock| {
+            let current = load_thread(tx, thread)?;
+            if open_turn_id(tx, thread)?.is_some() {
+                return Ok(None);
+            }
+            let Some(index) = unanswered_last_turn(tx, thread, turn)? else {
+                return Ok(None);
+            };
+            let mut statement = tx.prepare(&format!(
+                "SELECT {MESSAGE_COLUMNS} FROM messages WHERE turn_id = ?1 ORDER BY seq"
+            ))?;
+            let messages = statement
+                .query_map([turn.as_bytes()], read_message)?
+                .map(|row| Ok(row?.into_message()?.value))
+                .collect::<Result<Vec<Message>, DbError>>()?;
+            drop(statement);
+            if messages
+                .iter()
+                .any(|message| message.role == Role::Assistant)
+            {
+                return Ok(None);
+            }
+            let content: Vec<ContentBlock> = messages
+                .into_iter()
+                .filter(|message| message.role == Role::User)
+                .flat_map(|message| message.content)
+                .collect();
+            claim_version(tx, thread, current.mutation_version, clock.now())?;
+            remove_turns_from(tx, thread, index)?;
+            let mut pending = crate::comment_drafts::read_pending(tx, thread)?;
+            pending.extend(delivered_groups(&content));
+            crate::comment_drafts::write_pending(tx, thread, &pending)?;
+            Ok(Some(content))
+        })
+    }
+}
+
+/// The index of `turn` when it is the thread's last turn and ended cancelled.
+fn unanswered_last_turn(
+    tx: &Transaction<'_>,
+    thread: ThreadId,
+    turn: TurnId,
+) -> Result<Option<u32>, DbError> {
+    let last: Option<(Vec<u8>, u32, String)> = tx
+        .query_row(
+            "SELECT id, turn_index, state FROM turns WHERE thread_id = ?1
+             ORDER BY turn_index DESC LIMIT 1",
+            [thread.as_bytes()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    Ok(last
+        .filter(|(id, _, state)| {
+            id.as_slice() == turn.as_bytes().as_slice() && state == "cancelled"
+        })
+        .map(|(_, index, _)| index))
+}
+
+/// The comment groups the prompts delivered.
+fn delivered_groups(content: &[ContentBlock]) -> Vec<CommentGroup> {
+    content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Comments(comments) => Some(comments.groups.iter().cloned()),
+            _ => None,
+        })
+        .flatten()
+        .collect()
 }
 
 fn open_edited_turn(

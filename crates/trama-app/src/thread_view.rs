@@ -57,6 +57,7 @@ mod land_menu;
 mod links;
 mod model_menu;
 mod parts;
+mod pending_comments;
 mod prefixes;
 mod rail;
 mod requests;
@@ -79,7 +80,7 @@ pub use comments::{
     EDIT_COMMENT, TURN_INTO_NOTE, TURN_INTO_NOTE_DESCRIPTION,
 };
 use comments::{
-    CommentCard, PendingComment, commented_style, render_comment_card, render_comments,
+    CommentCard, PendingComments, commented_style, render_comment_card, render_comments,
 };
 pub use composer_bar::{
     AUTOMATIC_COMPACTION, BreakdownRow, COMPACT_AT, COMPACT_NOW, COMPACTING, CONTEXT_UNAVAILABLE,
@@ -102,6 +103,8 @@ pub use model_menu::{
     MODELS_LOADING, NO_MATCHING_MODELS, NO_MODELS, SELECT_MODEL, SELECT_MODEL_OR_AGENT,
 };
 use parts::Parts;
+pub use pending_comments::PENDING_ITEM_CONTEXT;
+use pending_comments::{PendingStack, render_pending_stack};
 use prefixes::PickerState;
 use rail::RailState;
 use requests::RequestForms;
@@ -195,8 +198,9 @@ pub struct ThreadView {
     vim_search: vim_search::VimSearch,
     /// The highlight that waits for the note the person types (#149).
     pending_note: Option<PendingNote>,
-    /// The comment the person writes on an excerpt of the transcript (#177).
-    pending_comment: Option<PendingComment>,
+    /// The comments the person writes on excerpts of the transcript and has not sent (#177,
+    /// #196).
+    pending: PendingComments,
     delivered_comments: DeliveredComments,
     /// The bottom bar's list of the thread's subagents (#169).
     subagents_menu: subagents::SubagentsMenu,
@@ -292,7 +296,7 @@ impl ThreadView {
             picker: PickerState::new(),
             vim_search: vim_search::VimSearch::default(),
             pending_note: None,
-            pending_comment: None,
+            pending: PendingComments::default(),
             delivered_comments: DeliveredComments::default(),
             subagents_menu: subagents::SubagentsMenu::default(),
             rail: RailState::default(),
@@ -356,14 +360,13 @@ impl ThreadView {
         &self.document
     }
 
-    /// The send button is enabled when the draft, or the prompt the person edits, has content.
+    /// The send button is enabled when the draft, or the prompt the person edits, has content,
+    /// or a comment not sent has text (#196).
     pub fn can_send(&self, cx: &App) -> bool {
-        let text = if self.editing.is_some() {
-            self.parts.edited.read(cx).text()
-        } else {
-            self.draft_text(cx)
-        };
-        !text.trim().is_empty()
+        if self.editing.is_some() {
+            return !self.parts.edited.read(cx).text().trim().is_empty();
+        }
+        !self.draft_text(cx).trim().is_empty() || self.has_written_comment(cx)
     }
 
     /// Moves the focus to the composer, as a click on it does.
@@ -437,12 +440,17 @@ impl ThreadView {
             return;
         }
         let text = self.take_draft(window, cx);
-        // A comment being written goes with the draft's message (#177).
-        if let Some(group) = self.take_comment(cx) {
+        // The comments not sent go with the draft's message, or make a turn of their own (#196).
+        let groups = if text.is_some() || self.has_written_comment(cx) {
+            self.take_comments(cx)
+        } else {
+            Vec::new()
+        };
+        if !groups.is_empty() {
             self.store.update(cx, |store, cx| match send {
-                DraftSend::Fork => store.send_comments_to_fork(text, vec![group], cx),
-                DraftSend::Normal => store.send_comments(text, vec![group], false, cx),
-                DraftSend::Now => store.send_comments(text, vec![group], true, cx),
+                DraftSend::Fork => store.send_comments_to_fork(text, groups, cx),
+                DraftSend::Normal => store.send_comments(text, groups, false, cx),
+                DraftSend::Now => store.send_comments(text, groups, true, cx),
             });
             self.rendered.invalidate();
             self.render_markdown(window, cx);
@@ -459,7 +467,7 @@ impl ThreadView {
 
     /// Cancels the turn under way.
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
-        self.store.read(cx).cancel();
+        self.store.update(cx, |store, _| store.cancel());
     }
 
     /// ⎋: gives up the edit of an earlier prompt, or else cancels the turn under way. Whether it
@@ -681,6 +689,7 @@ impl Render for ThreadView {
                 }),
             )
             .capture_action(cx.listener(Self::select_all))
+            .capture_action(cx.listener(Self::undo_cancel_comment))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.drop_paths(paths.paths(), window, cx);
             }))

@@ -1,7 +1,9 @@
 //! Comments on the transcript (#177): the person's comments on excerpts of the conversation reach
 //! the model as `<comments>` groups with the next message, the system prompt explains how to
 //! answer them in a `<comment-reply>` block, and the reply joins the comment's chain, which the
-//! thread keeps when it is opened again.
+//! thread keeps when it is opened again. A message takes every comment the person left unsent
+//! (#196), a message of comments alone opens a turn, and a turn the person interrupts before the
+//! agent answers gives its prompt and its comments back.
 
 // Assertions and fixture setup fail the test right away.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -9,8 +11,14 @@
 use crate::common;
 
 use common::anthropic::{message_end, message_start, text_block};
-use common::{Env, Reply, TestServer, finish};
-use trama_core::{CommentEntry, CommentGroup, Comments, ContentBlock, MessageId, Role, ThreadId};
+use std::sync::Arc;
+
+use common::server::Piece;
+use common::{Env, Reply, TestServer, finish, wait_until};
+use tokio::sync::Notify;
+use trama_core::{
+    CommentEntry, CommentGroup, Comments, ContentBlock, MessageId, Role, ThreadId, TurnState,
+};
 use trama_runtime::{Prompt, Sent, TurnHandle};
 
 const REPLY: &str =
@@ -219,4 +227,189 @@ async fn sending_a_comment_to_a_fork_opens_the_fork_with_the_chain() {
             })
     );
     assert_eq!(copies[0].chain(), threads[0].chain());
+}
+
+/// A comment on another excerpt of the answer, "The cat".
+fn comment_on_the_cat(message: MessageId, text: &str) -> CommentGroup {
+    CommentGroup {
+        offset: 0,
+        before: String::new(),
+        quote: "The cat".to_owned(),
+        after: " sat on the mat.".to_owned(),
+        comments: vec![CommentEntry::new("Felipe", text)],
+        ..comment_on(message)
+    }
+}
+
+/// The person's text with every comment she left unsent, as the composer sends them (#196).
+fn with_comments(text: &str, groups: Vec<CommentGroup>) -> Prompt {
+    Prompt::new(commented(text, groups))
+}
+
+fn commented(text: &str, groups: Vec<CommentGroup>) -> Vec<ContentBlock> {
+    let mut content = Vec::new();
+    if !text.is_empty() {
+        content.push(ContentBlock::Text {
+            text: text.to_owned(),
+        });
+    }
+    content.push(ContentBlock::Comments(Comments { groups }));
+    content
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_model_reads_every_pending_comment_with_the_message() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let (thread, message) = thread_with_answer(&env, &server).await;
+    let groups = vec![
+        comment_on_the_cat(message, "Which cat?"),
+        comment_on(message),
+        comment_on_the_cat(message, "Is it black?"),
+    ];
+
+    server.reply(answer("Noted."));
+    finish(started(
+        env.runtime
+            .prompt_thread(thread, with_comments("And the dog?", groups.clone()))
+            .await
+            .unwrap(),
+    ))
+    .await;
+
+    let texts = sent_texts(&server);
+    assert!(
+        texts.iter().any(|text| text == "And the dog?"),
+        "{texts:#?}"
+    );
+    let comments = texts
+        .iter()
+        .find(|text| text.starts_with("<comments>"))
+        .unwrap_or_else(|| panic!("no <comments> group among {texts:#?}"));
+    assert_eq!(comments.matches("<comments>").count(), 3, "{comments}");
+    for said in ["Which cat?", "Which mat?", "Is it black?"] {
+        assert!(comments.contains(&format!("<comment from=\"Felipe\">{said}</comment>")));
+    }
+    let threads = env.runtime.comment_threads(thread).await.unwrap();
+    assert_eq!(threads.len(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_of_comments_alone_opens_a_turn_the_model_reads() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let (thread, message) = thread_with_answer(&env, &server).await;
+    let groups = vec![
+        comment_on(message),
+        comment_on_the_cat(message, "Which cat?"),
+    ];
+
+    server.reply(answer("Noted."));
+    finish(started(
+        env.runtime
+            .prompt_thread(thread, with_comments("", groups))
+            .await
+            .unwrap(),
+    ))
+    .await;
+
+    let transcript = env.runtime.transcript(thread).await.unwrap();
+    let last = transcript.turns.last().unwrap();
+    assert_eq!(
+        last.turn.state,
+        TurnState::Completed {
+            stop: trama_core::StopReason::EndTurn
+        }
+    );
+    let texts = sent_texts(&server);
+    let comments = texts
+        .iter()
+        .find(|text| text.starts_with("<comments>"))
+        .unwrap();
+    assert_eq!(comments.matches("<comments>").count(), 2, "{comments}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_interrupted_before_the_answer_gives_its_comments_back_as_pending() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let (thread, message) = thread_with_answer(&env, &server).await;
+    let earlier = comment_on_the_cat(message, "Still unsent");
+    env.runtime
+        .set_pending_comments(thread, vec![earlier.clone()])
+        .await
+        .unwrap();
+    let release = Arc::new(Notify::new());
+    let mut held = answer("Too late.");
+    held.body.insert(0, Piece::Wait(Arc::clone(&release)));
+    server.reply(held);
+    let asked = server.requests().len();
+
+    let handle = started(
+        env.runtime
+            .prompt_thread(
+                thread,
+                with_comments("And the dog?", vec![comment_on(message)]),
+            )
+            .await
+            .unwrap(),
+    );
+    let turn = handle.turn();
+    wait_until("the request of the turn", async || {
+        (server.requests().len() > asked).then_some(())
+    })
+    .await;
+    handle.cancel();
+    let outcome = handle.outcome().await.unwrap();
+    release.notify_waiters();
+    assert_eq!(outcome.turn.state, TurnState::Cancelled);
+
+    let content = env
+        .runtime
+        .withdraw_unanswered_turn(thread, turn)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        content,
+        Some(commented("And the dog?", vec![comment_on(message)]))
+    );
+    assert_eq!(env.runtime.transcript(thread).await.unwrap().turns.len(), 1);
+    assert_eq!(
+        env.runtime.pending_comments(thread).await.unwrap(),
+        [earlier, comment_on(message)]
+    );
+    assert!(
+        env.runtime
+            .comment_threads(thread)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_the_agent_answered_stays_when_interrupted() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let (thread, _) = thread_with_answer(&env, &server).await;
+    let turn = env.runtime.transcript(thread).await.unwrap().turns[0]
+        .turn
+        .id;
+
+    let content = env
+        .runtime
+        .withdraw_unanswered_turn(thread, turn)
+        .await
+        .unwrap();
+
+    assert_eq!(content, None);
+    assert_eq!(env.runtime.transcript(thread).await.unwrap().turns.len(), 1);
+    assert!(
+        env.runtime
+            .pending_comments(thread)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }

@@ -27,9 +27,9 @@ use super::block_render::{
 };
 use super::{
     AVATAR_GAP, AVATAR_SIZE, CODE, CommentCard, EMPHASIS, FOLDED_TERMINAL_BLOCK_ROWS, HEADING_ROWS,
-    IMAGE_ROWS, LINK, MUTED, MarkdownFold, RAW_HEADING, STRONG, ShownDrawing, ShownImage,
-    TERMINAL_BLOCK_ROWS, THUMBNAIL_ROWS, TerminalBlocks, ThreadView, image_source,
-    render_comment_card, render_drawing, render_image, render_terminal,
+    IMAGE_ROWS, LINK, MUTED, MarkdownFold, PendingStack, RAW_HEADING, STRONG, ShownDrawing,
+    ShownImage, TERMINAL_BLOCK_ROWS, THUMBNAIL_ROWS, TerminalBlocks, ThreadView, image_source,
+    render_comment_card, render_drawing, render_image, render_pending_stack, render_terminal,
 };
 
 /// The text, the caret line and whether text was selected at the last markdown pass.
@@ -86,6 +86,8 @@ pub(super) enum BlockKind {
     Transcript(Block, WeakEntity<ThreadView>, Option<Entity<RequestForm>>),
     /// The card of a comment (#177), under the line where its excerpt ends.
     Comment(CommentCard),
+    /// The stack of the comments not sent (#196), above the composer.
+    PendingComments(PendingStack),
     /// An inline terminal of the thread (#146), with the person's avatar beside its header when
     /// it is the first one, in place of the draft (#174); a folded one shows its header alone.
     Terminal {
@@ -192,6 +194,11 @@ pub(super) fn layout_blocks(
             layout.push((comment_block(end, card, cx), Vec::new()));
             continue;
         }
+        if let BlockKind::PendingComments(stack) = kind {
+            let block = pending_stack_block(anchors(&range).start, stack, cx);
+            above.entry(range.start).or_default().push((block, None));
+            continue;
+        }
         let block = block_properties(anchors(&range), kind);
         if range.is_empty() {
             above
@@ -250,6 +257,21 @@ pub(super) fn comment_block(end: editor::Anchor, card: CommentCard, cx: &App) ->
         height: Some(card.rows(cx)),
         style: BlockStyle::Fixed,
         render: Arc::new(move |cx: &mut BlockContext| render_comment_card(&card, cx)),
+        priority: 0,
+    }
+}
+
+/// The stack of the comments not sent, above the line where the draft starts.
+pub(super) fn pending_stack_block(
+    start: editor::Anchor,
+    stack: PendingStack,
+    cx: &App,
+) -> AnchoredBlock {
+    BlockProperties {
+        placement: BlockPlacement::Above(start),
+        height: Some(stack.rows(cx)),
+        style: BlockStyle::Fixed,
+        render: Arc::new(move |cx: &mut BlockContext| render_pending_stack(&stack, cx)),
         priority: 0,
     }
 }
@@ -335,7 +357,9 @@ pub(super) fn block_properties(
             },
             terminal_block(terminal, avatar),
         ),
-        BlockKind::Comment(_) => unreachable!("a comment's card is laid out apart"),
+        BlockKind::Comment(_) | BlockKind::PendingComments(_) => {
+            unreachable!("a comment's card and the stack are laid out apart")
+        }
         BlockKind::Transcript(block, view, form) => (
             if block.replaces() {
                 replace
@@ -394,6 +418,10 @@ impl ThreadView {
         // A blank row parts the draft from the messages above it, as a blank line parts them.
         if draft_start > 0 {
             blocks.push((draft.clone(), BlockKind::Gap));
+        }
+        // The comments not sent, in a stack right above the composer (#196).
+        if let Some(stack) = self.pending_stack(cx) {
+            blocks.push((draft.clone(), BlockKind::PendingComments(stack)));
         }
         // The composer of a subagent's thread is closed (#169): no one writes there.
         let avatar = self.store.read(cx).subagent_parent().is_none();

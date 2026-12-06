@@ -3,8 +3,11 @@
 //!
 //! While the person writes, the excerpt is underlined on the accent's tint and a card under it
 //! holds the comment, with the person's avatar, and the edit and "Turn Into Note" icons at its
-//! right. The send keys send the comment as a message of its own, "Send Comment to Fork" sends it
-//! to a new fork and ⎋ cancels it; the draft's message, sent meanwhile, takes the comment along.
+//! right. The person may leave several comments on different excerpts (#196); they also show in
+//! a stack above the composer (`pending_comments.rs`). The send keys, in the card, in the stack or
+//! in the composer, send the composer's text with every comment not sent (L133), "Send Comment to
+//! Fork" sends them to a new fork, and ⎋ in a card or an item takes that comment out, for ⌘Z to
+//! bring back.
 //! Once delivered, the card stays under the excerpt with the comment's chain, the agent's
 //! `<comment-reply>` answers included.
 
@@ -14,8 +17,8 @@ use std::sync::Arc;
 
 use editor::{Editor, EditorEvent, display_map::BlockContext};
 use gpui::{
-    Entity, Focusable as _, HighlightStyle, KeyContext, Stateful, Subscription, UnderlineStyle,
-    WeakEntity,
+    Entity, FocusHandle, Focusable as _, HighlightStyle, KeyContext, Stateful, Subscription,
+    UnderlineStyle, WeakEntity,
 };
 use trama_core::comment::surrounding;
 use trama_core::{CommentEntry, CommentGroup, CommentId, CommentThread, Comments};
@@ -49,14 +52,37 @@ pub fn comment_text_rows(text: &str) -> usize {
         .max(1)
 }
 
-/// The comment the person writes on an excerpt of the transcript.
+/// A comment the person writes on an excerpt of the transcript and has not sent (#196): its card
+/// under the excerpt and its item in the stack above the composer show the same text.
 pub(super) struct PendingComment {
+    /// The card's and the item's key, unique in the view.
+    pub(super) key: String,
     /// The excerpt and the chain the comment continues; the comment itself is the editor's text.
-    group: CommentGroup,
-    editor: Entity<Editor>,
-    /// The card's rows the blocks were laid out with.
-    rows: u32,
+    pub(super) group: CommentGroup,
+    pub(super) editor: Entity<Editor>,
+    /// The focus of the comment's item in the stack.
+    pub(super) item: FocusHandle,
     _subscription: Subscription,
+}
+
+/// A comment the person took out with ⎋, for ⌘Z to bring back while the draft is as it was.
+pub(super) struct RemovedComment {
+    group: CommentGroup,
+    draft: String,
+}
+
+/// The comments the person writes and has not sent, with the ones she took out and the stack's
+/// fold, local to the view as the reference's `set_comments_summary_fold`.
+#[derive(Default)]
+pub(super) struct PendingComments {
+    pub(super) list: Vec<PendingComment>,
+    pub(super) removed: Vec<RemovedComment>,
+    pub(super) folded: bool,
+    /// The one the person wrote or focused last, which the actions without a key act on.
+    active: Option<String>,
+    serial: u64,
+    /// The rows the cards and the stack were laid out with.
+    rows: Vec<u32>,
 }
 
 /// A card under an excerpt: the comment being written, or a delivered one with its chain.
@@ -108,39 +134,119 @@ impl DeliveredComments {
 }
 
 impl ThreadView {
-    /// Whether the person writes a comment on the transcript.
+    /// Whether the person has comments on the transcript she has not sent.
     pub const fn composing_comment(&self) -> bool {
-        self.pending_comment.is_some()
+        !self.pending.list.is_empty()
     }
 
-    /// The text of the comment being written.
-    pub fn comment_text(&self, cx: &App) -> Option<String> {
-        self.pending_comment
+    /// The comment the actions without a key act on: the one written or focused last.
+    fn active_comment(&self) -> Option<&PendingComment> {
+        self.pending
+            .active
             .as_ref()
+            .and_then(|key| self.pending.list.iter().find(|pending| pending.key == *key))
+            .or_else(|| self.pending.list.last())
+    }
+
+    fn pending_comment(&self, key: &str) -> Option<&PendingComment> {
+        self.pending.list.iter().find(|pending| pending.key == key)
+    }
+
+    /// The text of the comment written or focused last.
+    pub fn comment_text(&self, cx: &App) -> Option<String> {
+        self.active_comment()
             .map(|pending| pending.editor.read(cx).text(cx))
     }
 
-    /// The excerpt the comment being written is about.
+    /// The excerpt the comment written or focused last is about.
     pub fn comment_quote(&self) -> Option<&str> {
-        self.pending_comment
-            .as_ref()
+        self.active_comment()
             .map(|pending| pending.group.quote.as_str())
     }
 
-    /// "Comment on Selection" (⌥⌘M): opens a comment on the selected excerpt.
+    /// The comments not sent, in the order of their excerpts in the document, as the stack shows
+    /// them: each one's key, excerpt and text.
+    pub fn pending_comments(&self, cx: &App) -> Vec<(String, String, String)> {
+        self.ordered_pending()
+            .into_iter()
+            .map(|pending| {
+                (
+                    pending.key.clone(),
+                    pending.group.quote.clone(),
+                    pending.editor.read(cx).text(cx),
+                )
+            })
+            .collect()
+    }
+
+    /// The comments not sent, in the order of their excerpts in the document, as the reference's
+    /// `compare_chains`; one whose excerpt is not in view goes last.
+    pub(super) fn ordered_pending(&self) -> Vec<&PendingComment> {
+        let mut ordered: Vec<&PendingComment> = self.pending.list.iter().collect();
+        ordered.sort_by_key(|pending| {
+            self.locate_group(&pending.group)
+                .map_or((usize::MAX, pending.group.offset), |range| {
+                    (range.start, range.end)
+                })
+        });
+        ordered
+    }
+
+    /// Where the focus is among the comments not sent: the comment's key, and whether it is on
+    /// its item in the stack rather than in its card.
+    pub fn focused_comment(&self, window: &Window, cx: &App) -> Option<(String, bool)> {
+        self.pending.list.iter().find_map(|pending| {
+            if pending.item.is_focused(window) {
+                Some((pending.key.clone(), true))
+            } else if pending.editor.focus_handle(cx).is_focused(window) {
+                Some((pending.key.clone(), false))
+            } else {
+                None
+            }
+        })
+    }
+
+    /// Whether the stack is folded under its heading.
+    pub const fn pending_comments_folded(&self) -> bool {
+        self.pending.folded
+    }
+
+    /// The ⌄ of the stack: folds it under its heading, or opens it.
+    pub fn toggle_pending_comments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending.folded = !self.pending.folded;
+        self.refresh_comments(window, cx);
+    }
+
+    /// "Comment on Selection" (⌥⌘M): opens a comment on the selected excerpt; with the caret on
+    /// an excerpt with a comment, goes to its card.
     pub fn add_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pending_comment.is_some() {
-            self.edit_comment(window, cx);
+        let selected = self.selected_range(cx);
+        if let Some(key) = self.pending_at(&selected) {
+            self.focus_comment(&key, window, cx);
             return;
         }
-        let selected = self.selected_range(cx);
-        if selected.is_empty()
-            && let Some(thread) = self.comment_at(selected.start)
-        {
-            self.reply_to_comment(&card_id(thread), window, cx);
+        if selected.is_empty() {
+            if let Some(thread) = self.comment_at(selected.start) {
+                self.reply_to_comment(&card_id(thread), window, cx);
+            } else {
+                self.edit_comment(window, cx);
+            }
             return;
         }
         self.open_comment(selected, "", Vec::new(), window, cx);
+    }
+
+    /// The comment not sent whose excerpt is the selection, or holds the caret.
+    fn pending_at(&self, selected: &Range<usize>) -> Option<String> {
+        self.pending.list.iter().rev().find_map(|pending| {
+            let range = self.locate_group(&pending.group)?;
+            let found = if selected.is_empty() {
+                range.contains(&selected.start)
+            } else {
+                range == *selected
+            };
+            found.then(|| pending.key.clone())
+        })
     }
 
     /// Opens a comment on the excerpt at `selected` with `text` typed, continuing `chain`; a
@@ -156,14 +262,16 @@ impl ThreadView {
         let Some(group) = self.comment_group(selected, chain) else {
             return false;
         };
-        self.start_comment(group, text, window, cx);
+        self.start_comment(group, text, true, window, cx);
         true
     }
 
+    /// Opens the card of a comment on `group` with `text` typed; `focus` moves the person to it.
     fn start_comment(
         &mut self,
         group: CommentGroup,
         text: &str,
+        focus: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -176,17 +284,31 @@ impl ThreadView {
         if !text.is_empty() {
             editor.update(cx, |editor, cx| editor.insert(text, window, cx));
         }
-        let subscription = cx.subscribe_in(&editor, window, |this, _, event, window, cx| {
-            if matches!(event, EditorEvent::Edited { .. }) {
-                this.resize_comment(window, cx);
-                this.keep_comment_draft(cx);
-            }
-        });
-        window.focus(&editor.focus_handle(cx), cx);
-        self.pending_comment = Some(PendingComment {
+        let key = format!("pending-{}", self.pending.serial);
+        self.pending.serial += 1;
+        let watched = key.clone();
+        let subscription =
+            cx.subscribe_in(
+                &editor,
+                window,
+                move |this, _, event, window, cx| match event {
+                    EditorEvent::Edited { .. } => {
+                        this.resize_comment(window, cx);
+                        this.keep_comment_draft(cx);
+                    }
+                    EditorEvent::Focused => this.pending.active = Some(watched.clone()),
+                    _ => {}
+                },
+            );
+        if focus {
+            window.focus(&editor.focus_handle(cx), cx);
+        }
+        self.pending.active = Some(key.clone());
+        self.pending.list.push(PendingComment {
+            key,
             group,
             editor,
-            rows: 0,
+            item: cx.focus_handle(),
             _subscription: subscription,
         });
         if !text.is_empty() {
@@ -195,21 +317,32 @@ impl ThreadView {
         self.refresh_comments(window, cx);
     }
 
-    /// Keeps the comment being written with the thread, so it comes back when the thread opens
+    /// The comments not sent as they go: each group with its comment written last, in the order
+    /// of the document; a blank comment is none.
+    fn written_comments(&self, cx: &App) -> Vec<CommentGroup> {
+        self.ordered_pending()
+            .into_iter()
+            .filter_map(|pending| {
+                let text = pending.editor.read(cx).text(cx).trim().to_owned();
+                (!text.is_empty()).then(|| self.with_comment(&pending.group, text))
+            })
+            .collect()
+    }
+
+    fn with_comment(&self, group: &CommentGroup, text: String) -> CommentGroup {
+        let mut group = group.clone();
+        group
+            .comments
+            .push(CommentEntry::new(self.person.to_string(), text));
+        group
+    }
+
+    /// Keeps the comments being written with the thread, so they come back when the thread opens
     /// again (L87); a blank one is none.
     fn keep_comment_draft(&self, cx: &mut Context<Self>) {
-        let draft = self.pending_comment.as_ref().and_then(|pending| {
-            let text = pending.editor.read(cx).text(cx);
-            (!text.trim().is_empty()).then(|| {
-                let mut group = pending.group.clone();
-                group
-                    .comments
-                    .push(CommentEntry::new(self.person.to_string(), text));
-                group
-            })
-        });
+        let pending = self.written_comments(cx);
         self.store
-            .update(cx, |store, _| store.keep_comment_draft(draft));
+            .update(cx, |store, _| store.keep_comment_draft(pending));
     }
 
     /// The comment's group for the excerpt at `selected`, with its context in the message.
@@ -238,14 +371,14 @@ impl ThreadView {
     }
 
     /// Opens a comment on the selection when the person types on it, with what she typed; whether
-    /// it opened one.
+    /// it opened one. The comments not sent stay: each excerpt takes its own.
     pub(super) fn comment_by_typing(
         &mut self,
         typed: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.editing.is_some() || self.pending_comment.is_some() {
+        if self.editing.is_some() {
             return false;
         }
         let selected = self.selected_range(cx);
@@ -255,9 +388,10 @@ impl ThreadView {
         self.open_comment(selected, typed, Vec::new(), window, cx)
     }
 
-    /// The edit icon of a delivered comment: a new comment that continues its chain.
+    /// The edit icon of a delivered comment: a new comment that continues its chain, or the one
+    /// that already does.
     fn reply_to_comment(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pending_comment.is_some() || self.editing.is_some() {
+        if self.editing.is_some() {
             return;
         }
         let Some(delivered) = self
@@ -265,14 +399,25 @@ impl ThreadView {
             .threads
             .iter()
             .find(|thread| card_id(thread) == id)
+            .cloned()
         else {
             return;
         };
+        let replying = self
+            .pending
+            .list
+            .iter()
+            .find(|pending| pending.group.same_chain(&delivered.group))
+            .map(|pending| pending.key.clone());
+        if let Some(key) = replying {
+            self.focus_comment(&key, window, cx);
+            return;
+        }
         let group = CommentGroup {
             comments: delivered.chain(),
-            ..delivered.group.clone()
+            ..delivered.group
         };
-        self.start_comment(group, "", window, cx);
+        self.start_comment(group, "", true, window, cx);
     }
 
     pub(super) fn on_view_comment(
@@ -281,9 +426,90 @@ impl ThreadView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.view_comment(window, cx) && !self.open_subagent_at_caret(cx) {
+        if !self.view_pending_comment(window, cx)
+            && !self.view_comment(window, cx)
+            && !self.open_subagent_at_caret(cx)
+        {
             cx.propagate();
         }
+    }
+
+    /// ⌥↩ on a comment not sent, as the reference's `navigate_comment`: from its card to its
+    /// item in the stack, from the item to the excerpt, and from the excerpt to the card.
+    fn view_pending_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.editing.is_some() {
+            return false;
+        }
+        let in_card = self
+            .pending
+            .list
+            .iter()
+            .find(|pending| pending.editor.focus_handle(cx).is_focused(window))
+            .map(|pending| pending.key.clone());
+        if let Some(key) = in_card {
+            self.show_pending_item(&key, window, cx);
+            return true;
+        }
+        let in_item = self
+            .pending
+            .list
+            .iter()
+            .find(|pending| pending.item.is_focused(window))
+            .map(|pending| pending.key.clone());
+        if let Some(key) = in_item {
+            self.reveal_pending_excerpt(&key, window, cx);
+            return true;
+        }
+        if !self.editor.focus_handle(cx).is_focused(window) {
+            return false;
+        }
+        let caret = self.selected_range(cx).start;
+        match self.pending_at(&(caret..caret)) {
+            Some(key) => {
+                self.focus_comment(&key, window, cx);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Moves the person to the comment's item in the stack, which opens if folded.
+    pub fn show_pending_item(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = self
+            .pending_comment(key)
+            .map(|pending| pending.item.clone())
+        else {
+            return;
+        };
+        self.pending.active = Some(key.to_owned());
+        if self.pending.folded {
+            self.pending.folded = false;
+            self.refresh_comments(window, cx);
+        }
+        // The stack sits above the composer, at the end of the thread.
+        self.editor.update(cx, |editor, cx| {
+            editor.move_to_end(&editor::actions::MoveToEnd, window, cx);
+        });
+        window.focus(&item, cx);
+        cx.notify();
+    }
+
+    /// Selects the excerpt of the comment in the transcript, as a click on its item does.
+    pub fn reveal_pending_excerpt(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(range) = self
+            .pending_comment(key)
+            .and_then(|pending| self.locate_group(&pending.group))
+        else {
+            return;
+        };
+        self.pending.active = Some(key.to_owned());
+        window.focus(&self.editor.focus_handle(cx), cx);
+        self.select_transcript(range, window, cx);
     }
 
     fn view_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -365,32 +591,101 @@ impl ThreadView {
 
     /// The edit icon of the comment being written: back to its text.
     pub fn edit_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(pending) = &self.pending_comment {
-            window.focus(&pending.editor.focus_handle(cx), cx);
+        if let Some(key) = self.active_comment().map(|pending| pending.key.clone()) {
+            self.focus_comment(&key, window, cx);
         }
     }
 
-    /// Replaces the comment's text, as if the person typed it.
+    /// Moves the person to the text of the comment's card.
+    pub fn focus_comment(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(editor) = self
+            .pending_comment(key)
+            .map(|pending| pending.editor.clone())
+        {
+            self.pending.active = Some(key.to_owned());
+            window.focus(&editor.focus_handle(cx), cx);
+        }
+    }
+
+    /// Replaces the text of the comment written or focused last, as if the person typed it.
     pub fn set_comment_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(pending) = &self.pending_comment {
+        if let Some(pending) = self.active_comment() {
             pending
                 .editor
                 .update(cx, |editor, cx| editor.set_text(text, window, cx));
         }
     }
 
-    /// ⎋ in the comment: drops it.
+    /// ⎋ on a comment: takes out the one written or focused last.
     pub fn cancel_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pending_comment.take().is_some() {
-            self.keep_comment_draft(cx);
-            window.focus(&self.editor.focus_handle(cx), cx);
-            self.refresh_comments(window, cx);
+        if let Some(key) = self.active_comment().map(|pending| pending.key.clone()) {
+            self.cancel_pending(&key, window, cx);
         }
-        self.restore_rejected_comment(window, cx);
+    }
+
+    /// ⎋ in a comment's card or its item in the stack, as the reference's `cancel_comment`: takes
+    /// that comment out, for ⌘Z to bring back, and hands the focus to the composer.
+    pub fn cancel_pending(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = self
+            .pending
+            .list
+            .iter()
+            .position(|pending| pending.key == key)
+        else {
+            return;
+        };
+        let pending = self.pending.list.remove(at);
+        let text = pending.editor.read(cx).text(cx);
+        if !text.trim().is_empty() {
+            self.pending.removed.push(RemovedComment {
+                group: self.with_comment(&pending.group, text),
+                draft: self.draft_text(cx),
+            });
+        }
+        if self.pending.active.as_deref() == Some(key) {
+            self.pending.active = None;
+        }
+        self.keep_comment_draft(cx);
+        window.focus(&self.editor.focus_handle(cx), cx);
+        self.refresh_comments(window, cx);
+    }
+
+    /// ⌘Z in the composer right after ⎋ took a comment out: brings the comment back, while the
+    /// draft is as it was then; otherwise the editor undoes its own edits.
+    pub(super) fn undo_cancel_comment(
+        &mut self,
+        _: &editor::actions::Undo,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.editor.focus_handle(cx).is_focused(window) {
+            return;
+        }
+        let draft = self.draft_text(cx);
+        if self
+            .pending
+            .removed
+            .last()
+            .is_none_or(|removed| removed.draft != draft)
+        {
+            self.pending.removed.clear();
+            return;
+        }
+        cx.stop_propagation();
+        let Some(mut removed) = self.pending.removed.pop() else {
+            return;
+        };
+        let text = removed
+            .group
+            .comments
+            .pop()
+            .map(|entry| entry.text)
+            .unwrap_or_default();
+        self.start_comment(removed.group, &text, false, window, cx);
     }
 
     pub(super) fn restore_rejected_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pending_comment.is_some() || self.editing.is_some() {
+        if self.editing.is_some() {
             return;
         }
         let mut recovered = Vec::new();
@@ -401,9 +696,21 @@ impl ThreadView {
             let Some(entry) = group.comments.pop() else {
                 continue;
             };
-            if self.locate_group(&group).is_some() {
-                self.start_comment(group, &entry.text, window, cx);
+            // A view that already has the comment is the one the window replaces: the comments
+            // are for the new view of the thread.
+            if self.pending.list.iter().any(|pending| {
+                pending.group.id.is_some()
+                    && pending.group.id == group.id
+                    && pending.editor.read(cx).text(cx) == entry.text
+            }) {
+                group.comments.push(entry);
+                self.store
+                    .update(cx, |store, _| store.return_rejected_comment(group));
                 break;
+            }
+            if self.locate_group(&group).is_some() {
+                self.start_comment(group, &entry.text, false, window, cx);
+                continue;
             }
             recovered.push(format!(
                 "> {}\n\n{}",
@@ -419,61 +726,69 @@ impl ThreadView {
         }
     }
 
-    /// The comment's group as it goes, the comment written last; none while it is blank.
-    pub(super) fn take_comment(&mut self, cx: &mut Context<Self>) -> Option<CommentGroup> {
-        let pending = self.pending_comment.as_ref()?;
-        let text = pending.editor.read(cx).text(cx).trim().to_owned();
-        if text.is_empty() {
-            return None;
-        }
-        self.consume_comment(text, cx)
-    }
-
-    fn consume_comment(&mut self, text: String, cx: &mut Context<Self>) -> Option<CommentGroup> {
-        let pending = self.pending_comment.take()?;
-        let mut group = pending.group;
-        group
-            .comments
-            .push(CommentEntry::new(self.person.to_string(), text));
+    /// The comments as they go with the message, in the order of the document: the blank ones
+    /// are dropped, as the reference's `remove_empty_unsubmitted_comments`. The store keeps the
+    /// ones that go until the message is delivered.
+    pub(super) fn take_comments(&mut self, cx: &mut Context<Self>) -> Vec<CommentGroup> {
+        let groups = self.written_comments(cx);
+        self.pending.list.clear();
+        self.pending.active = None;
+        self.pending.removed.clear();
         self.store
-            .update(cx, |store, _| store.keep_comment_draft(Some(group.clone())));
-        Some(group)
+            .update(cx, |store, _| store.keep_comment_draft(groups.clone()));
+        groups
     }
 
-    /// The send keys in the comment: send it as a message of its own.
+    /// Whether some comment not sent has text, so the send keys have something to send with an
+    /// empty draft, as the reference's `has_sendable_content`.
+    pub(super) fn has_written_comment(&self, cx: &App) -> bool {
+        self.pending
+            .list
+            .iter()
+            .any(|pending| !pending.editor.read(cx).text(cx).trim().is_empty())
+    }
+
+    /// The send keys in a comment's card or its item in the stack (L133): they send the whole
+    /// turn, the composer's text with every comment not sent, as the composer's do.
     pub fn send_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(group) = self.take_comment(cx) else {
-            return;
-        };
-        self.store.update(cx, |store, cx| {
-            store.send_comments(None, vec![group], false, cx);
-        });
+        self.send(window, cx);
         window.focus(&self.editor.focus_handle(cx), cx);
-        self.refresh_comments(window, cx);
     }
 
-    /// "Send Comment to Fork": a new fork of the thread opens with the comment's chain.
+    /// "Send Comment to Fork": a new fork of the thread opens with the composer's text and every
+    /// comment not sent, as "Send to Fork" in the composer.
     pub fn send_comment_to_fork(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(group) = self.take_comment(cx) else {
-            return;
-        };
-        self.store.update(cx, |store, cx| {
-            store.send_comments_to_fork(None, vec![group], cx);
-        });
+        self.send_to_fork(window, cx);
         window.focus(&self.editor.focus_handle(cx), cx);
-        self.refresh_comments(window, cx);
+    }
+
+    /// "Turn Into Note" on the comment written or focused last.
+    pub fn turn_comment_into_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(key) = self.active_comment().map(|pending| pending.key.clone()) {
+            self.turn_pending_into_note(&key, window, cx);
+        }
     }
 
     /// "Turn Into Note": highlights the excerpt with the comment as its note, which the agent
     /// does not get.
-    pub fn turn_comment_into_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(pending) = &self.pending_comment else {
+    pub fn turn_pending_into_note(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(at) = self
+            .pending
+            .list
+            .iter()
+            .position(|pending| pending.key == key)
+        else {
             return;
         };
+        let pending = self.pending.list.remove(at);
         let note = pending.editor.read(cx).text(cx);
-        let Some(group) = self.consume_comment(note.clone(), cx) else {
-            return;
-        };
+        let group = self.with_comment(&pending.group, note.clone());
+        self.keep_comment_draft(cx);
         let highlight = NewHighlight {
             message: group.message,
             excerpt: group.quote.clone(),
@@ -486,51 +801,61 @@ impl ThreadView {
         self.refresh_comments(window, cx);
     }
 
-    /// Lays the cards out again when the comment being written takes more or fewer rows.
+    /// Lays the cards and the stack out again when a comment being written takes more or fewer
+    /// rows, and draws the stack's copy of its text.
     fn resize_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(card) = self.pending_card(cx) else {
-            return;
-        };
-        let rows = card.rows(cx);
-        if let Some(pending) = &mut self.pending_comment
-            && pending.rows != rows
-        {
-            pending.rows = rows;
+        let rows: Vec<u32> = self
+            .pending_cards(cx)
+            .iter()
+            .map(|card| card.rows(cx))
+            .chain(std::iter::once(self.pending_stack_rows(cx)))
+            .collect();
+        if self.pending.rows != rows {
+            self.pending.rows = rows;
             self.refresh_comments(window, cx);
         }
+        self.editor.update(cx, |_, cx| cx.notify());
         cx.notify();
     }
 
-    fn refresh_comments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn refresh_comments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.rendered.invalidate();
         self.render_markdown(window, cx);
         self.paint_highlights(cx);
         cx.notify();
     }
 
-    fn pending_card(&self, cx: &Context<Self>) -> Option<CommentCard> {
-        let pending = self.pending_comment.as_ref()?;
-        Some(CommentCard {
-            id: "pending".to_owned(),
-            chain: pending.group.comments.clone(),
-            editor: Some(pending.editor.clone()),
-            hidden: false,
-            view: cx.entity().downgrade(),
-        })
+    fn pending_cards(&self, cx: &Context<Self>) -> Vec<CommentCard> {
+        self.pending
+            .list
+            .iter()
+            .map(|pending| CommentCard {
+                id: pending.key.clone(),
+                chain: pending.group.comments.clone(),
+                editor: Some(pending.editor.clone()),
+                hidden: false,
+                view: cx.entity().downgrade(),
+            })
+            .collect()
     }
 
-    /// Where each comment's excerpt shows in the transcript, with its card: the one being written
-    /// and the delivered ones whose excerpt is in view.
+    /// Where each comment's excerpt shows in the transcript, with its card: the ones being
+    /// written and the delivered ones whose excerpt is in view.
     pub(super) fn comment_cards(&self, cx: &Context<Self>) -> Vec<(Range<usize>, CommentCard)> {
         if self.editing.is_some() {
             return Vec::new();
         }
         let view = cx.entity().downgrade();
         let threads = self.store.read(cx).comment_threads();
-        let replying = self.pending_comment.as_ref().map(|pending| &pending.group);
         let mut cards: Vec<_> = threads
             .iter()
-            .filter(|thread| replying.is_none_or(|group| !thread.group.same_chain(group)))
+            .filter(|thread| {
+                !self
+                    .pending
+                    .list
+                    .iter()
+                    .any(|pending| thread.group.same_chain(&pending.group))
+            })
             .filter_map(|thread| {
                 let range = self.locate_group(&thread.group)?;
                 let id = card_id(thread);
@@ -547,18 +872,15 @@ impl ThreadView {
                 ))
             })
             .collect();
-        if let Some(card) = self.pending_card(cx)
-            && let Some(range) = self
-                .pending_comment
-                .as_ref()
-                .and_then(|pending| self.locate_group(&pending.group))
-        {
-            cards.push((range, card));
+        for (pending, card) in self.pending.list.iter().zip(self.pending_cards(cx)) {
+            if let Some(range) = self.locate_group(&pending.group) {
+                cards.push((range, card));
+            }
         }
         cards
     }
 
-    fn locate_group(&self, group: &CommentGroup) -> Option<Range<usize>> {
+    pub(super) fn locate_group(&self, group: &CommentGroup) -> Option<Range<usize>> {
         self.document.locate_comment(group)
     }
 
@@ -593,7 +915,7 @@ pub(super) fn commented_style() -> HighlightStyle {
 }
 
 /// A small avatar for a line of a card: the person's, or the agent's.
-fn card_avatar(agent: bool) -> impl IntoElement {
+pub(super) fn card_avatar(agent: bool) -> impl IntoElement {
     let size = AVATAR_SIZE - px(4.);
     div()
         .flex_none()
@@ -657,7 +979,7 @@ fn card_icons(card: &CommentCard) -> impl IntoElement {
             edit_view
                 .update(cx, |view, cx| {
                     if pending {
-                        view.edit_comment(window, cx);
+                        view.focus_comment(&id, window, cx);
                     } else {
                         view.reply_to_comment(&id, window, cx);
                     }
@@ -666,13 +988,16 @@ fn card_icons(card: &CommentCard) -> impl IntoElement {
         },
     );
     let note_view = card.view.clone();
+    let note_key = card.id.clone();
     let note = card.editor.is_some().then(|| {
         icon_button("note", IconName::Download, TURN_INTO_NOTE).on_mouse_down(
             gpui::MouseButton::Left,
             move |_, window, cx| {
                 cx.stop_propagation();
                 note_view
-                    .update(cx, |view, cx| view.turn_comment_into_note(window, cx))
+                    .update(cx, |view, cx| {
+                        view.turn_pending_into_note(&note_key, window, cx);
+                    })
                     .ok();
             },
         )
@@ -711,19 +1036,31 @@ fn delivered_indicator(card: &CommentCard) -> impl IntoElement {
     )
 }
 
-/// The comment actions of the card's keys: send, send to a fork, cancel and "Turn Into Note".
-fn with_comment_actions(card: Stateful<Div>, view: &WeakEntity<ThreadView>) -> Stateful<Div> {
+/// The comment actions of the card's keys: send the turn, send it to a fork, and cancel or
+/// "Turn Into Note" the card's comment.
+fn with_comment_actions(
+    card: Stateful<Div>,
+    view: &WeakEntity<ThreadView>,
+    key: &str,
+) -> Stateful<Div> {
     let on = |action: fn(&mut ThreadView, &mut Window, &mut Context<ThreadView>)| {
         let view = view.clone();
         move |window: &mut Window, cx: &mut App| {
             view.update(cx, |view, cx| action(view, window, cx)).ok();
         }
     };
+    let on_key = |action: fn(&mut ThreadView, &str, &mut Window, &mut Context<ThreadView>)| {
+        let (view, key) = (view.clone(), key.to_owned());
+        move |window: &mut Window, cx: &mut App| {
+            view.update(cx, |view, cx| action(view, &key, window, cx))
+                .ok();
+        }
+    };
     let (send, fork, cancel, note) = (
         on(ThreadView::send_comment),
         on(ThreadView::send_comment_to_fork),
-        on(ThreadView::cancel_comment),
-        on(ThreadView::turn_comment_into_note),
+        on_key(ThreadView::cancel_pending),
+        on_key(ThreadView::turn_pending_into_note),
     );
     card.on_action(move |_: &SendComment, window, cx| send(window, cx))
         .on_action(move |_: &SendCommentToSubthread, window, cx| fork(window, cx))
@@ -768,7 +1105,7 @@ pub(super) fn render_comment_card(card: &CommentCard, cx: &mut BlockContext) -> 
         .py_0p5()
         .w_full()
         .child(
-            with_comment_actions(body, &card.view)
+            with_comment_actions(body, &card.view, &card.id)
                 // A width of its own: the editor of a comment being written has none to give.
                 .w(px(super::REQUEST_WIDTH))
                 .items_start()
@@ -794,7 +1131,10 @@ pub(super) fn render_comment_card(card: &CommentCard, cx: &mut BlockContext) -> 
                                     .child(card_avatar(false))
                                     .child(
                                         div()
-                                            .debug_selector(|| "comment-editor".to_owned())
+                                            .debug_selector({
+                                                let id = card.id.clone();
+                                                move || format!("comment-editor-{id}")
+                                            })
                                             .flex_1()
                                             .min_w_0()
                                             .child(editor),

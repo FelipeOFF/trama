@@ -22,7 +22,7 @@ const ANSWER: &str = "The parser reads one token at a time.";
 const REPLY: &str =
     "Right.\n<comment-reply>\n<quote>one token</quote>\nOne token per call.\n</comment-reply>";
 
-fn selected(view: &Entity<ThreadView>, text: &str, cx: &mut VisualTestContext) {
+pub fn selected(view: &Entity<ThreadView>, text: &str, cx: &mut VisualTestContext) {
     view.update_in(cx, |view, window, cx| {
         let start = view.document().text.find(text).unwrap();
         view.select_transcript(start..start + text.len(), window, cx);
@@ -30,7 +30,7 @@ fn selected(view: &Entity<ThreadView>, text: &str, cx: &mut VisualTestContext) {
 }
 
 /// The thread's comment chains, as the runtime reads them.
-fn chains(env: &Env, thread: ThreadId) -> Vec<CommentThread> {
+pub fn chains(env: &Env, thread: ThreadId) -> Vec<CommentThread> {
     let runtime = env.runtime().clone();
     env.tokio
         .block_on(
@@ -41,13 +41,13 @@ fn chains(env: &Env, thread: ThreadId) -> Vec<CommentThread> {
         .unwrap()
 }
 
-/// The comment the thread keeps unsent, as the runtime reads it.
-fn kept(env: &Env, thread: ThreadId) -> Option<CommentGroup> {
+/// The comments the thread keeps unsent, as the runtime reads them.
+pub fn kept(env: &Env, thread: ThreadId) -> Vec<CommentGroup> {
     let runtime = env.runtime().clone();
     env.tokio
         .block_on(
             env.host
-                .spawn(async move { runtime.comment_draft(thread).await }),
+                .spawn(async move { runtime.pending_comments(thread).await }),
         )
         .unwrap()
         .unwrap()
@@ -64,17 +64,17 @@ fn highlights(env: &Env, thread: ThreadId) -> Vec<Highlight> {
         .unwrap()
 }
 
-fn composing(view: &Entity<ThreadView>, cx: &VisualTestContext) -> Option<String> {
+pub fn composing(view: &Entity<ThreadView>, cx: &VisualTestContext) -> Option<String> {
     view.read_with(cx, ThreadView::comment_text)
 }
 
-fn click(cx: &mut VisualTestContext, selector: &str) {
+pub fn click(cx: &mut VisualTestContext, selector: &str) {
     let at = bounds(cx, selector.to_owned()).center();
     cx.simulate_click(at, Modifiers::none());
 }
 
 /// The key of the "N comments" line of the transcript.
-fn comments_key(view: &Entity<ThreadView>, cx: &VisualTestContext) -> Option<String> {
+pub fn comments_key(view: &Entity<ThreadView>, cx: &VisualTestContext) -> Option<String> {
     view.read_with(cx, |view, _| {
         view.document()
             .blocks
@@ -103,14 +103,14 @@ fn typing_on_a_selected_excerpt_opens_a_comment_under_it(cx: &mut TestAppContext
         view.read_with(cx, |view, _| view.comment_quote().map(str::to_owned)),
         Some("one token".to_owned())
     );
-    until(cx, |cx| shows(cx, "comment-card-pending".to_owned()));
-    assert!(shows(cx, "comment-editor".to_owned()));
-    assert!(shows(cx, "comment-edit-pending".to_owned()));
-    assert!(shows(cx, "comment-note-pending".to_owned()));
+    until(cx, |cx| shows(cx, "comment-card-pending-0".to_owned()));
+    assert!(shows(cx, "comment-editor-pending-0".to_owned()));
+    assert!(shows(cx, "comment-edit-pending-0".to_owned()));
+    assert!(shows(cx, "comment-note-pending-0".to_owned()));
     let excerpt = view.read_with(cx, |view, _| {
         view.document().text.find("one token").unwrap()
     });
-    let card = bounds(cx, "comment-card-pending".to_owned());
+    let card = bounds(cx, "comment-card-pending-0".to_owned());
     let line = crate::common::character(&view, excerpt, cx);
     assert!(
         card.top() >= line.bottom(),
@@ -139,9 +139,7 @@ fn comment_on_selection_opens_an_empty_comment(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn typing_comments_on_an_earlier_user_selection_without_replacing_a_pending_comment(
-    cx: &mut TestAppContext,
-) {
+fn a_second_selection_opens_a_second_comment_and_keeps_the_first(cx: &mut TestAppContext) {
     let env = Env::new();
     env.server.reply(answer(ANSWER));
     let thread = env.answered("How does the parser work?");
@@ -149,21 +147,35 @@ fn typing_comments_on_an_earlier_user_selection_without_replacing_a_pending_comm
     let view = open_thread(&window, thread, cx);
     until(cx, |cx| document(&view, cx).ends_with(ANSWER));
 
-    selected(&view, "the parser", cx);
+    selected(&view, "one token", cx);
     cx.simulate_input("What about errors?");
     until(cx, |cx| {
         composing(&view, cx).as_deref() == Some("What about errors?")
     });
 
     view.update_in(cx, ThreadView::focus_composer);
-    selected(&view, "one token", cx);
+    selected(&view, "the parser", cx);
     cx.simulate_keystrokes("alt-cmd-m");
+    cx.simulate_input("And this?");
 
-    assert_eq!(composing(&view, cx).as_deref(), Some("What about errors?"));
+    until(cx, |cx| {
+        composing(&view, cx).as_deref() == Some("And this?")
+    });
+    let pending = view.read_with(cx, ThreadView::pending_comments);
+    let said: Vec<(&str, &str)> = pending
+        .iter()
+        .map(|(_, quote, text)| (quote.as_str(), text.as_str()))
+        .collect();
+    // The order of the document: the person's question comes before the answer.
     assert_eq!(
-        view.read_with(cx, |view, _| view.comment_quote().unwrap().to_owned()),
-        "the parser"
+        said,
+        [
+            ("the parser", "And this?"),
+            ("one token", "What about errors?")
+        ]
     );
+    assert!(shows(cx, "comment-card-pending-0".to_owned()));
+    assert!(shows(cx, "comment-card-pending-1".to_owned()));
 }
 
 #[gpui::test]
@@ -176,12 +188,12 @@ fn escape_cancels_the_comment(cx: &mut TestAppContext) {
     until(cx, |cx| document(&view, cx).ends_with(ANSWER));
     selected(&view, "one token", cx);
     cx.simulate_input("Never mind");
-    until(cx, |cx| shows(cx, "comment-card-pending".to_owned()));
+    until(cx, |cx| shows(cx, "comment-card-pending-0".to_owned()));
 
     cx.simulate_keystrokes("escape");
 
     until(cx, |cx| composing(&view, cx).is_none());
-    until(cx, |cx| !shows(cx, "comment-card-pending".to_owned()));
+    until(cx, |cx| !shows(cx, "comment-card-pending-0".to_owned()));
     assert!(chains(&env, thread).is_empty());
 }
 
@@ -195,7 +207,7 @@ fn an_archived_thread_refuses_the_comment_and_restores_its_draft(cx: &mut TestAp
     until(cx, |cx| document(&view, cx).ends_with(ANSWER));
     selected(&view, "one token", cx);
     cx.simulate_input("Why one?");
-    until(cx, |cx| shows(cx, "comment-editor".to_owned()));
+    until(cx, |cx| shows(cx, "comment-editor-pending-0".to_owned()));
     env.tokio
         .block_on(env.runtime().archive_thread(thread))
         .unwrap();
@@ -226,8 +238,9 @@ fn the_send_keys_send_the_comment_which_the_message_shows_as_one_comment(cx: &mu
     selected(&view, "one token", cx);
     cx.simulate_input("Why one?");
     until(cx, |cx| {
-        shows(cx, "comment-editor".to_owned())
+        shows(cx, "comment-editor-pending-0".to_owned())
             && kept(&env, thread)
+                .first()
                 .is_some_and(|group| group.comments == [CommentEntry::new(PERSON, "Why one?")])
     });
 
@@ -324,7 +337,7 @@ fn the_draft_sent_while_a_comment_is_written_takes_the_comment_along(cx: &mut Te
     until(cx, |cx| document(&view, cx).ends_with(ANSWER));
     selected(&view, "one token", cx);
     cx.simulate_input("Why one?");
-    until(cx, |cx| shows(cx, "comment-editor".to_owned()));
+    until(cx, |cx| shows(cx, "comment-editor-pending-0".to_owned()));
     view.update_in(cx, |view, window, cx| {
         view.set_draft("And the tests?", window, cx);
         view.send(window, cx);
@@ -352,7 +365,7 @@ fn send_comment_to_fork_opens_a_fork_with_the_comment(cx: &mut TestAppContext) {
     until(cx, |cx| document(&view, cx).ends_with(ANSWER));
     selected(&view, "one token", cx);
     cx.simulate_input("Why one?");
-    until(cx, |cx| shows(cx, "comment-editor".to_owned()));
+    until(cx, |cx| shows(cx, "comment-editor-pending-0".to_owned()));
 
     cx.simulate_keystrokes(composer_settings::fork_keys());
 
@@ -395,9 +408,9 @@ fn turn_into_note_keeps_the_comment_as_a_highlight_note(cx: &mut TestAppContext)
     until(cx, |cx| document(&view, cx).ends_with(ANSWER));
     selected(&view, "one token", cx);
     cx.simulate_input("Check the lexer");
-    until(cx, |cx| shows(cx, "comment-note-pending".to_owned()));
+    until(cx, |cx| shows(cx, "comment-note-pending-0".to_owned()));
 
-    click(cx, "comment-note-pending");
+    click(cx, "comment-note-pending-0");
 
     until(cx, |_| highlights(&env, thread).len() == 1);
     let note = highlights(&env, thread).remove(0);
@@ -498,10 +511,10 @@ fn the_edit_icon_of_the_comment_being_written_goes_back_to_its_text(cx: &mut Tes
     until(cx, |cx| document(&view, cx).ends_with(ANSWER));
     selected(&view, "one token", cx);
     cx.simulate_input("Why");
-    until(cx, |cx| shows(cx, "comment-edit-pending".to_owned()));
+    until(cx, |cx| shows(cx, "comment-edit-pending-0".to_owned()));
     view.update_in(cx, ThreadView::focus_composer);
 
-    click(cx, "comment-edit-pending");
+    click(cx, "comment-edit-pending-0");
     cx.simulate_input(" one?");
 
     until(cx, |cx| composing(&view, cx).as_deref() == Some("Why one?"));
@@ -519,7 +532,7 @@ fn the_comment_not_sent_comes_back_when_the_app_opens_the_thread_again(cx: &mut 
     selected(&view, "one token", vcx);
     vcx.simulate_input("Why one?");
     until(vcx, |_| {
-        kept(&env, thread).is_some_and(|group| {
+        kept(&env, thread).first().is_some_and(|group| {
             group.quote == "one token" && group.comments == [CommentEntry::new(PERSON, "Why one?")]
         })
     });
@@ -534,9 +547,11 @@ fn the_comment_not_sent_comes_back_when_the_app_opens_the_thread_again(cx: &mut 
         view.read_with(cx, |view, _| view.comment_quote().map(str::to_owned)),
         Some("one token".to_owned())
     );
-    assert!(shows(cx, "comment-card-pending".to_owned()));
+    assert!(shows(cx, "comment-card-pending-0".to_owned()));
+    // The comment comes back without the focus; its edit icon goes back to its text.
+    click(cx, "comment-edit-pending-0");
     cx.simulate_keystrokes("escape");
-    until(cx, |_| kept(&env, thread).is_none());
+    until(cx, |_| kept(&env, thread).is_empty());
 }
 
 #[gpui::test]
@@ -559,7 +574,7 @@ fn the_saved_comment_uses_the_redaction_rules_of_its_workspace(cx: &mut TestAppC
     cx.simulate_input("Why LOCAL_12345?");
 
     until(cx, |_| {
-        kept(&env, thread).is_some_and(|group| {
+        kept(&env, thread).first().is_some_and(|group| {
             group.comments == [CommentEntry::new(PERSON, "Why [redacted:local]?")]
         })
     });
@@ -642,7 +657,7 @@ fn the_agents_reply_streams_into_the_comments_card(cx: &mut TestAppContext) {
     let card = chains(&env, thread)[0].group.id.unwrap();
     until(cx, |cx| shows(cx, format!("comment-entry-{card}-1")));
     // A sent comment is kept no more.
-    until(cx, |_| kept(&env, thread).is_none());
+    until(cx, |_| kept(&env, thread).is_empty());
     release.notify_one();
     until(cx, |cx| !running(&view, cx));
 }
