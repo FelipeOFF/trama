@@ -20,6 +20,8 @@ component.workspace = true
 # channel, buffers and its actions.
 editor.workspace = true
 file_icons.workspace = true
+# The languages of the file tabs (#200): Zed's grammars, with their highlight and outline queries.
+grammars.workspace = true
 gpui.workspace = true
 # Debug builds of the Zed crates read their assets (default settings, fonts, icons) from a Zed
 # checkout at runtime; `debug-embed` embeds them, as release builds do.
@@ -65,6 +67,8 @@ trama-runtime.workspace = true
 url.workspace = true
 # The composer's Vim mode (#154, L38), with Zed's Vim keymap.
 vim.workspace = true
+# The preview of a Markdown file in its tab (#200).
+zed_markdown.workspace = true
 
 [dev-dependencies]
 # The provider's fake server and scripts come from the tests of trama-llm, included by path, with

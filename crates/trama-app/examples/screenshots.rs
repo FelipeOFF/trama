@@ -75,7 +75,7 @@ use trama_db::Db;
 use trama_runtime::{Instance, Options, Prompt, SpawnRequest};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 105] = [
+const SCREENS: [&str; 109] = [
     "empty-state",
     "user-menu",
     "thread",
@@ -142,6 +142,10 @@ const SCREENS: [&str; 105] = [
     "mermaid-node",
     "project-panel",
     "project-panel-selection",
+    "file-pane-code",
+    "file-pane-outline",
+    "file-pane-search",
+    "file-pane-markdown",
     "highlight-menu",
     "highlight-note",
     "highlights-panel",
@@ -1807,7 +1811,7 @@ fn drawing_screens(
 const FLOWCHART: &str = "flowchart TD\n  P[\"prompt do usuário\"] --> Q[\"prompt_submit / queue                          (trama-db)\"]\n  Q --> O[\"owner: loop de turnos\"]\n  O --> T[\"provider_turn:                          prepara round\"]\n  T --> C[\"Compactor: jev / nativo / resumo\"]\n  T -->                          R[\"Round: stream + tool calls\"]\n  R --> L[\"trama-llm: SSE/WS por                          provider\"]\n  R --> B[\"tool_batch: ferramentas em paralelo\"]\n  B --> R\n                           R --> S[\"recorder: grava no SQLite\"]";
 
 /// The screenshots of the right-side drawer (#199): the drawer with the Project panel, the file
-/// tree of the checkout, and a file selected in it.
+/// tree of the checkout, and a file selected in it; then the file pane's (#200).
 fn project_panel_screens(
     cx: &mut VisualTestAppContext,
     window: WindowHandle<TramaWindow>,
@@ -1848,6 +1852,102 @@ fn project_panel_screens(
             && panel.rows().iter().any(|row| row.label == "main.rs")
     })?;
     save(cx, window, &out.join("project-panel-selection.png"))?;
+    file_pane_screens(cx, window, out)
+}
+
+/// A source file and a guide for the file pane's screenshots (#200), in files the tree already
+/// lists: the offscreen window does not run the tree's refresh timer.
+const SAMPLE_SOURCE: &str = "use std::net::TcpListener;\n\n/// The port the server listens on.\nconst PORT: u16 = 8000;\n\nfn main() {\n    let listener = TcpListener::bind((\"127.0.0.1\", PORT)).expect(\"the port is free\");\n    for stream in listener.incoming() {\n        handle(stream);\n    }\n}\n\nfn handle(stream: std::io::Result<std::net::TcpStream>) {\n    if let Ok(stream) = stream {\n        println!(\"connection from {:?}\", stream.peer_addr());\n    }\n}\n";
+const SAMPLE_GUIDE: &str = "# cortex\n\n## Repository Overview\n\nA small HTTP server with its routes in `src/routes.rs`.\n\n## Build & Run Commands\n\n```bash\ncargo run  # listens on port 8000\ncargo test\n```\n\n- Keep the routes small.\n- Write a test for each route.\n";
+
+/// The screenshots of the file pane (#200): a source file open from the tree, colored, with the
+/// symbol at the caret, its outline picker and its search, and a Markdown file rendered in a
+/// second tab. The tabs close after, for the screens that follow.
+fn file_pane_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    out: &Path,
+) -> Result<()> {
+    let root = window
+        .read_with(cx, |window, cx| {
+            window
+                .project_panel()
+                .read(cx)
+                .root()
+                .map(Path::to_path_buf)
+        })?
+        .ok_or("the Project panel has no checkout")?;
+    std::fs::write(root.join("src/main.rs"), SAMPLE_SOURCE)?;
+    std::fs::write(root.join("README.md"), SAMPLE_GUIDE)?;
+    let open = |cx: &mut VisualTestAppContext, path: &'static str| -> Result<()> {
+        wait(cx, window, |window, cx| {
+            window
+                .project_panel()
+                .read(cx)
+                .rows()
+                .iter()
+                .any(|row| row.path == Path::new(path))
+        })?;
+        window.update(cx, |window, _, cx| {
+            window.project_panel().update(cx, |panel, cx| {
+                if let Some(index) = panel
+                    .rows()
+                    .iter()
+                    .position(|row| row.path == Path::new(path))
+                {
+                    panel.click(index, cx);
+                }
+            });
+        })?;
+        wait(cx, window, |window, cx| {
+            window.file_pane().is_some_and(|pane| {
+                pane.read(cx).active_tab().is_some_and(|tab| {
+                    let tab = tab.read(cx);
+                    tab.file().path == Path::new(path) && tab.message().is_none()
+                })
+            })
+        })
+    };
+    open(cx, "src/main.rs")?;
+    let tab = window
+        .read_with(cx, |window, cx| {
+            window
+                .file_pane()
+                .and_then(|pane| pane.read(cx).active_tab().cloned())
+        })?
+        .ok_or("the file did not open")?;
+    wait(cx, window, |_, cx| {
+        tab.read(cx).outline_items(cx).len() == 3
+    })?;
+    window.update(cx, |_, native, cx| {
+        tab.update(cx, |tab, cx| tab.go_to_row(7, native, cx));
+    })?;
+    cx.run_until_parked();
+    save(cx, window, &out.join("file-pane-code.png"))?;
+    window.update(cx, |_, native, cx| {
+        tab.update(cx, |tab, cx| tab.toggle_outline(native, cx));
+    })?;
+    cx.run_until_parked();
+    save(cx, window, &out.join("file-pane-outline.png"))?;
+    window.update(cx, |_, native, cx| {
+        tab.update(cx, |tab, cx| {
+            tab.toggle_outline(native, cx);
+            tab.set_query("stream", native, cx);
+        });
+    })?;
+    cx.run_until_parked();
+    save(cx, window, &out.join("file-pane-search.png"))?;
+    window.update(cx, |_, native, cx| {
+        tab.update(cx, |tab, cx| tab.dismiss_search(native, cx));
+    })?;
+    open(cx, "README.md")?;
+    save(cx, window, &out.join("file-pane-markdown.png"))?;
+    window.update(cx, |window, native, cx| {
+        if let Some(pane) = window.file_pane().cloned() {
+            pane.update(cx, |pane, cx| pane.close_all(native, cx));
+        }
+    })?;
+    cx.run_until_parked();
     Ok(())
 }
 

@@ -62,6 +62,8 @@ pub struct RequestPage {
 pub struct Place {
     /// The checkout folder, used by links in the transcript.
     pub(crate) root: PathBuf,
+    /// The checkout's id, which its `worktree://` links name.
+    pub(crate) checkout: trama_core::CheckoutId,
     /// The project; none for a thread without a project (#155), which works in a folder of the
     /// instance.
     pub project: Option<String>,
@@ -2120,6 +2122,7 @@ impl ThreadStore {
                 .is_some_and(|isolation| isolation.is_live());
             let Some(project) = runtime.thread_project(thread).await? else {
                 let place = Place {
+                    checkout: checkout.id,
                     root: checkout.root,
                     project: None,
                     branch: None,
@@ -2140,6 +2143,7 @@ impl ThreadStore {
             let place = Place {
                 project: Some(project.name),
                 branch: branch(&checkout.root),
+                checkout: checkout.id,
                 root: checkout.root,
                 attached,
                 terminal_members,

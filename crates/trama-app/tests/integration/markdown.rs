@@ -1,6 +1,7 @@
 use trama_app::markdown::{
-    Decoration, RenderedCode, RenderedHeading, RenderedMath, RenderedTable, checkout_file_url,
-    decorations, preview, preview_document, preview_outside, preview_sections, web_link_at,
+    Decoration, FileLink, RenderedCode, RenderedHeading, RenderedMath, RenderedTable,
+    checkout_file_url, checkout_link, decorations, preview, preview_document, preview_outside,
+    preview_sections, web_link_at, worktree_link,
 };
 
 #[test]
@@ -29,6 +30,57 @@ fn a_relative_transcript_link_resolves_to_a_file_inside_the_checkout() -> std::i
         assert!(checkout_file_url(&checkout, link).is_none());
     }
     Ok(())
+}
+
+#[test]
+fn a_file_link_names_the_file_and_the_row_of_its_anchor_without_the_disk() {
+    let checkout = std::path::Path::new("/nonexistent/project");
+    let link = |path: &str, row| {
+        Some(FileLink {
+            path: path.into(),
+            row,
+        })
+    };
+
+    assert_eq!(
+        checkout_link(checkout, "docs/a%20b.md#L42"),
+        link("docs/a b.md", Some(41))
+    );
+    assert_eq!(checkout_link(checkout, "./gone.md"), link("gone.md", None));
+    assert_eq!(checkout_link(checkout, "x.rs#L0"), link("x.rs", Some(0)));
+    assert_eq!(checkout_link(checkout, "x.rs#top"), link("x.rs", None));
+    for outside in [
+        "../outside.md",
+        ".",
+        "https://example.invalid",
+        "/etc/passwd",
+    ] {
+        assert_eq!(checkout_link(checkout, outside), None, "{outside}");
+    }
+
+    assert_eq!(
+        worktree_link("worktree://c1/src/main%20file.rs#L42C7"),
+        Some(("c1", link("src/main file.rs", Some(41)).unwrap()))
+    );
+    assert_eq!(
+        worktree_link("worktree://c1/a.rs#L3-L9"),
+        Some(("c1", link("a.rs", Some(2)).unwrap()))
+    );
+    assert_eq!(
+        worktree_link("worktree://c1/a.rs"),
+        Some(("c1", link("a.rs", None).unwrap()))
+    );
+    for invalid in [
+        "worktree://c1",
+        "worktree:///a.rs",
+        "worktree://c1/",
+        "worktree://c1/a%ZZ.rs",
+        "worktree://c1/a%2",
+        "worktree://c1/%FF.rs",
+        "file:///a.rs",
+    ] {
+        assert_eq!(worktree_link(invalid), None, "{invalid}");
+    }
 }
 
 #[test]

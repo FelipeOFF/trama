@@ -279,9 +279,12 @@ fn a_file_of_the_open_thread_opens_and_stays_among_the_recent_files(cx: &mut Tes
     });
     assert_eq!(labels(&palette, cx), ["notes #2%23.md"]);
     cx.simulate_keystrokes("enter");
-    until(cx, |cx| cx.opened_url().is_some());
-    let opened = url::Url::parse(&cx.opened_url().unwrap()).unwrap();
-    assert_eq!(opened.to_file_path().unwrap(), file.canonicalize().unwrap());
+    until(cx, |cx| opened_file(&window, cx).is_some());
+    assert!(cx.opened_url().is_none(), "the file opens in a tab (#200)");
+    assert_eq!(
+        opened_file(&window, cx).unwrap().canonicalize().unwrap(),
+        file.canonicalize().unwrap()
+    );
 
     let palette = open(&window, cx);
     let shown = labels(&palette, cx);
@@ -324,9 +327,12 @@ fn a_file_from_a_virtual_workspace_opens_in_its_member(cx: &mut TestAppContext) 
         shows(cx, "command-palette-file-service-notes.md".to_owned())
     });
     cx.simulate_keystrokes("enter");
-    until(cx, |cx| cx.opened_url().is_some());
-    let opened = url::Url::parse(&cx.opened_url().unwrap()).unwrap();
-    assert_eq!(opened.to_file_path().unwrap(), file.canonicalize().unwrap());
+    until(cx, |cx| opened_file(&window, cx).is_some());
+    assert!(cx.opened_url().is_none(), "the file opens in a tab (#200)");
+    assert_eq!(
+        opened_file(&window, cx).unwrap().canonicalize().unwrap(),
+        file.canonicalize().unwrap()
+    );
 }
 
 #[gpui::test]
@@ -477,4 +483,13 @@ fn the_ask_mode_uses_the_model_chosen_in_the_composer(cx: &mut TestAppContext) {
 
     let request = env.server.requests().last().unwrap().json();
     assert_eq!(request["model"], "claude-haiku-4-5", "{request}");
+}
+
+/// The file of the file pane's active tab (#200), where a file of the palette opens.
+fn opened_file(window: &Entity<TramaWindow>, cx: &VisualTestContext) -> Option<std::path::PathBuf> {
+    window.read_with(cx, |window, cx| {
+        let pane = window.file_pane()?.read(cx);
+        let tab = pane.active_tab()?.read(cx);
+        Some(tab.file().root.join(&tab.file().path))
+    })
 }

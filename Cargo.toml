@@ -40,12 +40,18 @@ command_palette_hooks = { git = "https://github.com/zed-industries/zed", rev = "
 component = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
 editor = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
 file_icons = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
+# The grammars and queries of Zed's built-in languages, which color and outline the files of the
+# file tabs (#200).
+grammars = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7", features = ["load-grammars"] }
 # As in the Zed workspace: the platform features come through `gpui_platform`.
 gpui = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7", default-features = false }
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
 icons = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
 language = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
 menu = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
+# Zed's Markdown renderer, for the preview of a Markdown file in its tab (#200). Renamed, as the
+# app has a `markdown` module of its own.
+zed_markdown = { package = "markdown", git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
 # The transcript's Mermaid diagrams (#148, L36): Zed's crate over `merman` (MIT OR Apache-2.0),
 # which draws them to SVG in the theme's colors, as the reference does. It enables merman's
 # Cytoscape layout only, not the EPL-2.0 ELK one.

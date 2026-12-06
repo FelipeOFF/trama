@@ -301,7 +301,11 @@ fn command_clicking_a_relative_link_opens_the_file_of_the_checkout(cx: &mut gpui
         (label..label + "the notes".len()).contains(&caret),
         "the click lands on the link"
     );
-    assert_eq!(cx.opened_url(), None, "a plain click only moves the caret");
+    assert_eq!(
+        opened(&window, cx),
+        None,
+        "a plain click only moves the caret"
+    );
 
     let other = screen_point(&view, "for the details.", cx);
     let secondary = cx.update(|_, cx| Modifiers::secondary_key(cx));
@@ -310,7 +314,7 @@ fn command_clicking_a_relative_link_opens_the_file_of_the_checkout(cx: &mut gpui
     cx.simulate_mouse_up(link, MouseButton::Left, secondary);
     cx.run_until_parked();
     assert_eq!(
-        cx.opened_url(),
+        opened(&window, cx),
         None,
         "a drag ending on a link selects text"
     );
@@ -318,10 +322,10 @@ fn command_clicking_a_relative_link_opens_the_file_of_the_checkout(cx: &mut gpui
     cx.simulate_click(other, Modifiers::none());
     cx.simulate_click(link, secondary);
 
-    until(cx, |cx| cx.opened_url().is_some());
-    let opened = url::Url::parse(&cx.opened_url().unwrap()).unwrap();
+    until(cx, |cx| opened(&window, cx).is_some());
+    assert!(cx.opened_url().is_none(), "the file opens in a tab (#200)");
     assert_eq!(
-        opened.to_file_path().unwrap(),
+        opened(&window, cx).unwrap().canonicalize().unwrap(),
         notes.canonicalize().unwrap()
     );
 
@@ -333,4 +337,16 @@ fn command_clicking_a_relative_link_opens_the_file_of_the_checkout(cx: &mut gpui
     until(cx, |cx| {
         shows(cx, "command-palette-file-notes.md".to_owned())
     });
+}
+
+/// The file of the file pane's active tab (#200), where a link to a file opens.
+fn opened(
+    window: &gpui::Entity<trama_app::TramaWindow>,
+    cx: &VisualTestContext,
+) -> Option<std::path::PathBuf> {
+    window.read_with(cx, |window, cx| {
+        let pane = window.file_pane()?.read(cx);
+        let tab = pane.active_tab()?.read(cx);
+        Some(tab.file().root.join(&tab.file().path))
+    })
 }

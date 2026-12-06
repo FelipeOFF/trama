@@ -9,11 +9,14 @@ pub mod command_palette;
 pub mod composer;
 pub mod composer_settings;
 pub mod drawing;
+pub mod file_pane;
+pub mod file_tab;
 pub mod highlight;
 pub mod highlights_panel;
 pub mod host;
 pub mod inbox;
 pub mod keymap;
+pub mod languages;
 #[cfg(unix)]
 pub mod login_path;
 pub mod markdown;
@@ -98,6 +101,8 @@ mod app_actions {
             ArchiveThread,
             /// Opens or closes the command palette (#178).
             ToggleCommandPalette,
+            /// Opens the file finder for the thread's worktrees.
+            ToggleFileFinder,
         ]
     );
     // In the reference's `command_palette` namespace, as its keymap names them (#178).
@@ -229,6 +234,34 @@ mod app_actions {
     clippy::derive_partial_eq_without_eq,
     reason = "GPUI's `actions!` derives `PartialEq` only"
 )]
+mod pane_actions {
+    // In the reference's `pane` namespace, as its keymap names them (#200).
+    gpui::actions!(
+        pane,
+        [
+            /// Closes the active file tab.
+            CloseFile,
+            /// Closes every file tab except the active one.
+            CloseOtherTabs,
+            /// Closes the file tabs left of the active one.
+            CloseTabsToTheLeft,
+            /// Closes the file tabs right of the active one.
+            CloseTabsToTheRight,
+            /// Closes every tab in the active file pane.
+            CloseAllTabs,
+            /// Toggles line numbers for plain and syntax-highlighted files.
+            ToggleLineNumbers,
+            /// Toggles soft wrapping for plain and syntax-highlighted files.
+            ToggleSoftWrap,
+            /// Opens the symbol outline for the active file.
+            ToggleOutline,
+        ]
+    );
+}
+#[expect(
+    clippy::derive_partial_eq_without_eq,
+    reason = "GPUI's `actions!` derives `PartialEq` only"
+)]
 mod project_panel_actions {
     // In the reference's `project_panel` namespace, as its keymap names them (#199).
     gpui::actions!(
@@ -272,7 +305,8 @@ pub use app_actions::{
 };
 pub use app_actions::{
     ArchiveThread, NewThread, OpenProject, SearchAllPaletteItems, SearchPaletteCommands,
-    SearchPaletteFiles, SearchPaletteThreads, ToggleCommandPalette, TogglePaletteAskMode,
+    SearchPaletteFiles, SearchPaletteThreads, ToggleCommandPalette, ToggleFileFinder,
+    TogglePaletteAskMode,
 };
 use app_actions::{
     ComposerNextMatch, ComposerPreviousMatch, ComposerSearch, ComposerSearchBackward,
@@ -282,6 +316,10 @@ use app_actions::{
 pub use app_actions::{
     Open as OpenHighlight, SelectFirst as SelectFirstHighlight, SelectLast as SelectLastHighlight,
     SelectNext as SelectNextHighlight, SelectPrevious as SelectPreviousHighlight,
+};
+pub use pane_actions::{
+    CloseAllTabs, CloseFile, CloseOtherTabs, CloseTabsToTheLeft, CloseTabsToTheRight,
+    ToggleLineNumbers, ToggleOutline, ToggleSoftWrap,
 };
 pub use project_panel_actions::{
     CollapseSelectedEntry, ExpandSelectedEntry, Open as OpenProjectEntry,
@@ -306,6 +344,7 @@ pub fn init(cx: &mut App) -> Result<(), Error> {
     theme_settings::reload_theme(cx);
     release_channel::init(semver::Version::new(0, 1, 0), cx);
     editor::init(cx);
+    languages::init(cx);
     vim_mode::init(cx);
     load_fonts(cx)?;
     cx.on_action(|_: &Quit, cx| cx.quit());
@@ -379,6 +418,7 @@ pub(crate) fn bind_keys(vim: bool, cx: &mut App) {
         KeyBinding::new("escape", ExitMermaidDiagram, Some("Editor && MermaidNode")),
     ]);
     bindings.extend(comment_bindings());
+    bindings.extend(file_pane_bindings());
     // Last, so the "Ask Trama" button shows ⌘0, as the reference's, and not the field's ⇥.
     bindings.push(KeyBinding::new(
         secondary("cmd-0", "ctrl-0"),
@@ -483,6 +523,37 @@ fn comment_bindings() -> Vec<KeyBinding> {
         ),
         KeyBinding::new("escape", CancelComment, Some(PENDING_ITEM_CONTEXT)),
         KeyBinding::new("alt-enter", ViewComment, Some(PENDING_ITEM_CONTEXT)),
+    ]
+}
+
+/// The file pane's keys (#200), as the reference's in its `FileViewer` context, and the search
+/// field's. After the window's, so ⌘W closes the tab inside the pane and archives the thread
+/// outside it.
+fn file_pane_bindings() -> Vec<KeyBinding> {
+    use file_tab::{Find, FindNext, FindPrevious, UseSelectionForFind};
+    let viewer = Some(file_pane::FILE_VIEWER_CONTEXT);
+    let field = format!("{} > Editor", file_tab::SEARCH_BAR_CONTEXT);
+    vec![
+        KeyBinding::new(secondary("cmd-w", "ctrl-w"), CloseFile, viewer),
+        KeyBinding::new(secondary("alt-cmd-t", "alt-ctrl-t"), CloseOtherTabs, viewer),
+        KeyBinding::new(secondary("cmd-;", "ctrl-;"), ToggleLineNumbers, viewer),
+        KeyBinding::new("alt-z", ToggleSoftWrap, viewer),
+        KeyBinding::new(
+            secondary("cmd-shift-o", "ctrl-shift-o"),
+            ToggleOutline,
+            viewer,
+        ),
+        KeyBinding::new(secondary("cmd-f", "ctrl-f"), Find, viewer),
+        KeyBinding::new(secondary("cmd-g", "ctrl-g"), FindNext, viewer),
+        KeyBinding::new(
+            secondary("cmd-shift-g", "ctrl-shift-g"),
+            FindPrevious,
+            viewer,
+        ),
+        KeyBinding::new(secondary("cmd-e", "ctrl-e"), UseSelectionForFind, viewer),
+        KeyBinding::new("enter", FindNext, Some(&field)),
+        KeyBinding::new("shift-enter", FindPrevious, Some(&field)),
+        KeyBinding::new("escape", menu::Cancel, Some(&field)),
     ]
 }
 

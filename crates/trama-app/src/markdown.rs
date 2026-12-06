@@ -4,7 +4,7 @@
 //! markers, styles content and swaps whole lines for blocks from these ranges.
 
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// One piece of markdown found in the text. Every range is a byte range into the parsed text.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -104,13 +104,88 @@ pub fn checkout_file_url(root: &Path, target: &str) -> Option<url::Url> {
     file_url_in_checkout(&root, &file)
 }
 
-/// Resolves a literal path from the checkout's file index, without interpreting URL syntax.
-pub(crate) fn checkout_path_url(root: &Path, path: &Path) -> Option<url::Url> {
-    if !path.is_relative() {
+/// A link to a file of a checkout, as the file tabs open it (#200): the path relative to the
+/// checkout and the row of its `#L42` anchor, counted from zero.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileLink {
+    pub path: PathBuf,
+    pub row: Option<u32>,
+}
+
+/// Resolves a relative Markdown link against the checkout, without asking the disk whether the
+/// file is there: a file that is gone opens in a tab that says so. A link that leaves the checkout
+/// gives none.
+pub fn checkout_link(root: &Path, target: &str) -> Option<FileLink> {
+    if !Path::new(target).is_relative() || url::Url::parse(target).is_ok() {
         return None;
     }
-    let root = root.canonicalize().ok()?;
-    file_url_in_checkout(&root, &root.join(path))
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let base = url::Url::from_directory_path(&root).ok()?;
+    let url = base.join(target).ok()?;
+    let path = url
+        .to_file_path()
+        .ok()?
+        .strip_prefix(&root)
+        .ok()?
+        .to_path_buf();
+    if path.as_os_str().is_empty() {
+        return None;
+    }
+    Some(FileLink {
+        path,
+        row: url.fragment().and_then(anchor_row),
+    })
+}
+
+/// The local link of a checkout's file, `worktree://<checkout>/<path>#L42` (L137): the checkout's
+/// id and the file.
+pub fn worktree_link(target: &str) -> Option<(&str, FileLink)> {
+    let rest = target.strip_prefix(WORKTREE_SCHEME)?;
+    let (checkout, rest) = rest.split_once('/')?;
+    let (path, fragment) = match rest.split_once('#') {
+        Some((path, fragment)) => (path, Some(fragment)),
+        None => (rest, None),
+    };
+    let path = PathBuf::from(percent_decoded(path)?);
+    if checkout.is_empty() || path.as_os_str().is_empty() {
+        return None;
+    }
+    Some((
+        checkout,
+        FileLink {
+            path,
+            row: fragment.and_then(anchor_row),
+        },
+    ))
+}
+
+const WORKTREE_SCHEME: &str = "worktree://";
+
+/// The row of an anchor `L42`, `L42C7` or `L42-L48`, counted from zero.
+fn anchor_row(fragment: &str) -> Option<u32> {
+    let digits = fragment.strip_prefix('L')?;
+    let end = digits
+        .find(|character: char| !character.is_ascii_digit())
+        .unwrap_or(digits.len());
+    let line: u32 = digits[..end].parse().ok()?;
+    Some(line.saturating_sub(1))
+}
+
+/// The text without its `%XX` escapes, or none when one does not hold a byte of UTF-8.
+fn percent_decoded(text: &str) -> Option<String> {
+    let mut bytes = Vec::with_capacity(text.len());
+    let mut rest = text.as_bytes();
+    while let Some((&byte, after)) = rest.split_first() {
+        if byte == b'%' {
+            let hex = std::str::from_utf8(after.get(..2)?).ok()?;
+            bytes.push(u8::from_str_radix(hex, 16).ok()?);
+            rest = &after[2..];
+        } else {
+            bytes.push(byte);
+            rest = after;
+        }
+    }
+    String::from_utf8(bytes).ok()
 }
 
 fn file_url_in_checkout(root: &Path, file: &Path) -> Option<url::Url> {

@@ -44,6 +44,15 @@ fn labels(panel: &Entity<ProjectPanel>, cx: &VisualTestContext) -> Vec<String> {
     })
 }
 
+/// The file of the file pane's active tab (#200), where a file of the tree opens.
+fn opened(window: &Entity<TramaWindow>, cx: &VisualTestContext) -> Option<PathBuf> {
+    window.read_with(cx, |window, cx| {
+        let pane = window.file_pane()?.read(cx);
+        let tab = pane.active_tab()?.read(cx);
+        Some(tab.file().root.join(&tab.file().path))
+    })
+}
+
 fn selected(panel: &Entity<ProjectPanel>, cx: &VisualTestContext) -> Option<PathBuf> {
     panel.read_with(cx, |panel, _| panel.selected().map(Path::to_path_buf))
 }
@@ -228,10 +237,10 @@ fn a_click_on_a_file_opens_it_and_selects_it(cx: &mut TestAppContext) {
     let panel = panel(&window, cx);
 
     click(cx, "project-entry-notes.md");
-    until(cx, |cx| cx.opened_url().is_some());
-    let opened = url::Url::parse(&cx.opened_url().unwrap()).unwrap();
+    until(cx, |cx| opened(&window, cx).is_some());
+    assert!(cx.opened_url().is_none(), "the file opens in a tab (#200)");
     assert_eq!(
-        opened.to_file_path().unwrap(),
+        opened(&window, cx).unwrap().canonicalize().unwrap(),
         env.project().join("notes.md").canonicalize().unwrap()
     );
     assert_eq!(selected(&panel, cx), Some(PathBuf::from("notes.md")));
@@ -415,10 +424,9 @@ fn the_keys_move_over_the_tree_as_the_reference(cx: &mut TestAppContext) {
     until(cx, |cx| labels(&panel, cx).contains(&"two.txt".to_owned()));
     press(cx, "down");
     press(cx, "enter");
-    until(cx, |cx| cx.opened_url().is_some());
-    let opened = url::Url::parse(&cx.opened_url().unwrap()).unwrap();
+    until(cx, |cx| opened(&window, cx).is_some());
     assert_eq!(
-        opened.to_file_path().unwrap(),
+        opened(&window, cx).unwrap().canonicalize().unwrap(),
         root.join("b/two.txt").canonicalize().unwrap()
     );
 }
@@ -431,7 +439,7 @@ fn the_selection_follows_the_file_opened_from_the_palette(cx: &mut TestAppContex
     let (window, cx) = open_tree(&env, cx);
     let panel = panel(&window, cx);
     click(cx, "project-entry-a.txt");
-    until(cx, |cx| cx.opened_url().is_some());
+    until(cx, |cx| opened(&window, cx).is_some());
 
     open_from_palette(cx, "notes", "docs/guide/notes.md");
 

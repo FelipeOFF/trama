@@ -1,8 +1,9 @@
 //! The main window (images 2 and 3).
 //!
 //! The sidebar on the left, with the traffic lights in its title bar, the open thread in the
-//! middle, or the τ when no thread is open, and the right-side drawer, with one of its three
-//! panels at a time (L152): Project, the file tree (#199), Changes and Highlights (#149).
+//! middle, or the τ when no thread is open, the file pane with the thread's open files in tabs
+//! (#200), and the right-side drawer, with one of its three panels at a time (L152): Project, the
+//! file tree (#199), Changes and Highlights (#149).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -15,6 +16,8 @@ use ui::prelude::*;
 use crate::account::AccountProvider;
 use crate::command_palette::{self, CommandPalette, PaletteEvent};
 use crate::composer::Draft;
+use crate::file_pane::{FilePane, FilePaneEvent};
+use crate::file_tab::FileRef;
 use crate::highlights_panel::{HIGHLIGHTS_DESCRIPTION, HighlightsPanel};
 use crate::host::Host;
 use crate::inbox::{Inbox, InboxEvent};
@@ -30,7 +33,8 @@ use crate::vim_mode;
 use crate::{
     ArchiveThread, FocusNextControl, FocusPreviousControl, NewEmptyThread, NewThread, OpenKeymap,
     OpenProject, OpenSettings, ResetForkIntroduction, ToggleChangesPanel, ToggleCommandPalette,
-    ToggleHighlightsPanel, ToggleInbox, ToggleProjectPanel, ToggleRightSidebar, ToggleSidebar,
+    ToggleFileFinder, ToggleHighlightsPanel, ToggleInbox, ToggleProjectPanel, ToggleRightSidebar,
+    ToggleSidebar,
 };
 
 /// How far below the window's top the command palette floats, as the reference's.
@@ -99,6 +103,8 @@ pub struct TramaWindow {
     highlights: Entity<HighlightsPanel>,
     project: Entity<ProjectPanel>,
     thread: Option<OpenThread>,
+    /// The file pane of each thread opened, with the window's subscription to it (#200).
+    file_panes: HashMap<ThreadId, (Entity<FilePane>, Subscription)>,
     stores: HashMap<ThreadId, Entity<ThreadStore>>,
     /// The window's subscription to the events of each store, such as a fork made (#142).
     store_events: HashMap<ThreadId, Subscription>,
@@ -155,15 +161,18 @@ impl TramaWindow {
         window.focus(&focus, cx);
         let drawer = RightDrawer::load(host.runtime().instance().settings());
         let project = cx.new(ProjectPanel::new);
-        let project_events = cx.subscribe(&project, |this, _, event, cx| match event {
-            ProjectPanelEvent::Open(file) => this.open_file(
-                command_palette::File {
-                    root: file.root.clone(),
-                    path: file.path.to_string_lossy().into_owned(),
-                },
-                cx,
-            ),
-        });
+        let project_events =
+            cx.subscribe_in(&project, window, |this, _, event, window, cx| match event {
+                ProjectPanelEvent::Open(file) => this.open_file(
+                    FileRef {
+                        root: file.root.clone(),
+                        path: file.path.clone(),
+                    },
+                    None,
+                    window,
+                    cx,
+                ),
+            });
         let this = Self {
             host,
             sidebar,
@@ -175,6 +184,7 @@ impl TramaWindow {
             highlights: cx.new(HighlightsPanel::new),
             project,
             thread: None,
+            file_panes: HashMap::new(),
             stores: HashMap::new(),
             store_events: HashMap::new(),
             drafts: HashMap::new(),
@@ -323,7 +333,15 @@ impl TramaWindow {
                 self.sidebar
                     .update(cx, |sidebar, cx| sidebar.open_linked_thread(thread, cx));
             }
-            PaletteEvent::OpenFile(file) => self.open_file(file.clone(), cx),
+            PaletteEvent::OpenFile(file) => self.open_file(
+                FileRef {
+                    root: file.root.clone(),
+                    path: file.path.clone().into(),
+                },
+                None,
+                window,
+                cx,
+            ),
             PaletteEvent::Run(action) => {
                 if command_palette::acts_on_thread_view(action.as_ref())
                     && let Some(view) = self.thread_view()
@@ -336,16 +354,77 @@ impl TramaWindow {
         }
     }
 
-    /// Opens a file of a checkout in the system's app for it, as the transcript's links do, and
-    /// keeps it first among the palette's recent files.
-    fn open_file(&mut self, file: command_palette::File, cx: &mut Context<Self>) {
-        let Some(url) = crate::markdown::checkout_path_url(&file.root, file.path.as_ref()) else {
-            tracing::warn!(path = %file.path, "the file could not be opened");
+    /// Opens a file of a checkout in a tab of the open thread's file pane (#200), at the row,
+    /// counted from zero; the Project panel's selection follows it (L153), and it stays first among
+    /// the palette's recent files.
+    fn open_file(
+        &mut self,
+        file: FileRef,
+        row: Option<u32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pane) = self.open_file_pane(window, cx) else {
+            tracing::warn!(path = %file.path.display(), "a file opened without an open thread");
             return;
         };
-        cx.open_url(url.as_str());
-        self.reveal_in_project(&file, cx);
-        self.remember_recent_file(file);
+        pane.update(cx, |pane, cx| pane.open(file.clone(), row, window, cx));
+        let recent = command_palette::File {
+            root: file.root.clone(),
+            path: file.path.to_string_lossy().into_owned(),
+        };
+        self.reveal_in_project(&recent, cx);
+        self.remember_recent_file(recent);
+        cx.notify();
+    }
+
+    /// The file pane of the open thread, made the first time a file opens in it.
+    fn open_file_pane(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<FilePane>> {
+        let thread = self.thread.as_ref()?.row.id;
+        if let Some((pane, _)) = self.file_panes.get(&thread) {
+            return Some(pane.clone());
+        }
+        let settings = self.host.runtime().instance().settings();
+        let pane = cx.new(|cx| FilePane::new(settings, cx));
+        let events = cx.subscribe_in(&pane, window, |this, _, event, window, cx| match event {
+            FilePaneEvent::Emptied => {
+                let focus = this.thread_view().map_or_else(
+                    || this.focus.clone(),
+                    |view| view.read(cx).editor().focus_handle(cx),
+                );
+                window.focus(&focus, cx);
+                cx.notify();
+            }
+        });
+        self.file_panes.insert(thread, (pane.clone(), events));
+        Some(pane)
+    }
+
+    /// The file pane of the open thread, if a file opened in it.
+    pub fn file_pane(&self) -> Option<&Entity<FilePane>> {
+        let thread = self.thread.as_ref()?.row.id;
+        self.file_panes.get(&thread).map(|(pane, _)| pane)
+    }
+
+    /// The file pane of the open thread while it has tabs, and so shows.
+    fn shown_file_pane(&self, cx: &App) -> Option<&Entity<FilePane>> {
+        self.file_pane().filter(|pane| !pane.read(cx).is_empty())
+    }
+
+    /// "Go to File": the command palette, on its files.
+    fn toggle_file_finder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.is_none() {
+            self.toggle_command_palette(window, cx);
+        }
+        if let Some(palette) = self.command_palette().cloned() {
+            palette.update(cx, |palette, cx| {
+                palette.set_scope(command_palette::Scope::Files, window, cx);
+            });
+        }
     }
 
     /// The Project panel's selection follows the file opened (L153).
@@ -363,19 +442,26 @@ impl TramaWindow {
             .truncate(command_palette::rows::RECENT_FILES_SHOWN);
     }
 
-    fn remember_transcript_file(&mut self, event: &CheckoutFileOpened, cx: &mut Context<Self>) {
-        let (Ok(root), Ok(file)) = (event.root.canonicalize(), event.url.to_file_path()) else {
-            return;
-        };
-        let Some(path) = file.strip_prefix(root).ok().and_then(|path| path.to_str()) else {
-            return;
-        };
-        let file = command_palette::File {
+    /// A link of the transcript to a file: it opens in a tab, or in one that says why it cannot.
+    fn open_transcript_file(
+        &mut self,
+        event: &CheckoutFileOpened,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let file = FileRef {
             root: event.root.clone(),
-            path: path.to_owned(),
+            path: event.path.clone(),
         };
-        self.reveal_in_project(&file, cx);
-        self.remember_recent_file(file);
+        match event.unavailable {
+            Some(message) => {
+                if let Some(pane) = self.open_file_pane(window, cx) {
+                    pane.update(cx, |pane, cx| pane.open_failed(file, message, window, cx));
+                    cx.notify();
+                }
+            }
+            None => self.open_file(file, event.row, window, cx),
+        }
     }
 
     /// "New Thread" (⌘N): a new thread in the open thread's project, or one without a project.
@@ -746,8 +832,8 @@ impl TramaWindow {
         });
         store.update(cx, ThreadStore::reopen_comment_draft);
         let observer = cx.observe_in(&store, window, Self::record_read);
-        let file_opened = cx.subscribe(&view, |this, _, event, cx| {
-            this.remember_transcript_file(event, cx);
+        let file_opened = cx.subscribe_in(&view, window, |this, _, event, window, cx| {
+            this.open_transcript_file(event, window, cx);
         });
         self.thread = Some(OpenThread {
             row,
@@ -967,9 +1053,10 @@ impl TramaWindow {
                 }),
                 |this, open| this.child(crate::thread_view::merge_button(&open.view, cx)),
             )
-            .when(!self.shows_drawer(cx), |this| {
-                this.child(drawer_toggle(false, cx))
-            })
+            .when(
+                !self.shows_drawer(cx) && self.shown_file_pane(cx).is_none(),
+                |this| this.child(drawer_toggle(false, cx)),
+            )
     }
 
     /// The open thread when it is a native subagent that runs or waits for a slot, which its
@@ -1153,6 +1240,9 @@ impl TramaWindow {
             .on_action(cx.listener(|this, _: &ArchiveThread, _, cx| {
                 this.archive_open_thread(cx);
             }))
+            .on_action(cx.listener(|this, _: &ToggleFileFinder, window, cx| {
+                this.toggle_file_finder(window, cx);
+            }))
     }
 }
 
@@ -1276,10 +1366,10 @@ fn empty_state() -> impl IntoElement {
         )
 }
 
-impl Render for TramaWindow {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let width = self.sidebar.read(cx).width();
-        let palette = self.palette.as_ref().map(|open| {
+impl TramaWindow {
+    /// The command palette, while it is open, floating over the window.
+    fn render_palette(&self, window: &Window) -> Option<impl IntoElement> {
+        self.palette.as_ref().map(|open| {
             // Centered on the window, as the reference's.
             let left = (f32::from(window.viewport_size().width) - command_palette::WIDTH) / 2.;
             gpui::deferred(
@@ -1288,7 +1378,19 @@ impl Render for TramaWindow {
                     .child(open.view.clone()),
             )
             .with_priority(2)
-        });
+        })
+    }
+}
+
+impl Render for TramaWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let width = self.sidebar.read(cx).width();
+        let shows_drawer = self.shows_drawer(cx);
+        let file_pane = self.shown_file_pane(cx).cloned();
+        if let Some(pane) = &file_pane {
+            pane.update(cx, |pane, _| pane.set_drawer_toggle(!shows_drawer));
+        }
+        let palette = self.render_palette(window);
         h_flex()
             .key_context("TramaWindow")
             .track_focus(&self.focus)
@@ -1361,12 +1463,22 @@ impl Render for TramaWindow {
             })
             .child(
                 v_flex()
+                    .debug_selector(|| "thread-column".to_owned())
                     .h_full()
                     .flex_1()
                     .min_w_0()
                     .child(self.render_content_title_bar(cx))
                     .child(div().flex_1().min_h_0().child(self.render_content())),
             )
+            .children(file_pane.map(|pane| {
+                div()
+                    .h_full()
+                    .flex_1()
+                    .min_w_0()
+                    .border_l_1()
+                    .border_color(color(style::BORDER_VARIANT))
+                    .child(pane)
+            }))
             .when(self.shows_drawer(cx), |this| {
                 this.child(self.render_drawer(cx))
             })

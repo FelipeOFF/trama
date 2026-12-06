@@ -1,0 +1,1347 @@
+//! A file tab of the file pane (#200), read-only until the editor of #202, as the reference's
+//! `OpenFile`: the bar with the path and the file's tools, and the file under it.
+//!
+//! The bar follows `OpenFile::render_content` of the reference (§6.3 of `m6-reference-panes.md`):
+//! the path ("Go to File"), the symbol at the caret ("Show Symbol Outline"), the revision selector
+//! with only "Latest" until #205, the search, the Markdown preview of a Markdown file, the comment
+//! mode, off until #208, and "…" with the display options. A text file shows in Zed's editor,
+//! colored by tree-sitter; an image in a viewer with zoom; the other cases as the reference's
+//! messages of §6.7.
+
+use std::ops::Range;
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+
+use editor::{
+    Editor, EditorEvent, EditorMode, MultiBuffer, MultiBufferOffset, SelectionEffects,
+    ToOffset as _, scroll::Autoscroll,
+};
+use gpui::{
+    AnyElement, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
+    ObjectFit, StyledText, Subscription, Task, WeakEntity, Window, img,
+};
+use language::{Buffer, OutlineItem, Point, ToOffset as _, language_settings::SoftWrap};
+use theme::ActiveTheme as _;
+use trama_runtime::{Settings, SettingsScope};
+use ui::{ButtonLike, ContextMenu, PopoverMenu, Tooltip, prelude::*};
+use zed_markdown::{Markdown, MarkdownElement, MarkdownFont, MarkdownStyle};
+
+use crate::search_menu::{SearchMenu, SearchMenuDelegate, search_rank};
+use crate::style::{self, color};
+
+/// The state of a tab while its file is read, as the reference's `LoadingTab`.
+pub const OPENING_FILE: &str = "Opening file";
+/// A file without content, as the reference.
+pub const EMPTY_FILE: &str = "Empty file";
+/// A file that is not text, as the reference's worktree error.
+pub const FILE_IS_BINARY: &str = "file is binary";
+/// A file that is not there, as the reference's `FileOpenError`.
+pub const FILE_UNAVAILABLE: &str =
+    "The linked file or location is no longer available. It may have been moved or deleted.";
+/// A path that names a folder, as the reference's `FileOpenError`.
+pub const REPLACED_BY_FOLDER: &str = "The matching file was replaced by a folder.";
+/// A link to a checkout the thread does not have, as the reference.
+pub const NO_ATTACHED_WORKTREE: &str = "No attached worktree contains this file. Its worktree may have been removed, or the link copied from another thread.";
+/// An image the viewer cannot draw, as the reference's `image_file`.
+pub const IMAGE_UNDECODABLE: &str = "Could not decode the image";
+
+/// The tooltips and labels of the bar, as the reference's.
+pub const GO_TO_FILE: &str = "Go to File";
+pub const SHOW_SYMBOL_OUTLINE: &str = "Show Symbol Outline";
+pub const SELECT_FILE_REVISION: &str = "Select file revision";
+pub const LATEST: &str = "Latest";
+pub const SEARCH: &str = "Search";
+pub const SHOW_MARKDOWN_SOURCE: &str = "Show Markdown Source";
+pub const SHOW_MARKDOWN_PREVIEW: &str = "Show Markdown Preview";
+pub const COMMENT_MODE_OFF: &str = "Comment Mode Off";
+pub const DISPLAY_OPTIONS: &str = "Display Options";
+pub const SHOW_LINE_NUMBERS: &str = "Show Line Numbers";
+pub const HIDE_LINE_NUMBERS: &str = "Hide Line Numbers";
+pub const ENABLE_SOFT_WRAP: &str = "Enable Soft-Wrap";
+pub const DISABLE_SOFT_WRAP: &str = "Disable Soft-Wrap";
+pub const ZOOM_IN: &str = "Zoom In";
+pub const ZOOM_OUT: &str = "Zoom Out";
+pub const FIT_TO_VIEW: &str = "Fit to View";
+
+/// The key context of the search field.
+pub const SEARCH_BAR_CONTEXT: &str = "FileSearchBar";
+
+/// The setting keys of the display options' defaults.
+const LINE_NUMBERS_KEY: &str = "file_pane.line_numbers";
+const SOFT_WRAP_KEY: &str = "file_pane.soft_wrap";
+
+/// The zoom of the image viewer, as the reference's `PanZoom`: from half to six times the fit, by
+/// steps of a quarter.
+const MIN_ZOOM: f32 = 0.5;
+const MAX_ZOOM: f32 = 6.0;
+const ZOOM_STEP: f32 = 1.25;
+
+/// The image formats the viewer opens, as the reference's list, and SVG.
+const IMAGE_EXTENSIONS: &[&str] = &[
+    "png", "jpg", "jpeg", "gif", "pnm", "pbm", "pgm", "ppm", "tga", "dds", "bmp", "ico", "hdr",
+    "exr", "qoi", "pcx", "webp", "tif", "tiff", "svg",
+];
+
+#[expect(
+    clippy::derive_partial_eq_without_eq,
+    reason = "GPUI's `actions!` derives `PartialEq` only"
+)]
+mod search_actions {
+    // In the reference's `editor_search_bar` namespace, as its keymap names them.
+    gpui::actions!(
+        editor_search_bar,
+        [
+            /// Opens the search bar for finding text in the active item.
+            Find,
+            /// Selects the next match of the search.
+            FindNext,
+            /// Selects the previous match of the search.
+            FindPrevious,
+            /// Uses the selected text as the current search query.
+            UseSelectionForFind,
+        ]
+    );
+}
+pub use search_actions::{Find, FindNext, FindPrevious, UseSelectionForFind};
+
+/// A file of a checkout: the checkout's root and the path relative to it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct FileRef {
+    pub root: PathBuf,
+    pub path: PathBuf,
+}
+
+/// How the file tabs show text, by default: the settings `file_pane.line_numbers` and
+/// `file_pane.soft_wrap`. The "…" menu changes them in one tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DisplayOptions {
+    pub line_numbers: bool,
+    pub soft_wrap: bool,
+}
+
+impl Default for DisplayOptions {
+    fn default() -> Self {
+        Self {
+            line_numbers: true,
+            soft_wrap: false,
+        }
+    }
+}
+
+impl DisplayOptions {
+    /// The defaults from the instance's settings file; a file that does not hold valid settings
+    /// gives the built-in defaults, with a warning in the log.
+    pub fn load(file: &Path) -> Self {
+        let defaults = Self::default();
+        let read = Settings::load([(SettingsScope::Instance, file)]).and_then(|settings| {
+            Ok((
+                settings.get::<bool>(LINE_NUMBERS_KEY)?,
+                settings.get::<bool>(SOFT_WRAP_KEY)?,
+            ))
+        });
+        match read {
+            Ok((line_numbers, soft_wrap)) => Self {
+                line_numbers: line_numbers.unwrap_or(defaults.line_numbers),
+                soft_wrap: soft_wrap.unwrap_or(defaults.soft_wrap),
+            },
+            Err(error) => {
+                tracing::warn!(%error, "the file pane settings could not be read; using the defaults");
+                defaults
+            }
+        }
+    }
+}
+
+/// What the tab shows.
+enum Content {
+    Loading,
+    Text {
+        editor: Entity<Editor>,
+        buffer: Entity<Buffer>,
+        /// The rendered Markdown of a Markdown file.
+        markdown: Option<Entity<Markdown>>,
+        _events: Subscription,
+    },
+    Image,
+    /// A message of §6.7 instead of the file.
+    Message(SharedString),
+}
+
+/// What the disk gave for the file.
+enum Read {
+    Text(String),
+    Image,
+    Message(&'static str),
+    Failed(String),
+}
+
+/// The search of the tab: the field, the query's matches and the one selected.
+struct Search {
+    field: Entity<Editor>,
+    matches: Vec<Range<usize>>,
+    active: Option<usize>,
+    _query: Subscription,
+}
+
+/// The tab: its file, what it shows and its display options.
+pub struct FileTab {
+    file: FileRef,
+    content: Content,
+    options: DisplayOptions,
+    /// Whether a Markdown file shows rendered, as the reference opens it.
+    preview: bool,
+    /// The row the tab goes to once its text is read.
+    pending_row: Option<u32>,
+    search: Option<Search>,
+    outline: Option<(Entity<SearchMenu<OutlineDelegate>>, Subscription)>,
+    zoom: f32,
+    focus: FocusHandle,
+    load_task: Option<Task<()>>,
+}
+
+impl std::fmt::Debug for FileTab {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FileTab")
+            .field("file", &self.file)
+            .field("options", &self.options)
+            .finish_non_exhaustive()
+    }
+}
+
+impl EventEmitter<DismissEvent> for FileTab {}
+
+impl Focusable for FileTab {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        match &self.content {
+            Content::Text { editor, .. } if !self.shows_preview() => editor.focus_handle(cx),
+            _ => self.focus.clone(),
+        }
+    }
+}
+
+impl FileTab {
+    /// A tab that reads the file and goes to the row, counted from zero, once it is read.
+    pub fn new(
+        file: FileRef,
+        row: Option<u32>,
+        options: DisplayOptions,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut tab = Self::empty(file, options, cx);
+        tab.pending_row = row;
+        tab.load(window, cx);
+        tab
+    }
+
+    /// A tab that shows only the message, as for a link to a checkout the thread does not have.
+    pub fn failed(
+        file: FileRef,
+        message: &'static str,
+        options: DisplayOptions,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut tab = Self::empty(file, options, cx);
+        tab.content = Content::Message(message.into());
+        tab
+    }
+
+    fn empty(file: FileRef, options: DisplayOptions, cx: &Context<Self>) -> Self {
+        Self {
+            file,
+            content: Content::Loading,
+            options,
+            preview: true,
+            pending_row: None,
+            search: None,
+            outline: None,
+            zoom: 1.0,
+            focus: cx.focus_handle(),
+            load_task: None,
+        }
+    }
+
+    /// The file of the tab.
+    pub const fn file(&self) -> &FileRef {
+        &self.file
+    }
+
+    /// The name the tab shows: the file's.
+    pub fn title(&self) -> String {
+        self.file.path.file_name().map_or_else(
+            || self.file.path.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        )
+    }
+
+    /// The message the tab shows instead of the file: the loading one while it reads.
+    pub fn message(&self) -> Option<&str> {
+        match &self.content {
+            Content::Loading => Some(OPENING_FILE),
+            Content::Message(message) => Some(message),
+            Content::Text { .. } | Content::Image => None,
+        }
+    }
+
+    /// The text of a text file, once read.
+    pub fn text(&self, cx: &App) -> Option<String> {
+        match &self.content {
+            Content::Text { buffer, .. } => Some(buffer.read(cx).text()),
+            _ => None,
+        }
+    }
+
+    /// The editor of a text file, once read.
+    pub const fn editor(&self) -> Option<&Entity<Editor>> {
+        match &self.content {
+            Content::Text { editor, .. } => Some(editor),
+            _ => None,
+        }
+    }
+
+    /// The name of the file's language, which colors it; none for plain text.
+    pub fn language_name(&self, cx: &App) -> Option<String> {
+        match &self.content {
+            Content::Text { buffer, .. } => buffer
+                .read(cx)
+                .language()
+                .map(|language| language.name().to_string()),
+            _ => None,
+        }
+    }
+
+    /// Whether the tab shows an image.
+    pub const fn is_image(&self) -> bool {
+        matches!(self.content, Content::Image)
+    }
+
+    /// The row of the caret, counted from zero.
+    pub fn caret_row(&self, cx: &App) -> Option<u32> {
+        let editor = self.editor()?.read(cx);
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let offset = editor
+            .selections
+            .newest_anchor()
+            .head()
+            .to_offset(&snapshot);
+        Some(snapshot.offset_to_point(offset).row)
+    }
+
+    /// The display options of the tab.
+    pub const fn options(&self) -> DisplayOptions {
+        self.options
+    }
+
+    /// Whether the file is Markdown, which has a preview.
+    pub const fn is_markdown(&self) -> bool {
+        matches!(
+            &self.content,
+            Content::Text {
+                markdown: Some(_),
+                ..
+            }
+        )
+    }
+
+    /// Whether the Markdown file shows rendered.
+    pub const fn shows_preview(&self) -> bool {
+        self.preview && self.is_markdown()
+    }
+
+    /// The image viewer's zoom, relative to the fit.
+    pub const fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
+    /// The matches of the search, as offsets of the text, and the selected one.
+    pub fn search_matches(&self) -> Option<(&[Range<usize>], Option<usize>)> {
+        self.search
+            .as_ref()
+            .map(|search| (search.matches.as_slice(), search.active))
+    }
+
+    /// The symbols of the file, as the outline picker lists them.
+    pub fn outline_items(&self, cx: &App) -> Vec<OutlineItem<language::Anchor>> {
+        let Content::Text { buffer, .. } = &self.content else {
+            return Vec::new();
+        };
+        buffer
+            .read(cx)
+            .snapshot()
+            .outline(Some(cx.theme().syntax()))
+            .items
+    }
+
+    /// The symbol at the caret, innermost, for the breadcrumb.
+    pub fn breadcrumb(&self, cx: &App) -> Option<OutlineItem<language::Anchor>> {
+        let Content::Text { buffer, editor, .. } = &self.content else {
+            return None;
+        };
+        let editor = editor.read(cx);
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let offset = editor
+            .selections
+            .newest_anchor()
+            .head()
+            .to_offset(&snapshot);
+        buffer
+            .read(cx)
+            .snapshot()
+            .symbols_containing(offset.0, Some(cx.theme().syntax()))
+            .pop()
+    }
+
+    /// The outline picker, while it is open.
+    pub fn outline_picker(&self) -> Option<&Entity<SearchMenu<OutlineDelegate>>> {
+        self.outline.as_ref().map(|(menu, _)| menu)
+    }
+
+    fn load(&mut self, window: &Window, cx: &Context<Self>) {
+        let FileRef { root, path } = self.file.clone();
+        let read = cx.background_spawn({
+            let path = path.clone();
+            async move { read(&root, &path) }
+        });
+        let registry = crate::languages::registry(cx);
+        let language = crate::languages::for_path(&registry, &path);
+        self.load_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let read = read.await;
+            let language = match read {
+                Read::Text(_) => language.await,
+                _ => None,
+            };
+            this.update_in(cx, |this, window, cx| {
+                this.show(read, language, registry, window, cx);
+            })
+            .ok();
+        }));
+    }
+
+    fn show(
+        &mut self,
+        read: Read,
+        language: Option<Arc<language::Language>>,
+        registry: Arc<language::LanguageRegistry>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let had_focus = self.focus.contains_focused(window, cx);
+        self.content = match read {
+            Read::Text(text) => self.text_content(text, language, registry, window, cx),
+            Read::Image => Content::Image,
+            Read::Message(message) => Content::Message(message.into()),
+            Read::Failed(error) => Content::Message(error.into()),
+        };
+        if let Some(row) = self.pending_row.take() {
+            self.go_to_row(row, window, cx);
+        }
+        if had_focus {
+            window.focus(&self.focus_handle(cx), cx);
+        }
+        cx.notify();
+    }
+
+    fn text_content(
+        &self,
+        text: String,
+        language: Option<Arc<language::Language>>,
+        registry: Arc<language::LanguageRegistry>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Content {
+        let is_markdown = language
+            .as_ref()
+            .is_some_and(|language| language.name().as_ref() == "Markdown");
+        let markdown = is_markdown.then(|| {
+            let source = SharedString::from(text.clone());
+            let registry = Arc::clone(&registry);
+            cx.new(|cx| Markdown::new(source, Some(registry), None, cx))
+        });
+        let buffer = cx.new(|cx| {
+            let mut buffer = Buffer::local(text, cx);
+            buffer.set_language_registry(registry);
+            buffer.set_language(language, cx);
+            buffer
+        });
+        let multibuffer = cx.new(|cx| MultiBuffer::singleton(buffer.clone(), cx));
+        let options = self.options;
+        let editor = cx.new(|cx| {
+            let mut editor = Editor::new(EditorMode::full(), multibuffer, None, window, cx);
+            editor.set_read_only(true);
+            // The Vim of the file editor comes with #204.
+            editor.set_use_modal_editing(false);
+            editor.set_show_git_diff_gutter(false, cx);
+            editor.set_show_code_actions(false, cx);
+            editor.set_show_runnables(false, cx);
+            editor.set_show_breakpoints(false, cx);
+            editor.set_show_bookmarks(false, cx);
+            apply_options(&mut editor, options, cx);
+            editor
+        });
+        let events = cx.subscribe(&editor, |_, _, event: &EditorEvent, cx| {
+            if matches!(event, EditorEvent::SelectionsChanged { .. }) {
+                cx.notify();
+            }
+        });
+        Content::Text {
+            editor,
+            buffer,
+            markdown,
+            _events: events,
+        }
+    }
+
+    /// Puts the caret at the start of the row, counted from zero, in the middle of the view: the
+    /// last row for one past the end.
+    pub fn go_to_row(&mut self, row: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let Content::Text { buffer, editor, .. } = &self.content else {
+            self.pending_row = Some(row);
+            return;
+        };
+        let offset = {
+            let buffer = buffer.read(cx);
+            let row = row.min(buffer.max_point().row);
+            buffer.point_to_offset(Point::new(row, 0))
+        };
+        // A link to a row shows the source, where the row is.
+        self.preview = false;
+        select(editor, offset..offset, window, cx);
+        cx.notify();
+    }
+
+    /// The "…" menu's line numbers.
+    pub fn toggle_line_numbers(&mut self, cx: &mut Context<Self>) {
+        self.options.line_numbers = !self.options.line_numbers;
+        self.apply_options(cx);
+    }
+
+    /// The "…" menu's soft wrap.
+    pub fn toggle_soft_wrap(&mut self, cx: &mut Context<Self>) {
+        self.options.soft_wrap = !self.options.soft_wrap;
+        self.apply_options(cx);
+    }
+
+    fn apply_options(&self, cx: &mut Context<Self>) {
+        if let Content::Text { editor, .. } = &self.content {
+            let options = self.options;
+            editor.update(cx, |editor, cx| apply_options(editor, options, cx));
+        }
+        cx.notify();
+    }
+
+    /// The Markdown button: the rendered file or its source.
+    pub fn toggle_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_markdown() {
+            return;
+        }
+        let focused = self.focus_handle(cx).contains_focused(window, cx);
+        self.preview = !self.preview;
+        if focused {
+            window.focus(&self.focus_handle(cx), cx);
+        }
+        cx.notify();
+    }
+
+    /// ⌘F: opens the search bar, with the focus in its field; the search works on the source.
+    pub fn deploy_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor().is_none() {
+            return;
+        }
+        self.preview = false;
+        let field = if let Some(search) = &self.search {
+            search.field.clone()
+        } else {
+            let field = cx.new(|cx| {
+                let mut field = Editor::single_line(window, cx);
+                field.set_placeholder_text(SEARCH, window, cx);
+                field
+            });
+            let query = cx.subscribe_in(
+                &field,
+                window,
+                |this, _, event: &EditorEvent, window, cx| {
+                    if matches!(event, EditorEvent::BufferEdited) {
+                        this.update_matches(window, cx);
+                    }
+                },
+            );
+            self.search = Some(Search {
+                field: field.clone(),
+                matches: Vec::new(),
+                active: None,
+                _query: query,
+            });
+            field
+        };
+        field.update(cx, |field, cx| {
+            field.select_all(&editor::actions::SelectAll, window, cx);
+        });
+        window.focus(&field.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    /// The query typed in the search field.
+    pub fn query(&self, cx: &App) -> Option<String> {
+        self.search
+            .as_ref()
+            .map(|search| search.field.read(cx).text(cx))
+    }
+
+    /// Sets the query, as typing it would.
+    pub fn set_query(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search.is_none() {
+            self.deploy_search(window, cx);
+        }
+        if let Some(search) = &self.search {
+            search
+                .field
+                .update(cx, |field, cx| field.set_text(query, window, cx));
+        }
+        self.update_matches(window, cx);
+    }
+
+    /// ⌘E: the selected text becomes the query.
+    pub fn use_selection_for_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor() else { return };
+        let selected = {
+            let editor = editor.read(cx);
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let selection = editor.selections.newest_anchor();
+            let (start, end) = (
+                selection.start.to_offset(&snapshot).0,
+                selection.end.to_offset(&snapshot).0,
+            );
+            snapshot.text()[start.min(end)..start.max(end)].to_owned()
+        };
+        if selected.is_empty() {
+            return;
+        }
+        self.set_query(&selected, window, cx);
+    }
+
+    fn update_matches(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(search), Content::Text { editor, buffer, .. }) =
+            (&mut self.search, &self.content)
+        else {
+            return;
+        };
+        let query = search.field.read(cx).text(cx);
+        search.matches = find(&buffer.read(cx).text(), &query);
+        let caret = {
+            let editor = editor.read(cx);
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            editor
+                .selections
+                .newest_anchor()
+                .start
+                .to_offset(&snapshot)
+                .0
+        };
+        search.active = (!search.matches.is_empty()).then(|| {
+            search
+                .matches
+                .iter()
+                .position(|found| found.start >= caret)
+                .unwrap_or(0)
+        });
+        self.show_matches(window, cx);
+    }
+
+    /// ⌘G and ↩: the next match, around the end; ⌘⇧G and ⇧↩: the one before.
+    pub fn select_match(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(search) = &mut self.search else {
+            return;
+        };
+        let count = search.matches.len();
+        if count == 0 {
+            return;
+        }
+        search.active = Some(match (search.active, forward) {
+            (Some(index), true) => (index + 1) % count,
+            (Some(index), false) => (index + count - 1) % count,
+            (None, _) => 0,
+        });
+        self.show_matches(window, cx);
+    }
+
+    fn show_matches(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(search), Content::Text { editor, .. }) = (&self.search, &self.content) else {
+            return;
+        };
+        let matches = search.matches.clone();
+        let active = search.active;
+        editor.update(cx, |editor, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let ranges = matches
+                .iter()
+                .map(|found| {
+                    snapshot.anchor_before(MultiBufferOffset(found.start))
+                        ..snapshot.anchor_after(MultiBufferOffset(found.end))
+                })
+                .collect::<Vec<_>>();
+            editor.highlight_background(
+                editor::HighlightKey::BufferSearchHighlights,
+                &ranges,
+                |_, theme| theme.colors().search_match_background,
+                cx,
+            );
+        });
+        if let Some(found) = active.and_then(|index| matches.get(index)) {
+            select(editor, found.clone(), window, cx);
+        }
+        cx.notify();
+    }
+
+    /// ⎋ in the search field: closes the bar and gives the focus back to the file.
+    pub fn dismiss_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search.take().is_none() {
+            return;
+        }
+        if let Content::Text { editor, .. } = &self.content {
+            editor.update(cx, |editor, cx| {
+                editor
+                    .clear_background_highlights(editor::HighlightKey::BufferSearchHighlights, cx);
+            });
+        }
+        window.focus(&self.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    /// ⌘⇧O: the picker of the file's symbols, as the reference's `FileOutlinePicker`.
+    pub fn toggle_outline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.outline.take().is_some() {
+            window.focus(&self.focus_handle(cx), cx);
+            cx.notify();
+            return;
+        }
+        if self.editor().is_none() {
+            return;
+        }
+        let delegate = OutlineDelegate {
+            tab: cx.entity().downgrade(),
+            items: self.outline_items(cx),
+            rows: Vec::new(),
+        };
+        let menu = cx.new(|cx| SearchMenu::new(delegate, window, cx));
+        let dismissed = cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, window, cx| {
+            this.outline = None;
+            window.focus(&this.focus_handle(cx), cx);
+            cx.notify();
+        });
+        self.outline = Some((menu, dismissed));
+        cx.notify();
+    }
+
+    /// Goes to the symbol the outline picker chose, in the source.
+    fn go_to_symbol(&mut self, at: language::Anchor, window: &mut Window, cx: &mut Context<Self>) {
+        let Content::Text { buffer, editor, .. } = &self.content else {
+            return;
+        };
+        let offset = at.to_offset(&buffer.read(cx).snapshot());
+        self.preview = false;
+        select(editor, offset..offset, window, cx);
+        cx.notify();
+    }
+
+    /// The viewer's "Zoom In" and "Zoom Out".
+    pub fn zoom_by(&mut self, zoom_in: bool, cx: &mut Context<Self>) {
+        let factor = if zoom_in { ZOOM_STEP } else { 1.0 / ZOOM_STEP };
+        self.zoom = (self.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+        cx.notify();
+    }
+
+    /// The viewer's "Fit to View".
+    pub fn fit_to_view(&mut self, cx: &mut Context<Self>) {
+        self.zoom = 1.0;
+        cx.notify();
+    }
+}
+
+fn apply_options(editor: &mut Editor, options: DisplayOptions, cx: &mut Context<Editor>) {
+    // The gutter holds only the numbers: without them the text starts at the edge, as image 7.
+    editor.set_show_gutter(options.line_numbers, cx);
+    editor.set_show_line_numbers(options.line_numbers, cx);
+    editor.set_soft_wrap_mode(
+        if options.soft_wrap {
+            SoftWrap::EditorWidth
+        } else {
+            SoftWrap::None
+        },
+        cx,
+    );
+}
+
+/// Selects the range of the text, in the middle of the view.
+fn select(editor: &Entity<Editor>, range: Range<usize>, window: &mut Window, cx: &mut App) {
+    editor.update(cx, |editor, cx| {
+        editor.change_selections(
+            SelectionEffects::scroll(Autoscroll::center()),
+            window,
+            cx,
+            |selections| {
+                selections
+                    .select_ranges([MultiBufferOffset(range.start)..MultiBufferOffset(range.end)]);
+            },
+        );
+    });
+}
+
+/// The matches of the query in the text, without regard to case, as Zed's buffer search.
+pub fn find(text: &str, query: &str) -> Vec<Range<usize>> {
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let haystack = text.to_ascii_lowercase();
+    let needle = query.to_ascii_lowercase();
+    haystack
+        .match_indices(&needle)
+        .map(|(start, found)| start..start + found.len())
+        .collect()
+}
+
+/// Whether the file opens in the image viewer, by its extension.
+pub fn is_image(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            IMAGE_EXTENSIONS
+                .iter()
+                .any(|known| extension.eq_ignore_ascii_case(known))
+        })
+}
+
+/// Reads the file inside the checkout. A path that leaves the checkout counts as unavailable.
+fn read(root: &Path, path: &Path) -> Read {
+    match locate(root, path) {
+        Ok(_) if is_image(path) => Read::Image,
+        Ok(file) => contents(&file),
+        Err(instead) => instead,
+    }
+}
+
+/// The file inside the checkout, or what the tab shows instead.
+fn locate(root: &Path, path: &Path) -> Result<PathBuf, Read> {
+    let inside = !path.as_os_str().is_empty()
+        && path
+            .components()
+            .all(|component| matches!(component, Component::Normal(_)));
+    if !inside {
+        return Err(Read::Message(FILE_UNAVAILABLE));
+    }
+    let file = root.join(path);
+    if std::fs::metadata(&file).map_err(io_error)?.is_dir() {
+        return Err(Read::Message(REPLACED_BY_FOLDER));
+    }
+    let in_root = matches!(
+        (file.canonicalize(), root.canonicalize()),
+        (Ok(file), Ok(root)) if file.starts_with(&root)
+    );
+    if in_root {
+        Ok(file)
+    } else {
+        Err(Read::Message(FILE_UNAVAILABLE))
+    }
+}
+
+/// The text of the file, or why the tab does not show it.
+fn contents(file: &Path) -> Read {
+    match std::fs::read(file) {
+        Ok(bytes) if bytes.is_empty() => Read::Message(EMPTY_FILE),
+        Ok(bytes) if bytes.iter().take(8000).any(|byte| *byte == 0) => {
+            Read::Message(FILE_IS_BINARY)
+        }
+        Ok(bytes) => String::from_utf8(bytes).map_or(Read::Message(FILE_IS_BINARY), Read::Text),
+        Err(error) => io_error(error),
+    }
+}
+
+/// A file that is gone is unavailable, as the reference says; another error shows as it is.
+fn io_error(error: std::io::Error) -> Read {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        Read::Message(FILE_UNAVAILABLE)
+    } else {
+        Read::Failed(error.to_string())
+    }
+}
+
+/// The outline picker's rows: the symbols that match the query, indented by depth.
+pub struct OutlineDelegate {
+    tab: WeakEntity<FileTab>,
+    items: Vec<OutlineItem<language::Anchor>>,
+    rows: Vec<usize>,
+}
+
+impl std::fmt::Debug for OutlineDelegate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OutlineDelegate")
+            .field("rows", &self.rows.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl OutlineDelegate {
+    /// The text of each row the picker shows.
+    pub fn labels(&self) -> Vec<String> {
+        self.rows
+            .iter()
+            .map(|&item| self.items[item].text.to_string())
+            .collect()
+    }
+}
+
+impl SearchMenuDelegate for OutlineDelegate {
+    fn placeholder(&self) -> &'static str {
+        "Search symbols…"
+    }
+
+    fn update(&mut self, query: &str, _: &App) {
+        let mut ranked = self
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(index, item)| search_rank(query, &item.text).map(|rank| (rank, index)))
+            .collect::<Vec<_>>();
+        if !query.is_empty() {
+            ranked.sort();
+        }
+        self.rows = ranked.into_iter().map(|(_, index)| index).collect();
+    }
+
+    fn row_count(&self) -> usize {
+        self.rows.len()
+    }
+
+    fn selectable(&self, _: usize) -> bool {
+        true
+    }
+
+    fn render_row(&self, row: usize, _: bool) -> AnyElement {
+        let item = &self.items[self.rows[row]];
+        let depth = f32::from(u16::try_from(item.depth).unwrap_or(u16::MAX));
+        div()
+            .debug_selector(move || format!("file-outline-row-{row}"))
+            .pl(px(12.0f32.mul_add(depth, 8.)))
+            .pr_2()
+            .py_0p5()
+            .font_family(".ZedMono")
+            .text_sm()
+            .child(
+                StyledText::new(item.text.clone()).with_highlights(item.highlight_ranges.clone()),
+            )
+            .into_any_element()
+    }
+
+    fn confirm(&mut self, row: usize, window: &mut Window, cx: &mut App) {
+        let at = self.items[self.rows[row]].range.start;
+        self.tab
+            .update(cx, |tab, cx| tab.go_to_symbol(at, window, cx))
+            .ok();
+    }
+}
+
+impl FileTab {
+    fn render_bar(&self, cx: &Context<Self>) -> impl IntoElement {
+        let path = self.file.path.display().to_string();
+        let breadcrumb = self.breadcrumb(cx);
+        let is_text = self.editor().is_some();
+        h_flex()
+            .debug_selector(|| "file-path-header".to_owned())
+            .h(px(30.))
+            .flex_none()
+            .px_2()
+            .gap_1()
+            .justify_between()
+            .border_b_1()
+            .border_color(color(style::BORDER_VARIANT))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .gap_1()
+                    .font_family(".ZedMono")
+                    .text_sm()
+                    .child(
+                        div()
+                            .debug_selector(|| "toggle-file-finder".to_owned())
+                            .child(
+                                ButtonLike::new("toggle-file-finder")
+                                    .child(
+                                        Label::new(path)
+                                            .size(LabelSize::Small)
+                                            .color(Color::Muted)
+                                            .truncate(),
+                                    )
+                                    .tooltip(|_, cx| {
+                                        Tooltip::for_action(
+                                            GO_TO_FILE,
+                                            &crate::ToggleFileFinder,
+                                            cx,
+                                        )
+                                    })
+                                    .on_click(|_, window, cx| {
+                                        window
+                                            .dispatch_action(Box::new(crate::ToggleFileFinder), cx);
+                                    }),
+                            ),
+                    )
+                    .when_some(breadcrumb.filter(|_| is_text), |this, item| {
+                        this.child(
+                            div()
+                                .debug_selector(|| "toggle-file-outline".to_owned())
+                                .child(
+                                    ButtonLike::new("toggle-file-outline")
+                                        .child(
+                                            h_flex()
+                                                .gap_1()
+                                                .child(
+                                                    Label::new("›")
+                                                        .size(LabelSize::Small)
+                                                        .color(Color::Muted),
+                                                )
+                                                .child(
+                                                    StyledText::new(item.text)
+                                                        .with_highlights(item.highlight_ranges),
+                                                ),
+                                        )
+                                        .tooltip(|_, cx| {
+                                            Tooltip::for_action(
+                                                SHOW_SYMBOL_OUTLINE,
+                                                &crate::ToggleOutline,
+                                                cx,
+                                            )
+                                        })
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.toggle_outline(window, cx);
+                                        })),
+                                ),
+                        )
+                    }),
+            )
+            .child(h_flex().flex_none().gap_1().map(|this| {
+                if self.is_image() {
+                    this.children(self.render_zoom_buttons(cx))
+                } else {
+                    this.child(Self::render_revision_selector())
+                        .when(is_text, |this| this.child(self.render_text_tools(cx)))
+                }
+            }))
+    }
+
+    /// "Latest" with its chevron: only the latest version until #205.
+    fn render_revision_selector() -> impl IntoElement {
+        div()
+            .debug_selector(|| "file-revision-selector-trigger".to_owned())
+            .child(
+                PopoverMenu::new("file-revision-selector")
+                    .anchor(gpui::Anchor::TopRight)
+                    .attach(gpui::Anchor::BottomRight)
+                    .menu(|window, cx| {
+                        Some(ContextMenu::build(window, cx, |menu, _, _| {
+                            menu.toggleable_entry(
+                                LATEST,
+                                true,
+                                IconPosition::Start,
+                                None,
+                                |_, _| {},
+                            )
+                        }))
+                    })
+                    .trigger_with_tooltip(
+                        Button::new("file-revision-selector-trigger", LATEST)
+                            .size(ButtonSize::Compact)
+                            .style(ButtonStyle::Outlined)
+                            .end_icon(Icon::new(IconName::ChevronDown).size(IconSize::XSmall)),
+                        Tooltip::text(SELECT_FILE_REVISION),
+                    ),
+            )
+    }
+
+    fn render_text_tools(&self, cx: &Context<Self>) -> impl IntoElement {
+        let options = self.options;
+        let preview = self.shows_preview();
+        let tab = cx.entity().downgrade();
+        h_flex()
+            .gap_1()
+            .child(tool_button(
+                "toggle-file-search",
+                IconName::MagnifyingGlass,
+                Color::Muted,
+                SEARCH,
+                Some(&Find),
+                cx.listener(|this, _, window, cx| this.deploy_search(window, cx)),
+            ))
+            .when(self.is_markdown(), |this| {
+                this.child(tool_button(
+                    "toggle-markdown-preview",
+                    IconName::Pencil,
+                    Color::Custom(color(style::ACTIVE_ICON)),
+                    if preview {
+                        SHOW_MARKDOWN_SOURCE
+                    } else {
+                        SHOW_MARKDOWN_PREVIEW
+                    },
+                    None,
+                    cx.listener(|this, _, window, cx| this.toggle_preview(window, cx)),
+                ))
+            })
+            // The comments on files come with #208.
+            .child(
+                div()
+                    .debug_selector(|| "toggle-comment-mode".to_owned())
+                    .child(
+                        IconButton::new("toggle-comment-mode", IconName::Chat)
+                            .icon_size(IconSize::Small)
+                            .icon_color(Color::Custom(color(style::ACTIVE_ICON)))
+                            .disabled(true)
+                            .tooltip(Tooltip::text(COMMENT_MODE_OFF)),
+                    ),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "file-actions-menu".to_owned())
+                    .child(
+                        PopoverMenu::new("file-actions-menu")
+                            .anchor(gpui::Anchor::TopRight)
+                            .attach(gpui::Anchor::BottomRight)
+                            .menu(move |window, cx| {
+                                let tab = tab.clone();
+                                Some(display_options_menu(tab, options, window, cx))
+                            })
+                            .trigger_with_tooltip(
+                                IconButton::new("file-actions-menu", IconName::Ellipsis)
+                                    .icon_size(IconSize::Small),
+                                Tooltip::text(DISPLAY_OPTIONS),
+                            ),
+                    ),
+            )
+    }
+
+    fn render_zoom_buttons(&self, cx: &Context<Self>) -> Vec<AnyElement> {
+        let mut buttons = Vec::new();
+        if (self.zoom - 1.0).abs() > f32::EPSILON {
+            buttons.push(
+                tool_button(
+                    "image-fit",
+                    IconName::Crosshair,
+                    Color::Muted,
+                    FIT_TO_VIEW,
+                    None,
+                    cx.listener(|this, _, _, cx| this.fit_to_view(cx)),
+                )
+                .into_any_element(),
+            );
+        }
+        buttons.push(
+            tool_button(
+                "image-zoom-out",
+                IconName::Dash,
+                Color::Muted,
+                ZOOM_OUT,
+                None,
+                cx.listener(|this, _, _, cx| this.zoom_by(false, cx)),
+            )
+            .into_any_element(),
+        );
+        buttons.push(
+            tool_button(
+                "image-zoom-in",
+                IconName::Plus,
+                Color::Muted,
+                ZOOM_IN,
+                None,
+                cx.listener(|this, _, _, cx| this.zoom_by(true, cx)),
+            )
+            .into_any_element(),
+        );
+        buttons
+    }
+
+    fn render_search(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
+        let search = self.search.as_ref()?;
+        Some(
+            h_flex()
+                .debug_selector(|| "file-search-bar".to_owned())
+                .key_context(SEARCH_BAR_CONTEXT)
+                .on_action(cx.listener(|this, _: &menu::Cancel, window, cx| {
+                    this.dismiss_search(window, cx);
+                }))
+                .h(px(32.))
+                .flex_none()
+                .px_2()
+                .gap_2()
+                .border_b_1()
+                .border_color(color(style::BORDER_VARIANT))
+                .child(
+                    Icon::new(IconName::MagnifyingGlass)
+                        .size(IconSize::Small)
+                        .color(Color::Muted),
+                )
+                .child(div().flex_1().child(search.field.clone())),
+        )
+    }
+
+    fn render_content(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
+        match &self.content {
+            Content::Loading => state(OPENING_FILE.into()),
+            Content::Message(message) => state(message.clone()),
+            Content::Image => {
+                let file = self.file.root.join(&self.file.path);
+                let zoom = self.zoom;
+                div()
+                    .id("image-viewer")
+                    .debug_selector(|| "image-viewer".to_owned())
+                    .size_full()
+                    .overflow_scroll()
+                    .child(
+                        div().w(relative(zoom)).h(relative(zoom)).child(
+                            img(file)
+                                .size_full()
+                                .object_fit(ObjectFit::Contain)
+                                .with_fallback(|| state(IMAGE_UNDECODABLE.into())),
+                        ),
+                    )
+                    .into_any_element()
+            }
+            Content::Text {
+                markdown: Some(markdown),
+                ..
+            } if self.preview => div()
+                .id("markdown-preview")
+                .debug_selector(|| "markdown-preview".to_owned())
+                .size_full()
+                .overflow_y_scroll()
+                .px_5()
+                .py_3()
+                .child(MarkdownElement::new(
+                    markdown.clone(),
+                    MarkdownStyle::themed(MarkdownFont::Preview, window, cx),
+                ))
+                .into_any_element(),
+            Content::Text { editor, .. } => div()
+                .debug_selector(|| "file-editor".to_owned())
+                .size_full()
+                .child(editor.clone())
+                .into_any_element(),
+        }
+    }
+}
+
+/// The message of §6.7 in the middle of the tab.
+fn state(message: SharedString) -> AnyElement {
+    let selector = format!("file-tab-state-{message}");
+    div()
+        .debug_selector(move || selector)
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .p_4()
+        .child(Label::new(message).color(Color::Muted))
+        .into_any_element()
+}
+
+fn tool_button(
+    id: &'static str,
+    icon: IconName,
+    icon_color: Color,
+    tooltip: &'static str,
+    action: Option<&'static dyn gpui::Action>,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div().debug_selector(move || id.to_owned()).child(
+        IconButton::new(id, icon)
+            .icon_size(IconSize::Small)
+            .icon_color(icon_color)
+            .tooltip(move |_, cx| match action {
+                Some(action) => Tooltip::for_action(tooltip, action, cx),
+                None => Tooltip::simple(tooltip, cx),
+            })
+            .on_click(on_click),
+    )
+}
+
+/// "…" (Display Options), as the reference's `build_file_actions_menu`: the labels say what the
+/// entry will do.
+pub fn display_options_menu(
+    tab: WeakEntity<FileTab>,
+    options: DisplayOptions,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<ContextMenu> {
+    ContextMenu::build(window, cx, move |menu, _, _| {
+        let (numbers, wrap) = (tab.clone(), tab.clone());
+        menu.entry(
+            if options.line_numbers {
+                HIDE_LINE_NUMBERS
+            } else {
+                SHOW_LINE_NUMBERS
+            },
+            Some(Box::new(crate::ToggleLineNumbers)),
+            move |_, cx| {
+                numbers.update(cx, FileTab::toggle_line_numbers).ok();
+            },
+        )
+        .entry(
+            if options.soft_wrap {
+                DISABLE_SOFT_WRAP
+            } else {
+                ENABLE_SOFT_WRAP
+            },
+            Some(Box::new(crate::ToggleSoftWrap)),
+            move |_, cx| {
+                wrap.update(cx, FileTab::toggle_soft_wrap).ok();
+            },
+        )
+    })
+}
+
+impl Render for FileTab {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let outline = self.outline.as_ref().map(|(menu, _)| {
+            gpui::deferred(
+                div()
+                    .absolute()
+                    .top(px(34.))
+                    .left(px(8.))
+                    .debug_selector(|| "file-outline-picker".to_owned())
+                    .child(menu.clone()),
+            )
+            .with_priority(1)
+        });
+        v_flex()
+            .debug_selector(|| "file-tab".to_owned())
+            .relative()
+            .size_full()
+            .on_action(cx.listener(|this, _: &Find, window, cx| this.deploy_search(window, cx)))
+            .on_action(cx.listener(|this, _: &FindNext, window, cx| {
+                this.select_match(true, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FindPrevious, window, cx| {
+                this.select_match(false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &UseSelectionForFind, window, cx| {
+                this.use_selection_for_find(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::ToggleOutline, window, cx| {
+                this.toggle_outline(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::ToggleLineNumbers, _, cx| {
+                this.toggle_line_numbers(cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::ToggleSoftWrap, _, cx| {
+                this.toggle_soft_wrap(cx);
+            }))
+            .child(self.render_bar(cx))
+            .children(self.render_search(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .track_focus(&self.focus)
+                    .child(self.render_content(window, cx)),
+            )
+            .children(outline)
+    }
+}
