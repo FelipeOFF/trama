@@ -296,6 +296,15 @@ A referência guarda os arquivos num documento sincronizado (CRDT) que o agente 
 | L152 `right-drawer-one-panel` | **Decisão do Felipe (06/12):** igual à referência (`StoredRightPanel`). A gaveta da direita mostra um painel por vez: Project, Changes ou Highlights. O Highlights só abre quando a thread tem destaques. "Toggle Right Sidebar", sem painel escolhido, abre o Changes se a thread tem mudanças e o Project se não tem. |
 | L153 `file-tree-behavior` | **Decisão do Felipe (06/12):** igual ao app instalado. Clicar numa pasta abre ou fecha a pasta, sem seta ao lado. A seleção acompanha o arquivo aberto, mas não muda quando a pessoa só troca de aba. O menu de contexto tem New File, New Folder, Collapse All, Rename (F2) e Delete. |
 
+## Rodada 25: a pasta `.trama/` na árvore e a regra de "thread com mudanças"
+
+Duas dúvidas que surgiram na implementação do #199. A referência não tem uma pasta equivalente à `.trama/` dentro do checkout, porque guarda os arquivos no documento sincronizado.
+
+| Id | Decisão |
+|---|---|
+| L154 `trama-dir-visible` | **Decisão do Felipe (06/12), sem equivalente na referência:** a pasta `.trama/` continua visível na árvore de arquivos. Duas settings, as duas desligadas por padrão, deixam a pessoa mudar isso: `project_panel.hide_trama_dir` esconde a pasta na árvore, como o `.git`; `git.ignore_trama_dir` faz o Trama pôr `/.trama/` no `.git/info/exclude` do checkout, que é local e não entra no repositório, e tira a linha quando a setting volta a `false`. O `.trama/.gitignore` continua mantendo o marcador fora do git nos dois casos. Entram no #203. |
+| L155 `thread-has-changes-until-diff` | **Decisão do Felipe (06/12):** até o #206, uma thread "tem mudanças", para a regra do "Toggle Right Sidebar" (L152), quando há mudança não commitada no checkout, fora o marcador, ou diferença com a branch padrão de `origin`. O #206 troca essa regra pelo diff contra a base escolhida, como na referência. |
+
 ## Apêndice: as sete telas, descritas em detalhe
 
 Cópia de `docs/research/m6-screenshots.md`, incluída aqui a pedido do Felipe.
