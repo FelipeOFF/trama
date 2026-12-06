@@ -357,3 +357,50 @@ fn the_comments_not_sent_come_back_when_the_app_opens_the_thread_again(cx: &mut 
     );
     until(cx, |cx| shows(cx, "pending-comments".to_owned()));
 }
+
+#[gpui::test]
+fn every_delivered_comment_keeps_its_card_under_its_excerpt(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let (thread, view, cx) = answered_thread(&env, cx);
+    env.server.reply(answer("Noted."));
+    comment(&view, "one token", "Why one?", cx);
+    comment(&view, "The parser", "Which one?", cx);
+    view.update_in(cx, ThreadView::focus_composer);
+
+    cx.simulate_keystrokes(composer_settings::send_keys());
+
+    until(cx, |cx| {
+        !running(&view, cx) && document(&view, cx).ends_with("Noted.")
+    });
+    let delivered = chains(&env, thread);
+    assert_eq!(delivered.len(), 2);
+    for chain in delivered {
+        let card = format!("comment-card-{}", chain.group.id.unwrap());
+        until(cx, |cx| shows(cx, card.clone()));
+    }
+}
+
+#[gpui::test]
+fn the_card_shows_under_a_line_that_starts_with_hidden_markers(cx: &mut TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer(
+        "**Verdict:** engineering well above average.\n\nNext.",
+    ));
+    let thread = env.answered("How does the parser work?");
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, thread, cx);
+    until(cx, |cx| document(&view, cx).ends_with("Next."));
+    comment(&view, "well above average", "Above?", cx);
+
+    // The caret leaves the line, whose `**` markers fold.
+    view.update_in(cx, |view, window, cx| view.set_draft("", window, cx));
+
+    until(cx, |cx| shows(cx, "comment-card-pending-0".to_owned()));
+    let card = bounds(cx, "comment-card-pending-0".to_owned());
+    let next = view.read_with(cx, |view, _| view.document().text.find("Next.").unwrap());
+    let next = crate::common::character(&view, next, cx);
+    assert!(
+        card.bottom() <= next.top(),
+        "the card sits before the next paragraph"
+    );
+}

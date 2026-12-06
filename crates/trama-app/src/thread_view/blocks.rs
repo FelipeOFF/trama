@@ -84,8 +84,9 @@ pub(super) enum BlockKind {
     /// A drawn Mermaid diagram or formula (#148).
     Drawing(ShownDrawing),
     Transcript(Block, WeakEntity<ThreadView>, Option<Entity<RequestForm>>),
-    /// The card of a comment (#177), under the line where its excerpt ends.
-    Comment(CommentCard),
+    /// The card of a comment (#177), under the line where its excerpt ends, or above a later
+    /// line when the editor would drop it there.
+    Comment(CommentCard, CardPlace),
     /// The stack of the comments not sent (#196), above the composer.
     PendingComments(PendingStack),
     /// An inline terminal of the thread (#146), with the person's avatar beside its header when
@@ -105,6 +106,40 @@ impl BlockKind {
             _ => 0,
         }
     }
+}
+
+/// Where a comment's card goes. The editor drops a block on a line whose start is folded, as the
+/// hidden markers of `**bold**` or a list's bullet at the start of the line (#196): the card
+/// then goes above the next line whose start is not folded, which shows it in the same place.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum CardPlace {
+    Below,
+    Above,
+}
+
+/// The card's range and place for an excerpt that ends at `end` in the text.
+pub(super) fn card_place(
+    text: &str,
+    end: usize,
+    folded: &[Range<usize>],
+) -> (Range<usize>, CardPlace) {
+    let is_folded = |at: usize| {
+        folded
+            .iter()
+            .any(|range| range.start <= at && at < range.end)
+    };
+    let line_start = text[..end].rfind('\n').map_or(0, |at| at + 1);
+    if !is_folded(line_start) {
+        return (end..end, CardPlace::Below);
+    }
+    let mut at = end;
+    while let Some(next) = text[at..].find('\n') {
+        at += next + 1;
+        if !is_folded(at) {
+            return (at..at, CardPlace::Above);
+        }
+    }
+    (end..end, CardPlace::Below)
 }
 
 pub(super) fn apply_preview(
@@ -189,9 +224,13 @@ pub(super) fn layout_blocks(
             BlockKind::Terminal { terminal, .. } => Some(terminal.read(cx).id()),
             _ => None,
         };
-        if let BlockKind::Comment(card) = kind {
-            let end = anchors(&range).end;
-            layout.push((comment_block(end, card, cx), Vec::new()));
+        if let BlockKind::Comment(card, place) = kind {
+            let anchor = anchors(&range).end;
+            let block = comment_block(anchor, card, place, cx);
+            match place {
+                CardPlace::Below => layout.push((block, Vec::new())),
+                CardPlace::Above => above.entry(range.start).or_default().push((block, None)),
+            }
             continue;
         }
         if let BlockKind::PendingComments(stack) = kind {
@@ -250,10 +289,18 @@ pub(super) fn stack_with_replacement(
     (body, terminals)
 }
 
-/// The card of a comment, under the line where its excerpt ends.
-pub(super) fn comment_block(end: editor::Anchor, card: CommentCard, cx: &App) -> AnchoredBlock {
+/// The card of a comment, under the line where its excerpt ends or above the line it goes on.
+pub(super) fn comment_block(
+    anchor: editor::Anchor,
+    card: CommentCard,
+    place: CardPlace,
+    cx: &App,
+) -> AnchoredBlock {
     BlockProperties {
-        placement: BlockPlacement::Below(end),
+        placement: match place {
+            CardPlace::Below => BlockPlacement::Below(anchor),
+            CardPlace::Above => BlockPlacement::Above(anchor),
+        },
         height: Some(card.rows(cx)),
         style: BlockStyle::Fixed,
         render: Arc::new(move |cx: &mut BlockContext| render_comment_card(&card, cx)),
@@ -357,7 +404,7 @@ pub(super) fn block_properties(
             },
             terminal_block(terminal, avatar),
         ),
-        BlockKind::Comment(_) | BlockKind::PendingComments(_) => {
+        BlockKind::Comment(..) | BlockKind::PendingComments(_) => {
             unreachable!("a comment's card and the stack are laid out apart")
         }
         BlockKind::Transcript(block, view, form) => (
@@ -465,8 +512,10 @@ impl ThreadView {
                 BlockKind::Transcript(placed.block.clone(), view.clone(), form),
             ));
         }
+        let folded: Vec<Range<usize>> = plan.hidden.iter().chain(&plan.bullets).cloned().collect();
         for (range, card) in self.comment_cards(cx) {
-            blocks.push((range, BlockKind::Comment(card)));
+            let (at, place) = card_place(text, range.end, &folded);
+            blocks.push((at, BlockKind::Comment(card, place)));
         }
         for heading in &plan.headings {
             let title = SharedString::from(text[heading.text.clone()].to_string());

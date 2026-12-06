@@ -872,9 +872,13 @@ impl ThreadView {
                 ))
             })
             .collect();
-        for (pending, card) in self.pending.list.iter().zip(self.pending_cards(cx)) {
-            if let Some(range) = self.locate_group(&pending.group) {
-                cards.push((range, card));
+        // The cards under one line follow the order of their excerpts.
+        let cards_of_pending = self.pending_cards(cx);
+        for pending in self.ordered_pending() {
+            if let Some(range) = self.locate_group(&pending.group)
+                && let Some(card) = cards_of_pending.iter().find(|card| card.id == pending.key)
+            {
+                cards.push((range, card.clone()));
             }
         }
         cards

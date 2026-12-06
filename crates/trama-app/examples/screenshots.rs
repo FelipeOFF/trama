@@ -75,7 +75,7 @@ use trama_db::Db;
 use trama_runtime::{Instance, Options, Prompt, SpawnRequest};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 100] = [
+const SCREENS: [&str; 104] = [
     "empty-state",
     "user-menu",
     "thread",
@@ -170,7 +170,11 @@ const SCREENS: [&str; 100] = [
     "native-subagent-header-stop",
     "native-subagent-stopped",
     "comment-writing",
+    "pending-comments-one",
     "comment-draft-restored",
+    "pending-comments-three",
+    "pending-comments-folded",
+    "comment-only-turn",
     "comment-reply-streaming",
     "comment-sent",
     "command-palette",
@@ -2102,8 +2106,10 @@ compaction, turn flow — the last one partial because of the provider's limit),
 files directly and the git statistics. I did not run the test suite or the gate.";
 
 /// The comments on the transcript (#177): a comment being written under its excerpt, with its
-/// icons, and once sent, the message with "1 comment" open on the excerpt and the comment, and
-/// the agent's reply in the comment's card.
+/// icons, and once sent, the message with "N comments" open on the excerpts and the comments,
+/// and the agent's reply in the comment's card. The comments not sent (#196) join the stack
+/// above the composer: with one comment, with three and folded; the send keys in the empty
+/// composer send them in a turn of comments alone.
 fn comment_screens(
     cx: &mut VisualTestAppContext,
     window: WindowHandle<TramaWindow>,
@@ -2155,14 +2161,19 @@ fn comment_screens(
         })
     })?;
     save(cx, window, &out.join("comment-writing.png"))?;
-    // The comment not sent comes back when the thread opens again (L87).
+    pending_comment_screens(cx, window, out)?;
+    // The comments not sent come back when the thread opens again (L87).
     for shown in [seeded.open, thread] {
         show_thread(cx, window, shown)?;
     }
     wait(cx, window, |window, cx| {
         window.thread_view().is_some_and(|view| {
-            view.read(cx).comment_text(cx).as_deref()
-                == Some("Can you answer with the exact points?")
+            let view = view.read(cx);
+            view.pending_comments(cx).len() == 3
+                && view
+                    .pending_comments(cx)
+                    .iter()
+                    .any(|(_, _, text)| text == "Can you answer with the exact points?")
         })
     })?;
     save(cx, window, &out.join("comment-draft-restored.png"))?;
@@ -2172,9 +2183,10 @@ fn comment_screens(
         " `trama-runtime/src/compaction`; turn flow: `provider_turn`.\n</comment-reply>",
     );
     server.reply(reply);
+    // The composer is empty: the send keys send a turn of the comments alone (L133).
     window.update(cx, |window, native, cx| {
         if let Some(view) = window.thread_view() {
-            view.update(cx, |view, cx| view.send_comment(native, cx));
+            view.update(cx, |view, cx| view.send(native, cx));
         }
     })?;
     // The agent's reply joins the comment's card as it streams.
@@ -2200,10 +2212,117 @@ fn comment_screens(
             !store.is_running() && view.document().text.ends_with("Sure.")
         })
     })?;
+    // The turn of comments alone, its message folded under "3 comments ⌄".
+    fold_comments(cx, window)?;
+    save(cx, window, &out.join("comment-only-turn.png"))?;
     // The recorded turn lays the transcript out again; the comments open as before.
     open_comments(cx, window)?;
     save(cx, window, &out.join("comment-sent.png"))?;
     Ok(())
+}
+
+/// The comments not sent (#196): the stack above the composer with the one comment, its item
+/// focused by ⌥↩, then with two comments more, on excerpts before the first, and folded.
+fn pending_comment_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    out: &Path,
+) -> Result<()> {
+    // The stack above the composer with the one comment (#196), its item focused by ⌥↩.
+    window.update(cx, |window, native, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| {
+                view.show_pending_item("pending-0", native, cx);
+            });
+        }
+    })?;
+    wait(cx, window, |_, _| true)?;
+    save(cx, window, &out.join("pending-comments-one.png"))?;
+    // Two comments more, on excerpts before the first: the stack follows the document.
+    for (excerpt, text) in [
+        ("The heavy process", "Which steps weigh the most?"),
+        ("well above average", "Above which projects?"),
+    ] {
+        window.update(cx, |window, native, cx| {
+            if let Some(view) = window.thread_view() {
+                view.update(cx, |view, cx| {
+                    let Some(start) = view.document().text.find(excerpt) else {
+                        return;
+                    };
+                    view.focus_composer(native, cx);
+                    view.select_transcript(start..start + excerpt.len(), native, cx);
+                    view.add_comment(native, cx);
+                    view.set_comment_text(text, native, cx);
+                });
+            }
+        })?;
+    }
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            let view = view.read(cx);
+            view.pending_comments(cx).len() == 3
+                && view
+                    .pending_comments(cx)
+                    .iter()
+                    .all(|(_, _, text)| !text.is_empty())
+        })
+    })?;
+    window.update(cx, |window, native, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| view.focus_composer(native, cx));
+        }
+    })?;
+    save(cx, window, &out.join("pending-comments-three.png"))?;
+    window.update(cx, |window, native, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| view.toggle_pending_comments(native, cx));
+        }
+    })?;
+    wait(cx, window, |window, cx| {
+        window
+            .thread_view()
+            .is_some_and(|view| view.read(cx).pending_comments_folded())
+    })?;
+    save(cx, window, &out.join("pending-comments-folded.png"))?;
+    window.update(cx, |window, native, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| view.toggle_pending_comments(native, cx));
+        }
+    })?;
+    Ok(())
+}
+
+/// Folds the comments of the open thread's message, when they are open, and waits for it.
+fn fold_comments(cx: &mut VisualTestAppContext, window: WindowHandle<TramaWindow>) -> Result<()> {
+    window.update(cx, |window, native, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| {
+                let key = view
+                    .document()
+                    .blocks
+                    .iter()
+                    .find_map(|placed| match &placed.block {
+                        trama_app::transcript::Block::Comments {
+                            key, open: true, ..
+                        } => Some(key.clone()),
+                        _ => None,
+                    });
+                if let Some(key) = key {
+                    view.toggle_fold(&key, native, cx);
+                }
+            });
+        }
+    })?;
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            view.read(cx).document().blocks.iter().any(|placed| {
+                matches!(
+                    placed.block,
+                    trama_app::transcript::Block::Comments { open: false, .. }
+                )
+            })
+        })
+    })
 }
 
 /// Opens the comments of the open thread's message, when they are folded, and waits for them.
