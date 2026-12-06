@@ -56,7 +56,7 @@ impl RightDrawer {
         match read(&drawer.file) {
             Ok((open, panel, width)) => {
                 drawer.open = open.unwrap_or(false);
-                drawer.panel = panel;
+                drawer.panel = panel.or_else(|| drawer.open.then_some(RightPanel::Project));
                 drawer.width = width.map_or(DEFAULT_WIDTH, clamp_width);
             }
             Err(error) => {
@@ -115,6 +115,17 @@ impl RightDrawer {
             self.panel = Some(panel);
         }
         self.save();
+    }
+
+    /// Drops a remembered Highlights panel when the current thread has no highlights.
+    pub(crate) fn dismiss_highlights(&mut self) -> bool {
+        if self.panel != Some(RightPanel::Highlights) {
+            return false;
+        }
+        self.open = false;
+        self.panel = None;
+        self.save();
+        true
     }
 
     /// Sets the width, within the limits, without saving it.

@@ -11,13 +11,15 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use file_icons::FileIcons;
 use gpui::{
     Entity, FocusHandle, Focusable, ScrollStrategy, Subscription, Task, UniformListScrollHandle,
     uniform_list,
 };
-use theme::GlobalTheme;
 use ui::prelude::*;
 
 use crate::project_tree::{self, Listing, Row, RowKind};
@@ -52,7 +54,7 @@ pub struct OpenFile {
 }
 
 /// What the disk gave for the tree.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 enum Disk {
     /// Before the first read.
     Reading,
@@ -78,7 +80,12 @@ struct Tree {
 }
 
 impl Tree {
-    fn new(root: PathBuf, name: String) -> Self {
+    fn new(root: PathBuf) -> Self {
+        let name = root
+            .file_name()
+            .unwrap_or(root.as_os_str())
+            .to_string_lossy()
+            .into_owned();
         Self {
             root,
             name,
@@ -88,12 +95,28 @@ impl Tree {
         }
     }
 
-    fn set_disk(&mut self, disk: Disk) {
-        self.rows = match &disk {
+    fn rebuild_rows(&mut self) {
+        self.rows = match &self.disk {
             Disk::Read(listing) => project_tree::rows(listing, &self.name, &self.expanded),
             Disk::Reading | Disk::Missing => Vec::new(),
         };
-        self.disk = disk;
+    }
+}
+
+struct DiskRead {
+    cancelled: Arc<AtomicBool>,
+    _task: Task<()>,
+}
+
+impl DiskRead {
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Drop for DiskRead {
+    fn drop(&mut self) {
+        self.cancel();
     }
 }
 
@@ -108,7 +131,7 @@ pub struct ProjectPanel {
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
     /// The read of the disk under way, if one is.
-    reading: Option<Task<()>>,
+    reading: Option<DiskRead>,
     refresh: Option<Task<()>>,
     observer: Option<Subscription>,
 }
@@ -176,6 +199,7 @@ impl ProjectPanel {
             self.start_refresh(cx);
         } else {
             self.refresh = None;
+            self.cancel_read();
         }
     }
 
@@ -191,9 +215,7 @@ impl ProjectPanel {
 
     /// The path of the icon the row shows, from the icon theme.
     pub fn icon(&self, index: usize, cx: &App) -> Option<SharedString> {
-        self.rows()
-            .get(index)
-            .and_then(|row| Icons::read(cx).row(row))
+        self.rows().get(index).and_then(|row| row_icon(row, cx))
     }
 
     /// The path of the selected row, relative to the root.
@@ -214,66 +236,90 @@ impl ProjectPanel {
             ancestor = dir.parent();
         }
         self.selected = Some(path.to_path_buf());
-        self.read_disk(cx);
+        if self.selected_index().is_none() {
+            if let Some(tree) = &mut self.tree {
+                tree.rebuild_rows();
+            }
+            self.read_disk(cx);
+        }
+        if let Some(index) = self.selected_index() {
+            self.scroll.scroll_to_item(index, ScrollStrategy::Center);
+        }
+        cx.notify();
     }
 
     /// Follows the store's place: a new checkout starts a new tree.
     fn sync_root(&mut self, cx: &mut Context<Self>) {
-        let place = self
+        let target = self
             .store
             .as_ref()
-            .and_then(|store| store.read(cx).place().cloned());
-        let target = place.map(|place| {
-            let name = place.project.clone().unwrap_or_else(|| {
-                place
-                    .root
-                    .file_name()
-                    .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
-            });
-            (place.root, name)
-        });
-        let current = self
-            .tree
-            .as_ref()
-            .map(|tree| (tree.root.clone(), tree.name.clone()));
-        if current == target {
+            .and_then(|store| store.read(cx).place())
+            .map(|place| place.root.as_path());
+        if self.root() == target {
             return;
         }
         self.selected = None;
-        self.reading = None;
+        self.cancel_read();
         self.scroll = UniformListScrollHandle::new();
-        self.tree = target.map(|(root, name)| Tree::new(root, name));
-        if self.visible {
-            self.read_disk(cx);
-        }
+        self.tree = target.map(|root| Tree::new(root.to_path_buf()));
+        self.read_disk(cx);
         cx.notify();
     }
 
     /// Reads the tree from the disk, away from the window's thread.
     fn read_disk(&mut self, cx: &Context<Self>) {
+        if !self.visible {
+            return;
+        }
+        if self.reading.is_some() {
+            self.cancel_read();
+            return;
+        }
         let Some(tree) = &self.tree else { return };
         let root = tree.root.clone();
         let expanded = tree.expanded.clone();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&cancelled);
         let read = cx
             .background_executor()
-            .spawn(async move { project_tree::scan(&root, &expanded) });
-        self.reading = Some(cx.spawn(async move |this, cx| {
+            .spawn(async move { project_tree::scan(&root, &expanded, &stop) });
+        let task = cx.spawn(async move |this, cx| {
             let listing = read.await;
             this.update(cx, |this, cx| this.apply(listing, cx)).ok();
-        }));
+        });
+        self.reading = Some(DiskRead {
+            cancelled,
+            _task: task,
+        });
+    }
+
+    fn cancel_read(&self) {
+        if let Some(reading) = &self.reading {
+            reading.cancel();
+        }
     }
 
     fn apply(&mut self, listing: Option<Listing>, cx: &mut Context<Self>) {
-        self.reading = None;
-        let Some(tree) = &mut self.tree else { return };
-        let rows = tree.rows.clone();
-        let disk = Disk::from(listing);
-        let unchanged = tree.disk == disk;
-        tree.set_disk(disk);
-        if unchanged && tree.rows == rows {
+        let Some(read) = self.reading.take() else {
+            return;
+        };
+        if read.cancelled.load(Ordering::Relaxed) {
+            // Keep the read slot until the background task returns, even on checkout switches.
+            self.read_disk(cx);
             return;
         }
-        if let Some(index) = self.selected_index() {
+        let Some(tree) = &mut self.tree else { return };
+        let disk = Disk::from(listing);
+        if tree.disk == disk {
+            return;
+        }
+        let was_visible = self
+            .selected
+            .as_ref()
+            .is_some_and(|selected| tree.rows.iter().any(|row| &row.path == selected));
+        tree.disk = disk;
+        tree.rebuild_rows();
+        if !was_visible && let Some(index) = self.selected_index() {
             self.scroll.scroll_to_item(index, ScrollStrategy::Center);
         }
         cx.notify();
@@ -309,15 +355,21 @@ impl ProjectPanel {
     }
 
     /// Opens or closes the folder of the row.
-    fn toggle_dir(&mut self, path: &Path, cx: &mut Context<Self>) {
+    fn toggle_dir(&mut self, row: &Row, cx: &mut Context<Self>) {
         let Some(tree) = &mut self.tree else { return };
-        if !tree.expanded.remove(path) {
-            tree.expanded.insert(path.to_path_buf());
+        let first = row.fold_start.as_deref().unwrap_or(&row.path);
+        let folders = row
+            .path
+            .ancestors()
+            .take_while(|path| path.starts_with(first));
+        for folder in folders {
+            if row.kind.is_expanded() {
+                tree.expanded.remove(folder);
+            } else {
+                tree.expanded.insert(folder.to_path_buf());
+            }
         }
-        if matches!(tree.disk, Disk::Read(_)) {
-            // Shows the change at once; the read fills the folder just opened.
-            tree.set_disk(tree.disk.clone());
-        }
+        tree.rebuild_rows();
         self.read_disk(cx);
         cx.notify();
     }
@@ -335,7 +387,7 @@ impl ProjectPanel {
         };
         let row = self.rows()[index].clone();
         if row.kind.is_dir() {
-            self.toggle_dir(&row.path, cx);
+            self.toggle_dir(&row, cx);
         } else if let Some(tree) = &self.tree {
             cx.emit(ProjectPanelEvent::Open(OpenFile {
                 root: tree.root.clone(),
@@ -367,16 +419,21 @@ impl ProjectPanel {
         }
     }
 
-    /// ⌃↓ and ⌃↑: the next or the previous folder.
+    /// ⌃↓ and ⌃↑: the next or previous folder, wrapping at either end.
     fn select_directory(&mut self, forward: bool, cx: &mut Context<Self>) {
         let rows = self.rows();
-        let at = self.selected_index();
+        if rows.is_empty() {
+            return;
+        }
+        let at = self.selected_index().unwrap_or(0);
+        let is_directory = |&index: &usize| rows[index].kind.is_dir();
         let found = if forward {
-            let start = at.map_or(0, |at| at + 1);
-            (start..rows.len()).find(|&index| rows[index].kind.is_dir())
+            (at + 1..rows.len()).chain(0..=at).find(is_directory)
         } else {
-            let end = at.unwrap_or(rows.len());
-            (0..end).rev().find(|&index| rows[index].kind.is_dir())
+            (0..at)
+                .rev()
+                .chain((at..rows.len()).rev())
+                .find(is_directory)
         };
         if let Some(index) = found {
             self.select_index(index, cx);
@@ -400,7 +457,7 @@ impl ProjectPanel {
                     self.select_index(index + 1, cx);
                 }
             }
-            _ => self.toggle_dir(&row.path, cx),
+            _ => self.toggle_dir(&row, cx),
         }
     }
 
@@ -411,7 +468,7 @@ impl ProjectPanel {
         };
         let row = self.rows()[index].clone();
         if row.kind.is_expanded() {
-            self.toggle_dir(&row.path, cx);
+            self.toggle_dir(&row, cx);
             return;
         }
         if let Some(parent) = (0..index)
@@ -429,11 +486,10 @@ impl ProjectPanel {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let selected = self.selected_index();
-        let icons = Icons::read(cx);
         range
             .filter_map(|index| {
                 let row = self.rows().get(index)?;
-                Some(render_row(row, index, selected == Some(index), &icons, cx).into_any_element())
+                Some(render_row(row, index, selected == Some(index), cx).into_any_element())
             })
             .collect()
     }
@@ -459,81 +515,12 @@ fn same_folder(a: &Path, b: &Path) -> bool {
 }
 
 /// The icon theme's icons, read once per frame.
-struct Icons {
-    theme: std::sync::Arc<theme::IconTheme>,
-}
-
-impl Icons {
-    fn read(cx: &App) -> Self {
-        Self {
-            theme: GlobalTheme::icon_theme(cx).clone(),
+fn row_icon(row: &Row, cx: &App) -> Option<SharedString> {
+    match row.kind {
+        RowKind::Root { expanded } | RowKind::Dir { expanded } => {
+            FileIcons::get_folder_icon(expanded, &row.path, cx)
         }
-    }
-
-    /// The icon of the row: the open or closed folder, or the file's type.
-    fn row(&self, row: &Row) -> Option<SharedString> {
-        let name = row
-            .path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        match row.kind {
-            RowKind::Root { expanded } | RowKind::Dir { expanded } => self.folder(&name, expanded),
-            RowKind::File => self.file(&name),
-        }
-    }
-
-    /// The folder's icon: one of its own name, as `.github`, or the theme's open or closed one.
-    fn folder(&self, name: &str, expanded: bool) -> Option<SharedString> {
-        let icons = self
-            .theme
-            .named_directory_icons
-            .get(name)
-            .unwrap_or(&self.theme.directory_icons);
-        if expanded {
-            icons.expanded.clone()
-        } else {
-            icons.collapsed.clone()
-        }
-        .or_else(|| {
-            let icons = &self.theme.directory_icons;
-            if expanded {
-                icons.expanded.clone()
-            } else {
-                icons.collapsed.clone()
-            }
-        })
-    }
-
-    /// The file's icon, as Zed's `FileIcons::get_icon`: by the whole name, then by each suffix
-    /// after a dot, then by the stem, and the theme's default one.
-    fn file(&self, name: &str) -> Option<SharedString> {
-        let by = |key: &str| {
-            self.theme
-                .file_stems
-                .get(key)
-                .or_else(|| self.theme.file_suffixes.get(key))
-                .and_then(|kind| self.theme.file_icons.get(kind))
-                .map(|icon| icon.path.clone())
-        };
-        if let Some(icon) = by(name) {
-            return Some(icon);
-        }
-        let mut rest = name;
-        let mut stem = None;
-        while let Some((prefix, suffix)) = rest.split_once('.') {
-            stem.get_or_insert(prefix);
-            if let Some(icon) = by(suffix) {
-                return Some(icon);
-            }
-            rest = suffix;
-        }
-        stem.and_then(by).or_else(|| {
-            self.theme
-                .file_icons
-                .get("default")
-                .map(|icon| icon.path.clone())
-        })
+        RowKind::File => FileIcons::get_icon(&row.path, cx),
     }
 }
 
@@ -547,10 +534,9 @@ fn render_row(
     row: &Row,
     index: usize,
     selected: bool,
-    icons: &Icons,
     cx: &Context<ProjectPanel>,
 ) -> impl IntoElement {
-    let icon = icons.row(row);
+    let icon = row_icon(row, cx);
     let selector = format!("project-entry-{}", row.path.display());
     let guides = (1..=row.depth)
         .map(|level| {

@@ -68,3 +68,22 @@ async fn a_checkout_outside_git_has_no_changes() {
     let (thread, _) = scene.run(Prompt::text("look")).await;
     assert!(!scene.env.runtime.thread_has_changes(thread).await.unwrap());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unavailable_default_branch_does_not_count_as_a_change() {
+    let scene = Scene::new(json!({})).await;
+    let project = scene.project();
+    repository(&project);
+    scene.server.reply(done());
+    let (thread, _) = scene.run(Prompt::text("look")).await;
+
+    git(
+        &project,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/missing",
+        ],
+    );
+    assert!(!scene.env.runtime.thread_has_changes(thread).await.unwrap());
+}

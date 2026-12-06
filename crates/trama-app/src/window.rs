@@ -436,12 +436,23 @@ impl TramaWindow {
     }
 
     /// Acknowledges the visible transcript, through the last finished turn it includes.
-    fn record_read(&mut self, store: Entity<ThreadStore>, cx: &mut Context<Self>) {
+    fn record_read(
+        &mut self,
+        store: Entity<ThreadStore>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let store = store.read(cx);
-        let Some(open) = &mut self.thread else { return };
         let thread = store.thread();
+        let highlights_empty = store.highlights_loaded() && store.highlights().is_empty();
         let seen = store.last_finished();
-        if open.row.id != thread || !store.loaded() || open.read == ReadTranscript::Through(seen) {
+        let loaded = store.loaded();
+        if self.thread.as_ref().map(|open| open.row.id) != Some(thread) {
+            return;
+        }
+        self.refresh_highlights_availability(highlights_empty, window, cx);
+        let Some(open) = &mut self.thread else { return };
+        if !loaded || open.read == ReadTranscript::Through(seen) {
             return;
         }
         let opening = open.read == ReadTranscript::Loading;
@@ -457,6 +468,26 @@ impl TramaWindow {
                 tracing::warn!(%thread, %error, "the thread could not be marked as read");
             }
         }));
+    }
+
+    fn refresh_highlights_availability(
+        &mut self,
+        empty: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if empty && self.drawer.dismiss_highlights() {
+            if self
+                .highlights
+                .focus_handle(cx)
+                .contains_focused(window, cx)
+            {
+                window.focus(&self.focus, cx);
+            }
+            self.sync_drawer(cx);
+        } else if self.drawer.visible_panel() == Some(RightPanel::Highlights) {
+            cx.notify();
+        }
     }
 
     /// Whether the right-side drawer shows.
@@ -493,8 +524,11 @@ impl TramaWindow {
     /// chosen, it first asks whether the open thread has changes, to show the Changes panel when
     /// it has and the Project panel when it has not (L152).
     pub fn toggle_right_drawer(&mut self, cx: &mut Context<Self>) {
-        if self.choosing_panel.is_some() {
+        if self.choosing_panel.take().is_some() {
             return;
+        }
+        if !self.has_highlights(cx) {
+            self.drawer.dismiss_highlights();
         }
         let thread = self.thread.as_ref().map(|open| open.row.id);
         let (true, Some(thread)) = (self.drawer.needs_choice(), thread) else {
@@ -503,6 +537,7 @@ impl TramaWindow {
             return;
         };
         let runtime = self.host.runtime().clone();
+        let checkout = self.drawer_checkout(cx).map(std::path::Path::to_path_buf);
         let asked = self
             .host
             .spawn(async move { runtime.thread_has_changes(thread).await });
@@ -520,11 +555,23 @@ impl TramaWindow {
             };
             this.update(cx, |this, cx| {
                 this.choosing_panel = None;
+                if this.thread.as_ref().map(|open| open.row.id) != Some(thread)
+                    || checkout.as_deref() != this.drawer_checkout(cx)
+                {
+                    this.toggle_right_drawer(cx);
+                    return;
+                }
                 this.drawer.toggle(has_changes);
                 this.sync_drawer(cx);
             })
             .ok();
         }));
+    }
+
+    fn drawer_checkout<'a>(&'a self, cx: &'a App) -> Option<&'a std::path::Path> {
+        let view = self.thread_view()?.read(cx);
+        let place = view.store().read(cx).place()?;
+        Some(&place.root)
     }
 
     /// A panel's button: shows the panel in the drawer, or hides the drawer when it shows the
@@ -536,16 +583,19 @@ impl TramaWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if panel == RightPanel::Highlights && !self.has_highlights(cx) {
+        if panel == RightPanel::Highlights
+            && self.drawer.visible_panel() != Some(panel)
+            && !self.has_highlights(cx)
+        {
             return;
         }
+        self.choosing_panel = None;
         self.drawer.toggle_panel(panel);
         self.sync_drawer(cx);
         match self.drawer.visible_panel() {
             Some(RightPanel::Highlights) => window.focus(&self.highlights.focus_handle(cx), cx),
             Some(RightPanel::Project) => window.focus(&self.project.focus_handle(cx), cx),
-            Some(RightPanel::Changes) => {}
-            None => window.focus(&self.focus, cx),
+            Some(RightPanel::Changes) | None => window.focus(&self.focus, cx),
         }
     }
 
@@ -558,6 +608,12 @@ impl TramaWindow {
     fn has_highlights(&self, cx: &App) -> bool {
         self.thread_view()
             .is_some_and(|view| !view.read(cx).store().read(cx).highlights().is_empty())
+    }
+
+    fn shows_drawer(&self, cx: &App) -> bool {
+        self.drawer.is_open()
+            && (self.drawer.visible_panel() != Some(RightPanel::Highlights)
+                || self.has_highlights(cx))
     }
 
     /// Tells the Project panel whether it shows, so it follows the disk only then.
@@ -689,7 +745,7 @@ impl TramaWindow {
             view
         });
         store.update(cx, ThreadStore::reopen_comment_draft);
-        let observer = cx.observe(&store, Self::record_read);
+        let observer = cx.observe_in(&store, window, Self::record_read);
         let file_opened = cx.subscribe(&view, |this, _, event, cx| {
             this.remember_transcript_file(event, cx);
         });
@@ -701,7 +757,7 @@ impl TramaWindow {
             _file_opened: file_opened,
         });
         self.sync_highlights(cx);
-        self.record_read(store, cx);
+        self.record_read(store, window, cx);
         cx.notify();
     }
 
@@ -911,7 +967,7 @@ impl TramaWindow {
                 }),
                 |this, open| this.child(crate::thread_view::merge_button(&open.view, cx)),
             )
-            .when(!self.drawer.is_open(), |this| {
+            .when(!self.shows_drawer(cx), |this| {
                 this.child(drawer_toggle(false, cx))
             })
     }
@@ -1311,7 +1367,7 @@ impl Render for TramaWindow {
                     .child(self.render_content_title_bar(cx))
                     .child(div().flex_1().min_h_0().child(self.render_content())),
             )
-            .when(self.drawer.is_open(), |this| {
+            .when(self.shows_drawer(cx), |this| {
                 this.child(self.render_drawer(cx))
             })
             .children(palette)

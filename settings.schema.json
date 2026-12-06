@@ -856,7 +856,7 @@
         "panel": {
           "enum": ["project", "changes", "highlights", null],
           "default": null,
-          "description": "O painel escolhido para a gaveta, como o `StoredRightPanel` da referência: `project` (Project, a árvore de arquivos do checkout da thread), `changes` (Changes, os arquivos que a thread mudou) ou `highlights` (Highlights, os destaques da thread); `null` deixa a escolha para o \"Toggle Right Sidebar\". O botão de um painel mostra o painel na gaveta, ou fecha a gaveta e apaga a escolha quando o painel já aparece. O botão do Highlights não faz nada numa thread sem destaques. Vale na próxima abertura do app."
+          "description": "O painel escolhido para a gaveta, como o `StoredRightPanel` da referência: `project` (Project, a árvore de arquivos do checkout da thread), `changes` (Changes, os arquivos que a thread mudou) ou `highlights` (Highlights, os destaques da thread); `null` deixa a escolha para o \"Toggle Right Sidebar\". O botão de um painel mostra o painel na gaveta, ou fecha a gaveta e apaga a escolha quando o painel já aparece. O Highlights só abre com destaques na thread. Ao abrir uma thread sem destaques ou remover o último, o app fecha o Highlights e apaga a escolha. Uma gaveta configurada como aberta sem painel escolhido começa no Project, na tela inicial sem thread. Vale na próxima abertura do app."
         },
         "width": {
           "type": ["integer", "null"],

@@ -408,7 +408,7 @@ pub struct ThreadStore {
     /// The thread's inline terminals (#146), which outlive its view.
     terminals: Entity<ThreadTerminals>,
     /// The thread's highlights (#149), the newest first, and the read of them under way.
-    highlights: Vec<Highlight>,
+    highlights: Option<Vec<Highlight>>,
     loading_highlights: Option<Task<()>>,
     /// The model the person chose for the next turn (#151), and the catalog of the selector.
     chosen_model: Option<ModelSpec>,
@@ -526,7 +526,7 @@ impl ThreadStore {
             notice: None,
             loading_place: None,
             terminals,
-            highlights: Vec::new(),
+            highlights: None,
             loading_highlights: None,
             chosen_model: None,
             checkout_choice: None,
@@ -1085,7 +1085,11 @@ impl ThreadStore {
 
     /// The thread's highlights (#149), the newest first.
     pub fn highlights(&self) -> &[Highlight] {
-        &self.highlights
+        self.highlights.as_deref().unwrap_or_default()
+    }
+
+    pub(crate) const fn highlights_loaded(&self) -> bool {
+        self.highlights.is_some()
     }
 
     /// Keeps the excerpt as a highlight of the thread; the store reads the highlights again when
@@ -1161,8 +1165,8 @@ impl ThreadStore {
         self.loading_highlights = Some(cx.spawn(async move |this, cx| {
             let read = read.await;
             this.update(cx, |this, cx| match flatten(read) {
-                Ok(highlights) if this.highlights != highlights => {
-                    this.highlights = highlights;
+                Ok(highlights) if this.highlights.as_ref() != Some(&highlights) => {
+                    this.highlights = Some(highlights);
                     cx.notify();
                 }
                 Ok(_) => {}

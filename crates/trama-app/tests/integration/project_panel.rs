@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use trama_app::project_panel::{NO_FILES, ProjectPanel, REFRESH_INTERVAL, UNLOADED};
 use trama_app::project_tree::RowKind;
-use trama_app::{ToggleProjectPanel, TramaWindow};
+use trama_app::{ToggleChangesPanel, ToggleProjectPanel, TramaWindow};
 
 use crate::common::{Env, answer, bounds, open_thread, shows, until};
 
@@ -114,6 +114,36 @@ fn the_tree_lists_folders_first_in_order_with_single_folders_folded(cx: &mut Tes
         assert_eq!(folded.depth, 1);
     });
     assert!(shows(cx, "project-entry-.omc/state".to_owned()));
+}
+
+#[gpui::test]
+fn the_root_uses_the_checkout_name_even_when_the_project_has_a_different_name(
+    cx: &mut TestAppContext,
+) {
+    let env = Env::new();
+    write(&env.project(), "file.txt");
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Look at the files");
+    let runtime = env.runtime().clone();
+    let project = env
+        .tokio
+        .block_on(runtime.thread_project(thread))
+        .unwrap()
+        .unwrap();
+    trama_db::Db::open(&runtime.instance().database(), trama_core::SystemClock)
+        .unwrap()
+        .rename_workspace(project.id, "Renamed Project")
+        .unwrap();
+
+    let (window, cx) = env.open(cx);
+    open_thread(&window, thread, cx);
+    cx.dispatch_action(ToggleProjectPanel);
+    let panel = panel(&window, cx);
+    until(cx, |cx| shows(cx, "project-entry-file.txt".to_owned()));
+    assert_eq!(
+        panel.read_with(cx, |panel, _| panel.rows()[0].label.clone()),
+        "project"
+    );
 }
 
 #[gpui::test]
@@ -225,6 +255,75 @@ fn the_tree_follows_the_checkout_on_the_disk(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_tree_catches_up_when_the_project_panel_is_shown_again(cx: &mut TestAppContext) {
+    let env = Env::new();
+    write(&env.project(), "before.txt");
+    let (window, cx) = open_tree(&env, cx);
+    let panel = panel(&window, cx);
+
+    cx.dispatch_action(ToggleChangesPanel);
+    until(cx, |cx| shows(cx, "changes-panel".to_owned()));
+    fs::rename(
+        env.project().join("before.txt"),
+        env.project().join("after.txt"),
+    )
+    .unwrap();
+    cx.executor().advance_clock(REFRESH_INTERVAL * 2);
+    cx.run_until_parked();
+    assert_eq!(labels(&panel, cx), ["before.txt"]);
+
+    cx.dispatch_action(ToggleProjectPanel);
+    until(cx, |cx| shows(cx, "project-entry-after.txt".to_owned()));
+    assert!(!shows(cx, "project-entry-before.txt".to_owned()));
+}
+
+#[gpui::test]
+fn an_open_folded_folder_stays_open_when_the_chain_splits(cx: &mut TestAppContext) {
+    let env = Env::new();
+    write(&env.project(), "a/b/notes.md");
+    let (window, cx) = open_tree(&env, cx);
+    let panel = panel(&window, cx);
+    click(cx, "project-entry-a/b");
+    until(cx, |cx| shows(cx, "project-entry-a/b/notes.md".to_owned()));
+    click(cx, "project-entry-a/b/notes.md");
+
+    write(&env.project(), "a/sibling.txt");
+    until(cx, |cx| {
+        cx.executor().advance_clock(REFRESH_INTERVAL);
+        labels(&panel, cx) == ["a", "b", "notes.md", "sibling.txt"]
+    });
+    assert!(shows(cx, "project-entry-a/b/notes.md-selected".to_owned()));
+}
+
+#[gpui::test]
+fn a_folded_folder_at_the_length_limit_can_be_opened(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let path = format!("{}last", "d/".repeat(64));
+    write(&env.project(), &format!("{path}/file.txt"));
+    let (_window, cx) = open_tree(&env, cx);
+
+    click(cx, &format!("project-entry-{path}"));
+    until(cx, |cx| shows(cx, format!("project-entry-{path}/file.txt")));
+}
+
+#[gpui::test]
+#[cfg(unix)]
+fn a_directory_link_does_not_add_files_from_outside_the_checkout(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let outside = tempfile::tempdir().unwrap();
+    write(outside.path(), "external/subfolder/file.txt");
+    std::os::unix::fs::symlink(outside.path().join("external"), env.project().join("link"))
+        .unwrap();
+    let (window, cx) = open_tree(&env, cx);
+    let panel = panel(&window, cx);
+
+    assert_eq!(labels(&panel, cx), ["link"]);
+    click(cx, "project-entry-link");
+    cx.run_until_parked();
+    assert!(!shows(cx, "project-entry-link/subfolder".to_owned()));
+}
+
+#[gpui::test]
 fn the_panel_shows_its_states(cx: &mut TestAppContext) {
     let env = Env::new();
     env.server.reply(answer("Done."));
@@ -274,6 +373,10 @@ fn the_keys_move_over_the_tree_as_the_reference(cx: &mut TestAppContext) {
     };
     // The marker folder of the checkout sorts first: start from the folder `a`.
     press(cx, "home");
+    assert_eq!(at(cx).as_deref(), Some(""));
+    press(cx, "ctrl-up");
+    assert_eq!(at(cx).as_deref(), Some("b"));
+    press(cx, "ctrl-down");
     assert_eq!(at(cx).as_deref(), Some(""));
     press(cx, "end");
     assert_eq!(at(cx).as_deref(), Some("c.txt"));
@@ -330,6 +433,36 @@ fn the_selection_follows_the_file_opened_from_the_palette(cx: &mut TestAppContex
     click(cx, "project-entry-a.txt");
     until(cx, |cx| cx.opened_url().is_some());
 
+    open_from_palette(cx, "notes", "docs/guide/notes.md");
+
+    until(cx, |cx| {
+        selected(&panel, cx) == Some(PathBuf::from("docs/guide/notes.md"))
+            && labels(&panel, cx).contains(&"notes.md".to_owned())
+    });
+    assert!(labels(&panel, cx).contains(&"docs/guide".to_owned()));
+}
+
+#[gpui::test]
+fn opening_an_already_listed_file_scrolls_its_selection_into_view(cx: &mut TestAppContext) {
+    let env = Env::new();
+    for number in 0..80 {
+        write(&env.project(), &format!("file-{number:02}.txt"));
+    }
+    write(&env.project(), "zebra.md");
+    let (_window, cx) = open_tree(&env, cx);
+    assert!(!shows(cx, "project-entry-zebra.md".to_owned()));
+
+    open_from_palette(cx, "zebra", "zebra.md");
+
+    until(cx, |cx| {
+        shows(cx, "project-entry-zebra.md-selected".to_owned())
+    });
+    let row = bounds(cx, "project-entry-zebra.md".to_owned());
+    let viewport = bounds(cx, "project-panel".to_owned());
+    assert!(viewport.contains(&row.center()));
+}
+
+fn open_from_palette(cx: &mut VisualTestContext, query: &str, path: &str) {
     let modifier = if cfg!(target_os = "macos") {
         "cmd"
     } else {
@@ -338,15 +471,7 @@ fn the_selection_follows_the_file_opened_from_the_palette(cx: &mut TestAppContex
     cx.simulate_keystrokes(&format!("{modifier}-k"));
     until(cx, |cx| shows(cx, "command-palette".to_owned()));
     cx.simulate_keystrokes(&format!("{modifier}-4"));
-    cx.simulate_input("notes");
-    until(cx, |cx| {
-        shows(cx, "command-palette-file-docs/guide/notes.md".to_owned())
-    });
+    cx.simulate_input(query);
+    until(cx, |cx| shows(cx, format!("command-palette-file-{path}")));
     cx.simulate_keystrokes("enter");
-
-    until(cx, |cx| {
-        selected(&panel, cx) == Some(PathBuf::from("docs/guide/notes.md"))
-            && labels(&panel, cx).contains(&"notes.md".to_owned())
-    });
-    assert!(labels(&panel, cx).contains(&"docs/guide".to_owned()));
 }

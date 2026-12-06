@@ -48,7 +48,12 @@ impl Runtime {
                 return false;
             };
             let range = format!("{head}...HEAD");
-            !git::run(&env, &root, &["diff", "--quiet", &range]).success
+            let diff = git::run(
+                &env,
+                &root,
+                &["diff", "--name-only", "--no-ext-diff", &range],
+            );
+            diff.success && !diff.stdout.trim().is_empty()
         })
         .await;
         Ok(changed.unwrap_or(false))

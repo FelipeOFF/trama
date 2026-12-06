@@ -19,6 +19,7 @@ component.workspace = true
 # The spike's editor (#135, L24) and what it needs set up: settings, theme settings, release
 # channel, buffers and its actions.
 editor.workspace = true
+file_icons.workspace = true
 gpui.workspace = true
 # Debug builds of the Zed crates read their assets (default settings, fonts, icons) from a Zed
 # checkout at runtime; `debug-embed` embeds them, as release builds do.

@@ -4,15 +4,17 @@
 //! Folders come before files, each in alphabetical order without regard to case, and hidden files
 //! show. A chain of folders with a single child folder each shows in one row, as `.omc/state`
 //! (Zed's "Fold Directory"). Only the folders the rows show are read: the root's children, the
-//! children of the open folders, and one level more, to fold the chains. The `.git` folder and
+//! children of the open folders, and one level more, to fold the chains. Directory links stay
+//! as leaves of the checkout tree. The `.git` folder and
 //! macOS's `.DS_Store` stay out, as in Zed's default `file_scan_exclusions`.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The names the tree leaves out.
 const EXCLUDED: [&str; 2] = [".git", ".DS_Store"];
-/// The longest chain of single folders folded into a row, so a link to a parent folder ends.
+/// The longest chain of single folders folded into a row.
 const MAX_FOLD: usize = 64;
 
 /// A child of a folder: its name and whether it is a folder.
@@ -84,6 +86,8 @@ impl RowKind {
 pub struct Row {
     /// The path relative to the root; empty for the root, and the last folder of a folded chain.
     pub path: PathBuf,
+    /// The first directory of a folded row, if it spans more than one.
+    pub(crate) fold_start: Option<PathBuf>,
     /// The name shown: the checkout's for the root, and the chain's names joined by `/` for a
     /// folded row.
     pub label: String,
@@ -94,14 +98,14 @@ pub struct Row {
 
 /// Reads the folders the rows show, from the root, with the open folders in `expanded` (the root
 /// is the empty path). `None` when the root is not a folder on the disk.
-pub fn scan(root: &Path, expanded: &BTreeSet<PathBuf>) -> Option<Listing> {
-    if !root.is_dir() {
+pub fn scan(root: &Path, expanded: &BTreeSet<PathBuf>, cancelled: &AtomicBool) -> Option<Listing> {
+    if cancelled.load(Ordering::Relaxed) || !root.is_dir() {
         return None;
     }
     let mut listing = Listing::default();
-    read(root, Path::new(""), &mut listing);
+    read(root, Path::new(""), &mut listing, cancelled);
     if expanded.contains(Path::new("")) {
-        visit(root, Path::new(""), expanded, &mut listing, 0);
+        visit(root, Path::new(""), expanded, &mut listing, 0, cancelled);
     }
     Some(listing)
 }
@@ -114,6 +118,7 @@ fn visit(
     expanded: &BTreeSet<PathBuf>,
     listing: &mut Listing,
     depth: usize,
+    cancelled: &AtomicBool,
 ) {
     if depth > MAX_FOLD * 4 {
         return;
@@ -125,50 +130,57 @@ fn visit(
         .map(|child| dir.join(&child.name))
         .collect();
     for folder in folders {
-        let mut last = folder;
-        for _ in 0..MAX_FOLD {
-            read(root, &last, listing);
-            match listing.children(&last) {
-                [only] if only.is_dir => {
-                    let name = only.name.clone();
-                    last.push(name);
-                }
-                _ => break,
-            }
+        if cancelled.load(Ordering::Relaxed) {
+            return;
         }
+        let last = read_chain(root, folder, listing, cancelled);
         if expanded.contains(&last) {
-            visit(root, &last, expanded, listing, depth + 1);
+            visit(root, &last, expanded, listing, depth + 1, cancelled);
         }
     }
 }
 
+fn read_chain(
+    root: &Path,
+    mut dir: PathBuf,
+    listing: &mut Listing,
+    cancelled: &AtomicBool,
+) -> PathBuf {
+    for _ in 0..MAX_FOLD {
+        read(root, &dir, listing, cancelled);
+        match listing.children(&dir) {
+            [only] if only.is_dir => dir.push(&only.name),
+            _ => return dir,
+        }
+    }
+    read(root, &dir, listing, cancelled);
+    dir
+}
+
 /// Reads the children of a folder, once, sorted as the tree shows them. A folder that cannot be
 /// read shows empty.
-fn read(root: &Path, dir: &Path, listing: &mut Listing) {
-    if listing.dirs.contains_key(dir) {
+fn read(root: &Path, dir: &Path, listing: &mut Listing, cancelled: &AtomicBool) {
+    if cancelled.load(Ordering::Relaxed) {
         return;
     }
-    let mut children: Vec<Child> = std::fs::read_dir(root.join(dir))
+    let mut children: Vec<_> = std::fs::read_dir(root.join(dir))
         .into_iter()
         .flatten()
         .flatten()
+        .take_while(|_| !cancelled.load(Ordering::Relaxed))
         .filter_map(|entry| {
             let name = entry.file_name().into_string().ok()?;
             if EXCLUDED.contains(&name.as_str()) {
                 return None;
             }
             Some(Child {
-                is_dir: entry.path().is_dir(),
+                is_dir: entry.file_type().is_ok_and(|kind| kind.is_dir()),
                 name,
             })
         })
         .collect();
-    children.sort_by(|a, b| {
-        b.is_dir
-            .cmp(&a.is_dir)
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-            .then_with(|| a.name.cmp(&b.name))
-    });
+    children
+        .sort_by_cached_key(|child| (!child.is_dir, child.name.to_lowercase(), child.name.clone()));
     listing.dirs.insert(dir.to_path_buf(), children);
 }
 
@@ -177,6 +189,7 @@ pub fn rows(listing: &Listing, name: &str, expanded: &BTreeSet<PathBuf>) -> Vec<
     let root_open = expanded.contains(Path::new(""));
     let mut rows = vec![Row {
         path: PathBuf::new(),
+        fold_start: None,
         label: name.to_owned(),
         depth: 0,
         kind: RowKind::Root {
@@ -201,6 +214,7 @@ fn push_children(
         if !child.is_dir {
             rows.push(Row {
                 path,
+                fold_start: None,
                 label: child.name.clone(),
                 depth,
                 kind: RowKind::File,
@@ -217,6 +231,7 @@ fn push_children(
             .join("/");
         let open = expanded.contains(&last);
         rows.push(Row {
+            fold_start: (path != last).then_some(path),
             path: last.clone(),
             label,
             depth,

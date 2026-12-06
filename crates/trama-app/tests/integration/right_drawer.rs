@@ -154,6 +154,56 @@ fn one_panel_shows_at_a_time_and_its_button_hides_the_drawer(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn an_explicit_panel_choice_supersedes_a_pending_automatic_choice(cx: &mut TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer(ANSWER));
+    let thread = env.answered("How does the parser work?");
+    let (window, cx) = env.open(cx);
+    open_thread(&window, thread, cx);
+
+    window.update_in(cx, |window, native, cx| {
+        // Run the actions in one UI turn, before the disk result can be applied.
+        window.toggle_right_drawer(cx);
+        window.toggle_right_panel(RightPanel::Changes, native, cx);
+        assert!(window.right_drawer_open());
+        window.toggle_right_drawer(cx);
+        assert!(!window.right_drawer_open());
+    });
+    assert_eq!(settings(&env)["right_drawer"]["panel"], json!("changes"));
+    assert_eq!(settings(&env)["right_drawer"]["open"], json!(false));
+}
+
+#[gpui::test]
+fn an_automatic_open_chooses_for_the_thread_current_when_it_finishes(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let project = env.project();
+    std::fs::write(project.join("README.md"), "# Parser\n").unwrap();
+    git(&project, &["init", "-q"]);
+    git(&project, &["add", "."]);
+    git(&project, &["commit", "-q", "-m", "First"]);
+    env.server.reply(answer(ANSWER));
+    let changed = env.answered("Inspect the changed checkout");
+    std::fs::write(project.join("parser.rs"), "fn parse() {}\n").unwrap();
+    let clean_root = env.dir.path().join("clean");
+    std::fs::create_dir(&clean_root).unwrap();
+    env.server.reply(answer("An unchanged checkout."));
+    let turn = env.start_in(clean_root, "Inspect the unchanged checkout");
+    let clean = turn.thread();
+    env.finish(turn);
+    let (window, cx) = env.open(cx);
+    open_thread(&window, changed, cx);
+
+    window.update_in(cx, |window, _, cx| {
+        window.toggle_right_drawer(cx);
+        window
+            .sidebar()
+            .update(cx, |sidebar, cx| sidebar.select(clean, cx));
+    });
+    until(cx, |cx| panel_shown(cx, "project-panel"));
+    assert!(!panel_shown(cx, "changes-panel"));
+}
+
+#[gpui::test]
 fn the_highlights_panel_opens_only_on_a_thread_with_highlights(cx: &mut TestAppContext) {
     let env = Env::new();
     env.server.reply(answer(ANSWER));
@@ -193,6 +243,54 @@ fn the_highlights_panel_opens_only_on_a_thread_with_highlights(cx: &mut TestAppC
     until(cx, |cx| panel_shown(cx, "highlights-panel"));
     assert!(!panel_shown(cx, "project-panel"));
     assert!(window.read_with(cx, |window, _| window.highlights_open()));
+
+    env.server.reply(answer("A different thread."));
+    let without_highlights = env.answered("Another question");
+    until(cx, |cx| shows(cx, format!("thread-{without_highlights}")));
+    open_thread(&window, without_highlights, cx);
+    until(cx, |_| settings(&env)["right_drawer"]["panel"].is_null());
+    assert!(!panel_shown(cx, "highlights-panel"));
+    click(cx, "toggle-right-sidebar");
+    until(cx, |cx| panel_shown(cx, "project-panel"));
+}
+
+#[gpui::test]
+fn a_remembered_highlights_panel_does_not_open_on_a_thread_without_highlights(
+    cx: &mut TestAppContext,
+) {
+    let env = Env::new();
+    env.server.reply(answer(ANSWER));
+    let thread = env.answered("How does the parser work?");
+    trama_runtime::edit_settings_file(&env.settings_file(), |root| {
+        root.insert(
+            "right_drawer".to_owned(),
+            json!({ "open": true, "panel": "highlights" }),
+        );
+    })
+    .unwrap();
+
+    let (window, cx) = env.open(cx);
+    assert!(!panel_shown(cx, "highlights-panel"));
+    open_thread(&window, thread, cx);
+    until(cx, |_| settings(&env)["right_drawer"]["panel"].is_null());
+    assert!(!panel_shown(cx, "right-drawer"));
+    click(cx, "toggle-right-sidebar");
+    until(cx, |cx| panel_shown(cx, "project-panel"));
+}
+
+#[gpui::test]
+fn an_open_drawer_with_no_remembered_panel_restores_as_project(cx: &mut TestAppContext) {
+    let env = Env::new();
+    trama_runtime::edit_settings_file(&env.settings_file(), |root| {
+        root.insert(
+            "right_drawer".to_owned(),
+            json!({ "open": true, "panel": null }),
+        );
+    })
+    .unwrap();
+
+    let (_, cx) = env.open(cx);
+    assert!(panel_shown(cx, "project-panel"));
 }
 
 #[gpui::test]

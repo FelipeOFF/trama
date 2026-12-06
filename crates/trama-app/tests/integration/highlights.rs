@@ -64,23 +64,13 @@ fn click(cx: &mut VisualTestContext, selector: &str) {
     cx.simulate_click(at, Modifiers::none());
 }
 
-/// Opens the main window with the drawer on its Highlights panel, as the person left it: the
-/// panel's button opens it only on a thread with highlights (L152).
-fn open_with_highlights_panel<'a>(
-    env: &Env,
-    cx: &'a mut TestAppContext,
-) -> (Entity<TramaWindow>, &'a mut VisualTestContext) {
-    trama_runtime::edit_settings_file(&env.settings_file(), |root| {
-        root.insert(
-            "right_drawer".to_owned(),
-            serde_json::json!({ "open": true, "panel": "highlights" }),
-        );
-    })
-    .unwrap();
-    env.open(cx)
-}
-
-fn open_drawer(cx: &mut VisualTestContext) {
+fn open_drawer(view: &Entity<ThreadView>, cx: &mut VisualTestContext) {
+    until(cx, |cx| {
+        view.read_with(cx, |view, cx| {
+            !view.store().read(cx).highlights().is_empty()
+        })
+    });
+    cx.dispatch_action(ToggleHighlightsPanel);
     until(cx, |cx| shows(cx, "highlights-panel".to_owned()));
 }
 
@@ -116,21 +106,19 @@ fn a_highlighted_selection_is_listed_in_the_panel_which_jumps_to_it(cx: &mut Tes
     let env = Env::new();
     env.server.reply(answer(ANSWER));
     let thread = env.answered("How does the parser work?");
-    let (window, cx) = open_with_highlights_panel(&env, cx);
+    let (window, cx) = env.open(cx);
     let view = open_thread(&window, thread, cx);
-    open_drawer(cx);
-    assert!(shows(cx, "highlights-empty".to_owned()));
 
     select_and_open_menu(&view, "one token", cx);
     click(cx, "thread-menu-highlight-selection");
 
     until(cx, |_| kept(&env, thread).len() == 1);
+    open_drawer(&view, cx);
     let highlight = kept(&env, thread).remove(0);
     assert_eq!(highlight.excerpt, "one token");
     assert_eq!(highlight.note, None);
     let entry = format!("highlight-{}", highlight.id);
     until(cx, |cx| shows(cx, entry.clone()));
-    assert!(!shows(cx, "highlights-empty".to_owned()));
     assert!(!view.read_with(cx, |view, _| view.thread_menu_open()));
 
     view.update_in(cx, |view, window, cx| view.move_caret_to(0, window, cx));
@@ -146,9 +134,8 @@ fn a_highlight_with_a_note_keeps_the_note_typed_for_it(cx: &mut TestAppContext) 
     let env = Env::new();
     env.server.reply(answer(ANSWER));
     let thread = env.answered("How does the parser work?");
-    let (window, cx) = open_with_highlights_panel(&env, cx);
+    let (window, cx) = env.open(cx);
     let view = open_thread(&window, thread, cx);
-    open_drawer(cx);
 
     select_and_open_menu(&view, "The parser", cx);
     click(cx, "thread-menu-highlight-selection-with-note");
@@ -159,6 +146,7 @@ fn a_highlight_with_a_note_keeps_the_note_typed_for_it(cx: &mut TestAppContext) 
     cx.simulate_keystrokes("enter");
 
     until(cx, |_| kept(&env, thread).len() == 1);
+    open_drawer(&view, cx);
     let highlight = kept(&env, thread).remove(0);
     assert_eq!(highlight.excerpt, "The parser");
     assert_eq!(highlight.note.as_deref(), Some("Check the lexer too"));
@@ -187,37 +175,36 @@ fn escape_on_the_note_keeps_no_highlight(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn delete_highlight_takes_it_out_of_the_panel(cx: &mut TestAppContext) {
+fn deleting_the_last_highlight_closes_the_drawer(cx: &mut TestAppContext) {
     let env = Env::new();
     env.server.reply(answer(ANSWER));
     let thread = env.answered("How does the parser work?");
-    let (window, cx) = open_with_highlights_panel(&env, cx);
+    let (window, cx) = env.open(cx);
     let view = open_thread(&window, thread, cx);
-    open_drawer(cx);
     select_and_open_menu(&view, "one token", cx);
     click(cx, "thread-menu-highlight-selection");
     until(cx, |_| kept(&env, thread).len() == 1);
+    open_drawer(&view, cx);
     let entry = format!("highlight-{}", kept(&env, thread)[0].id);
     until(cx, |cx| shows(cx, entry.clone()));
 
     delete_entry(cx, &entry);
 
     until(cx, |_| kept(&env, thread).is_empty());
-    until(cx, |cx| !shows(cx, entry.clone()));
-    assert!(shows(cx, "highlights-empty".to_owned()));
+    until(cx, |cx| !shows(cx, "right-drawer".to_owned()));
 }
 
 #[gpui::test]
-fn deleting_an_already_deleted_highlight_refreshes_the_panel(cx: &mut TestAppContext) {
+fn deleting_an_already_deleted_highlight_closes_the_drawer(cx: &mut TestAppContext) {
     let env = Env::new();
     env.server.reply(answer(ANSWER));
     let thread = env.answered("How does the parser work?");
-    let (window, cx) = open_with_highlights_panel(&env, cx);
+    let (window, cx) = env.open(cx);
     let view = open_thread(&window, thread, cx);
-    open_drawer(cx);
     select_and_open_menu(&view, "one token", cx);
     click(cx, "thread-menu-highlight-selection");
     until(cx, |_| kept(&env, thread).len() == 1);
+    open_drawer(&view, cx);
     let id = kept(&env, thread)[0].id;
     let entry = format!("highlight-{id}");
     until(cx, |cx| shows(cx, entry.clone()));
@@ -230,7 +217,7 @@ fn deleting_an_already_deleted_highlight_refreshes_the_panel(cx: &mut TestAppCon
     );
 
     delete_entry(cx, &entry);
-    until(cx, |cx| shows(cx, "highlights-empty".to_owned()));
+    until(cx, |cx| !shows(cx, "right-drawer".to_owned()));
 }
 
 #[gpui::test]
@@ -240,12 +227,12 @@ fn an_edit_in_another_runtime_removes_the_highlights_of_the_deleted_messages(
     let env = Env::new();
     env.server.reply(answer(ANSWER));
     let thread = env.answered("How does the parser work?");
-    let (window, cx) = open_with_highlights_panel(&env, cx);
+    let (window, cx) = env.open(cx);
     let view = open_thread(&window, thread, cx);
-    open_drawer(cx);
     select_and_open_menu(&view, "one token", cx);
     click(cx, "thread-menu-highlight-selection");
     until(cx, |_| kept(&env, thread).len() == 1);
+    open_drawer(&view, cx);
     let entry = format!("highlight-{}", kept(&env, thread)[0].id);
     until(cx, |cx| shows(cx, entry.clone()));
 
@@ -262,9 +249,8 @@ fn an_edit_in_another_runtime_removes_the_highlights_of_the_deleted_messages(
 
     until(cx, |cx| {
         cx.executor().advance_clock(REREAD_INTERVAL);
-        !shows(cx, entry.clone())
+        !shows(cx, "right-drawer".to_owned())
     });
-    assert!(shows(cx, "highlights-empty".to_owned()));
 }
 
 #[gpui::test]
@@ -294,7 +280,7 @@ fn the_panel_jumps_to_the_highlight_when_occurrences_overlap(cx: &mut TestAppCon
     let env = Env::new();
     env.server.reply(answer("Read aaaa."));
     let thread = env.answered("How does the parser work?");
-    let (window, cx) = open_with_highlights_panel(&env, cx);
+    let (window, cx) = env.open(cx);
     let at = bounds(cx, format!("thread-{thread}")).center();
     cx.simulate_click(at, Modifiers::none());
     until(cx, |cx| {
@@ -305,7 +291,6 @@ fn the_panel_jumps_to_the_highlight_when_occurrences_overlap(cx: &mut TestAppCon
         })
     });
     let view = window.read_with(cx, |window, _| window.thread_view().cloned().unwrap());
-    open_drawer(cx);
     let middle = view.read_with(cx, |view, _| view.document().text.find("aaaa").unwrap() + 1);
 
     view.update_in(cx, |view, window, cx| {
@@ -314,6 +299,7 @@ fn the_panel_jumps_to_the_highlight_when_occurrences_overlap(cx: &mut TestAppCon
     });
     click(cx, "thread-menu-highlight-selection");
     until(cx, |_| kept(&env, thread).len() == 1);
+    open_drawer(&view, cx);
     let entry = format!("highlight-{}", kept(&env, thread)[0].id);
     until(cx, |cx| shows(cx, entry.clone()));
     view.update_in(cx, |view, window, cx| view.move_caret_to(0, window, cx));
@@ -336,14 +322,14 @@ fn revealing_a_highlight_opens_its_fold_even_if_another_message_contains_the_tex
             + &anthropic::message_end("end_turn", 3),
     ));
     let thread = env.answered("Check the parser");
-    let (window, cx) = open_with_highlights_panel(&env, cx);
+    let (window, cx) = env.open(cx);
     let view = open_thread(&window, thread, cx);
-    open_drawer(cx);
 
     set_thinking_open(&view, cx, false);
     select_and_open_menu(&view, "one token", cx);
     click(cx, "thread-menu-highlight-selection");
     until(cx, |_| kept(&env, thread).len() == 1);
+    open_drawer(&view, cx);
     let prose_entry = format!("highlight-{}", kept(&env, thread)[0].id);
     until(cx, |cx| shows(cx, prose_entry.clone()));
 
@@ -434,9 +420,8 @@ fn the_panel_keys_select_the_highlights_and_open_the_selected_one(cx: &mut TestA
     let env = Env::new();
     env.server.reply(answer(ANSWER));
     let thread = env.answered("How does the parser work?");
-    let (window, cx) = open_with_highlights_panel(&env, cx);
+    let (window, cx) = env.open(cx);
     let view = open_thread(&window, thread, cx);
-    open_drawer(cx);
     for excerpt in ["parser", "one token"] {
         select_and_open_menu(&view, excerpt, cx);
         click(cx, "thread-menu-highlight-selection");
@@ -445,6 +430,7 @@ fn the_panel_keys_select_the_highlights_and_open_the_selected_one(cx: &mut TestA
         });
     }
     until(cx, |_| kept(&env, thread).len() == 2);
+    open_drawer(&view, cx);
     // The panel lists the newest first, as the runtime.
     // Two highlights kept in the same millisecond may list in either order.
     let (listed, excerpts): (Vec<_>, Vec<_>) = kept(&env, thread)
@@ -510,7 +496,7 @@ fn the_panel_scrolls_to_keep_the_keyboard_selection_visible(cx: &mut TestAppCont
     env.server.reply(answer(ANSWER));
     let prompt = "How does the parser work? ".repeat(3);
     let thread = env.answered(&prompt);
-    let (window, cx) = open_with_highlights_panel(&env, cx);
+    let (window, cx) = env.open(cx);
     let view = open_thread(&window, thread, cx);
     let message = view.read_with(cx, |view, _| view.document().prompts[0].message);
     let runtime = env.runtime().clone();
@@ -532,7 +518,7 @@ fn the_panel_scrolls_to_keep_the_keyboard_selection_visible(cx: &mut TestAppCont
     });
     let listed = kept(&env, thread);
     let last = format!("highlight-{}", listed.last().unwrap().id);
-    open_drawer(cx);
+    open_drawer(&view, cx);
     until(cx, |cx| shows(cx, last.clone()));
     click(cx, "toggle-highlights-panel");
     cx.dispatch_action(ToggleHighlightsPanel);
