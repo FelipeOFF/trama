@@ -282,6 +282,18 @@ A referência não procura agentes na máquina: não olha o PATH nem pastas fixa
 | L145 `probe-local-model-servers` | **Decisão do Felipe (06/12), diverge da referência:** na inicialização o Trama procura servidores locais de modelos em `localhost:11434` (Ollama) e `localhost:1234` (LM Studio), com prazo curto. Antes de listar, confere pela resposta própria de cada servidor que é mesmo o Ollama ou o LM Studio, e não outro serviço na porta. O servidor confirmado aparece no seletor com os modelos que ele lista, sem declarar nada. |
 | L146 `agent-onboarding-and-settings` | **Decisão do Felipe (06/12):** igual à referência: o onboarding "Choose your LLM provider" na primeira abertura e a página Settings › LLM Providers › Agent Connections, com o interruptor, o "Sign In" e o "Refresh Account" de cada agente. Os dois entram quando as telas estiverem prontas: o onboarding e os estados do seletor no M6b, e a página de Settings junto com a tela de settings (M6c). |
 
+## Rodada 24: versões, conflito, diff, subthreads e autoria no M6b
+
+A referência guarda os arquivos num documento sincronizado (CRDT) que o agente e a pessoa editam juntos. Daí saem o seletor "Latest", a ausência de conflito e a autoria por trecho. O Trama escreve no disco e sincroniza a árvore Automerge depois, por isso três destas decisões pedem peças novas. A gaveta (Q12) e a árvore (Q13) ainda esperam resposta.
+
+| Id | Decisão |
+|---|---|
+| L147 `latest-selector-turn-revision` | **Decisão do Felipe (06/12):** igual à referência. O seletor do arquivo tem no máximo três itens: "Latest", a versão do último turno e "Historical revision", que só indica a versão aberta e não se escolhe. Fora de "Latest" o arquivo abre só para leitura, com o tempo relativo. Para isso o Trama sincroniza a árvore e grava os heads dela no fim de cada turno, de provider ou de agente ACP, ligados ao turno. |
+| L148 `editor-disk-conflict` | **Decisão do Felipe (06/12), diverge da referência, que não tem o caso:** quando o arquivo muda no disco, o editor recarrega e mantém o cursor. Se houver edição da pessoa ainda não gravada, o Trama junta as duas linha a linha (merge de 3 vias com a versão que o editor carregou). Se as duas mexem nas mesmas linhas, fica a versão do disco, e um aviso oferece "Restore my edit". |
+| L149 `unified-diff` | **Decisão do Felipe (06/12):** igual à referência. O diff é sempre unificado, sem visão lado a lado. O menu do diff tem Collapse All / Expand All Files, Mark All as Seen / Unseen e Show / Hide Comments. A base pode ser a branch padrão, o último commit ou o último turno (L147). |
+| L150 `subthread-opens-in-tab` | **Decisão do Felipe (06/12):** igual à referência. Clicar no card de um subagente abre a subthread numa aba do painel; com o modificador, abre como principal. ⌥⇧↩ abre em aba (destrava a L83), e o botão "Open as Primary" leva a aba para a thread principal. Muda o comportamento de hoje, em que a subthread sempre abre como principal. |
+| L151 `line-authorship` | **Decisão do Felipe (06/12), diverge da referência na origem do dado:** a autoria passa a ser por linha, num armazenamento novo. A cada gravação, do agente (tool ou ACP) ou da pessoa (editor), o Trama compara com a versão anterior e grava quem escreveu as linhas mudadas, com a thread e o turno. Linha mudada por fora do Trama fica sem autor. "Show Attribution Highlights" pinta as linhas com a cor de quem escreveu (L37). |
+
 ## Apêndice: as sete telas, descritas em detalhe
 
 Cópia de `docs/research/m6-screenshots.md`, incluída aqui a pedido do Felipe.
