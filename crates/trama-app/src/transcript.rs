@@ -1135,18 +1135,36 @@ impl Document {
             .after
             .split_once("<omitted-context ")
             .map_or(group.after.as_str(), |(text, _)| text);
+        // Imported offsets start in the source text, before layout adds its separator.
+        let separator = usize::from(range.start > 0) * "\n\n".len();
+        let body = range.start + separator..range.end;
+        let saved = if self.markdown.contains(&body) {
+            group
+                .offset
+                .checked_add(separator)
+                .and_then(|offset| self.locate(group.message, &group.quote, offset))
+        } else {
+            None
+        };
         let mut matches = text
             .match_indices(&group.quote)
             .map(|(start, quote)| {
-                let end = start + quote.len();
+                let start = range.start + start;
+                start..start + quote.len()
+            })
+            .filter(|excerpt| {
+                saved.as_ref() != Some(excerpt)
+                    && !self
+                        .folds_in(range.clone())
+                        .any(|(_, at, _)| excerpt.start < at && at < excerpt.end)
+            })
+            .chain(saved.iter().cloned())
+            .map(|excerpt| {
+                let start = excerpt.start - range.start;
+                let end = excerpt.end - range.start;
                 let score = u8::from(!before.is_empty() && text[..start].ends_with(before))
                     + u8::from(!after.is_empty() && text[end..].starts_with(after));
-                (score, range.start + start..range.start + end)
-            })
-            .filter(|(_, excerpt)| {
-                !self
-                    .folds_in(range.clone())
-                    .any(|(_, at, _)| excerpt.start < at && at < excerpt.end)
+                ((score, saved.as_ref() == Some(&excerpt)), excerpt)
             });
         let (mut score, mut best) = matches.next()?;
         let mut tied = false;

@@ -10,14 +10,19 @@
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
-use trama_core::{AGENT_AUTHOR, CommentGroup, Role, Timestamp};
+use trama_core::{AGENT_AUTHOR, CommentGroup, ContentBlock, Role, Timestamp};
 use trama_db::ImportedAddition;
+use trama_runtime::CancellationToken;
 use trama_runtime::delta_import::formats::{ShowFull, ThreadData};
-use trama_runtime::delta_import::{CliOutput, CommentsLeft, convert, export};
+use trama_runtime::delta_import::{
+    CliOutput, CommentsLeft, ImportStatus, Target, convert, export, import,
+};
 
 use crate::common::delta::{FakeCli, Transcript as Delta, listed, tree};
+use crate::common::{Env, TestServer};
 
 const T0: i64 = 1_764_000_000_000;
+const PERSON: &str = "Pessoa Exemplo";
 
 /// Uma âncora de alvo como a do Delta real: um fragmento no `buffer` da thread, numa inserção
 /// que nenhuma âncora resolvida alcança, sem `$resolved_offset`.
@@ -91,7 +96,7 @@ fn comment(
 /// O bloco que o Delta entrega ao agente para cada cadeia, como o `show --format full` imprime.
 fn block(context: &str, comment: &str) -> String {
     format!(
-        "<comments>\n  <context>{context}</context>\n  <comment from=\"Felipe\">{comment}</comment>\n</comments>"
+        "<comments>\n  <context>{context}</context>\n  <comment from=\"{PERSON}\">{comment}</comment>\n</comments>"
     )
 }
 
@@ -104,11 +109,15 @@ fn block(context: &str, comment: &str) -> String {
 /// pessoa entrega `c4` sobre o "vazio" da resposta, depois da citação dentro da resposta ao
 /// comentário.
 fn thread() -> (Value, Value) {
+    thread_with_answer("Sim, o main está vazio.")
+}
+
+fn thread_with_answer(answer: &str) -> (Value, Value) {
     let mut delta = Delta::new();
     delta
         .user("O main está vazio?", T0)
         .turn(T0 + 1_000, Some(T0 + 9_000), "ag1")
-        .prose("Sim, o main está vazio.")
+        .prose(answer)
         .user("Obrigado", T0 + 20_000)
         .turn(T0 + 21_000, Some(T0 + 29_000), "ag1");
     let reply_at = delta.end_anchor();
@@ -157,7 +166,7 @@ fn thread() -> (Value, Value) {
         if segment["value"]["$variant"] == "User" {
             segment["value"]["$value"]["author_uuid"] =
                 json!({"$variant": "Uuid", "$value": "pessoa-1"});
-            segment["value"]["$value"]["author_name"] = json!("Felipe");
+            segment["value"]["$value"]["author_name"] = json!(PERSON);
         }
     }
     let message = |number: u64, text: &str| {
@@ -188,7 +197,7 @@ fn thread() -> (Value, Value) {
             {"message": 3, "comments": thanks_comments},
             {"message": 5, "comments": block("<quote>vazio</quote>", "e o lib?")},
         ],
-        "participant_names": ["Felipe"]
+        "participant_names": [PERSON]
     }]);
     (data, show)
 }
@@ -289,7 +298,7 @@ fn a_target_without_a_resolved_anchor_takes_the_quote_delivered_with_the_comment
     assert_eq!(
         chain,
         [
-            ("Felipe".to_owned(), "qual vazio?".to_owned()),
+            (PERSON.to_owned(), "qual vazio?".to_owned()),
             (
                 AGENT_AUTHOR.to_owned(),
                 "Porque nada foi criado.".to_owned()
@@ -300,7 +309,7 @@ fn a_target_without_a_resolved_anchor_takes_the_quote_delivered_with_the_comment
 
 /// Os textos entregues em que `c4` não tem a citação: sem bloco, blocos incompletos, um bloco
 /// de outro comentário e uma citação que atravessa duas mensagens.
-const WITHOUT_QUOTE: [&str; 3] = [
+const WITHOUT_QUOTE: [&str; 8] = [
     "Pessoa: revise isto",
     concat!(
         "<comments><comment from=\"x\">e o lib?</comment></comments>",
@@ -312,7 +321,12 @@ const WITHOUT_QUOTE: [&str; 3] = [
         "<comments><context><quote>lib</quote></context><comment from=\"y\"</comments>",
         "<comments><context><quote>vazio</quote></context>",
     ),
-    "<comments>\n  <context><quote>vazio?\n\n\nSim</quote></context>\n  <comment from=\"Felipe\">e o lib?</comment>\n</comments>",
+    "<comments><context><quote>vazio?\n\n\nSim</quote></context><comment from=\"x\">e o lib?</comment></comments>",
+    "<comments><context><quote>va<omitted bytes=\"1\" />io</quote></context><comment from=\"x\">e o lib?</comment></comments>",
+    "<comments><context>va<quote></quote>zio</context><comment from=\"x\">e o lib?</comment></comments>",
+    "<comments><context><quote>vazio</quote></context><comment from=\"x\">e o lib?</comment></comment></comments>",
+    "<comments><comments><context><quote>main</quote></context><comment from=\"x\">e o lib?</comment></comments></comments>",
+    "<comments><context><quote>vazio</quote></context><comment from=\"x\">texto anterior à edição</comment></comments>",
 ];
 
 #[test]
@@ -390,8 +404,185 @@ fn a_passage_inside_the_agents_reply_to_another_comment_stays_out_with_its_reaso
 }
 
 #[test]
-fn the_export_reads_the_delivered_quotes_from_the_show() {
-    let (data, show) = thread();
+fn a_malformed_block_cannot_lend_its_context_to_the_next_block() {
+    let (mut data, mut show) = thread_with_answer("🙂 à <arco> & 'sal' &lt;");
+    let talk = "  A & <B> d'água\n";
+    let old = data["comment_set"]["buffer"].as_str().unwrap();
+    let start = old.len();
+    data["comment_set"]["buffer"] = json!(format!("{old}{talk}"));
+    data["comment_set"]["comments"][4]["value"]["text"] =
+        json!({"start": text_anchor(start), "end": text_anchor(start + talk.len())});
+    show[0]["comments"][1]["comments"] = json!(concat!(
+        "<comments><context><quote>main</quote></context>",
+        "<comment from=\"p\">outra cadeia</comment>",
+        "<comments><context><omitted-context bytes=\"9\" /> ",
+        "<quote>&lt;arco&gt; &amp; &apos;sal&apos; &amp;lt;</quote>",
+        "<omitted-context bytes=\"12\" /></context>",
+        "<comment from='A &quot; &amp; B'>A &amp; &lt;B&gt; d&apos;&#xE1;gu&#97;</comment></comments>"
+    ));
+    let data = ThreadData::from_value(data)
+        .unwrap()
+        .with_show(&shown(&show));
+
+    let converted = convert::thread(&data, Timestamp::from_millis(1), &BTreeMap::new());
+
+    let (_, _, _, group) = &groups(&converted.additions)["comment:c4"];
+    assert_eq!(group.quote, "<arco> & 'sal' &lt;");
+    assert_eq!(group.offset, "🙂 à ".len());
+    assert_eq!(group.comments[0].text, talk);
+}
+
+#[test]
+fn an_older_entry_in_a_redelivered_chain_does_not_consume_another_chains_comment() {
+    let (mut data, mut show) = thread();
+    let old = data["comment_set"]["buffer"].as_str().unwrap();
+    let start = old.len();
+    let repeated = "qual vazio?";
+    let followup = "entendi";
+    let middle = start + repeated.len();
+    data["comment_set"]["buffer"] = json!(format!("{old}{repeated}{followup}"));
+    data["comment_set"]["comments"][4]["value"]["text"] =
+        json!({"start": text_anchor(start), "end": text_anchor(middle)});
+    data["comment_set"]["comments"]
+        .as_array_mut()
+        .unwrap()
+        .push(comment(
+            "c5",
+            900,
+            middle..middle + followup.len(),
+            "pessoa-1",
+            T0 + 36_000,
+        ));
+    let lib = data["comment_deliveries"][3]["value"].clone();
+    data["comment_deliveries"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"key": "c5", "value": lib}));
+    show[0]["comments"][1]["comments"] = json!(format!(
+        "<comments><context><quote>vazio</quote></context>\n\
+        <comment from=\"p\">{repeated}</comment>\n\
+        <comment from=\"a\">Porque nada foi criado.</comment>\n\
+        <comment from=\"p\">{followup}</comment></comments>\n{}",
+        block("<quote>Mais algo?</quote>", repeated),
+    ));
+    let data = ThreadData::from_value(data)
+        .unwrap()
+        .with_show(&shown(&show));
+
+    let converted = convert::thread(&data, Timestamp::from_millis(1), &BTreeMap::new());
+
+    assert_eq!(converted.comments_left, CommentsLeft::default());
+    let groups = groups(&converted.additions);
+    assert_eq!(groups["comment:c4"].3.quote, "Mais algo?");
+    assert_eq!(groups["comment:c5"].3.quote, "vazio");
+    assert_eq!(groups["comment:c5"].3.comments.len(), 3);
+}
+
+#[test]
+fn a_redelivered_quote_only_matches_text_before_the_first_delivery() {
+    let prefix = "Sim, o main está vazio. ";
+    let quote = "Mais algo?";
+    let (mut data, mut show) = thread_with_answer(&format!("{prefix}{quote}"));
+    let target = data["comment_set"]["comments"][0]["value"]["target"].clone();
+    data["comment_set"]["comments"][4]["value"]["target"] = target;
+
+    let first_delivery = &mut show[0]["comments"][0]["comments"];
+    *first_delivery = json!(first_delivery.as_str().unwrap().replacen(
+        "<quote>vazio</quote>",
+        "<quote>Mais <omitted bytes=\"5\" /></quote>",
+        1,
+    ));
+    show[0]["comments"][1]["comments"] = json!(block("<quote>Mais algo?</quote>", "e o lib?"));
+    let data = ThreadData::from_value(data)
+        .unwrap()
+        .with_show(&shown(&show));
+
+    let converted = convert::thread(&data, Timestamp::from_millis(1), &BTreeMap::new());
+
+    assert_eq!(converted.comments_left, CommentsLeft::default());
+    let answer = &converted.turns[0].segments[2].key;
+    let groups = groups(&converted.additions);
+    for (key, turn) in [("comment:c1", 1), ("comment:c4", 2)] {
+        let (delivered, target, role, group) = &groups[key];
+        assert_eq!(delivered, &converted.turns[turn].segments[0].key);
+        assert_eq!(target, answer);
+        assert_eq!(*role, Role::Assistant);
+        assert_eq!(group.quote, quote);
+        assert_eq!(group.offset, prefix.len());
+    }
+}
+
+#[test]
+fn repeated_quotes_inside_a_large_reply_are_skipped() {
+    let answer = format!(
+        "Sim, o main está vazio.\n<comment-reply>\n{}\n</comment-reply>",
+        "vazio ".repeat(170_000)
+    );
+    let (data, mut show) = thread_with_answer(&answer);
+    show[0]["comments"][0]["comments"] = json!(block("<quote>vazio</quote>", "qual vazio?"));
+    let data = ThreadData::from_value(data)
+        .unwrap()
+        .with_show(&shown(&show));
+
+    let converted = convert::thread(&data, Timestamp::from_millis(1), &BTreeMap::new());
+
+    let groups = groups(&converted.additions);
+    assert_eq!(groups["comment:c1"].3.offset, "Sim, o main está ".len());
+}
+
+#[test]
+fn text_trimmed_outside_a_reply_is_unresolved() {
+    let (data, mut show) = thread_with_answer(
+        "Sim, o main está vazio.\n<comment-reply>\n<quote>linha</quote>\nresposta\n</comment-reply>\nÚltima linha  ",
+    );
+    show[0]["comments"][1]["comments"] = json!(block("<quote>Última linha </quote>", "e o lib?"));
+    let data = ThreadData::from_value(data)
+        .unwrap()
+        .with_show(&shown(&show));
+
+    let converted = convert::thread(&data, Timestamp::from_millis(1), &BTreeMap::new());
+
+    assert_eq!(
+        converted.comments_left,
+        CommentsLeft {
+            unresolved: 1,
+            ..CommentsLeft::default()
+        }
+    );
+}
+
+#[test]
+fn show_ranges_from_a_different_snapshot_are_not_used_to_anchor_a_comment() {
+    let (data, mut show) = thread();
+    show[0]["buffer"] = json!("outro transcript");
+    let data = ThreadData::from_value(data)
+        .unwrap()
+        .with_show(&shown(&show));
+
+    let converted = convert::thread(&data, Timestamp::from_millis(1), &BTreeMap::new());
+
+    assert_eq!(converted.comments_left.unresolved, 5);
+    assert!(converted.additions.is_empty());
+}
+
+#[test]
+fn an_anchor_inside_a_utf8_character_uses_the_delivered_quote() {
+    let (mut data, show) = thread();
+    let offset = data["buffer"].as_str().unwrap().find('á').unwrap() + 1;
+    let target = &mut data["comment_set"]["comments"][4]["value"]["target"];
+    target["start"]["$resolved_offset"] = json!(offset);
+    target["end"]["$resolved_offset"] = json!(offset + 1);
+    let data = ThreadData::from_value(data)
+        .unwrap()
+        .with_show(&shown(&show));
+
+    let converted = convert::thread(&data, Timestamp::from_millis(1), &BTreeMap::new());
+
+    assert_eq!(converted.comments_left, CommentsLeft::default());
+    assert_eq!(groups(&converted.additions)["comment:c4"].3.quote, "vazio");
+}
+
+fn export_thread(data: Value, show: Value) -> trama_runtime::delta_import::Export {
     let ok = |value: Value| CliOutput::Success(value.to_string());
     let cli = FakeCli::new(BTreeMap::from([
         (
@@ -403,10 +594,74 @@ fn the_export_reads_the_delivered_quotes_from_the_show() {
         ("thread tree th-c --json".to_owned(), ok(tree("th-c", &[]))),
     ]));
 
-    let exported = export(&cli).unwrap();
+    export(&cli).unwrap()
+}
+
+#[test]
+fn the_export_reads_the_delivered_quotes_from_the_show() {
+    let (data, show) = thread();
+    let exported = export_thread(data, show);
 
     let content = exported.threads[0].content.as_ref().unwrap();
     let converted = convert::thread(&content.data, Timestamp::from_millis(1), &BTreeMap::new());
     assert_eq!(converted.comments_left, CommentsLeft::default());
     assert_eq!(groups(&converted.additions).len(), 4);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn retrying_the_import_adds_recovered_comments_to_existing_messages_once() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let opened = env.runtime.open_workspace(env.project()).await.unwrap();
+    let checkout = opened.opened.checkout.id;
+    let (data, show) = thread();
+    let mut without_quotes = show.clone();
+    without_quotes[0]["comments"] = json!([]);
+    let exports = [
+        export_thread(data.clone(), without_quotes),
+        export_thread(data, show),
+    ];
+    let cancel = CancellationToken::new();
+    let run = |exported| {
+        import(
+            &env.runtime,
+            exported,
+            Target {
+                checkout,
+                primary: None,
+            },
+            &cancel,
+        )
+    };
+
+    let first = run(&exports[0]).await.unwrap();
+    let id = first.entries[0].status.thread().unwrap();
+    assert_eq!(first.totals().comments, 0);
+    let before = env.runtime.transcript(id).await.unwrap();
+
+    let recovered = run(&exports[1]).await.unwrap();
+    let ImportStatus::Updated(updated) = &recovered.entries[0].status else {
+        panic!("{recovered:?}");
+    };
+    assert_eq!(
+        (
+            updated.thread,
+            updated.turns,
+            updated.segments,
+            updated.comments
+        ),
+        (id, 0, 0, 5)
+    );
+    let after = env.runtime.transcript(id).await.unwrap();
+    let mut old_turns = after.turns.clone();
+    for message in old_turns.iter_mut().flat_map(|turn| &mut turn.messages) {
+        message
+            .content
+            .retain(|block| !matches!(block, ContentBlock::Comments(_)));
+    }
+    assert_eq!(old_turns, before.turns);
+
+    let retried = run(&exports[1]).await.unwrap();
+    assert_eq!(retried.entries[0].status, ImportStatus::Unchanged(id));
+    assert_eq!(env.runtime.transcript(id).await.unwrap(), after);
 }

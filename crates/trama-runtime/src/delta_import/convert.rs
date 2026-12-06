@@ -140,7 +140,39 @@ pub(super) struct Span {
     pub role: Role,
     pub start: usize,
     pub text: String,
-    prose: bool,
+    prose: Option<Prose>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Prose {
+    shown: String,
+    replies: Vec<ReplyOmission>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ReplyOmission {
+    range: std::ops::Range<usize>,
+    removed_before: usize,
+}
+
+impl Prose {
+    fn with_replies(text: &str, shown: &str) -> Self {
+        let mut removed = 0;
+        let replies = reply_omissions(text)
+            .map(|range| {
+                let removed_before = removed;
+                removed += range.len();
+                ReplyOmission {
+                    range,
+                    removed_before,
+                }
+            })
+            .collect();
+        Self {
+            shown: shown.to_owned(),
+            replies,
+        }
+    }
 }
 
 impl Span {
@@ -153,23 +185,32 @@ impl Span {
         &self,
         offset: usize,
         len: usize,
-    ) -> Option<(std::borrow::Cow<'_, str>, usize)> {
-        if !self.prose {
-            return Some((std::borrow::Cow::Borrowed(&self.text), offset));
-        }
-        let mut removed = 0;
-        for range in reply_omissions(&self.text) {
-            if range.start >= offset + len {
-                break;
+    ) -> Result<(&str, usize), super::comments::Unplaced> {
+        use super::comments::Unplaced;
+        let Some(prose) = &self.prose else {
+            return Ok((&self.text, offset));
+        };
+        let end = offset + len;
+        let index = prose
+            .replies
+            .partition_point(|reply| reply.range.end <= offset);
+        if let Some(reply) = prose.replies.get(index) {
+            let range = &reply.range;
+            if range.start < end {
+                return Err(if range.start <= offset && end <= range.end {
+                    Unplaced::InReply
+                } else {
+                    Unplaced::Unresolved
+                });
             }
-            if range.end > offset {
-                return None;
-            }
-            removed += range.len();
         }
+        let removed = prose.replies[..index]
+            .last()
+            .map_or(0, |reply| reply.removed_before + reply.range.len());
         let offset = offset - removed;
-        let text = without_replies(&self.text);
-        (offset + len <= text.len()).then_some((std::borrow::Cow::Owned(text), offset))
+        (offset + len <= prose.shown.len())
+            .then_some((prose.shown.as_str(), offset))
+            .ok_or(Unplaced::Unresolved)
     }
 }
 
@@ -453,7 +494,7 @@ impl Builder<'_> {
                 self.time = user.created_at.map_or(self.time, Timestamp::from_millis);
                 let end = segment.value.end().unwrap_or(offset);
                 let text = slice(&self.data.buffer, offset, end);
-                self.span(&key, Role::User, offset, text, false);
+                self.span(&key, Role::User, offset, text, None);
                 let delivered_here =
                     usize::try_from(offset).is_ok_and(|at| self.deliveries.contains(&at));
                 let content = if text.is_empty() && !delivered_here {
@@ -594,15 +635,15 @@ impl Builder<'_> {
             return;
         }
         let key = format!("{key}#text");
-        self.span(&key, Role::Assistant, from, text, true);
-        let text = without_replies(text);
-        if text.trim().is_empty() {
+        let shown = without_replies(text);
+        self.span(&key, Role::Assistant, from, text, Some(&shown));
+        if shown.trim().is_empty() {
             return;
         }
         let content = blocks(ExternalEvent::Message {
             kind: MessageKind::Agent,
             message_id: key.clone(),
-            content: vec![ExternalContent::Text { text }],
+            content: vec![ExternalContent::Text { text: shown }],
         });
         self.push(key, Role::Assistant, content);
     }
@@ -655,14 +696,16 @@ impl Builder<'_> {
     }
 
     /// Guarda o texto que o segmento pôs na mensagem, para os comentários acharem o trecho.
-    fn span(&mut self, key: &str, role: Role, start: u64, text: &str, prose: bool) {
+    fn span(&mut self, key: &str, role: Role, start: u64, text: &str, shown: Option<&str>) {
         if let Ok(start) = usize::try_from(start) {
             self.spans.push(Span {
                 key: key.to_owned(),
                 role,
                 start,
                 text: text.to_owned(),
-                prose,
+                prose: shown
+                    .filter(|shown| *shown != text)
+                    .map(|shown| Prose::with_replies(text, shown)),
             });
         }
     }
@@ -679,7 +722,7 @@ impl Builder<'_> {
         if text.is_empty() {
             return Vec::new();
         }
-        self.span(key, Role::Assistant, from.max(start), text, false);
+        self.span(key, Role::Assistant, from.max(start), text, None);
         blocks(ExternalEvent::Message {
             kind: MessageKind::Thought,
             message_id: key.to_owned(),

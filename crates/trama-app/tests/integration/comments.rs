@@ -647,8 +647,11 @@ fn the_agents_reply_streams_into_the_comments_card(cx: &mut TestAppContext) {
     until(cx, |cx| !running(&view, cx));
 }
 
-/// A thread brought from another app (#193) whose comment was saved with an offset that is only
-/// an estimate of where the transcript shows its excerpt.
+const IMPORTED_ANSWER: &str = "🙂aaa";
+const IMPORTED_QUOTE: &str = "aa";
+const IMPORTED_OFFSET: usize = "🙂a".len();
+
+/// A thread brought from another app (#193) whose excerpt overlaps another occurrence.
 fn imported_with_comment(env: &Env, checkout: trama_core::CheckoutId) -> ThreadId {
     use trama_core::{ContentBlock, MessageId, ModelRef, Role, StopReason, Timestamp, TurnState};
     use trama_db::{ImportedAddition, ImportedSegment, ImportedThread, ImportedTurn};
@@ -684,7 +687,7 @@ fn imported_with_comment(env: &Env, checkout: trama_core::CheckoutId) -> ThreadI
             turn(
                 vec![
                     segment("u1", Role::User, "How does the parser work?", 1_000),
-                    segment("a1", Role::Assistant, "x x", 1_001),
+                    segment("a1", Role::Assistant, IMPORTED_ANSWER, 1_001),
                 ],
                 1_000,
             ),
@@ -698,9 +701,9 @@ fn imported_with_comment(env: &Env, checkout: trama_core::CheckoutId) -> ThreadI
             group: CommentGroup {
                 id: None,
                 message: MessageId::new(),
-                offset: 2,
-                before: "x ".to_owned(),
-                quote: "x".to_owned(),
+                offset: IMPORTED_OFFSET,
+                before: String::new(),
+                quote: IMPORTED_QUOTE.to_owned(),
                 after: String::new(),
                 comments: vec![CommentEntry::new(PERSON, "Why one?")],
             },
@@ -719,7 +722,7 @@ fn imported_with_comment(env: &Env, checkout: trama_core::CheckoutId) -> ThreadI
 }
 
 #[gpui::test]
-fn an_imported_comment_goes_to_the_second_occurrence_of_its_excerpt(cx: &mut TestAppContext) {
+fn an_imported_comment_selects_the_second_overlapping_quote(cx: &mut TestAppContext) {
     let env = Env::new();
     env.server.reply(answer(ANSWER));
     let local = env.answered("How does the parser work?");
@@ -731,14 +734,17 @@ fn an_imported_comment_goes_to_the_second_occurrence_of_its_excerpt(cx: &mut Tes
     let view = open_thread(&window, thread, cx);
 
     until(cx, |cx| {
-        shows(cx, format!("comment-card-{answer_message}-2"))
+        shows(
+            cx,
+            format!("comment-card-{answer_message}-{IMPORTED_OFFSET}"),
+        )
     });
     assert!(document(&view, cx).contains("1 comment"));
-    let second = document(&view, cx).find("x x").unwrap() + 2;
+    let second = document(&view, cx).find(IMPORTED_ANSWER).unwrap() + IMPORTED_OFFSET;
     selected(&view, "1 comment", cx);
     cx.simulate_keystrokes("alt-enter");
     let range = view.read_with(cx, ThreadView::selected_range);
-    assert_eq!(range, second..second + 1);
+    assert_eq!(range, second..second + IMPORTED_QUOTE.len());
 }
 
 /// The checkout the thread works in.

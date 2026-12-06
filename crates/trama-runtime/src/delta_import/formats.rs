@@ -203,19 +203,29 @@ impl ThreadData {
     /// person's message delivered.
     #[must_use]
     pub fn with_show(mut self, show: &ShowFull) -> Self {
+        self.delivered_comments.clear();
+        if show.buffer != self.buffer {
+            return self;
+        }
+        let messages: BTreeMap<_, _> = show
+            .messages
+            .iter()
+            .filter(|message| message.role == "user")
+            .map(|message| (message.number, message))
+            .collect();
         self.delivered_comments = show
             .comments
             .iter()
             .filter_map(|shown| {
-                let message = show
-                    .messages
-                    .iter()
-                    .find(|message| Some(message.number) == shown.message)?;
+                let message = messages.get(&shown.message?)?;
                 let start = usize::try_from(message.start_byte?).ok()?;
                 let end = usize::try_from(message.end_byte?).ok()?;
+                self.buffer.get(start..end)?;
                 Some((start..end, shown.comments.clone()?))
             })
             .collect();
+        self.delivered_comments
+            .sort_by_key(|(range, _)| range.start);
         self
     }
 

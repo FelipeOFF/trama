@@ -167,7 +167,6 @@ pub(super) fn additions(
             None => result.left_out.unreadable += 1,
         }
     }
-    let quotes = delivered_quotes(data, &comments);
     let mut chains: Vec<Vec<DeltaComment>> = Vec::new();
     let mut by_target: BTreeMap<String, usize> = BTreeMap::new();
     for comment in comments {
@@ -177,7 +176,7 @@ pub(super) fn additions(
         });
         chains[index].push(comment);
     }
-    for mut chain in chains {
+    for chain in &mut chains {
         let original = chain.len();
         chain.retain(|comment| {
             comment.agent
@@ -188,7 +187,14 @@ pub(super) fn additions(
         });
         result.left_out.undelivered += original - chain.len();
         chain.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
-        match chain_groups(data, spans, &chain, &quotes) {
+    }
+    let quotes = delivered_quotes(data, &chains);
+    for (chain, quotes) in chains.iter().zip(&quotes) {
+        if chain.iter().all(|comment| comment.agent) {
+            result.left_out.undelivered += chain.len();
+            continue;
+        }
+        match chain_groups(data, spans, chain, quotes) {
             Ok(groups) => {
                 let entered: usize = groups.iter().map(|(_, count)| count).sum();
                 // Without a person's comment delivered, the agent's replies never reached it.
@@ -210,15 +216,8 @@ fn chain_groups(
     data: &ThreadData,
     spans: &[Span],
     chain: &[DeltaComment],
-    quotes: &BTreeMap<String, DeliveredQuote>,
+    quotes: &[DeliveredQuote],
 ) -> Result<Vec<(ImportedAddition, usize)>, Unplaced> {
-    let Passage {
-        span,
-        quote,
-        text,
-        offset,
-    } = passage(data, spans, chain, quotes)?;
-    let (before, after) = surrounding(&text, offset..offset + quote.len());
     // The person's comments by the message that delivered them, in the order of the transcript.
     let mut delivered: BTreeMap<usize, (&Span, usize)> = BTreeMap::new();
     for (index, comment) in chain.iter().enumerate() {
@@ -231,6 +230,14 @@ fn chain_groups(
         let last = delivered.entry(span.start).or_insert((span, index));
         last.1 = last.1.max(index);
     }
+    let (&first_delivery, _) = delivered.first_key_value().ok_or(Unplaced::Unresolved)?;
+    let Passage {
+        span,
+        quote,
+        text,
+        offset,
+    } = passage(data, spans, chain, quotes, first_delivery)?;
+    let (before, after) = surrounding(text, offset..offset + quote.len());
     let count = delivered.len();
     let mut included = 0;
     let mut groups = Vec::with_capacity(count);
@@ -273,40 +280,33 @@ fn chain_groups(
 struct Passage<'a> {
     span: &'a Span,
     quote: &'a str,
-    text: String,
+    text: &'a str,
     offset: usize,
 }
 
 /// O trecho da cadeia: o das âncoras do alvo, quando elas se resolvem, ou o `<quote>` que a
-/// mensagem da pessoa entregou com o primeiro comentário dela.
+/// mensagem da pessoa entregou com um comentário da cadeia.
 ///
 /// O alvo do Delta é um fragmento do CRDT. Quando nenhuma âncora resolvida alcança a inserção
 /// dele, como nas threads do Claude Agent, o trecho é a última ocorrência do `<context>` no
-/// `buffer` antes da mensagem que entregou, num texto importado e fora das respostas do agente: o
-/// comentário só pode ser sobre um texto que já existia quando foi entregue.
+/// `buffer` antes da primeira entrega da cadeia e da mensagem que forneceu a citação, num texto
+/// importado e fora das respostas do agente.
 fn passage<'a>(
     data: &'a ThreadData,
     spans: &'a [Span],
     chain: &[DeltaComment],
-    quotes: &BTreeMap<String, DeliveredQuote>,
+    quotes: &[DeliveredQuote],
+    first_delivery: usize,
 ) -> Result<Passage<'a>, Unplaced> {
     if let Some((from, to)) = chain.first().and_then(|comment| comment.target_range) {
         return landing(data, spans, from, to);
     }
-    let delivered = chain
-        .iter()
-        .find_map(|comment| quotes.get(&comment.id))
-        .filter(|delivered| !delivered.quote.is_empty())
-        .ok_or(Unplaced::Unresolved)?;
-    let context = format!("{}{}{}", delivered.before, delivered.quote, delivered.after);
-    let earlier = data
-        .buffer
-        .get(..delivered.message_start)
-        .ok_or(Unplaced::Unresolved)?;
     let mut why = Unplaced::Unresolved;
-    for (at, _) in earlier.rmatch_indices(&context) {
-        let from = at + delivered.before.len();
-        match landing(data, spans, from, from + delivered.quote.len()) {
+    for delivered in quotes
+        .iter()
+        .filter(|delivered| !delivered.text.quote.is_empty())
+    {
+        match quoted_passage(data, spans, delivered, first_delivery) {
             Ok(passage) => return Ok(passage),
             Err(Unplaced::InReply) => why = Unplaced::InReply,
             Err(Unplaced::Unresolved) => {}
@@ -315,9 +315,43 @@ fn passage<'a>(
     Err(why)
 }
 
+fn quoted_passage<'a>(
+    data: &'a ThreadData,
+    spans: &'a [Span],
+    delivered: &DeliveredQuote,
+    first_delivery: usize,
+) -> Result<Passage<'a>, Unplaced> {
+    let QuoteText {
+        before,
+        quote,
+        after,
+    } = &delivered.text;
+    let context = format!("{before}{quote}{after}");
+    let (last, _) = context
+        .char_indices()
+        .next_back()
+        .ok_or(Unplaced::Unresolved)?;
+    let mut earlier = data
+        .buffer
+        .get(..first_delivery.min(delivered.message_start))
+        .ok_or(Unplaced::Unresolved)?;
+    let mut why = Unplaced::Unresolved;
+    while let Some(at) = earlier.rfind(&context) {
+        let from = at + before.len();
+        match landing(data, spans, from, from + quote.len()) {
+            Ok(passage) => return Ok(passage),
+            Err(Unplaced::InReply) => why = Unplaced::InReply,
+            Err(Unplaced::Unresolved) => {}
+        }
+        // Drop the last character of this occurrence and keep overlapping candidates.
+        earlier = &earlier[..at + last];
+    }
+    Err(why)
+}
+
 /// Por que o trecho de uma cadeia não entra.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Unplaced {
+pub(super) enum Unplaced {
     /// O trecho não está num texto importado, ou a cadeia não diz qual é.
     Unresolved,
     /// O trecho fica no texto de uma resposta do agente a um comentário.
@@ -337,145 +371,229 @@ fn landing<'a>(
         .get(from..to)
         .filter(|quote| !quote.is_empty())
         .ok_or(Unplaced::Unresolved)?;
-    let span = spans
-        .iter()
-        .find(|span| span.holds(from, to))
+    let index = spans.partition_point(|span| span.start <= from);
+    let span = spans[..index]
+        .last()
+        .filter(|span| span.holds(from, to))
         .ok_or(Unplaced::Unresolved)?;
-    // Inside a segment, only the markup of the agent's replies has no place in the text.
-    let (text, offset) = span
-        .comment_text(from - span.start, quote.len())
-        .ok_or(Unplaced::InReply)?;
+    let (text, offset) = span.comment_text(from - span.start, quote.len())?;
     Ok(Passage {
         span,
         quote,
-        text: text.into_owned(),
+        text,
         offset,
     })
 }
 
-/// A citação que uma mensagem da pessoa entregou com um comentário: o `<quote>`, o texto em
-/// volta dele no `<context>`, sem as marcas de corte, e onde a mensagem começa no `buffer`.
-#[derive(Debug)]
-struct DeliveredQuote {
+/// A citação e a parte contígua do contexto que o Delta entregou com ela.
+struct QuoteText {
     before: String,
     quote: String,
     after: String,
+}
+
+enum ParsedQuote {
+    Complete(QuoteText),
+    Truncated,
+}
+
+struct DeliveredQuote {
+    text: QuoteText,
     message_start: usize,
 }
 
-/// A citação entregue com cada comentário da pessoa, pelo id.
-///
-/// Cada mensagem traz um bloco `<comments>` por cadeia, na ordem em que os comentários foram
-/// feitos. Um bloco é de um comentário entregue pela mensagem cujo texto está num `<comment>`
-/// dele; entre comentários de texto igual, vale a ordem.
-fn delivered_quotes(
-    data: &ThreadData,
-    comments: &[DeltaComment],
-) -> BTreeMap<String, DeliveredQuote> {
-    let mut quotes = BTreeMap::new();
+/// As citações entregues de cada cadeia, na ordem das mensagens da pessoa.
+fn delivered_quotes(data: &ThreadData, chains: &[Vec<DeltaComment>]) -> Vec<Vec<DeliveredQuote>> {
+    let mut by_delivery = BTreeMap::<usize, Vec<(usize, &DeltaComment)>>::new();
+    for (index, chain) in chains.iter().enumerate() {
+        for comment in chain.iter().filter(|comment| !comment.agent) {
+            if let Some(at) = comment.delivered_at {
+                by_delivery.entry(at).or_default().push((index, comment));
+            }
+        }
+    }
+
+    let mut quotes: Vec<Vec<DeliveredQuote>> = (0..chains.len()).map(|_| Vec::new()).collect();
     for (message, text) in &data.delivered_comments {
-        let mut delivered: Vec<&DeltaComment> = comments
-            .iter()
-            .filter(|comment| {
-                !comment.agent
-                    && comment
-                        .delivered_at
-                        .is_some_and(|at| at == message.start || message.contains(&at))
-            })
+        let mut delivered: Vec<_> = by_delivery
+            .range(message.start..message.end.max(message.start + 1))
+            .flat_map(|(_, comments)| comments.iter().copied())
             .collect();
-        delivered.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
+        delivered.sort_by(|(_, a), (_, b)| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
         for block in delivered_blocks(text) {
-            let Some(index) = delivered
-                .iter()
-                .position(|comment| block.comments.contains(&comment.text))
-            else {
+            let Some(chain) = block.chain(&delivered, chains) else {
                 continue;
             };
-            let comment = delivered.remove(index);
-            quotes.insert(
-                comment.id.clone(),
-                DeliveredQuote {
-                    before: block.before,
-                    quote: block.quote,
-                    after: block.after,
+            delivered.retain(|(index, _)| *index != chain);
+            if let ParsedQuote::Complete(text) = block.quote {
+                quotes[chain].push(DeliveredQuote {
+                    text,
                     message_start: message.start,
-                },
-            );
+                });
+            }
         }
     }
     quotes
 }
 
-/// Um bloco `<comments>` entregue: o texto em volta da citação, a citação e o texto de cada
-/// `<comment>`.
 struct DeliveredBlock {
-    before: String,
-    quote: String,
-    after: String,
+    quote: ParsedQuote,
     comments: Vec<String>,
 }
 
-const OMITTED_CONTEXT: &str = "<omitted-context ";
-
-/// Os blocos `<comments>` do texto que o Delta entregou ao agente, como o prompt dele descreve:
-/// `<context>` com o `<quote>` dentro, e um `<comment from="…">` por comentário.
-fn delivered_blocks(text: &str) -> Vec<DeliveredBlock> {
+fn delivered_blocks(text: &str) -> impl Iterator<Item = DeliveredBlock> + '_ {
+    const OPEN: &str = "<comments>";
+    const CLOSE: &str = "</comments>";
+    let mut open = Vec::new();
     let mut blocks = Vec::new();
-    let mut rest = text;
-    while let Some((_, body)) = rest.split_once("<comments>") {
-        let Some((body, next)) = body.split_once("</comments>") else {
-            break;
-        };
-        rest = next;
-        let Some((_, context)) = body.split_once("<context>") else {
-            continue;
-        };
-        let Some((context, mut items)) = context.split_once("</context>") else {
-            continue;
-        };
-        let Some((before, quoted)) = context.split_once("<quote>") else {
-            continue;
-        };
-        let Some((quote, after)) = quoted.split_once("</quote>") else {
-            continue;
-        };
-        let mut comments = Vec::new();
-        while let Some((_, item)) = items.split_once("<comment ") {
-            let Some((_, item)) = item.split_once('>') else {
-                break;
-            };
-            let Some((comment, next)) = item.split_once("</comment>") else {
-                break;
-            };
-            comments.push(unescape(comment));
-            items = next;
+    for (at, _) in text.match_indices('<') {
+        if text[at..].starts_with(OPEN) {
+            open.push((at + OPEN.len(), blocks.len()));
+        } else if text[at..].starts_with(CLOSE)
+            && let Some((start, first_child)) = open.pop()
+        {
+            // A closed parent makes its nested blocks invalid. Children of an unclosed
+            // parent can still be later independent blocks after a missing closing tag.
+            blocks.truncate(first_child);
+            blocks.push(start..at);
         }
-        // An `<omitted-context …/>` stands for text cut from the context; what is left of the
-        // context on each side is next to the quote.
-        let before = before
-            .rsplit_once(OMITTED_CONTEXT)
-            .map_or(before, |(_, kept)| {
-                kept.split_once("/>").map_or(kept, |(_, kept)| kept)
-            });
-        let after = after
-            .split_once(OMITTED_CONTEXT)
-            .map_or(after, |(kept, _)| kept);
-        blocks.push(DeliveredBlock {
-            before: unescape(before),
-            quote: unescape(quote),
-            after: unescape(after),
-            comments,
-        });
     }
     blocks
+        .into_iter()
+        .filter_map(|range| DeliveredBlock::parse(&text[range]))
 }
 
-/// O texto de um elemento entregue, sem o escape do XML.
-fn unescape(text: &str) -> String {
-    text.replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&amp;", "&")
+impl DeliveredBlock {
+    fn parse(body: &str) -> Option<Self> {
+        let context = body.trim_start().strip_prefix("<context>")?;
+        let (context, mut items) = context.split_once("</context>")?;
+        let quote = parse_context(context)?;
+        let mut comments = Vec::new();
+        while !items.trim_start().is_empty() {
+            let (text, rest) = parse_delivered_comment(items.trim_start())?;
+            comments.push(text);
+            items = rest;
+        }
+        (!comments.is_empty()).then_some(Self { quote, comments })
+    }
+
+    fn chain(
+        &self,
+        delivered: &[(usize, &DeltaComment)],
+        chains: &[Vec<DeltaComment>],
+    ) -> Option<usize> {
+        // Re-delivery can include earlier comments and replies. Use the other matching
+        // texts in the chain to distinguish it from an unrelated comment with the same text.
+        delivered
+            .iter()
+            .rev()
+            .filter(|(_, comment)| self.comments.iter().any(|text| text == comment.text.trim()))
+            .max_by_key(|(index, _)| self.matched_entries(&chains[*index]))
+            .map(|(index, _)| *index)
+    }
+
+    fn matched_entries(&self, mut chain: &[DeltaComment]) -> usize {
+        let mut count = 0;
+        for text in &self.comments {
+            if let Some(index) = chain.iter().position(|comment| text == comment.text.trim()) {
+                count += 1;
+                chain = &chain[index + 1..];
+            }
+        }
+        count
+    }
+}
+
+const OMITTED_CONTEXT: &str = "<omitted-context bytes=\"";
+
+fn parse_context(context: &str) -> Option<ParsedQuote> {
+    let (before, context) = context.split_once("<quote>")?;
+    let (quote, after) = context.split_once("</quote>")?;
+    let before = match before.strip_prefix(OMITTED_CONTEXT) {
+        Some(marker) => after_omission(marker)?,
+        None => before,
+    };
+    let after = match after.split_once(OMITTED_CONTEXT) {
+        Some((after, marker)) if after_omission(marker)?.is_empty() => after,
+        Some(_) => return None,
+        None => after,
+    };
+    let before = unescape(before)?;
+    let after = unescape(after)?;
+    parse_quote(before, quote, after)
+}
+
+/// Um trecho omitido continua identificando o bloco, mas não fornece uma citação inteira.
+fn parse_quote(before: String, quote: &str, after: String) -> Option<ParsedQuote> {
+    const OMITTED: &str = "<omitted bytes=\"";
+    let Some((first, rest)) = quote.split_once(OMITTED) else {
+        return Some(ParsedQuote::Complete(QuoteText {
+            before,
+            quote: unescape(quote)?,
+            after,
+        }));
+    };
+    unescape(first)?;
+    for part in rest.split(OMITTED) {
+        unescape(after_omission(part)?)?;
+    }
+    Some(ParsedQuote::Truncated)
+}
+
+fn after_omission(marker: &str) -> Option<&str> {
+    let (bytes, close) = marker.split_once('"')?;
+    bytes.parse::<usize>().ok()?;
+    close.trim_start().strip_prefix("/>")
+}
+
+fn parse_delivered_comment(text: &str) -> Option<(String, &str)> {
+    let attribute = text
+        .strip_prefix("<comment ")?
+        .trim_start()
+        .strip_prefix("from=")?;
+    let (author, body) = if let Some(attribute) = attribute.strip_prefix('"') {
+        attribute.split_once('"')?
+    } else {
+        attribute.strip_prefix('\'')?.split_once('\'')?
+    };
+    unescape(author)?;
+    let (body, rest) = body
+        .trim_start()
+        .strip_prefix('>')?
+        .split_once("</comment>")?;
+    Some((unescape(body)?, rest))
+}
+
+fn unescape(mut text: &str) -> Option<String> {
+    if text.contains('<') {
+        return None;
+    }
+    let mut decoded = String::with_capacity(text.len());
+    while let Some((prefix, entity)) = text.split_once('&') {
+        let (entity, rest) = entity.split_once(';')?;
+        let value = match entity {
+            "lt" => '<',
+            "gt" => '>',
+            "quot" => '"',
+            "apos" => '\'',
+            "amp" => '&',
+            _ => numeric_entity(entity)?,
+        };
+        decoded.push_str(prefix);
+        decoded.push(value);
+        text = rest;
+    }
+    decoded.push_str(text);
+    Some(decoded)
+}
+
+fn numeric_entity(entity: &str) -> Option<char> {
+    let value = if let Some(hex) = entity.strip_prefix("#x") {
+        u32::from_str_radix(hex, 16).ok()?
+    } else {
+        entity.strip_prefix('#')?.parse().ok()?
+    };
+    char::from_u32(value)
 }
 
 /// A mensagem da pessoa que contém a âncora da entrega.
@@ -520,10 +638,10 @@ fn parse(
         .to_owned();
     let target = value.get("target")?;
     let target_range = (|| {
-        let len = data.buffer.len();
-        let from = data.anchors.resolve(target.get("start")?, len)?;
-        let to = data.anchors.resolve(target.get("end")?, len)?;
-        (from < to).then_some((from, to))
+        let buffer = &data.buffer;
+        let from = data.anchors.resolve(target.get("start")?, buffer.len())?;
+        let to = data.anchors.resolve(target.get("end")?, buffer.len())?;
+        (!buffer.get(from..to)?.is_empty()).then_some((from, to))
     })();
     let creator = value.get("creator");
     let agent = names.agent_replies.contains(&id)
