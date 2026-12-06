@@ -13,8 +13,8 @@ use trama_core::external::{ExternalBlock, ExternalContent, MessageKind};
 use trama_core::{ContentBlock, ModelRef, Role, StopReason, Timestamp, TurnState};
 use trama_runtime::delta_import::formats::ThreadData;
 use trama_runtime::delta_import::{
-    CliOutput, DeltaImportError, ImportReport, ImportStatus, Outcome, Report, SkipReason, Skipped,
-    TAG, Target, convert, export, import,
+    CliOutput, CommentsLeft, DeltaImportError, ImportReport, ImportStatus, Outcome, Report,
+    SkipReason, Skipped, TAG, Target, convert, export, import,
 };
 use trama_runtime::{CancellationToken, ModelSource};
 
@@ -416,7 +416,13 @@ async fn the_import_writes_the_delta_and_acp_threads_and_skips_the_empty_one() {
         entry.left_out.segments,
         BTreeMap::from([("Notice".to_owned(), 1)])
     );
-    assert_eq!(entry.left_out.comments, 2);
+    assert_eq!(
+        entry.left_out.comments,
+        CommentsLeft {
+            unreadable: 2,
+            ..CommentsLeft::default()
+        }
+    );
     let totals = report.totals();
     assert_eq!(
         (

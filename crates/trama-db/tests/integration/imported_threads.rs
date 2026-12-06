@@ -698,3 +698,166 @@ fn a_comment_targets_the_occurrence_in_the_later_suffix_of_a_segment() {
     assert_eq!(comments.groups[0].message, target.id);
     assert_eq!(comments.groups[0].offset, " e ".len());
 }
+
+/// Imports a thread with one turn of one person's message and returns its id in the Trama.
+fn imported(env: &mut common::Env, id: &str) -> trama_core::ThreadId {
+    let turns = vec![turn(
+        vec![segment(&format!("{id}-u"), Role::User, "Oi", 0)],
+        0,
+    )];
+    let thread = delta_thread(env, id, turns);
+    env.db.import_thread(&thread).unwrap().thread()
+}
+
+#[test]
+fn an_imported_child_hangs_below_its_parent_once_as_a_subagent_or_a_fork() {
+    use trama_db::{ImportedLink, LinkOutcome, LinkRefusal};
+    let mut env = env();
+    let parent = imported(&mut env, "th-mae");
+    let child = imported(&mut env, "th-filha");
+    let fork = imported(&mut env, "th-fork");
+    let subagent = ImportedLink::Subagent {
+        profile: "worker".to_owned(),
+    };
+
+    let linked = env
+        .db
+        .link_imported_thread(child, parent, &subagent)
+        .unwrap();
+    let forked = env
+        .db
+        .link_imported_thread(fork, parent, &ImportedLink::Fork)
+        .unwrap();
+
+    assert_eq!((linked, forked), (LinkOutcome::Linked, LinkOutcome::Linked));
+    let native = env.db.native_child(child).unwrap().unwrap();
+    assert_eq!(
+        (native.parent, native.profile.as_str(), native.shared),
+        (parent, "worker", true)
+    );
+    assert_eq!(
+        env.db.fork_origin(fork).unwrap(),
+        Some((parent, ForkKind::Plain))
+    );
+    assert_eq!(
+        env.db
+            .link_imported_thread(child, parent, &subagent)
+            .unwrap(),
+        LinkOutcome::Unchanged
+    );
+    assert_eq!(
+        env.db
+            .link_imported_thread(fork, parent, &ImportedLink::Fork)
+            .unwrap(),
+        LinkOutcome::Unchanged
+    );
+    assert_eq!(
+        env.db
+            .link_imported_thread(child, parent, &ImportedLink::Fork)
+            .unwrap(),
+        LinkOutcome::Refused(LinkRefusal::OtherParent),
+        "a subagent does not also become a fork"
+    );
+    assert_eq!(
+        env.db.link_imported_thread(child, fork, &subagent).unwrap(),
+        LinkOutcome::Refused(LinkRefusal::OtherParent)
+    );
+    assert_eq!(
+        env.db
+            .link_imported_thread(parent, parent, &subagent)
+            .unwrap(),
+        LinkOutcome::Refused(LinkRefusal::Cycle)
+    );
+    assert_eq!(
+        env.db
+            .link_imported_thread(parent, child, &ImportedLink::Fork)
+            .unwrap(),
+        LinkOutcome::Refused(LinkRefusal::Cycle),
+        "the parent cannot hang below its own child"
+    );
+    let subagents = env.db.native_subagents(parent).unwrap();
+    assert_eq!(subagents.len(), 1);
+    assert_eq!(subagents[0].thread, child);
+    assert!(!subagents[0].queued);
+}
+
+#[test]
+fn a_new_segment_before_the_known_ones_of_a_turn_goes_before_its_messages() {
+    let mut env = env();
+    let answer = || {
+        vec![
+            segment("a1", Role::Assistant, "Resposta", 1),
+            segment("a2", Role::Assistant, "Mais", 2),
+        ]
+    };
+    let first = env
+        .db
+        .import_thread(&delta_thread(&env, "th-root", vec![turn(answer(), 0)]))
+        .unwrap();
+    let mut segments = vec![segment("r1", Role::User, "Relatório", 0)];
+    segments.extend(answer());
+    segments.push(segment("a3", Role::Assistant, "Fim", 3));
+
+    let outcome = env
+        .db
+        .import_thread(&delta_thread(&env, "th-root", vec![turn(segments, 0)]))
+        .unwrap();
+
+    assert!(matches!(outcome, ImportOutcome::Updated(_)), "{outcome:?}");
+    let transcript = env.db.load_transcript(first.thread()).unwrap();
+    assert_eq!(transcript.turns.len(), 1);
+    let messages: Vec<(u32, Role, Vec<ContentBlock>)> = transcript.turns[0]
+        .messages
+        .iter()
+        .map(|message| (message.seq, message.role, message.content.clone()))
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            (0, Role::User, text("Relatório")),
+            (1, Role::Assistant, text("Resposta")),
+            (2, Role::Assistant, text("Mais")),
+            (3, Role::Assistant, text("Fim")),
+        ]
+    );
+}
+
+#[test]
+fn a_tool_call_addition_rewrites_the_card_once() {
+    use trama_core::external::{ExternalBlock, ExternalToolCall};
+    let mut env = env();
+    let card = |output: &str| {
+        let mut call = ExternalToolCall::new("call-1");
+        call.name = Some("spawn_subagent".to_owned());
+        call.raw_output = Some(serde_json::Value::String(output.to_owned()));
+        vec![ContentBlock::External(ExternalBlock::ToolCall(call))]
+    };
+    let tool = ImportedSegment {
+        content: card("delta"),
+        ..segment("t1", Role::Assistant, "", 1)
+    };
+    let addition = |id: &str| ImportedAddition::ToolCall {
+        key: format!("t1#{id}"),
+        segment: "t1".to_owned(),
+        tool_call_id: id.to_owned(),
+        name: Some("spawn_subthread".to_owned()),
+        raw_output: serde_json::Value::String("trama".to_owned()),
+    };
+    let mut thread = delta_thread(
+        &env,
+        "th-root",
+        vec![turn(vec![segment("u1", Role::User, "Oi", 0), tool], 0)],
+    );
+    thread.additions = vec![addition("call-1"), addition("call-9")];
+
+    let first = env.db.import_thread(&thread).unwrap();
+    let again = env.db.import_thread(&thread).unwrap();
+
+    assert_eq!(again, ImportOutcome::Unchanged(first.thread()));
+    let transcript = env.db.load_transcript(first.thread()).unwrap();
+    let mut rewritten = card("trama");
+    if let ContentBlock::External(ExternalBlock::ToolCall(call)) = &mut rewritten[0] {
+        call.name = Some("spawn_subthread".to_owned());
+    }
+    assert_eq!(transcript.turns[0].messages[1].content, rewritten);
+}

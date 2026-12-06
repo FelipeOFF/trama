@@ -40,6 +40,7 @@ mod delta_import;
 mod delta_import_acp_threads;
 mod delta_import_images_comments;
 mod delta_import_isolation;
+mod delta_import_links;
 mod delta_import_threads;
 mod edit_message;
 mod edit_tools;

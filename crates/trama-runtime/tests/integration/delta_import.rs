@@ -12,11 +12,11 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use trama_runtime::Settings;
 use trama_runtime::delta_import::formats::{
-    Harness, ListPage, ModelRef, RelatedThreadId, SegmentValue, ShowOutput, Tag, ThreadData,
-    ThreadTree, TimelineId,
+    AgentMessageKind, Harness, ListPage, ModelRef, RelatedThreadId, SegmentValue, ShowOutput, Tag,
+    ThreadData, ThreadTree, TimelineId,
 };
 use trama_runtime::delta_import::{
-    AcpAgent, CliOutput, DATA_DIR_SETTING, DeltaImportError, DeltaImportSettings,
+    AcpAgent, CliOutput, CommentsLeft, DATA_DIR_SETTING, DeltaImportError, DeltaImportSettings,
     EXECUTABLE_SETTING, ImagesLeft, LEFT_OUT, LeftOutOfThread, Outcome, ProcessInfo, Report,
     SANDBOX_PROFILE, SkipReason, ThreadPreview, TramaAgent, export, open_on, processes_from_file,
     running_processes, serving,
@@ -159,7 +159,13 @@ fn thread_data_reads_the_structured_thread_ids_from_the_spike() {
     let SegmentValue::AgentMessage(message) = &data.messages[0].value else {
         panic!("o primeiro segmento não é mensagem de agente");
     };
-    assert_eq!(message.kind, Some(Tag("Completion".to_owned())));
+    assert_eq!(
+        message.kind,
+        Some(AgentMessageKind {
+            name: "Completion".to_owned(),
+            status: None,
+        })
+    );
     assert_eq!(message.sender_thread_id, expected("history-2"));
     let SegmentValue::SessionMessage(session) = &data.messages[1].value else {
         panic!("o segundo segmento não é mensagem de sessão");
@@ -320,11 +326,6 @@ fn child_preview() -> ThreadPreview {
         }),
         parent: Some("th-root".to_owned()),
         agent_spawned: true,
-        left_out: LeftOutOfThread {
-            parent: Some("th-root".to_owned()),
-            agent_spawned: true,
-            ..LeftOutOfThread::default()
-        },
         segments: [("AssistantTurn", 1), ("ToolUse", 1), ("User", 1)]
             .into_iter()
             .map(|(name, count)| (name.to_owned(), count))
@@ -366,7 +367,10 @@ fn the_report_says_what_enters_and_what_stays_out_with_the_reason() {
                 missing: 2,
                 ..ImagesLeft::default()
             },
-            comments: 1,
+            comments: CommentsLeft {
+                unreadable: 1,
+                ..CommentsLeft::default()
+            },
             ..LeftOutOfThread::default()
         },
         segments: [
@@ -382,10 +386,6 @@ fn the_report_says_what_enters_and_what_stays_out_with_the_reason() {
     };
     let fork = ThreadPreview {
         parent: Some("th-root".to_owned()),
-        left_out: LeftOutOfThread {
-            parent: Some("th-root".to_owned()),
-            ..LeftOutOfThread::default()
-        },
         segments: std::iter::once(("User".to_owned(), 1)).collect(),
         ..preview(1, Harness::Delta)
     };
@@ -481,11 +481,15 @@ fn the_json_report_has_one_line_per_thread_and_one_with_the_totals() {
             "images": 0, "comments": 0, "parent": null, "agent_spawned": false,
             "left_out": {
                 "segments": {},
+                "segment_reasons": {},
                 "images": {
                     "total": 2, "missing": 2, "unsupported": 0, "outside_user_message": {},
                     "unreferenced": 0, "unwritten": 0
                 },
-                "comments": 1, "parent": null, "agent_spawned": false
+                "comments": {
+                    "total": 1, "file": 0, "unresolved": 0, "undelivered": 0, "unreadable": 1
+                },
+                "unlinked": null
             },
             "segments": {"AssistantTurn": 1, "Thinking": 1, "ToolUse": 1, "User": 1},
             "acp": null

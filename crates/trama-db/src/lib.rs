@@ -23,6 +23,7 @@ mod foreign_blobs;
 mod fork;
 mod git;
 mod highlights;
+mod import_links;
 mod imports;
 mod inbox;
 mod isolation;
@@ -82,6 +83,7 @@ pub use external_edits::{
 };
 pub use foreign_blobs::read_delta_blobs;
 pub use fork::{ChildKind, ForkKind, remap_comment_targets};
+pub use import_links::{ImportedLink, LinkOutcome, LinkRefusal};
 pub use imports::{
     ACP_SESSION_NOTICE_KEY, ImportOutcome, Imported, ImportedAddition, ImportedSegment,
     ImportedThread, ImportedTurn,

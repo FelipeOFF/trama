@@ -15,7 +15,8 @@
 //! O CLI do Delta fica atrás do [`DeltaCli`], que os testes trocam por um falso. A gravação no
 //! Trama (#192) converte cada thread ([`convert`]) e a grava pelo runtime ([`import()`]), com o
 //! relatório dela ([`ImportReport`]). Uma thread de agente ACP (#194) continua no agente do Trama
-//! equivalente, numa sessão nova, ou entra somente leitura ([`agents`]).
+//! equivalente, numa sessão nova, ou entra somente leitura ([`agents`]). As filhas se ligam às
+//! mães como subagentes nativos ou forks (#195, [`links`]).
 
 pub mod agents;
 mod anchors;
@@ -24,6 +25,7 @@ pub mod convert;
 mod copy;
 pub mod formats;
 mod import;
+pub mod links;
 mod processes;
 mod report;
 mod sandbox;
@@ -32,12 +34,14 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 pub use agents::{AcpAgent, AgentMap, NOTICE_KEY, TramaAgent};
+pub use comments::CommentsLeft;
 pub use convert::ImagesLeft;
 pub use copy::{ACCOUNT_FILES, DATABASE, ROOT_FILES, StagedCopy};
 pub use import::{
-    Context, ImportEntry, ImportReport, ImportStatus, ImportTotals, LeftOutOfThread, Planned,
-    SOURCE, Skipped, TAG, TAG_COLOR, Target, import, plan,
+    Context, ImportEntry, ImportReport, ImportStatus, ImportTotals, LeftOutOfThread, Linked,
+    Planned, SOURCE, Skipped, TAG, TAG_COLOR, Target, Unlinked, import, plan,
 };
+pub use links::{Family, Parent, Relatives};
 pub use processes::{ProcessInfo, open_on, running_processes, serving};
 pub use report::{
     Export, ExportedThread, LEFT_OUT, LeftOut, Outcome, Report, ReportEntry, SkipReason,

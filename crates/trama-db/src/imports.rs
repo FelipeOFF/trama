@@ -81,20 +81,35 @@ pub enum ImportedAddition {
         /// The comments of the other app that enter with the group for the first time.
         comments: usize,
     },
+    /// A new name and output for the card of a tool call of an assistant segment, such as the
+    /// call that started a subagent, whose output names the subagent's thread in the Trama once
+    /// it is imported (#195).
+    ToolCall {
+        key: String,
+        /// The assistant segment whose message holds the card.
+        segment: String,
+        tool_call_id: String,
+        name: Option<String>,
+        raw_output: serde_json::Value,
+    },
 }
 
 impl ImportedAddition {
     /// The stable key.
     pub fn key(&self) -> &str {
         match self {
-            Self::Image { key, .. } | Self::Comments { key, .. } => key,
+            Self::Image { key, .. } | Self::Comments { key, .. } | Self::ToolCall { key, .. } => {
+                key
+            }
         }
     }
 
     /// The segment whose message receives it.
     fn segment(&self) -> &str {
         match self {
-            Self::Image { segment, .. } | Self::Comments { segment, .. } => segment,
+            Self::Image { segment, .. }
+            | Self::Comments { segment, .. }
+            | Self::ToolCall { segment, .. } => segment,
         }
     }
 }
@@ -433,12 +448,18 @@ fn import_additions(
             continue;
         }
         let already_added = known.contains_key(addition.key());
-        if already_added && matches!(addition, ImportedAddition::Image { .. }) {
+        if already_added
+            && matches!(
+                addition,
+                ImportedAddition::Image { .. } | ImportedAddition::ToolCall { .. }
+            )
+        {
             continue;
         }
         match writer.add(addition, already_added)? {
             Some(Added::Image) => imported.images += 1,
             Some(Added::Comments(count)) => imported.comments += count,
+            Some(Added::ToolCall) => {}
             None => continue,
         }
         changed = true;
@@ -623,7 +644,19 @@ fn import_turn(
         }
         None => (insert_turn(tx, thread, turn, now, next_turn)?, true),
     };
-    store_segments(tx, thread, target, &fresh)?;
+    // The new segments before the first known one, such as a subagent's report that opened a
+    // turn imported before it (#195), go before the turn's messages.
+    let leading = if created {
+        0
+    } else {
+        turn.segments
+            .iter()
+            .position(|segment| known.contains_key(&segment.key))
+            .unwrap_or(0)
+    };
+    let (before, after) = fresh.split_at(leading);
+    store_segments(tx, thread, target, before, true)?;
+    store_segments(tx, thread, target, after, false)?;
     Ok(TurnAdded {
         created,
         changed: true,
@@ -636,6 +669,7 @@ fn store_segments(
     thread: ThreadId,
     turn: TurnId,
     fresh: &[SegmentWrite<'_>],
+    at_start: bool,
 ) -> Result<(), DbError> {
     let mut statement = tx.prepare(
         "INSERT INTO imported_segments (thread_id, source_key, turn_id, prose) VALUES (?1, ?2, ?3, ?4)
@@ -651,7 +685,7 @@ fn store_segments(
     }
     let messages = messages(fresh);
     if !messages.is_empty() {
-        insert_turn_messages(
+        let inserted = insert_turn_messages(
             tx,
             thread,
             turn,
@@ -659,6 +693,9 @@ fn store_segments(
                 .iter()
                 .map(|(role, at, blocks)| (*role, blocks.as_slice(), *at)),
         )?;
+        if at_start && let Some(first) = inserted.first() {
+            move_to_start(tx, turn, first.seq, inserted.len())?;
+        }
     }
     if let Some(last_prompt) = messages
         .iter()
@@ -672,6 +709,31 @@ fn store_segments(
             params![thread.as_bytes(), last_prompt.as_millis()],
         )?;
     }
+    Ok(())
+}
+
+/// Moves the `count` messages appended to the turn from `from` on before its other messages:
+/// first every message above the turn's last `seq`, so no two ever share one.
+fn move_to_start(
+    tx: &Transaction<'_>,
+    turn: TurnId,
+    from: u32,
+    count: usize,
+) -> Result<(), DbError> {
+    let count = u32::try_from(count).unwrap_or(u32::MAX);
+    let end = from.saturating_add(count);
+    tx.execute(
+        "UPDATE messages SET seq = seq + ?2 WHERE turn_id = ?1",
+        params![turn.as_bytes(), end],
+    )?;
+    tx.execute(
+        "UPDATE messages SET seq = seq - ?2 - ?3 WHERE turn_id = ?1 AND seq >= ?2 + ?3",
+        params![turn.as_bytes(), end, from],
+    )?;
+    tx.execute(
+        "UPDATE messages SET seq = seq - ?2 + ?3 WHERE turn_id = ?1 AND seq >= ?2",
+        params![turn.as_bytes(), end, count],
+    )?;
     Ok(())
 }
 
@@ -841,6 +903,7 @@ enum Added {
     Image,
     /// The comments of the other app that entered.
     Comments(usize),
+    ToolCall,
 }
 
 struct AdditionWriter<'a, 'conn> {
@@ -873,6 +936,16 @@ impl AdditionWriter<'_, '_> {
         else {
             return Ok(None);
         };
+        if let ImportedAddition::ToolCall {
+            tool_call_id,
+            name,
+            raw_output,
+            ..
+        } = addition
+        {
+            let card = (tool_call_id.as_str(), name.as_deref(), raw_output);
+            return self.rewrite_tool_call(turn, addition.key(), card);
+        }
         let group = self.comment_group(addition)?;
         let tx = self.tx;
         let Some(message) = self.messages(turn, Role::User)?.first_mut() else {
@@ -906,6 +979,43 @@ impl AdditionWriter<'_, '_> {
             )?;
         }
         Ok(Some(added))
+    }
+
+    /// Gives the card of the tool call its new name and output, and keeps the addition's key; `None`
+    /// while the turn has no such card.
+    fn rewrite_tool_call(
+        &mut self,
+        turn: TurnId,
+        key: &str,
+        (id, name, output): (&str, Option<&str>, &serde_json::Value),
+    ) -> Result<Option<Added>, DbError> {
+        let tx = self.tx;
+        let thread = self.thread;
+        for message in self.messages(turn, Role::Assistant)?.iter_mut() {
+            let mut content = message.content.clone();
+            let Some(card) = content.iter_mut().find_map(|block| match block {
+                ContentBlock::External(ExternalBlock::ToolCall(card))
+                    if card.tool_call_id.as_str() == id =>
+                {
+                    Some(card)
+                }
+                _ => None,
+            }) else {
+                continue;
+            };
+            if let Some(name) = name {
+                card.name = Some(name.to_owned());
+            }
+            card.raw_output = Some(output.clone());
+            *message = replace_content(tx, message.clone(), content)?;
+            tx.execute(
+                "INSERT INTO imported_segments (thread_id, source_key, turn_id, prose)
+                 VALUES (?1, ?2, ?3, NULL)",
+                params![thread.as_bytes(), key, turn.as_bytes()],
+            )?;
+            return Ok(Some(Added::ToolCall));
+        }
+        Ok(None)
     }
 
     fn comment_group(

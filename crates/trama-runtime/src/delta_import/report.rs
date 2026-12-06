@@ -8,11 +8,13 @@ use serde_json::{Value, json};
 use trama_core::Timestamp;
 
 use super::agents::{AcpAgent, AgentMap};
+use super::comments::CommentsLeft;
 use super::convert;
 use super::formats::{
-    Harness, ListPage, ListedThread, ModelRef, RelatedThreadId, ShowFull, ShowOutput, ThreadData,
-    ThreadTree,
+    Harness, ListPage, ListedThread, ModelRef, ShowFull, ShowOutput, ThreadData, ThreadTree,
 };
+use super::import::Unlinked;
+use super::links::{Family, Relatives};
 use super::{CliOutput, DeltaCli, DeltaImportError};
 
 /// O erro do Delta para uma thread cujo conteúdo não está no disco.
@@ -156,12 +158,21 @@ impl ThreadContent {
         }
     }
 
-    pub(super) fn comments_left(&self, converted: usize) -> usize {
-        self.data
+    /// Os comentários que ficam de fora: os da conversão, ou, quando o `data` não traz nenhum,
+    /// os que o `show` lista.
+    pub(super) fn comments_left(&self, converted: CommentsLeft) -> CommentsLeft {
+        if self
+            .data
             .comment_set
             .as_ref()
-            .filter(|set| !set.comments.is_empty())
-            .map_or(self.show.comments.len(), |_| converted)
+            .is_some_and(|comments| !comments.comments.is_empty())
+        {
+            return converted;
+        }
+        CommentsLeft {
+            unreadable: self.show.comments.len(),
+            ..CommentsLeft::default()
+        }
     }
 }
 
@@ -358,8 +369,8 @@ impl Report {
 
     /// O relatório das threads lidas, com os agentes ACP que o Trama roda.
     pub fn with_agents(export: &Export, agents: &AgentMap) -> Self {
-        let parents = parents(export);
-        let entries =
+        let family = Family::of(export);
+        let mut entries: Vec<ReportEntry> =
             export
                 .threads
                 .iter()
@@ -369,7 +380,7 @@ impl Report {
                     archived: thread.listed.archived,
                     outcome: match thread.content.as_ref().map_err(Clone::clone).and_then(
                         |content| {
-                            preview(&thread.listed.id, content, &parents, &export.blobs, agents)
+                            preview(&thread.listed.id, content, &family, &export.blobs, agents)
                         },
                     ) {
                         Ok(preview) => Outcome::Import(Box::new(preview)),
@@ -377,6 +388,24 @@ impl Report {
                     },
                 })
                 .collect();
+        let entering: BTreeSet<String> = entries
+            .iter()
+            .filter(|entry| matches!(entry.outcome, Outcome::Import(_)))
+            .map(|entry| entry.id.clone())
+            .collect();
+        for entry in &mut entries {
+            let Outcome::Import(preview) = &mut entry.outcome else {
+                continue;
+            };
+            if let Some(parent) = family.parent(&entry.id)
+                && !entering.contains(&parent.id)
+            {
+                preview.left_out.unlinked = Some(Unlinked {
+                    parent: parent.clone(),
+                    reason: "a mãe não entraria no Trama".to_owned(),
+                });
+            }
+        }
         Self {
             entries,
             images_error: export.images_error.clone(),
@@ -478,56 +507,29 @@ fn entry_json(entry: &ReportEntry) -> Value {
     line
 }
 
-/// A mãe e o `agent_spawned` de cada thread que aparece como filha numa árvore.
-pub(super) fn parents(export: &Export) -> BTreeMap<String, (String, bool)> {
-    export
-        .threads
-        .iter()
-        .filter_map(|thread| thread.content.as_ref().ok())
-        .flat_map(|content| &content.tree)
-        .flat_map(|tree| &tree.threads)
-        .filter_map(|node| {
-            let parent = node.parent_id.clone()?;
-            Some((node.id.clone(), (parent, node.agent_spawned)))
-        })
-        .collect()
-}
-
-/// A mãe da thread `id`, pela árvore ou pelo `parent` do `data`, e se ela é de um subagente.
-pub(super) fn parent_of(
-    id: &str,
-    content: &ThreadContent,
-    parents: &BTreeMap<String, (String, bool)>,
-) -> (Option<String>, bool) {
-    parents
-        .get(id)
-        .cloned()
-        .or_else(|| {
-            let parent = content.data.parent.as_ref()?;
-            let RelatedThreadId::Text(id) = parent.thread_id.as_ref()? else {
-                return None;
-            };
-            Some((id.clone(), parent.agent_spawned))
-        })
-        .map_or((None, false), |(parent, spawned)| (Some(parent), spawned))
-}
-
 /// O que entraria da thread `id`.
 fn preview(
     id: &str,
     content: &ThreadContent,
-    parents: &BTreeMap<String, (String, bool)>,
+    family: &Family,
     blobs: &BTreeMap<String, Vec<u8>>,
     agents: &AgentMap,
 ) -> Result<ThreadPreview, SkipReason> {
-    let converted = convert::thread(&content.data, Timestamp::from_millis(0), blobs);
+    let converted = convert::thread_among(
+        &content.data,
+        Timestamp::from_millis(0),
+        blobs,
+        Relatives::new(family, id, None),
+    );
     if converted.turns.is_empty() {
         return Err(SkipReason::Empty);
     }
-    let mut left_out = super::import::LeftOutOfThread::of(id, content, parents);
-    left_out.images = converted.images_left;
-    left_out.comments = content.comments_left(converted.comments_left);
-    left_out.segments = converted.left_out;
+    let left_out = super::import::LeftOutOfThread {
+        segments: converted.left_out,
+        images: converted.images_left,
+        comments: content.comments_left(converted.comments_left),
+        unlinked: None,
+    };
     let mut images = 0;
     let mut comments = 0;
     for addition in &converted.additions {
@@ -536,8 +538,10 @@ fn preview(
             trama_db::ImportedAddition::Comments {
                 comments: count, ..
             } => comments += count,
+            trama_db::ImportedAddition::ToolCall { .. } => {}
         }
     }
+    let parent = family.parent(id);
     let agent = content.acp_agent(agents);
     let model = agent.as_ref().map_or_else(
         || content.data.model(),
@@ -556,8 +560,8 @@ fn preview(
         model,
         images,
         comments,
-        parent: left_out.parent.clone(),
-        agent_spawned: left_out.agent_spawned,
+        parent: parent.map(|parent| parent.id.clone()),
+        agent_spawned: parent.is_some_and(|parent| parent.agent_spawned),
         segments: content.data.segment_counts(),
         left_out,
     })

@@ -333,6 +333,19 @@ pub struct ParentRef {
     pub kind: Option<Value>,
     #[serde(default, deserialize_with = "or_default")]
     pub agent_spawned: bool,
+    /// Até onde o `buffer` da filha é o transcript herdado da mãe: uma âncora resolvida ou o
+    /// deslocamento.
+    #[serde(default)]
+    pub inherited_transcript_end: Option<Value>,
+}
+
+impl ParentRef {
+    /// O fim do transcript herdado no `buffer` da filha, quando o Delta o resolveu.
+    pub fn inherited_end(&self) -> Option<u64> {
+        let end = self.inherited_transcript_end.as_ref()?;
+        end.as_u64()
+            .or_else(|| end.get("$resolved_offset")?.as_u64())
+    }
 }
 
 /// Os comentários da thread: cada um com o alvo no `buffer` da thread e o texto no `buffer`
@@ -741,7 +754,7 @@ impl ToolUseSegment {
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct AgentMessageSegment {
     #[serde(default)]
-    pub kind: Option<Tag>,
+    pub kind: Option<AgentMessageKind>,
     #[serde(default)]
     pub sender_thread_id: Option<RelatedThreadId>,
     #[serde(default)]
@@ -750,6 +763,26 @@ pub struct AgentMessageSegment {
     pub message_id: Option<Value>,
     #[serde(default)]
     pub layout: Option<Value>,
+}
+
+/// O tipo de uma mensagem entre agentes: `Completion` ou `Direct`, e o status que o tipo traz,
+/// como em `{"$variant": "Completion", "$value": {"$variant": "Completed"}}`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AgentMessageKind {
+    pub name: String,
+    pub status: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for AgentMessageKind {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        let (name, content) = tagged(&value);
+        let (status, _) = tagged(content);
+        Ok(Self {
+            name: name.to_owned(),
+            status: (!status.is_empty()).then(|| status.to_owned()),
+        })
+    }
 }
 
 /// Uma mensagem de sessão com outra thread (`Sent` ou `Received`).
@@ -780,6 +813,100 @@ pub enum RelatedThreadId {
 pub struct TimelineId {
     pub timestamp: u64,
     pub actor_id: Value,
+}
+
+impl RelatedThreadId {
+    /// Se a referência aponta a thread do `thread list` com o id `listed`.
+    ///
+    /// O id que o CLI lista é o `ThreadId` do Delta em texto: o `MessagePack` de
+    /// `[history_id, [timestamp, actor]]` em base64 (`<ThreadId as Display>::fmt` no decompilado).
+    /// A referência estruturada casa com ele pelo `history_id` e pelo `timestamp` da linha do
+    /// tempo.
+    pub fn names(&self, listed: &str) -> bool {
+        match self {
+            Self::Text(id) => id == listed,
+            Self::History {
+                history_id,
+                timeline_id,
+            } => listed_thread_id(listed).is_some_and(|(history, timestamp)| {
+                timestamp == timeline_id.timestamp && Some(history) == history_bytes(history_id)
+            }),
+        }
+    }
+}
+
+/// O `history_id` e o `timestamp` da linha do tempo de um id do `thread list`.
+fn listed_thread_id(listed: &str) -> Option<(Vec<u8>, u64)> {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
+    let bytes = [STANDARD, URL_SAFE, STANDARD_NO_PAD, URL_SAFE_NO_PAD]
+        .iter()
+        .find_map(|engine| engine.decode(listed).ok())?;
+    let mut reader = MessagePack(&bytes);
+    reader.byte(0x92)?;
+    let history = reader.bin()?;
+    reader.byte(0x92)?;
+    let timestamp = reader.uint()?;
+    Some((history, timestamp))
+}
+
+/// Os bytes de um `history_id`: em hex, com ou sem hífens, ou em base64.
+fn history_bytes(id: &str) -> Option<Vec<u8>> {
+    let hex: String = id.chars().filter(|char| *char != '-').collect();
+    if hex.len().is_multiple_of(2)
+        && !hex.is_empty()
+        && hex.chars().all(|char| char.is_ascii_hexdigit())
+    {
+        return (0..hex.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).ok())
+            .collect();
+    }
+    base64::Engine::decode(&base64::engine::general_purpose::STANDARD, id).ok()
+}
+
+/// A leitura do pouco de `MessagePack` que um id de thread do Delta usa.
+struct MessagePack<'a>(&'a [u8]);
+
+impl MessagePack<'_> {
+    fn take(&mut self, count: usize) -> Option<&[u8]> {
+        let (taken, rest) = self.0.split_at_checked(count)?;
+        self.0 = rest;
+        Some(taken)
+    }
+
+    fn byte(&mut self, expected: u8) -> Option<()> {
+        (self.take(1)? == [expected]).then_some(())
+    }
+
+    fn number(&mut self, size: usize) -> Option<u64> {
+        Some(
+            self.take(size)?
+                .iter()
+                .fold(0, |number, byte| (number << 8) | u64::from(*byte)),
+        )
+    }
+
+    fn bin(&mut self) -> Option<Vec<u8>> {
+        let size = match self.take(1)?[0] {
+            0xc4 => self.number(1)?,
+            0xc5 => self.number(2)?,
+            0xc6 => self.number(4)?,
+            _ => return None,
+        };
+        Some(self.take(usize::try_from(size).ok()?)?.to_vec())
+    }
+
+    fn uint(&mut self) -> Option<u64> {
+        match self.take(1)?[0] {
+            small @ 0x00..=0x7f => Some(u64::from(small)),
+            0xcc => self.number(1),
+            0xcd => self.number(2),
+            0xce => self.number(4),
+            0xcf => self.number(8),
+            _ => None,
+        }
+    }
 }
 
 /// O `thread show <id> --format full`: o Delta devolve uma lista com a thread.

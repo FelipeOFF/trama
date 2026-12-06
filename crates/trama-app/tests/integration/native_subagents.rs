@@ -467,3 +467,103 @@ fn a_message_from_another_agent_shows_its_text_beside_the_agent(cx: &mut TestApp
     assert!(!document(&view, cx).contains("<agent-message"));
     assert!(shows(cx, "agent-avatar".to_owned()));
 }
+
+/// A thread imported from the Delta with one turn: the person's message and the given blocks of
+/// the assistant.
+fn imported(
+    db: &mut Db,
+    checkout: trama_core::CheckoutId,
+    id: &str,
+    title: &str,
+    answer: Vec<ContentBlock>,
+) -> ThreadId {
+    use trama_db::{ImportedSegment, ImportedThread, ImportedTurn};
+    let at = trama_core::Timestamp::from_millis(1_764_000_000_000);
+    let segment = |key: &str, role, content| ImportedSegment {
+        key: key.to_owned(),
+        role,
+        content,
+        created_at: at,
+    };
+    let thread = ImportedThread {
+        source: "delta".to_owned(),
+        source_id: id.to_owned(),
+        checkout,
+        primary: None,
+        title: Some(title.to_owned()),
+        archived: false,
+        created_at: at,
+        metadata: None,
+        tag: None,
+        turns: vec![ImportedTurn {
+            model: ModelRef::new("custom-kimi", "kimi-for-coding"),
+            state: TurnState::Completed {
+                stop: StopReason::EndTurn,
+            },
+            started_at: at,
+            finished_at: at,
+            segments: vec![
+                segment(
+                    "u1",
+                    Role::User,
+                    vec![ContentBlock::Text {
+                        text: "Audit the retries".to_owned(),
+                    }],
+                ),
+                segment("a1", Role::Assistant, answer),
+            ],
+        }],
+        additions: Vec::new(),
+        read_only: None,
+    };
+    db.import_thread(&thread).unwrap().thread()
+}
+
+#[gpui::test]
+fn an_imported_subagent_shows_below_its_parent_and_as_the_card_of_its_spawn(
+    cx: &mut TestAppContext,
+) {
+    use trama_core::external::{ExternalBlock, ExternalToolCall};
+    let env = Env::new();
+    env.server.reply(answer("Hello."));
+    let anchor = env.answered("Hello");
+    let mut db = db(&env);
+    let checkout = db.thread(anchor).unwrap().checkout_id;
+    let done = ContentBlock::Text {
+        text: "All paths back off.".to_owned(),
+    };
+    let child = imported(&mut db, checkout, "delta-child", TITLE, vec![done]);
+    let mut spawn = ExternalToolCall::new("call-spawn");
+    spawn.name = Some("spawn_subthread".to_owned());
+    spawn.raw_output = Some(serde_json::Value::String(
+        json!({
+            "thread_id": child.to_string(),
+            "url": format!("trama://thread/{child}"),
+            "status": "started",
+        })
+        .to_string(),
+    ));
+    let parent = imported(
+        &mut db,
+        checkout,
+        "delta-parent",
+        "Delegate",
+        vec![ContentBlock::External(ExternalBlock::ToolCall(spawn))],
+    );
+    let link = trama_db::ImportedLink::Subagent {
+        profile: "worker".to_owned(),
+    };
+    db.link_imported_thread(child, parent, &link).unwrap();
+    let (window, cx) = env.open(cx);
+
+    click(cx, format!("thread-children-{parent}"));
+    until(cx, |cx| shows(cx, format!("attached-subagent-{child}")));
+    open_thread(&window, parent, cx);
+
+    until(cx, |cx| shows(cx, format!("subagent-state-{child}-done")));
+    assert!(shows(cx, format!("subagent-activity-{child}")));
+    assert!(
+        !shows(cx, format!("stop-subagent-{child}")),
+        "the imported subagent has no live work to stop"
+    );
+}

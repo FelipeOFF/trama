@@ -15,7 +15,8 @@ use trama_db::ImportedAddition;
 use trama_runtime::CancellationToken;
 use trama_runtime::delta_import::formats::ThreadData;
 use trama_runtime::delta_import::{
-    CliOutput, Export, ImagesLeft, ImportReport, ImportStatus, Target, convert, export, import,
+    CliOutput, CommentsLeft, Export, ImagesLeft, ImportReport, ImportStatus, Target, convert,
+    export, import,
 };
 
 use crate::common::delta::{FakeCli, Transcript as Delta, listed, show_full, tree};
@@ -162,7 +163,10 @@ fn the_image_and_the_comments_join_the_messages_of_their_segments() {
                 missing: 1,
                 ..ImagesLeft::default()
             },
-            1
+            CommentsLeft {
+                file: 1,
+                ..CommentsLeft::default()
+            }
         )
     );
     let person = converted.turns[0].segments[0].key.clone();
@@ -379,7 +383,14 @@ fn the_comment_offset_skips_reply_markup_and_never_targets_the_markup_itself() {
         Timestamp::from_millis(1),
     );
 
-    assert_eq!(converted.comments_left, 2);
+    assert_eq!(
+        converted.comments_left,
+        CommentsLeft {
+            file: 1,
+            unresolved: 1,
+            ..CommentsLeft::default()
+        }
+    );
     let [ImportedAddition::Comments { group, .. }] = converted.additions.as_slice() else {
         panic!("{:?}", converted.additions);
     };
@@ -410,7 +421,15 @@ fn a_comment_never_delivered_or_without_a_resolvable_target_stays_out() {
         &blobs(),
     );
 
-    assert_eq!(converted.comments_left, 5);
+    assert_eq!(
+        converted.comments_left,
+        CommentsLeft {
+            file: 1,
+            unresolved: 0,
+            undelivered: 3,
+            unreadable: 1,
+        }
+    );
     assert_eq!(converted.additions.len(), 1);
 }
 
@@ -494,7 +513,10 @@ async fn the_import_brings_the_images_and_the_comments_once() {
     );
     assert_eq!(lines[0]["left_out"]["images"]["total"], 1);
     assert_eq!(lines[0]["left_out"]["images"]["missing"], 1);
-    assert_eq!(lines[0]["left_out"]["comments"], 1);
+    assert_eq!(
+        lines[0]["left_out"]["comments"],
+        json!({"total": 1, "file": 1, "unresolved": 0, "undelivered": 0, "unreadable": 0})
+    );
     let totals = &lines[1]["totals"];
     assert_eq!(
         (totals["images"].clone(), totals["comments"].clone()),
@@ -573,7 +595,14 @@ async fn a_later_reply_extends_the_delivered_group_without_importing_a_pending_c
     let report = imported(&env, &grown, blobs()).await;
 
     assert_eq!(report.totals().comments, 1);
-    assert_eq!(report.totals().comments_left, 2);
+    assert_eq!(
+        report.totals().comments_left,
+        CommentsLeft {
+            file: 1,
+            undelivered: 1,
+            ..CommentsLeft::default()
+        }
+    );
     assert_in_place(&env, thread).await;
     let transcript = env.runtime.transcript(thread).await.unwrap();
     let content = serde_json::to_string(&transcript.turns[1].messages[1].content).unwrap();

@@ -88,6 +88,17 @@ fn paths(requests: &[Recorded]) -> Vec<String> {
         .collect()
 }
 
+/// Os requests até o do stream do turno, inclusive. Os que vêm depois são
+/// trabalho de segundo plano do fim do turno e, sob carga, podem chegar antes
+/// de o teste ler a lista.
+fn through_stream<'a>(requests: &'a [Recorded], stream: &str) -> &'a [Recorded] {
+    let end = requests
+        .iter()
+        .position(|request| request.method == "POST" && request.path == stream)
+        .unwrap_or_else(|| panic!("nenhum POST {stream}: {:?}", paths(requests)));
+    &requests[..=end]
+}
+
 /// Uma resposta curta da Responses API: o texto e o fim.
 fn responses_answer(text: &str) -> String {
     openai::created("resp_1")
@@ -179,11 +190,7 @@ async fn openai_falls_back_to_sse_when_the_websocket_is_refused() {
     assert_completed(&outcome);
     assert_eq!(text, "Oi");
     let requests = server.requests();
-    let last = requests.last().unwrap();
-    assert_eq!(
-        (last.method.as_str(), last.path.as_str()),
-        ("POST", "/responses")
-    );
+    let last = through_stream(&requests, "/responses").last().unwrap();
     assert_eq!(
         last.json()["reasoning"],
         json!({ "effort": "medium", "summary": "auto" })
@@ -265,9 +272,10 @@ async fn copilot_answers_on_the_endpoint_of_the_account_with_the_api_of_the_mode
 
     assert_completed(&outcome);
     assert_eq!(text, "Oi");
-    let requests = server.requests();
+    let all = server.requests();
+    let requests = through_stream(&all, "/chat/completions");
     assert_eq!(
-        paths(&requests),
+        paths(requests),
         ["/graphql", "/models", "/chat/completions"]
     );
     assert_eq!(

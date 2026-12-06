@@ -13,6 +13,12 @@
 //! ([`ImportedAddition`]): a referência `![…](delta-img://…)` no texto da pessoa vira a imagem, com
 //! os bytes lidos da cópia do banco, e os comentários entram na mensagem da pessoa que os entregou
 //! ([`super::comments`]).
+//!
+//! As mensagens entre agentes (#195) viram o que o Trama entrega nativamente: a `Completion` de um
+//! subagente vira o `<subagent-completion>` da mãe, e a `Direct`, o `<agent-message>` do
+//! `send_agent_message`, os dois como mensagem do lado da pessoa, com a thread do Trama de quem
+//! mandou quando ela já entrou. A tool que abriu um subagente ganha a saída do `spawn_subthread`,
+//! com a thread do Trama da filha, e o transcript da mãe mostra o card dela.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -25,10 +31,14 @@ use trama_core::external::{
 use trama_core::{ContentBlock, ImageBlock, ModelRef, Role, StopReason, Timestamp, TurnState};
 use trama_db::{ImportedAddition, ImportedSegment, ImportedTurn};
 
+use super::comments::CommentsLeft;
 use super::formats::{
-    AssistantTurnSegment, Harness, Segment, SegmentValue, ThinkingSegment, ThreadData,
-    ToolUseSegment, acp_model_name,
+    AgentMessageSegment, AssistantTurnSegment, Harness, Segment, SegmentValue, ThinkingSegment,
+    ThreadData, ToolUseSegment, acp_model_name,
 };
+use super::links::Relatives;
+use crate::mention_links::THREAD_LINK;
+use crate::subagents::SPAWN_SUBTHREAD;
 
 /// O provider de um turno cujo modelo o Delta não guardou.
 pub const UNKNOWN_PROVIDER: &str = "delta";
@@ -44,9 +54,9 @@ pub struct Converted {
     pub additions: Vec<ImportedAddition>,
     /// Os bytes de cada imagem que entra, para os assets da thread.
     pub assets: Vec<(ImageBlock, Vec<u8>)>,
-    /// As imagens que ficam de fora, pelo motivo, e os comentários que ficam de fora.
+    /// As imagens e os comentários que ficam de fora, pelo motivo.
     pub images_left: ImagesLeft,
-    pub comments_left: usize,
+    pub comments_left: CommentsLeft,
 }
 
 /// As imagens de uma thread que ficam de fora, pelo motivo (#194).
@@ -165,7 +175,18 @@ impl Span {
 
 /// A thread inteira: os turnos e as imagens e os comentários, com os bytes das imagens por `oid`.
 pub fn thread(data: &ThreadData, start: Timestamp, blobs: &BTreeMap<String, Vec<u8>>) -> Converted {
-    thread_with_agent(data, start, blobs, None)
+    thread_with_agent(data, start, blobs, None, Relatives::default())
+}
+
+/// A thread inteira entre as outras da exportação (#195): as mensagens entre agentes e as tools
+/// de spawn apontam as threads do Trama das que já entraram.
+pub fn thread_among(
+    data: &ThreadData,
+    start: Timestamp,
+    blobs: &BTreeMap<String, Vec<u8>>,
+    relatives: Relatives<'_>,
+) -> Converted {
+    thread_with_agent(data, start, blobs, None, relatives)
 }
 
 pub(super) fn thread_with_agent(
@@ -173,9 +194,16 @@ pub(super) fn thread_with_agent(
     start: Timestamp,
     blobs: &BTreeMap<String, Vec<u8>>,
     agent: Option<&super::agents::AcpAgent>,
+    relatives: Relatives<'_>,
 ) -> Converted {
     let deliveries = super::comments::deliveries(data);
-    let (mut converted, spans) = build(data, start, deliveries.values().copied().collect(), agent);
+    let (mut converted, spans) = build(
+        data,
+        start,
+        deliveries.values().copied().collect(),
+        agent,
+        relatives,
+    );
     images(data, &spans, blobs, &mut converted);
     let comments = super::comments::additions(data, &spans, &deliveries);
     converted.additions.extend(comments.additions);
@@ -272,7 +300,29 @@ fn image_references<'a>(
 }
 
 /// As variantes que viram conteúdo no Trama.
-pub const SUPPORTED: [&str; 4] = ["User", "AssistantTurn", "Thinking", "ToolUse"];
+pub const SUPPORTED: [&str; 5] = [
+    "User",
+    "AssistantTurn",
+    "Thinking",
+    "ToolUse",
+    "AgentMessage",
+];
+
+/// As tools com que o Delta abre um subagente: a subthread da 0.28 e o subagente anexado legado.
+const SPAWN_TOOLS: [&str; 2] = ["spawn_subthread", "spawn_subagent"];
+
+/// Por que os segmentos de uma variante ficam de fora, quando o import sabe dizer.
+pub fn left_out_reason(variant: &str) -> Option<&'static str> {
+    match variant {
+        "AgentMessage" => {
+            Some("mensagem entre agentes sem texto ou de um tipo sem equivalente no Trama")
+        }
+        "SessionMessage" => Some(
+            "mensagem da sessão ACP com outra thread, que o Trama só troca com uma sessão viva do agente",
+        ),
+        _ => None,
+    }
+}
 
 /// Os turnos da thread começam com a mensagem da pessoa, ou com uma resposta autônoma.
 ///
@@ -287,6 +337,7 @@ fn build(
     start: Timestamp,
     deliveries: BTreeSet<usize>,
     agent: Option<&super::agents::AcpAgent>,
+    relatives: Relatives<'_>,
 ) -> (Converted, Vec<Span>) {
     let mut segments: Vec<(u64, &Segment)> = Vec::with_capacity(data.messages.len());
     let mut left_out = BTreeMap::new();
@@ -313,10 +364,12 @@ fn build(
         left_out,
         spans: Vec::new(),
         deliveries,
+        relatives,
+        additions: Vec::new(),
     };
     let mut cursor = 0;
     let mut previous: Option<String> = None;
-    for (offset, segment) in segments {
+    for (index, &(offset, segment)) in segments.iter().enumerate() {
         let start = segment
             .value
             .start()
@@ -325,7 +378,12 @@ fn build(
             builder.prose(key, cursor, slice(&data.buffer, cursor, start));
         }
         let key = key(offset, segment);
-        builder.segment(offset.max(cursor), key.clone(), segment);
+        // A message that the parent answers in a turn of its own opens that turn, as a report
+        // that woke an idle parent; one in the middle of a turn joins it (L105).
+        let opens_turn = segments
+            .get(index + 1)
+            .is_none_or(|(_, next)| matches!(next.value, SegmentValue::AssistantTurn(_)));
+        builder.segment(offset.max(cursor), key.clone(), segment, opens_turn);
         cursor = cursor
             .max(offset)
             .max(segment.value.end().unwrap_or(offset));
@@ -383,10 +441,12 @@ struct Builder<'a> {
     left_out: BTreeMap<String, usize>,
     spans: Vec<Span>,
     deliveries: BTreeSet<usize>,
+    relatives: Relatives<'a>,
+    additions: Vec<ImportedAddition>,
 }
 
 impl Builder<'_> {
-    fn segment(&mut self, offset: u64, key: String, segment: &Segment) {
+    fn segment(&mut self, offset: u64, key: String, segment: &Segment, opens_turn: bool) {
         match &segment.value {
             SegmentValue::User(user) => {
                 self.close();
@@ -411,10 +471,105 @@ impl Builder<'_> {
                 self.push(key, Role::Assistant, content);
             }
             SegmentValue::ToolUse(tool) => {
-                self.push(key.clone(), Role::Assistant, tool_call(key, tool));
+                self.push(key.clone(), Role::Assistant, tool_call(key.clone(), tool));
+                self.spawned_card(&key, tool);
+            }
+            SegmentValue::AgentMessage(message) => {
+                let text = slice(
+                    &self.data.buffer,
+                    segment.value.start().unwrap_or(offset),
+                    segment.value.end().unwrap_or(offset),
+                );
+                let Some(text) = self.agent_text(message, text.trim()) else {
+                    *self.left_out.entry("AgentMessage".to_owned()).or_insert(0) += 1;
+                    return;
+                };
+                if opens_turn {
+                    self.close();
+                }
+                self.push(key, Role::User, vec![ContentBlock::Text { text }]);
             }
             _ => {}
         }
+    }
+
+    /// O texto que o Trama entrega de uma mensagem entre agentes, ou `None` sem um equivalente.
+    fn agent_text(&self, message: &AgentMessageSegment, text: &str) -> Option<String> {
+        let kind = message.kind.as_ref()?;
+        let sender = self.relatives.sender(
+            message.sender_thread_id.as_ref(),
+            message.sender_title.as_deref(),
+        );
+        let trama = sender.and_then(|id| self.relatives.trama(id));
+        let title = message
+            .sender_title
+            .as_deref()
+            .filter(|title| !title.is_empty());
+        match kind.name.as_str() {
+            "Completion" => {
+                let (attributes, body) = tagged_text(text, COMPLETION_TAG);
+                let status = attribute(attributes, "status")
+                    .map(str::to_owned)
+                    .or_else(|| kind.status.as_deref().map(status_name))?;
+                let from = trama
+                    .map(|thread| thread.to_string())
+                    .or_else(|| attribute(attributes, "from").map(str::to_owned))
+                    .or_else(|| sender.or(title).map(str::to_owned))?;
+                Some(format!(
+                    "<{COMPLETION_TAG} from=\"{}\" status=\"{status}\">\n{body}\n</{COMPLETION_TAG}>",
+                    quoted(&from)
+                ))
+            }
+            "Direct" => {
+                let (attributes, body) = tagged_text(text, MESSAGE_TAG);
+                if body.trim().is_empty() {
+                    return None;
+                }
+                let from = attribute(attributes, "from").or(title).or(sender)?;
+                let sender_id = trama
+                    .map(|thread| thread.to_string())
+                    .or_else(|| attribute(attributes, "sender_id").map(str::to_owned))
+                    .or_else(|| sender.map(str::to_owned))?;
+                Some(format!(
+                    "<{MESSAGE_TAG} from=\"{}\" sender_id=\"{}\">\n{body}\n</{MESSAGE_TAG}>",
+                    quoted(from),
+                    quoted(&sender_id)
+                ))
+            }
+            _ => None,
+        }
+    }
+
+    /// A saída do `spawn_subthread` na tool que abriu uma filha de subagente que já entrou no
+    /// Trama, para o transcript mostrar o card dela.
+    fn spawned_card(&mut self, key: &str, tool: &ToolUseSegment) {
+        if !SPAWN_TOOLS.contains(&tool.name.as_str()) {
+            return;
+        }
+        let Some(output) = tool.output.as_deref() else {
+            return;
+        };
+        let Some(thread) = self.relatives.spawned_in(output) else {
+            return;
+        };
+        let delta: Value = serde_json::from_str(output).unwrap_or_default();
+        let mut result = serde_json::json!({
+            "thread_id": thread.to_string(),
+            "url": format!("{THREAD_LINK}{thread}"),
+            "status": "started",
+        });
+        if delta["status"] == "start_failed" {
+            result["status"] = "start_failed".into();
+            result["error"] = delta["error"].clone();
+        }
+        let id = if tool.id.is_empty() { key } else { &tool.id };
+        self.additions.push(ImportedAddition::ToolCall {
+            key: format!("{key}#subthread"),
+            segment: key.to_owned(),
+            tool_call_id: id.to_owned(),
+            name: Some(SPAWN_SUBTHREAD.to_owned()),
+            raw_output: Value::String(result.to_string()),
+        });
     }
 
     /// O texto do agente depois do segmento, até o seguinte.
@@ -572,6 +727,7 @@ impl Builder<'_> {
         let converted = Converted {
             turns: self.turns,
             left_out: self.left_out,
+            additions: self.additions,
             ..Converted::default()
         };
         (converted, self.spans)
@@ -650,4 +806,42 @@ fn tool_kind(kind: &str) -> ToolKind {
         "switchmode" => ToolKind::SwitchMode,
         _ => ToolKind::Other,
     }
+}
+
+/// The tag of a subagent's report to its parent, as the Delta and the Trama write it.
+const COMPLETION_TAG: &str = "subagent-completion";
+/// The tag of a message from another agent, as the Delta and the Trama write it.
+const MESSAGE_TAG: &str = "agent-message";
+
+/// The attributes of the opening tag and the body of `<tag …>\nbody\n</tag>`, the form in which
+/// the Delta writes a message between agents (`agent_message_body_range`); a text without the tag
+/// is all body.
+fn tagged_text<'t>(text: &'t str, tag: &str) -> (&'t str, &'t str) {
+    let parts = text
+        .strip_prefix(&format!("<{tag}"))
+        .and_then(|rest| rest.strip_suffix(&format!("</{tag}>")))
+        .and_then(|rest| rest.split_once('>'));
+    let Some((attributes, body)) = parts else {
+        return ("", text);
+    };
+    let body = body.strip_prefix('\n').unwrap_or(body);
+    (attributes, body.strip_suffix('\n').unwrap_or(body))
+}
+
+/// The value of the attribute in the attributes of a tag.
+fn attribute<'t>(attributes: &'t str, name: &str) -> Option<&'t str> {
+    let (_, rest) = attributes.split_once(&format!(" {name}=\""))?;
+    rest.split_once('"').map(|(value, _)| value)
+}
+
+/// The status of a report as the Trama writes it, from the Delta's variant.
+fn status_name(variant: &str) -> String {
+    match variant {
+        "Cancelled" | "Canceled" => "cancelled".to_owned(),
+        other => other.to_ascii_lowercase(),
+    }
+}
+
+fn quoted(text: &str) -> String {
+    text.replace('"', "'")
 }

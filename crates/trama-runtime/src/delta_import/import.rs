@@ -10,6 +10,12 @@
 //! As imagens entram como assets da thread, com os bytes lidos da cópia do banco do Delta, e os
 //! comentários como comentários do Trama (#193); cada um com a própria chave, então uma thread
 //! importada antes deles os recebe numa importação seguinte.
+//!
+//! Depois de gravar as threads, o import liga cada filha à mãe (#195, L128): a de um subagente
+//! vira subagente nativo da mãe, e as outras, forks. As filhas entram antes das mães, para a
+//! mensagem de um subagente e a tool que o abriu apontarem a thread dele no Trama. Uma mãe que
+//! entra depois da filha, nesta ou noutra execução, liga do mesmo jeito, e ligar de novo não muda
+//! nada.
 
 use std::collections::BTreeMap;
 
@@ -17,10 +23,13 @@ use serde_json::{Value, json};
 use trama_core::{CheckoutId, ImageBlock, TagColor, ThreadId, ThreadMetadata, Timestamp};
 use trama_db::{ImportOutcome, Imported, ImportedThread};
 
+use trama_db::{ImportedLink, LinkOutcome, LinkRefusal};
+
 use super::agents::{self, AcpAgent, AgentMap};
+use super::comments::CommentsLeft;
 use super::convert::{self, Converted, ImagesLeft};
 use super::formats::ListedThread;
-use super::report::{parent_of, parents};
+use super::links::{Family, Parent, Relatives};
 use super::{DeltaImportError, Export, ExportedThread, LEFT_OUT, SkipReason, ThreadContent};
 use crate::{CancellationToken, Runtime};
 
@@ -58,6 +67,19 @@ pub struct ImportEntry {
     pub left_out: LeftOutOfThread,
     /// O agente do Trama de uma thread de agente ACP, ou por que ela entra somente leitura.
     pub agent: Option<AcpAgent>,
+    /// A mãe da thread no Delta, de um fork ou de um subagente.
+    pub parent: Option<Parent>,
+    /// A ligação com a mãe no Trama, quando ela entrou.
+    pub link: Option<Linked>,
+}
+
+/// A ligação de uma thread com a mãe no Trama (#195).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Linked {
+    /// A mãe no Trama.
+    pub parent: ThreadId,
+    /// Se a ligação é desta importação.
+    pub new: bool,
 }
 
 /// O que aconteceu com a thread.
@@ -107,35 +129,26 @@ pub struct LeftOutOfThread {
     pub segments: BTreeMap<String, usize>,
     /// As imagens que ficam de fora, pelo motivo.
     pub images: ImagesLeft,
-    /// Os comentários sobre arquivos, sem trecho num texto importado ou nunca entregues.
-    pub comments: usize,
-    /// A mãe de um fork ou de um subagente: a thread entra solta, e a ligação vem no #195.
-    pub parent: Option<String>,
-    pub agent_spawned: bool,
+    /// Os comentários que ficam de fora, pelo motivo.
+    pub comments: CommentsLeft,
+    /// A ligação com a mãe que não entra, com o motivo.
+    pub unlinked: Option<Unlinked>,
+}
+
+/// A ligação de uma thread com a mãe que não entra no Trama.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unlinked {
+    pub parent: Parent,
+    pub reason: String,
 }
 
 impl LeftOutOfThread {
-    pub(super) fn of(
-        id: &str,
-        content: &ThreadContent,
-        parents: &BTreeMap<String, (String, bool)>,
-    ) -> Self {
-        let (parent, agent_spawned) = parent_of(id, content, parents);
-        Self {
-            segments: BTreeMap::new(),
-            images: ImagesLeft::default(),
-            comments: 0,
-            parent,
-            agent_spawned,
-        }
-    }
-
     /// Se a thread não deixa nada de fora.
     pub fn is_empty(&self) -> bool {
         self.segments.is_empty()
             && self.images.is_empty()
-            && self.comments == 0
-            && self.parent.is_none()
+            && self.comments.is_empty()
+            && self.unlinked.is_none()
     }
 
     /// O que fica de fora, numa frase para a pessoa.
@@ -143,33 +156,40 @@ impl LeftOutOfThread {
         let mut parts: Vec<String> = self
             .segments
             .iter()
-            .map(|(variant, count)| format!("{count} {variant}"))
+            .map(|(variant, count)| match convert::left_out_reason(variant) {
+                Some(why) => format!("{count} {variant} ({why})"),
+                None => format!("{count} {variant}"),
+            })
             .collect();
         parts.extend(self.images.describe());
-        if self.comments > 0 {
+        parts.extend(self.comments.describe());
+        if let Some(unlinked) = &self.unlinked {
             parts.push(format!(
-                "{} comentário(s) de arquivo, sem trecho no transcript ou não entregues",
-                self.comments
+                "a ligação de {} com {}: {}",
+                unlinked.parent.kind(),
+                unlinked.parent.id,
+                unlinked.reason
             ));
-        }
-        if let Some(parent) = &self.parent {
-            let kind = if self.agent_spawned {
-                "subagente"
-            } else {
-                "fork"
-            };
-            parts.push(format!("a ligação de {kind} com {parent}, no #195"));
         }
         parts.join(", ")
     }
 
     pub(super) fn json(&self) -> Value {
+        let reasons: BTreeMap<&str, &str> = self
+            .segments
+            .keys()
+            .filter_map(|variant| Some((variant.as_str(), convert::left_out_reason(variant)?)))
+            .collect();
         json!({
             "segments": self.segments,
+            "segment_reasons": reasons,
             "images": self.images.json(),
-            "comments": self.comments,
-            "parent": self.parent,
-            "agent_spawned": self.agent_spawned,
+            "comments": self.comments.json(),
+            "unlinked": self.unlinked.as_ref().map(|unlinked| json!({
+                "parent": unlinked.parent.id,
+                "kind": unlinked.parent.code(),
+                "reason": unlinked.reason,
+            })),
         })
     }
 }
@@ -193,7 +213,10 @@ pub struct ImportTotals {
     pub comments: usize,
     /// As imagens e os comentários que ficaram de fora.
     pub images_left: ImagesLeft,
-    pub comments_left: usize,
+    pub comments_left: CommentsLeft,
+    /// As filhas ligadas à mãe no Trama, e as que esta importação ligou.
+    pub links: usize,
+    pub linked: usize,
     /// As threads que entram soltas, sem a ligação com a mãe.
     pub unlinked: usize,
 }
@@ -210,31 +233,119 @@ pub async fn import(
     cancel: &CancellationToken,
 ) -> Result<ImportReport, DeltaImportError> {
     let agents = target_agents(runtime, target.checkout).await?;
-    let parents = parents(export);
+    let family = Family::of(export);
+    let mut trama = imported_before(runtime, export).await?;
     let now = Timestamp::from_millis(runtime.local_now().timestamp().as_millisecond());
-    let mut entries = Vec::with_capacity(export.threads.len());
+    let mut entries: Vec<Option<ImportEntry>> = vec![None; export.threads.len()];
     let mut images_error = export.images_error.clone();
-    for thread in &export.threads {
+    // The children first, so a parent's messages from them and its spawn tools name their
+    // threads in the Trama.
+    let mut order: Vec<usize> = (0..export.threads.len()).collect();
+    order.sort_by_key(|&index| std::cmp::Reverse(family.depth(&export.threads[index].listed.id)));
+    for index in order {
         if cancel.is_cancelled() {
             return Err(DeltaImportError::Cancelled);
         }
+        let thread = &export.threads[index];
         let context = Context {
-            parents: &parents,
+            family: &family,
+            trama: &trama,
             target,
             now,
             agents: &agents,
         };
         let (entry, error) = import_one(runtime, export, thread, &context).await;
-        entries.push(entry);
+        if let Some(id) = entry.status.thread() {
+            trama.insert(entry.id.clone(), id);
+        }
+        entries[index] = Some(entry);
         images_error = images_error.or(error);
     }
     if cancel.is_cancelled() {
         return Err(DeltaImportError::Cancelled);
     }
+    let mut entries: Vec<ImportEntry> = entries.into_iter().flatten().collect();
+    for entry in &mut entries {
+        link(runtime, entry, &trama).await;
+    }
     Ok(ImportReport {
         entries,
         images_error,
     })
+}
+
+/// As threads do Trama das threads da exportação que uma importação anterior trouxe.
+async fn imported_before(
+    runtime: &Runtime,
+    export: &Export,
+) -> Result<BTreeMap<String, ThreadId>, crate::RuntimeError> {
+    let ids: Vec<String> = export
+        .threads
+        .iter()
+        .map(|thread| thread.listed.id.clone())
+        .collect();
+    runtime
+        .inner
+        .db
+        .run(move |db| {
+            let mut found = BTreeMap::new();
+            for id in ids {
+                if let Some(thread) = db.imported_thread(SOURCE, &id)? {
+                    found.insert(id, thread);
+                }
+            }
+            Ok(found)
+        })
+        .await
+}
+
+/// Liga a thread que entrou à mãe dela no Trama, ou diz por que a ligação fica de fora.
+async fn link(runtime: &Runtime, entry: &mut ImportEntry, trama: &BTreeMap<String, ThreadId>) {
+    let (Some(parent), Some(child)) = (entry.parent.clone(), entry.status.thread()) else {
+        return;
+    };
+    let unlinked = |reason: String| Unlinked {
+        parent: parent.clone(),
+        reason,
+    };
+    let Some(&mother) = trama.get(&parent.id) else {
+        entry.left_out.unlinked = Some(unlinked("a mãe não entrou no Trama".to_owned()));
+        return;
+    };
+    let link = if parent.agent_spawned {
+        ImportedLink::Subagent {
+            profile: crate::subagent_profiles::WORKER.to_owned(),
+        }
+    } else {
+        ImportedLink::Fork
+    };
+    let outcome = runtime
+        .inner
+        .db
+        .run(move |db| db.link_imported_thread(child, mother, &link))
+        .await;
+    match outcome {
+        Ok(LinkOutcome::Linked | LinkOutcome::Unchanged) => {
+            entry.link = Some(Linked {
+                parent: mother,
+                new: matches!(outcome, Ok(LinkOutcome::Linked)),
+            });
+        }
+        Ok(LinkOutcome::Refused(refusal)) => {
+            entry.left_out.unlinked = Some(unlinked(
+                match refusal {
+                    LinkRefusal::OtherParent => "a thread já está ligada a outra no Trama",
+                    LinkRefusal::OtherWorkspace => "a mãe está noutro workspace do Trama",
+                    LinkRefusal::Cycle => "a mãe é a própria thread ou uma filha dela",
+                }
+                .to_owned(),
+            ));
+        }
+        Err(error) => {
+            entry.left_out.unlinked =
+                Some(unlinked(format!("o Trama não gravou a ligação: {error}")));
+        }
+    }
 }
 
 /// Os agentes ACP das settings que valem no checkout de destino.
@@ -257,7 +368,10 @@ async fn target_agents(
 /// O que vale para todas as threads de uma importação.
 #[derive(Debug, Clone, Copy)]
 pub struct Context<'a> {
-    pub parents: &'a BTreeMap<String, (String, bool)>,
+    /// Quem é filha de quem.
+    pub family: &'a Family,
+    /// As threads do Trama das threads do Delta que já entraram.
+    pub trama: &'a BTreeMap<String, ThreadId>,
     pub target: Target,
     pub now: Timestamp,
     pub agents: &'a AgentMap,
@@ -314,6 +428,8 @@ async fn import_one(
         status,
         left_out,
         agent,
+        parent: context.family.parent(&thread.listed.id).cloned(),
+        link: None,
     };
     (entry, images_error)
 }
@@ -395,7 +511,8 @@ pub fn plan(
     blobs: &BTreeMap<String, Vec<u8>>,
 ) -> Result<Planned, Skipped> {
     let Context {
-        parents,
+        family,
+        trama,
         target,
         now,
         agents,
@@ -418,17 +535,25 @@ pub fn plan(
         assets,
         images_left,
         comments_left,
-    } = convert::thread_with_agent(&content.data, created_at, blobs, agent.as_ref());
+    } = convert::thread_with_agent(
+        &content.data,
+        created_at,
+        blobs,
+        agent.as_ref(),
+        Relatives::new(family, &listed.id, Some(trama)),
+    );
     if let Some(agent) = &agent
         && let Some(last) = turns.iter().map(|turn| turn.finished_at).max()
     {
         let model = agents::model(agent, content.data.acp_model());
         turns.push(agent.notice_turn(model, last));
     }
-    let mut left = LeftOutOfThread::of(&listed.id, content, parents);
-    left.segments = left_out;
-    left.images = images_left;
-    left.comments = content.comments_left(comments_left);
+    let left = LeftOutOfThread {
+        segments: left_out,
+        images: images_left,
+        comments: content.comments_left(comments_left),
+        unlinked: None,
+    };
     let imported = ImportedThread {
         source: SOURCE.to_owned(),
         source_id: listed.id.clone(),
@@ -528,8 +653,10 @@ impl ImportReport {
                 *totals.left_out.entry(variant.clone()).or_insert(0) += count;
             }
             totals.images_left.add(&entry.left_out.images);
-            totals.comments_left += entry.left_out.comments;
-            totals.unlinked += usize::from(entry.left_out.parent.is_some());
+            totals.comments_left.add(&entry.left_out.comments);
+            totals.links += usize::from(entry.link.is_some());
+            totals.linked += usize::from(entry.link.is_some_and(|link| link.new));
+            totals.unlinked += usize::from(entry.left_out.unlinked.is_some());
         }
         totals
     }
@@ -550,10 +677,12 @@ impl ImportReport {
                 "segments": totals.segments,
                 "images": totals.images,
                 "comments": totals.comments,
+                "links": totals.links,
+                "linked": totals.linked,
                 "left_out": {
                     "segments": totals.left_out,
                     "images": totals.images_left.json(),
-                    "comments": totals.comments_left,
+                    "comments": totals.comments_left.json(),
                     "unlinked": totals.unlinked,
                 },
             },
@@ -609,6 +738,18 @@ fn entry_json(entry: &ImportEntry) -> Value {
         }
         if let Some(agent) = &entry.agent {
             line.insert("acp".to_owned(), agent.json());
+        }
+        if let Some(parent) = &entry.parent {
+            line.insert(
+                "parent".to_owned(),
+                json!({
+                    "thread": parent.id,
+                    "kind": parent.code(),
+                    "inherited_transcript_end": parent.inherited_end,
+                    "trama_parent": entry.link.map(|link| link.parent.to_string()),
+                    "linked": entry.link.map(|link| if link.new { "new" } else { "unchanged" }),
+                }),
+            );
         }
     }
     line

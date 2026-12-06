@@ -25,11 +25,80 @@ use super::formats::{SegmentValue, ThreadData};
 /// O autor de um comentário da pessoa quando o Delta não diz o nome.
 pub const UNKNOWN_AUTHOR: &str = "Delta";
 
-/// Os grupos de comentários que entram e quantos comentários ficam de fora.
+/// Os grupos de comentários que entram e os comentários que ficam de fora, pelo motivo.
 #[derive(Debug, Default)]
 pub(super) struct CommentAdditions {
     pub additions: Vec<ImportedAddition>,
-    pub left_out: usize,
+    pub left_out: CommentsLeft,
+}
+
+/// Os comentários de uma thread que ficam de fora, pelo motivo (#195), como as imagens
+/// ([`super::ImagesLeft`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CommentsLeft {
+    /// Sobre um arquivo (alvo `Diff`), que o Trama só prende a um trecho de mensagem.
+    pub file: usize,
+    /// Sobre o transcript, sem o trecho num texto importado.
+    pub unresolved: usize,
+    /// Pendentes ou nunca entregues ao agente por uma mensagem da pessoa.
+    pub undelivered: usize,
+    /// Que o `thread data` não traz inteiros: sem id, texto ou alvo.
+    pub unreadable: usize,
+}
+
+impl CommentsLeft {
+    /// Quantos ficam de fora.
+    pub const fn total(&self) -> usize {
+        self.file + self.unresolved + self.undelivered + self.unreadable
+    }
+
+    pub const fn is_empty(&self) -> bool {
+        self.total() == 0
+    }
+
+    /// Soma os de `other`.
+    pub const fn add(&mut self, other: &Self) {
+        self.file += other.file;
+        self.unresolved += other.unresolved;
+        self.undelivered += other.undelivered;
+        self.unreadable += other.unreadable;
+    }
+
+    /// Cada motivo numa frase para a pessoa.
+    pub fn describe(&self) -> Vec<String> {
+        [
+            (self.file, "de arquivo"),
+            (self.unresolved, "sem o trecho no transcript"),
+            (self.undelivered, "não entregue(s) ao agente"),
+            (self.unreadable, "que o Delta não exportou inteiro(s)"),
+        ]
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, why)| format!("{count} comentário(s) {why}"))
+        .collect()
+    }
+
+    /// Os motivos em JSON.
+    pub fn json(&self) -> Value {
+        serde_json::json!({
+            "total": self.total(),
+            "file": self.file,
+            "unresolved": self.unresolved,
+            "undelivered": self.undelivered,
+            "unreadable": self.unreadable,
+        })
+    }
+}
+
+/// Se o comentário é sobre um arquivo: o alvo é um `Diff`.
+fn on_file(entry: &Value) -> bool {
+    let Some(target) = entry.get("value").and_then(|value| value.get("target")) else {
+        return false;
+    };
+    [Some(target), target.get("start"), target.get("end")]
+        .into_iter()
+        .flatten()
+        .any(|anchor| anchor.get("$variant").and_then(Value::as_str) == Some("Diff"))
 }
 
 /// Um comentário do `comment_set`.
@@ -76,8 +145,12 @@ pub(super) fn additions(
     let mut chains: Vec<Vec<DeltaComment>> = Vec::new();
     let mut by_target: BTreeMap<String, usize> = BTreeMap::new();
     for entry in &set.comments {
+        if on_file(entry) {
+            result.left_out.file += 1;
+            continue;
+        }
         let Some(comment) = parse(entry, data, &set.buffer, &names, deliveries) else {
-            result.left_out += 1;
+            result.left_out.unreadable += 1;
             continue;
         };
         let index = *by_target.entry(comment.target.clone()).or_insert_with(|| {
@@ -95,17 +168,18 @@ pub(super) fn additions(
                     .and_then(|at| deliverer(spans, at))
                     .is_some()
         });
-        result.left_out += original - chain.len();
+        result.left_out.undelivered += original - chain.len();
         chain.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
         match chain_groups(data, spans, &chain) {
             Some(groups) => {
                 let entered: usize = groups.iter().map(|(_, count)| count).sum();
-                result.left_out += chain.len() - entered;
+                // Without a person's comment delivered, the agent's replies never reached it.
+                result.left_out.undelivered += chain.len() - entered;
                 result
                     .additions
                     .extend(groups.into_iter().map(|(group, _)| group));
             }
-            None => result.left_out += chain.len(),
+            None => result.left_out.unresolved += chain.len(),
         }
     }
     result

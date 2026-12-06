@@ -309,6 +309,66 @@ impl Transcript {
         )
     }
 
+    /// Uma tool call com o nome dado, como a `spawn_subthread` com que a mãe abre um subagente.
+    pub fn named_tool(&mut self, id: &str, name: &str, input: &str, output: &str) -> &mut Self {
+        let key = self.anchor();
+        let layout = self.layout();
+        self.segment(
+            key,
+            "ToolUse",
+            json!({
+                "id": id,
+                "name": name,
+                "input": input,
+                "layout": layout,
+                "status": {"$variant": "Succeeded"},
+                "thought_signature": null,
+                "state": null,
+                "executed_by": {"$variant": "Actor", "$value": "ag1"},
+                "output": output,
+                "invalid_json_diagnostic": null,
+                "input_status": {"$variant": "Complete"}
+            }),
+        )
+    }
+
+    /// Uma mensagem entre agentes com o retrato `AgentMessage` de
+    /// `docs/research/delta-shapes/message-variants.json`: o texto fica na faixa do segmento, e o
+    /// `kind` traz o tipo e o status.
+    pub fn agent_message(
+        &mut self,
+        kind: &Value,
+        sender: &Value,
+        title: &str,
+        text: &str,
+    ) -> &mut Self {
+        let key = self.anchor();
+        let start = self.anchor();
+        self.buffer.push_str("\n\n");
+        self.buffer.push_str(text);
+        let end = self.anchor();
+        self.segment(
+            key,
+            "AgentMessage",
+            json!({
+                "layout": {"range": {"start": start, "end": end}, "meta_range": null},
+                "message_id": "m1",
+                "compatibility_author": {"$variant": "Agent"},
+                "kind": kind,
+                "sender_title": title,
+                "sender_thread_id": sender,
+                "failure_reason": null,
+                "sender_actor_id": {"$variant": "Actor", "$value": "ag9"},
+                "recipient_user_id": "u1"
+            }),
+        )
+    }
+
+    /// O deslocamento do fim do `buffer`, como uma âncora resolvida.
+    pub fn end_anchor(&mut self) -> Value {
+        self.anchor()
+    }
+
     /// Um segmento de uma variante que o import ainda não traz, com o texto dentro da faixa dele.
     pub fn unsupported(&mut self, variant: &str, text: &str) -> &mut Self {
         let key = self.anchor();
@@ -347,6 +407,27 @@ pub fn acp_fields(agent_id: &str, model: Option<&str>) -> Value {
             }
         }]
     })
+}
+
+/// Um id de thread como o `thread list` do Delta o mostra (`<ThreadId as Display>::fmt`): o
+/// `MessagePack` de `[history_id, [timestamp, actor]]` em base64, e a referência estruturada que o
+/// `data` usa para a mesma thread.
+pub fn delta_thread_id(history: u8, timestamp: u64) -> (String, Value) {
+    use base64::Engine as _;
+    let history_id = [history; 16];
+    let mut bytes = vec![0x92, 0xc4, 0x10];
+    bytes.extend(history_id);
+    bytes.extend([0x92, 0xcf]);
+    bytes.extend(timestamp.to_be_bytes());
+    bytes.extend([0xc4, 0x02, 0xa1, 0xa2]);
+    let hex = format!("{history:02x}").repeat(16);
+    (
+        base64::engine::general_purpose::STANDARD.encode(bytes),
+        json!({
+            "history_id": hex,
+            "timeline_id": {"timestamp": timestamp, "actor_id": {"$variant": "User", "$value": "a1"}}
+        }),
+    )
 }
 
 /// O `thread data` de uma thread com conteúdo, com os campos dos retratos que o import não lê.

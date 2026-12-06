@@ -158,7 +158,7 @@ async fn the_import_writes_the_delta_threads_into_the_current_workspace() {
         child[1..],
         [
             "    agente ACP claude-acp do Delta: continua no Claude Agent, numa sessão nova",
-            "    fica de fora: a ligação de subagente com th-root, no #195",
+            "    subagente de th-root no Trama (ligada agora)",
         ],
         "{shown}"
     );
@@ -172,7 +172,15 @@ async fn the_import_writes_the_delta_threads_into_the_current_workspace() {
     );
     assert!(shown.contains("  th-fork  Fork (arquivada)\n"), "{shown}");
     assert!(
-        shown.contains("a ligação de fork com th-root, no #195"),
+        shown.contains("    fork de th-root no Trama (ligada agora)\n"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("\n2 filhas ligadas às mães nesta importação.\n"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("1 comentário(s) que o Delta não exportou inteiro(s)"),
         "{shown}"
     );
     assert!(shown.contains("\nO import não traz:\n"), "{shown}");
@@ -197,6 +205,9 @@ async fn the_import_writes_the_delta_threads_into_the_current_workspace() {
     assert_eq!(lines[1]["status"], "unchanged");
     assert_eq!(lines[1]["acp"]["trama_agent"], "claude-agent");
     assert_eq!(lines[6]["totals"]["unchanged"], 3);
+    assert_eq!(lines[6]["totals"]["links"], 2);
+    assert_eq!(lines[6]["totals"]["linked"], 0);
+    assert_eq!(lines[1]["parent"]["linked"], "unchanged");
     assert_eq!(lines[6]["totals"]["skipped"], 3);
     assert_eq!(lines[6]["dry_run"], false);
     assert_eq!(delta.cli.db().thread_tags().unwrap().tags.len(), 1);
@@ -222,14 +233,12 @@ async fn the_dry_run_prints_what_enters_and_what_stays_out() {
          Entraria no Trama: 3 threads, com 5 mensagens.\n\
          \x20 th-root  Raiz\n\
          \x20   2 mensagens · Delta · custom-kimi/kimi-for-coding\n\
-         \x20   fica de fora: 2 imagem(ns) sem os bytes na cópia do banco, 1 comentário(s) de arquivo, sem trecho no transcript ou não entregues\n\
+         \x20   fica de fora: 2 imagem(ns) sem os bytes na cópia do banco, 1 comentário(s) que o Delta não exportou inteiro(s)\n\
          \x20 th-child  (sem título)\n\
          \x20   2 mensagens · ACP claude-acp · claude-agent/default · subagente de th-root\n\
          \x20   agente ACP claude-acp do Delta: continua no Claude Agent, numa sessão nova\n\
-         \x20   fica de fora: a ligação de subagente com th-root, no #195\n\
          \x20 th-fork  Fork (arquivada)\n\
          \x20   1 mensagem · Delta · fork de th-root\n\
-         \x20   fica de fora: a ligação de fork com th-root, no #195\n\
          \n\
          Fica de fora: 3 threads.\n\
          \x20 th-empty  Vazia\n\

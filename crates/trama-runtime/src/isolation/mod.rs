@@ -302,9 +302,22 @@ impl Runtime {
     }
 }
 
+/// Holds the checkout lock for the duration of an operation.
+pub struct CheckoutLock(File);
+
+impl Drop for CheckoutLock {
+    fn drop(&mut self) {
+        // A child process can still have the descriptor open while it starts.
+        let _ = self.0.unlock();
+    }
+}
+
 /// Serializes checkout changes across runtimes without holding a database transaction over I/O.
 /// Keep the file in place so concurrent callers always try to lock the same inode.
-fn try_checkout_lock(inner: &Inner, thread: ThreadId) -> Result<Option<File>, RuntimeError> {
+fn try_checkout_lock(
+    inner: &Inner,
+    thread: ThreadId,
+) -> Result<Option<CheckoutLock>, RuntimeError> {
     let lock = || {
         let directory = inner.instance.dir().join("checkout-locks");
         fs::create_dir_all(&directory)?;
@@ -314,7 +327,7 @@ fn try_checkout_lock(inner: &Inner, thread: ThreadId) -> Result<Option<File>, Ru
             .write(true)
             .open(directory.join(thread.to_string()))?;
         match file.try_lock() {
-            Ok(()) => Ok(Some(file)),
+            Ok(()) => Ok(Some(CheckoutLock(file))),
             Err(TryLockError::WouldBlock) => Ok(None),
             Err(TryLockError::Error(error)) => Err(error),
         }
@@ -325,7 +338,7 @@ fn try_checkout_lock(inner: &Inner, thread: ThreadId) -> Result<Option<File>, Ru
     })
 }
 
-pub fn lock_checkout(inner: &Inner, thread: ThreadId) -> Result<File, RuntimeError> {
+pub fn lock_checkout(inner: &Inner, thread: ThreadId) -> Result<CheckoutLock, RuntimeError> {
     try_checkout_lock(inner, thread)?.ok_or_else(|| RuntimeError::IsolationRefused {
         thread,
         reason: "the checkout is busy with another operation".to_owned(),

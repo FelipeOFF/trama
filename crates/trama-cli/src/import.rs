@@ -10,8 +10,8 @@ use std::io::{self, Write};
 
 use trama_runtime::delta_import::formats::Harness;
 use trama_runtime::delta_import::{
-    self, AgentMap, DeltaImportError, DeltaImportSettings, Export, ImportReport, ImportStatus,
-    LEFT_OUT, Outcome, Report, ReportEntry, TAG, Target, ThreadPreview,
+    self, AgentMap, DeltaImportError, DeltaImportSettings, Export, ImportEntry, ImportReport,
+    ImportStatus, LEFT_OUT, Outcome, Report, ReportEntry, TAG, Target, ThreadPreview,
 };
 use trama_runtime::{CancellationToken, Instance, Runtime, RuntimeError};
 
@@ -131,6 +131,49 @@ fn lines(lines: Vec<serde_json::Value>) -> String {
     out
 }
 
+/// As linhas de uma thread no relatório da gravação em texto.
+fn imported_entry(out: &mut String, entry: &ImportEntry) {
+    let archived = if entry.archived { " (arquivada)" } else { "" };
+    let _ = writeln!(out, "  {}  {}{archived}", entry.id, entry.title);
+    let detail = match &entry.status {
+        ImportStatus::Imported(imported) | ImportStatus::Updated(imported) => {
+            let mut parts = vec![
+                count(imported.turns, "turno novo", "turnos novos"),
+                count(imported.segments, "segmento", "segmentos"),
+            ];
+            if imported.images > 0 {
+                parts.push(count(imported.images, "imagem", "imagens"));
+            }
+            if imported.comments > 0 {
+                parts.push(count(imported.comments, "comentário", "comentários"));
+            }
+            format!("{} no Trama: {}", imported.thread, parts.join(", "))
+        }
+        ImportStatus::Unchanged(thread) => format!("{thread} no Trama"),
+        ImportStatus::Skipped(skipped) => skipped.describe(),
+    };
+    let _ = writeln!(out, "    {detail}");
+    if let Some(agent) = &entry.agent {
+        let _ = writeln!(out, "    {}", agent.describe());
+    }
+    if let (Some(parent), Some(link)) = (&entry.parent, entry.link) {
+        let state = if link.new {
+            "ligada agora"
+        } else {
+            "já ligada"
+        };
+        let _ = writeln!(
+            out,
+            "    {} de {} no Trama ({state})",
+            parent.kind(),
+            parent.id
+        );
+    }
+    if !entry.left_out.is_empty() {
+        let _ = writeln!(out, "    fica de fora: {}", entry.left_out.describe());
+    }
+}
+
 /// O relatório da gravação em texto.
 fn imported(report: &ImportReport, root: &std::path::Path) -> String {
     let totals = report.totals();
@@ -155,33 +198,19 @@ fn imported(report: &ImportReport, root: &std::path::Path) -> String {
         }
         let _ = writeln!(out, "\n{name}:");
         for entry in entries {
-            let archived = if entry.archived { " (arquivada)" } else { "" };
-            let _ = writeln!(out, "  {}  {}{archived}", entry.id, entry.title);
-            let detail = match &entry.status {
-                ImportStatus::Imported(imported) | ImportStatus::Updated(imported) => {
-                    let mut parts = vec![
-                        count(imported.turns, "turno novo", "turnos novos"),
-                        count(imported.segments, "segmento", "segmentos"),
-                    ];
-                    if imported.images > 0 {
-                        parts.push(count(imported.images, "imagem", "imagens"));
-                    }
-                    if imported.comments > 0 {
-                        parts.push(count(imported.comments, "comentário", "comentários"));
-                    }
-                    format!("{} no Trama: {}", imported.thread, parts.join(", "))
-                }
-                ImportStatus::Unchanged(thread) => format!("{thread} no Trama"),
-                ImportStatus::Skipped(skipped) => skipped.describe(),
-            };
-            let _ = writeln!(out, "    {detail}");
-            if let Some(agent) = &entry.agent {
-                let _ = writeln!(out, "    {}", agent.describe());
-            }
-            if !entry.left_out.is_empty() {
-                let _ = writeln!(out, "    fica de fora: {}", entry.left_out.describe());
-            }
+            imported_entry(&mut out, entry);
         }
+    }
+    if totals.linked > 0 {
+        let _ = writeln!(
+            out,
+            "\n{}.",
+            count(
+                totals.linked,
+                "filha ligada à mãe nesta importação",
+                "filhas ligadas às mães nesta importação"
+            )
+        );
     }
     if let Some(error) = &report.images_error {
         let _ = writeln!(out, "\nAs imagens ficaram de fora: {error}");

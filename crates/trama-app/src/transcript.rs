@@ -254,48 +254,77 @@ pub(crate) fn content_pieces(
     content: &[ContentBlock],
     message: Option<MessageId>,
 ) -> impl Iterator<Item = Piece> {
-    content
-        .iter()
-        .enumerate()
-        .filter_map(move |(index, block)| match (role, block) {
-            (Role::User, ContentBlock::Text { text }) => user_text(text, message, index),
-            (Role::User, ContentBlock::Image(image)) => {
-                Some(Piece::User(crate::composer::image_line(&image.asset)))
+    content.iter().enumerate().flat_map(move |(index, block)| {
+        let piece = block_piece(role, block, message, index);
+        let spawned = match (role, block) {
+            (Role::Assistant, ContentBlock::External(ExternalBlock::ToolCall(call))) => {
+                spawn_output(call)
             }
-            (Role::User, ContentBlock::Comments(comments)) => {
-                Some(Piece::Comments(comments.clone()))
-            }
-            (Role::User, ContentBlock::Attachment(attachment)) => {
-                let id = crate::composer::recorded_attachment_id(message?, index);
-                Some(Piece::User(crate::composer::attachment_line(
-                    &id, attachment,
-                )))
-            }
-            (Role::Assistant, ContentBlock::Text { text }) => Some(Piece::Text(text.clone())),
-            (Role::Assistant, ContentBlock::Thinking(reasoning)) => {
-                Some(Piece::Thinking(thinking_text(reasoning)))
-            }
-            (Role::Assistant, ContentBlock::ToolUse { id, name, input }) => Some(Piece::Tool {
-                id: id.clone(),
-                name: name.clone(),
-                title: tool_title(name, input),
-            }),
-            (
-                _,
-                ContentBlock::ToolResult {
-                    tool_use_id,
-                    content,
-                    is_error,
-                },
-            ) => Some(Piece::Output {
-                id: tool_use_id.clone(),
-                content: content.clone(),
-                failed: *is_error,
-                duration_ms: None,
-            }),
-            (Role::Assistant, ContentBlock::External(block)) => external_piece(block),
             _ => None,
-        })
+        };
+        piece.into_iter().chain(spawned)
+    })
+}
+
+/// The output of an imported `spawn_subthread` card that names a child of the Trama (#195), so
+/// the store shows the child's card after it, as after a native one.
+fn spawn_output(call: &trama_core::external::ExternalToolCall) -> Option<Piece> {
+    if call.name.as_deref() != Some(trama_runtime::SPAWN_SUBTHREAD) {
+        return None;
+    }
+    let content = call.raw_output.as_ref()?.as_str()?;
+    spawned_child(content)?;
+    Some(Piece::Output {
+        id: call.tool_call_id.as_str().to_owned(),
+        content: content.to_owned(),
+        failed: false,
+        duration_ms: None,
+    })
+}
+
+fn block_piece(
+    role: Role,
+    block: &ContentBlock,
+    message: Option<MessageId>,
+    index: usize,
+) -> Option<Piece> {
+    match (role, block) {
+        (Role::User, ContentBlock::Text { text }) => user_text(text, message, index),
+        (Role::User, ContentBlock::Image(image)) => {
+            Some(Piece::User(crate::composer::image_line(&image.asset)))
+        }
+        (Role::User, ContentBlock::Comments(comments)) => Some(Piece::Comments(comments.clone())),
+        (Role::User, ContentBlock::Attachment(attachment)) => {
+            let id = crate::composer::recorded_attachment_id(message?, index);
+            Some(Piece::User(crate::composer::attachment_line(
+                &id, attachment,
+            )))
+        }
+        (Role::Assistant, ContentBlock::Text { text }) => Some(Piece::Text(text.clone())),
+        (Role::Assistant, ContentBlock::Thinking(reasoning)) => {
+            Some(Piece::Thinking(thinking_text(reasoning)))
+        }
+        (Role::Assistant, ContentBlock::ToolUse { id, name, input }) => Some(Piece::Tool {
+            id: id.clone(),
+            name: name.clone(),
+            title: tool_title(name, input),
+        }),
+        (
+            _,
+            ContentBlock::ToolResult {
+                tool_use_id,
+                content,
+                is_error,
+            },
+        ) => Some(Piece::Output {
+            id: tool_use_id.clone(),
+            content: content.clone(),
+            failed: *is_error,
+            duration_ms: None,
+        }),
+        (Role::Assistant, ContentBlock::External(block)) => external_piece(block),
+        _ => None,
+    }
 }
 
 /// A text of the person's side: a background command's notice (#175) or a native subagent's
