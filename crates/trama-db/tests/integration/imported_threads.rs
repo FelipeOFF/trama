@@ -861,3 +861,102 @@ fn a_tool_call_addition_rewrites_the_card_once() {
     }
     assert_eq!(transcript.turns[0].messages[1].content, rewritten);
 }
+
+#[test]
+fn a_spawn_card_rewrite_redacts_the_error_before_storing_it() {
+    use serde_json::{Value, json};
+    use trama_core::Redactions;
+    use trama_core::external::{ExternalBlock, ExternalEvent, ToolCallPatch, apply};
+
+    let mut env = env();
+    let secret = "hidden\"tool-secret";
+    let redactions = Redactions::new();
+    redactions.add_vault("ACME", secret);
+    env.db.redact_with(redactions);
+    let mut tool = segment("tool-1", Role::Assistant, "", 1);
+    apply(
+        &mut tool.content,
+        ExternalEvent::ToolCall(ToolCallPatch::new("spawn")),
+    );
+    let mut imported = delta_thread(&env, "th-spawn", vec![turn(vec![tool], 0)]);
+    imported.additions.push(ImportedAddition::ToolCall {
+        key: "tool-1#subthread".to_owned(),
+        segment: "tool-1".to_owned(),
+        tool_call_id: "spawn".to_owned(),
+        name: Some("spawn_subthread".to_owned()),
+        raw_output: Value::String(json!({"status":"start_failed", "error": secret}).to_string()),
+    });
+
+    let id = env.db.import_thread(&imported).unwrap().thread();
+
+    let transcript = env.db.load_transcript(id).unwrap();
+    let ContentBlock::External(ExternalBlock::ToolCall(card)) =
+        &transcript.turns[0].messages[0].content[0]
+    else {
+        panic!("expected the spawn card");
+    };
+    let output: Value =
+        serde_json::from_str(card.raw_output.as_ref().unwrap().as_str().unwrap()).unwrap();
+    assert_eq!(output["status"], "start_failed");
+    assert_ne!(output["error"], secret);
+}
+
+#[test]
+fn a_cancelled_imported_subagent_stays_stopped_after_the_acp_notice() {
+    let mut env = env();
+    let parent = imported(&mut env, "th-parent");
+    let mut stopped = turn(vec![segment("child-u", Role::User, "Oi", 1)], 1);
+    stopped.state = TurnState::Cancelled;
+    let notice = turn(
+        vec![segment(
+            trama_db::ACP_SESSION_NOTICE_KEY,
+            Role::Assistant,
+            "New session",
+            2,
+        )],
+        2,
+    );
+    let thread = delta_thread(&env, "th-child", vec![stopped, notice]);
+    let child = env.db.import_thread(&thread).unwrap().thread();
+    env.db
+        .link_imported_thread(
+            child,
+            parent,
+            &trama_db::ImportedLink::Subagent {
+                profile: "worker".to_owned(),
+            },
+        )
+        .unwrap();
+
+    let subagents = env.db.native_subagents(parent).unwrap();
+
+    assert_eq!(subagents[0].thread, child);
+    assert!(subagents[0].stopped);
+    assert!(!subagents[0].queued);
+}
+
+#[test]
+fn an_existing_acp_child_is_not_reported_as_a_plain_fork() {
+    let mut env = env();
+    let parent = imported(&mut env, "th-parent");
+    let version = env.db.thread(parent).unwrap().mutation_version;
+    let child = env
+        .db
+        .child_thread(
+            parent,
+            &trama_core::external::SessionId::new("external-child"),
+            version,
+        )
+        .unwrap();
+
+    let outcome = env
+        .db
+        .link_imported_thread(child.id, parent, &trama_db::ImportedLink::Fork)
+        .unwrap();
+
+    assert_eq!(
+        outcome,
+        trama_db::LinkOutcome::Refused(trama_db::LinkRefusal::OtherParent)
+    );
+    assert!(env.db.fork_origin(child.id).unwrap().is_none());
+}

@@ -3,7 +3,7 @@
 //! and the others hang below theirs as forks. Linking again changes nothing.
 
 use rusqlite::{OptionalExtension, Transaction, params};
-use trama_core::ThreadId;
+use trama_core::{Thread, ThreadId};
 
 use crate::threads::load_thread;
 use crate::{Db, DbError};
@@ -35,6 +35,8 @@ pub enum LinkRefusal {
     OtherParent,
     /// The two threads are in different workspaces.
     OtherWorkspace,
+    /// A subagent and its parent use different checkouts in the same workspace.
+    OtherCheckout,
     /// The parent is the thread itself or hangs below it.
     Cycle,
 }
@@ -56,14 +58,14 @@ impl Db {
             let thread = load_thread(tx, child)?;
             let mother = load_thread(tx, parent)?;
             if let Some(existing) = existing_link(tx, child)? {
-                return Ok(if existing == (parent, link.is_subagent()) {
+                return Ok(if existing.0 == parent && existing.1 == link.kind() {
                     LinkOutcome::Unchanged
                 } else {
                     LinkOutcome::Refused(LinkRefusal::OtherParent)
                 });
             }
-            if thread.workspace_id != mother.workspace_id {
-                return Ok(LinkOutcome::Refused(LinkRefusal::OtherWorkspace));
+            if let Some(refusal) = checkout_refusal(&thread, &mother, link) {
+                return Ok(LinkOutcome::Refused(refusal));
             }
             if hangs_below(tx, parent, child)? {
                 return Ok(LinkOutcome::Refused(LinkRefusal::Cycle));
@@ -88,28 +90,40 @@ impl Db {
 }
 
 impl ImportedLink {
-    const fn is_subagent(&self) -> bool {
-        matches!(self, Self::Subagent { .. })
+    const fn kind(&self) -> &'static str {
+        match self {
+            Self::Subagent { .. } => "native",
+            Self::Fork => "plain",
+        }
     }
 }
 
-/// The thread the child hangs below and whether as a native subagent, if it hangs below one.
+fn checkout_refusal(child: &Thread, parent: &Thread, link: &ImportedLink) -> Option<LinkRefusal> {
+    if child.workspace_id != parent.workspace_id {
+        return Some(LinkRefusal::OtherWorkspace);
+    }
+    (matches!(link, ImportedLink::Subagent { .. }) && child.checkout_id != parent.checkout_id)
+        .then_some(LinkRefusal::OtherCheckout)
+}
+
+/// The parent and the existing kind of link, including ACP children and non-plain forks.
 fn existing_link(
     tx: &Transaction<'_>,
     child: ThreadId,
-) -> Result<Option<(ThreadId, bool)>, DbError> {
-    let found: Option<(Vec<u8>, bool)> = tx
+) -> Result<Option<(ThreadId, String)>, DbError> {
+    let found: Option<(Vec<u8>, String)> = tx
         .query_row(
-            "SELECT parent_thread_id, profile IS NOT NULL FROM thread_children WHERE thread_id = ?1
+            "SELECT parent_thread_id, CASE WHEN profile IS NULL THEN 'acp' ELSE 'native' END
+             FROM thread_children WHERE thread_id = ?1
              UNION ALL
-             SELECT parent_thread_id, 0 FROM thread_forks WHERE thread_id = ?1
+             SELECT parent_thread_id, kind FROM thread_forks WHERE thread_id = ?1
              LIMIT 1",
             [child.as_bytes()],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
     Ok(found
-        .map(|(parent, native)| ThreadId::from_bytes(&parent).map(|parent| (parent, native)))
+        .map(|(parent, kind)| ThreadId::from_bytes(&parent).map(|parent| (parent, kind)))
         .transpose()?)
 }
 

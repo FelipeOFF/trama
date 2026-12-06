@@ -419,13 +419,14 @@ pub fn delta_thread_id(history: u8, timestamp: u64) -> (String, Value) {
     bytes.extend(history_id);
     bytes.extend([0x92, 0xcf]);
     bytes.extend(timestamp.to_be_bytes());
-    bytes.extend([0xc4, 0x02, 0xa1, 0xa2]);
+    bytes.extend([0x92, 0x01, 0xc4, 0x10]);
+    bytes.extend([0xa1; 16]);
     let hex = format!("{history:02x}").repeat(16);
     (
         base64::engine::general_purpose::STANDARD.encode(bytes),
         json!({
             "history_id": hex,
-            "timeline_id": {"timestamp": timestamp, "actor_id": {"$variant": "User", "$value": "a1"}}
+            "timeline_id": {"timestamp": timestamp, "actor_id": {"$variant": "Uuid", "$value": "a1".repeat(16)}}
         }),
     )
 }

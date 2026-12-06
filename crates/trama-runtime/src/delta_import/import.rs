@@ -17,7 +17,7 @@
 //! entra depois da filha, nesta ou noutra execução, liga do mesmo jeito, e ligar de novo não muda
 //! nada.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 use trama_core::{CheckoutId, ImageBlock, TagColor, ThreadId, ThreadMetadata, Timestamp};
@@ -233,15 +233,21 @@ pub async fn import(
     cancel: &CancellationToken,
 ) -> Result<ImportReport, DeltaImportError> {
     let agents = target_agents(runtime, target.checkout).await?;
-    let family = Family::of(export);
-    let mut trama = imported_before(runtime, export).await?;
+    let mut trama = runtime
+        .inner
+        .db
+        .run(|db| db.imported_threads(SOURCE))
+        .await?;
+    let family = Family::with_imported(export, trama.keys().map(String::as_str));
     let now = Timestamp::from_millis(runtime.local_now().timestamp().as_millisecond());
     let mut entries: Vec<Option<ImportEntry>> = vec![None; export.threads.len()];
     let mut images_error = export.images_error.clone();
     // The children first, so a parent's messages from them and its spawn tools name their
     // threads in the Trama.
     let mut order: Vec<usize> = (0..export.threads.len()).collect();
-    order.sort_by_key(|&index| std::cmp::Reverse(family.depth(&export.threads[index].listed.id)));
+    order.sort_by_cached_key(|&index| {
+        std::cmp::Reverse(family.depth(&export.threads[index].listed.id))
+    });
     for index in order {
         if cancel.is_cancelled() {
             return Err(DeltaImportError::Cancelled);
@@ -265,6 +271,7 @@ pub async fn import(
         return Err(DeltaImportError::Cancelled);
     }
     let mut entries: Vec<ImportEntry> = entries.into_iter().flatten().collect();
+    entries.extend(tree_only_entries(&entries, &family, &trama));
     for entry in &mut entries {
         link(runtime, entry, &trama).await;
     }
@@ -274,34 +281,36 @@ pub async fn import(
     })
 }
 
-/// As threads do Trama das threads da exportação que uma importação anterior trouxe.
-async fn imported_before(
-    runtime: &Runtime,
-    export: &Export,
-) -> Result<BTreeMap<String, ThreadId>, crate::RuntimeError> {
-    let ids: Vec<String> = export
-        .threads
-        .iter()
-        .map(|thread| thread.listed.id.clone())
-        .collect();
-    runtime
-        .inner
-        .db
-        .run(move |db| {
-            let mut found = BTreeMap::new();
-            for id in ids {
-                if let Some(thread) = db.imported_thread(SOURCE, &id)? {
-                    found.insert(id, thread);
-                }
+/// Filhas já importadas que a árvore conhece, mesmo se ficaram fora do `thread list` atual.
+fn tree_only_entries(
+    entries: &[ImportEntry],
+    family: &Family,
+    trama: &BTreeMap<String, ThreadId>,
+) -> Vec<ImportEntry> {
+    let listed: BTreeSet<_> = entries.iter().map(|entry| entry.id.as_str()).collect();
+    family
+        .tree_children()
+        .filter_map(|(id, title, archived, parent)| {
+            if listed.contains(id) {
+                return None;
             }
-            Ok(found)
+            Some(ImportEntry {
+                id: id.to_owned(),
+                title: title.to_owned(),
+                archived,
+                status: ImportStatus::Unchanged(*trama.get(id)?),
+                left_out: LeftOutOfThread::default(),
+                agent: None,
+                parent: Some(parent.clone()),
+                link: None,
+            })
         })
-        .await
+        .collect()
 }
 
 /// Liga a thread que entrou à mãe dela no Trama, ou diz por que a ligação fica de fora.
 async fn link(runtime: &Runtime, entry: &mut ImportEntry, trama: &BTreeMap<String, ThreadId>) {
-    let (Some(parent), Some(child)) = (entry.parent.clone(), entry.status.thread()) else {
+    let (Some(parent), Some(&child)) = (entry.parent.clone(), trama.get(&entry.id)) else {
         return;
     };
     let unlinked = |reason: String| Unlinked {
@@ -326,16 +335,26 @@ async fn link(runtime: &Runtime, entry: &mut ImportEntry, trama: &BTreeMap<Strin
         .await;
     match outcome {
         Ok(LinkOutcome::Linked | LinkOutcome::Unchanged) => {
+            let new = matches!(outcome, Ok(LinkOutcome::Linked));
             entry.link = Some(Linked {
                 parent: mother,
-                new: matches!(outcome, Ok(LinkOutcome::Linked)),
+                new,
             });
+            if new {
+                for thread in [mother, child] {
+                    runtime
+                        .inner
+                        .events
+                        .send(crate::InstanceEvent::ThreadChanged { thread });
+                }
+            }
         }
         Ok(LinkOutcome::Refused(refusal)) => {
             entry.left_out.unlinked = Some(unlinked(
                 match refusal {
                     LinkRefusal::OtherParent => "a thread já está ligada a outra no Trama",
                     LinkRefusal::OtherWorkspace => "a mãe está noutro workspace do Trama",
+                    LinkRefusal::OtherCheckout => "a filha e a mãe usam checkouts diferentes",
                     LinkRefusal::Cycle => "a mãe é a própria thread ou uma filha dela",
                 }
                 .to_owned(),

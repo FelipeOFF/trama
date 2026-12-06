@@ -812,6 +812,7 @@ pub enum RelatedThreadId {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct TimelineId {
     pub timestamp: u64,
+    #[serde(default)]
     pub actor_id: Value,
 }
 
@@ -820,23 +821,68 @@ impl RelatedThreadId {
     ///
     /// O id que o CLI lista é o `ThreadId` do Delta em texto: o `MessagePack` de
     /// `[history_id, [timestamp, actor]]` em base64 (`<ThreadId as Display>::fmt` no decompilado).
-    /// A referência estruturada casa com ele pelo `history_id` e pelo `timestamp` da linha do
-    /// tempo.
+    /// A referência estruturada inclui o ator da linha do tempo na identidade.
     pub fn names(&self, listed: &str) -> bool {
         match self {
             Self::Text(id) => id == listed,
-            Self::History {
-                history_id,
-                timeline_id,
-            } => listed_thread_id(listed).is_some_and(|(history, timestamp)| {
-                timestamp == timeline_id.timestamp && Some(history) == history_bytes(history_id)
-            }),
+            Self::History { .. } => self
+                .identity()
+                .is_some_and(|identity| listed_thread_id(listed) == Some(identity)),
+        }
+    }
+
+    pub(super) fn identity(&self) -> Option<ThreadIdentity> {
+        let Self::History {
+            history_id,
+            timeline_id,
+        } = self
+        else {
+            return None;
+        };
+        Some(ThreadIdentity {
+            history: id_bytes(history_id)?.try_into().ok()?,
+            timestamp: timeline_id.timestamp,
+            actor: TimelineActor::from_json(&timeline_id.actor_id)?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct ThreadIdentity {
+    history: [u8; 16],
+    timestamp: u64,
+    actor: TimelineActor,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum TimelineActor {
+    Commit([u8; 20]),
+    Uuid([u8; 16]),
+}
+
+impl TimelineActor {
+    fn from_json(value: &Value) -> Option<Self> {
+        let id = id_bytes(value.get("$value")?.as_str()?)?;
+        match value.get("$variant")?.as_str()? {
+            "Commit" => Some(Self::Commit(id.try_into().ok()?)),
+            "Uuid" => Some(Self::Uuid(id.try_into().ok()?)),
+            _ => None,
+        }
+    }
+
+    /// `ActorIdStub::encode_versioned` writes `[tag, bin]`.
+    fn from_message_pack(reader: &mut MessagePack<'_>) -> Option<Self> {
+        reader.byte(0x92)?;
+        match reader.uint()? {
+            0 => Some(Self::Commit(reader.bin()?.try_into().ok()?)),
+            1 => Some(Self::Uuid(reader.bin()?.try_into().ok()?)),
+            _ => None,
         }
     }
 }
 
-/// O `history_id` e o `timestamp` da linha do tempo de um id do `thread list`.
-fn listed_thread_id(listed: &str) -> Option<(Vec<u8>, u64)> {
+/// A identidade inteira codificada em base64 pelo `thread list`.
+pub(super) fn listed_thread_id(listed: &str) -> Option<ThreadIdentity> {
     use base64::Engine as _;
     use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
     let bytes = [STANDARD, URL_SAFE, STANDARD_NO_PAD, URL_SAFE_NO_PAD]
@@ -844,14 +890,19 @@ fn listed_thread_id(listed: &str) -> Option<(Vec<u8>, u64)> {
         .find_map(|engine| engine.decode(listed).ok())?;
     let mut reader = MessagePack(&bytes);
     reader.byte(0x92)?;
-    let history = reader.bin()?;
+    let history = reader.bin()?.try_into().ok()?;
     reader.byte(0x92)?;
     let timestamp = reader.uint()?;
-    Some((history, timestamp))
+    let actor = TimelineActor::from_message_pack(&mut reader)?;
+    reader.0.is_empty().then_some(ThreadIdentity {
+        history,
+        timestamp,
+        actor,
+    })
 }
 
-/// Os bytes de um `history_id`: em hex, com ou sem hífens, ou em base64.
-fn history_bytes(id: &str) -> Option<Vec<u8>> {
+/// Os bytes de um id: em hex, com ou sem hífens, ou em base64.
+fn id_bytes(id: &str) -> Option<Vec<u8>> {
     let hex: String = id.chars().filter(|char| *char != '-').collect();
     if hex.len().is_multiple_of(2)
         && !hex.is_empty()
@@ -887,14 +938,14 @@ impl MessagePack<'_> {
         )
     }
 
-    fn bin(&mut self) -> Option<Vec<u8>> {
+    fn bin(&mut self) -> Option<&[u8]> {
         let size = match self.take(1)?[0] {
             0xc4 => self.number(1)?,
             0xc5 => self.number(2)?,
             0xc6 => self.number(4)?,
             _ => return None,
         };
-        Some(self.take(usize::try_from(size).ok()?)?.to_vec())
+        self.take(usize::try_from(size).ok()?)
     }
 
     fn uint(&mut self) -> Option<u64> {

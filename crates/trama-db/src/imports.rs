@@ -6,9 +6,10 @@
 //! its own key, so a thread imported before them receives them in a later import.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rusqlite::{OptionalExtension, Transaction, params};
+use serde_json::Value;
 use trama_core::external::{ExternalBlock, ExternalContent, MessageKind};
 use trama_core::{
     CheckoutId, CommentGroup, Comments, ContentBlock, ImageBlock, Message, MessageId, ModelRef,
@@ -260,8 +261,19 @@ impl Db {
         })
     }
 
-    /// The comment group without the secrets of the redaction set.
-    fn redacted_addition(&self, addition: ImportedAddition) -> ImportedAddition {
+    /// Additions can replace content that was already redacted when it was imported.
+    fn redacted_addition(&self, mut addition: ImportedAddition) -> ImportedAddition {
+        if let ImportedAddition::ToolCall { raw_output, .. } = &mut addition {
+            let output = raw_output.take();
+            *raw_output = match output
+                .as_str()
+                .and_then(|text| serde_json::from_str(text).ok())
+            {
+                Some(json) => Value::String(self.redacted_value(json).to_string()),
+                None => self.redacted_value(output),
+            };
+            return addition;
+        }
         let ImportedAddition::Comments {
             key,
             segment,
@@ -327,6 +339,22 @@ impl Db {
         source_id: &str,
     ) -> Result<Option<ThreadId>, DbError> {
         self.read(|tx| Ok(find(tx, source, source_id)?.map(|(id, _)| id)))
+    }
+
+    /// The local ids of all threads already imported from this source, in one snapshot.
+    pub fn imported_threads(&self, source: &str) -> Result<BTreeMap<String, ThreadId>, DbError> {
+        self.read(|tx| {
+            let mut statement =
+                tx.prepare("SELECT source_id, thread_id FROM imported_threads WHERE source = ?1")?;
+            let rows = statement.query_map([source], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
+            })?;
+            rows.map(|row| {
+                let (source_id, thread) = row?;
+                Ok((source_id, ThreadId::from_bytes(&thread)?))
+            })
+            .collect()
+        })
     }
 }
 

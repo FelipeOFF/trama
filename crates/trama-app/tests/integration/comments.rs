@@ -220,6 +220,7 @@ fn the_send_keys_send_the_comment_which_the_message_shows_as_one_comment(cx: &mu
     let thread = env.answered("How does the parser work?");
     env.server.reply(answer(REPLY));
     let (window, cx) = env.open(cx);
+    cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(960.)));
     let view = open_thread(&window, thread, cx);
     until(cx, |cx| document(&view, cx).ends_with(ANSWER));
     selected(&view, "one token", cx);
@@ -264,7 +265,26 @@ fn the_send_keys_send_the_comment_which_the_message_shows_as_one_comment(cx: &mu
     let key = comments_key(&view, cx).expect("the message shows its comments");
     assert!(document(&view, cx).contains("1 comment"));
 
-    click(cx, &format!("comments-{key}"));
+    // Finish scrolling the editor to the comment row before pressing it.
+    selected(&view, "1 comment", cx);
+    let row: &'static str = Box::leak(format!("comments-{key}").into_boxed_str());
+    let mut pointer = None;
+    until(cx, |cx| {
+        let Some(rendered) = cx.debug_bounds(row) else {
+            return false;
+        };
+        let center = rendered.center();
+        if pointer == Some(center) {
+            return true;
+        }
+        cx.simulate_mouse_move(center, None, Modifiers::none());
+        pointer = Some(center);
+        false
+    });
+    cx.simulate_click(
+        pointer.expect("the comment row is under the pointer"),
+        Modifiers::none(),
+    );
 
     until(cx, |cx| shows(cx, format!("comments-open-{key}")));
     assert!(shows(cx, "comments-quote-0".to_owned()));

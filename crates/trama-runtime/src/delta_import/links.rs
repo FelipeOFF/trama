@@ -5,11 +5,11 @@
 //! conversão de uma thread usa a família para achar no Trama a thread que mandou uma
 //! `AgentMessage` e a filha que uma tool de spawn abriu.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use trama_core::ThreadId;
 
-use super::formats::RelatedThreadId;
+use super::formats::{RelatedThreadId, ThreadIdentity, TreeNode, listed_thread_id};
 use super::report::{Export, ExportedThread};
 
 /// A mãe de uma thread do Delta.
@@ -46,25 +46,38 @@ impl Parent {
 /// As threads de uma exportação e quem é filha de quem.
 #[derive(Debug, Clone, Default)]
 pub struct Family {
-    /// Os ids do `thread list`, na ordem dele.
-    listed: Vec<String>,
+    ids: BTreeSet<String>,
+    /// Uma identidade repetida para IDs diferentes fica sem correspondência.
+    timelines: BTreeMap<ThreadIdentity, Option<String>>,
     /// O nome de cada thread, pela árvore ou pelo `thread list`.
     names: BTreeMap<String, String>,
     parents: BTreeMap<String, Parent>,
+    archived_in_tree: BTreeMap<String, bool>,
 }
 
 impl Family {
     /// A família das threads lidas.
     pub fn of(export: &Export) -> Self {
-        let mut family = Self {
-            listed: export
-                .threads
-                .iter()
-                .map(|thread| thread.listed.id.clone())
-                .collect(),
-            ..Self::default()
-        };
+        Self::with_imported(export, std::iter::empty())
+    }
+
+    /// Inclui os IDs já conhecidos pelo Trama, mesmo fora do inventário atual.
+    pub(super) fn with_imported<'a>(
+        export: &Export,
+        imported: impl Iterator<Item = &'a str>,
+    ) -> Self {
+        let mut family = Self::default();
+        for id in imported {
+            family.remember_id(id);
+        }
+        for node in tree_nodes(export) {
+            family.remember_id(&node.id);
+            if let Some(parent) = &node.parent_id {
+                family.remember_id(parent);
+            }
+        }
         for thread in &export.threads {
+            family.remember_id(&thread.listed.id);
             if let Some(name) = thread.listed.name.as_ref().filter(|name| !name.is_empty()) {
                 family.names.insert(thread.listed.id.clone(), name.clone());
             }
@@ -74,13 +87,10 @@ impl Family {
                 family.parents.insert(thread.listed.id.clone(), parent);
             }
         }
-        let nodes = export
-            .threads
-            .iter()
-            .filter_map(|thread| thread.content.as_ref().ok())
-            .flat_map(|content| &content.tree)
-            .flat_map(|tree| &tree.threads);
-        for node in nodes {
+        for node in tree_nodes(export) {
+            family
+                .archived_in_tree
+                .insert(node.id.clone(), node.archived);
             if let Some(name) = node.name.as_ref().filter(|name| !name.is_empty()) {
                 family.names.insert(node.id.clone(), name.clone());
             }
@@ -124,12 +134,32 @@ impl Family {
         self.parents.get(id)
     }
 
-    /// O id no `thread list` da thread que a referência aponta.
+    fn remember_id(&mut self, id: &str) {
+        if self.ids.insert(id.to_owned())
+            && let Some(identity) = listed_thread_id(id)
+        {
+            self.timelines
+                .entry(identity)
+                .and_modify(|known| *known = None)
+                .or_insert_with(|| Some(id.to_owned()));
+        }
+    }
+
+    /// O id da thread que a referência aponta.
     pub fn resolve(&self, related: &RelatedThreadId) -> Option<&str> {
-        self.listed
-            .iter()
-            .find(|listed| related.names(listed))
-            .map(String::as_str)
+        match related {
+            RelatedThreadId::Text(id) => self.ids.get(id).map(String::as_str),
+            RelatedThreadId::History { .. } => self.timelines.get(&related.identity()?)?.as_deref(),
+        }
+    }
+
+    /// A árvore pode listar uma filha que ficou fora do inventário.
+    pub(super) fn tree_children(&self) -> impl Iterator<Item = (&str, &str, bool, &Parent)> {
+        self.parents.iter().filter_map(|(id, parent)| {
+            let archived = *self.archived_in_tree.get(id)?;
+            let title = self.names.get(id).unwrap_or(id);
+            Some((id.as_str(), title.as_str(), archived, parent))
+        })
     }
 
     /// As filhas de subagente da thread `id`, com o nome de cada uma.
@@ -153,6 +183,15 @@ impl Family {
         }
         depth
     }
+}
+
+fn tree_nodes(export: &Export) -> impl Iterator<Item = &TreeNode> {
+    export
+        .threads
+        .iter()
+        .filter_map(|thread| thread.content.as_ref().ok())
+        .flat_map(|content| &content.tree)
+        .flat_map(|tree| &tree.threads)
 }
 
 /// O que a conversão de uma thread sabe das outras: a família e a thread do Trama de cada uma
@@ -187,8 +226,8 @@ impl<'a> Relatives<'a> {
         title: Option<&str>,
     ) -> Option<&'a str> {
         let family = self.family?;
-        if let Some(id) = related.and_then(|related| family.resolve(related)) {
-            return Some(id);
+        if let Some(related) = related {
+            return family.resolve(related);
         }
         let title = title?;
         let mut named = family
@@ -203,12 +242,13 @@ impl<'a> Relatives<'a> {
         self.trama?.get(id).copied()
     }
 
-    /// A filha de subagente cujo id aparece no texto, com a thread dela no Trama.
-    pub fn spawned_in(&self, text: &str) -> Option<ThreadId> {
-        let family = self.family?;
-        family
-            .spawned(self.id)
-            .filter(|(child, _)| text.contains(child))
-            .find_map(|(child, _)| self.trama(child))
+    /// O id no Trama de uma filha de subagente desta thread.
+    pub(super) fn spawned_child(&self, id: &str) -> Option<ThreadId> {
+        let parent = self.family?.parent(id)?;
+        if parent.agent_spawned && parent.id == self.id {
+            self.trama(id)
+        } else {
+            None
+        }
     }
 }

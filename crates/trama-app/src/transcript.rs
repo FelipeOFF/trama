@@ -273,11 +273,11 @@ fn spawn_output(call: &trama_core::external::ExternalToolCall) -> Option<Piece> 
         return None;
     }
     let content = call.raw_output.as_ref()?.as_str()?;
-    spawned_child(content)?;
+    let (_, failed) = spawned_child(content)?;
     Some(Piece::Output {
         id: call.tool_call_id.as_str().to_owned(),
         content: content.to_owned(),
-        failed: false,
+        failed,
         duration_ms: None,
     })
 }

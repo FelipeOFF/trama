@@ -368,15 +368,21 @@ async fn a_parent_that_enters_in_a_later_import_links_its_children_then() {
         sub.left_out.describe()
     );
 
-    let second = imported(&env, family.responses(Some(&family.mae(&completed())))).await;
+    let mut responses = family.responses(Some(&family.mae(&completed())));
+    responses.insert(
+        format!("thread data {} --json", family.sub.0),
+        CliOutput::Failure("Error: history holds no deltas for timeline".to_owned()),
+    );
+    let second = imported(&env, responses).await;
 
     let mae = thread_of(&second, &family.mae.0);
-    let sub = thread_of(&second, &family.sub.0);
+    let sub = thread_of(&first, &family.sub.0);
     assert_eq!(second.totals().linked, 2);
     assert!(matches!(
         entry(&second, &family.sub.0).status,
-        ImportStatus::Unchanged(_)
+        ImportStatus::Skipped(_)
     ));
+    assert_eq!(entry(&second, &family.sub.0).link.unwrap().parent, mae);
     let db = env.other_connection();
     assert_eq!(db.native_child(sub).unwrap().unwrap().parent, mae);
     let card = tool_card(&env, mae, "call-spawn").await;
@@ -384,6 +390,61 @@ async fn a_parent_that_enters_in_a_later_import_links_its_children_then() {
         trama_runtime::spawn_result(card.raw_output.unwrap().as_str().unwrap()),
         Some((sub, SpawnStatus::Started)),
         "the child imported before names its thread in the parent's card"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_tree_links_an_already_imported_child_missing_from_the_new_list() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let family = Family::new();
+    let first = imported(&env, family.responses(None)).await;
+    let sub = thread_of(&first, &family.sub.0);
+    let mut responses = family.responses(Some(&family.mae(&completed())));
+    responses.insert(
+        "thread list --json".to_owned(),
+        CliOutput::Success(json!([listed(&family.mae.0, "Mãe", false)]).to_string()),
+    );
+
+    let second = imported(&env, responses).await;
+
+    let parent = thread_of(&second, &family.mae.0);
+    assert_eq!(thread_of(&second, &family.sub.0), sub);
+    assert_eq!(second.totals().linked, 1);
+    assert_eq!(
+        env.other_connection()
+            .native_child(sub)
+            .unwrap()
+            .unwrap()
+            .parent,
+        parent
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn structured_parent_refs_also_find_threads_only_in_the_database() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let family = Family::new();
+    let mut first = family.responses(Some(&family.mae(&completed())));
+    first.insert(
+        "thread list --json".to_owned(),
+        CliOutput::Success(json!([listed(&family.mae.0, "Mãe", false)]).to_string()),
+    );
+    let parent = thread_of(&imported(&env, first).await, &family.mae.0);
+    let mut second = family.responses(None);
+    second.insert(
+        "thread list --json".to_owned(),
+        CliOutput::Success(json!([listed(&family.fork.0, "Fork", false)]).to_string()),
+    );
+
+    let report = imported(&env, second).await;
+
+    let fork = thread_of(&report, &family.fork.0);
+    assert_eq!(report.totals().linked, 1);
+    assert_eq!(
+        env.other_connection().fork_origin(fork).unwrap(),
+        Some((parent, ForkKind::Plain))
     );
 }
 
@@ -467,48 +528,52 @@ fn the_preview_says_which_links_enter() {
 }
 
 #[test]
-fn a_structured_thread_id_names_the_listed_one_by_history_and_timeline() {
+fn a_structured_thread_id_names_the_listed_one_by_history_timeline_and_actor() {
+    use base64::Engine as _;
     let (listed, reference) = delta_thread_id(7, 4_000_000_000);
-    let reference: RelatedThreadId = serde_json::from_value(reference).unwrap();
+    let uuid: RelatedThreadId = serde_json::from_value(reference).unwrap();
     let dashed: RelatedThreadId = serde_json::from_value(json!({
         "history_id": "07070707-0707-0707-0707-070707070707",
-        "timeline_id": {"timestamp": 4_000_000_000_u64, "actor_id": null}
+        "timeline_id": {
+            "timestamp": 4_000_000_000_u64,
+            "actor_id": {"$variant": "Uuid", "$value": "a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1"}
+        }
     }))
     .unwrap();
     let (other_timeline, _) = delta_thread_id(7, 5);
     let (other_history, _) = delta_thread_id(8, 4_000_000_000);
-
-    assert!(reference.names(&listed));
+    let mut bytes = base64::engine::general_purpose::STANDARD
+        .decode(&listed)
+        .unwrap();
+    assert!(uuid.names(&listed));
     assert!(dashed.names(&listed));
-    assert!(!reference.names(&other_timeline));
-    assert!(!reference.names(&other_history));
-    assert!(!reference.names("th-root"));
+    assert!(!uuid.names(&other_timeline));
+    assert!(!uuid.names(&other_history));
+    assert!(!uuid.names("th-root"));
     assert!(RelatedThreadId::Text("th-root".to_owned()).names("th-root"));
-    let small = base64_of(&[0x92, 0xc4, 0x01, 0x07, 0x92, 0x05]);
-    let short: RelatedThreadId = serde_json::from_value(json!({
-        "history_id": "Bw==", "timeline_id": {"timestamp": 5, "actor_id": null}
+
+    let length = bytes.len();
+    bytes[length - 1] = 0xa2;
+    assert!(!uuid.names(&base64_of(&bytes)));
+    bytes.truncate(length - 20);
+    assert!(!uuid.names(&base64_of(&bytes)), "the actor is required");
+    bytes.extend([0x92, 0x00, 0xc4, 0x14]);
+    bytes.extend([0xbb; 20]);
+    let commit: RelatedThreadId = serde_json::from_value(json!({
+        "history_id": "07".repeat(16),
+        "timeline_id": {
+            "timestamp": 4_000_000_000_u64,
+            "actor_id": {"$variant": "Commit", "$value": "bb".repeat(20)}
+        }
     }))
     .unwrap();
+    assert!(commit.names(&base64_of(&bytes)));
+    assert!(!uuid.names(&base64_of(&bytes)));
+    bytes.push(0);
     assert!(
-        short.names(&small),
-        "a base64 history and a small timestamp"
+        !commit.names(&base64_of(&bytes)),
+        "trailing fields are refused"
     );
-    for broken in [
-        base64_of(&[0x91]),
-        base64_of(&[0x92, 0xc5, 0x00, 0x01, 0x07, 0x92, 0xcc, 0x05]),
-        base64_of(&[
-            0x92, 0xc6, 0x00, 0x00, 0x00, 0x01, 0x07, 0x92, 0xcd, 0x00, 0x05,
-        ]),
-        base64_of(&[0x92, 0xa1, 0x07]),
-        base64_of(&[0x92, 0xc4, 0x01, 0x07, 0x92, 0xce, 0x00, 0x00, 0x00, 0x05]),
-        base64_of(&[0x92, 0xc4, 0x01, 0x07, 0x92, 0xff]),
-    ] {
-        let _ = short.names(&broken);
-    }
-    assert!(short.names(&base64_of(&[
-        0x92, 0xc5, 0x00, 0x01, 0x07, 0x92, 0xcc, 0x05
-    ])));
-    assert!(!short.names(&base64_of(&[0x92, 0xc4, 0x01, 0x07, 0x92, 0xff])));
 }
 
 fn base64_of(bytes: &[u8]) -> String {
@@ -663,7 +728,16 @@ fn a_spawn_that_failed_to_start_and_a_report_named_by_title_find_the_child() {
         .user("Delegue", T0)
         .turn(T0, Some(T0 + 1_000), "ag1")
         .named_tool("call-spawn", "spawn_subagent", "{}", &spawn.to_string())
-        .agent_message(&completed(), &json!("desconhecida"), &title, "Feito.")
+        .named_tool(
+            "other-spawn",
+            "spawn_subthread",
+            "{}",
+            &json!({
+                "thread_id": "not-the-child", "error": family.sub.0
+            })
+            .to_string(),
+        )
+        .agent_message(&completed(), &Value::Null, &title, "Feito.")
         .turn(T0 + 2_000, Some(T0 + 3_000), "ag1")
         .prose("Visto.");
     let data: ThreadData = serde_json::from_value(delta.data(&json!({}))).unwrap();

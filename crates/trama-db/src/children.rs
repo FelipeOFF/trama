@@ -477,13 +477,19 @@ impl Db {
             let bind = [parent.as_bytes()];
             let mut turns = tx.prepare(&format!(
                 "SELECT {TURN_COLUMNS} FROM turns WHERE id IN (
-                    SELECT (SELECT id FROM turns WHERE thread_id = c.thread_id
-                            ORDER BY turn_index DESC LIMIT 1)
+                    SELECT (SELECT t.id FROM turns t WHERE t.thread_id = c.thread_id
+                            AND NOT EXISTS (SELECT 1 FROM imported_segments i
+                                WHERE i.thread_id = t.thread_id AND i.turn_id = t.id
+                                AND i.source_key = ?2)
+                            ORDER BY t.turn_index DESC LIMIT 1)
                     FROM thread_children c WHERE c.parent_thread_id = ?1 AND c.profile IS NOT NULL
                  )"
             ))?;
             let mut latest: HashMap<_, _> = turns
-                .query_map(bind, read_turn)?
+                .query_map(
+                    params![parent.as_bytes(), crate::ACP_SESSION_NOTICE_KEY],
+                    read_turn,
+                )?
                 .map(|row| {
                     let turn = row?;
                     Ok::<_, DbError>((turn.thread()?, LastTurn::of(Some(&turn))?))

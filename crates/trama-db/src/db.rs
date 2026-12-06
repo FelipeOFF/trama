@@ -113,6 +113,11 @@ impl Db {
         self.redactions.text(text).into_owned()
     }
 
+    /// Um valor JSON sem os segredos do conjunto de redação.
+    pub(crate) fn redacted_value(&self, value: serde_json::Value) -> serde_json::Value {
+        self.redactions.value(value)
+    }
+
     /// Roda uma mutação numa transação `BEGIN IMMEDIATE`, que reserva a escrita já no início.
     ///
     /// O commit só acontece se a closure terminar sem erro; com erro, nada fica gravado.

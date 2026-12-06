@@ -508,9 +508,11 @@ impl Builder<'_> {
         match kind.name.as_str() {
             "Completion" => {
                 let (attributes, body) = tagged_text(text, COMPLETION_TAG);
-                let status = attribute(attributes, "status")
-                    .map(str::to_owned)
-                    .or_else(|| kind.status.as_deref().map(status_name))?;
+                let status = kind
+                    .status
+                    .as_deref()
+                    .and_then(status_name)
+                    .or_else(|| attribute(attributes, "status").and_then(status_name))?;
                 let from = trama
                     .map(|thread| thread.to_string())
                     .or_else(|| attribute(attributes, "from").map(str::to_owned))
@@ -549,10 +551,9 @@ impl Builder<'_> {
         let Some(output) = tool.output.as_deref() else {
             return;
         };
-        let Some(thread) = self.relatives.spawned_in(output) else {
+        let Some((thread, delta)) = self.spawn_output(output) else {
             return;
         };
-        let delta: Value = serde_json::from_str(output).unwrap_or_default();
         let mut result = serde_json::json!({
             "thread_id": thread.to_string(),
             "url": format!("{THREAD_LINK}{thread}"),
@@ -570,6 +571,18 @@ impl Builder<'_> {
             name: Some(SPAWN_SUBTHREAD.to_owned()),
             raw_output: Value::String(result.to_string()),
         });
+    }
+
+    /// A saída da tool nomeia a filha no campo `thread_id`.
+    fn spawn_output(&self, text: &str) -> Option<(trama_core::ThreadId, Value)> {
+        let result = serde_json::Deserializer::from_str(text)
+            .into_iter::<Value>()
+            .next()?
+            .ok()?;
+        let child = self
+            .relatives
+            .spawned_child(result.get("thread_id")?.as_str()?)?;
+        Some((child, result))
     }
 
     /// O texto do agente depois do segmento, até o seguinte.
@@ -835,10 +848,12 @@ fn attribute<'t>(attributes: &'t str, name: &str) -> Option<&'t str> {
 }
 
 /// The status of a report as the Trama writes it, from the Delta's variant.
-fn status_name(variant: &str) -> String {
+fn status_name(variant: &str) -> Option<&'static str> {
     match variant {
-        "Cancelled" | "Canceled" => "cancelled".to_owned(),
-        other => other.to_ascii_lowercase(),
+        "Completed" | "completed" => Some("completed"),
+        "Failed" | "failed" => Some("failed"),
+        "Cancelled" | "Canceled" | "cancelled" | "canceled" => Some("cancelled"),
+        _ => None,
     }
 }
 
