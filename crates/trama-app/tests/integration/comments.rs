@@ -208,20 +208,21 @@ fn an_archived_thread_refuses_the_comment_and_restores_its_draft(cx: &mut TestAp
     selected(&view, "one token", cx);
     cx.simulate_input("Why one?");
     until(cx, |cx| shows(cx, "comment-editor-pending-0".to_owned()));
-    env.tokio
-        .block_on(env.runtime().archive_thread(thread))
-        .unwrap();
-
-    cx.simulate_keystrokes(composer_settings::send_keys());
+    let store = view.read_with(cx, |view, _| view.store().clone());
+    view.update_in(cx, |view, window, cx| {
+        env.tokio
+            .block_on(env.runtime().archive_thread(thread))
+            .unwrap();
+        view.send_comment(window, cx);
+    });
 
     until(cx, |cx| {
-        view.read_with(cx, |view, cx| view.store().read(cx).error().is_some())
-            && composing(&view, cx).as_deref() == Some("Why one?")
+        store.read_with(cx, |store, _| store.error().is_some())
     });
-    assert_eq!(
-        view.read_with(cx, |view, _| view.comment_quote().unwrap().to_owned()),
-        "one token"
-    );
+    until(cx, |_| {
+        let kept = kept(&env, thread);
+        kept.len() == 1 && kept[0].comments == [CommentEntry::new(PERSON, "Why one?")]
+    });
     assert!(chains(&env, thread).is_empty());
 }
 

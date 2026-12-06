@@ -12,8 +12,8 @@ use trama_core::{
     QueuedMessage, ThreadId, Turn, TurnId, WorkspaceId, WorkspaceKind,
 };
 use trama_db::{
-    Db, DbError, Edited, NativePrompt, NativeResume, Opened, QueuePriority, SendNow,
-    SendNowRequest, Submitted, WorkspaceAvailability,
+    Db, DbError, Edited, NativePrompt, NativeResume, Opened, PendingDelivery, QueuePriority,
+    SendNow, SendNowRequest, Submitted, WorkspaceAvailability,
 };
 
 use crate::TurnCancellation;
@@ -947,7 +947,10 @@ impl Runtime {
         Box::pin(async {
             let prepared = self.prepare_existing(thread, prompt, None).await?;
             let submitted = self.submit_prepared(&prepared, None).await?;
-            self.finish_prepared(prepared, submitted).await
+            let delivers_drafts = prepared.delivery.is_some();
+            self.finish_prepared(prepared, submitted)
+                .await
+                .map_err(|error| after_submission(error, delivers_drafts))
         })
         .await
     }
@@ -982,6 +985,7 @@ impl Runtime {
     ) -> Result<PreparedPrompt, RuntimeError> {
         let requested = prompt.model().cloned();
         let mode = prompt.checkout();
+        let delivery = prompt.pending_delivery.clone();
         let content = prompt.into_content();
         let named = self.first_name(&found, &content);
         let events = mpsc::unbounded_channel();
@@ -1035,6 +1039,7 @@ impl Runtime {
             named,
             mode,
             redactions,
+            delivery,
         })
     }
 
@@ -1052,7 +1057,7 @@ impl Runtime {
                     prompt.model.clone(),
                     (prompt.cited.clone(), prompt.divergences.clone()),
                     (prompt.found.first, priority, prompt.found.place.1.clone()),
-                    None,
+                    (None, prompt.delivery.clone()),
                 ),
             )
             .await
@@ -1216,10 +1221,13 @@ impl Runtime {
                 model,
                 (Vec::new(), Vec::new()),
                 (false, None, found.place.1.clone()),
-                match reason {
-                    WakeReason::Agent(sender) => Some(sender),
-                    _ => None,
-                },
+                (
+                    match reason {
+                        WakeReason::Agent(sender) => Some(sender),
+                        _ => None,
+                    },
+                    None,
+                ),
             )
             .await?
         };
@@ -1329,6 +1337,7 @@ impl Runtime {
     ) -> Result<Sent, RuntimeError> {
         let requested = prompt.model().cloned();
         let mode = prompt.checkout();
+        let delivery = prompt.pending_delivery.clone();
         let content = prompt.into_content();
         let named = self.first_name(&found, &content);
         let (attached, _) = Box::pin(references::attached(
@@ -1386,8 +1395,9 @@ impl Runtime {
             skill: expanded.invocation.into_skill(),
         });
         let request_id = request.turn;
+        let delivers_drafts = delivery.is_some();
         let sent = self
-            .await_send_now(thread, request, found.place.1.clone())
+            .await_send_now(thread, request, found.place.1.clone(), delivery)
             .await?;
         let turn = match sent {
             SendNow::Started(turn) => *turn,
@@ -1405,7 +1415,8 @@ impl Runtime {
             mode,
             &events.0,
         )
-        .await?;
+        .await
+        .map_err(|error| after_submission(error, delivers_drafts))?;
         self.sent(thread, turn.model.clone(), Some(&prepared));
         Ok(Sent::Started(self.spawn_with(turn, prepared, events)))
     }
@@ -1417,11 +1428,13 @@ impl Runtime {
         thread: ThreadId,
         request: Arc<SendNowRequest>,
         root: Option<PathBuf>,
+        delivery: Option<PendingDelivery>,
     ) -> Result<SendNow, RuntimeError> {
         loop {
             let request = Arc::clone(&request);
             let inner = Arc::clone(&self.inner);
             let root = root.clone();
+            let delivery = delivery.clone();
             let ready = self
                 .inner
                 .db
@@ -1430,9 +1443,18 @@ impl Runtime {
                         Ok(limits) => limits.map(|(_, limits)| limits),
                         Err(error) => return Ok(Err(error)),
                     };
-                    Ok(Ok(db.request_send_now_in_limits(
-                        thread, &request, version, limits,
-                    )?))
+                    match db.request_send_now_with_drafts(
+                        thread,
+                        &request,
+                        version,
+                        limits,
+                        delivery.as_ref(),
+                    ) {
+                        Err(error @ DbError::TurnClosed { .. }) if delivery.is_some() => {
+                            Ok(Err(after_submission(error.into(), true)))
+                        }
+                        other => Ok(Ok(other?)),
+                    }
                 })
                 .await??;
             if let Some(sent) = ready {
@@ -1665,7 +1687,7 @@ impl Runtime {
         model: ModelRef,
         (cited, divergences): (Vec<environments::TurnEnvironment>, Vec<String>),
         (first, priority, settings_root): (bool, Option<QueuePriority>, Option<PathBuf>),
-        sender: Option<ThreadId>,
+        (sender, delivery): (Option<ThreadId>, Option<PendingDelivery>),
     ) -> Result<Submitted, RuntimeError> {
         let inner = Arc::clone(&self.inner);
         let input = PromptWrite {
@@ -1675,6 +1697,7 @@ impl Runtime {
             first,
             sender,
             root: settings_root.clone(),
+            delivery,
         };
         let (submitted, deferred) = self
             .inner
@@ -1694,7 +1717,14 @@ impl Runtime {
                     Ok(result) => result,
                     Err(error) => return Ok(Err(error)),
                 };
-                environments::record_submission(db, &submitted, &cited, &divergences)?;
+                if let Err(error) =
+                    environments::record_submission(db, &submitted, &cited, &divergences)
+                {
+                    if input.delivery.is_some() {
+                        return Ok(Err(after_submission(error.into(), true)));
+                    }
+                    return Err(error);
+                }
                 Ok(Ok((submitted, deferred)))
             })
             .await??;
@@ -1795,6 +1825,14 @@ enum WakeReason {
 
 type InteractiveSubmission = Result<(Submitted, Option<ThreadId>), RuntimeError>;
 
+fn after_submission(error: RuntimeError, delivered_drafts: bool) -> RuntimeError {
+    if delivered_drafts {
+        RuntimeError::PromptRecorded(Box::new(error))
+    } else {
+        error
+    }
+}
+
 struct PromptWrite {
     thread: ThreadId,
     content: Vec<ContentBlock>,
@@ -1802,6 +1840,7 @@ struct PromptWrite {
     first: bool,
     sender: Option<ThreadId>,
     root: Option<PathBuf>,
+    delivery: Option<PendingDelivery>,
 }
 
 impl PromptWrite {
@@ -1840,23 +1879,25 @@ impl PromptWrite {
         let (parent, limits) = match native_limits(db, inner, self.thread, self.root.as_deref())? {
             Ok(Some(found)) => found,
             Ok(None) => {
-                let submitted = db.submit_prompt_with_owner(
+                let submitted = db.submit_prompt_with_drafts(
                     self.thread,
                     self.content.clone(),
                     self.model.clone(),
                     version,
                     self.first.then_some(inner.owner),
+                    self.delivery.as_ref(),
                 )?;
                 return Ok(Ok((submitted, None)));
             }
             Err(error) => return Ok(Err(error)),
         };
-        let prompt = db.submit_subagent_prompt(
+        let prompt = db.submit_subagent_prompt_with_drafts(
             (self.thread, parent),
             self.content.clone(),
             &self.model,
             (version, inner.owner),
             (limits, self.sender),
+            self.delivery.as_ref(),
         )?;
         let result = match prompt {
             NativePrompt::Submitted(submitted) => (submitted, None),
@@ -1926,6 +1967,7 @@ pub struct PreparedPrompt {
     named: Option<String>,
     mode: Option<crate::CheckoutMode>,
     redactions: trama_core::Redactions,
+    delivery: Option<PendingDelivery>,
 }
 
 /// Where the thread works: its checkout, the root of its workspace and whether its first turn

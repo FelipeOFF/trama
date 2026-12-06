@@ -330,7 +330,7 @@ fn block_piece(
 /// A text of the person's side: a background command's notice (#175) or a native subagent's
 /// report (#184) as one line, another agent's message (#187) beside the agent, nothing for
 /// another notice for the agent, or the text itself.
-fn user_text(text: &str, message: Option<MessageId>, index: usize) -> Option<Piece> {
+pub(crate) fn user_text(text: &str, message: Option<MessageId>, index: usize) -> Option<Piece> {
     let at = || message.map_or_else(String::new, |message| message.to_string());
     if let Some((_, body)) = trama_runtime::agent_message(text) {
         return Some(Piece::AgentMessage(body.to_owned()));
@@ -1205,7 +1205,7 @@ impl Document {
     }
 
     /// The text of the entries of the message, from the end of the entry before them.
-    fn message_range(&self, message: MessageId) -> Option<Range<usize>> {
+    pub(crate) fn message_range(&self, message: MessageId) -> Option<Range<usize>> {
         let first = self
             .message_ends
             .iter()

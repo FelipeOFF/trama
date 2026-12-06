@@ -64,6 +64,12 @@ pub enum RuntimeError {
     /// A land skill appeared after the Merge menu offered the built-in one.
     #[error("The available merge skills changed. Choose Merge again to select a skill.")]
     MergeSkillsChanged,
+    /// The view could not write its changes before sending.
+    #[error("Não foi possível gravar os comentários pendentes. Tente enviar de novo.")]
+    PendingCommentWrite,
+    /// The prompt was recorded before setup failed. Restoring it as a draft would duplicate it.
+    #[error("A mensagem foi gravada, mas o envio encontrou um erro: {0}")]
+    PromptRecorded(#[source] Box<Self>),
     /// The fork is ready, but its first prompt was refused.
     #[error("the fork {fork} was created, but its first prompt failed: {source}")]
     ForkPrompt {

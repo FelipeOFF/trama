@@ -23,6 +23,8 @@ pub struct Prompt {
     content: Vec<ContentBlock>,
     model: Option<ModelSpec>,
     checkout: Option<crate::CheckoutMode>,
+    #[serde(skip)]
+    pub(crate) pending_delivery: Option<trama_db::PendingDelivery>,
 }
 
 impl Prompt {
@@ -32,6 +34,7 @@ impl Prompt {
             content,
             model: None,
             checkout: None,
+            pending_delivery: None,
         }
     }
 
@@ -46,6 +49,19 @@ impl Prompt {
     /// O modo de checkout pedido para a thread nova.
     pub const fn checkout(&self) -> Option<crate::CheckoutMode> {
         self.checkout
+    }
+
+    /// The persisted drafts this prompt delivers, which may belong to the parent of a fork.
+    #[must_use]
+    pub fn with_pending_comments(
+        mut self,
+        thread: trama_core::ThreadId,
+        groups: Vec<trama_core::CommentGroup>,
+    ) -> Self {
+        if !groups.is_empty() {
+            self.pending_delivery = Some(trama_db::PendingDelivery { thread, groups });
+        }
+        self
     }
 
     /// O prompt com o modelo do turno, que fica sendo o da thread (H17).

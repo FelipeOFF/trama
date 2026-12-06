@@ -445,8 +445,32 @@ impl Db {
         (expected, owner): (MutationVersion, LeaseOwnerId),
         (limits, sender): (SubagentLimits, Option<ThreadId>),
     ) -> Result<NativePrompt, DbError> {
+        self.submit_subagent_prompt_with_drafts(
+            (thread, parent),
+            content,
+            model,
+            (expected, owner),
+            (limits, sender),
+            None,
+        )
+    }
+
+    /// Submits the native child's prompt and consumes the drafts attached to it.
+    pub fn submit_subagent_prompt_with_drafts(
+        &mut self,
+        (thread, parent): (ThreadId, ThreadId),
+        content: Vec<ContentBlock>,
+        model: &ModelRef,
+        (expected, owner): (MutationVersion, LeaseOwnerId),
+        (limits, sender): (SubagentLimits, Option<ThreadId>),
+        delivery: Option<&crate::PendingDelivery>,
+    ) -> Result<NativePrompt, DbError> {
         let content = self.redacted(content);
+        let delivery = delivery.map(|delivery| self.redact_delivery(delivery));
         self.write(|tx, clock| {
+            if let Some(delivery) = delivery {
+                delivery.consume(tx)?;
+            }
             let input = NativePromptWrite {
                 thread,
                 content,

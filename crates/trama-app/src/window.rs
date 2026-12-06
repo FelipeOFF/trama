@@ -540,6 +540,7 @@ impl TramaWindow {
             if !draft.is_empty() {
                 self.drafts.insert(open.row.id, draft);
             }
+            open.view.update(cx, |view, _| view.deactivate());
         }
         let host = Arc::clone(&self.host);
         let settings = host.runtime().instance().settings();
@@ -663,6 +664,7 @@ impl TramaWindow {
         let Some(open) = &mut self.thread else { return };
         let sidebar = sidebar.read(cx);
         let Some(row) = sidebar.listed_thread(open.row.id).cloned() else {
+            open.view.update(cx, |view, _| view.deactivate());
             self.thread = None;
             self.sync_highlights(cx);
             cx.notify();

@@ -917,8 +917,27 @@ impl Db {
         expected: MutationVersion,
         owner: Option<LeaseOwnerId>,
     ) -> Result<Submitted, DbError> {
+        self.submit_prompt_with_drafts(thread, content, model, expected, owner, None)
+    }
+
+    /// Starts or enqueues the prompt and consumes its drafts in the same transaction.
+    pub fn submit_prompt_with_drafts(
+        &mut self,
+        thread: ThreadId,
+        content: Vec<ContentBlock>,
+        model: ModelRef,
+        expected: MutationVersion,
+        owner: Option<LeaseOwnerId>,
+        delivery: Option<&crate::PendingDelivery>,
+    ) -> Result<Submitted, DbError> {
         let content = self.redacted(content);
-        self.write(|tx, clock| submit_in(tx, thread, content, &model, expected, owner, clock.now()))
+        let delivery = delivery.map(|delivery| self.redact_delivery(delivery));
+        self.write(|tx, clock| {
+            if let Some(delivery) = delivery {
+                delivery.consume(tx)?;
+            }
+            submit_in(tx, thread, content, &model, expected, owner, clock.now())
+        })
     }
 
     /// Leva o turno a outro estado, se a transição for permitida, e grava o uso de tokens.

@@ -157,33 +157,41 @@ impl Db {
             let Some(index) = unanswered_last_turn(tx, thread, turn)? else {
                 return Ok(None);
             };
-            let mut statement = tx.prepare(&format!(
-                "SELECT {MESSAGE_COLUMNS} FROM messages WHERE turn_id = ?1 ORDER BY seq"
-            ))?;
-            let messages = statement
-                .query_map([turn.as_bytes()], read_message)?
-                .map(|row| Ok(row?.into_message()?.value))
-                .collect::<Result<Vec<Message>, DbError>>()?;
-            drop(statement);
-            if messages
-                .iter()
-                .any(|message| message.role == Role::Assistant)
-            {
+            let Some(content) = unanswered_prompt(tx, turn)? else {
                 return Ok(None);
-            }
-            let content: Vec<ContentBlock> = messages
-                .into_iter()
-                .filter(|message| message.role == Role::User)
-                .flat_map(|message| message.content)
-                .collect();
+            };
             claim_version(tx, thread, current.mutation_version, clock.now())?;
             remove_turns_from(tx, thread, index)?;
             let mut pending = crate::comment_drafts::read_pending(tx, thread)?;
-            pending.extend(delivered_groups(&content));
+            for group in delivered_groups(&content) {
+                if !pending.iter().any(|current| current.same_chain(&group)) {
+                    pending.push(group);
+                }
+            }
             crate::comment_drafts::write_pending(tx, thread, &pending)?;
             Ok(Some(content))
         })
     }
+}
+
+/// An unanswered turn holds a prompt and no assistant message.
+fn unanswered_prompt(
+    tx: &Transaction<'_>,
+    turn: TurnId,
+) -> Result<Option<Vec<ContentBlock>>, DbError> {
+    let mut statement = tx.prepare(&format!(
+        "SELECT {MESSAGE_COLUMNS} FROM messages WHERE turn_id = ?1 ORDER BY seq"
+    ))?;
+    let mut content = Vec::new();
+    for row in statement.query_map([turn.as_bytes()], read_message)? {
+        let message = row?.into_message()?.value;
+        match message.role {
+            Role::Assistant => return Ok(None),
+            Role::User => content.extend(message.content),
+            Role::System => {}
+        }
+    }
+    Ok((!content.is_empty()).then_some(content))
 }
 
 /// The index of `turn` when it is the thread's last turn and ended cancelled.

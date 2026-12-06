@@ -337,6 +337,19 @@ impl Db {
         expected: MutationVersion,
         limits: Option<SubagentLimits>,
     ) -> Result<Option<SendNow>, DbError> {
+        self.request_send_now_with_drafts(thread, request, expected, limits, None)
+    }
+
+    /// Consumes pending comments when the replacement request first becomes durable.
+    pub fn request_send_now_with_drafts(
+        &mut self,
+        thread: ThreadId,
+        request: &SendNowRequest,
+        expected: MutationVersion,
+        limits: Option<SubagentLimits>,
+        delivery: Option<&crate::PendingDelivery>,
+    ) -> Result<Option<SendNow>, DbError> {
+        let delivery = delivery.map(|delivery| self.redact_delivery(delivery));
         let request = &SendNowRequest {
             turn: request.turn,
             owner: request.owner,
@@ -363,18 +376,26 @@ impl Db {
                 });
             }
             let now = clock.now();
-            let Some(open) = open_turn_id(tx, thread)? else {
-                if let Some(queued) =
-                    defer_for_slot(tx, (thread, request), limits, (expected, now))?
-                {
-                    return Ok(Some(SendNow::Queued(queued)));
-                }
-                claim_version(tx, thread, expected, now)?;
-                return open_requested(tx, thread, request, now)
-                    .map(|turn| Some(SendNow::Started(Box::new(turn))));
-            };
-            cancel_for_request(tx, (thread, open), request, expected, now)?;
-            ready(tx)
+            if let Some(open) = open_turn_id(tx, thread)? {
+                cancel_for_request(
+                    tx,
+                    (thread, open),
+                    request,
+                    expected,
+                    now,
+                    delivery.as_ref(),
+                )?;
+                ready(tx)
+            } else {
+                start_request(
+                    tx,
+                    (thread, request),
+                    (expected, now),
+                    limits,
+                    delivery.as_ref(),
+                )
+                .map(Some)
+            }
         })
     }
 
@@ -412,6 +433,23 @@ fn occupies_slot(tx: &Transaction<'_>, turn: TurnId, now: Timestamp) -> Result<b
     Ok(now <= expiry)
 }
 
+fn start_request(
+    tx: &Transaction<'_>,
+    (thread, request): (ThreadId, &SendNowRequest),
+    (expected, now): (MutationVersion, Timestamp),
+    limits: Option<SubagentLimits>,
+    delivery: Option<&crate::PendingDelivery>,
+) -> Result<SendNow, DbError> {
+    if let Some(delivery) = delivery {
+        delivery.consume(tx)?;
+    }
+    if let Some(queued) = defer_for_slot(tx, (thread, request), limits, (expected, now))? {
+        return Ok(SendNow::Queued(queued));
+    }
+    claim_version(tx, thread, expected, now)?;
+    open_requested(tx, thread, request, now).map(|turn| SendNow::Started(Box::new(turn)))
+}
+
 /// Reserva o cancelamento para o primeiro pedido, ou conclui o de um executor sem reserva viva.
 fn cancel_for_request(
     tx: &Transaction<'_>,
@@ -419,9 +457,13 @@ fn cancel_for_request(
     request: &SendNowRequest,
     expected: MutationVersion,
     now: Timestamp,
+    delivery: Option<&crate::PendingDelivery>,
 ) -> Result<Option<Turn>, DbError> {
     let pending = requested(tx, open)?;
     if !pending {
+        if let Some(delivery) = delivery {
+            delivery.consume(tx)?;
+        }
         save_request(tx, open, request)?;
     }
     if lease_of(tx, open)?.is_none_or(|lease| now > lease.expires_at) {

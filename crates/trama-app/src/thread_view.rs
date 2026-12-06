@@ -210,7 +210,8 @@ pub struct ThreadView {
     person: SharedString,
     /// Whether the mentions list the people, which needs an account (L14, #173).
     mention_users: bool,
-    _subscriptions: Vec<Subscription>,
+    subscriptions: Vec<Subscription>,
+    _release_images: Subscription,
 }
 
 #[derive(Clone, Copy)]
@@ -261,13 +262,13 @@ impl ThreadView {
                 this.restore_rejected_comment(window, cx);
                 cx.notify();
             }),
-            cx.on_release_in(window, |this, window, cx| {
-                for image in this.drawings.release_all() {
-                    cx.drop_image(image, Some(window));
-                }
-            }),
             Self::intercept_edits(cx),
         ];
+        let release_images = cx.on_release_in(window, |this, window, cx| {
+            for image in this.drawings.release_all() {
+                cx.drop_image(image, Some(window));
+            }
+        });
         let composer = ComposerSettings::load(&settings_file);
         remember_fork_introduction(composer.fork_introduction_acknowledged, cx);
         let mut this = Self {
@@ -302,7 +303,8 @@ impl ThreadView {
             rail: RailState::default(),
             person: crate::account::FALLBACK_NAME.into(),
             mention_users: false,
-            _subscriptions: subscriptions,
+            subscriptions,
+            _release_images: release_images,
         };
         this.sync_terminals(window, cx);
         this.set_thread_menu(cx);
@@ -350,6 +352,12 @@ impl ThreadView {
         self.render_markdown(window, cx);
     }
 
+    /// The window has replaced this view. Only its new view can consume store updates.
+    pub(crate) fn deactivate(&mut self) {
+        self.subscriptions.clear();
+        self.pending.list.clear();
+    }
+
     /// The whole transcript: the old messages and the draft, as one document.
     pub fn transcript_text(&self, cx: &App) -> String {
         self.editor.read(cx).text(cx)
@@ -366,7 +374,11 @@ impl ThreadView {
         if self.editing.is_some() {
             return !self.parts.edited.read(cx).text().trim().is_empty();
         }
-        !self.draft_text(cx).trim().is_empty() || self.has_written_comment(cx)
+        let comments = self.has_written_comment(cx);
+        if comments && self.store.read(cx).sending_comments() {
+            return false;
+        }
+        !self.draft_text(cx).trim().is_empty() || comments
     }
 
     /// Moves the focus to the composer, as a click on it does.
@@ -435,6 +447,9 @@ impl ThreadView {
     }
 
     fn submit_draft(&mut self, send: DraftSend, window: &mut Window, cx: &mut Context<Self>) {
+        if self.has_written_comment(cx) && self.store.read(cx).sending_comments() {
+            return;
+        }
         if self.images.saving() {
             self.images.send_after_saves(send);
             return;

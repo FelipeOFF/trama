@@ -68,6 +68,9 @@ pub enum DbError {
         /// A versão atual da thread.
         actual: u64,
     },
+    /// A different view already edited or sent one of the pending comments.
+    #[error("Os comentários pendentes mudaram. Confira a pilha e envie de novo.")]
+    PendingCommentsChanged,
     /// A thread está arquivada e não aceita prompt até ser desarquivada.
     #[error("a thread {thread} está arquivada e não aceita prompt")]
     ThreadArchived { thread: String },

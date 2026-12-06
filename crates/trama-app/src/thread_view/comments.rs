@@ -184,10 +184,12 @@ impl ThreadView {
     pub(super) fn ordered_pending(&self) -> Vec<&PendingComment> {
         let mut ordered: Vec<&PendingComment> = self.pending.list.iter().collect();
         ordered.sort_by_key(|pending| {
-            self.locate_group(&pending.group)
-                .map_or((usize::MAX, pending.group.offset), |range| {
-                    (range.start, range.end)
-                })
+            (
+                self.document
+                    .message_range(pending.group.message)
+                    .map_or(usize::MAX, |range| range.start),
+                pending.group.offset,
+            )
         });
         ordered
     }
@@ -263,6 +265,10 @@ impl ThreadView {
             return false;
         };
         self.start_comment(group, text, true, window, cx);
+        if let Some(key) = self.pending.active.clone() {
+            self.keep_comment_draft(&key, cx);
+        }
+        self.refresh_comments(window, cx);
         true
     }
 
@@ -294,7 +300,7 @@ impl ThreadView {
                 move |this, _, event, window, cx| match event {
                     EditorEvent::Edited { .. } => {
                         this.resize_comment(window, cx);
-                        this.keep_comment_draft(cx);
+                        this.keep_comment_draft(&watched, cx);
                     }
                     EditorEvent::Focused => this.pending.active = Some(watched.clone()),
                     _ => {}
@@ -311,10 +317,6 @@ impl ThreadView {
             item: cx.focus_handle(),
             _subscription: subscription,
         });
-        if !text.is_empty() {
-            self.keep_comment_draft(cx);
-        }
-        self.refresh_comments(window, cx);
     }
 
     /// The comments not sent as they go: each group with its comment written last, in the order
@@ -339,10 +341,15 @@ impl ThreadView {
 
     /// Keeps the comments being written with the thread, so they come back when the thread opens
     /// again (L87); a blank one is none.
-    fn keep_comment_draft(&self, cx: &mut Context<Self>) {
-        let pending = self.written_comments(cx);
-        self.store
-            .update(cx, |store, _| store.keep_comment_draft(pending));
+    fn keep_comment_draft(&self, key: &str, cx: &mut Context<Self>) {
+        let Some(pending) = self.pending_comment(key) else {
+            return;
+        };
+        let text = pending.editor.read(cx).text(cx).trim().to_owned();
+        let group = (!text.is_empty()).then(|| self.with_comment(&pending.group, text));
+        self.store.update(cx, |store, _| {
+            store.keep_comment_draft(&pending.group, group);
+        });
     }
 
     /// The comment's group for the excerpt at `selected`, with its context in the message.
@@ -385,6 +392,15 @@ impl ThreadView {
         if selected.is_empty() || selected.end > self.document.text.len() {
             return false;
         }
+        if let Some(key) = self.pending_at(&selected) {
+            self.focus_comment(&key, window, cx);
+            if let Some(pending) = self.pending_comment(&key) {
+                pending
+                    .editor
+                    .update(cx, |editor, cx| editor.insert(typed, window, cx));
+            }
+            return true;
+        }
         self.open_comment(selected, typed, Vec::new(), window, cx)
     }
 
@@ -418,6 +434,7 @@ impl ThreadView {
             ..delivered.group
         };
         self.start_comment(group, "", true, window, cx);
+        self.refresh_comments(window, cx);
     }
 
     pub(super) fn on_view_comment(
@@ -463,8 +480,8 @@ impl ThreadView {
         if !self.editor.focus_handle(cx).is_focused(window) {
             return false;
         }
-        let caret = self.selected_range(cx).start;
-        match self.pending_at(&(caret..caret)) {
+        let selected = self.selected_range(cx);
+        match self.pending_at(&selected) {
             Some(key) => {
                 self.focus_comment(&key, window, cx);
                 true
@@ -501,10 +518,17 @@ impl ThreadView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(range) = self
+        let Some(group) = self
             .pending_comment(key)
-            .and_then(|pending| self.locate_group(&pending.group))
+            .map(|pending| pending.group.clone())
         else {
+            return;
+        };
+        let Some(range) = self
+            .locate_group(&group)
+            .or_else(|| self.expand_excerpt(group.message, &group.quote, group.offset, window, cx))
+        else {
+            self.show_pending_item(key, window, cx);
             return;
         };
         self.pending.active = Some(key.to_owned());
@@ -645,7 +669,9 @@ impl ThreadView {
         if self.pending.active.as_deref() == Some(key) {
             self.pending.active = None;
         }
-        self.keep_comment_draft(cx);
+        self.store.update(cx, |store, _| {
+            store.keep_comment_draft(&pending.group, None);
+        });
         window.focus(&self.editor.focus_handle(cx), cx);
         self.refresh_comments(window, cx);
     }
@@ -668,7 +694,6 @@ impl ThreadView {
             .last()
             .is_none_or(|removed| removed.draft != draft)
         {
-            self.pending.removed.clear();
             return;
         }
         cx.stop_propagation();
@@ -682,48 +707,36 @@ impl ThreadView {
             .map(|entry| entry.text)
             .unwrap_or_default();
         self.start_comment(removed.group, &text, false, window, cx);
+        if let Some(key) = self.pending.active.clone() {
+            self.keep_comment_draft(&key, cx);
+        }
+        self.refresh_comments(window, cx);
     }
 
     pub(super) fn restore_rejected_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.editing.is_some() {
             return;
         }
-        let mut recovered = Vec::new();
-        while let Some(mut group) = self
+        let groups = self
             .store
-            .update(cx, |store, _| store.take_rejected_comment())
-        {
-            let Some(entry) = group.comments.pop() else {
+            .update(cx, |store, _| store.take_rejected_comments());
+        if groups.is_empty() {
+            return;
+        }
+        for mut group in groups {
+            if self
+                .pending
+                .list
+                .iter()
+                .any(|pending| pending.group.same_chain(&group))
+            {
                 continue;
-            };
-            // A view that already has the comment is the one the window replaces: the comments
-            // are for the new view of the thread.
-            if self.pending.list.iter().any(|pending| {
-                pending.group.id.is_some()
-                    && pending.group.id == group.id
-                    && pending.editor.read(cx).text(cx) == entry.text
-            }) {
-                group.comments.push(entry);
-                self.store
-                    .update(cx, |store, _| store.return_rejected_comment(group));
-                break;
             }
-            if self.locate_group(&group).is_some() {
+            if let Some(entry) = group.comments.pop() {
                 self.start_comment(group, &entry.text, false, window, cx);
-                continue;
             }
-            recovered.push(format!(
-                "> {}\n\n{}",
-                group.quote.replace('\n', "\n> "),
-                entry.text
-            ));
         }
-        if !recovered.is_empty() {
-            // The comment goes to the draft, so the thread keeps it no more as a comment.
-            self.keep_comment_draft(cx);
-            recovered.push(self.draft_text(cx));
-            self.set_draft(&recovered.join("\n\n"), window, cx);
-        }
+        self.refresh_comments(window, cx);
     }
 
     /// The comments as they go with the message, in the order of the document: the blank ones
@@ -731,11 +744,14 @@ impl ThreadView {
     /// ones that go until the message is delivered.
     pub(super) fn take_comments(&mut self, cx: &mut Context<Self>) -> Vec<CommentGroup> {
         let groups = self.written_comments(cx);
+        for group in &groups {
+            self.store.update(cx, |store, _| {
+                store.keep_comment_draft(group, Some(group.clone()));
+            });
+        }
         self.pending.list.clear();
         self.pending.active = None;
         self.pending.removed.clear();
-        self.store
-            .update(cx, |store, _| store.keep_comment_draft(groups.clone()));
         groups
     }
 
@@ -787,8 +803,7 @@ impl ThreadView {
         };
         let pending = self.pending.list.remove(at);
         let note = pending.editor.read(cx).text(cx);
-        let group = self.with_comment(&pending.group, note.clone());
-        self.keep_comment_draft(cx);
+        let group = self.with_comment(&pending.group, note.trim().to_owned());
         let highlight = NewHighlight {
             message: group.message,
             excerpt: group.quote.clone(),

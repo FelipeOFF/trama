@@ -14,12 +14,12 @@ use common::anthropic::{message_end, message_start, text_block};
 use std::sync::Arc;
 
 use common::server::Piece;
-use common::{Env, Reply, TestServer, finish, wait_until};
+use common::{Env, Reply, TestServer, finish, next, wait_until};
 use tokio::sync::Notify;
 use trama_core::{
     CommentEntry, CommentGroup, Comments, ContentBlock, MessageId, Role, ThreadId, TurnState,
 };
-use trama_runtime::{Prompt, Sent, TurnHandle};
+use trama_runtime::{Prompt, Sent, TurnEvent, TurnHandle};
 
 const REPLY: &str =
     "Sure.\n<comment-reply>\n<quote>the mat</quote>\nIt is the red one.\n</comment-reply>";
@@ -392,10 +392,35 @@ async fn a_turn_interrupted_before_the_answer_gives_its_comments_back_as_pending
 async fn a_turn_the_agent_answered_stays_when_interrupted() {
     let server = TestServer::start().await;
     let env = Env::new(&server).await;
-    let (thread, _) = thread_with_answer(&env, &server).await;
-    let turn = env.runtime.transcript(thread).await.unwrap().turns[0]
-        .turn
-        .id;
+    let (thread, message) = thread_with_answer(&env, &server).await;
+    let release = Arc::new(Notify::new());
+    let mut reply = Reply::sse(message_start("msg_partial", 10) + &text_block(0, &["Partial"]));
+    reply.body.push(Piece::Wait(Arc::clone(&release)));
+    server.reply(reply);
+    let mut handle = started(
+        env.runtime
+            .prompt_thread(
+                thread,
+                with_comments("And the dog?", vec![comment_on(message)]),
+            )
+            .await
+            .unwrap(),
+    );
+    let turn = handle.turn();
+    loop {
+        if matches!(
+            next(&mut handle)
+                .await
+                .expect("the partial reply is streamed"),
+            TurnEvent::Text { .. }
+        ) {
+            break;
+        }
+    }
+    handle.cancel();
+    let outcome = handle.outcome().await.unwrap();
+    release.notify_waiters();
+    assert_eq!(outcome.turn.state, TurnState::Cancelled);
 
     let content = env
         .runtime
@@ -404,7 +429,14 @@ async fn a_turn_the_agent_answered_stays_when_interrupted() {
         .unwrap();
 
     assert_eq!(content, None);
-    assert_eq!(env.runtime.transcript(thread).await.unwrap().turns.len(), 1);
+    let transcript = env.runtime.transcript(thread).await.unwrap();
+    assert_eq!(transcript.turns.len(), 2);
+    assert!(transcript.turns[1].messages.iter().any(|message| {
+        message.role == Role::Assistant
+            && message.content.contains(&ContentBlock::Text {
+                text: "Partial".to_owned(),
+            })
+    }));
     assert!(
         env.runtime
             .pending_comments(thread)

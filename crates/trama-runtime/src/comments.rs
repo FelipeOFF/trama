@@ -54,6 +54,26 @@ impl Runtime {
         crate::redaction::CURRENT.scope(redactions, write).await
     }
 
+    /// Applies the view's edits without replacing drafts written by other views.
+    pub async fn update_pending_comments(
+        &self,
+        thread: ThreadId,
+        removed: Vec<CommentGroup>,
+        updated: Vec<CommentGroup>,
+    ) -> Result<(), RuntimeError> {
+        let checkout = self
+            .inner
+            .db
+            .run(move |db| Ok(db.thread(thread)?.checkout_id))
+            .await?;
+        let redactions = crate::runtime::refresh_redaction(&self.inner, checkout).await?;
+        let write = self
+            .inner
+            .db
+            .run(move |db| db.update_pending_comments(thread, &removed, &updated));
+        crate::redaction::CURRENT.scope(redactions, write).await
+    }
+
     /// Takes back the turn the person interrupted before the agent answered (#196), as the
     /// reference's `interrupt_generation`: the turn goes away, its comments go back to the
     /// thread's unsent comments, and its prompts' content comes back for the draft. `None` leaves

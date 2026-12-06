@@ -260,7 +260,36 @@ struct Submission {
     model: Option<ModelSpec>,
     /// Where the empty thread's first turn works, as the person chose in "Work In" (#160).
     checkout: Option<trama_runtime::CheckoutMode>,
-    comment_revision: Option<u64>,
+    with_comments: bool,
+}
+
+enum CommentDelivery {
+    Recorded,
+    Changed,
+    Rejected,
+}
+
+impl CommentDelivery {
+    fn from_result<T>(result: &Result<Result<T, RuntimeError>, tokio::task::JoinError>) -> Self {
+        match result {
+            Ok(Ok(_)) => Self::Recorded,
+            Ok(Err(RuntimeError::ForkPrompt { source, .. })) => Self::from_error(source),
+            Ok(Err(error)) => Self::from_error(error),
+            Err(_) => Self::Rejected,
+        }
+    }
+
+    const fn from_error(error: &RuntimeError) -> Self {
+        match error {
+            RuntimeError::PromptRecorded(_) => Self::Recorded,
+            RuntimeError::Db(DbError::PendingCommentsChanged) => Self::Changed,
+            _ => Self::Rejected,
+        }
+    }
+
+    const fn recorded(&self) -> bool {
+        matches!(self, Self::Recorded)
+    }
 }
 
 fn with_model(prompt: Prompt, model: Option<ModelSpec>) -> Prompt {
@@ -337,6 +366,9 @@ pub struct ThreadStore {
     /// The turn the store's last message opened, which the person may interrupt before the
     /// agent answers (#196).
     sent_turn: Option<comment_draft::SentTurn>,
+    stopped_turn: Option<TurnId>,
+    withdrawing: Option<TurnId>,
+    pending_notes: usize,
     rail_messages: HashMap<MessageId, (usize, usize)>,
     queue: Vec<QueuedMessage>,
     place: Option<Place>,
@@ -466,6 +498,9 @@ impl ThreadStore {
             comment_threads: Arc::from([]),
             comment_draft: comment_draft::CommentDraft::new(&host_for_draft, thread),
             sent_turn: None,
+            stopped_turn: None,
+            withdrawing: None,
+            pending_notes: 0,
             rail_messages: HashMap::new(),
             queue: Vec::new(),
             place: None,
@@ -989,8 +1024,8 @@ impl ThreadStore {
             self.rejected_comments.extend(groups);
             return;
         }
+        self.begin_comment_delivery(&groups);
         let content = self.content_with_comments(&text, groups);
-        let comment_revision = Some(self.begin_comment_delivery());
         self.submit(
             Submission {
                 text,
@@ -998,7 +1033,7 @@ impl ThreadStore {
                 now,
                 model: self.chosen_model.clone(),
                 checkout: self.first_checkout(),
-                comment_revision,
+                with_comments: true,
             },
             cx,
         );
@@ -1020,9 +1055,16 @@ impl ThreadStore {
         let thread = self.thread;
         let shown = text.clone().unwrap_or_default();
         let content = self.content_with_comments(&shown, groups.clone());
-        let prompt = with_model(Prompt::new(content), self.chosen_model.clone());
+        let prompt = with_model(
+            Prompt::new(content).with_pending_comments(thread, groups.clone()),
+            self.chosen_model.clone(),
+        );
+        let flushed = self.flush_comment_draft();
         let draft = text.map(|text| self.draft(text));
         let made = self.host.spawn(async move {
+            if flushed.await != Ok(true) {
+                return Err(RuntimeError::PendingCommentWrite);
+            }
             let (fork, sent) = runtime.send_to_fork(thread, prompt).await?;
             Ok::<_, RuntimeError>(Forked {
                 thread: fork.id,
@@ -1058,14 +1100,14 @@ impl ThreadStore {
         group: CommentGroup,
         cx: &Context<Self>,
     ) {
-        let revision = self.begin_comment_delivery();
-        self.write_highlight(highlight, Some((revision, group)), cx);
+        self.pending_notes += 1;
+        self.write_highlight(highlight, Some(group), cx);
     }
 
     fn write_highlight(
         &self,
         highlight: NewHighlight,
-        comment: Option<(u64, CommentGroup)>,
+        comment: Option<CommentGroup>,
         cx: &Context<Self>,
     ) {
         let (runtime, thread) = (self.host.runtime().clone(), self.thread);
@@ -1075,9 +1117,11 @@ impl ThreadStore {
         cx.spawn(async move |this, cx| {
             let added = flatten(added.await);
             this.update(cx, |this, cx| {
-                if let Some((revision, group)) = comment {
-                    this.finish_comment_delivery(revision, added.is_ok());
-                    if added.is_err() {
+                if let Some(group) = comment {
+                    this.pending_notes -= 1;
+                    if added.is_ok() {
+                        this.remove_saved_comments(vec![group]);
+                    } else {
                         this.rejected_comments.push_back(group);
                     }
                 }
@@ -1404,6 +1448,9 @@ impl ThreadStore {
             || self.is_running()
             || self.compacting.is_some()
             || !self.rejected.is_empty()
+            || !self.rejected_comments.is_empty()
+            || self.withdrawing.is_some()
+            || self.pending_notes != 0
             || self.edit.is_some()
             || self.is_forking()
             || !self.forks.is_empty()
@@ -1529,7 +1576,7 @@ impl ThreadStore {
                 now: false,
                 model: self.chosen_model.clone(),
                 checkout: self.first_checkout(),
-                comment_revision: None,
+                with_comments: false,
             },
             cx,
         );
@@ -1548,7 +1595,7 @@ impl ThreadStore {
                 now: true,
                 model: self.chosen_model.clone(),
                 checkout: self.first_checkout(),
-                comment_revision: None,
+                with_comments: false,
             },
             cx,
         );
@@ -1565,25 +1612,30 @@ impl ThreadStore {
         cx.spawn(async move |this, cx| {
             loop {
                 let runtime = host.runtime().clone();
-                let comments = submission
-                    .content
-                    .iter()
-                    .filter_map(|block| match block {
-                        ContentBlock::Comments(comments) => Some(comments.groups.iter().cloned()),
-                        _ => None,
-                    })
-                    .flatten()
-                    .collect::<Vec<_>>();
-                let prompt = with_model(
-                    Prompt::new(std::mem::take(&mut submission.content)),
-                    submission.model.take(),
-                );
+                let mut prompt = Prompt::new(std::mem::take(&mut submission.content));
+                let flush = if submission.with_comments {
+                    let Ok((groups, flush)) = this.update(cx, |this, _| {
+                        (this.comment_delivery_groups(), this.flush_comment_draft())
+                    }) else {
+                        break;
+                    };
+                    prompt = prompt.with_pending_comments(thread, groups);
+                    Some(flush)
+                } else {
+                    None
+                };
+                let prompt = with_model(prompt, submission.model.take());
                 let prompt = match submission.checkout.take() {
                     Some(mode) => prompt.with_checkout(mode),
                     None => prompt,
                 };
                 let sent = host
                     .spawn(async move {
+                        if let Some(flush) = flush
+                            && flush.await != Ok(true)
+                        {
+                            return Err(RuntimeError::PendingCommentWrite);
+                        }
                         if submission.now {
                             runtime.send_now(thread, prompt).await
                         } else {
@@ -1592,23 +1644,25 @@ impl ThreadStore {
                     })
                     .await;
                 let next = this.update(cx, |this, cx| {
-                    let sent = flatten(sent);
-                    if let Some(revision) = submission.comment_revision {
-                        this.finish_comment_delivery(revision, sent.is_ok());
+                    let delivery = CommentDelivery::from_result(&sent);
+                    if submission.with_comments {
+                        this.finish_comment_delivery(&delivery, cx);
                     }
-                    match sent {
+                    match flatten(sent) {
                         Ok(Sent::Started(handle)) => {
                             this.sent_turn = Some(comment_draft::SentTurn {
                                 turn: handle.turn(),
-                                text: submission.text.clone(),
-                                interrupted: false,
+                                text: Some(submission.text.clone()),
                             });
                             this.follow(handle, submission.text, cx);
                         }
                         Ok(Sent::Queued(_)) => this.reload(cx),
                         Err(error) => {
-                            this.rejected.push(submission.text);
-                            this.rejected_comments.extend(comments);
+                            if delivery.recorded() {
+                                this.reload(cx);
+                            } else {
+                                this.rejected.push(submission.text);
+                            }
                             this.fail(&error, cx);
                         }
                     }
@@ -1702,12 +1756,16 @@ impl ThreadStore {
         comments: Vec<CommentGroup>,
         cx: &Context<Self>,
     ) {
-        let comment_revision = (!comments.is_empty()).then(|| self.begin_comment_delivery());
+        let with_comments = !comments.is_empty();
+        if with_comments {
+            self.begin_comment_delivery(&comments);
+        }
         self.forking += 1;
         cx.spawn(async move |this, cx| {
             let made = made.await;
             this.update(cx, |this, cx| {
                 this.forking -= 1;
+                let delivery = CommentDelivery::from_result(&made);
                 let made = match made {
                     Ok(Err(RuntimeError::ForkPrompt {
                         fork,
@@ -1727,12 +1785,13 @@ impl ThreadStore {
                         )),
                     }),
                     made => flatten(made).inspect_err(|_| {
-                        this.rejected.extend(draft.map(|draft| draft.text));
-                        this.rejected_comments.extend(comments);
+                        if !delivery.recorded() {
+                            this.rejected.extend(draft.map(|draft| draft.text));
+                        }
                     }),
                 };
-                if let Some(revision) = comment_revision {
-                    this.finish_comment_delivery(revision, made.is_ok());
+                if with_comments {
+                    this.finish_comment_delivery(&delivery, cx);
                 }
                 match made {
                     Ok(forked) => {
@@ -1758,6 +1817,10 @@ impl ThreadStore {
     /// Follows the turn that another store's action opened in this thread, as a fork's first
     /// turn, in place of any the store followed.
     pub fn adopt(&mut self, handle: TurnHandle, prompt: String, cx: &mut Context<Self>) {
+        self.sent_turn = Some(comment_draft::SentTurn {
+            turn: handle.turn(),
+            text: Some(prompt.clone()),
+        });
         self.follow(handle, prompt, cx);
     }
 
@@ -1779,10 +1842,12 @@ impl ThreadStore {
     /// person's message interrupted before the agent answers goes back to the draft (#196).
     pub fn cancel(&mut self) {
         if let (Some(cancel), Some(live)) = (&self.cancel, self.live.last()) {
-            if let Some(sent) = &mut self.sent_turn
-                && sent.turn == live.turn
+            if self
+                .sent_turn
+                .as_ref()
+                .is_some_and(|sent| sent.turn == live.turn)
             {
-                sent.interrupted = true;
+                self.stopped_turn = Some(live.turn);
             }
             cancel.cancel_turn(live.turn);
         }
@@ -1792,13 +1857,8 @@ impl ThreadStore {
         std::mem::take(&mut self.rejected)
     }
 
-    pub(crate) fn take_rejected_comment(&mut self) -> Option<CommentGroup> {
-        self.rejected_comments.pop_front()
-    }
-
-    /// Puts back a comment a view took and does not restore, for another view of the thread.
-    pub(crate) fn return_rejected_comment(&mut self, group: CommentGroup) {
-        self.rejected_comments.push_front(group);
+    pub(crate) fn take_rejected_comments(&mut self) -> VecDeque<CommentGroup> {
+        std::mem::take(&mut self.rejected_comments)
     }
 
     /// Shows the error of the view in the thread, as the store's own.
@@ -1892,8 +1952,15 @@ impl ThreadStore {
                 }
                 if let TurnEvent::NextTurn { next, .. } = &event {
                     self.notice = None;
-                    self.live
-                        .push(Live::new(next.turn.id, pieces(&next.messages)));
+                    let prompt = pieces(&next.messages);
+                    self.sent_turn = prompt
+                        .iter()
+                        .any(|piece| matches!(piece, Piece::User(_) | Piece::Comments(_)))
+                        .then_some(comment_draft::SentTurn {
+                            turn: next.turn.id,
+                            text: None,
+                        });
+                    self.live.push(Live::new(next.turn.id, prompt));
                     if self.edit.is_some() {
                         self.stop_all();
                     }

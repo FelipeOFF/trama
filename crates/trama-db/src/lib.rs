@@ -70,6 +70,7 @@ pub use agent_usage::{
 pub use attachments::alias_refusal;
 pub use availability::ActionAvailability;
 pub use children::{NativeChild, NativeSubagent, RunningSubagents, SubagentLimits};
+pub use comment_drafts::PendingDelivery;
 pub use compaction::{
     ArchiveAvailability, ArchiveUnavailable, CompactAvailability, CompactUnavailable,
 };

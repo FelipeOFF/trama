@@ -12,7 +12,7 @@ use crate::common::{self, env, model};
 use trama_core::{
     CommentEntry, CommentGroup, Comments, ContentBlock, MessageId, Redactions, Role, TurnState,
 };
-use trama_db::DbError;
+use trama_db::{Db, DbError, PendingDelivery, SendNow, SendNowRequest};
 
 fn draft(text: &str) -> CommentGroup {
     CommentGroup {
@@ -43,6 +43,47 @@ fn each_thread_keeps_its_unsent_comments_until_they_are_dropped() {
     assert_eq!(env.db.pending_comments(second.id).unwrap(), []);
     env.db.set_pending_comments(first.id, &[]).unwrap();
     assert_eq!(env.db.pending_comments(first.id).unwrap(), []);
+}
+
+#[test]
+fn independent_views_keep_both_comments_and_a_stale_removal_keeps_the_newer_edit() {
+    use std::sync::{Arc, Barrier};
+
+    let mut env = env();
+    let thread = env.thread().id;
+    let path = env.db_path();
+    let clock = &env.clock;
+    let first = draft("First?");
+    let second = draft("Second?");
+    let barrier = Barrier::new(2);
+    std::thread::scope(|tasks| {
+        for group in [&first, &second] {
+            let (path, barrier) = (&path, &barrier);
+            tasks.spawn(move || {
+                let mut db = trama_db::Db::open(path, Arc::clone(clock)).unwrap();
+                assert!(db.pending_comments(thread).unwrap().is_empty());
+                barrier.wait();
+                db.update_pending_comments(thread, &[], std::slice::from_ref(group))
+                    .unwrap();
+            });
+        }
+    });
+    let mut edit = first.clone();
+    edit.comments[0].text = "Edited first?".to_owned();
+    env.db
+        .update_pending_comments(
+            thread,
+            std::slice::from_ref(&first),
+            std::slice::from_ref(&edit),
+        )
+        .unwrap();
+    env.db
+        .update_pending_comments(thread, &[first], &[])
+        .unwrap();
+    let kept = env.db.pending_comments(thread).unwrap();
+    assert_eq!(kept.len(), 2);
+    assert!(kept.contains(&edit));
+    assert!(kept.contains(&second));
 }
 
 #[test]
@@ -118,6 +159,151 @@ fn commented_prompt(group: &CommentGroup) -> Vec<ContentBlock> {
             groups: vec![group.clone()],
         }),
     ]
+}
+
+#[test]
+fn only_one_view_can_deliver_a_snapshot_of_pending_comments() {
+    use std::sync::Barrier;
+
+    let mut env = env();
+    let thread = env.thread();
+    let sending = draft("Send once");
+    let other = draft("Still pending");
+    env.db
+        .set_pending_comments(thread.id, &[sending.clone(), other.clone()])
+        .unwrap();
+    let peers = [
+        Db::open(&env.db_path(), env.clock.clone()).unwrap(),
+        Db::open(&env.db_path(), env.clock.clone()).unwrap(),
+    ];
+    let delivery = PendingDelivery {
+        thread: thread.id,
+        groups: vec![sending.clone()],
+    };
+    let barrier = Barrier::new(2);
+    let results = std::thread::scope(|tasks| {
+        peers
+            .map(|mut db| {
+                let (delivery, barrier, sending) = (&delivery, &barrier, &sending);
+                let thread = thread.id;
+                let version = env.db.thread(thread).unwrap().mutation_version;
+                tasks.spawn(move || {
+                    barrier.wait();
+                    db.submit_prompt_with_drafts(
+                        thread,
+                        commented_prompt(sending),
+                        model(),
+                        version,
+                        None,
+                        Some(delivery),
+                    )
+                })
+            })
+            .map(|task| task.join().unwrap())
+    });
+    assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+    assert!(
+        results
+            .iter()
+            .any(|result| matches!(result, Err(DbError::PendingCommentsChanged)))
+    );
+    let (transcript, queue) = env.db.load_transcript_with_queue(thread.id).unwrap();
+    assert_eq!(transcript.turns.len(), 1);
+    assert!(queue.is_empty());
+    assert_eq!(env.db.pending_comments(thread.id).unwrap(), [other]);
+}
+
+#[test]
+fn refusing_the_prompt_rolls_back_consumption_of_its_drafts() {
+    let mut env = env();
+    let thread = env.thread();
+    let sending = draft("Keep if refused");
+    let delivery = PendingDelivery {
+        thread: thread.id,
+        groups: vec![sending.clone()],
+    };
+    env.db
+        .set_pending_comments(thread.id, std::slice::from_ref(&sending))
+        .unwrap();
+    // A stale version fails after the transaction has tried to consume the drafts.
+    env.db
+        .submit_prompt(
+            thread.id,
+            common::text("first"),
+            model(),
+            thread.mutation_version,
+        )
+        .unwrap();
+
+    let refused = env.db.submit_prompt_with_drafts(
+        thread.id,
+        commented_prompt(&sending),
+        model(),
+        thread.mutation_version,
+        None,
+        Some(&delivery),
+    );
+
+    assert!(matches!(refused, Err(DbError::Conflict { .. })));
+    assert_eq!(env.db.pending_comments(thread.id).unwrap(), [sending]);
+}
+
+#[test]
+fn a_send_now_request_takes_its_drafts_once_before_the_handoff() {
+    use std::time::Duration;
+    use trama_core::{LeaseOwnerId, TurnId};
+
+    let mut env = env();
+    let (thread, turn) = env.streaming();
+    let owner = LeaseOwnerId::new();
+    env.db
+        .claim_turn(turn.id, owner, Duration::from_secs(30))
+        .unwrap();
+    let sending = draft("Send now");
+    env.db
+        .set_pending_comments(thread.id, std::slice::from_ref(&sending))
+        .unwrap();
+    let delivery = PendingDelivery {
+        thread: thread.id,
+        groups: vec![sending.clone()],
+    };
+    let request = SendNowRequest {
+        turn: TurnId::new(),
+        owner,
+        model: model(),
+        content: commented_prompt(&sending),
+        environments: None,
+        skill: None,
+    };
+    let version = env.version(&thread);
+    assert_eq!(
+        env.db
+            .request_send_now_with_drafts(thread.id, &request, version, None, Some(&delivery))
+            .unwrap(),
+        None
+    );
+    assert!(env.db.pending_comments(thread.id).unwrap().is_empty());
+
+    let version = env.version(&thread);
+    assert_eq!(
+        env.db
+            .request_send_now_with_drafts(thread.id, &request, version, None, Some(&delivery))
+            .unwrap(),
+        None
+    );
+    close_cancelled(&mut env, &thread, turn.id);
+    let version = env.version(&thread);
+    let sent = env
+        .db
+        .request_send_now_with_drafts(thread.id, &request, version, None, Some(&delivery))
+        .unwrap();
+    assert!(matches!(sent, Some(SendNow::Started(turn)) if turn.id == request.turn));
+    let transcript = env.db.load_transcript(thread.id).unwrap();
+    assert_eq!(transcript.turns.len(), 2);
+    assert_eq!(
+        transcript.turns[1].messages[0].content,
+        commented_prompt(&sending)
+    );
 }
 
 /// A thread whose turn, prompted with `content`, the person cancelled while it streamed.
@@ -200,25 +386,7 @@ fn a_turn_the_agent_answered_stays() {
 fn only_the_last_turn_ended_cancelled_is_taken_back() {
     let mut env = env();
     let (thread, first) = cancelled(&mut env, commented_prompt(&draft("Why one?")));
-    let version = env.version(&thread);
-    env.db
-        .close_turn(
-            first.id,
-            None,
-            TurnState::Completed {
-                stop: trama_core::StopReason::EndTurn,
-            },
-            None,
-            version,
-        )
-        .unwrap();
-    assert_eq!(
-        env.db
-            .withdraw_unanswered_turn(thread.id, first.id)
-            .unwrap(),
-        None,
-        "a turn that ended is not cancelled"
-    );
+    close_cancelled(&mut env, &thread, first.id);
     let version = env.version(&thread);
     let (second, _) = env
         .db

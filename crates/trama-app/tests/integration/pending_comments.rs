@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use trama_app::{ThreadView, composer_settings};
-use trama_core::{CommentEntry, ThreadId};
+use trama_core::{CommentEntry, CommentGroup, CommentId, MessageId, ThreadId};
 
 use crate::comments::{chains, click, composing, kept, selected};
 use crate::common::{
@@ -243,7 +243,7 @@ fn escape_takes_out_only_that_comment_and_cmd_z_brings_it_back(cx: &mut TestAppC
 }
 
 #[gpui::test]
-fn cmd_z_after_typing_in_the_composer_undoes_the_typing(cx: &mut TestAppContext) {
+fn cmd_z_undoes_typing_then_restores_the_comment(cx: &mut TestAppContext) {
     let env = Env::new();
     let (_, view, cx) = answered_thread(&env, cx);
     comment(&view, "one token", "Why one?", cx);
@@ -258,7 +258,9 @@ fn cmd_z_after_typing_in_the_composer_undoes_the_typing(cx: &mut TestAppContext)
     until(cx, |cx| draft(&view, cx).is_empty());
     assert!(stacked(&view, cx).is_empty());
     cx.simulate_keystrokes("cmd-z");
-    assert!(stacked(&view, cx).is_empty(), "the comment went for good");
+    until(cx, |cx| {
+        stacked(&view, cx) == owned(&[("one token", "Why one?")])
+    });
 }
 
 #[gpui::test]
@@ -316,11 +318,14 @@ fn interrupting_before_the_answer_gives_the_message_and_its_comments_back(cx: &m
     });
     until(cx, |cx| running(&view, cx) && stacked(&view, cx).is_empty());
 
-    view.update_in(cx, |view, _, cx| view.cancel(cx));
+    view.update_in(cx, |view, window, cx| {
+        view.set_draft("Already composing", window, cx);
+        view.cancel(cx);
+    });
 
     until(cx, |cx| {
         !running(&view, cx)
-            && draft(&view, cx) == "And the tests?"
+            && draft(&view, cx) == "And the tests?\n\nAlready composing"
             && stacked(&view, cx) == owned(&[("one token", "Why one?")])
     });
     release.notify_waiters();
@@ -331,6 +336,65 @@ fn interrupting_before_the_answer_gives_the_message_and_its_comments_back(cx: &m
             .first()
             .is_some_and(|group| group.comments == [CommentEntry::new(PERSON, "Why one?")])
     });
+}
+
+#[gpui::test]
+fn stop_restores_an_unanswered_turn_opened_from_the_queue(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let (thread, view, cx) = answered_thread(&env, cx);
+    let (first, first_release) = held("First finished.");
+    let (next, next_release) = held("Too late.");
+    env.server.reply(first);
+    env.server.reply(next);
+    view.update_in(cx, |view, window, cx| {
+        view.set_draft("Keep running", window, cx);
+        view.send(window, cx);
+    });
+    until(cx, |_| crate::common::asked(&env, "Keep running"));
+    comment(&view, "one token", "Why one?", cx);
+    view.update_in(cx, |view, window, cx| {
+        view.set_draft("Queued prompt", window, cx);
+        view.send(window, cx);
+    });
+    until(cx, |cx| {
+        view.read_with(cx, |view, cx| {
+            view.store().read(cx).queue() == ["Queued prompt\n1 comment"]
+        })
+    });
+    first_release.notify_one();
+    until(cx, |_| crate::common::asked(&env, "Queued prompt"));
+    until(cx, |cx| {
+        running(&view, cx)
+            && document(&view, cx).contains("First finished.")
+            && view.read_with(cx, |view, cx| view.store().read(cx).queue().is_empty())
+    });
+
+    view.update_in(cx, |view, _, cx| view.cancel(cx));
+
+    until(cx, |cx| {
+        !running(&view, cx)
+            && draft(&view, cx) == "Queued prompt"
+            && stacked(&view, cx) == owned(&[("one token", "Why one?")])
+    });
+    next_release.notify_one();
+    assert!(chains(&env, thread).is_empty());
+}
+
+#[gpui::test]
+fn turning_one_pending_comment_into_a_note_keeps_the_other(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let (thread, view, cx) = answered_thread(&env, cx);
+    comment(&view, "one token", "Why one?", cx);
+    comment(&view, "The parser", "Which one?", cx);
+    until(cx, |_| kept(&env, thread).len() == 2);
+
+    view.update_in(cx, ThreadView::turn_comment_into_note);
+
+    until(cx, |_| {
+        let groups = kept(&env, thread);
+        groups.len() == 1 && groups[0].quote == "one token"
+    });
+    assert_eq!(stacked(&view, cx), owned(&[("one token", "Why one?")]));
 }
 
 #[gpui::test]
@@ -356,6 +420,61 @@ fn the_comments_not_sent_come_back_when_the_app_opens_the_thread_again(cx: &mut 
         owned(&[("The parser", "Which one?"), ("one token", "Why one?")])
     );
     until(cx, |cx| shows(cx, "pending-comments".to_owned()));
+}
+
+#[gpui::test]
+fn an_excerpt_missing_after_reopen_stays_in_the_stack(cx: &mut TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer(ANSWER));
+    let thread = env.answered("How does the parser work?");
+    let groups = vec![CommentGroup {
+        id: Some(CommentId::new()),
+        message: MessageId::new(),
+        offset: 0,
+        before: String::new(),
+        quote: "Old excerpt".to_owned(),
+        after: String::new(),
+        comments: vec![CommentEntry::new(PERSON, "Review this")],
+    }];
+    env.tokio
+        .block_on(env.runtime().set_pending_comments(thread, groups.clone()))
+        .unwrap();
+
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, thread, cx);
+
+    until(cx, |cx| {
+        stacked(&view, cx) == owned(&[("Old excerpt", "Review this")])
+    });
+    click(cx, "pending-comment-item-pending-0");
+    assert_eq!(focused(&view, cx), Some(("pending-0".to_owned(), true)));
+    assert_eq!(draft(&view, cx), "");
+    assert_eq!(kept(&env, thread), groups);
+}
+
+#[gpui::test]
+fn sending_an_edited_snapshot_from_another_view_refreshes_the_stack(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let (thread, view, cx) = answered_thread(&env, cx);
+    comment(&view, "one token", "Old comment", cx);
+    until(cx, |_| kept(&env, thread).len() == 1);
+    let mut groups = kept(&env, thread);
+    groups[0].comments[0].text = "New comment".to_owned();
+    env.tokio
+        .block_on(env.runtime().set_pending_comments(thread, groups.clone()))
+        .unwrap();
+
+    view.update_in(cx, |view, window, cx| {
+        view.set_draft("Keep my draft", window, cx);
+        view.send(window, cx);
+    });
+
+    until(cx, |cx| {
+        stacked(&view, cx) == owned(&[("one token", "New comment")])
+    });
+    assert_eq!(draft(&view, cx), "Keep my draft");
+    assert!(chains(&env, thread).is_empty());
+    assert_eq!(kept(&env, thread), groups);
 }
 
 #[gpui::test]
