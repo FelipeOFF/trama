@@ -247,6 +247,15 @@ O spike rodou sobre uma cópia dos dados do Felipe, com o CLI do Delta 0.29.1 nu
 | L131 `delta-import-entry-points` | **Decisão do Felipe (01/12), no #179:** o comando é `trama import delta`. O item "Import from Delta…" no menu entra com os menus do M6b (#163). |
 | L132 `delta-import-isolation` | **Decisão do Felipe (01/12), no #179:** o importador repete o isolamento do spike. Ele copia os dados por clone, roda o CLI do Delta num sandbox sem escrita na pasta original (salvo `installation-locks/`) e sem rede externa, e recusa rodar com o Delta aberto. |
 
+## Rodada 21: Comentários pendentes (#196)
+
+A referência guarda vários comentários pendentes por thread (`Thread::pending_comments`, gravados no `CommentSet`) e os junta numa pilha no fim do transcript, acima do composer (`build_comments_summaries`, `append_trailing_pending_members`). O #177 guardava um pendente só.
+
+| Id | Decisão |
+|---|---|
+| L133 `pending-comments-send-whole-turn` | **Decisão do Felipe (01/12), no #196:** o atalho de enviar no cartão ou na pilha faz o mesmo que no composer: manda o texto do composer, se houver, com todos os pendentes. Muda o comportamento do #177, que mandava o comentário sozinho. |
+| L134 `pending-comments-summary-local` | **Decisão do Felipe (01/12), no #196:** no Delta o cabeçalho "N comments" é texto gravado no documento sincronizado da thread; o Trama não tem esse documento e desenha a pilha só na interface. A mensagem enviada continua mostrando "N comment(s) ⌄" como hoje. |
+
 ## Apêndice: as sete telas, descritas em detalhe
 
 Cópia de `docs/research/m6-screenshots.md`, incluída aqui a pedido do Felipe.
