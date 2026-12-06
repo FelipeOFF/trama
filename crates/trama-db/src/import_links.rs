@@ -3,7 +3,7 @@
 //! and the others hang below theirs as forks. Linking again changes nothing.
 
 use rusqlite::{OptionalExtension, Transaction, params};
-use trama_core::{Thread, ThreadId};
+use trama_core::ThreadId;
 
 use crate::threads::load_thread;
 use crate::{Db, DbError};
@@ -35,16 +35,14 @@ pub enum LinkRefusal {
     OtherParent,
     /// The two threads are in different workspaces.
     OtherWorkspace,
-    /// A subagent and its parent use different checkouts in the same workspace.
-    OtherCheckout,
     /// The parent is the thread itself or hangs below it.
     Cycle,
 }
 
 impl Db {
-    /// Hangs the imported thread `child` below `parent`, as a subagent or as a fork. The
-    /// subagent works in the checkout it was imported into, which is the parent's, so it shares
-    /// it (L103), and it has no turn, queue or lease: the card shows how its last turn ended.
+    /// Hangs the imported thread `child` below `parent`, as a subagent or as a fork. A native
+    /// subagent takes an isolated copy when the person continues it (L103). The link opens no
+    /// turn, queue or lease: the card shows how its last turn ended.
     pub fn link_imported_thread(
         &mut self,
         child: ThreadId,
@@ -64,8 +62,8 @@ impl Db {
                     LinkOutcome::Refused(LinkRefusal::OtherParent)
                 });
             }
-            if let Some(refusal) = checkout_refusal(&thread, &mother, link) {
-                return Ok(LinkOutcome::Refused(refusal));
+            if thread.workspace_id != mother.workspace_id {
+                return Ok(LinkOutcome::Refused(LinkRefusal::OtherWorkspace));
             }
             if hangs_below(tx, parent, child)? {
                 return Ok(LinkOutcome::Refused(LinkRefusal::Cycle));
@@ -75,7 +73,7 @@ impl Db {
                 ImportedLink::Subagent { profile } => tx.execute(
                     "INSERT INTO thread_children
                          (thread_id, parent_thread_id, profile, shared_checkout, created_at)
-                     VALUES (?1, ?2, ?3, 1, ?4)",
+                     VALUES (?1, ?2, ?3, 0, ?4)",
                     params![child.as_bytes(), parent.as_bytes(), profile, created_at],
                 )?,
                 ImportedLink::Fork => tx.execute(
@@ -96,14 +94,6 @@ impl ImportedLink {
             Self::Fork => "plain",
         }
     }
-}
-
-fn checkout_refusal(child: &Thread, parent: &Thread, link: &ImportedLink) -> Option<LinkRefusal> {
-    if child.workspace_id != parent.workspace_id {
-        return Some(LinkRefusal::OtherWorkspace);
-    }
-    (matches!(link, ImportedLink::Subagent { .. }) && child.checkout_id != parent.checkout_id)
-        .then_some(LinkRefusal::OtherCheckout)
 }
 
 /// The parent and the existing kind of link, including ACP children and non-plain forks.

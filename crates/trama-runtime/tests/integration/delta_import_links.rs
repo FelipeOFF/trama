@@ -9,21 +9,25 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::collections::BTreeMap;
+use std::fs;
 
 use serde_json::{Value, json};
 use trama_core::external::ExternalBlock;
-use trama_core::{ContentBlock, Role, ThreadId, ThreadStatus, Timestamp};
+use trama_core::{ContentBlock, Role, ThreadId, ThreadStatus, Timestamp, TurnState};
 use trama_db::ForkKind;
 use trama_runtime::delta_import::formats::{RelatedThreadId, ThreadData};
 use trama_runtime::delta_import::{
     CliOutput, ImportReport, ImportStatus, Outcome, Report, Target, convert, export, import,
 };
-use trama_runtime::{CancellationToken, SpawnStatus};
+use trama_runtime::{CancellationToken, MachineSample, Prompt, RuntimeError, SpawnStatus};
 
 use crate::common::delta::{
     FakeCli, Transcript as Delta, delta_thread_id, listed, show_full, tree,
 };
-use crate::common::{Env, TestServer};
+use crate::common::machine::FakeMachine;
+use crate::common::server::is_title_request;
+use crate::common::{Env, TestServer, finish};
+use crate::isolation::{Scene, done, editing, repository};
 
 const T0: i64 = 1_764_000_000_000;
 const REPORT: &str = "<subagent-completion from=\"Auditoria\" status=\"completed\">\nTudo certo.\n\
@@ -270,7 +274,7 @@ async fn the_import_links_the_subagent_and_the_fork_below_their_parent() {
     let native = db.native_child(sub).unwrap().unwrap();
     assert_eq!(
         (native.parent, native.profile.as_str(), native.shared),
-        (mae, "worker", true)
+        (mae, "worker", false)
     );
     let subagents = db.native_subagents(mae).unwrap();
     assert_eq!(subagents.len(), 1);
@@ -343,6 +347,118 @@ async fn the_import_links_the_subagent_and_the_fork_below_their_parent() {
         before
     );
     assert_eq!(db.native_subagents(mae).unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_imported_worker_edits_an_isolated_copy_of_the_parents_live_checkout() {
+    let scene = Scene::new(json!({"permissions": {"allow": ["edit_file"]}})).await;
+    repository(&scene.project());
+    let family = Family::new();
+    let responses = family.responses(Some(&family.mae(&completed())));
+    let mut parent_only = responses.clone();
+    parent_only.insert(
+        "thread list --json".to_owned(),
+        CliOutput::Success(json!([listed(&family.mae.0, "Mãe", false)]).to_string()),
+    );
+    let first = imported(&scene.env, parent_only).await;
+    let mae = thread_of(&first, &family.mae.0);
+    let runtime = &scene.env.runtime;
+    let mother = runtime
+        .isolate_thread(mae)
+        .await
+        .unwrap()
+        .isolation
+        .unwrap()
+        .root;
+    fs::write(mother.join("a.txt"), "from the parent\n").unwrap();
+
+    let report = imported(&scene.env, responses).await;
+    let child = thread_of(&report, &family.sub.0);
+    assert_eq!(entry(&report, &family.sub.0).link.unwrap().parent, mae);
+    assert!(runtime.thread_isolation(child).await.unwrap().is_none());
+
+    scene.server.side(is_title_request, done());
+    scene
+        .server
+        .reply(editing("a.txt", "from the parent", "from the child"));
+    scene.server.reply(done());
+    let sent = runtime
+        .prompt_thread(child, Prompt::text("Edit a.txt"))
+        .await
+        .unwrap();
+    let (_, outcome) = finish(sent.started().unwrap()).await;
+
+    assert!(
+        matches!(outcome.turn.state, TurnState::Completed { .. }),
+        "{outcome:?}"
+    );
+    let copy = scene.copy(child).await;
+    assert_ne!(copy, mother);
+    assert_eq!(
+        fs::read_to_string(copy.join("a.txt")).unwrap(),
+        "from the child\n"
+    );
+    assert_eq!(
+        fs::read_to_string(mother.join("a.txt")).unwrap(),
+        "from the parent\n"
+    );
+    assert_eq!(
+        fs::read_to_string(scene.project().join("a.txt")).unwrap(),
+        "um\n"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn send_now_to_an_imported_worker_requires_its_copy_and_can_retry() {
+    let machine = FakeMachine::default();
+    machine.set(MachineSample {
+        disk_free_gib: Some(1.0),
+        ..MachineSample::default()
+    });
+    let scene = Scene::with(
+        json!({"machine": {"disk_min_free_gib": 10}}),
+        machine.clone(),
+    )
+    .await;
+    fs::write(scene.project().join("a.txt"), "original").unwrap();
+    let family = Family::new();
+    let report = imported(
+        &scene.env,
+        family.responses(Some(&family.mae(&completed()))),
+    )
+    .await;
+    let child = thread_of(&report, &family.sub.0);
+    let runtime = &scene.env.runtime;
+
+    let refused = runtime.send_now(child, Prompt::text("Continue")).await;
+    assert!(
+        matches!(&refused, Err(RuntimeError::IsolationRefused { thread, reason })
+            if *thread == child && reason.contains("machine.disk_min_free_gib")),
+        "{refused:?}"
+    );
+    assert!(runtime.thread_isolation(child).await.unwrap().is_none());
+    assert_eq!(runtime.transcript(child).await.unwrap().turns.len(), 1);
+    assert!(scene.server.requests().is_empty());
+
+    machine.set(MachineSample {
+        disk_free_gib: Some(99.0),
+        ..MachineSample::default()
+    });
+    scene.server.side(is_title_request, done());
+    scene.server.reply(done());
+    let sent = runtime
+        .send_now(child, Prompt::text("Continue"))
+        .await
+        .unwrap();
+    let (_, outcome) = finish(sent.started().unwrap()).await;
+
+    assert!(
+        matches!(outcome.turn.state, TurnState::Completed { .. }),
+        "{outcome:?}"
+    );
+    let copy = scene.copy(child).await;
+    assert_ne!(copy, scene.project());
+    assert_eq!(fs::read_to_string(copy.join("a.txt")).unwrap(), "original");
 }
 
 #[tokio::test(flavor = "multi_thread")]

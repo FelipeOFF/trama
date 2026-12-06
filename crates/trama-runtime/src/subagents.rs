@@ -672,6 +672,52 @@ impl Runtime {
             .await
     }
 
+    /// Gives an imported worker its first copy before a prompt can run in its checkout.
+    pub(crate) async fn isolate_imported_child(
+        &self,
+        thread: ThreadId,
+    ) -> Result<(), RuntimeError> {
+        if !self
+            .inner
+            .db
+            .run(move |db| db.is_imported_thread(thread))
+            .await?
+        {
+            return Err(RuntimeError::NotIsolated { thread });
+        }
+        let _lock = crate::isolation::wait_checkout_lock(&self.inner, thread).await?;
+        let Some((child, source)) = self
+            .inner
+            .db
+            .run(move |db| {
+                let Some(native) = db.native_child(thread)? else {
+                    return Ok(None);
+                };
+                let mut child = db.thread(thread)?;
+                if native.shared
+                    || child.archived
+                    || db.imported_read_only(thread)?.is_some()
+                    || db.isolation(thread)?.is_some()
+                    || db.open_turn(thread)?.is_some()
+                {
+                    return Ok(None);
+                }
+                child.checkout_id = db.thread(native.parent)?.checkout_id;
+                Ok(Some((child, db.working_isolation(native.parent)?)))
+            })
+            .await?
+        else {
+            return Ok(());
+        };
+        self.isolate_child(&child, source)
+            .await
+            .map_err(|reason| RuntimeError::IsolationRefused { thread, reason })?;
+        self.inner
+            .events
+            .send(InstanceEvent::ThreadChanged { thread });
+        Ok(())
+    }
+
     /// Gives the child its copy of the parent's checkout, from where the parent works now, or
     /// says why it could not.
     async fn isolate_child(

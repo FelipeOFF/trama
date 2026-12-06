@@ -206,12 +206,7 @@ pub async fn create_for_first_turn(
     origin: CheckoutId,
     events: &mpsc::UnboundedSender<TurnEvent>,
 ) -> Result<(), RuntimeError> {
-    let _lock = loop {
-        if let Some(lock) = super::try_checkout_lock(inner, thread)? {
-            break lock;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    };
+    let _lock = super::wait_checkout_lock(inner, thread).await?;
     if inner
         .db
         .run(move |db| db.isolation(thread))

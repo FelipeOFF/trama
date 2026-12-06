@@ -345,6 +345,19 @@ pub fn lock_checkout(inner: &Inner, thread: ThreadId) -> Result<CheckoutLock, Ru
     })
 }
 
+/// Waits for another operation to finish changing this thread's checkout.
+pub async fn wait_checkout_lock(
+    inner: &Inner,
+    thread: ThreadId,
+) -> Result<CheckoutLock, RuntimeError> {
+    loop {
+        if let Some(lock) = try_checkout_lock(inner, thread)? {
+            return Ok(lock);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
 /// The notice of a thread whose isolated checkout was not made, which works in `local`.
 pub fn not_isolated_notice(reason: impl std::fmt::Display) -> String {
     format!("The isolated checkout was not created: {reason}. The thread stays in local.")

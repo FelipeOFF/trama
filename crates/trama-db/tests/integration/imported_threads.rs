@@ -733,7 +733,7 @@ fn an_imported_child_hangs_below_its_parent_once_as_a_subagent_or_a_fork() {
     let native = env.db.native_child(child).unwrap().unwrap();
     assert_eq!(
         (native.parent, native.profile.as_str(), native.shared),
-        (parent, "worker", true)
+        (parent, "worker", false)
     );
     assert_eq!(
         env.db.fork_origin(fork).unwrap(),

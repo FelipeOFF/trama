@@ -958,7 +958,11 @@ impl Runtime {
         prompt: Prompt,
         native_model: Option<(ModelRef, Prepared)>,
     ) -> Result<PreparedPrompt, RuntimeError> {
-        let found = self.find(thread, true).await?;
+        let found = if native_model.is_some() {
+            self.find(thread, true).await?
+        } else {
+            self.find_for_user_prompt(thread, true).await?
+        };
         let redactions = refresh_redaction(&self.inner, found.checkout).await?;
         crate::redaction::CURRENT
             .scope(
@@ -1307,7 +1311,7 @@ impl Runtime {
     /// need one that is not free, or while the child's first task waits (L119, L122):
     /// [`Sent::Queued`] says so, and the card and the sidebar show "Queued".
     pub async fn send_now(&self, thread: ThreadId, prompt: Prompt) -> Result<Sent, RuntimeError> {
-        let found = self.find(thread, false).await?;
+        let found = self.find_for_user_prompt(thread, false).await?;
         let redactions = refresh_redaction(&self.inner, found.checkout).await?;
         crate::redaction::CURRENT
             .scope(
@@ -1585,6 +1589,21 @@ impl Runtime {
             .send(crate::InstanceEvent::ThreadChanged { thread });
         self.sent(thread, turn.model.clone(), Some(&prepared));
         Ok(Sent::Started(self.spawn_with(turn, prepared, events)))
+    }
+
+    /// Finds the working checkout for a new prompt from the person.
+    async fn find_for_user_prompt(
+        &self,
+        thread: ThreadId,
+        close_expired: bool,
+    ) -> Result<Found, RuntimeError> {
+        match self.find(thread, close_expired).await {
+            Err(RuntimeError::NotIsolated { .. }) => {
+                self.isolate_imported_child(thread).await?;
+                self.find(thread, close_expired).await
+            }
+            found => found,
+        }
     }
 
     /// A thread que vai receber um prompt: recusa a thread arquivada ou com o checkout

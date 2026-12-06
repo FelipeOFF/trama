@@ -354,7 +354,6 @@ async fn link(runtime: &Runtime, entry: &mut ImportEntry, trama: &BTreeMap<Strin
                 match refusal {
                     LinkRefusal::OtherParent => "a thread já está ligada a outra no Trama",
                     LinkRefusal::OtherWorkspace => "a mãe está noutro workspace do Trama",
-                    LinkRefusal::OtherCheckout => "a filha e a mãe usam checkouts diferentes",
                     LinkRefusal::Cycle => "a mãe é a própria thread ou uma filha dela",
                 }
                 .to_owned(),

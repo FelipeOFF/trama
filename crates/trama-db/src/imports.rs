@@ -318,6 +318,17 @@ impl Db {
         })
     }
 
+    /// Whether this thread came from an import, even if it has since run in Trama.
+    pub fn is_imported_thread(&self, thread: ThreadId) -> Result<bool, DbError> {
+        self.read(|tx| {
+            Ok(tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM imported_threads WHERE thread_id = ?1)",
+                [thread.as_bytes()],
+                |row| row.get(0),
+            )?)
+        })
+    }
+
     /// Why the imported thread cannot be continued, if it is read-only (#194).
     pub fn imported_read_only(&self, thread: ThreadId) -> Result<Option<String>, DbError> {
         self.read(|tx| {
