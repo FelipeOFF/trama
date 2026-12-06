@@ -256,6 +256,19 @@ A referência guarda vários comentários pendentes por thread (`Thread::pending
 | L133 `pending-comments-send-whole-turn` | **Decisão do Felipe (01/12), no #196:** o atalho de enviar no cartão ou na pilha faz o mesmo que no composer: manda o texto do composer, se houver, com todos os pendentes. Muda o comportamento do #177, que mandava o comentário sozinho. |
 | L134 `pending-comments-summary-local` | **Decisão do Felipe (01/12), no #196:** no Delta o cabeçalho "N comments" é texto gravado no documento sincronizado da thread; o Trama não tem esse documento e desenha a pilha só na interface. A mensagem enviada continua mostrando "N comment(s) ⌄" como hoje. |
 
+## Rodada 22: escopo e ordem do M6b
+
+A referência não tem marcos. Os levantamentos estão em `docs/research/m6-reference-panes.md` e nas notas da rodada.
+
+| Id | Decisão |
+|---|---|
+| L135 `m6b-scope` | **Decisão do Felipe (06/12):** o M6b é a árvore de arquivos, o painel de arquivos com abas e splits, o editor, o diff, os comentários em arquivo e diff, a barra de menus (#163), as lacunas de paridade (#164), os seletores do composer (#183), a cor por autoria (L37), o Vim no editor de arquivos (L38) e a detecção de agentes e modelos instalados (L140). O que aparecer fora disso vai para um marco seguinte. |
+| L136 `m6b-order` | **Decisão do Felipe (06/12):** os tickets saem em três fases: primeiro os painéis (gaveta, árvore, Changes, painel de arquivos, editor, diff, comentários em arquivo e diff, autoria e Vim); depois a paridade e os seletores (#164 e #183); por último os menus (#163), que só ligam as ações das fases anteriores. |
+| L137 `copy-link-needs-server` | **Decisão do Felipe (06/12):** "Copy Link to This Position" e "Copy Link to Location" pedem um link de compartilhamento ao servidor (`CopyLinkToLocation`) e ficam em cinza até o marco de conta e servidor, como o Share. O link local `worktree://<id>/<caminho>#L42` que o agente escreve já abre o arquivo na linha no M6b. |
+| L138 `comments-on-files-and-diffs` | **Decisão do Felipe (06/12):** o Comentário vale para um trecho do transcript, de um arquivo ou de um diff, igual à referência: o botão tem três estados (escondido, visível e "Comment Mode On"), o comentário entra na mesma pilha de pendentes do #196 e vai ao agente no próximo envio. O glossário muda junto. |
+| L139 `file-editor-autosave` | **Decisão do Felipe (06/12):** o editor de arquivos salva sozinho, como os editores da JetBrains: cada alteração vai ao disco do checkout sem ⌘S e sem marcador de aba modificada. A referência também não tem salvar. A gravação entra na linha do tempo como Edição externa da pessoa. |
+| L140 `detect-installed-agents` | **Pedido do Felipe (06/12):** o Trama detecta na inicialização os agentes e modelos instalados, como a referência. O comportamento exato sai da pesquisa da referência e entra na próxima rodada. |
+
 ## Apêndice: as sete telas, descritas em detalhe
 
 Cópia de `docs/research/m6-screenshots.md`, incluída aqui a pedido do Felipe.
