@@ -254,38 +254,19 @@ fn the_send_keys_send_the_comment_which_the_message_shows_as_one_comment(cx: &mu
         "the model got the comment"
     );
     assert!(!document(&view, cx).contains("comment-reply"));
-    // The recorded turn, with the card under the excerpt laid out, before the line below it
-    // takes the click.
     let id = delivered[0].group.id.unwrap();
     let card = format!("comment-entry-{id}-1");
+    // The live prompt uses its turn index until the store loads its recorded message ID.
+    let key = format!("comments-{}", delivered[0].delivered_in);
+    let row = format!("comments-{key}");
     until(cx, |cx| {
-        shows(cx, card.clone())
-            && comments_key(&view, cx).is_some_and(|key| shows(cx, format!("comments-{key}")))
+        comments_key(&view, cx).as_deref() == Some(key.as_str())
+            && shows(cx, row.clone())
+            && shows(cx, card.clone())
     });
-    let key = comments_key(&view, cx).expect("the message shows its comments");
     assert!(document(&view, cx).contains("1 comment"));
 
-    // Finish scrolling the editor to the comment row before pressing it.
-    selected(&view, "1 comment", cx);
-    let row: &'static str = Box::leak(format!("comments-{key}").into_boxed_str());
-    let mut pointer = None;
-    until(cx, |cx| {
-        let Some(rendered) = cx.debug_bounds(row) else {
-            return false;
-        };
-        let center = rendered.center();
-        if pointer == Some(center) {
-            return true;
-        }
-        cx.simulate_mouse_move(center, None, Modifiers::none());
-        pointer = Some(center);
-        false
-    });
-    cx.simulate_click(
-        pointer.expect("the comment row is under the pointer"),
-        Modifiers::none(),
-    );
-
+    click(cx, &row);
     until(cx, |cx| shows(cx, format!("comments-open-{key}")));
     assert!(shows(cx, "comments-quote-0".to_owned()));
     assert!(shows(cx, "comments-entry-0-0".to_owned()));
