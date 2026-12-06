@@ -256,6 +256,46 @@ A referência guarda vários comentários pendentes por thread (`Thread::pending
 | L133 `pending-comments-send-whole-turn` | **Decisão do Felipe (01/12), no #196:** o atalho de enviar no cartão ou na pilha faz o mesmo que no composer: manda o texto do composer, se houver, com todos os pendentes. Muda o comportamento do #177, que mandava o comentário sozinho. |
 | L134 `pending-comments-summary-local` | **Decisão do Felipe (01/12), no #196:** no Delta o cabeçalho "N comments" é texto gravado no documento sincronizado da thread; o Trama não tem esse documento e desenha a pilha só na interface. A mensagem enviada continua mostrando "N comment(s) ⌄" como hoje. |
 
+## Rodada 22: escopo e ordem do M6b
+
+A referência não tem marcos. Os levantamentos estão em `docs/research/m6-reference-panes.md` e nas notas da rodada.
+
+| Id | Decisão |
+|---|---|
+| L135 `m6b-scope` | **Decisão do Felipe (06/12):** o M6b é a árvore de arquivos, o painel de arquivos com abas e splits, o editor, o diff, os comentários em arquivo e diff, a barra de menus (#163), as lacunas de paridade (#164), os seletores do composer (#183), a cor por autoria (L37), o Vim no editor de arquivos (L38) e a detecção de agentes e modelos instalados (L140). O que aparecer fora disso vai para um marco seguinte. |
+| L136 `m6b-order` | **Decisão do Felipe (06/12):** os tickets saem em três fases: primeiro os painéis (gaveta, árvore, Changes, painel de arquivos, editor, diff, comentários em arquivo e diff, autoria e Vim); depois a paridade e os seletores (#164 e #183); por último os menus (#163), que só ligam as ações das fases anteriores. |
+| L137 `copy-link-needs-server` | **Decisão do Felipe (06/12):** "Copy Link to This Position" e "Copy Link to Location" pedem um link de compartilhamento ao servidor (`CopyLinkToLocation`) e ficam em cinza até o marco de conta e servidor, como o Share. O link local `worktree://<id>/<caminho>#L42` que o agente escreve já abre o arquivo na linha no M6b. |
+| L138 `comments-on-files-and-diffs` | **Decisão do Felipe (06/12):** o Comentário vale para um trecho do transcript, de um arquivo ou de um diff, igual à referência: o botão tem três estados (escondido, visível e "Comment Mode On"), o comentário entra na mesma pilha de pendentes do #196 e vai ao agente no próximo envio. O glossário muda junto. |
+| L139 `file-editor-autosave` | **Decisão do Felipe (06/12):** o editor de arquivos salva sozinho, como os editores da JetBrains: cada alteração vai ao disco do checkout sem ⌘S e sem marcador de aba modificada. A referência também não tem salvar. A gravação entra na linha do tempo como Edição externa da pessoa. |
+| L140 `detect-installed-agents` | **Pedido do Felipe (06/12):** o Trama detecta na inicialização os agentes e modelos instalados, como a referência. O comportamento exato está na rodada 23 (L141 a L146). |
+
+## Rodada 23: agentes e modelos na inicialização
+
+A referência não procura agentes na máquina: não olha o PATH nem pastas fixas. Ela tem uma lista fixa de agentes (`acp_client::allowlist::policy_for_agent`: só `claude-acp` na 0.26.1; `claude-acp` e `codex-acp` na 0.30), cada um desligado até a pessoa ligar (`native.registry_agents.<id>.enabled`). Na inicialização ela captura o ambiente do login shell, registra os agentes ligados (`AcpHarness::register`), atualiza o adaptador deles pelo registry ACP em segundo plano e carrega os catálogos dos providers configurados. As chaves de ambiente entram uma vez só nas settings (`migrate_desktop_model_keys`). Ollama e LM Studio são só presets com `localhost`. A pessoa vê isso no onboarding "Choose your LLM provider" e em Settings › LLM Providers › Agent Connections.
+
+| Id | Decisão |
+|---|---|
+| L141 `known-agents` | **Decisão do Felipe (06/12):** o Trama conhece sozinho, como a referência 0.30, o Claude Agent e o Codex, e também o Gemini, o Antigravity e o Kimi. O adaptador de cada um vem do registry ACP quando o agente está lá, como a referência faz; o ticket confirma o caminho de instalação dos que não estiverem. Os agentes declarados em `agents.<id>` continuam valendo. |
+| L142 `startup-detection` | **Decisão do Felipe (06/12):** igual à referência. Na inicialização, para cada agente ligado, o Trama atualiza o adaptador em segundo plano e consulta o login dele (`auth/status`); os catálogos dos providers com credencial carregam em segundo plano. O Trama não varre o PATH. |
+| L143 `agents-off-by-default` | **Decisão do Felipe (06/12):** igual à referência. Cada agente começa desligado, com o interruptor `agents.<id>.enabled`, que vale na hora. Uma migração liga os agentes que já têm thread no banco. |
+| L144 `login-shell-environment` | **Decisão do Felipe (06/12):** a F19 continua: a chave é lida do ambiente a cada uso. O app herda o ambiente inteiro do login shell, como a referência, e não só o `PATH`; assim a chave exportada no `.zshrc` vale também com o app aberto pelo Dock. |
+| L145 `probe-local-model-servers` | **Decisão do Felipe (06/12), diverge da referência:** na inicialização o Trama procura servidores locais de modelos em `localhost:11434` (Ollama) e `localhost:1234` (LM Studio), com prazo curto. Antes de listar, confere pela resposta própria de cada servidor que é mesmo o Ollama ou o LM Studio, e não outro serviço na porta. O servidor confirmado aparece no seletor com os modelos que ele lista, sem declarar nada. |
+| L146 `agent-onboarding-and-settings` | **Decisão do Felipe (06/12):** igual à referência: o onboarding "Choose your LLM provider" na primeira abertura e a página Settings › LLM Providers › Agent Connections, com o interruptor, o "Sign In" e o "Refresh Account" de cada agente. Os dois entram quando as telas estiverem prontas: o onboarding e os estados do seletor no M6b, e a página de Settings junto com a tela de settings (M6c). |
+
+## Rodada 24: gaveta, árvore, versões, conflito, diff, subthreads e autoria no M6b
+
+A referência guarda os arquivos num documento sincronizado (CRDT) que o agente e a pessoa editam juntos. Daí saem o seletor "Latest", a ausência de conflito e a autoria por trecho. O Trama escreve no disco e sincroniza a árvore Automerge depois, por isso três destas decisões pedem peças novas.
+
+| Id | Decisão |
+|---|---|
+| L147 `latest-selector-turn-revision` | **Decisão do Felipe (06/12):** igual à referência. O seletor do arquivo tem no máximo três itens: "Latest", a versão do último turno e "Historical revision", que só indica a versão aberta e não se escolhe. Fora de "Latest" o arquivo abre só para leitura, com o tempo relativo. Para isso o Trama sincroniza a árvore e grava os heads dela no fim de cada turno, de provider ou de agente ACP, ligados ao turno. |
+| L148 `editor-disk-conflict` | **Decisão do Felipe (06/12), diverge da referência, que não tem o caso:** quando o arquivo muda no disco, o editor recarrega e mantém o cursor. Se houver edição da pessoa ainda não gravada, o Trama junta as duas linha a linha (merge de 3 vias com a versão que o editor carregou). Se as duas mexem nas mesmas linhas, fica a versão do disco, e um aviso oferece "Restore my edit". |
+| L149 `unified-diff` | **Decisão do Felipe (06/12):** igual à referência. O diff é sempre unificado, sem visão lado a lado. O menu do diff tem Collapse All / Expand All Files, Mark All as Seen / Unseen e Show / Hide Comments. A base pode ser a branch padrão, o último commit ou o último turno (L147). |
+| L150 `subthread-opens-in-tab` | **Decisão do Felipe (06/12):** igual à referência. Clicar no card de um subagente abre a subthread numa aba do painel; com o modificador, abre como principal. ⌥⇧↩ abre em aba (destrava a L83), e o botão "Open as Primary" leva a aba para a thread principal. Muda o comportamento de hoje, em que a subthread sempre abre como principal. |
+| L151 `line-authorship` | **Decisão do Felipe (06/12), diverge da referência na origem do dado:** a autoria passa a ser por linha, num armazenamento novo. A cada gravação, do agente (tool ou ACP) ou da pessoa (editor), o Trama compara com a versão anterior e grava quem escreveu as linhas mudadas, com a thread e o turno. Linha mudada por fora do Trama fica sem autor. "Show Attribution Highlights" pinta as linhas com a cor de quem escreveu (L37). |
+| L152 `right-drawer-one-panel` | **Decisão do Felipe (06/12):** igual à referência (`StoredRightPanel`). A gaveta da direita mostra um painel por vez: Project, Changes ou Highlights. O Highlights só abre quando a thread tem destaques. "Toggle Right Sidebar", sem painel escolhido, abre o Changes se a thread tem mudanças e o Project se não tem. |
+| L153 `file-tree-behavior` | **Decisão do Felipe (06/12):** igual ao app instalado. Clicar numa pasta abre ou fecha a pasta, sem seta ao lado. A seleção acompanha o arquivo aberto, mas não muda quando a pessoa só troca de aba. O menu de contexto tem New File, New Folder, Collapse All, Rename (F2) e Delete. |
+
 ## Apêndice: as sete telas, descritas em detalhe
 
 Cópia de `docs/research/m6-screenshots.md`, incluída aqui a pedido do Felipe.
