@@ -1,8 +1,8 @@
 //! The main window (images 2 and 3).
 //!
 //! The sidebar on the left, with the traffic lights in its title bar, the open thread in the
-//! middle, or the τ when no thread is open, and the right-side drawer, with the Highlights panel
-//! (#149). The file tree and the Changes panel join the drawer in M6b.
+//! middle, or the τ when no thread is open, and the right-side drawer, with one of its three
+//! panels at a time (L152): Project, the file tree (#199), Changes and Highlights (#149).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -18,6 +18,8 @@ use crate::composer::Draft;
 use crate::highlights_panel::{HIGHLIGHTS_DESCRIPTION, HighlightsPanel};
 use crate::host::Host;
 use crate::inbox::{Inbox, InboxEvent};
+use crate::project_panel::{PROJECT_PANEL_DESCRIPTION, ProjectPanel, ProjectPanelEvent};
+use crate::right_drawer::{RightDrawer, RightPanel};
 use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::sidebar_data::ThreadRow;
 use crate::style::{self, color};
@@ -27,8 +29,8 @@ use crate::user_menu::{self, UserMenuItem};
 use crate::vim_mode;
 use crate::{
     ArchiveThread, FocusNextControl, FocusPreviousControl, NewEmptyThread, NewThread, OpenKeymap,
-    OpenProject, OpenSettings, ResetForkIntroduction, ToggleCommandPalette, ToggleHighlightsPanel,
-    ToggleInbox, ToggleRightSidebar, ToggleSidebar,
+    OpenProject, OpenSettings, ResetForkIntroduction, ToggleChangesPanel, ToggleCommandPalette,
+    ToggleHighlightsPanel, ToggleInbox, ToggleProjectPanel, ToggleRightSidebar, ToggleSidebar,
 };
 
 /// How far below the window's top the command palette floats, as the reference's.
@@ -44,8 +46,9 @@ struct OpenPalette {
 pub const TITLE_BAR_HEIGHT: f32 = 34.0;
 /// Room left in the sidebar's title bar for the traffic lights.
 const TRAFFIC_LIGHTS_WIDTH: f32 = 78.0;
-/// The width of the right-side drawer.
-const DRAWER_WIDTH: f32 = 280.0;
+/// The reference's description of the Changes panel's button.
+pub const CHANGES_PANEL_DESCRIPTION: &str =
+    "Shows or hides the changes panel, showing the review diff when opening it.";
 
 /// What the person drags to resize the sidebar.
 #[derive(Debug, Clone, Copy)]
@@ -57,11 +60,14 @@ impl Render for DraggedSidebar {
     }
 }
 
-/// The right-side drawer (#149): whether it shows, and whether it shows the Highlights panel.
+/// What the person drags to resize the right-side drawer.
 #[derive(Debug, Clone, Copy)]
-struct RightDrawer {
-    open: bool,
-    highlights: bool,
+pub struct DraggedDrawer;
+
+impl Render for DraggedDrawer {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        gpui::Empty
+    }
 }
 
 /// The open thread: its title and its view.
@@ -88,7 +94,10 @@ pub struct TramaWindow {
     inbox: Entity<Inbox>,
     inbox_open: bool,
     drawer: RightDrawer,
+    /// While "Toggle Right Sidebar" asks whether the thread has changes, to choose a panel.
+    choosing_panel: Option<gpui::Task<()>>,
     highlights: Entity<HighlightsPanel>,
+    project: Entity<ProjectPanel>,
     thread: Option<OpenThread>,
     stores: HashMap<ThreadId, Entity<ThreadStore>>,
     /// The window's subscription to the events of each store, such as a fork made (#142).
@@ -106,6 +115,7 @@ pub struct TramaWindow {
     _subscription: Subscription,
     _sidebar_observer: Subscription,
     _inbox_events: Subscription,
+    _project_events: Subscription,
 }
 
 impl std::fmt::Debug for TramaWindow {
@@ -143,17 +153,27 @@ impl TramaWindow {
         let inbox_events = cx.subscribe_in(&inbox, window, Self::on_inbox_event);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        Self {
+        let drawer = RightDrawer::load(host.runtime().instance().settings());
+        let project = cx.new(ProjectPanel::new);
+        let project_events = cx.subscribe(&project, |this, _, event, cx| match event {
+            ProjectPanelEvent::Open(file) => this.open_file(
+                command_palette::File {
+                    root: file.root.clone(),
+                    path: file.path.to_string_lossy().into_owned(),
+                },
+                cx,
+            ),
+        });
+        let this = Self {
             host,
             sidebar,
             sidebar_open: true,
             inbox,
             inbox_open: false,
-            drawer: RightDrawer {
-                open: false,
-                highlights: true,
-            },
+            drawer,
+            choosing_panel: None,
             highlights: cx.new(HighlightsPanel::new),
+            project,
             thread: None,
             stores: HashMap::new(),
             store_events: HashMap::new(),
@@ -166,7 +186,10 @@ impl TramaWindow {
             _subscription: subscription,
             _sidebar_observer: sidebar_observer,
             _inbox_events: inbox_events,
-        }
+            _project_events: project_events,
+        };
+        this.sync_drawer(cx);
+        this
     }
 
     /// The local Inbox (#152).
@@ -315,13 +338,21 @@ impl TramaWindow {
 
     /// Opens a file of a checkout in the system's app for it, as the transcript's links do, and
     /// keeps it first among the palette's recent files.
-    fn open_file(&mut self, file: command_palette::File, cx: &Context<Self>) {
+    fn open_file(&mut self, file: command_palette::File, cx: &mut Context<Self>) {
         let Some(url) = crate::markdown::checkout_path_url(&file.root, file.path.as_ref()) else {
             tracing::warn!(path = %file.path, "the file could not be opened");
             return;
         };
         cx.open_url(url.as_str());
+        self.reveal_in_project(&file, cx);
         self.remember_recent_file(file);
+    }
+
+    /// The Project panel's selection follows the file opened (L153).
+    fn reveal_in_project(&self, file: &command_palette::File, cx: &mut Context<Self>) {
+        let path = std::path::Path::new(&file.path).to_path_buf();
+        self.project
+            .update(cx, |panel, cx| panel.reveal(&file.root, &path, cx));
     }
 
     /// Keeps the file first among the palette's recent files.
@@ -332,17 +363,19 @@ impl TramaWindow {
             .truncate(command_palette::rows::RECENT_FILES_SHOWN);
     }
 
-    fn remember_transcript_file(&mut self, event: &CheckoutFileOpened) {
+    fn remember_transcript_file(&mut self, event: &CheckoutFileOpened, cx: &mut Context<Self>) {
         let (Ok(root), Ok(file)) = (event.root.canonicalize(), event.url.to_file_path()) else {
             return;
         };
         let Some(path) = file.strip_prefix(root).ok().and_then(|path| path.to_str()) else {
             return;
         };
-        self.remember_recent_file(command_palette::File {
+        let file = command_palette::File {
             root: event.root.clone(),
             path: path.to_owned(),
-        });
+        };
+        self.reveal_in_project(&file, cx);
+        self.remember_recent_file(file);
     }
 
     /// "New Thread" (⌘N): a new thread in the open thread's project, or one without a project.
@@ -428,12 +461,22 @@ impl TramaWindow {
 
     /// Whether the right-side drawer shows.
     pub const fn right_drawer_open(&self) -> bool {
-        self.drawer.open
+        self.drawer.is_open()
     }
 
-    /// Whether the drawer shows the Highlights panel when it is open.
-    pub const fn highlights_open(&self) -> bool {
-        self.drawer.highlights
+    /// The panel the drawer shows, if it shows one.
+    pub fn right_panel(&self) -> Option<RightPanel> {
+        self.drawer.visible_panel()
+    }
+
+    /// Whether the drawer shows the Highlights panel.
+    pub fn highlights_open(&self) -> bool {
+        self.right_panel() == Some(RightPanel::Highlights)
+    }
+
+    /// The width of the drawer, in pixels.
+    pub const fn right_drawer_width(&self) -> f32 {
+        self.drawer.width()
     }
 
     /// The Highlights panel of the drawer.
@@ -441,32 +484,98 @@ impl TramaWindow {
         &self.highlights
     }
 
-    /// "Toggle Right Sidebar": shows or hides the right-side drawer.
+    /// The Project panel of the drawer.
+    pub const fn project_panel(&self) -> &Entity<ProjectPanel> {
+        &self.project
+    }
+
+    /// "Toggle Right Sidebar": hides the drawer, or shows it with its panel. Without a panel
+    /// chosen, it first asks whether the open thread has changes, to show the Changes panel when
+    /// it has and the Project panel when it has not (L152).
     pub fn toggle_right_drawer(&mut self, cx: &mut Context<Self>) {
-        self.drawer.open = !self.drawer.open;
-        cx.notify();
+        if self.choosing_panel.is_some() {
+            return;
+        }
+        let thread = self.thread.as_ref().map(|open| open.row.id);
+        let (true, Some(thread)) = (self.drawer.needs_choice(), thread) else {
+            self.drawer.toggle(false);
+            self.sync_drawer(cx);
+            return;
+        };
+        let runtime = self.host.runtime().clone();
+        let asked = self
+            .host
+            .spawn(async move { runtime.thread_has_changes(thread).await });
+        self.choosing_panel = Some(cx.spawn(async move |this, cx| {
+            let has_changes = match asked.await {
+                Ok(Ok(has_changes)) => has_changes,
+                Ok(Err(error)) => {
+                    tracing::warn!(%thread, %error, "whether the thread has changes is unknown");
+                    false
+                }
+                Err(error) => {
+                    tracing::warn!(%thread, %error, "asking whether the thread has changes stopped");
+                    false
+                }
+            };
+            this.update(cx, |this, cx| {
+                this.choosing_panel = None;
+                this.drawer.toggle(has_changes);
+                this.sync_drawer(cx);
+            })
+            .ok();
+        }));
     }
 
-    /// Shows or hides the Highlights panel, opening the drawer to show it; a panel shown takes
-    /// the focus, so its keys move over the highlights (#160).
+    /// A panel's button: shows the panel in the drawer, or hides the drawer when it shows the
+    /// panel. The Highlights panel opens only on a thread with highlights (L152). A panel shown
+    /// takes the focus, so its keys work (#160); a panel hidden gives it back to the window.
+    pub fn toggle_right_panel(
+        &mut self,
+        panel: RightPanel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if panel == RightPanel::Highlights && !self.has_highlights(cx) {
+            return;
+        }
+        self.drawer.toggle_panel(panel);
+        self.sync_drawer(cx);
+        match self.drawer.visible_panel() {
+            Some(RightPanel::Highlights) => window.focus(&self.highlights.focus_handle(cx), cx),
+            Some(RightPanel::Project) => window.focus(&self.project.focus_handle(cx), cx),
+            Some(RightPanel::Changes) => {}
+            None => window.focus(&self.focus, cx),
+        }
+    }
+
+    /// Shows or hides the Highlights panel.
     pub fn toggle_highlights(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.drawer.open {
-            self.drawer.highlights = !self.drawer.highlights;
-        } else {
-            self.drawer.open = true;
-            self.drawer.highlights = true;
-        }
-        if self.drawer.highlights {
-            window.focus(&self.highlights.focus_handle(cx), cx);
-        }
+        self.toggle_right_panel(RightPanel::Highlights, window, cx);
+    }
+
+    /// Whether the open thread has highlights.
+    fn has_highlights(&self, cx: &App) -> bool {
+        self.thread_view()
+            .is_some_and(|view| !view.read(cx).store().read(cx).highlights().is_empty())
+    }
+
+    /// Tells the Project panel whether it shows, so it follows the disk only then.
+    fn sync_drawer(&self, cx: &mut Context<Self>) {
+        let visible = self.drawer.visible_panel() == Some(RightPanel::Project);
+        self.project
+            .update(cx, |panel, cx| panel.set_visible(visible, cx));
         cx.notify();
     }
 
-    /// Points the Highlights panel at the open thread.
+    /// Points the Highlights and the Project panels at the open thread.
     fn sync_highlights(&self, cx: &mut Context<Self>) {
         let view = self.thread_view().cloned();
+        let store = view.as_ref().map(|view| view.read(cx).store().clone());
         self.highlights
             .update(cx, |panel, cx| panel.set_view(view, cx));
+        self.project
+            .update(cx, |panel, cx| panel.set_store(store, cx));
     }
 
     /// The sidebar.
@@ -581,8 +690,8 @@ impl TramaWindow {
         });
         store.update(cx, ThreadStore::reopen_comment_draft);
         let observer = cx.observe(&store, Self::record_read);
-        let file_opened = cx.subscribe(&view, |this, _, event, _| {
-            this.remember_transcript_file(event);
+        let file_opened = cx.subscribe(&view, |this, _, event, cx| {
+            this.remember_transcript_file(event, cx);
         });
         self.thread = Some(OpenThread {
             row,
@@ -802,7 +911,7 @@ impl TramaWindow {
                 }),
                 |this, open| this.child(crate::thread_view::merge_button(&open.view, cx)),
             )
-            .when(!self.drawer.open, |this| {
+            .when(!self.drawer.is_open(), |this| {
                 this.child(drawer_toggle(false, cx))
             })
     }
@@ -828,10 +937,11 @@ impl TramaWindow {
             .and_then(|open| open.row.parent)
     }
 
-    /// The drawer's header, in the title bar's strip: the Highlights button on the left and the
-    /// drawer's toggle on the right, as image 6, without a title.
+    /// The drawer's header, in the title bar's strip, as the reference's: the Highlights button
+    /// on the left; the Changes and Project buttons and the drawer's toggle on the right, the
+    /// button of the panel shown in blue.
     fn render_drawer_title_bar(&self, cx: &Context<Self>) -> impl IntoElement {
-        let active = self.drawer.highlights;
+        let shown = self.drawer.visible_panel();
         h_flex()
             .h(px(TITLE_BAR_HEIGHT))
             .flex_none()
@@ -840,47 +950,88 @@ impl TramaWindow {
             .bg(color(style::TITLE_BAR_BACKGROUND))
             .border_b_1()
             .border_color(color(style::BORDER_VARIANT))
+            .child(panel_button(
+                RightPanel::Highlights,
+                shown,
+                PanelButton {
+                    id: "toggle-highlights-panel",
+                    icon: IconName::TextSnippet,
+                    title: "Highlights",
+                    action: &ToggleHighlightsPanel,
+                    description: HIGHLIGHTS_DESCRIPTION,
+                },
+                cx,
+            ))
             .child(
-                div()
-                    .debug_selector(|| "toggle-highlights-panel".to_owned())
-                    .child(
-                        IconButton::new("toggle-highlights-panel", IconName::TextSnippet)
-                            .icon_size(IconSize::Small)
-                            .icon_color(if active {
-                                Color::Custom(color(style::ACTIVE_ICON))
-                            } else {
-                                Color::Muted
-                            })
-                            .toggle_state(active)
-                            .tooltip(|_, cx| {
-                                ui::Tooltip::with_meta(
-                                    "Highlights",
-                                    Some(&ToggleHighlightsPanel),
-                                    HIGHLIGHTS_DESCRIPTION,
-                                    cx,
-                                )
-                            })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_highlights(window, cx);
-                            })),
-                    ),
+                h_flex()
+                    .gap_1()
+                    .child(panel_button(
+                        RightPanel::Changes,
+                        shown,
+                        PanelButton {
+                            id: "toggle-changes-panel",
+                            icon: IconName::Diff,
+                            title: "Toggle Changes Panel",
+                            action: &ToggleChangesPanel,
+                            description: CHANGES_PANEL_DESCRIPTION,
+                        },
+                        cx,
+                    ))
+                    .child(panel_button(
+                        RightPanel::Project,
+                        shown,
+                        PanelButton {
+                            id: "toggle-project-panel",
+                            icon: IconName::ListTree,
+                            title: "Toggle Project Panel",
+                            action: &ToggleProjectPanel,
+                            description: PROJECT_PANEL_DESCRIPTION,
+                        },
+                        cx,
+                    ))
+                    .child(drawer_toggle(true, cx)),
             )
-            .child(drawer_toggle(true, cx))
     }
 
     fn render_drawer(&self, cx: &Context<Self>) -> impl IntoElement {
+        let panel = match self.drawer.visible_panel() {
+            Some(RightPanel::Highlights) => Some(self.highlights.clone().into_any_element()),
+            Some(RightPanel::Project) => Some(self.project.clone().into_any_element()),
+            // The Changes panel comes with #206.
+            Some(RightPanel::Changes) => Some(
+                div()
+                    .debug_selector(|| "changes-panel".to_owned())
+                    .size_full()
+                    .into_any_element(),
+            ),
+            None => None,
+        };
         v_flex()
             .debug_selector(|| "right-drawer".to_owned())
+            .relative()
             .h_full()
-            .w(px(DRAWER_WIDTH))
+            .w(px(self.drawer.width()))
             .flex_none()
             .bg(color(style::CONTENT_BACKGROUND))
             .border_l_1()
             .border_color(color(style::BORDER_VARIANT))
             .child(self.render_drawer_title_bar(cx))
-            .when(self.drawer.highlights, |this| {
-                this.child(div().flex_1().min_h_0().child(self.highlights.clone()))
-            })
+            .children(panel.map(|panel| div().flex_1().min_h_0().child(panel)))
+            .child(
+                div()
+                    .id("project-panel-resize-handle")
+                    .debug_selector(|| "project-panel-resize-handle".to_owned())
+                    .absolute()
+                    .top_0()
+                    .left(px(-3.))
+                    .w(px(6.))
+                    .h_full()
+                    .cursor_col_resize()
+                    .on_drag(DraggedDrawer, |dragged, _, _, cx| {
+                        cx.stop_propagation();
+                        cx.new(|_| *dragged)
+                    }),
+            )
     }
 
     fn render_content(&self) -> AnyElement {
@@ -892,6 +1043,35 @@ impl TramaWindow {
 }
 
 impl TramaWindow {
+    /// The drawer's toggles, and the drag of its edge: the drawer follows it, and keeps its width
+    /// on the drop.
+    fn drawer_handlers(element: gpui::Div, cx: &Context<Self>) -> gpui::Div {
+        element
+            .on_action(cx.listener(|this, _: &ToggleRightSidebar, _, cx| {
+                this.toggle_right_drawer(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleHighlightsPanel, window, cx| {
+                this.toggle_right_panel(RightPanel::Highlights, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleProjectPanel, window, cx| {
+                this.toggle_right_panel(RightPanel::Project, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleChangesPanel, window, cx| {
+                this.toggle_right_panel(RightPanel::Changes, window, cx);
+            }))
+            .on_drag_move(
+                cx.listener(|this, event: &DragMoveEvent<DraggedDrawer>, window, cx| {
+                    let right = f32::from(window.viewport_size().width);
+                    this.drawer
+                        .resize(right - f32::from(event.event.position.x));
+                    cx.notify();
+                }),
+            )
+            .on_drop(cx.listener(|this, _: &DraggedDrawer, _, _| {
+                this.drawer.save_width();
+            }))
+    }
+
     /// The window's commands: the account menu's, the new threads, and the command palette's
     /// toggle and quick actions (#178), which work with the palette closed too.
     fn window_actions(element: gpui::Div, cx: &Context<Self>) -> gpui::Div {
@@ -978,6 +1158,46 @@ fn drawer_toggle(open: bool, cx: &Context<TramaWindow>) -> impl IntoElement {
         )
 }
 
+/// What a panel's button of the drawer's header shows.
+struct PanelButton {
+    id: &'static str,
+    icon: IconName,
+    title: &'static str,
+    action: &'static dyn gpui::Action,
+    description: &'static str,
+}
+
+/// A panel's button: blue while its panel shows.
+fn panel_button(
+    panel: RightPanel,
+    shown: Option<RightPanel>,
+    button: PanelButton,
+    cx: &Context<TramaWindow>,
+) -> impl IntoElement {
+    let active = shown == Some(panel);
+    let PanelButton {
+        id,
+        icon,
+        title,
+        action,
+        description,
+    } = button;
+    div().debug_selector(move || id.to_owned()).child(
+        IconButton::new(id, icon)
+            .icon_size(IconSize::Small)
+            .icon_color(if active {
+                Color::Custom(color(style::ACTIVE_ICON))
+            } else {
+                Color::Muted
+            })
+            .toggle_state(active)
+            .tooltip(move |_, cx| ui::Tooltip::with_meta(title, Some(action), description, cx))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.toggle_right_panel(panel, window, cx);
+            })),
+    )
+}
+
 /// The center without an open thread: only the τ, faint, in the middle.
 fn empty_state() -> impl IntoElement {
     div()
@@ -1024,12 +1244,6 @@ impl Render for TramaWindow {
             .on_action(cx.listener(|this, _: &ToggleInbox, window, cx| {
                 this.toggle_inbox(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ToggleRightSidebar, _, cx| {
-                this.toggle_right_drawer(cx);
-            }))
-            .on_action(cx.listener(|this, _: &ToggleHighlightsPanel, window, cx| {
-                this.toggle_highlights(window, cx);
-            }))
             .map(|this| Self::window_actions(this, cx))
             .size_full()
             .bg(color(style::CONTENT_BACKGROUND))
@@ -1045,6 +1259,7 @@ impl Render for TramaWindow {
             .on_drop(cx.listener(|this, _: &DraggedSidebar, _, cx| {
                 this.sidebar.read(cx).finish_resize();
             }))
+            .map(|this| Self::drawer_handlers(this, cx))
             .when(self.sidebar_open, |this| {
                 this.child(
                     v_flex()
@@ -1096,7 +1311,9 @@ impl Render for TramaWindow {
                     .child(self.render_content_title_bar(cx))
                     .child(div().flex_1().min_h_0().child(self.render_content())),
             )
-            .when(self.drawer.open, |this| this.child(self.render_drawer(cx)))
+            .when(self.drawer.is_open(), |this| {
+                this.child(self.render_drawer(cx))
+            })
             .children(palette)
     }
 }

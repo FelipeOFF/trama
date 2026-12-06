@@ -217,6 +217,7 @@ mod subagent_queue;
 mod subagents;
 mod system_prompt;
 mod terminals;
+mod thread_changes;
 mod thread_settings;
 mod thread_tags;
 mod thread_title;

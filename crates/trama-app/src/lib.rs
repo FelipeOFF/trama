@@ -18,7 +18,10 @@ pub mod keymap;
 pub mod login_path;
 pub mod markdown;
 pub mod mention_picker;
+pub mod project_panel;
+pub mod project_tree;
 mod request_form;
+pub mod right_drawer;
 pub mod search_menu;
 pub mod sidebar;
 pub mod sidebar_data;
@@ -75,6 +78,10 @@ mod app_actions {
             ToggleRightSidebar,
             /// Shows or hides the conversation's saved text and notes.
             ToggleHighlightsPanel,
+            /// Shows or hides the project panel.
+            ToggleProjectPanel,
+            /// Shows or hides the changes panel, showing the review diff when opening it.
+            ToggleChangesPanel,
             /// Shows the introduction of a fork again ("Reset Fork Introduction", #142).
             ResetForkIntroduction,
             /// Opens the instance's settings, from the account menu or with ⌘, (#167).
@@ -218,6 +225,36 @@ mod app_actions {
         ]
     );
 }
+#[expect(
+    clippy::derive_partial_eq_without_eq,
+    reason = "GPUI's `actions!` derives `PartialEq` only"
+)]
+mod project_panel_actions {
+    // In the reference's `project_panel` namespace, as its keymap names them (#199).
+    gpui::actions!(
+        project_panel,
+        [
+            /// Opens the selected file, or opens or closes the selected folder.
+            Open,
+            /// Selects the first entry of the project panel.
+            SelectFirst,
+            /// Selects the last entry of the project panel.
+            SelectLast,
+            /// Selects the next entry of the project panel.
+            SelectNext,
+            /// Selects the previous entry of the project panel.
+            SelectPrev,
+            /// Selects the next folder of the project panel.
+            SelectNextDirectory,
+            /// Selects the previous folder of the project panel.
+            SelectPrevDirectory,
+            /// Opens the selected folder, or steps into it when it is open.
+            ExpandSelectedEntry,
+            /// Closes the selected folder, or steps out to the folder above.
+            CollapseSelectedEntry,
+        ]
+    );
+}
 use app_actions::OpenLinkAtCursor;
 pub use app_actions::{
     AddComment, CancelComment, SendComment, SendCommentToSubthread, TurnCommentIntoNote,
@@ -230,8 +267,8 @@ pub use app_actions::{
     MentionPickerPrev, NewEmptyThread, NextMermaidNode, OpenInboxNotification,
     OpenInteractiveShell, OpenKeymap, OpenSettings, OpenSubagentAsPrimary, PreviousMermaidNode,
     Quit, ResetForkIntroduction, SendMessage, SendMessageToFork, ShowAllInboxNotifications,
-    ShowUnreadInboxNotifications, ToggleHighlightsPanel, ToggleInbox, ToggleRightSidebar,
-    ToggleSidebar,
+    ShowUnreadInboxNotifications, ToggleChangesPanel, ToggleHighlightsPanel, ToggleInbox,
+    ToggleProjectPanel, ToggleRightSidebar, ToggleSidebar,
 };
 pub use app_actions::{
     ArchiveThread, NewThread, OpenProject, SearchAllPaletteItems, SearchPaletteCommands,
@@ -245,6 +282,11 @@ use app_actions::{
 pub use app_actions::{
     Open as OpenHighlight, SelectFirst as SelectFirstHighlight, SelectLast as SelectLastHighlight,
     SelectNext as SelectNextHighlight, SelectPrevious as SelectPreviousHighlight,
+};
+pub use project_panel_actions::{
+    CollapseSelectedEntry, ExpandSelectedEntry, Open as OpenProjectEntry,
+    SelectFirst as SelectFirstEntry, SelectLast as SelectLastEntry, SelectNext as SelectNextEntry,
+    SelectNextDirectory, SelectPrev as SelectPrevEntry, SelectPrevDirectory,
 };
 
 /// Any error of the app's start-up.
@@ -444,6 +486,27 @@ fn comment_bindings() -> Vec<KeyBinding> {
     ]
 }
 
+/// The context of the Project panel's keys while no entry is being named.
+const PROJECT_PANEL: &str = "ProjectPanel && !editing";
+
+/// The Project panel's keys, as the reference's in its `ProjectPanel && !editing` context (§4.6 of
+/// `m6-reference-panes.md`).
+fn project_panel_bindings() -> Vec<KeyBinding> {
+    vec![
+        KeyBinding::new("up", SelectPrevEntry, Some(PROJECT_PANEL)),
+        KeyBinding::new("ctrl-p", SelectPrevEntry, Some(PROJECT_PANEL)),
+        KeyBinding::new("down", SelectNextEntry, Some(PROJECT_PANEL)),
+        KeyBinding::new("ctrl-n", SelectNextEntry, Some(PROJECT_PANEL)),
+        KeyBinding::new("home", SelectFirstEntry, Some(PROJECT_PANEL)),
+        KeyBinding::new("end", SelectLastEntry, Some(PROJECT_PANEL)),
+        KeyBinding::new("left", CollapseSelectedEntry, Some(PROJECT_PANEL)),
+        KeyBinding::new("right", ExpandSelectedEntry, Some(PROJECT_PANEL)),
+        KeyBinding::new("ctrl-up", SelectPrevDirectory, Some(PROJECT_PANEL)),
+        KeyBinding::new("ctrl-down", SelectNextDirectory, Some(PROJECT_PANEL)),
+        KeyBinding::new("enter", OpenProjectEntry, Some(PROJECT_PANEL)),
+    ]
+}
+
 fn app_bindings() -> Vec<KeyBinding> {
     let mut bindings = vec![
         KeyBinding::new(secondary("cmd-q", "ctrl-q"), Quit, None),
@@ -548,6 +611,7 @@ fn app_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("enter", menu::Confirm, Some("menu")),
         KeyBinding::new("escape", menu::Cancel, Some("menu")),
     ];
+    bindings.extend(project_panel_bindings());
     // Last, so they win in the composer while the picker has items.
     bindings.extend(picker_bindings());
     bindings

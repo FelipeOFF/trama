@@ -399,7 +399,10 @@ fn sidebar_object(root: &mut Map<String, Value>) -> &mut Map<String, Value> {
 }
 
 /// The object under the key, made anew if the key holds something else.
-fn object<'a>(root: &'a mut Map<String, Value>, key: &str) -> &'a mut Map<String, Value> {
+pub(crate) fn object<'a>(
+    root: &'a mut Map<String, Value>,
+    key: &str,
+) -> &'a mut Map<String, Value> {
     let entry = root.entry(key).or_insert_with(|| Value::Object(Map::new()));
     if !entry.is_object() {
         *entry = Value::Object(Map::new());

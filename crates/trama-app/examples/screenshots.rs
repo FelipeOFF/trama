@@ -75,7 +75,7 @@ use trama_db::Db;
 use trama_runtime::{Instance, Options, Prompt, SpawnRequest};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 104] = [
+const SCREENS: [&str; 105] = [
     "empty-state",
     "user-menu",
     "thread",
@@ -140,7 +140,8 @@ const SCREENS: [&str; 104] = [
     "drawing-invalid",
     "mermaid-frame",
     "mermaid-node",
-    "highlights-empty",
+    "project-panel",
+    "project-panel-selection",
     "highlight-menu",
     "highlight-note",
     "highlights-panel",
@@ -281,7 +282,8 @@ fn run() -> Result<()> {
     terminal_screens(&mut cx, window, &out)?;
     prefix_screens(&mut cx, window, &out)?;
     drawing_screens(&mut cx, window, &host, &tokio, &server, &seeded, &out)?;
-    highlight_screens(&mut cx, window, &seeded, &out)?;
+    project_panel_screens(&mut cx, window, &seeded, &out)?;
+    highlight_screens(&mut cx, window, &out)?;
     attached_project_screens(&mut cx, window, &host, &tokio, &seeded, dir.path(), &out)?;
     composer_bar_screens(&mut cx, window, &host, &seeded, &out)?;
     land_screens(&mut cx, window, &server, &seeded, &out)?;
@@ -1804,10 +1806,9 @@ fn drawing_screens(
 /// A flowchart like the one in the reference's print of 28/11 (#176).
 const FLOWCHART: &str = "flowchart TD\n  P[\"prompt do usuário\"] --> Q[\"prompt_submit / queue                          (trama-db)\"]\n  Q --> O[\"owner: loop de turnos\"]\n  O --> T[\"provider_turn:                          prepara round\"]\n  T --> C[\"Compactor: jev / nativo / resumo\"]\n  T -->                          R[\"Round: stream + tool calls\"]\n  R --> L[\"trama-llm: SSE/WS por                          provider\"]\n  R --> B[\"tool_batch: ferramentas em paralelo\"]\n  B --> R\n                           R --> S[\"recorder: grava no SQLite\"]";
 
-/// The screenshots of the Destaques (#149): the drawer with the empty Highlights panel, the
-/// transcript's menu over a selection, the note of a new highlight, the panel with the thread's
-/// highlights tinted in the transcript, and a highlight the panel jumped to.
-fn highlight_screens(
+/// The screenshots of the right-side drawer (#199): the drawer with the Project panel, the file
+/// tree of the checkout, and a file selected in it.
+fn project_panel_screens(
     cx: &mut VisualTestAppContext,
     window: WindowHandle<TramaWindow>,
     seeded: &Seeded,
@@ -1818,16 +1819,46 @@ fn highlight_screens(
         window
             .sidebar()
             .update(cx, |sidebar, cx| sidebar.select(thread, cx));
-        window.toggle_right_drawer(cx);
     })?;
     wait(cx, window, |window, cx| {
         window.thread_view().is_some_and(|view| {
             let view = view.read(cx);
             view.store().read(cx).thread() == thread
                 && view.document().text.contains(HIGHLIGHTED_FIRST)
+                && view.store().read(cx).place().is_some()
         })
     })?;
-    save(cx, window, &out.join("highlights-empty.png"))?;
+    window.update(cx, |window, native, cx| {
+        window.toggle_right_panel(trama_app::right_drawer::RightPanel::Project, native, cx);
+    })?;
+    wait(cx, window, |window, cx| {
+        window.project_panel().read(cx).rows().len() > 1
+    })?;
+    save(cx, window, &out.join("project-panel.png"))?;
+    window.update(cx, |window, _, cx| {
+        window.project_panel().update(cx, |panel, cx| {
+            if let Some(root) = panel.root().map(Path::to_path_buf) {
+                panel.reveal(&root, Path::new("src/main.rs"), cx);
+            }
+        });
+    })?;
+    wait(cx, window, |window, cx| {
+        let panel = window.project_panel().read(cx);
+        panel.selected() == Some(Path::new("src/main.rs"))
+            && panel.rows().iter().any(|row| row.label == "main.rs")
+    })?;
+    save(cx, window, &out.join("project-panel-selection.png"))?;
+    Ok(())
+}
+
+/// The screenshots of the Destaques (#149), with the drawer on the Project panel: the
+/// transcript's menu over a selection, the note of a new highlight, the Highlights panel with the
+/// thread's highlights tinted in the transcript, and a highlight the panel jumped to.
+fn highlight_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    out: &Path,
+) -> Result<()> {
     let select = |cx: &mut VisualTestAppContext, excerpt: &str, menu: bool| {
         window.update(cx, |window, native, cx| {
             if let Some(view) = window.thread_view() {
@@ -1854,6 +1885,13 @@ fn highlight_screens(
         if let Some(view) = window.thread_view() {
             view.update(cx, |view, cx| view.highlight_selection(native, cx));
         }
+    })?;
+    // The Highlights panel opens once the thread has a highlight (L152).
+    wait(cx, window, |window, cx| {
+        window.highlights_panel().read(cx).highlights(cx).len() == 1
+    })?;
+    window.update(cx, |window, native, cx| {
+        window.toggle_right_panel(trama_app::right_drawer::RightPanel::Highlights, native, cx);
     })?;
     select(cx, HIGHLIGHTED_SECOND, true)?;
     window.update(cx, |window, native, cx| {

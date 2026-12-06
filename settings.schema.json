@@ -842,6 +842,30 @@
         }
       }
     },
+    "right_drawer": {
+      "type": ["object", "null"],
+      "x-scope": "instance",
+      "additionalProperties": false,
+      "description": "A gaveta da direita do app desktop, como o `RightSideLayout` da referência: se ela aparece, qual dos três painéis mostra, um por vez, e a largura. O próprio app grava estas chaves quando a pessoa abre ou fecha a gaveta ou um painel e quando arrasta a borda da gaveta.",
+      "properties": {
+        "open": {
+          "type": ["boolean", "null"],
+          "default": false,
+          "description": "Se a gaveta aparece. \"Toggle Right Sidebar\" (⌘R) a abre e fecha; abrir sem painel escolhido escolhe o `changes` quando a thread tem mudanças e o `project` quando não tem. Vale na próxima abertura do app."
+        },
+        "panel": {
+          "enum": ["project", "changes", "highlights", null],
+          "default": null,
+          "description": "O painel escolhido para a gaveta, como o `StoredRightPanel` da referência: `project` (Project, a árvore de arquivos do checkout da thread), `changes` (Changes, os arquivos que a thread mudou) ou `highlights` (Highlights, os destaques da thread); `null` deixa a escolha para o \"Toggle Right Sidebar\". O botão de um painel mostra o painel na gaveta, ou fecha a gaveta e apaga a escolha quando o painel já aparece. O botão do Highlights não faz nada numa thread sem destaques. Vale na próxima abertura do app."
+        },
+        "width": {
+          "type": ["integer", "null"],
+          "minimum": 180,
+          "default": 280,
+          "description": "A largura da gaveta, em pixels. O app limita a 480 pixels. Vale na próxima abertura do app."
+        }
+      }
+    },
     "thread_list": {
       "type": ["object", "null"],
       "x-scope": "instance",

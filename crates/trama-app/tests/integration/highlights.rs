@@ -7,7 +7,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
-use trama_app::{ThreadView, TramaWindow, sidebar::REREAD_INTERVAL, transcript::Block};
+use trama_app::{
+    ThreadView, ToggleHighlightsPanel, TramaWindow, sidebar::REREAD_INTERVAL, transcript::Block,
+};
 use trama_core::{Highlight, ThreadId};
 use trama_runtime::{NewHighlight, Prompt};
 
@@ -62,8 +64,23 @@ fn click(cx: &mut VisualTestContext, selector: &str) {
     cx.simulate_click(at, Modifiers::none());
 }
 
+/// Opens the main window with the drawer on its Highlights panel, as the person left it: the
+/// panel's button opens it only on a thread with highlights (L152).
+fn open_with_highlights_panel<'a>(
+    env: &Env,
+    cx: &'a mut TestAppContext,
+) -> (Entity<TramaWindow>, &'a mut VisualTestContext) {
+    trama_runtime::edit_settings_file(&env.settings_file(), |root| {
+        root.insert(
+            "right_drawer".to_owned(),
+            serde_json::json!({ "open": true, "panel": "highlights" }),
+        );
+    })
+    .unwrap();
+    env.open(cx)
+}
+
 fn open_drawer(cx: &mut VisualTestContext) {
-    click(cx, "toggle-right-sidebar");
     until(cx, |cx| shows(cx, "highlights-panel".to_owned()));
 }
 
@@ -99,7 +116,7 @@ fn a_highlighted_selection_is_listed_in_the_panel_which_jumps_to_it(cx: &mut Tes
     let env = Env::new();
     env.server.reply(answer(ANSWER));
     let thread = env.answered("How does the parser work?");
-    let (window, cx) = env.open(cx);
+    let (window, cx) = open_with_highlights_panel(&env, cx);
     let view = open_thread(&window, thread, cx);
     open_drawer(cx);
     assert!(shows(cx, "highlights-empty".to_owned()));
@@ -129,7 +146,7 @@ fn a_highlight_with_a_note_keeps_the_note_typed_for_it(cx: &mut TestAppContext) 
     let env = Env::new();
     env.server.reply(answer(ANSWER));
     let thread = env.answered("How does the parser work?");
-    let (window, cx) = env.open(cx);
+    let (window, cx) = open_with_highlights_panel(&env, cx);
     let view = open_thread(&window, thread, cx);
     open_drawer(cx);
 
@@ -174,7 +191,7 @@ fn delete_highlight_takes_it_out_of_the_panel(cx: &mut TestAppContext) {
     let env = Env::new();
     env.server.reply(answer(ANSWER));
     let thread = env.answered("How does the parser work?");
-    let (window, cx) = env.open(cx);
+    let (window, cx) = open_with_highlights_panel(&env, cx);
     let view = open_thread(&window, thread, cx);
     open_drawer(cx);
     select_and_open_menu(&view, "one token", cx);
@@ -195,7 +212,7 @@ fn deleting_an_already_deleted_highlight_refreshes_the_panel(cx: &mut TestAppCon
     let env = Env::new();
     env.server.reply(answer(ANSWER));
     let thread = env.answered("How does the parser work?");
-    let (window, cx) = env.open(cx);
+    let (window, cx) = open_with_highlights_panel(&env, cx);
     let view = open_thread(&window, thread, cx);
     open_drawer(cx);
     select_and_open_menu(&view, "one token", cx);
@@ -223,7 +240,7 @@ fn an_edit_in_another_runtime_removes_the_highlights_of_the_deleted_messages(
     let env = Env::new();
     env.server.reply(answer(ANSWER));
     let thread = env.answered("How does the parser work?");
-    let (window, cx) = env.open(cx);
+    let (window, cx) = open_with_highlights_panel(&env, cx);
     let view = open_thread(&window, thread, cx);
     open_drawer(cx);
     select_and_open_menu(&view, "one token", cx);
@@ -251,7 +268,7 @@ fn an_edit_in_another_runtime_removes_the_highlights_of_the_deleted_messages(
 }
 
 #[gpui::test]
-fn the_drawer_key_shows_and_hides_the_drawer_with_its_highlights_panel(cx: &mut TestAppContext) {
+fn the_drawer_key_shows_and_hides_the_drawer(cx: &mut TestAppContext) {
     let env = Env::new();
     env.server.reply(answer(ANSWER));
     let thread = env.answered("How does the parser work?");
@@ -259,21 +276,16 @@ fn the_drawer_key_shows_and_hides_the_drawer_with_its_highlights_panel(cx: &mut 
     open_thread(&window, thread, cx);
     assert!(!shows(cx, "right-drawer".to_owned()));
 
-    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+    let keys = if cfg!(target_os = "macos") {
         "cmd-r"
     } else {
         "ctrl-r"
-    });
-    until(cx, |cx| shows(cx, "highlights-panel".to_owned()));
+    };
+    cx.simulate_keystrokes(keys);
+    until(cx, |cx| shows(cx, "right-drawer".to_owned()));
     assert!(window.read_with(cx, |window, _| window.right_drawer_open()));
 
-    click(cx, "toggle-highlights-panel");
-    until(cx, |cx| !shows(cx, "highlights-panel".to_owned()));
-    assert!(shows(cx, "right-drawer".to_owned()));
-    click(cx, "toggle-highlights-panel");
-    until(cx, |cx| shows(cx, "highlights-panel".to_owned()));
-
-    click(cx, "toggle-right-sidebar");
+    cx.simulate_keystrokes(keys);
     until(cx, |cx| !shows(cx, "right-drawer".to_owned()));
 }
 
@@ -282,7 +294,7 @@ fn the_panel_jumps_to_the_highlight_when_occurrences_overlap(cx: &mut TestAppCon
     let env = Env::new();
     env.server.reply(answer("Read aaaa."));
     let thread = env.answered("How does the parser work?");
-    let (window, cx) = env.open(cx);
+    let (window, cx) = open_with_highlights_panel(&env, cx);
     let at = bounds(cx, format!("thread-{thread}")).center();
     cx.simulate_click(at, Modifiers::none());
     until(cx, |cx| {
@@ -324,7 +336,7 @@ fn revealing_a_highlight_opens_its_fold_even_if_another_message_contains_the_tex
             + &anthropic::message_end("end_turn", 3),
     ));
     let thread = env.answered("Check the parser");
-    let (window, cx) = env.open(cx);
+    let (window, cx) = open_with_highlights_panel(&env, cx);
     let view = open_thread(&window, thread, cx);
     open_drawer(cx);
 
@@ -422,7 +434,7 @@ fn the_panel_keys_select_the_highlights_and_open_the_selected_one(cx: &mut TestA
     let env = Env::new();
     env.server.reply(answer(ANSWER));
     let thread = env.answered("How does the parser work?");
-    let (window, cx) = env.open(cx);
+    let (window, cx) = open_with_highlights_panel(&env, cx);
     let view = open_thread(&window, thread, cx);
     open_drawer(cx);
     for excerpt in ["parser", "one token"] {
@@ -445,9 +457,10 @@ fn the_panel_keys_select_the_highlights_and_open_the_selected_one(cx: &mut TestA
 
     // The Highlights button takes the keys to the panel, as the reference's `HighlightsPanel`
     // context: ↓/^N and ↑/^P move, Home and End jump, ↩ opens.
+    // Its first press hides the drawer; the second shows the panel again, with the keys.
     click(cx, "toggle-highlights-panel");
     until(cx, |cx| !shows(cx, "highlights-panel".to_owned()));
-    click(cx, "toggle-highlights-panel");
+    cx.dispatch_action(ToggleHighlightsPanel);
     until(cx, |cx| shows(cx, "highlights-panel".to_owned()));
     cx.simulate_keystrokes("up");
     until(cx, |cx| selected_highlight(&window, cx) == Some(listed[0]));
@@ -483,7 +496,7 @@ fn the_panel_keys_select_the_highlights_and_open_the_selected_one(cx: &mut TestA
         .excerpt;
     // Moving the caret took the focus to the transcript; the button brings it back.
     click(cx, "toggle-highlights-panel");
-    click(cx, "toggle-highlights-panel");
+    cx.dispatch_action(ToggleHighlightsPanel);
     until(cx, |cx| shows(cx, "highlights-panel".to_owned()));
     cx.simulate_keystrokes("enter");
     until(cx, |cx| {
@@ -497,7 +510,7 @@ fn the_panel_scrolls_to_keep_the_keyboard_selection_visible(cx: &mut TestAppCont
     env.server.reply(answer(ANSWER));
     let prompt = "How does the parser work? ".repeat(3);
     let thread = env.answered(&prompt);
-    let (window, cx) = env.open(cx);
+    let (window, cx) = open_with_highlights_panel(&env, cx);
     let view = open_thread(&window, thread, cx);
     let message = view.read_with(cx, |view, _| view.document().prompts[0].message);
     let runtime = env.runtime().clone();
@@ -520,8 +533,9 @@ fn the_panel_scrolls_to_keep_the_keyboard_selection_visible(cx: &mut TestAppCont
     let listed = kept(&env, thread);
     let last = format!("highlight-{}", listed.last().unwrap().id);
     open_drawer(cx);
+    until(cx, |cx| shows(cx, last.clone()));
     click(cx, "toggle-highlights-panel");
-    click(cx, "toggle-highlights-panel");
+    cx.dispatch_action(ToggleHighlightsPanel);
     until(cx, |cx| shows(cx, last.clone()));
 
     let viewport = bounds(cx, "highlights-panel".to_owned());
