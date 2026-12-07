@@ -17,17 +17,30 @@ use std::time::Duration;
 
 use file_icons::FileIcons;
 use gpui::{
-    Entity, FocusHandle, Focusable, ScrollStrategy, Subscription, Task, UniformListScrollHandle,
-    uniform_list,
+    Entity, FocusHandle, Focusable, KeyContext, ScrollStrategy, Subscription, Task,
+    UniformListScrollHandle, deferred, uniform_list,
 };
 use ui::prelude::*;
 
-use crate::project_tree::{self, Listing, Row, RowKind};
+use trama_runtime::{Settings, SettingsScope};
+
+use crate::project_entry::EntryKind;
+use crate::project_tree::{self, Listing, Row, RowKind, View};
 use crate::style::{self, color};
 use crate::thread_store::ThreadStore;
 use crate::{
-    CollapseSelectedEntry, ExpandSelectedEntry, OpenProjectEntry, SelectFirstEntry,
-    SelectLastEntry, SelectNextDirectory, SelectNextEntry, SelectPrevDirectory, SelectPrevEntry,
+    CollapseAllEntries, CollapseSelectedEntry, CopyPath, CopyRelativePath, DeleteEntry,
+    ExpandSelectedEntry, FoldDirectory, NewDirectory, NewFile, OpenProjectEntry, OpenWithSystem,
+    RenameEntry, RevealInFileManager, SelectFirstEntry, SelectLastEntry, SelectNextDirectory,
+    SelectNextEntry, SelectPrevDirectory, SelectPrevEntry, UnfoldDirectory,
+};
+
+#[path = "project_panel_edit.rs"]
+mod edit;
+pub use edit::{
+    CANCEL, CANNOT_BE_UNDONE, COLLAPSE_ALL, COPY_PATH, COPY_RELATIVE_PATH, DELETE, Editing,
+    FOLD_DIRECTORY, MenuItem, NEW_FILE, NEW_FOLDER, OPEN_IN_DEFAULT_APP, RENAME, REVEAL_IN_FINDER,
+    UNFOLD_DIRECTORY, delete_question, entry_context_menu, read_only_reason,
 };
 
 /// How often the tree reads the disk again while it shows.
@@ -37,6 +50,8 @@ pub const PROJECT_PANEL_DESCRIPTION: &str = "Shows or hides the project panel.";
 pub const LOADING: &str = "Loading project";
 pub const NO_FILES: &str = "No files";
 pub const UNLOADED: &str = "This project is no longer loaded.";
+/// The setting that hides the checkout's `.trama` folder from the tree (L154).
+pub const HIDE_TRAMA_DIR_KEY: &str = "project_panel.hide_trama_dir";
 
 /// The height of a row, as image 6.
 const ROW_HEIGHT: f32 = 24.0;
@@ -75,7 +90,8 @@ struct Tree {
     root: PathBuf,
     name: String,
     disk: Disk,
-    expanded: BTreeSet<PathBuf>,
+    /// The open folders and the unfolded ones.
+    view: View,
     rows: Vec<Row>,
 }
 
@@ -90,14 +106,17 @@ impl Tree {
             root,
             name,
             disk: Disk::Reading,
-            expanded: BTreeSet::from([PathBuf::new()]),
+            view: View {
+                expanded: BTreeSet::from([PathBuf::new()]),
+                ..View::default()
+            },
             rows: Vec::new(),
         }
     }
 
     fn rebuild_rows(&mut self) {
         self.rows = match &self.disk {
-            Disk::Read(listing) => project_tree::rows(listing, &self.name, &self.expanded),
+            Disk::Read(listing) => project_tree::rows(listing, &self.name, &self.view),
             Disk::Reading | Disk::Missing => Vec::new(),
         };
     }
@@ -120,8 +139,31 @@ impl Drop for DiskRead {
     }
 }
 
+/// Where "Reveal in Finder" sends an entry, by its absolute path, instead of the system's file
+/// manager: a test sets it, since the test platform has no file manager.
+#[derive(Clone)]
+pub struct FileManager(pub std::rc::Rc<dyn Fn(&Path)>);
+
+impl std::fmt::Debug for FileManager {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FileManager")
+    }
+}
+
+impl gpui::Global for FileManager {}
+
+/// Shows the entry in the system's file manager, or in the [`FileManager`] a test set.
+pub(crate) fn reveal_in_file_manager(path: &Path, cx: &App) {
+    match cx.try_global::<FileManager>() {
+        Some(manager) => (manager.0)(path),
+        None => cx.reveal_path(path),
+    }
+}
+
 /// The panel, for the thread the window shows.
 pub struct ProjectPanel {
+    /// The instance's settings file, with `project_panel.*`.
+    settings: PathBuf,
     store: Option<Entity<ThreadStore>>,
     tree: Option<Tree>,
     /// The row the selection is on, by path relative to the root.
@@ -134,6 +176,10 @@ pub struct ProjectPanel {
     reading: Option<DiskRead>,
     refresh: Option<Task<()>>,
     observer: Option<Subscription>,
+    /// The field that names a new entry or renames one, while it shows.
+    edit: Option<edit::EditState>,
+    /// The menu of an entry, where the right click opened it.
+    context_menu: Option<(Entity<ui::ContextMenu>, gpui::Point<Pixels>, Subscription)>,
 }
 
 /// What the panel asks the window to do.
@@ -141,6 +187,16 @@ pub struct ProjectPanel {
 pub enum ProjectPanelEvent {
     /// Open the file.
     Open(OpenFile),
+    /// The entry moved on the disk: the tabs of its files follow it.
+    Renamed {
+        root: PathBuf,
+        from: PathBuf,
+        to: PathBuf,
+    },
+    /// The entry went from the disk: the tabs of its files show it deleted (L160).
+    Deleted { root: PathBuf, path: PathBuf },
+    /// Show the entry, by its absolute path, in the system's file manager.
+    RevealInFileManager(PathBuf),
 }
 
 impl gpui::EventEmitter<ProjectPanelEvent> for ProjectPanel {}
@@ -161,9 +217,10 @@ impl std::fmt::Debug for ProjectPanel {
 }
 
 impl ProjectPanel {
-    /// The panel without a thread.
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    /// The panel without a thread, with the instance's settings file.
+    pub fn new(settings: PathBuf, cx: &mut Context<Self>) -> Self {
         Self {
+            settings,
             store: None,
             tree: None,
             selected: None,
@@ -173,6 +230,8 @@ impl ProjectPanel {
             reading: None,
             refresh: None,
             observer: None,
+            edit: None,
+            context_menu: None,
         }
     }
 
@@ -232,7 +291,7 @@ impl ProjectPanel {
         }
         let mut ancestor = path.parent();
         while let Some(dir) = ancestor {
-            tree.expanded.insert(dir.to_path_buf());
+            tree.view.expanded.insert(dir.to_path_buf());
             ancestor = dir.parent();
         }
         self.selected = Some(path.to_path_buf());
@@ -259,6 +318,7 @@ impl ProjectPanel {
             return;
         }
         self.selected = None;
+        self.edit = None;
         self.cancel_read();
         self.scroll = UniformListScrollHandle::new();
         self.tree = target.map(|root| Tree::new(root.to_path_buf()));
@@ -277,12 +337,14 @@ impl ProjectPanel {
         }
         let Some(tree) = &self.tree else { return };
         let root = tree.root.clone();
-        let expanded = tree.expanded.clone();
+        let mut view = tree.view.clone();
+        let settings = self.settings.clone();
         let cancelled = Arc::new(AtomicBool::new(false));
         let stop = Arc::clone(&cancelled);
-        let read = cx
-            .background_executor()
-            .spawn(async move { project_tree::scan(&root, &expanded, &stop) });
+        let read = cx.background_executor().spawn(async move {
+            view.hide_trama = hides_trama_dir(&settings);
+            project_tree::scan(&root, &view, &stop)
+        });
         let task = cx.spawn(async move |this, cx| {
             let listing = read.await;
             this.update(cx, |this, cx| this.apply(listing, cx)).ok();
@@ -364,9 +426,9 @@ impl ProjectPanel {
             .take_while(|path| path.starts_with(first));
         for folder in folders {
             if row.kind.is_expanded() {
-                tree.expanded.remove(folder);
+                tree.view.expanded.remove(folder);
             } else {
-                tree.expanded.insert(folder.to_path_buf());
+                tree.view.expanded.insert(folder.to_path_buf());
             }
         }
         tree.rebuild_rows();
@@ -479,6 +541,32 @@ impl ProjectPanel {
         }
     }
 
+    /// What the list shows: the rows, with the field of a new entry at the top of its folder's
+    /// children.
+    fn slots(&self) -> Vec<Slot> {
+        let mut slots: Vec<Slot> = (0..self.rows().len()).map(Slot::Row).collect();
+        if let Some(Editing::New { parent, .. }) = self.editing() {
+            let at = self
+                .rows()
+                .iter()
+                .position(|row| &row.path == parent)
+                .unwrap_or(0);
+            let depth = self.rows().get(at).map_or(0, |row| row.depth) + 1;
+            slots.insert((at + 1).min(slots.len()), Slot::NewEntry { depth });
+        }
+        slots
+    }
+
+    /// Where the field is among the slots, while it shows.
+    fn edit_slot(&self) -> Option<usize> {
+        let editing = self.editing()?;
+        self.slots().iter().position(|slot| match (slot, editing) {
+            (Slot::NewEntry { .. }, Editing::New { .. }) => true,
+            (Slot::Row(index), Editing::Rename { path }) => &self.rows()[*index].path == path,
+            _ => false,
+        })
+    }
+
     fn render_rows(
         &mut self,
         range: Range<usize>,
@@ -486,12 +574,99 @@ impl ProjectPanel {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let selected = self.selected_index();
+        let slots = self.slots();
         range
-            .filter_map(|index| {
-                let row = self.rows().get(index)?;
-                Some(render_row(row, index, selected == Some(index), cx).into_any_element())
+            .filter_map(|at| match *slots.get(at)? {
+                Slot::NewEntry { depth } => Some(self.render_new_entry(depth, cx)),
+                Slot::Row(index) => {
+                    let row = self.rows().get(index)?;
+                    let field = self.render_field(row, cx);
+                    Some(
+                        render_row(row, index, selected == Some(index), field, cx)
+                            .into_any_element(),
+                    )
+                }
             })
             .collect()
+    }
+
+    /// The field in the row being renamed, with its error.
+    fn render_field(&self, row: &Row, cx: &Context<Self>) -> Option<AnyElement> {
+        let edit = self.edit.as_ref()?;
+        match &edit.target {
+            Editing::Rename { path } if path == &row.path => Some(self.render_editor(cx)),
+            _ => None,
+        }
+    }
+
+    fn render_editor(&self, _: &Context<Self>) -> AnyElement {
+        let Some(edit) = &self.edit else {
+            return gpui::Empty.into_any_element();
+        };
+        let error = edit.error.clone();
+        div()
+            .debug_selector(|| "project-panel-entry-editor".to_owned())
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .border_1()
+            .border_color(color(if error.is_some() {
+                style::TEXT_ERROR
+            } else {
+                style::ACCENT
+            }))
+            .px_1()
+            .text_size(px(13.))
+            .child(edit.editor.clone())
+            .children(error.map(|error| {
+                deferred(
+                    div()
+                        .debug_selector(|| "project-panel-entry-error".to_owned())
+                        .absolute()
+                        .top(px(ROW_HEIGHT - 2.))
+                        .left_0()
+                        .right_0()
+                        .px_2()
+                        .py_1()
+                        .bg(color(style::CONTENT_BACKGROUND))
+                        .border_1()
+                        .border_color(color(style::TEXT_ERROR))
+                        .child(Label::new(error).size(LabelSize::Small).color(Color::Error)),
+                )
+                .with_priority(1)
+            }))
+            .into_any_element()
+    }
+
+    /// The row of the field that names a new entry, at the depth of the folder's children.
+    fn render_new_entry(&self, depth: usize, cx: &Context<Self>) -> AnyElement {
+        let folder = matches!(
+            self.editing(),
+            Some(Editing::New {
+                kind: EntryKind::Folder,
+                ..
+            })
+        );
+        let icon = if folder {
+            FileIcons::get_folder_icon(false, Path::new(""), cx)
+        } else {
+            FileIcons::get_icon(Path::new("file"), cx)
+        };
+        h_flex()
+            .id("project-panel-new-entry")
+            .h(px(ROW_HEIGHT))
+            .w_full()
+            .flex_none()
+            .pl(px(indent(depth)))
+            .pr_2()
+            .gap_1p5()
+            .children(icon.map(|icon| {
+                Icon::from_path(icon)
+                    .size(IconSize::Custom(rems_from_px(ICON_SIZE)))
+                    .color(Color::Muted)
+            }))
+            .child(self.render_editor(cx))
+            .into_any_element()
     }
 
     fn render_state(&self) -> Option<&'static str> {
@@ -505,8 +680,21 @@ impl ProjectPanel {
     }
 }
 
+/// Whether the setting `project_panel.hide_trama_dir` hides the `.trama` folder; a settings file
+/// that does not hold valid settings shows it, with a warning in the log.
+fn hides_trama_dir(settings: &Path) -> bool {
+    Settings::load([(SettingsScope::Instance, settings)])
+        .and_then(|settings| settings.get::<bool>(HIDE_TRAMA_DIR_KEY))
+        .inspect_err(|error| {
+            tracing::warn!(%error, "the project panel settings could not be read; using the defaults");
+        })
+        .ok()
+        .flatten()
+        .unwrap_or(false)
+}
+
 /// Whether two paths name the same folder, links resolved.
-fn same_folder(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_folder(a: &Path, b: &Path) -> bool {
     a == b
         || matches!(
             (a.canonicalize(), b.canonicalize()),
@@ -530,10 +718,18 @@ fn indent(depth: usize) -> f32 {
     INDENT.mul_add(depth, LEFT_PADDING)
 }
 
+/// What the list shows at a place: a row of the tree, or the field of a new entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Slot {
+    Row(usize),
+    NewEntry { depth: usize },
+}
+
 fn render_row(
     row: &Row,
     index: usize,
     selected: bool,
+    field: Option<AnyElement>,
     cx: &Context<ProjectPanel>,
 ) -> impl IntoElement {
     let icon = row_icon(row, cx);
@@ -576,25 +772,40 @@ fn render_row(
                 .size(IconSize::Custom(rems_from_px(ICON_SIZE)))
                 .color(Color::Muted)
         }))
-        .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .text_size(px(13.))
-                .text_color(color(style::TEXT))
-                .child(row.label.clone()),
-        )
+        .map(|this| match field {
+            Some(field) => this.child(field),
+            None => this.child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(13.))
+                    .text_color(color(style::TEXT))
+                    .child(row.label.clone()),
+            ),
+        })
         .on_click(cx.listener(move |this, _, _, cx| this.click(index, cx)))
+        .on_mouse_down(
+            gpui::MouseButton::Right,
+            cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                this.deploy_context_menu(index, event.position, window, cx);
+            }),
+        )
 }
 
 impl Render for ProjectPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.render_state();
-        let count = self.rows().len();
+        let count = self.slots().len();
+        let mut context = KeyContext::default();
+        context.add("ProjectPanel");
+        if self.edit.is_some() {
+            context.add("editing");
+        }
         v_flex()
             .id("project-panel")
             .debug_selector(|| "project-panel".to_owned())
-            .key_context("ProjectPanel")
+            .key_context(context)
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &SelectNextEntry, _, cx| this.select_by(true, cx)))
             .on_action(cx.listener(|this, _: &SelectPrevEntry, _, cx| this.select_by(false, cx)))
@@ -613,6 +824,35 @@ impl Render for ProjectPanel {
                 this.collapse_selected(cx);
             }))
             .on_action(cx.listener(|this, _: &OpenProjectEntry, _, cx| this.open_selected(cx)))
+            .on_action(cx.listener(|this, _: &NewFile, window, cx| {
+                this.start_new(EntryKind::File, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NewDirectory, window, cx| {
+                this.start_new(EntryKind::Folder, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RenameEntry, window, cx| {
+                this.start_rename(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &DeleteEntry, window, cx| this.delete(window, cx)))
+            .on_action(cx.listener(|this, _: &CopyPath, _, cx| this.copy_path(cx)))
+            .on_action(cx.listener(|this, _: &CopyRelativePath, _, cx| {
+                this.copy_relative_path(cx);
+            }))
+            .on_action(cx.listener(|this, _: &RevealInFileManager, _, cx| {
+                this.reveal_in_file_manager(cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenWithSystem, _, cx| this.open_with_system(cx)))
+            .on_action(cx.listener(|this, _: &CollapseAllEntries, _, cx| this.collapse_all(cx)))
+            .on_action(cx.listener(|this, _: &UnfoldDirectory, _, cx| {
+                this.unfold_directory(cx);
+            }))
+            .on_action(cx.listener(|this, _: &FoldDirectory, _, cx| this.fold_directory(cx)))
+            .on_action(cx.listener(|this, _: &menu::Confirm, window, cx| {
+                this.confirm_edit(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &menu::Cancel, window, cx| {
+                this.cancel_edit(window, cx);
+            }))
             .on_click(cx.listener(|this, _, window, cx| {
                 window.focus(&this.focus, cx);
             }))
@@ -637,5 +877,14 @@ impl Render for ProjectPanel {
                 ),
                 None => this,
             })
+            .children(self.context_menu.as_ref().map(|(menu, position, _)| {
+                deferred(
+                    gpui::anchored()
+                        .position(*position)
+                        .anchor(gpui::Anchor::TopLeft)
+                        .child(menu.clone()),
+                )
+                .with_priority(3)
+            }))
     }
 }

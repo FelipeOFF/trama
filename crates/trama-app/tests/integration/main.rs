@@ -33,6 +33,7 @@ mod pending_comments;
 mod prefixes;
 mod project_menu;
 mod project_panel;
+mod project_panel_actions;
 mod rail_card;
 mod right_drawer;
 mod search_menu;

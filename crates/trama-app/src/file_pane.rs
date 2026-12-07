@@ -12,7 +12,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui::{
     Action as _, App, Context, DragMoveEvent, Entity, EventEmitter, FocusHandle, Focusable,
@@ -308,6 +308,51 @@ impl FilePane {
     /// The active tab of the leaf.
     pub fn leaf_active_tab(&self, leaf: LeafId) -> Option<&Entity<FileTab>> {
         self.leaves.get(&leaf)?.active_tab()
+    }
+
+    /// The tabs of the files at `path` or inside it, in the checkout at `root`, in every leaf.
+    fn tabs_under(&self, root: &Path, path: &Path, cx: &App) -> Vec<Entity<FileTab>> {
+        self.leaves
+            .values()
+            .flat_map(|leaf| leaf.tabs.iter())
+            .filter(|tab| {
+                let file = tab.read(cx).file();
+                file.path.starts_with(path)
+                    && file
+                        .root()
+                        .is_some_and(|tab_root| crate::project_panel::same_folder(tab_root, root))
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// The entry at `from` was renamed to `to` in the Project panel (#203): its tabs follow it,
+    /// with the new name, and the pane keeps them.
+    pub fn entry_renamed(&mut self, root: &Path, from: &Path, to: &Path, cx: &mut Context<Self>) {
+        let tabs = self.tabs_under(root, from, cx);
+        if tabs.is_empty() {
+            return;
+        }
+        for tab in tabs {
+            tab.update(cx, |tab, cx| {
+                let moved = tab
+                    .file()
+                    .path
+                    .strip_prefix(from)
+                    .map_or_else(|_| to.to_path_buf(), |rest| to.join(rest));
+                tab.move_to(moved, cx);
+            });
+        }
+        cx.emit(FilePaneEvent::Changed);
+        cx.notify();
+    }
+
+    /// The entry at `path` was deleted in the Project panel (#203): its tabs stay with the last
+    /// contents, as a file deleted on the disk (L160).
+    pub fn entry_deleted(&self, root: &Path, path: &Path, cx: &mut App) {
+        for tab in self.tabs_under(root, path, cx) {
+            tab.update(cx, |tab, cx| tab.recheck(cx));
+        }
     }
 
     pub(crate) const fn set_drawer_toggle(&mut self, shown: bool) {

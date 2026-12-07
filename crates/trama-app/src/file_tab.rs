@@ -423,6 +423,27 @@ impl FileTab {
         &self.file
     }
 
+    /// The tab's file moved to `path` in the same checkout (#203): the tab shows its new name, and
+    /// its text follows the file.
+    pub(crate) fn move_to(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if let Some(disk) = &mut self.disk {
+            disk.path.clone_from(&path);
+        }
+        if let Content::Text { document, .. } = &self.content {
+            document.update(cx, |document, cx| document.move_to(&path, cx));
+        }
+        self.file.path = path;
+        cx.notify();
+    }
+
+    /// The tab's file was deleted from the Project panel: the tab reads the disk again and shows
+    /// the file deleted (L160).
+    pub(crate) fn recheck(&self, cx: &mut Context<Self>) {
+        if let Content::Text { document, .. } = &self.content {
+            document.update(cx, FileDocument::recheck);
+        }
+    }
+
     /// The name the tab shows: the file's.
     pub fn title(&self) -> String {
         self.file.path.file_name().map_or_else(

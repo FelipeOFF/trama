@@ -22,6 +22,7 @@ use crate::file_tab::FileRef;
 use crate::highlights_panel::{HIGHLIGHTS_DESCRIPTION, HighlightsPanel};
 use crate::host::Host;
 use crate::inbox::{Inbox, InboxEvent};
+use crate::project_entry::EntryKind;
 use crate::project_panel::{PROJECT_PANEL_DESCRIPTION, ProjectPanel, ProjectPanelEvent};
 use crate::right_drawer::{RightDrawer, RightPanel};
 use crate::sidebar::{Sidebar, SidebarEvent};
@@ -32,10 +33,10 @@ use crate::thread_view::{CheckoutFileOpened, ThreadView};
 use crate::user_menu::{self, UserMenuItem};
 use crate::vim_mode;
 use crate::{
-    ArchiveThread, FocusNextControl, FocusPreviousControl, NewEmptyThread, NewThread, OpenKeymap,
-    OpenProject, OpenSettings, ResetForkIntroduction, ToggleChangesPanel, ToggleCommandPalette,
-    ToggleFileFinder, ToggleHighlightsPanel, ToggleInbox, ToggleProjectPanel, ToggleRightSidebar,
-    ToggleSidebar,
+    ArchiveThread, FocusNextControl, FocusPreviousControl, NewDirectory, NewEmptyThread, NewFile,
+    NewThread, OpenKeymap, OpenProject, OpenSettings, ResetForkIntroduction, ToggleChangesPanel,
+    ToggleCommandPalette, ToggleFileFinder, ToggleHighlightsPanel, ToggleInbox, ToggleProjectPanel,
+    ToggleRightSidebar, ToggleSidebar,
 };
 
 #[path = "window_file_column.rs"]
@@ -172,7 +173,8 @@ impl TramaWindow {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let drawer = RightDrawer::load(host.runtime().instance().settings());
-        let project = cx.new(ProjectPanel::new);
+        let settings = host.runtime().instance().settings();
+        let project = cx.new(|cx| ProjectPanel::new(settings, cx));
         let project_events =
             cx.subscribe_in(&project, window, |this, _, event, window, cx| match event {
                 ProjectPanelEvent::Open(file) => this.open_file(
@@ -181,6 +183,20 @@ impl TramaWindow {
                     window,
                     cx,
                 ),
+                ProjectPanelEvent::Renamed { root, from, to } => {
+                    for (pane, _) in this.file_panes.values() {
+                        pane.update(cx, |pane, cx| pane.entry_renamed(root, from, to, cx));
+                    }
+                }
+                ProjectPanelEvent::Deleted { root, path } => {
+                    for (pane, _) in this.file_panes.values() {
+                        let pane = pane.clone();
+                        pane.update(cx, |pane, cx| pane.entry_deleted(root, path, cx));
+                    }
+                }
+                ProjectPanelEvent::RevealInFileManager(path) => {
+                    crate::project_panel::reveal_in_file_manager(path, cx);
+                }
             });
         let this = Self {
             host,
@@ -815,6 +831,19 @@ impl TramaWindow {
         }
     }
 
+    /// New File and New Folder away from the tree, as the File menu's (#163): the Project panel
+    /// shows, and its field names the entry in the selected folder.
+    fn new_project_entry(&mut self, kind: EntryKind, window: &mut Window, cx: &mut Context<Self>) {
+        if self.thread.is_none() {
+            return;
+        }
+        if self.drawer.visible_panel() != Some(RightPanel::Project) {
+            self.toggle_right_panel(RightPanel::Project, window, cx);
+        }
+        self.project
+            .update(cx, |panel, cx| panel.start_new(kind, window, cx));
+    }
+
     /// Shows or hides the Highlights panel.
     pub fn toggle_highlights(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.toggle_right_panel(RightPanel::Highlights, window, cx);
@@ -976,7 +1005,19 @@ impl TramaWindow {
         self.sync_highlights(cx);
         self.record_read(store, window, cx);
         self.restore_file_pane(thread, window, cx);
+        self.exclude_trama_dir(thread);
         cx.notify();
+    }
+
+    /// Keeps the checkout's `.git/info/exclude` as `git.ignore_trama_dir` says (L154), away from
+    /// the window's thread.
+    fn exclude_trama_dir(&self, thread: ThreadId) {
+        let runtime = self.host.runtime().clone();
+        drop(self.host.spawn(async move {
+            if let Err(error) = runtime.exclude_trama_dir(thread).await {
+                tracing::warn!(%thread, %error, "the checkout's exclude file was not updated");
+            }
+        }));
     }
 
     fn thread_store(&mut self, thread: ThreadId, cx: &mut Context<Self>) -> Entity<ThreadStore> {
@@ -1351,6 +1392,12 @@ impl TramaWindow {
             }))
             .on_action(cx.listener(|this, _: &ToggleChangesPanel, window, cx| {
                 this.toggle_right_panel(RightPanel::Changes, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NewFile, window, cx| {
+                this.new_project_entry(EntryKind::File, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NewDirectory, window, cx| {
+                this.new_project_entry(EntryKind::Folder, window, cx);
             }))
             .on_drag_move(
                 cx.listener(|this, event: &DragMoveEvent<DraggedDrawer>, window, cx| {

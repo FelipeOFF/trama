@@ -743,8 +743,13 @@
       "type": ["object", "null"],
       "x-scope": "instance_and_workspace",
       "additionalProperties": false,
-      "description": "O git dos checkouts isolados (#129).",
+      "description": "O git dos checkouts: o dos checkouts isolados (#129) e o `.git/info/exclude` dos checkouts das threads.",
       "properties": {
+        "ignore_trama_dir": {
+          "type": ["boolean", "null"],
+          "default": false,
+          "description": "Põe a linha `/.trama/` no `.git/info/exclude` de cada checkout git em que o app desktop abre uma thread, com um comentário que a marca como do Trama, para o git ignorar a pasta `.trama/` sem mudar o `.gitignore` do repositório (L154). O `.git/info/exclude` é local e não entra no repositório. Voltando a `false`, o app tira a linha e o comentário que ele pôs, e não mexe numa linha `/.trama/` que a pessoa escreveu. O `.trama/.gitignore` continua mantendo o marcador fora do git nos dois casos. Vale na próxima abertura de uma thread no app desktop."
+        },
         "starting_branch": {
           "type": ["object", "null"],
           "x-key": "repositório",
@@ -863,6 +868,19 @@
           "minimum": 180,
           "default": 260,
           "description": "A largura da gaveta, em pixels, como a referência: padrão 260, mínimo 180, e o app limita a 600. Arrastar a borda abaixo de 108 pixels fecha a gaveta (`right_drawer.open` vira `false`), como o `resize_panel_from_right_edge` da referência. Quando a janela fica estreita, o app esconde primeiro a gaveta e depois o painel de arquivos, e os dois voltam quando cabem, sem mudar estas chaves. Vale na próxima abertura do app."
+        }
+      }
+    },
+    "project_panel": {
+      "type": ["object", "null"],
+      "x-scope": "instance",
+      "additionalProperties": false,
+      "description": "A árvore de arquivos do painel Project, na gaveta da direita do app desktop.",
+      "properties": {
+        "hide_trama_dir": {
+          "type": ["boolean", "null"],
+          "default": false,
+          "description": "Esconde da árvore a pasta `.trama/` da raiz do checkout, como o `.git`, que a árvore nunca mostra (L154). Desligada, a pasta aparece com os outros arquivos ocultos. Vale na próxima leitura da árvore, que relê o disco a cada segundo enquanto o painel aparece."
         }
       }
     },

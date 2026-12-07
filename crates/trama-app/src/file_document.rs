@@ -175,6 +175,36 @@ impl FileDocument {
         self.overlap.is_some()
     }
 
+    /// The file moved to `path` in the same checkout, renamed in the Project panel (#203): the
+    /// document follows it, so its tabs keep the text, the caret and the history.
+    pub(crate) fn move_to(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if self.disk.path == path {
+            return;
+        }
+        let old = self.disk.root.join(&self.disk.path);
+        let new = self.disk.root.join(path);
+        self.disk.path = path.to_path_buf();
+        let target = new.canonicalize().unwrap_or_else(|_| new.clone());
+        self.watcher = watch(&new, &target, cx);
+        self.target = target;
+        let document = cx.entity().downgrade();
+        let documents = cx.default_global::<Documents>();
+        if documents
+            .0
+            .get(&old)
+            .is_some_and(|open| open.entity_id() == document.entity_id())
+        {
+            documents.0.remove(&old);
+        }
+        documents.0.insert(new, document);
+        self.check(cx);
+    }
+
+    /// Reads the disk again, as when the watcher fires: the Project panel deleted the file.
+    pub(crate) fn recheck(&mut self, cx: &mut Context<Self>) {
+        self.check(cx);
+    }
+
     /// Reads the disk after the watcher fired, once a save is done.
     fn check(&mut self, cx: &Context<Self>) {
         if let Some(pending) = &mut self.pending {

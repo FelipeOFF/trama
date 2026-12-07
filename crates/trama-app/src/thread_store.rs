@@ -558,6 +558,11 @@ impl ThreadStore {
         self.thread
     }
 
+    /// The host the store works through.
+    pub(crate) const fn host(&self) -> &Arc<Host> {
+        &self.host
+    }
+
     /// The thread's inline terminals (#146).
     pub const fn terminals(&self) -> &Entity<ThreadTerminals> {
         &self.terminals

@@ -715,7 +715,7 @@ fn line_numbers_and_soft_wrap_follow_the_settings_and_the_menu(cx: &mut TestAppC
 }
 
 /// Chooses the entry of the menu, counted among the enabled ones from the first.
-fn choose(menu: &Entity<ContextMenu>, entry: usize, cx: &mut VisualTestContext) {
+pub fn choose(menu: &Entity<ContextMenu>, entry: usize, cx: &mut VisualTestContext) {
     cx.update(|window, cx| {
         menu.update(cx, |menu, cx| {
             menu.select_first(&menu::SelectFirst, window, cx);

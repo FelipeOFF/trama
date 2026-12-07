@@ -26,6 +26,7 @@ pub mod login_path;
 pub mod markdown;
 pub mod mention_picker;
 pub mod pane_layout;
+pub mod project_entry;
 pub mod project_panel;
 pub mod project_tree;
 mod request_form;
@@ -310,6 +311,22 @@ mod project_panel_actions {
             ExpandSelectedEntry,
             /// Closes the selected folder, or steps out to the folder above.
             CollapseSelectedEntry,
+            /// Creates a new file in the selected folder, or beside the selected file.
+            NewFile,
+            /// Creates a new folder in the selected folder, or beside the selected file.
+            NewDirectory,
+            /// Rename the selected file.
+            Rename,
+            /// Deletes the selected entry for good, after a confirmation.
+            Delete,
+            /// Shows the selected entry in the system's file manager.
+            RevealInFileManager,
+            /// Closes every folder of the tree but its root.
+            CollapseAllEntries,
+            /// Shows each folder of the selected folded row in its own row.
+            UnfoldDirectory,
+            /// Folds the selected folder with its single child folder in one row.
+            FoldDirectory,
         ]
     );
 }
@@ -369,10 +386,14 @@ pub use pane_actions::{
     SplitPaneRight, SplitPaneUp, ToggleLineNumbers, ToggleOutline, ToggleSoftWrap, ToggleZoom,
 };
 pub use project_panel_actions::{
-    CollapseSelectedEntry, ExpandSelectedEntry, Open as OpenProjectEntry,
-    SelectFirst as SelectFirstEntry, SelectLast as SelectLastEntry, SelectNext as SelectNextEntry,
-    SelectNextDirectory, SelectPrev as SelectPrevEntry, SelectPrevDirectory,
+    CollapseAllEntries, CollapseSelectedEntry, Delete as DeleteEntry, ExpandSelectedEntry,
+    FoldDirectory, NewDirectory, NewFile, Open as OpenProjectEntry, Rename as RenameEntry,
+    RevealInFileManager, SelectFirst as SelectFirstEntry, SelectLast as SelectLastEntry,
+    SelectNext as SelectNextEntry, SelectNextDirectory, SelectPrev as SelectPrevEntry,
+    SelectPrevDirectory, UnfoldDirectory,
 };
+/// Zed registers these with the reference's `project_panel::` names as aliases.
+pub use zed_actions::workspace::{CopyPath, CopyRelativePath, OpenWithSystem};
 
 /// Any error of the app's start-up.
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -666,8 +687,51 @@ fn project_panel_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-up", SelectPrevDirectory, Some(PROJECT_PANEL)),
         KeyBinding::new("ctrl-down", SelectNextDirectory, Some(PROJECT_PANEL)),
         KeyBinding::new("enter", OpenProjectEntry, Some(PROJECT_PANEL)),
+        KeyBinding::new("f2", RenameEntry, Some(PROJECT_PANEL)),
+        KeyBinding::new("backspace", DeleteEntry, Some(PROJECT_PANEL)),
+        KeyBinding::new("delete", DeleteEntry, Some(PROJECT_PANEL)),
+        KeyBinding::new(
+            secondary("cmd-backspace", "ctrl-backspace"),
+            DeleteEntry,
+            Some(PROJECT_PANEL),
+        ),
+        KeyBinding::new(
+            secondary("cmd-delete", "ctrl-delete"),
+            DeleteEntry,
+            Some(PROJECT_PANEL),
+        ),
+        KeyBinding::new(
+            secondary("cmd-alt-backspace", "shift-delete"),
+            DeleteEntry,
+            Some(PROJECT_PANEL),
+        ),
+        KeyBinding::new(
+            secondary("cmd-alt-c", "ctrl-alt-c"),
+            CopyPath,
+            Some(PROJECT_PANEL),
+        ),
+        KeyBinding::new(
+            secondary("cmd-alt-shift-c", "ctrl-alt-shift-c"),
+            CopyRelativePath,
+            Some(PROJECT_PANEL),
+        ),
+        KeyBinding::new(
+            secondary("cmd-alt-r", "ctrl-alt-r"),
+            RevealInFileManager,
+            Some(PROJECT_PANEL),
+        ),
+        KeyBinding::new(
+            secondary("cmd-alt-w", "ctrl-alt-w"),
+            CollapseAllEntries,
+            Some(PROJECT_PANEL),
+        ),
+        KeyBinding::new("enter", menu::Confirm, Some(PROJECT_PANEL_EDITOR)),
+        KeyBinding::new("escape", menu::Cancel, Some(PROJECT_PANEL_EDITOR)),
     ]
 }
+
+/// The context of the field that names a new entry or renames one.
+const PROJECT_PANEL_EDITOR: &str = "ProjectPanel > Editor";
 
 fn app_bindings() -> Vec<KeyBinding> {
     let mut bindings = vec![

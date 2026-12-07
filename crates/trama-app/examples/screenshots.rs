@@ -78,7 +78,7 @@ use trama_db::Db;
 use trama_runtime::{Instance, Options, Prompt, SpawnRequest};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 115] = [
+const SCREENS: [&str; 118] = [
     "empty-state",
     "user-menu",
     "thread",
@@ -145,6 +145,9 @@ const SCREENS: [&str; 115] = [
     "mermaid-node",
     "project-panel",
     "project-panel-selection",
+    "project-panel-menu",
+    "project-panel-new-entry",
+    "project-panel-entry-error",
     "file-pane-code",
     "file-pane-outline",
     "file-pane-search",
@@ -1861,7 +1864,59 @@ fn project_panel_screens(
             && panel.rows().iter().any(|row| row.label == "main.rs")
     })?;
     save(cx, window, &out.join("project-panel-selection.png"))?;
+    project_panel_action_screens(cx, window, out)?;
     file_pane_screens(cx, window, out)
+}
+
+/// The actions of the tree (#203): the menu of a file, the field of a new file at the top of its
+/// folder, and the reference's error under it for a name that is there.
+fn project_panel_action_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    out: &Path,
+) -> Result<()> {
+    window.update(cx, |window, native, cx| {
+        let right = f32::from(native.viewport_size().width);
+        window.project_panel().update(cx, |panel, cx| {
+            if let Some(index) = panel
+                .rows()
+                .iter()
+                .position(|row| row.path == Path::new("src/main.rs"))
+            {
+                let at = gpui::point(px(right - 200.), px(140.));
+                panel.deploy_context_menu(index, at, native, cx);
+            }
+        });
+    })?;
+    wait(cx, window, |window, cx| {
+        window.project_panel().read(cx).context_menu().is_some()
+    })?;
+    save(cx, window, &out.join("project-panel-menu.png"))?;
+    window.update(cx, |window, native, cx| {
+        window.project_panel().update(cx, |panel, cx| {
+            if let Some(menu) = panel.context_menu().cloned() {
+                menu.update(cx, |menu, cx| menu.cancel(&menu::Cancel, native, cx));
+            }
+            panel.start_new(trama_app::project_entry::EntryKind::File, native, cx);
+        });
+    })?;
+    wait(cx, window, |window, cx| {
+        window.project_panel().read(cx).editing().is_some()
+    })?;
+    cx.simulate_input(window.into(), "routes.rs");
+    save(cx, window, &out.join("project-panel-new-entry.png"))?;
+    cx.simulate_keystrokes(window.into(), "cmd-a backspace");
+    cx.simulate_input(window.into(), "main.rs");
+    cx.simulate_keystrokes(window.into(), "enter");
+    wait(cx, window, |window, cx| {
+        window.project_panel().read(cx).edit_error().is_some()
+    })?;
+    save(cx, window, &out.join("project-panel-entry-error.png"))?;
+    cx.simulate_keystrokes(window.into(), "escape");
+    wait(cx, window, |window, cx| {
+        window.project_panel().read(cx).editing().is_none()
+    })?;
+    Ok(())
 }
 
 /// A source file and a guide for the file pane's screenshots (#200), in files the tree already

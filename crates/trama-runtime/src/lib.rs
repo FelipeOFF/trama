@@ -219,6 +219,8 @@ mod subagents;
 mod system_prompt;
 mod terminals;
 mod thread_changes;
+mod trama_exclude;
+pub use trama_exclude::IGNORE_TRAMA_DIR_SETTING;
 mod thread_settings;
 mod thread_tags;
 mod thread_title;
