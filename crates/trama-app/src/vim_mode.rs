@@ -2,14 +2,16 @@
 //!
 //! It is Zed's `vim` crate over Zed's editor, as in Zed's agent composer: the composer's editor
 //! takes modal editing, and the instance's `vim_mode` setting turns Zed's Vim mode on with Zed's
-//! Vim keymap. The reference has no Vim mode; this is an addition of Trama.
+//! Vim keymap. The file editor's tabs take it too (#204). A change of the setting in the file
+//! reaches the open editors at once. The reference has no Vim mode; this is an addition of Trama.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use gpui::{App, BorrowAppContext as _, Global, KeyBinding, KeyContext};
+use gpui::{App, AsyncApp, BorrowAppContext as _, Global, KeyBinding, KeyContext, Task};
 use settings::{KeymapFile, SettingsStore, VIM_KEYMAP_PATH};
 use trama_runtime::{Settings, SettingsScope};
 
+use crate::file_tab;
 use crate::{
     ComposerNextMatch, ComposerPreviousMatch, ComposerSearch, ComposerSearchBackward, Error,
 };
@@ -25,21 +27,89 @@ const SEARCH_ACTIONS: [&str; 3] = [
 /// Where Zed's Vim keymap binds its search keys.
 const SEARCH_KEYS_CONTEXT: &str = "VimControl && !menu";
 
-/// The key of the setting: with `true`, the composer takes the Vim keys and opens in normal mode.
+/// The key of the setting: with `true`, the composer and the file tabs take the Vim keys and open
+/// in normal mode.
 pub const VIM_MODE_KEY: &str = "vim_mode";
 
 /// Whether Vim mode is on, from the instance's settings file; a file that is missing or does not
 /// hold valid settings gives the default, `false`.
 pub fn vim_mode(file: &Path) -> bool {
-    let read = Settings::load([(SettingsScope::Instance, file)])
-        .and_then(|settings| settings.get::<bool>(VIM_MODE_KEY));
-    match read {
-        Ok(value) => value.unwrap_or(false),
-        Err(error) => {
-            tracing::warn!(%error, "the Vim mode setting could not be read; it stays off");
-            false
-        }
+    read(file).unwrap_or_else(|error| {
+        tracing::warn!(%error, "the Vim mode setting could not be read; it stays off");
+        false
+    })
+}
+
+fn read(file: &Path) -> Result<bool, trama_runtime::SettingsError> {
+    Settings::load([(SettingsScope::Instance, file)])
+        .and_then(|settings| settings.get::<bool>(VIM_MODE_KEY))
+        .map(|value| value.unwrap_or(false))
+}
+
+/// The watch over the instance's settings file, which applies a change of `vim_mode` at once.
+struct SettingsWatch {
+    file: PathBuf,
+    _watcher: notify::RecommendedWatcher,
+    _task: Task<()>,
+}
+
+impl Global for SettingsWatch {}
+
+/// Follows the setting in the instance's settings file: each change of the file turns Vim mode
+/// on or off in the open editors (#204). A file that does not hold valid settings, as one half
+/// written, leaves the mode as it was.
+pub(crate) fn follow(file: PathBuf, cx: &mut App) {
+    if cx
+        .try_global::<SettingsWatch>()
+        .is_some_and(|watch| watch.file == file)
+    {
+        return;
     }
+    let Some(folder) = file.parent().map(Path::to_path_buf) else {
+        return;
+    };
+    let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    // The watcher reports the folder's real path, which a link in the path changes.
+    let real = std::fs::canonicalize(&folder)
+        .ok()
+        .zip(file.file_name())
+        .map(|(folder, name)| folder.join(name));
+    let observed: Vec<PathBuf> = std::iter::once(file.clone()).chain(real).collect();
+    let handler = move |event: notify::Result<notify::Event>| {
+        if event.is_ok_and(|event| event.paths.iter().any(|path| observed.contains(path))) {
+            sender.send(()).ok();
+        }
+    };
+    let watcher = notify::recommended_watcher(handler).and_then(|mut watcher| {
+        notify::Watcher::watch(&mut watcher, &folder, notify::RecursiveMode::NonRecursive)?;
+        Ok(watcher)
+    });
+    let watcher = match watcher {
+        Ok(watcher) => watcher,
+        Err(error) => {
+            tracing::warn!(%error, "the settings file is not watched; Vim mode changes on the next start");
+            return;
+        }
+    };
+    let read_file = file.clone();
+    let task = cx.spawn(async move |cx: &mut AsyncApp| {
+        while receiver.recv().await.is_some() {
+            while receiver.try_recv().is_ok() {}
+            let Ok(enabled) = read(&read_file) else {
+                continue;
+            };
+            cx.update(|cx| {
+                if let Err(error) = set_vim_mode(enabled, cx) {
+                    tracing::warn!(%error, "the Vim mode could not be set");
+                }
+            });
+        }
+    });
+    cx.set_global(SettingsWatch {
+        file,
+        _watcher: watcher,
+        _task: task,
+    });
 }
 
 /// Whether the app runs with Vim mode on.
@@ -93,14 +163,32 @@ pub(crate) fn key_bindings(cx: &App) -> Vec<KeyBinding> {
     bindings
 }
 
-/// The composer's search, on the keys of Zed's Vim search.
-fn search_key_bindings() -> [KeyBinding; 4] {
+/// The composer's search, on the keys of Zed's Vim search, and in a file tab the tab's search
+/// and command line (#204), with `ZZ` and `ZQ`, which close the tab.
+fn search_key_bindings() -> Vec<KeyBinding> {
     let context = Some(SEARCH_KEYS_CONTEXT);
-    [
+    let file = format!(
+        "{} > Editor && {SEARCH_KEYS_CONTEXT}",
+        file_tab::FILE_EDITOR_CONTEXT
+    );
+    let file_normal = format!(
+        "{} > Editor && vim_mode == normal",
+        file_tab::FILE_EDITOR_CONTEXT
+    );
+    let file = Some(file.as_str());
+    let file_normal = Some(file_normal.as_str());
+    vec![
         KeyBinding::new("/", ComposerSearch, context),
         KeyBinding::new("?", ComposerSearchBackward, context),
         KeyBinding::new("n", ComposerNextMatch, context),
         KeyBinding::new("shift-n", ComposerPreviousMatch, context),
+        KeyBinding::new("/", file_tab::FileVimSearch, file),
+        KeyBinding::new("?", file_tab::FileVimSearchBackward, file),
+        KeyBinding::new("n", file_tab::FileVimNextMatch, file),
+        KeyBinding::new("shift-n", file_tab::FileVimPreviousMatch, file),
+        KeyBinding::new(":", file_tab::FileVimCommand, file_normal),
+        KeyBinding::new("shift-z shift-z", crate::CloseFile, file_normal),
+        KeyBinding::new("shift-z shift-q", crate::CloseFile, file_normal),
     ]
 }
 

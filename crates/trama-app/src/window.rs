@@ -167,10 +167,12 @@ impl TramaWindow {
             crate::keymap::path(&host.runtime().instance().settings()),
             cx,
         );
-        let vim = vim_mode::vim_mode(&host.runtime().instance().settings());
+        let settings = host.runtime().instance().settings();
+        let vim = vim_mode::vim_mode(&settings);
         if let Err(error) = vim_mode::set_vim_mode(vim, cx) {
             tracing::warn!(%error, "the Vim mode could not be set");
         }
+        vim_mode::follow(settings, cx);
         let person: SharedString = account.display_name().into();
         let mention_users = account.handle().is_some();
         let sidebar = cx.new(|cx| Sidebar::new(Arc::clone(&host), account, cx));

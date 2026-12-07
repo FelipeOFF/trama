@@ -18,6 +18,7 @@ mod edit_message;
 mod file_editor;
 mod file_pane;
 mod file_splits;
+mod file_vim;
 mod filter_menu;
 mod fork;
 mod highlight;

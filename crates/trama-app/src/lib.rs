@@ -601,7 +601,12 @@ fn file_pane_bindings() -> Vec<KeyBinding> {
     use file_tab::{Find, FindNext, FindPrevious, UseSelectionForFind};
     let viewer = Some(file_pane::FILE_VIEWER_CONTEXT);
     let field = format!("{} > Editor", file_tab::SEARCH_BAR_CONTEXT);
-    let editor = format!("{} > Editor", file_tab::FILE_EDITOR_CONTEXT);
+    let command = format!("{} > Editor", file_tab::VIM_COMMAND_CONTEXT);
+    // Without Vim, or in its insert mode: in normal mode the keys are Vim's (#204).
+    let editor = format!(
+        "{} > Editor && (!vim_mode || vim_mode == insert)",
+        file_tab::FILE_EDITOR_CONTEXT
+    );
     let mut bindings = vec![
         KeyBinding::new(secondary("cmd-w", "ctrl-w"), CloseFile, viewer),
         KeyBinding::new(secondary("alt-cmd-t", "alt-ctrl-t"), CloseOtherTabs, viewer),
@@ -649,6 +654,9 @@ fn file_pane_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("enter", FindNext, Some(&field)),
         KeyBinding::new("shift-enter", FindPrevious, Some(&field)),
         KeyBinding::new("escape", menu::Cancel, Some(&field)),
+        // Vim's command line in a file tab (#204).
+        KeyBinding::new("enter", menu::Confirm, Some(&command)),
+        KeyBinding::new("escape", menu::Cancel, Some(&command)),
     ];
     // ⌘2 to ⌘9 focus the splits from anywhere in the window, as the reference's
     // `bind_column_focus_key_bindings`: ⌘2 the first one.

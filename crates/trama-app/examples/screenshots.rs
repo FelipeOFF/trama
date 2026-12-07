@@ -78,7 +78,7 @@ use trama_db::Db;
 use trama_runtime::{Instance, Options, Prompt, SpawnRequest};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 118] = [
+const SCREENS: [&str; 120] = [
     "empty-state",
     "user-menu",
     "thread",
@@ -156,6 +156,8 @@ const SCREENS: [&str; 118] = [
     "file-editor-markdown",
     "file-editor-read-only",
     "file-editor-deleted",
+    "file-editor-vim-search",
+    "file-editor-vim-command",
     "file-pane-split",
     "file-pane-zoom",
     "highlight-menu",
@@ -2076,7 +2078,47 @@ fn editor_screens(
             });
         }
     })?;
-    Ok(())
+    file_vim_screens(cx, window, out, open)
+}
+
+/// The Vim mode of the file editor (#204): the search of `/` in the file's search bar, and the
+/// command line of `:`. The guide is the active tab again after.
+fn file_vim_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    out: &Path,
+    open: &dyn Fn(&mut VisualTestAppContext, &'static str) -> Result<()>,
+) -> Result<()> {
+    cx.update(|cx| trama_app::set_vim_mode(true, cx))?;
+    open(cx, "src/main.rs")?;
+    let tab = window
+        .read_with(cx, |window, cx| {
+            window
+                .file_pane()
+                .and_then(|pane| pane.read(cx).active_tab().cloned())
+        })?
+        .ok_or("the source did not open")?;
+    window.update(cx, |_, native, cx| {
+        tab.update(cx, |tab, cx| tab.go_to_row(0, native, cx));
+    })?;
+    cx.simulate_keystrokes(window.into(), "/");
+    cx.simulate_input(window.into(), "stream");
+    wait(cx, window, |_, cx| {
+        tab.read(cx)
+            .search_matches()
+            .is_some_and(|(matches, _)| !matches.is_empty())
+    })?;
+    save(cx, window, &out.join("file-editor-vim-search.png"))?;
+    cx.simulate_keystrokes(window.into(), "enter :");
+    cx.simulate_input(window.into(), "wq");
+    wait(cx, window, |_, cx| tab.read(cx).vim_command_open())?;
+    save(cx, window, &out.join("file-editor-vim-command.png"))?;
+    cx.simulate_keystrokes(window.into(), "escape");
+    window.update(cx, |_, native, cx| {
+        tab.update(cx, |tab, cx| tab.dismiss_search(native, cx));
+    })?;
+    cx.update(|cx| trama_app::set_vim_mode(false, cx))?;
+    open(cx, "README.md")
 }
 
 /// A deleted file that keeps its last contents and shows the refusal of an edit (L160).

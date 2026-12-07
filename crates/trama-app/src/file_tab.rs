@@ -158,6 +158,14 @@ mod list_actions {
 }
 pub use list_actions::{IndentListItem, InsertNewline, OutdentListItem};
 
+#[path = "file_tab_vim.rs"]
+mod vim;
+pub use vim::{
+    Command as VimCommand, FileVimCommand, FileVimNextMatch, FileVimPreviousMatch, FileVimSearch,
+    FileVimSearchBackward, NOT_AN_EDITOR_COMMAND, VIM_COMMAND_CONTEXT, command as vim_command,
+    next_match,
+};
+
 /// What a list item moves by, as the reference's.
 const LIST_INDENT: &str = "  ";
 
@@ -338,6 +346,8 @@ pub struct FileTab {
     /// The row the tab goes to once its text is read.
     pending_row: Option<u32>,
     search: Option<Search>,
+    /// The Vim mode's search and command line (#204).
+    vim: vim::FileVim,
     outline: Option<(Entity<SearchMenu<OutlineDelegate>>, Subscription)>,
     zoom: f32,
     /// Whether opening the file failed: it is gone, is a folder, or could not be read.
@@ -407,6 +417,7 @@ impl FileTab {
             live: LiveMarkdown::default(),
             pending_row: None,
             search: None,
+            vim: vim::FileVim::default(),
             outline: None,
             zoom: 1.0,
             failed: false,
@@ -750,8 +761,8 @@ impl FileTab {
         let editor = cx.new(|cx| {
             let mut editor = Editor::new(EditorMode::full(), multibuffer, None, window, cx);
             editor.set_input_enabled(accepts_input);
-            // The Vim of the file editor comes with #204.
-            editor.set_use_modal_editing(false);
+            // Zed's Vim takes the editor whenever `vim_mode` is on, as the composer (#204).
+            editor.set_use_modal_editing(true);
             editor.set_show_git_diff_gutter(false, cx);
             editor.set_show_code_actions(false, cx);
             editor.set_show_runnables(false, cx);
@@ -768,6 +779,7 @@ impl FileTab {
                     this.refuse_deleted_edit(cx);
                 }
                 EditorEvent::Edited { .. } | EditorEvent::SelectionsChanged { .. } => {
+                    this.clear_vim_message();
                     this.render_markdown(window, cx);
                     cx.notify();
                 }
@@ -1132,6 +1144,7 @@ impl FileTab {
     }
 
     fn update_matches(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let searching = self.vim_searching();
         let (Some(search), Content::Text { editor, buffer, .. }) =
             (&mut self.search, &self.content)
         else {
@@ -1139,6 +1152,15 @@ impl FileTab {
         };
         let query = search.field.read(cx).text(cx);
         search.matches = find(&buffer.read(cx).text(), &query);
+        // Vim's `/` and `?` follow the query from where they started, as Vim's incremental search.
+        if let Some(searching) = searching {
+            search.active = next_match(&search.matches, searching.origin, searching.backwards);
+            if search.active.is_none() {
+                select(editor, searching.origin..searching.origin, window, cx);
+            }
+            self.show_matches(window, cx);
+            return;
+        }
         let caret = {
             let editor = editor.read(cx);
             let snapshot = editor.buffer().read(cx).snapshot(cx);
@@ -1199,13 +1221,30 @@ impl FileTab {
             );
         });
         if let Some(found) = active.and_then(|index| matches.get(index)) {
-            select(editor, found.clone(), window, cx);
+            // A selection would take Vim to visual mode: the caret goes to the match's start.
+            let range = if crate::vim_mode::enabled(cx) {
+                found.start..found.start
+            } else {
+                found.clone()
+            };
+            select(editor, range, window, cx);
         }
         cx.notify();
     }
 
+    /// ↩ and ⌘G, or ⇧↩ and ⌘⇧G: the next or previous match; in the field of Vim's `/` or `?`,
+    /// the search goes to its match and the keys back to the file (#204).
+    fn find_next(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.vim_searching().is_some() {
+            self.confirm_vim_search(window, cx);
+        } else {
+            self.select_match(forward, window, cx);
+        }
+    }
+
     /// ⎋ in the search field: closes the bar and gives the focus back to the file.
     pub fn dismiss_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_vim_search(window, cx);
         if self.search.take().is_none() {
             return;
         }
@@ -2070,16 +2109,17 @@ impl Render for FileTab {
             )
             .with_priority(1)
         });
-        v_flex()
+        let element = v_flex()
             .debug_selector(|| "file-tab".to_owned())
             .relative()
-            .size_full()
+            .size_full();
+        Self::with_vim_actions(element, cx)
             .on_action(cx.listener(|this, _: &Find, window, cx| this.deploy_search(window, cx)))
             .on_action(cx.listener(|this, _: &FindNext, window, cx| {
-                this.select_match(true, window, cx);
+                this.find_next(true, window, cx);
             }))
             .on_action(cx.listener(|this, _: &FindPrevious, window, cx| {
-                this.select_match(false, window, cx);
+                this.find_next(false, window, cx);
             }))
             .on_action(cx.listener(|this, _: &UseSelectionForFind, window, cx| {
                 this.use_selection_for_find(window, cx);
@@ -2117,6 +2157,7 @@ impl Render for FileTab {
                     .track_focus(&self.focus)
                     .child(self.render_content(cx)),
             )
+            .children(self.render_vim_command(cx))
             .children(outline)
     }
 }
