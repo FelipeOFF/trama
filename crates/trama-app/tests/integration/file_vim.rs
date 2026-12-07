@@ -505,6 +505,36 @@ fn a_search_that_finds_nothing_says_pattern_not_found_as_the_composer(cx: &mut T
 }
 
 #[gpui::test]
+fn a_failed_vim_repeat_shows_its_message_with_the_search_bar_closed(cx: &mut TestAppContext) {
+    let env = env_with(r#"{ "vim_mode": true }"#);
+    write(&env.project(), "notes.txt", "abc xyz\n");
+    let (window, cx) = open_tree(&env, cx);
+    open_in_tree(&window, cx, "notes.txt");
+
+    cx.simulate_keystrokes("?");
+    cx.simulate_input("nothing");
+    cx.simulate_keystrokes("enter");
+    assert!(shows(cx, "file-vim-search-not-found".to_owned()));
+    cx.simulate_keystrokes("z z");
+    assert!(!shows(cx, "file-vim-search-not-found".to_owned()));
+    cx.simulate_keystrokes(&format!("{} escape l", modifier("f")));
+    assert!(!shows(cx, "file-search-bar".to_owned()));
+    assert!(!shows(cx, "file-vim-search-not-found".to_owned()));
+
+    cx.simulate_keystrokes("shift-n");
+    assert!(shows(cx, "file-vim-search-not-found".to_owned()));
+    assert_eq!(caret(&window, cx), 1);
+
+    cx.simulate_keystrokes(":");
+    cx.simulate_input("invalid");
+    cx.simulate_keystrokes("enter");
+    assert!(shows(cx, "file-vim-not-a-command".to_owned()));
+    cx.simulate_keystrokes("n");
+    assert!(!shows(cx, "file-vim-not-a-command".to_owned()));
+    assert!(shows(cx, "file-vim-search-not-found".to_owned()));
+}
+
+#[gpui::test]
 fn normal_mode_edits_in_a_deleted_file_show_the_refusal(cx: &mut TestAppContext) {
     let env = env_with(r#"{ "vim_mode": true }"#);
     let path = env.project().join("notes.txt");
@@ -518,14 +548,85 @@ fn normal_mode_edits_in_a_deleted_file_show_the_refusal(cx: &mut TestAppContext)
     until(cx, |cx| tab.read_with(cx, FileTab::deleted));
 
     // Moving and yanking edit nothing, so they say nothing.
-    cx.simulate_keystrokes("j k w y y");
+    cx.simulate_keystrokes("j k f e y y d escape");
     assert!(!shows(cx, "file-edit-refused".to_owned()));
-    for keys in ["x", "d d", "p", "r z", "> >", "u", "shift-j", "o"] {
+    for keys in [
+        "x",
+        "d d",
+        "d i w",
+        "d f e",
+        "p",
+        "r z",
+        "> >",
+        "u",
+        "shift-j",
+        "o",
+        "g ? w",
+        "] e",
+        "j i ctrl-y",
+    ] {
         tab.update(cx, |tab, cx| tab.dismiss_refusal(cx));
-        cx.simulate_keystrokes(keys);
+        cx.simulate_keystrokes(&format!("g g 0 {keys}"));
         assert!(shows(cx, "file-edit-refused".to_owned()), "{keys}");
         cx.simulate_keystrokes("escape");
         assert_eq!(text(&window, cx).as_deref(), Some("one\ntwo\n"), "{keys}");
     }
     assert!(!path.exists());
+}
+
+#[gpui::test]
+fn undo_last_line_does_not_reapply_an_edit_in_a_deleted_file(cx: &mut TestAppContext) {
+    let env = env_with(r#"{ "vim_mode": true }"#);
+    let path = env.project().join("notes.txt");
+    fs::write(&path, "one\n").unwrap();
+    let (window, cx) = open_tree(&env, cx);
+    open_in_tree(&window, cx, "notes.txt");
+    cx.simulate_keystrokes("x");
+    until(cx, |_| disk(&env.project(), "notes.txt") == "ne\n");
+    cx.simulate_keystrokes("u");
+    until(cx, |_| disk(&env.project(), "notes.txt") == "one\n");
+    let tab = active(&window, cx).unwrap();
+    fs::remove_file(&path).unwrap();
+    until(cx, |cx| tab.read_with(cx, FileTab::deleted));
+
+    cx.simulate_keystrokes("shift-u");
+    assert!(shows(cx, "file-edit-refused".to_owned()));
+    assert_eq!(text(&window, cx).as_deref(), Some("one\n"));
+    assert!(!path.exists());
+}
+
+#[gpui::test]
+fn a_vim_macro_that_edits_is_refused_in_a_deleted_file(cx: &mut TestAppContext) {
+    let env = env_with(r#"{ "vim_mode": true }"#);
+    let path = env.project().join("notes.txt");
+    fs::write(&path, "one two three\n").unwrap();
+    let (window, cx) = open_tree(&env, cx);
+    open_in_tree(&window, cx, "notes.txt");
+    cx.simulate_keystrokes("q a d w q");
+    until(cx, |_| disk(&env.project(), "notes.txt") == "two three\n");
+    let tab = active(&window, cx).unwrap();
+    fs::remove_file(&path).unwrap();
+    until(cx, |cx| tab.read_with(cx, FileTab::deleted));
+
+    cx.simulate_keystrokes("shift-q");
+    until(cx, |cx| shows(cx, "file-edit-refused".to_owned()));
+    assert_eq!(text(&window, cx).as_deref(), Some("two three\n"));
+}
+
+#[gpui::test]
+fn entering_replace_mode_does_not_attempt_an_edit_in_a_deleted_file(cx: &mut TestAppContext) {
+    let env = env_with(r#"{ "vim_mode": true }"#);
+    let path = env.project().join("notes.txt");
+    fs::write(&path, "one\ntwo\n").unwrap();
+    let (window, cx) = open_tree(&env, cx);
+    open_in_tree(&window, cx, "notes.txt");
+    let tab = active(&window, cx).unwrap();
+    fs::remove_file(&path).unwrap();
+    until(cx, |cx| tab.read_with(cx, FileTab::deleted));
+
+    cx.simulate_keystrokes("shift-r");
+    assert!(!shows(cx, "file-edit-refused".to_owned()));
+    cx.simulate_input("x");
+    assert!(shows(cx, "file-edit-refused".to_owned()));
+    assert_eq!(text(&window, cx).as_deref(), Some("one\ntwo\n"));
 }

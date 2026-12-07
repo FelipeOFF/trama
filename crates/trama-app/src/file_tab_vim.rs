@@ -14,7 +14,7 @@
 use std::ops::Range;
 
 use editor::{Anchor, Editor, ToOffset as _};
-use gpui::{Action as _, Entity, Focusable as _};
+use gpui::{Action as _, DispatchPhase, Entity, Focusable as _, KeystrokeEvent, Subscription};
 use ui::prelude::*;
 
 use super::{Content, FileTab, find};
@@ -52,29 +52,49 @@ pub const VIM_COMMAND_CONTEXT: &str = "FileVimCommand";
 /// What the tab says of a command line that is not a command, as Vim.
 pub const NOT_AN_EDITOR_COMMAND: &str = "Not an editor command";
 
-/// Zed's Vim actions that change the text, at once or with the motion that follows: in a deleted
-/// file, whose text is read-only, they show the refusal of an edit (L160), as typing does.
+/// Actions that attempt an edit immediately, including when dispatched by a Vim macro.
 const VIM_EDITS: &[&str] = &[
+    "editor::MoveLineDown",
+    "editor::MoveLineUp",
     "vim::AutoIndent",
     "vim::ChangeCase",
     "vim::ChangeToEndOfLine",
     "vim::ConvertToLowerCase",
+    "vim::ConvertToRot13",
+    "vim::ConvertToRot47",
     "vim::ConvertToUpperCase",
     "vim::Decrement",
     "vim::DeleteLeft",
     "vim::DeleteRight",
     "vim::DeleteToEndOfLine",
-    "vim::Exchange",
     "vim::Increment",
     "vim::Indent",
     "vim::InsertEmptyLineAbove",
     "vim::InsertEmptyLineBelow",
+    "vim::InsertFromAbove",
+    "vim::InsertFromBelow",
     "vim::InsertLineAbove",
     "vim::InsertLineBelow",
     "vim::JoinLines",
     "vim::JoinLinesNoWhitespace",
     "vim::Outdent",
     "vim::Paste",
+    "vim::Redo",
+    "vim::Rewrap",
+    "vim::Substitute",
+    "vim::SubstituteLine",
+    "vim::ToggleBlockComments",
+    "vim::ToggleComments",
+    "vim::Undo",
+    "vim::UndoLastLine",
+    "vim::UndoReplace",
+    "vim::VisualDelete",
+    "vim::VisualDeleteLine",
+];
+
+/// Operators that can be completed by a later key or cancelled without editing.
+const VIM_EDIT_OPERATORS: &[&str] = &[
+    "vim::Exchange",
     "vim::PushAddSurrounds",
     "vim::PushAutoIndent",
     "vim::PushChange",
@@ -88,24 +108,29 @@ const VIM_EDITS: &[&str] = &[
     "vim::PushReplace",
     "vim::PushReplaceWithRegister",
     "vim::PushRewrap",
-    "vim::PushShellCommand",
+    "vim::PushRot13",
+    "vim::PushRot47",
     "vim::PushToggleBlockComments",
     "vim::PushToggleComments",
     "vim::PushUppercase",
-    "vim::Redo",
-    "vim::Repeat",
-    "vim::Rewrap",
-    "vim::Substitute",
-    "vim::SubstituteLine",
-    "vim::ToggleBlockComments",
-    "vim::ToggleComments",
-    "vim::ToggleReplace",
-    "vim::Undo",
-    "vim::UndoLastLine",
-    "vim::UndoReplace",
-    "vim::VisualDelete",
-    "vim::VisualDeleteLine",
 ];
+
+const CANCEL_VIM_EDIT_OPERATOR: &[&str] = &[
+    "editor::Cancel",
+    "vim::ClearOperators",
+    "vim::NormalBefore",
+    "vim::PushYank",
+    "vim::VisualYank",
+    "vim::VisualYankLine",
+    "vim::YankLine",
+];
+
+#[derive(Clone, Copy)]
+enum VimEditAction {
+    Edit,
+    BeginOperator,
+    CancelOperator,
+}
 
 /// The Vim state of a tab: the search `/` or `?` opened, the last query, and the command line.
 #[derive(Default)]
@@ -114,10 +139,13 @@ pub(super) struct FileVim {
     /// The last query, and whether it searched backward.
     last: Option<(String, bool)>,
     command: Option<Entity<Editor>>,
-    /// The command line that was not a command.
-    unknown: Option<String>,
-    /// The query the last search did not find, as the composer says it.
-    not_found: Option<String>,
+    message: Option<VimMessage>,
+    edit_operator_pending: bool,
+}
+
+enum VimMessage {
+    UnknownCommand(String),
+    PatternNotFound(String),
 }
 
 /// A search opened by `/` or `?`: its direction, and where the caret was.
@@ -186,27 +214,112 @@ impl FileTab {
             }))
     }
 
-    /// Watches the keys typed in the window: a Vim command that edits, in this tab's editor while
-    /// its file is deleted, shows the refusal of the edit (L160).
-    pub(super) fn observe_vim_edits(cx: &mut Context<Self>) -> gpui::Subscription {
-        cx.observe_keystrokes(|tab, event, window, cx| {
-            let edits = event
-                .action
-                .as_ref()
-                .is_some_and(|action| VIM_EDITS.contains(&action.name()));
-            if edits {
-                tab.refuse_vim_edit(window, cx);
-            }
+    /// Captures actions private to Zed before they reach Vim. In particular, its line undo
+    /// accesses the buffer directly, bypassing the editor's read-only check.
+    pub(super) fn capture_vim_edits(
+        editor: &Entity<Editor>,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        let actions: Vec<_> = [
+            (VIM_EDITS, VimEditAction::Edit),
+            (VIM_EDIT_OPERATORS, VimEditAction::BeginOperator),
+            (CANCEL_VIM_EDIT_OPERATOR, VimEditAction::CancelOperator),
+        ]
+        .into_iter()
+        .flat_map(|(names, kind)| names.iter().map(move |name| (name, kind)))
+        .filter_map(|(name, kind)| {
+            let action = cx.build_action(name, None).ok()?;
+            Some((action.as_any().type_id(), kind))
+        })
+        .collect();
+        let tab = cx.weak_entity();
+        editor.update(cx, |editor, _| {
+            editor.register_action_renderer(move |editor, window, cx| {
+                if !editor.read_only(cx) {
+                    return;
+                }
+                for &(action_type, kind) in &actions {
+                    let tab = tab.clone();
+                    window.on_action(action_type, move |_, phase, _, cx| {
+                        if phase == DispatchPhase::Capture {
+                            tab.update(cx, |tab, cx| tab.vim_edit_action(kind, cx)).ok();
+                        } else {
+                            cx.propagate();
+                        }
+                    });
+                }
+            })
         })
     }
 
-    fn refuse_vim_edit(&self, window: &Window, cx: &mut Context<Self>) {
-        if self
-            .editor()
-            .is_some_and(|editor| editor.focus_handle(cx).is_focused(window))
-        {
+    fn vim_edit_action(&mut self, action: VimEditAction, cx: &mut Context<Self>) {
+        match action {
+            VimEditAction::Edit => {
+                if self.refuse_deleted_edit(cx) {
+                    cx.stop_propagation();
+                }
+            }
+            VimEditAction::BeginOperator => self.vim.edit_operator_pending = true,
+            VimEditAction::CancelOperator => self.clear_vim_edit_operator(),
+        }
+    }
+
+    /// An operator has reached the editor's edit transaction. Its prefix alone may be cancelled.
+    pub(super) fn vim_edit_transaction(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.vim.edit_operator_pending) {
             self.refuse_deleted_edit(cx);
         }
+    }
+
+    pub(super) fn vim_keystroke(
+        &mut self,
+        event: &KeystrokeEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(editor), Some(action)) = (self.editor(), event.action.as_ref()) else {
+            return;
+        };
+        if !editor.focus_handle(cx).is_focused(window)
+            || !event
+                .context_stack
+                .iter()
+                .any(|key| key.contains(super::FILE_EDITOR_CONTEXT))
+        {
+            return;
+        }
+        self.dismiss_vim_message_after_action(action.name(), cx);
+    }
+
+    fn dismiss_vim_message_after_action(&mut self, action: &str, cx: &mut Context<Self>) {
+        if action != FileVimNextMatch::name_for_type()
+            && action != FileVimPreviousMatch::name_for_type()
+            && self.vim.message.take().is_some()
+        {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn vim_input_ignored(
+        &self,
+        editor: &Entity<Editor>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.deleted(cx) {
+            return;
+        }
+        let context = editor.update(cx, |editor, cx| editor.key_context(window, cx));
+        if matches!(
+            context.get("vim_mode").map(AsRef::as_ref),
+            None | Some("insert" | "replace")
+        ) {
+            self.refuse_deleted_edit(cx);
+        }
+    }
+
+    pub(super) const fn clear_vim_edit_operator(&mut self) {
+        self.vim.edit_operator_pending = false;
     }
 
     /// The search `/` or `?` opened, while its field has the focus.
@@ -228,6 +341,7 @@ impl FileTab {
             return;
         }
         self.end_vim_search();
+        self.clear_vim_edit_operator();
         self.clear_vim_message();
         if let Some(field) = self.vim.command.take()
             && field.focus_handle(cx).is_focused(window)
@@ -315,7 +429,9 @@ impl FileTab {
         };
         let matches = find(&buffer.read(cx).text(), query);
         let index = next_match(&matches, from, backwards);
-        self.vim.not_found = index.is_none().then(|| query.to_owned());
+        self.vim.message = index
+            .is_none()
+            .then(|| VimMessage::PatternNotFound(query.to_owned()));
         let shown = self.query(cx).as_deref() == Some(query);
         if let Some(search) = self.search.as_mut().filter(|_| shown) {
             search.matches = matches;
@@ -323,8 +439,8 @@ impl FileTab {
             self.show_matches(window, cx);
         } else if let Some(index) = index {
             self.move_caret(matches[index].start, window, cx);
-            cx.notify();
         }
+        cx.notify();
     }
 
     /// The offset of the caret, once the text is read.
@@ -368,7 +484,9 @@ impl FileTab {
             Command::Nothing => {}
             Command::Close => window.dispatch_action(crate::CloseFile.boxed_clone(), cx),
             Command::Line(line) => self.go_to_row(line.saturating_sub(1), window, cx),
-            Command::Unknown => self.vim.unknown = Some(line.trim().to_owned()),
+            Command::Unknown => {
+                self.vim.message = Some(VimMessage::UnknownCommand(line.trim().to_owned()));
+            }
         }
         cx.notify();
     }
@@ -383,8 +501,7 @@ impl FileTab {
 
     /// Hides what the last command line said, once the person goes on in the file.
     pub(super) fn clear_vim_message(&mut self) {
-        self.vim.unknown = None;
-        self.vim.not_found = None;
+        self.vim.message = None;
     }
 
     /// The command line under the file while it is open, or what the last one said.
@@ -411,17 +528,15 @@ impl FileTab {
                     .into_any_element(),
             );
         }
-        if let Some(line) = &self.vim.unknown {
-            return Some(vim_message(
-                "file-vim-not-a-command",
-                format!("{NOT_AN_EDITOR_COMMAND}: {line}"),
-            ));
-        }
-        let query = self.vim.not_found.as_ref()?;
-        Some(vim_message(
-            "file-vim-search-not-found",
-            format!("{PATTERN_NOT_FOUND}: {query}"),
-        ))
+        let (selector, prefix, text) = match self.vim.message.as_ref()? {
+            VimMessage::UnknownCommand(line) => {
+                ("file-vim-not-a-command", NOT_AN_EDITOR_COMMAND, line)
+            }
+            VimMessage::PatternNotFound(query) => {
+                ("file-vim-search-not-found", PATTERN_NOT_FOUND, query)
+            }
+        };
+        Some(vim_message(selector, format!("{prefix}: {text}")))
     }
 }
 

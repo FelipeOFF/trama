@@ -307,6 +307,7 @@ enum Content {
         markdown: bool,
         _events: Subscription,
         _document: Subscription,
+        _vim_edits: Subscription,
     },
     Image(Arc<RenderImage>),
     /// A message of §6.7 instead of the file.
@@ -355,7 +356,7 @@ pub struct FileTab {
     failed: bool,
     focus: FocusHandle,
     load_task: Option<Task<()>>,
-    /// Watches the Vim commands typed in the tab, to refuse their edits in a deleted file (L160).
+    /// Observes resolved keys in the file editor to dismiss Vim's messages.
     _keystrokes: Option<Subscription>,
     image_limit: u64,
 }
@@ -392,7 +393,7 @@ impl FileTab {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut tab = Self {
-            _keystrokes: Some(Self::observe_vim_edits(cx)),
+            _keystrokes: Some(cx.observe_keystrokes(Self::vim_keystroke)),
             ..Self::empty(file, options, cx)
         };
         cx.observe_global_in::<crate::vim_mode::VimMode>(window, Self::vim_mode_changed)
@@ -795,10 +796,13 @@ impl FileTab {
         let events = cx.subscribe_in(
             &editor,
             window,
-            |this, _, event: &EditorEvent, window, cx| match event {
-                EditorEvent::InputIgnored { .. } | EditorEvent::InputHandled { .. } => {
+            |this, editor, event: &EditorEvent, window, cx| match event {
+                EditorEvent::InputHandled { .. } => {
                     this.refuse_deleted_edit(cx);
                 }
+                EditorEvent::InputIgnored { .. } => this.vim_input_ignored(editor, window, cx),
+                EditorEvent::TransactionBegun { .. } => this.vim_edit_transaction(cx),
+                EditorEvent::Blurred => this.clear_vim_edit_operator(),
                 EditorEvent::BufferEdited => this.refresh_search_matches(window, cx),
                 EditorEvent::Edited { .. } | EditorEvent::SelectionsChanged { .. } => {
                     this.clear_vim_message();
@@ -809,6 +813,7 @@ impl FileTab {
             },
         );
         let observed = cx.observe(&document, |_, _, cx| cx.notify());
+        let vim_edits = Self::capture_vim_edits(&editor, cx);
         Content::Text {
             editor,
             buffer,
@@ -816,6 +821,7 @@ impl FileTab {
             markdown,
             _events: events,
             _document: observed,
+            _vim_edits: vim_edits,
         }
     }
 
