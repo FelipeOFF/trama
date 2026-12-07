@@ -232,6 +232,18 @@ fn a_change_never_replaces_an_entry_nor_reaches_version_control() {
 }
 
 #[test]
+fn rename_refuses_an_existing_hard_link_as_its_destination() {
+    let (_dir, checkout) = checkout();
+    let from = Path::new("README.md");
+    let to = Path::new("other.md");
+    fs::hard_link(checkout.root.join(from), checkout.root.join(to)).unwrap();
+
+    assert!(checkout.rename(from, to).is_err());
+    assert!(checkout.root.join(from).is_file());
+    assert!(checkout.root.join(to).is_file());
+}
+
+#[test]
 fn a_link_is_deleted_without_its_target() {
     let (dir, checkout) = checkout();
     let outside = tempfile::tempdir().unwrap();

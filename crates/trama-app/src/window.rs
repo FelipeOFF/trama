@@ -185,7 +185,9 @@ impl TramaWindow {
                 ),
                 ProjectPanelEvent::Renamed { root, from, to } => {
                     for (pane, _) in this.file_panes.values() {
-                        pane.update(cx, |pane, cx| pane.entry_renamed(root, from, to, cx));
+                        pane.update(cx, |pane, cx| {
+                            pane.entry_renamed(root, from, to, window, cx);
+                        });
                     }
                 }
                 ProjectPanelEvent::Deleted { root, path } => {

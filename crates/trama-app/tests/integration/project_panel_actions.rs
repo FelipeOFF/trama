@@ -23,7 +23,7 @@ use trama_app::{
     UnfoldDirectory,
 };
 
-use crate::common::{Env, answer, bounds, open_thread, shows, until};
+use crate::common::{Env, answer, bounds, loaded, open_thread, shows, until};
 use crate::file_pane::{
     active, active_path, choose, click, open_in_tree, open_tree, tab_message, tabs, write,
 };
@@ -378,11 +378,12 @@ fn rename_with_f2_moves_the_file_and_its_open_tab(cx: &mut TestAppContext) {
             path: "notes.txt".into()
         })
     );
-    cx.simulate_input("other");
+    cx.simulate_input("other.txt");
     press(cx, "enter");
-    until(cx, |cx| {
-        error(&window, cx).as_deref() == Some("“other.txt” already exists.")
-    });
+    assert_eq!(
+        error(&window, cx).as_deref(),
+        Some("“other.txt” already exists.")
+    );
     cx.simulate_keystrokes("cmd-a backspace");
     cx.simulate_input("sub/x.txt");
     press(cx, "enter");
@@ -390,7 +391,8 @@ fn rename_with_f2_moves_the_file_and_its_open_tab(cx: &mut TestAppContext) {
         error(&window, cx).as_deref() == Some("Enter a filename, not a path.")
     });
 
-    cx.simulate_keystrokes("cmd-a backspace");
+    press(cx, "escape");
+    press(cx, "f2");
     cx.simulate_input("journal.md");
     press(cx, "enter");
 
@@ -401,6 +403,9 @@ fn rename_with_f2_moves_the_file_and_its_open_tab(cx: &mut TestAppContext) {
     assert_eq!(tab.read_with(cx, |tab, _| tab.title()), "journal.md");
     assert!(!tab.read_with(cx, FileTab::deleted));
     assert_eq!(selected(&window, cx).as_deref(), Some("journal.md"));
+    until(cx, |cx| {
+        tab.read_with(cx, FileTab::language_name).as_deref() == Some("Markdown")
+    });
 
     let focus = tab.read_with(cx, gpui::Focusable::focus_handle);
     cx.update(|window, cx| window.focus(&focus, cx));
@@ -409,6 +414,82 @@ fn rename_with_f2_moves_the_file_and_its_open_tab(cx: &mut TestAppContext) {
         fs::read_to_string(env.project().join("journal.md")).unwrap() == "still kept\n"
     });
     assert!(!env.project().join("notes.txt").exists());
+}
+
+#[gpui::test]
+fn an_edit_during_rename_is_saved_at_the_new_path(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let root = env.project();
+    write(&root, "before.txt", "text\n");
+    let (window, cx) = open_tree(&env, cx);
+    open_in_tree(&window, cx, "before.txt");
+    let tab = active(&window, cx).unwrap();
+    let editor = tab.read_with(cx, |tab, _| tab.editor().unwrap().clone());
+    select(&window, cx, "before.txt");
+    press(cx, "f2");
+    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_input("after.txt");
+
+    let held = trama_tools::reserve(&root, &root, &trama_tools::CancellationToken::new()).unwrap();
+    press(cx, "enter");
+    assert!(root.join("before.txt").exists());
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| editor.handle_input("pending ", window, cx));
+    });
+    drop(held);
+
+    until(cx, |_| {
+        fs::read_to_string(root.join("after.txt")).is_ok_and(|text| text == "pending text\n")
+    });
+    assert!(!root.join("before.txt").exists());
+    assert_eq!(
+        tab.read_with(cx, FileTab::text).as_deref(),
+        Some("pending text\n")
+    );
+}
+
+#[gpui::test]
+fn delete_confirmation_stays_with_the_checkout_it_named(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let first = env.project();
+    let second = first.with_file_name("other-project");
+    write(&first, "same.txt", "first\n");
+    write(&second, "same.txt", "second\n");
+    env.server.reply(answer("First."));
+    let first_thread = env.answered("Open the first project");
+    env.server.reply(answer("Second."));
+    let handle = env.start_in(second.clone(), "Open the other project");
+    let second_thread = handle.thread();
+    env.finish(handle);
+    let (window, cx) = env.open(cx);
+    until(cx, |cx| loaded(&window, cx));
+    open_thread(&window, first_thread, cx);
+    cx.dispatch_action(trama_app::ToggleProjectPanel);
+    until(cx, |cx| {
+        labels(&window, cx).contains(&"same.txt".to_owned())
+    });
+
+    select(&window, cx, "same.txt");
+    press(cx, "delete");
+    assert!(cx.pending_prompt().is_some());
+    open_thread(&window, second_thread, cx);
+    until(cx, |cx| {
+        panel(&window, cx).read_with(cx, |panel, _| {
+            panel.root().is_some_and(|root| {
+                fs::read_to_string(root.join("same.txt")).is_ok_and(|text| text == "second\n")
+            })
+        })
+    });
+    cx.simulate_prompt_answer("Delete");
+    until(cx, |_| {
+        !first.join("same.txt").exists() || !second.join("same.txt").exists()
+    });
+
+    assert!(!first.join("same.txt").exists());
+    assert_eq!(
+        fs::read_to_string(second.join("same.txt")).unwrap(),
+        "second\n"
+    );
 }
 
 #[gpui::test]
@@ -544,6 +625,12 @@ fn unfold_shows_each_folder_of_a_folded_row_and_fold_joins_them_again(cx: &mut T
         cx.executor().advance_clock(REFRESH_INTERVAL);
         labels(&window, cx).contains(&".omc".to_owned())
     });
+    assert_eq!(
+        labels(&window, cx),
+        [".omc", "state", "run.json", ".trama", "z.txt"]
+    );
+    press(cx, "cmd-alt-w");
+    assert_eq!(labels(&window, cx), [".omc", ".trama", "z.txt"]);
     select(&window, cx, ".omc");
     cx.dispatch_action(FoldDirectory);
     until(cx, |cx| {

@@ -12,8 +12,9 @@
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io;
-use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path, PathBuf};
+
+use trama_tools::path::Resolved;
 
 /// What the person names: a file or a folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -270,7 +271,7 @@ impl Checkout {
         &self,
         path: &Path,
         operation: Operation,
-        change: impl FnOnce(&Path) -> io::Result<()>,
+        change: impl FnOnce(&Resolved, &Path) -> io::Result<()>,
     ) -> Result<(), EntryError> {
         let failed = |error: String| {
             tracing::warn!(%error, path = %path.display(), "the project entry was not changed");
@@ -286,12 +287,12 @@ impl Checkout {
             &trama_tools::CancellationToken::new(),
         )
         .map_err(failed)?;
-        let entry = self.entry(path).map_err(failed)?;
-        change(&entry).map_err(|error| failed(error.to_string()))
+        let (resolved, entry) = self.entry(path).map_err(failed)?;
+        change(&resolved, &entry).map_err(|error| failed(error.to_string()))
     }
 
     /// The entry's absolute path, with its folder resolved and checked.
-    fn entry(&self, path: &Path) -> Result<PathBuf, String> {
+    fn entry(&self, path: &Path) -> Result<(Resolved, PathBuf), String> {
         let name = path
             .file_name()
             .filter(|_| {
@@ -303,7 +304,8 @@ impl Checkout {
         let probe = folder.join(PROBE);
         let resolved = trama_tools::path::writable_path(&self.root, &probe)?;
         let real_folder = resolved.real.parent().unwrap_or(&resolved.root);
-        Ok(real_folder.join(name))
+        let entry = real_folder.join(name);
+        Ok((resolved, entry))
     }
 
     /// Creates the empty file or the folder, with the folders between.
@@ -312,7 +314,7 @@ impl Checkout {
             EntryKind::File => Operation::CreateFile,
             EntryKind::Folder => Operation::CreateFolder,
         };
-        self.change(path, operation, |entry| {
+        self.change(path, operation, |_, entry| {
             if let Some(parent) = entry.parent() {
                 fs::create_dir_all(parent)?;
             }
@@ -329,27 +331,15 @@ impl Checkout {
 
     /// Renames the entry at `from` to `to`, in the same folder, never over another entry.
     pub fn rename(&self, from: &Path, to: &Path) -> Result<(), EntryError> {
-        let target = self.entry(to).map_err(|error| {
-            tracing::warn!(%error, path = %to.display(), "the project entry was not renamed");
-            EntryError::WriteFailed {
-                operation: Operation::Rename,
-                path: shown(from),
-            }
-        })?;
-        self.change(from, Operation::Rename, |entry| {
-            if let Ok(existing) = fs::symlink_metadata(&target) {
-                let source = fs::symlink_metadata(entry)?;
-                if (existing.dev(), existing.ino()) != (source.dev(), source.ino()) {
-                    return Err(io::Error::from(io::ErrorKind::AlreadyExists));
-                }
-            }
-            fs::rename(entry, &target)
+        self.change(from, Operation::Rename, |source, entry| {
+            let (destination, target) = self.entry(to).map_err(io::Error::other)?;
+            source.rename(entry, &destination, &target)
         })
     }
 
     /// Deletes the file, or the folder with everything in it, for good.
     pub fn delete(&self, path: &Path) -> Result<(), EntryError> {
-        self.change(path, Operation::Delete, |entry| {
+        self.change(path, Operation::Delete, |_, entry| {
             if fs::symlink_metadata(entry)?.is_dir() {
                 fs::remove_dir_all(entry)
             } else {

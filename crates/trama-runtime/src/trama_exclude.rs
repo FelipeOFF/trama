@@ -77,12 +77,16 @@ fn apply(exclude: &Path, enabled: bool) -> io::Result<()> {
     std::fs::write(exclude, wanted)
 }
 
-/// The text without the Trama's comment and the line after it.
+/// Removes only the intact pair written by Trama.
 fn without_mark(text: &str) -> String {
     let mut kept = String::with_capacity(text.len());
-    let mut lines = text.split_inclusive('\n');
+    let mut lines = text.split_inclusive('\n').peekable();
     while let Some(line) = lines.next() {
-        if line.trim_end() == MARK {
+        if line.trim_end_matches(['\r', '\n']) == MARK
+            && lines
+                .peek()
+                .is_some_and(|next| next.trim_end_matches(['\r', '\n']) == LINE)
+        {
             lines.next();
         } else {
             kept.push_str(line);

@@ -14,6 +14,7 @@ use gpui::{ClipboardItem, Entity, Focusable as _, PromptLevel, Subscription};
 use ui::{ContextMenu, ContextMenuEntry, DocumentationSide, prelude::*};
 
 use super::{OpenFile, ProjectPanel, ProjectPanelEvent};
+use crate::file_document::PausedDocuments;
 use crate::project_entry::{self, Checkout, EntryError, EntryKind};
 use crate::project_tree::RowKind;
 use crate::{
@@ -114,22 +115,21 @@ impl ProjectPanel {
         F: FnOnce(&Checkout) -> Result<T, EntryError> + Send + 'static,
     {
         let (root, thread) = self.checkout(cx)?;
-        let ran = match thread {
-            Some((host, thread)) => {
-                let runtime = host.runtime().clone();
-                host.spawn(async move {
-                    let workspace = runtime.thread_workspace_root(thread).await.ok().flatten();
-                    let checkout = Checkout { root, workspace };
-                    tokio::task::spawn_blocking(move || change(&checkout)).await
-                })
-            }
-            None => return None,
-        };
+        let (host, thread) = thread?;
         Some(async move {
-            match ran.await {
-                Ok(Ok(result)) => result,
-                _ => Err(EntryError::WorktreeUnavailable),
-            }
+            let runtime = host.runtime().clone();
+            host.spawn(async move {
+                let workspace = runtime
+                    .thread_workspace_root(thread)
+                    .await
+                    .map_err(|_| EntryError::WorktreeUnavailable)?;
+                let checkout = Checkout { root, workspace };
+                tokio::task::spawn_blocking(move || change(&checkout))
+                    .await
+                    .map_err(|_| EntryError::WorktreeUnavailable)?
+            })
+            .await
+            .map_err(|_| EntryError::WorktreeUnavailable)?
         })
     }
 
@@ -175,8 +175,7 @@ impl ProjectPanel {
         self.start_edit(Editing::New { parent, kind }, "", window, cx);
     }
 
-    /// Rename (F2): the field takes the place of the selected file's name, with the name
-    /// selected up to its extension.
+    /// Rename (F2): the field selects the entire filename.
     pub fn start_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.selected_index() else {
             return;
@@ -189,7 +188,6 @@ impl ProjectPanel {
         let name = row.label.clone();
         self.start_edit(Editing::Rename { path }, &name, window, cx);
         if let Some(edit) = &self.edit {
-            let stem = name.rfind('.').filter(|&dot| dot > 0).unwrap_or(name.len());
             edit.editor.update(cx, |editor, cx| {
                 editor.change_selections(
                     editor::SelectionEffects::default(),
@@ -197,7 +195,7 @@ impl ProjectPanel {
                     cx,
                     |selections| {
                         selections.select_ranges([
-                            editor::MultiBufferOffset(0)..editor::MultiBufferOffset(stem)
+                            editor::MultiBufferOffset(0)..editor::MultiBufferOffset(name.len())
                         ]);
                     },
                 );
@@ -292,17 +290,20 @@ impl ProjectPanel {
         };
         let created = path.clone();
         let change = self.run_change(cx, move |checkout| checkout.create(&created, kind));
-        self.finish_change(change, window, cx, move |this, window, cx| {
-            this.reveal_created(&path, window, cx);
-            if kind == EntryKind::File
-                && let Some(root) = this.root()
-            {
-                cx.emit(ProjectPanelEvent::Open(OpenFile {
-                    root: root.to_path_buf(),
-                    path,
-                }));
-            }
-        });
+        self.finish_change(
+            change,
+            PausedDocuments::default(),
+            window,
+            cx,
+            move |this, active, _, cx| {
+                if active {
+                    this.reveal_created(&path, cx);
+                    if kind == EntryKind::File {
+                        cx.emit(ProjectPanelEvent::Open(OpenFile { root, path }));
+                    }
+                }
+            },
+        );
     }
 
     fn confirm_rename(
@@ -323,15 +324,21 @@ impl ProjectPanel {
         let (source, target) = (from.to_path_buf(), to.clone());
         let change = self.run_change(cx, move |checkout| checkout.rename(&source, &target));
         let from = from.to_path_buf();
-        self.finish_change(change, window, cx, move |this, window, cx| {
-            this.moved(&from, &to);
-            this.reveal_created(&to, window, cx);
-            cx.emit(ProjectPanelEvent::Renamed {
-                root: root.clone(),
-                from,
-                to,
-            });
-        });
+        let paused = PausedDocuments::under(&root, &from, cx);
+        self.finish_change(
+            change,
+            paused,
+            window,
+            cx,
+            move |this, active, paused, cx| {
+                paused.rename(&from, &to, cx);
+                if active {
+                    this.moved(&from, &to);
+                    this.reveal_created(&to, cx);
+                }
+                cx.emit(ProjectPanelEvent::Renamed { root, from, to });
+            },
+        );
     }
 
     /// Waits for the change; once it is on the disk, the field goes and `done` follows; a refusal
@@ -339,34 +346,45 @@ impl ProjectPanel {
     fn finish_change(
         &mut self,
         change: Option<impl Future<Output = Result<(), EntryError>> + 'static>,
+        mut paused: PausedDocuments,
         window: &Window,
         cx: &mut Context<Self>,
-        done: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        done: impl FnOnce(&mut Self, bool, &PausedDocuments, &mut Context<Self>) + 'static,
     ) {
-        let Some(change) = change else {
+        let (Some(change), Some(edit)) = (change, &mut self.edit) else {
+            paused.resume(cx);
             return self.refuse(&EntryError::WorktreeUnavailable, cx);
         };
-        if let Some(edit) = &mut self.edit {
-            edit.processing = true;
-        }
+        edit.processing = true;
+        let field = edit.editor.clone();
+        let store = self.store.clone();
         cx.spawn_in(window, async move |this, cx| {
+            paused.wait().await;
             let result = change.await;
             this.update_in(cx, |this, window, cx| {
-                if let Some(edit) = &mut this.edit {
+                let active = this.store == store
+                    && this.edit.as_ref().is_some_and(|edit| edit.editor == field);
+                if active && let Some(edit) = &mut this.edit {
                     edit.processing = false;
                 }
                 match result {
                     Ok(()) => {
-                        this.edit = None;
-                        window.focus(&this.focus, cx);
-                        done(this, window, cx);
+                        if active {
+                            this.edit = None;
+                            if field.focus_handle(cx).is_focused(window) {
+                                window.focus(&this.focus, cx);
+                            }
+                        }
+                        done(this, active, &paused, cx);
                         this.read_disk(cx);
                     }
-                    Err(error) => this.refuse(&error, cx),
+                    Err(error) if active => this.refuse(&error, cx),
+                    Err(_) => {}
                 }
                 cx.notify();
             })
             .ok();
+            gpui::AsyncApp::update(cx, |cx| paused.resume(cx));
         })
         .detach();
     }
@@ -387,7 +405,7 @@ impl ProjectPanel {
     }
 
     /// Selects the entry just made or renamed, with the folders above it open.
-    fn reveal_created(&mut self, path: &Path, _: &mut Window, cx: &mut Context<Self>) {
+    fn reveal_created(&mut self, path: &Path, cx: &mut Context<Self>) {
         if let Some(tree) = &mut self.tree {
             let mut folder = path.parent();
             while let Some(dir) = folder {
@@ -425,8 +443,16 @@ impl ProjectPanel {
         {
             return;
         }
-        let name = row
-            .path
+        let path = row.path;
+        let Some(root) = self.root().map(Path::to_path_buf) else {
+            return;
+        };
+        let store = self.store.clone();
+        let delete = path.clone();
+        let Some(change) = self.run_change(cx, move |checkout| checkout.delete(&delete)) else {
+            return;
+        };
+        let name = path
             .file_name()
             .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
         let answer = window.prompt(
@@ -437,36 +463,32 @@ impl ProjectPanel {
             cx,
         );
         let after = self.selection_after_removing(index);
-        let path = row.path;
         cx.spawn_in(window, async move |this, cx| {
             if answer.await != Ok(0) {
                 return;
             }
-            let Ok(Some(change)) = this.update(cx, |this, cx| {
-                let deleted = path.clone();
-                this.run_change(cx, move |checkout| checkout.delete(&deleted))
-            }) else {
-                return;
-            };
+            let mut paused =
+                gpui::AsyncApp::update(cx, |cx| PausedDocuments::under(&root, &path, cx));
+            paused.wait().await;
             let result = change.await;
             this.update_in(cx, |this, window, cx| match result {
                 Ok(()) => {
-                    this.selected = after;
-                    window.focus(&this.focus, cx);
-                    if let Some(root) = this.root() {
-                        cx.emit(ProjectPanelEvent::Deleted {
-                            root: root.to_path_buf(),
-                            path,
-                        });
+                    if this.store == store && this.root() == Some(&root) {
+                        if this.selected.as_ref() == Some(&path) {
+                            this.selected = after;
+                            window.focus(&this.focus, cx);
+                        }
+                        this.read_disk(cx);
+                        cx.notify();
                     }
-                    this.read_disk(cx);
-                    cx.notify();
+                    cx.emit(ProjectPanelEvent::Deleted { root, path });
                 }
                 Err(error) => {
                     tracing::warn!(%error, path = %path.display(), "the entry was not deleted");
                 }
             })
             .ok();
+            gpui::AsyncApp::update(cx, |cx| paused.resume(cx));
         })
         .detach();
     }
@@ -535,13 +557,12 @@ impl ProjectPanel {
         }
     }
 
-    /// Collapse All: every folder closes but the root, and the unfolded folders fold again.
+    /// Collapse All closes the folders below the root and keeps their fold settings.
     pub fn collapse_all(&mut self, cx: &mut Context<Self>) {
         let Some(tree) = &mut self.tree else { return };
         tree.view
             .expanded
             .retain(|path| path.as_os_str().is_empty());
-        tree.view.unfolded.clear();
         tree.rebuild_rows();
         self.read_disk(cx);
         cx.notify();
@@ -553,6 +574,9 @@ impl ProjectPanel {
             return;
         };
         let row = self.rows()[index].clone();
+        if !matches!(row.kind, RowKind::Dir { .. }) {
+            return;
+        }
         let Some(tree) = &mut self.tree else { return };
         let first = row.fold_start.as_deref().unwrap_or(&row.path);
         for folder in row
@@ -561,6 +585,7 @@ impl ProjectPanel {
             .take_while(|path| path.starts_with(first))
         {
             tree.view.unfolded.insert(folder.to_path_buf());
+            tree.view.expanded.insert(folder.to_path_buf());
         }
         tree.rebuild_rows();
         self.read_disk(cx);
@@ -573,9 +598,8 @@ impl ProjectPanel {
             return;
         };
         let Some(tree) = &mut self.tree else { return };
-        tree.view
-            .unfolded
-            .retain(|folder| !folder.starts_with(&selected));
+        tree.view.unfolded.remove(&selected);
+        tree.view.expanded.remove(&selected);
         tree.rebuild_rows();
         if self.selected_index().is_none() {
             self.selected = self

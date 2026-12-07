@@ -344,6 +344,7 @@ pub struct FileTab {
     failed: bool,
     focus: FocusHandle,
     load_task: Option<Task<()>>,
+    image_limit: u64,
 }
 
 impl std::fmt::Debug for FileTab {
@@ -379,6 +380,7 @@ impl FileTab {
     ) -> Self {
         let mut tab = Self::empty(file, options, cx);
         tab.pending_row = row;
+        tab.image_limit = limits.image;
         if let Some(root) = tab.file.root() {
             let disk = FileDisk {
                 root: root.to_path_buf(),
@@ -410,6 +412,7 @@ impl FileTab {
             failed: false,
             focus: cx.focus_handle(),
             load_task: None,
+            image_limit: SizeLimits::default().image,
         }
     }
 
@@ -425,15 +428,42 @@ impl FileTab {
 
     /// The tab's file moved to `path` in the same checkout (#203): the tab shows its new name, and
     /// its text follows the file.
-    pub(crate) fn move_to(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    pub(crate) fn move_to(&mut self, path: PathBuf, window: &Window, cx: &mut Context<Self>) {
         if let Some(disk) = &mut self.disk {
             disk.path.clone_from(&path);
         }
-        if let Content::Text { document, .. } = &self.content {
-            document.update(cx, |document, cx| document.move_to(&path, cx));
-        }
         self.file.path = path;
+        if let Content::Text { document, .. } = &self.content {
+            document.update(cx, |document, cx| document.move_to(&self.file.path, cx));
+            self.refresh_language(window, cx);
+        } else if self.is_loading()
+            && let Some(disk) = self.disk.clone()
+        {
+            self.load(disk, self.image_limit, window, cx);
+        }
         cx.notify();
+    }
+
+    fn refresh_language(&mut self, window: &Window, cx: &Context<Self>) {
+        let registry = crate::languages::registry(cx);
+        let language = crate::languages::for_path(&registry, &self.file.path);
+        self.load_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let language = language.await;
+            this.update_in(cx, |this, window, cx| {
+                if let Content::Text {
+                    buffer, markdown, ..
+                } = &mut this.content
+                {
+                    *markdown = language
+                        .as_ref()
+                        .is_some_and(|lang| lang.name().as_ref() == "Markdown");
+                    buffer.update(cx, |buffer, cx| buffer.set_language(language, cx));
+                    this.restyle(window, cx);
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
     }
 
     /// The tab's file was deleted from the Project panel: the tab reads the disk again and shows

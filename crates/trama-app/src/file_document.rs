@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 
 use gpui::{App, AppContext as _, Context, Entity, Global, Task, WeakEntity};
 use language::Buffer;
+use tokio::sync::oneshot;
 
 use crate::file_disk::{DiskText, FileDisk, FileProblem, Saved, normalized};
 use crate::line_merge;
@@ -30,6 +31,73 @@ use crate::line_merge;
 struct Documents(HashMap<PathBuf, WeakEntity<FileDocument>>);
 
 impl Global for Documents {}
+
+/// An entry mutation waits for the affected documents' current I/O. The buffers can still be
+/// edited while the tree works, and they save against the resulting path after it finishes.
+#[derive(Default)]
+pub(crate) struct PausedDocuments {
+    documents: Vec<Entity<FileDocument>>,
+    idle: Vec<oneshot::Receiver<()>>,
+}
+
+impl PausedDocuments {
+    pub(crate) fn under(root: &Path, path: &Path, cx: &mut App) -> Self {
+        let documents: Vec<_> = cx
+            .default_global::<Documents>()
+            .0
+            .values()
+            .filter_map(WeakEntity::upgrade)
+            .collect();
+        let mut paused = Self::default();
+        for document in documents {
+            let disk = &document.read(cx).disk;
+            if disk.path.starts_with(path) && crate::project_panel::same_folder(&disk.root, root) {
+                document.update(cx, |document, _| {
+                    document.pauses += 1;
+                    if document.pending.is_some() {
+                        let (sender, receiver) = oneshot::channel();
+                        document.idle.push(sender);
+                        paused.idle.push(receiver);
+                    }
+                });
+                paused.documents.push(document);
+            }
+        }
+        paused
+    }
+
+    pub(crate) async fn wait(&mut self) {
+        for idle in self.idle.drain(..) {
+            idle.await.ok();
+        }
+    }
+
+    pub(crate) fn rename(&self, from: &Path, to: &Path, cx: &mut App) {
+        for document in &self.documents {
+            document.update(cx, |document, cx| {
+                if let Ok(rest) = document.disk.path.strip_prefix(from) {
+                    document.move_to(&to.join(rest), cx);
+                }
+            });
+        }
+    }
+
+    pub(crate) fn resume(self, cx: &mut App) {
+        for document in self.documents {
+            document.update(cx, |document, cx| {
+                document.pauses -= 1;
+                if document.pauses == 0 {
+                    if let Some(pending) = &mut document.pending {
+                        pending.check = true;
+                        pending.save = true;
+                    } else {
+                        document.start_check(true, cx);
+                    }
+                }
+            });
+        }
+    }
+}
 
 /// The person's lines that the disk's replaced, for "Restore my edit".
 #[derive(Debug, Clone)]
@@ -60,6 +128,8 @@ pub struct FileDocument {
     refused: bool,
     save_failed: bool,
     pending: Option<Pending>,
+    pauses: usize,
+    idle: Vec<oneshot::Sender<()>>,
     watcher: Option<(notify::RecommendedWatcher, Task<()>)>,
     _edits: gpui::Subscription,
 }
@@ -129,6 +199,8 @@ impl FileDocument {
             refused: false,
             save_failed: false,
             pending: None,
+            pauses: 0,
+            idle: Vec::new(),
             watcher: watched,
             _edits: edits,
         }
@@ -207,6 +279,9 @@ impl FileDocument {
 
     /// Reads the disk after the watcher fired, once a save is done.
     fn check(&mut self, cx: &Context<Self>) {
+        if self.pauses != 0 {
+            return;
+        }
         if let Some(pending) = &mut self.pending {
             pending.check = true;
         } else {
@@ -234,7 +309,7 @@ impl FileDocument {
 
     /// The person's text goes to the disk, unless it already is there.
     fn save(&mut self, cx: &mut Context<Self>) {
-        if !self.writable() {
+        if self.pauses != 0 || !self.writable() {
             return;
         }
         if let Some(pending) = &mut self.pending {
@@ -272,6 +347,12 @@ impl FileDocument {
     /// After a save or a read: the one that waited runs.
     fn settle(&mut self, save_again: bool, cx: &mut Context<Self>) {
         let pending = self.pending.take().unwrap_or_default();
+        for idle in self.idle.drain(..) {
+            idle.send(()).ok();
+        }
+        if self.pauses != 0 {
+            return;
+        }
         if pending.check {
             self.start_check(pending.save, cx);
         } else if pending.save || save_again {

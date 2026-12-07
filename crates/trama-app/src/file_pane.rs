@@ -328,7 +328,14 @@ impl FilePane {
 
     /// The entry at `from` was renamed to `to` in the Project panel (#203): its tabs follow it,
     /// with the new name, and the pane keeps them.
-    pub fn entry_renamed(&mut self, root: &Path, from: &Path, to: &Path, cx: &mut Context<Self>) {
+    pub fn entry_renamed(
+        &mut self,
+        root: &Path,
+        from: &Path,
+        to: &Path,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let tabs = self.tabs_under(root, from, cx);
         if tabs.is_empty() {
             return;
@@ -340,7 +347,7 @@ impl FilePane {
                     .path
                     .strip_prefix(from)
                     .map_or_else(|_| to.to_path_buf(), |rest| to.join(rest));
-                tab.move_to(moved, cx);
+                tab.move_to(moved, window, cx);
             });
         }
         cx.emit(FilePaneEvent::Changed);
