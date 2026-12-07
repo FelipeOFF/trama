@@ -558,6 +558,74 @@ pub fn is_list_item(line: &str) -> bool {
     marker.is_some_and(|after| after.is_empty() || after.starts_with([' ', '\t']))
 }
 
+/// What ↩ does on a line of a Markdown list or quote (#202), as the reference's
+/// `insert_newline`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Continuation {
+    /// Not a list item nor a quote: a plain new line.
+    None,
+    /// The new line starts with this: the indentation and the next marker, or the quote.
+    Prefix(String),
+    /// An empty item: its marker goes, and the list ends.
+    End {
+        /// The bytes of the line, from its start, that the marker took.
+        marker: usize,
+    },
+}
+
+/// The continuation of the whole line.
+///
+/// After the indentation, a `-`, `+` or `*` repeats, a number with a `.` goes up by one, and a
+/// task box (`[ ]`, `[x]`) starts again unchecked; without a list marker, a line of a quote
+/// continues the quote.
+pub fn list_continuation(line: &str) -> Continuation {
+    let indent = &line[..line.len() - line.trim_start_matches([' ', '\t']).len()];
+    let rest = &line[indent.len()..];
+    let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let (marker, after) = if let Some(after) = rest.strip_prefix(['-', '+', '*']) {
+        (rest[..1].to_owned(), after)
+    } else if let Some(after) = (digits > 0)
+        .then(|| rest[digits..].strip_prefix('.'))
+        .flatten()
+    {
+        let number: u64 = rest[..digits].parse().unwrap_or(0);
+        (format!("{}.", number.saturating_add(1)), after)
+    } else {
+        return quote_continuation(line, indent.len());
+    };
+    let Some(after) = after.strip_prefix(' ') else {
+        return if after.is_empty() {
+            Continuation::End { marker: line.len() }
+        } else {
+            quote_continuation(line, indent.len())
+        };
+    };
+    let task = ["[ ] ", "[x] ", "[X] "]
+        .iter()
+        .find_map(|task| after.strip_prefix(task));
+    let content = task.unwrap_or(after);
+    if content.trim().is_empty() {
+        return Continuation::End { marker: line.len() };
+    }
+    let task = if task.is_some() { "[ ] " } else { "" };
+    Continuation::Prefix(format!("{indent}{marker} {task}"))
+}
+
+/// A line of a quote continues with its `>`s.
+fn quote_continuation(line: &str, indent: usize) -> Continuation {
+    let mut at = indent;
+    while let Some(rest) = line[at..].strip_prefix('>') {
+        at = line.len() - rest.trim_start_matches(' ').len();
+    }
+    if at == indent {
+        Continuation::None
+    } else if line[at..].trim().is_empty() {
+        Continuation::End { marker: line.len() }
+    } else {
+        Continuation::Prefix(line[..at].to_owned())
+    }
+}
+
 pub fn preview(text: &str, caret: usize) -> Preview {
     preview_outside(text, caret, &[])
 }

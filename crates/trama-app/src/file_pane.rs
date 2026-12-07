@@ -18,7 +18,7 @@ use gpui::{
     Action as _, App, Context, DragMoveEvent, Entity, EventEmitter, FocusHandle, Focusable,
     MouseButton, Subscription, WeakEntity, Window,
 };
-use ui::{ContextMenu, PopoverMenu, Tooltip, prelude::*, right_click_menu};
+use ui::{ContextMenu, Divider, PopoverMenu, Tooltip, prelude::*, right_click_menu};
 
 use crate::file_tab::{DisplayOptions, FileRef, FileTab, SizeLimits};
 use crate::pane_layout::{Axis, Direction, Node};
@@ -734,6 +734,7 @@ impl FilePane {
         let tab = entry.tabs[index].read(cx);
         let title: SharedString = tab.title().into();
         let path = tab.file().path.display().to_string();
+        let deleted = tab.deleted(cx);
         let active = index == entry.active;
         let focused = active && leaf == self.active;
         let pane = cx.entity().downgrade();
@@ -776,7 +777,14 @@ impl FilePane {
                         Color::Muted
                     }))
                     .when(focused, |this| {
-                        this.child(div().debug_selector(move || format!("file-tab-{path}-active")))
+                        this.child(div().debug_selector({
+                            let path = path.clone();
+                            move || format!("file-tab-{path}-active")
+                        }))
+                    })
+                    .when(deleted, |this| {
+                        let path = SharedString::from(path.clone());
+                        this.tooltip(Tooltip::element(move |_, _| deleted_tooltip(path.clone())))
                     })
                     .child(
                         div()
@@ -1297,4 +1305,20 @@ impl Render for FilePane {
             .bg(color(style::CONTENT_BACKGROUND))
             .child(body)
     }
+}
+
+/// The tooltip of the tab of a file deleted on the disk, as the reference's: the path, a divider
+/// and that it shows the last contents (L160).
+fn deleted_tooltip(path: SharedString) -> AnyElement {
+    v_flex()
+        .debug_selector(|| "file-tab-deleted-tooltip".to_owned())
+        .gap_1()
+        .child(Label::new(path))
+        .child(Divider::horizontal())
+        .child(
+            Label::new(crate::file_tab::FILE_DELETED)
+                .size(LabelSize::Small)
+                .color(Color::Muted),
+        )
+        .into_any_element()
 }

@@ -9,9 +9,10 @@
 //!   of the person not saved yet is joined with the disk's line by line ([`line_merge`]), with the
 //!   version the editor loaded as the base; where both changed the same lines, the disk's stays,
 //!   and "Restore my edit" puts the person's back.
-//! - **Gone and read-only.** A file deleted on the disk shows the reference's "no longer
-//!   available" state until it comes back; one the person cannot write, or that the edit tools
-//!   would not write, stays read-only.
+//! - **Deleted and read-only (L160, L161).** A file deleted on the disk, or replaced by a folder,
+//!   keeps its last contents, as the reference's; an edit there is refused, and a file that comes
+//!   back on the path takes its place. One the person cannot write, or that the edit tools would
+//!   not write, stays read-only.
 //!
 //! [`line_merge`]: crate::line_merge
 
@@ -56,6 +57,9 @@ pub struct FileDocument {
     writable: bool,
     problem: Option<FileProblem>,
     overlap: Option<Overlap>,
+    /// The text the tab keeps once the file is deleted, and whether an edit was refused since.
+    kept: Option<String>,
+    refused: bool,
     save_failed: bool,
     pending: Option<Pending>,
     watcher: Option<(notify::RecommendedWatcher, Task<()>)>,
@@ -124,6 +128,8 @@ impl FileDocument {
             writable: initial.writable,
             problem: None,
             overlap: None,
+            kept: None,
+            refused: false,
             save_failed: false,
             pending: None,
             watcher: watched,
@@ -146,6 +152,20 @@ impl FileDocument {
 
     pub(crate) const fn problem(&self) -> Option<FileProblem> {
         self.problem
+    }
+
+    /// Whether the file was deleted or replaced by a folder: the tab keeps its last contents
+    /// (L160).
+    pub const fn deleted(&self) -> bool {
+        matches!(
+            self.problem,
+            Some(FileProblem::Unavailable | FileProblem::Folder)
+        )
+    }
+
+    /// Whether the person tried to edit the file after it was deleted (L160).
+    pub const fn refused(&self) -> bool {
+        self.refused
     }
 
     pub(crate) const fn save_failed(&self) -> bool {
@@ -187,6 +207,16 @@ impl FileDocument {
 
     /// The person's text goes to the disk, unless it already is there.
     fn save(&mut self, cx: &mut Context<Self>) {
+        if let Some(kept) = &self.kept {
+            // A deleted file keeps its last contents: the edit is taken back (L160).
+            if self.buffer.read(cx).text() != *kept {
+                let kept = kept.clone();
+                replace_text(&self.buffer, &kept, cx);
+                self.refused = true;
+                cx.notify();
+            }
+            return;
+        }
         if !self.writable() {
             return;
         }
@@ -252,12 +282,15 @@ impl FileDocument {
             Ok(disk) => disk,
             Err(problem) => {
                 if self.problem.replace(problem) != Some(problem) {
+                    self.kept = self.deleted().then(|| self.buffer.read(cx).text());
                     self.update_capability(cx);
                     cx.notify();
                 }
                 return;
             }
         };
+        self.kept = None;
+        self.refused = false;
         if self.target != disk.real {
             self.watcher = watch(&self.disk.root.join(&self.disk.path), &disk.real, cx);
             self.target.clone_from(&disk.real);
@@ -304,7 +337,8 @@ impl FileDocument {
     }
 
     fn update_capability(&self, cx: &mut Context<Self>) {
-        let capability = if self.writable() {
+        // A deleted file keeps taking keys, so an edit there can be refused with a message.
+        let capability = if self.writable() || (self.writable && self.deleted()) {
             language::Capability::ReadWrite
         } else {
             language::Capability::ReadOnly
@@ -326,6 +360,13 @@ impl FileDocument {
         let restored = overlap.reapply(&now);
         replace_text(&self.buffer, &restored, cx);
         cx.notify();
+    }
+
+    /// Hides the error of a refused edit.
+    pub fn dismiss_refusal(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.refused) {
+            cx.notify();
+        }
     }
 
     /// Hides the notice of the overlap, leaving the disk's lines.

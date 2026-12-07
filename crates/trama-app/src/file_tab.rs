@@ -61,6 +61,12 @@ pub const READ_ONLY: &str = "Read-only";
 pub const OVERLAP_NOTICE: &str = "The disk's changes replaced your edit.";
 pub const RESTORE_MY_EDIT: &str = "Restore my edit";
 const SAVE_FAILED: &str = "Couldn't save the file.";
+/// The tooltip of the tab of a file deleted on the disk, and the refusal of an edit in it, as the
+/// reference's (L160).
+pub const FILE_DELETED: &str = "This file was deleted. Showing its last contents.";
+pub const EDIT_REFUSED: &str = "Couldn't edit this file because it was deleted or replaced.";
+/// The button that closes the error, as the reference's error banner.
+pub const DISMISS_ERROR: &str = "Dismiss Error";
 
 /// The tooltips and labels of the bar, as the reference's.
 pub const GO_TO_FILE: &str = "Go to File";
@@ -144,10 +150,12 @@ mod list_actions {
             IndentListItem,
             /// Removes one indentation level from the list item at the cursor.
             OutdentListItem,
+            /// Inserts a line break, continuing a Markdown list or quote.
+            InsertNewline,
         ]
     );
 }
-pub use list_actions::{IndentListItem, OutdentListItem};
+pub use list_actions::{IndentListItem, InsertNewline, OutdentListItem};
 
 /// What a list item moves by, as the reference's.
 const LIST_INDENT: &str = "  ";
@@ -428,7 +436,13 @@ impl FileTab {
             Content::Loading => Some(OPENING_FILE),
             Content::Message(message) => Some(message),
             Content::TooLarge => Some(FILE_TOO_LARGE),
-            Content::Text { document, .. } => document.read(cx).problem().map(problem_message),
+            Content::Text { document, .. } => {
+                let document = document.read(cx);
+                document
+                    .problem()
+                    .filter(|_| !document.deleted())
+                    .map(problem_message)
+            }
             Content::Image(_) => None,
         }
     }
@@ -476,6 +490,23 @@ impl FileTab {
     pub fn read_only(&self, cx: &App) -> bool {
         match &self.content {
             Content::Text { document, .. } => document.read(cx).read_only(),
+            _ => false,
+        }
+    }
+
+    /// Whether the file was deleted on the disk, or replaced by a folder, after it opened: the tab
+    /// shows its last contents (L160).
+    pub fn deleted(&self, cx: &App) -> bool {
+        match &self.content {
+            Content::Text { document, .. } => document.read(cx).deleted(),
+            _ => false,
+        }
+    }
+
+    /// Whether an edit was refused since the file was deleted.
+    pub fn edit_refused(&self, cx: &App) -> bool {
+        match &self.content {
+            Content::Text { document, .. } => document.read(cx).refused(),
             _ => false,
         }
     }
@@ -731,6 +762,67 @@ impl FileTab {
                     editor.backtab(&editor::actions::Backtab, window, cx);
                 }
             });
+        }
+    }
+
+    /// ↩ in a Markdown file, as the reference's `insert_newline`: an item of a list or a quote
+    /// continues on the new line, with the next number of a numbered list; an empty item loses
+    /// its marker, which ends the list. Elsewhere, a plain new line.
+    pub fn insert_newline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.continue_list(window, cx)
+            && let Content::Text { editor, .. } = &self.content
+        {
+            editor.update(cx, |editor, cx| {
+                editor.newline(&editor::actions::Newline, window, cx);
+            });
+        }
+    }
+
+    fn continue_list(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Content::Text {
+            editor,
+            buffer,
+            document,
+            markdown: true,
+            ..
+        } = &self.content
+        else {
+            return false;
+        };
+        if !document.read(cx).writable() {
+            return false;
+        }
+        let caret = {
+            let editor = editor.read(cx);
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let selection = editor.selections.newest_anchor();
+            if editor.selections.count() != 1 || selection.start != selection.end {
+                return false;
+            }
+            snapshot.offset_to_point(selection.head().to_offset(&snapshot))
+        };
+        let line: String = {
+            let buffer = buffer.read(cx);
+            let end = Point::new(caret.row, buffer.line_len(caret.row));
+            buffer
+                .text_for_range(Point::new(caret.row, 0)..end)
+                .collect()
+        };
+        match crate::markdown::list_continuation(&line) {
+            crate::markdown::Continuation::None => false,
+            crate::markdown::Continuation::Prefix(prefix) => {
+                editor.update(cx, |editor, cx| {
+                    editor.insert(&format!("\n{prefix}"), window, cx);
+                });
+                true
+            }
+            crate::markdown::Continuation::End { marker } => {
+                let end = Point::new(caret.row, u32::try_from(marker).unwrap_or(caret.column));
+                buffer.update(cx, |buffer, cx| {
+                    buffer.edit([(Point::new(caret.row, 0)..end, "")], None, cx);
+                });
+                true
+            }
         }
     }
 
@@ -1576,6 +1668,50 @@ impl FileTab {
         buttons
     }
 
+    /// The error of an edit refused in a deleted file (L160), with "Dismiss Error".
+    fn render_refused(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
+        let Content::Text { document, .. } = &self.content else {
+            return None;
+        };
+        if !document.read(cx).refused() {
+            return None;
+        }
+        let dismiss = document.downgrade();
+        Some(
+            h_flex()
+                .debug_selector(|| "file-edit-refused".to_owned())
+                .h(px(32.))
+                .flex_none()
+                .px_2()
+                .gap_2()
+                .border_b_1()
+                .border_color(color(style::BORDER_VARIANT))
+                .child(
+                    Icon::new(IconName::Warning)
+                        .size(IconSize::Small)
+                        .color(Color::Warning),
+                )
+                .child(
+                    div().flex_1().min_w_0().child(
+                        Label::new(EDIT_REFUSED)
+                            .size(LabelSize::Small)
+                            .color(Color::Muted)
+                            .truncate(),
+                    ),
+                )
+                .child(
+                    div().debug_selector(|| "dismiss-error".to_owned()).child(
+                        IconButton::new("dismiss-error", IconName::Close)
+                            .icon_size(IconSize::Small)
+                            .tooltip(Tooltip::text(DISMISS_ERROR))
+                            .on_click(move |_, _, cx| {
+                                dismiss.update(cx, FileDocument::dismiss_refusal).ok();
+                            }),
+                    ),
+                ),
+        )
+    }
+
     /// The notice of a reload that kept the disk's lines where the person had changed them.
     fn render_overlap(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
         let Content::Text { document, .. } = &self.content else {
@@ -1657,6 +1793,7 @@ impl FileTab {
     fn render_content(&self, cx: &Context<Self>) -> AnyElement {
         if let Content::Text { document, .. } = &self.content
             && let Some(problem) = document.read(cx).problem()
+            && !document.read(cx).deleted()
         {
             return if problem == FileProblem::TooLarge {
                 Self::render_too_large(cx)
@@ -1843,6 +1980,9 @@ impl Render for FileTab {
             .on_action(cx.listener(|this, _: &OutdentListItem, window, cx| {
                 this.shift_list_items(false, window, cx);
             }))
+            .on_action(cx.listener(|this, _: &InsertNewline, window, cx| {
+                this.insert_newline(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &crate::ToggleOutline, window, cx| {
                 this.toggle_outline(window, cx);
             }))
@@ -1858,6 +1998,7 @@ impl Render for FileTab {
                 this.child(div().px_2().py_1().debug_selector(|| "file-save-failed".to_owned())
                     .child(Label::new(SAVE_FAILED).size(LabelSize::Small).color(Color::Warning)))
             })
+            .children(self.render_refused(cx))
             .children(self.render_search(cx))
             .child(
                 div()

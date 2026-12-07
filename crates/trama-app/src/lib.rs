@@ -623,6 +623,8 @@ fn file_pane_bindings() -> Vec<KeyBinding> {
         // ⇥ and ⇧⇥ move a Markdown list item, and indent elsewhere (#202).
         KeyBinding::new("tab", file_tab::IndentListItem, Some(&editor)),
         KeyBinding::new("shift-tab", file_tab::OutdentListItem, Some(&editor)),
+        // ↩ continues a Markdown list or quote (#202).
+        KeyBinding::new("enter", file_tab::InsertNewline, Some(&editor)),
         KeyBinding::new("enter", FindNext, Some(&field)),
         KeyBinding::new("shift-enter", FindPrevious, Some(&field)),
         KeyBinding::new("escape", menu::Cancel, Some(&field)),

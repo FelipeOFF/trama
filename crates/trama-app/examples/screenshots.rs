@@ -66,6 +66,7 @@ use gpui::{AppContext as _, Image, ImageFormat, VisualTestAppContext, WindowHand
 use serde_json::{Value, json};
 use server::{Piece, Reply, TestServer};
 use trama_app::file_pane::FilePane;
+use trama_app::file_tab::FileRef;
 use trama_app::pane_layout::Direction;
 use trama_app::{Host, LocalAccount, TramaWindow};
 use trama_core::external::SessionId;
@@ -77,7 +78,7 @@ use trama_db::Db;
 use trama_runtime::{Instance, Options, Prompt, SpawnRequest};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 114] = [
+const SCREENS: [&str; 115] = [
     "empty-state",
     "user-menu",
     "thread",
@@ -151,6 +152,7 @@ const SCREENS: [&str; 114] = [
     "file-editor-overlap",
     "file-editor-markdown",
     "file-editor-read-only",
+    "file-editor-deleted",
     "file-pane-split",
     "file-pane-zoom",
     "highlight-menu",
@@ -1985,10 +1987,10 @@ fn editor_screens(
     wait(cx, window, |_, cx| {
         tab.read(cx).text(cx).as_deref() == Some(SAMPLE_GUIDE)
     })?;
-    cx.simulate_keystrokes(
-        window.into(),
-        "down down down down down down down down down down down down down down",
-    );
+    // From the first line, whatever line the caret was on, to "- Write a test": the code
+    // block drawn in place of its lines takes one row less than they do.
+    cx.simulate_keystrokes(window.into(), &["up"; 20].join(" "));
+    cx.simulate_keystrokes(window.into(), &["down"; 15].join(" "));
     cx.simulate_keystrokes(window.into(), "tab");
     wait(cx, window, |_, cx| {
         tab.read(cx)
@@ -2009,6 +2011,43 @@ fn editor_screens(
     open(cx, "Cargo.toml")?;
     save(cx, window, &out.join("file-editor-read-only.png"))?;
     std::fs::set_permissions(&manifest, permissions)?;
+    // A file deleted while its tab is open keeps its last contents and refuses an edit (L160).
+    let notes = root.join("NOTES.md");
+    std::fs::write(&notes, "# Notes\n\nThe routes stay small.\n")?;
+    window.update(cx, |window, native, cx| {
+        if let Some(pane) = window.file_pane().cloned() {
+            let file = FileRef::local(root.to_path_buf(), "NOTES.md".into());
+            pane.update(cx, |pane, cx| pane.open(file, None, native, cx));
+        }
+    })?;
+    let active_tab = |window: &TramaWindow, cx: &gpui::App| {
+        window
+            .file_pane()
+            .and_then(|pane| pane.read(cx).active_tab().cloned())
+    };
+    wait(cx, window, |window, cx| {
+        active_tab(window, cx).is_some_and(|tab| {
+            tab.read(cx).file().path == Path::new("NOTES.md") && tab.read(cx).text(cx).is_some()
+        })
+    })?;
+    std::fs::remove_file(&notes)?;
+    wait(cx, window, |window, cx| {
+        active_tab(window, cx).is_some_and(|tab| tab.read(cx).deleted(cx))
+    })?;
+    cx.simulate_input(window.into(), "x");
+    wait(cx, window, |window, cx| {
+        active_tab(window, cx).is_some_and(|tab| tab.read(cx).edit_refused(cx))
+    })?;
+    save(cx, window, &out.join("file-editor-deleted.png"))?;
+    window.update(cx, |window, native, cx| {
+        if let Some(pane) = window.file_pane().cloned() {
+            pane.update(cx, |pane, cx| {
+                if let Some(index) = pane.active_index() {
+                    pane.close(index, native, cx);
+                }
+            });
+        }
+    })?;
     window.update(cx, |window, native, cx| {
         if let Some(pane) = window.file_pane().cloned() {
             pane.update(cx, |pane, cx| {

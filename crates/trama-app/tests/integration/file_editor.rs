@@ -13,7 +13,7 @@ use std::path::Path;
 
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use trama_app::TramaWindow;
-use trama_app::file_tab::{FILE_UNAVAILABLE, FileTab};
+use trama_app::file_tab::FileTab;
 
 use crate::common::{Env, answer, shows, until};
 use crate::file_pane::{active, open_in_tree, open_tree, tab_message, write};
@@ -143,7 +143,7 @@ fn where_both_change_the_same_lines_the_disk_stays_and_restore_my_edit_brings_mi
 }
 
 #[gpui::test]
-fn a_file_deleted_on_the_disk_shows_the_unavailable_state_until_it_comes_back(
+fn a_deleted_file_keeps_its_last_contents_refuses_edits_and_takes_a_new_file_on_its_path(
     cx: &mut TestAppContext,
 ) {
     let env = Env::new();
@@ -153,18 +153,40 @@ fn a_file_deleted_on_the_disk_shows_the_unavailable_state_until_it_comes_back(
 
     fs::remove_file(env.project().join("notes.txt")).unwrap();
 
+    let tab = active(&window, cx).unwrap();
+    until(cx, |cx| tab.read_with(cx, FileTab::deleted));
+    assert_eq!(
+        tab_message(&window, cx),
+        None,
+        "no state in place of the file"
+    );
+    assert!(shows(cx, "file-editor".to_owned()));
+    assert_eq!(text(&window, cx).as_deref(), Some("one\n"));
+    // The tab's tooltip says why, as the reference's.
+    let tab_at = crate::common::bounds(cx, "file-tab-notes.txt".to_owned()).center();
+    cx.simulate_mouse_move(tab_at, None, gpui::Modifiers::none());
     until(cx, |cx| {
-        tab_message(&window, cx).as_deref() == Some(FILE_UNAVAILABLE)
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(500));
+        shows(cx, "file-tab-deleted-tooltip".to_owned())
     });
-    assert!(shows(cx, format!("file-tab-state-{FILE_UNAVAILABLE}")));
-    assert!(!shows(cx, "file-editor".to_owned()));
+
+    cx.simulate_input("typed");
+
+    until(cx, |cx| shows(cx, "file-edit-refused".to_owned()));
+    assert_eq!(text(&window, cx).as_deref(), Some("one\n"));
+    assert!(!env.project().join("notes.txt").exists(), "nothing written");
+    crate::file_pane::click(cx, "dismiss-error");
+    until(cx, |cx| !shows(cx, "file-edit-refused".to_owned()));
+    cx.simulate_input("again");
+    until(cx, |cx| shows(cx, "file-edit-refused".to_owned()));
 
     write(&env.project(), "notes.txt", "back\n");
 
     until(cx, |cx| {
-        text(&window, cx).as_deref() == Some("back\n") && tab_message(&window, cx).is_none()
+        text(&window, cx).as_deref() == Some("back\n") && !tab.read_with(cx, FileTab::deleted)
     });
-    assert!(shows(cx, "file-editor".to_owned()));
+    assert!(!shows(cx, "file-edit-refused".to_owned()));
 }
 
 #[gpui::test]
@@ -514,11 +536,36 @@ fn a_pending_edit_waits_for_a_replacement_without_recreating_a_deleted_file(
 
     cx.update(|window, cx| window.dispatch_keystroke(gpui::Keystroke::parse("x").unwrap(), cx));
     fs::remove_file(&path).unwrap();
-    until(cx, |cx| {
-        tab_message(&window, cx).as_deref() == Some(FILE_UNAVAILABLE)
-    });
+    let tab = active(&window, cx).unwrap();
+    until(cx, |cx| tab.read_with(cx, FileTab::deleted));
     assert!(!path.exists());
 
     fs::write(&path, "one\nTWO").unwrap();
     until(cx, |_| disk(&root, "notes.txt") == "xone\nTWO");
+}
+
+#[gpui::test]
+fn return_continues_a_markdown_list_and_an_empty_item_ends_it(cx: &mut TestAppContext) {
+    let env = Env::new();
+    write(&env.project(), "TODO.md", "1. one\n");
+    let (window, cx) = open_tree(&env, cx);
+    open_in_tree(&window, cx, "TODO.md");
+
+    cx.simulate_keystrokes("right right right right right right enter");
+    cx.simulate_input("two");
+    until(cx, |_| {
+        disk(&env.project(), "TODO.md") == "1. one\n2. two\n"
+    });
+    cx.simulate_keystrokes("enter");
+    until(cx, |_| {
+        disk(&env.project(), "TODO.md") == "1. one\n2. two\n3. \n"
+    });
+    cx.simulate_keystrokes("enter");
+    until(cx, |_| {
+        disk(&env.project(), "TODO.md") == "1. one\n2. two\n\n"
+    });
+    cx.simulate_input("after");
+    until(cx, |_| {
+        disk(&env.project(), "TODO.md") == "1. one\n2. two\nafter\n"
+    });
 }
