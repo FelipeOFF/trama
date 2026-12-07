@@ -175,17 +175,22 @@ impl ProjectPanel {
         self.start_edit(Editing::New { parent, kind }, "", window, cx);
     }
 
-    /// Rename (F2): the field selects the entire filename.
+    /// Rename (F2), of a file or a folder (L165): the field selects the entire name.
     pub fn start_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.selected_index() else {
             return;
         };
         let row = &self.rows()[index];
-        if row.kind != RowKind::File || !self.can_change(&self.folder_of_entry(index)) {
+        if matches!(row.kind, RowKind::Root { .. })
+            || !self.can_change(&self.folder_of_entry(index))
+        {
             return;
         }
         let path = row.path.clone();
-        let name = row.label.clone();
+        // A folded row renames its last folder, by that folder's own name.
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
         self.start_edit(Editing::Rename { path }, &name, window, cx);
         if let Some(edit) = &self.edit {
             edit.editor.update(cx, |editor, cx| {
@@ -640,14 +645,12 @@ impl ProjectPanel {
         if !matches!(row.kind, RowKind::Root { .. }) {
             let writable = self.can_change(&self.folder_of_entry(index));
             items.push(MenuItem::Separator);
-            if row.kind == RowKind::File {
-                items.push(entry(RENAME, off(writable, "rename files")));
-            }
-            let change = if row.kind.is_dir() {
-                "delete folders"
+            let (rename, change) = if row.kind.is_dir() {
+                ("rename folders", "delete folders")
             } else {
-                "delete files"
+                ("rename files", "delete files")
             };
+            items.push(entry(RENAME, off(writable, rename)));
             items.push(entry(DELETE, off(writable, change)));
         }
         items

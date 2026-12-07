@@ -315,7 +315,7 @@ mod project_panel_actions {
             NewFile,
             /// Creates a new folder in the selected folder, or beside the selected file.
             NewDirectory,
-            /// Rename the selected file.
+            /// Renames the selected file or folder.
             Rename,
             /// Deletes the selected entry for good, after a confirmation.
             Delete,

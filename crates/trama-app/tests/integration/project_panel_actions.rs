@@ -190,6 +190,7 @@ fn the_menu_has_the_entries_of_the_reference_in_order(cx: &mut TestAppContext) {
             "Fold Directory",
             "Collapse All",
             "-",
+            "Rename",
             "Delete",
         ],
     ]
@@ -766,4 +767,94 @@ fn new_file_away_from_the_tree_shows_the_project_panel_with_the_field(cx: &mut T
     cx.simulate_input("made");
     press(cx, "enter");
     until(cx, |_| env.project().join("made").is_dir());
+}
+
+/// The tab state the thread keeps (#201), as the database holds it.
+fn kept_tabs(env: &Env, window: &Entity<TramaWindow>, cx: &VisualTestContext) -> String {
+    let thread = window.read_with(cx, |window, cx| {
+        window
+            .thread_view()
+            .unwrap()
+            .read(cx)
+            .store()
+            .read(cx)
+            .thread()
+    });
+    let runtime = env.runtime().clone();
+    env.tokio
+        .block_on(
+            env.host
+                .spawn(async move { runtime.file_pane_state(thread).await }),
+        )
+        .unwrap()
+        .unwrap()
+        .unwrap_or_default()
+}
+
+#[gpui::test]
+fn rename_with_f2_moves_a_folder_and_the_tabs_of_its_files(cx: &mut TestAppContext) {
+    let env = Env::new();
+    write(&env.project(), "src/main.rs", "fn main() {}\n");
+    write(&env.project(), "src/lib.rs", "pub fn run() {}\n");
+    write(&env.project(), "other/a.txt", "a\n");
+    let (window, cx) = open_tree(&env, cx);
+    select(&window, cx, "src/lib.rs");
+    open_in_tree(&window, cx, "src/lib.rs");
+    open_in_tree(&window, cx, "src/main.rs");
+    cx.simulate_input("// edited\n");
+    until(cx, |cx| {
+        kept_tabs(&env, &window, cx).contains("src/main.rs")
+    });
+    select(&window, cx, "src");
+
+    press(cx, "f2");
+    assert_eq!(
+        editing(&window, cx),
+        Some(Editing::Rename { path: "src".into() })
+    );
+    cx.simulate_input("other");
+    press(cx, "enter");
+    until(cx, |cx| {
+        error(&window, cx).as_deref() == Some("“other” already exists.")
+    });
+    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_input("app");
+    press(cx, "enter");
+
+    until(cx, |_| env.project().join("app/main.rs").is_file());
+    assert!(!env.project().join("src").exists());
+    until(cx, |cx| {
+        tabs(&window, cx) == [Path::new("app/lib.rs"), Path::new("app/main.rs")]
+    });
+    let tab = active(&window, cx).unwrap();
+    assert_eq!(tab.read_with(cx, |tab, _| tab.title()), "main.rs");
+    assert!(!tab.read_with(cx, FileTab::deleted));
+    assert_eq!(
+        tab.read_with(cx, FileTab::text).as_deref(),
+        Some("// edited\nfn main() {}\n")
+    );
+    until(cx, |_| {
+        fs::read_to_string(env.project().join("app/main.rs")).unwrap()
+            == "// edited\nfn main() {}\n"
+    });
+    assert_eq!(selected(&window, cx).as_deref(), Some("app"));
+    until(cx, |cx| {
+        let kept = kept_tabs(&env, &window, cx);
+        kept.contains("app/main.rs") && kept.contains("app/lib.rs") && !kept.contains("src/")
+    });
+
+    let editor = tab.read_with(cx, |tab, _| tab.editor().cloned()).unwrap();
+    let focus = tab.read_with(cx, gpui::Focusable::focus_handle);
+    cx.update(|window, cx| window.focus(&focus, cx));
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.undo(&editor::actions::Undo, window, cx);
+        });
+    });
+    until(cx, |cx| {
+        tab.read_with(cx, FileTab::text).as_deref() == Some("fn main() {}\n")
+    });
+    until(cx, |_| {
+        fs::read_to_string(env.project().join("app/main.rs")).unwrap() == "fn main() {}\n"
+    });
 }
