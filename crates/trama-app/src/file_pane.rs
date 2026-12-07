@@ -133,24 +133,6 @@ impl FilePane {
         self.push(tab, window, cx);
     }
 
-    /// Opens a tab that shows only the message, as for a link to a checkout the thread does not
-    /// have.
-    pub fn open_failed(
-        &mut self,
-        file: FileRef,
-        message: &'static str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(index) = self.index_of(&file, cx) {
-            self.activate(index, window, cx);
-            return;
-        }
-        let options = DisplayOptions::load(&self.settings);
-        let tab = cx.new(|cx| FileTab::failed(file, message, options, cx));
-        self.push(tab, window, cx);
-    }
-
     fn index_of(&self, file: &FileRef, cx: &App) -> Option<usize> {
         self.tabs.iter().position(|tab| tab.read(cx).file() == file)
     }

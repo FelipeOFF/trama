@@ -38,12 +38,9 @@ use crate::{
 
 /// A link of the transcript to a file of the checkout, which opens in a file tab (#200).
 pub(crate) struct CheckoutFileOpened {
-    pub root: PathBuf,
-    pub path: PathBuf,
+    pub file: crate::file_tab::FileRef,
     /// The row of the link's `#L42` anchor, counted from zero.
     pub row: Option<u32>,
-    /// Why the file cannot open, for a link to a checkout the thread does not have.
-    pub unavailable: Option<&'static str>,
 }
 
 impl EventEmitter<CheckoutFileOpened> for ThreadView {}

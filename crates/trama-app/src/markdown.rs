@@ -119,13 +119,12 @@ pub fn checkout_link(root: &Path, target: &str) -> Option<FileLink> {
     if !Path::new(target).is_relative() || url::Url::parse(target).is_ok() {
         return None;
     }
-    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    let base = url::Url::from_directory_path(&root).ok()?;
+    let base = url::Url::from_directory_path(root).ok()?;
     let url = base.join(target).ok()?;
     let path = url
         .to_file_path()
         .ok()?
-        .strip_prefix(&root)
+        .strip_prefix(root)
         .ok()?
         .to_path_buf();
     if path.as_os_str().is_empty() {

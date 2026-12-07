@@ -10998,6 +10998,7 @@ dependencies = [
  "trama-fuzzy",
  "trama-llm",
  "trama-runtime",
+ "trama-tools",
  "tree-sitter-bash",
  "tree-sitter-json",
  "tree-sitter-python",

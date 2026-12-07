@@ -8,6 +8,8 @@
 //! colored by tree-sitter; an image in a viewer with zoom; the other cases as the reference's
 //! messages of §6.7.
 
+use std::fs::File;
+use std::io::{BufRead as _, BufReader, Cursor, Read as _};
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -18,8 +20,9 @@ use editor::{
 };
 use gpui::{
     AnyElement, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-    ObjectFit, StyledText, Subscription, Task, WeakEntity, Window, img,
+    ObjectFit, RenderImage, StyledText, Subscription, SvgRenderer, Task, WeakEntity, Window, img,
 };
+use image::{AnimationDecoder as _, ImageDecoder as _, ImageFormat, ImageReader};
 use language::{Buffer, OutlineItem, Point, ToOffset as _, language_settings::SoftWrap};
 use theme::ActiveTheme as _;
 use trama_runtime::{Settings, SettingsScope};
@@ -35,6 +38,7 @@ pub const OPENING_FILE: &str = "Opening file";
 pub const EMPTY_FILE: &str = "Empty file";
 /// A file that is not text, as the reference's worktree error.
 pub const FILE_IS_BINARY: &str = "file is binary";
+pub const FILE_TOO_LARGE: &str = "This file is too large to open.";
 /// A file that is not there, as the reference's `FileOpenError`.
 pub const FILE_UNAVAILABLE: &str =
     "The linked file or location is no longer available. It may have been moved or deleted.";
@@ -70,6 +74,12 @@ pub const SEARCH_BAR_CONTEXT: &str = "FileSearchBar";
 const LINE_NUMBERS_KEY: &str = "file_pane.line_numbers";
 const SOFT_WRAP_KEY: &str = "file_pane.soft_wrap";
 
+const BINARY_SAMPLE_BYTES: usize = 8_000;
+const MAX_TEXT_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_IMAGE_PIXELS: usize = 16 * 1024 * 1024;
+const MAX_IMAGE_FRAMES: usize = 1024;
+
 /// The zoom of the image viewer, as the reference's `PanZoom`: from half to six times the fit, by
 /// steps of a quarter.
 const MIN_ZOOM: f32 = 0.5;
@@ -104,11 +114,40 @@ mod search_actions {
 }
 pub use search_actions::{Find, FindNext, FindPrevious, UseSelectionForFind};
 
-/// A file of a checkout: the checkout's root and the path relative to it.
+/// A path in a local checkout, or in a checkout named by an unavailable link.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FileRef {
-    pub root: PathBuf,
+    checkout: FileCheckout,
     pub path: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum FileCheckout {
+    Local(PathBuf),
+    Unattached(String),
+}
+
+impl FileRef {
+    pub const fn local(root: PathBuf, path: PathBuf) -> Self {
+        Self {
+            checkout: FileCheckout::Local(root),
+            path,
+        }
+    }
+
+    pub const fn unattached(checkout: String, path: PathBuf) -> Self {
+        Self {
+            checkout: FileCheckout::Unattached(checkout),
+            path,
+        }
+    }
+
+    pub fn root(&self) -> Option<&Path> {
+        match &self.checkout {
+            FileCheckout::Local(root) => Some(root),
+            FileCheckout::Unattached(_) => None,
+        }
+    }
 }
 
 /// How the file tabs show text, by default: the settings `file_pane.line_numbers` and
@@ -162,7 +201,7 @@ enum Content {
         markdown: Option<Entity<Markdown>>,
         _events: Subscription,
     },
-    Image,
+    Image(Arc<RenderImage>),
     /// A message of §6.7 instead of the file.
     Message(SharedString),
 }
@@ -170,7 +209,7 @@ enum Content {
 /// What the disk gave for the file.
 enum Read {
     Text(String),
-    Image,
+    Image(Arc<RenderImage>),
     Message(&'static str),
     Failed(String),
 }
@@ -230,19 +269,11 @@ impl FileTab {
     ) -> Self {
         let mut tab = Self::empty(file, options, cx);
         tab.pending_row = row;
-        tab.load(window, cx);
-        tab
-    }
-
-    /// A tab that shows only the message, as for a link to a checkout the thread does not have.
-    pub fn failed(
-        file: FileRef,
-        message: &'static str,
-        options: DisplayOptions,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let mut tab = Self::empty(file, options, cx);
-        tab.content = Content::Message(message.into());
+        if let Some(root) = tab.file.root() {
+            tab.load(root.to_path_buf(), window, cx);
+        } else {
+            tab.content = Content::Message(NO_ATTACHED_WORKTREE.into());
+        }
         tab
     }
 
@@ -279,7 +310,7 @@ impl FileTab {
         match &self.content {
             Content::Loading => Some(OPENING_FILE),
             Content::Message(message) => Some(message),
-            Content::Text { .. } | Content::Image => None,
+            Content::Text { .. } | Content::Image(_) => None,
         }
     }
 
@@ -312,7 +343,7 @@ impl FileTab {
 
     /// Whether the tab shows an image.
     pub const fn is_image(&self) -> bool {
-        matches!(self.content, Content::Image)
+        matches!(self.content, Content::Image(_))
     }
 
     /// The row of the caret, counted from zero.
@@ -396,11 +427,12 @@ impl FileTab {
         self.outline.as_ref().map(|(menu, _)| menu)
     }
 
-    fn load(&mut self, window: &Window, cx: &Context<Self>) {
-        let FileRef { root, path } = self.file.clone();
+    fn load(&mut self, root: PathBuf, window: &Window, cx: &Context<Self>) {
+        let path = self.file.path.clone();
+        let svg = cx.svg_renderer();
         let read = cx.background_spawn({
             let path = path.clone();
-            async move { read(&root, &path) }
+            async move { read(&root, &path, svg) }
         });
         let registry = crate::languages::registry(cx);
         let language = crate::languages::for_path(&registry, &path);
@@ -428,10 +460,18 @@ impl FileTab {
         let had_focus = self.focus.contains_focused(window, cx);
         self.content = match read {
             Read::Text(text) => self.text_content(text, language, registry, window, cx),
-            Read::Image => Content::Image,
+            Read::Image(path) => Content::Image(path),
             Read::Message(message) => Content::Message(message.into()),
             Read::Failed(error) => Content::Message(error.into()),
         };
+        if matches!(self.content, Content::Image(_)) {
+            cx.on_release_in(window, |tab, window, _| {
+                if let Content::Image(image) = &tab.content {
+                    window.drop_image(image.clone()).ok();
+                }
+            })
+            .detach();
+        }
         if let Some(row) = self.pending_row.take() {
             self.go_to_row(row, window, cx);
         }
@@ -536,6 +576,10 @@ impl FileTab {
         }
         let focused = self.focus_handle(cx).contains_focused(window, cx);
         self.preview = !self.preview;
+        if self.preview && self.search.is_some() {
+            self.dismiss_search(window, cx);
+            return;
+        }
         if focused {
             window.focus(&self.focus_handle(cx), cx);
         }
@@ -811,16 +855,20 @@ pub fn is_image(path: &Path) -> bool {
 }
 
 /// Reads the file inside the checkout. A path that leaves the checkout counts as unavailable.
-fn read(root: &Path, path: &Path) -> Read {
-    match locate(root, path) {
-        Ok(_) if is_image(path) => Read::Image,
-        Ok(file) => contents(&file),
-        Err(instead) => instead,
+fn read(root: &Path, path: &Path, svg: SvgRenderer) -> Read {
+    let file = match open(root, path) {
+        Ok(file) => file,
+        Err(instead) => return instead,
+    };
+    if is_image(path) {
+        image_file(file, path, svg)
+    } else {
+        read_text(file)
     }
+    .unwrap_or_else(io_error)
 }
 
-/// The file inside the checkout, or what the tab shows instead.
-fn locate(root: &Path, path: &Path) -> Result<PathBuf, Read> {
+fn open(root: &Path, path: &Path) -> Result<File, Read> {
     let inside = !path.as_os_str().is_empty()
         && path
             .components()
@@ -828,31 +876,110 @@ fn locate(root: &Path, path: &Path) -> Result<PathBuf, Read> {
     if !inside {
         return Err(Read::Message(FILE_UNAVAILABLE));
     }
-    let file = root.join(path);
-    if std::fs::metadata(&file).map_err(io_error)?.is_dir() {
+    let entry =
+        trama_tools::path::resolve_path(root, path).map_err(|_| Read::Message(FILE_UNAVAILABLE))?;
+    let file = entry.open_file().map_err(io_error)?;
+    let metadata = file.metadata().map_err(io_error)?;
+    if metadata.is_dir() {
         return Err(Read::Message(REPLACED_BY_FOLDER));
     }
-    let in_root = matches!(
-        (file.canonicalize(), root.canonicalize()),
-        (Ok(file), Ok(root)) if file.starts_with(&root)
-    );
-    if in_root {
-        Ok(file)
-    } else {
-        Err(Read::Message(FILE_UNAVAILABLE))
+    if !metadata.is_file() {
+        return Err(Read::Message(FILE_UNAVAILABLE));
+    }
+    Ok(file)
+}
+
+fn image_file(file: File, path: &Path, svg: SvgRenderer) -> std::io::Result<Read> {
+    let mut bytes = Vec::new();
+    file.take(MAX_IMAGE_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_IMAGE_BYTES {
+        return Ok(Read::Message(FILE_TOO_LARGE));
+    }
+    let image =
+        decode_image(&bytes, path, svg).map_or(Read::Message(IMAGE_UNDECODABLE), Read::Image);
+    Ok(image)
+}
+
+fn decode_image(bytes: &[u8], path: &Path, svg: SvgRenderer) -> Option<Arc<RenderImage>> {
+    let mut reader = ImageReader::new(Cursor::new(bytes));
+    if let Ok(format) = ImageFormat::from_path(path) {
+        reader.set_format(format);
+    }
+    let mut reader = reader.with_guessed_format().ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(4096);
+    limits.max_alloc = Some((MAX_IMAGE_PIXELS * 4) as u64);
+    let frames = match reader.format() {
+        Some(ImageFormat::Gif) => {
+            let mut decoder = image::codecs::gif::GifDecoder::new(Cursor::new(bytes)).ok()?;
+            decoder.set_limits(limits).ok()?;
+            collect_frames(decoder.into_frames())?
+        }
+        Some(ImageFormat::WebP) => {
+            let mut decoder = image::codecs::webp::WebPDecoder::new(Cursor::new(bytes)).ok()?;
+            decoder.set_limits(limits).ok()?;
+            if decoder.has_animation() {
+                collect_frames(decoder.into_frames())?
+            } else {
+                vec![decode_still(decoder)?]
+            }
+        }
+        Some(_) => {
+            reader.limits(limits);
+            vec![decode_still(reader.into_decoder().ok()?)?]
+        }
+        None => return svg.render_single_frame(bytes, 1.).ok(),
+    };
+    Some(Arc::new(RenderImage::new(frames)))
+}
+
+fn decode_still(mut decoder: impl image::ImageDecoder) -> Option<image::Frame> {
+    let orientation = decoder.orientation().ok()?;
+    let mut image = image::DynamicImage::from_decoder(decoder).ok()?;
+    image.apply_orientation(orientation);
+    let mut frame = image::Frame::new(image.into_rgba8());
+    swap_red_and_blue(&mut frame);
+    Some(frame)
+}
+
+fn collect_frames(frames: image::Frames<'_>) -> Option<Vec<image::Frame>> {
+    let mut remaining = MAX_IMAGE_PIXELS;
+    let mut decoded = Vec::new();
+    for (index, frame) in frames.enumerate() {
+        if index == MAX_IMAGE_FRAMES {
+            return None;
+        }
+        let mut frame = frame.ok()?;
+        remaining = remaining.checked_sub(frame.buffer().as_raw().len() / 4)?;
+        swap_red_and_blue(&mut frame);
+        decoded.push(frame);
+    }
+    (!decoded.is_empty()).then_some(decoded)
+}
+
+fn swap_red_and_blue(frame: &mut image::Frame) {
+    for pixel in frame.buffer_mut().as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
     }
 }
 
-/// The text of the file, or why the tab does not show it.
-fn contents(file: &Path) -> Read {
-    match std::fs::read(file) {
-        Ok(bytes) if bytes.is_empty() => Read::Message(EMPTY_FILE),
-        Ok(bytes) if bytes.iter().take(8000).any(|byte| *byte == 0) => {
-            Read::Message(FILE_IS_BINARY)
-        }
-        Ok(bytes) => String::from_utf8(bytes).map_or(Read::Message(FILE_IS_BINARY), Read::Text),
-        Err(error) => io_error(error),
+fn read_text(file: File) -> std::io::Result<Read> {
+    let mut reader = BufReader::with_capacity(BINARY_SAMPLE_BYTES, file);
+    let sample = reader.fill_buf()?;
+    if sample.is_empty() {
+        return Ok(Read::Message(EMPTY_FILE));
     }
+    if sample.contains(&0) {
+        return Ok(Read::Message(FILE_IS_BINARY));
+    }
+    // Check the bytes actually read so a file growing after it opened stays bounded.
+    let mut bytes = Vec::new();
+    reader.take(MAX_TEXT_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_TEXT_BYTES {
+        return Ok(Read::Message(FILE_TOO_LARGE));
+    }
+    Ok(String::from_utf8(bytes).map_or(Read::Message(FILE_IS_BINARY), Read::Text))
 }
 
 /// A file that is gone is unavailable, as the reference says; another error shows as it is.
@@ -1186,8 +1313,7 @@ impl FileTab {
         match &self.content {
             Content::Loading => state(OPENING_FILE.into()),
             Content::Message(message) => state(message.clone()),
-            Content::Image => {
-                let file = self.file.root.join(&self.file.path);
+            Content::Image(file) => {
                 let zoom = self.zoom;
                 div()
                     .id("image-viewer")
@@ -1196,7 +1322,7 @@ impl FileTab {
                     .overflow_scroll()
                     .child(
                         div().w(relative(zoom)).h(relative(zoom)).child(
-                            img(file)
+                            img(Arc::clone(file))
                                 .size_full()
                                 .object_fit(ObjectFit::Contain)
                                 .with_fallback(|| state(IMAGE_UNDECODABLE.into())),

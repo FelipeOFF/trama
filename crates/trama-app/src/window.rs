@@ -164,10 +164,7 @@ impl TramaWindow {
         let project_events =
             cx.subscribe_in(&project, window, |this, _, event, window, cx| match event {
                 ProjectPanelEvent::Open(file) => this.open_file(
-                    FileRef {
-                        root: file.root.clone(),
-                        path: file.path.clone(),
-                    },
+                    FileRef::local(file.root.clone(), file.path.clone()),
                     None,
                     window,
                     cx,
@@ -306,7 +303,23 @@ impl TramaWindow {
             commands: command_palette::commands(open.is_some(), |action| {
                 ui::text_for_action(action, window, cx)
             }),
-            recent_files: self.recent_files.clone(),
+            recent_files: self
+                .thread_view()
+                .and_then(|view| view.read(cx).store().read(cx).place())
+                .map_or_else(Vec::new, |place| {
+                    self.recent_files
+                        .iter()
+                        .filter(|file| {
+                            file.root == place.root
+                                || place
+                                    .terminal_members
+                                    .iter()
+                                    .any(|member| file.root == member.root)
+                                || place.attached.iter().any(|member| file.root == member.root)
+                        })
+                        .cloned()
+                        .collect()
+                }),
             thread: open,
             model: self
                 .thread
@@ -334,10 +347,7 @@ impl TramaWindow {
                     .update(cx, |sidebar, cx| sidebar.open_linked_thread(thread, cx));
             }
             PaletteEvent::OpenFile(file) => self.open_file(
-                FileRef {
-                    root: file.root.clone(),
-                    path: file.path.clone().into(),
-                },
+                FileRef::local(file.root.clone(), file.path.clone().into()),
                 None,
                 window,
                 cx,
@@ -369,12 +379,14 @@ impl TramaWindow {
             return;
         };
         pane.update(cx, |pane, cx| pane.open(file.clone(), row, window, cx));
-        let recent = command_palette::File {
-            root: file.root.clone(),
-            path: file.path.to_string_lossy().into_owned(),
-        };
-        self.reveal_in_project(&recent, cx);
-        self.remember_recent_file(recent);
+        if let Some(root) = file.root() {
+            self.project
+                .update(cx, |panel, cx| panel.reveal(root, &file.path, cx));
+            self.remember_recent_file(command_palette::File {
+                root: root.to_path_buf(),
+                path: file.path.to_string_lossy().into_owned(),
+            });
+        }
         cx.notify();
     }
 
@@ -427,13 +439,6 @@ impl TramaWindow {
         }
     }
 
-    /// The Project panel's selection follows the file opened (L153).
-    fn reveal_in_project(&self, file: &command_palette::File, cx: &mut Context<Self>) {
-        let path = std::path::Path::new(&file.path).to_path_buf();
-        self.project
-            .update(cx, |panel, cx| panel.reveal(&file.root, &path, cx));
-    }
-
     /// Keeps the file first among the palette's recent files.
     pub fn remember_recent_file(&mut self, file: command_palette::File) {
         self.recent_files.retain(|kept| *kept != file);
@@ -449,19 +454,7 @@ impl TramaWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let file = FileRef {
-            root: event.root.clone(),
-            path: event.path.clone(),
-        };
-        match event.unavailable {
-            Some(message) => {
-                if let Some(pane) = self.open_file_pane(window, cx) {
-                    pane.update(cx, |pane, cx| pane.open_failed(file, message, window, cx));
-                    cx.notify();
-                }
-            }
-            None => self.open_file(file, event.row, window, cx),
-        }
+        self.open_file(event.file.clone(), event.row, window, cx);
     }
 
     /// "New Thread" (⌘N): a new thread in the open thread's project, or one without a project.

@@ -16,13 +16,14 @@ use gpui::{
 };
 use trama_app::file_pane::{FilePane, tab_context_menu};
 use trama_app::file_tab::{
-    EMPTY_FILE, FILE_IS_BINARY, FILE_UNAVAILABLE, FileTab, NO_ATTACHED_WORKTREE,
-    display_options_menu,
+    EMPTY_FILE, FILE_IS_BINARY, FILE_TOO_LARGE, FILE_UNAVAILABLE, FileTab, IMAGE_UNDECODABLE,
+    NO_ATTACHED_WORKTREE, display_options_menu,
 };
 use trama_app::{
     CloseAllTabs, CloseTabsToTheLeft, CloseTabsToTheRight, ThreadView, ToggleProjectPanel,
     TramaWindow,
 };
+use trama_runtime::Prompt;
 use ui::ContextMenu;
 
 use crate::common::{Env, answer, bounds, character, document, open_thread, shows, until};
@@ -295,6 +296,28 @@ fn an_empty_a_binary_and_a_removed_file_show_the_reference_states(cx: &mut TestA
     assert_eq!(tabs(&window, cx).len(), 4);
 }
 
+#[gpui::test]
+fn oversized_text_and_binary_files_leave_the_pane_usable(cx: &mut TestAppContext) {
+    let env = Env::new();
+    write(&env.project(), "large.txt", &"line\n".repeat(600_000));
+    fs::write(env.project().join("large.bin"), [0]).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(env.project().join("large.bin"))
+        .unwrap()
+        .set_len(1024 * 1024 * 1024)
+        .unwrap();
+    write(&env.project(), "small.txt", "still here\n");
+    let (window, cx) = open_tree(&env, cx);
+
+    open_in_tree(&window, cx, "large.bin");
+    assert_eq!(tab_message(&window, cx).as_deref(), Some(FILE_IS_BINARY));
+    open_in_tree(&window, cx, "large.txt");
+    assert_eq!(tab_message(&window, cx).as_deref(), Some(FILE_TOO_LARGE));
+    open_in_tree(&window, cx, "small.txt");
+    assert_eq!(tab_text(&window, cx).as_deref(), Some("still here\n"));
+}
+
 /// Opens the thread, whose answer has the links, and waits for its checkout.
 fn open_links<'a>(
     env: &Env,
@@ -336,12 +359,16 @@ fn a_worktree_link_opens_the_file_at_its_line(cx: &mut TestAppContext) {
     let (window, view, cx) = open_links(
         &env,
         &format!(
-            "See [the line](worktree://{checkout}/src/long%20file.txt#L42) and \
-             [elsewhere](worktree://other-checkout/src/a.txt)."
+            "See [elsewhere](worktree://other-checkout/src/long%20file.txt).\n\n\
+             See [the line](worktree://{checkout}/src/long%20file.txt#L42)."
         ),
         cx,
     );
 
+    command_click(&view, "[elsewhere]", cx);
+    until(cx, |cx| {
+        tab_message(&window, cx).as_deref() == Some(NO_ATTACHED_WORKTREE)
+    });
     command_click(&view, "[the line]", cx);
     until(cx, |cx| tab_text(&window, cx).is_some());
     assert!(cx.opened_url().is_none());
@@ -355,7 +382,7 @@ fn a_worktree_link_opens_the_file_at_its_line(cx: &mut TestAppContext) {
     tab.update_in(cx, |tab, window, cx| tab.go_to_row(0, window, cx));
     command_click(&view, "[the line]", cx);
     until(cx, |cx| caret_row(&window, cx) == Some(41));
-    assert_eq!(tabs(&window, cx).len(), 1);
+    assert_eq!(tabs(&window, cx).len(), 2);
 
     let unavailable =
         |cx: &VisualTestContext| tab_message(&window, cx).as_deref() == Some(NO_ATTACHED_WORKTREE);
@@ -366,6 +393,60 @@ fn a_worktree_link_opens_the_file_at_its_line(cx: &mut TestAppContext) {
     command_click(&view, "[elsewhere]", cx);
     until(cx, |cx| unavailable(cx));
     assert_eq!(tabs(&window, cx).len(), 2);
+}
+
+#[gpui::test]
+fn worktree_links_open_the_virtual_workspace_member_at_its_line(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let member = env.project();
+    write(&member, "src/server.txt", "first\nsecond\nthird\n");
+    let thread = env.tokio.block_on(async {
+        let runtime = env.runtime();
+        let workspace = runtime
+            .create_virtual_workspace("Services", &[(String::from("api"), member)])
+            .await
+            .unwrap();
+        let checkout = workspace.opened.checkout.id;
+        env.server.reply(answer(&format!(
+            "[by alias](worktree://{checkout}/api/src/server.txt#L2)"
+        )));
+        runtime
+            .start_thread(checkout, Prompt::text("Where is it?"))
+            .await
+            .unwrap()
+    });
+    let thread_id = thread.thread();
+    env.finish(thread);
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, thread_id, cx);
+    until(cx, |cx| {
+        view.read_with(cx, |view, cx| view.store().read(cx).place().is_some())
+    });
+
+    command_click(&view, "[by alias]", cx);
+    until(cx, |cx| caret_row(&window, cx) == Some(1));
+    assert_eq!(
+        tab_text(&window, cx).as_deref(),
+        Some("first\nsecond\nthird\n")
+    );
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn a_link_to_a_named_pipe_finishes_without_a_writer(cx: &mut TestAppContext) {
+    let env = Env::new();
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(env.project().join("pipe"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    let (window, view, cx) = open_links(&env, "See [the pipe](pipe).", cx);
+    command_click(&view, "[the pipe]", cx);
+    until(cx, |cx| {
+        tab_message(&window, cx).as_deref() == Some(FILE_UNAVAILABLE)
+    });
 }
 
 #[gpui::test]
@@ -510,6 +591,15 @@ fn markdown_opens_rendered_and_toggles_to_its_source(cx: &mut TestAppContext) {
     assert!(!shows(cx, "markdown-preview".to_owned()));
     click(cx, "toggle-markdown-preview");
     until(cx, |cx| shows(cx, "markdown-preview".to_owned()));
+
+    cx.simulate_keystrokes(&modifier("f"));
+    cx.simulate_input("build");
+    until(cx, |cx| shows(cx, "file-search-bar".to_owned()));
+    assert!(shows(cx, "file-editor".to_owned()));
+    click(cx, "toggle-markdown-preview");
+    until(cx, |cx| shows(cx, "markdown-preview".to_owned()));
+    assert!(!shows(cx, "file-search-bar".to_owned()));
+
     // A code file has no Markdown button.
     write(&env.project(), "main.rs", RUST);
     until(cx, |cx| {
@@ -648,11 +738,17 @@ fn the_tab_menu_acts_on_the_tab_clicked(cx: &mut TestAppContext) {
 #[gpui::test]
 fn an_image_opens_in_the_viewer_with_zoom(cx: &mut TestAppContext) {
     let env = Env::new();
-    image::RgbImage::new(4, 4)
-        .save(env.project().join("pixel.png"))
-        .unwrap();
+    fs::write(env.project().join("pixel.tga"), b"not an image").unwrap();
     let (window, cx) = open_tree(&env, cx);
-    open_in_tree(&window, cx, "pixel.png");
+    open_in_tree(&window, cx, "pixel.tga");
+    assert_eq!(tab_message(&window, cx).as_deref(), Some(IMAGE_UNDECODABLE));
+
+    cx.simulate_keystrokes(&modifier("w"));
+    until(cx, |cx| tabs(&window, cx).is_empty());
+    image::RgbImage::new(4, 4)
+        .save(env.project().join("pixel.tga"))
+        .unwrap();
+    open_in_tree(&window, cx, "pixel.tga");
     let tab = active(&window, cx).unwrap();
     assert!(tab.read_with(cx, |tab, _| tab.is_image()));
     assert!(shows(cx, "image-viewer".to_owned()));

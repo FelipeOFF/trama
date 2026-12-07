@@ -49,7 +49,7 @@ fn opened(window: &Entity<TramaWindow>, cx: &VisualTestContext) -> Option<PathBu
     window.read_with(cx, |window, cx| {
         let pane = window.file_pane()?.read(cx);
         let tab = pane.active_tab()?.read(cx);
-        Some(tab.file().root.join(&tab.file().path))
+        Some(tab.file().root()?.join(&tab.file().path))
     })
 }
 

@@ -90,6 +90,7 @@ pub struct Place {
 pub struct AttachedProject {
     pub alias: String,
     pub root: PathBuf,
+    pub(crate) checkout: trama_core::CheckoutId,
 }
 
 /// Why the composer of a subagent's thread takes no message (#169), as the reference.
@@ -2112,6 +2113,7 @@ impl ThreadStore {
                 .map(|member| AttachedProject {
                     alias: member.alias,
                     root: member.root,
+                    checkout: member.checkout,
                 })
                 .collect();
             let attachable = runtime.attachable_projects(thread).await?;

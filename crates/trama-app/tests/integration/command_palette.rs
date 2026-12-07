@@ -298,6 +298,20 @@ fn a_file_of_the_open_thread_opens_and_stays_among_the_recent_files(cx: &mut Tes
         Some("New Thread".to_owned()),
         "the first quick action, not the recent file"
     );
+
+    cx.simulate_keystrokes("escape");
+    cx.dispatch_action(trama_app::ArchiveThread);
+    until(cx, |cx| {
+        window.read_with(cx, |window, _| window.thread_view().is_none())
+    });
+    click(cx, "open-command-palette");
+    until(cx, |cx| shows(cx, "command-palette".to_owned()));
+    let palette = current_palette(&window, cx).unwrap();
+    assert!(
+        !labels(&palette, cx)
+            .iter()
+            .any(|label| label == RECENT_FILES)
+    );
 }
 
 #[gpui::test]
@@ -490,6 +504,6 @@ fn opened_file(window: &Entity<TramaWindow>, cx: &VisualTestContext) -> Option<s
     window.read_with(cx, |window, cx| {
         let pane = window.file_pane()?.read(cx);
         let tab = pane.active_tab()?.read(cx);
-        Some(tab.file().root.join(&tab.file().path))
+        Some(tab.file().root()?.join(&tab.file().path))
     })
 }

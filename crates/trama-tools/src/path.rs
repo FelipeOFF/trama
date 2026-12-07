@@ -169,6 +169,11 @@ impl Resolved {
         regular_file::read_opened(File::from(self.open(path, OFlags::empty())?))
     }
 
+    /// Opens the resolved entry for a reader that needs its own size or format checks.
+    pub fn open_file(&self) -> io::Result<File> {
+        Ok(File::from(self.open(&self.real, OFlags::empty())?))
+    }
+
     pub fn entries(&self, path: &Path) -> io::Result<Vec<Entry>> {
         let mut directory = Dir::read_from(self.open(path, OFlags::DIRECTORY)?)?;
         let mut entries = Vec::new();
@@ -215,6 +220,11 @@ const fn read_flags() -> OFlags {
 }
 
 pub fn resolve(root: &Path, path: &str) -> Result<Resolved, String> {
+    resolve_path(root, Path::new(path))
+}
+
+/// Resolves an existing path in the checkout, including non-UTF-8 filenames.
+pub fn resolve_path(root: &Path, path: &Path) -> Result<Resolved, String> {
     let root = root
         .canonicalize()
         .map_err(|error| format!("The checkout root cannot be read: {error}"))?;
@@ -223,17 +233,19 @@ pub fn resolve(root: &Path, path: &str) -> Result<Resolved, String> {
     let lexical = normalized(&root.join(path));
     if !lexical.starts_with(&root) {
         return Err(format!(
-            "`{path}` is outside the checkout; tools only reach files inside it."
+            "`{}` is outside the checkout; tools only reach files inside it.",
+            path.display()
         ));
     }
     let real = lexical.canonicalize().map_err(|error| match error.kind() {
-        io::ErrorKind::NotFound => format!("`{path}` does not exist."),
-        _ => format!("`{path}` cannot be read: {error}"),
+        io::ErrorKind::NotFound => format!("`{}` does not exist.", path.display()),
+        _ => format!("`{}` cannot be read: {error}", path.display()),
     })?;
     if !real.starts_with(&root) {
         return Err(format!(
-            "`{path}` goes through a symlink that leaves the checkout; tools only reach files \
-             inside it."
+            "`{}` goes through a symlink that leaves the checkout; tools only reach files \
+             inside it.",
+            path.display()
         ));
     }
     Ok(Resolved {
