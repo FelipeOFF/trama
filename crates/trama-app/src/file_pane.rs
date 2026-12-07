@@ -245,6 +245,10 @@ impl FilePane {
         matches!(self.mode, ColumnMode::Folded)
     }
 
+    pub(crate) fn contains_focused(&self, window: &Window, cx: &App) -> bool {
+        self.focus.contains_focused(window, cx)
+    }
+
     pub(crate) const fn reveal(&mut self) {
         if self.is_folded() {
             self.mode = ColumnMode::Open;

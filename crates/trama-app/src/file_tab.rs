@@ -353,6 +353,11 @@ impl FileTab {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn pending_for_test(file: FileRef, cx: &Context<Self>) -> Self {
+        Self::empty(file, DisplayOptions::default(), cx)
+    }
+
     /// The file of the tab.
     pub const fn file(&self) -> &FileRef {
         &self.file

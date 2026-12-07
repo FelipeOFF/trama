@@ -17,7 +17,7 @@ use crate::file_tab::FileTab;
 use crate::pane_layout::Node;
 
 /// How long a kept tab has to read its file before it closes.
-pub const RESTORE_TIMEOUT: Duration = Duration::from_secs(10);
+pub const RESTORE_TIMEOUT: Duration = Duration::from_secs(60);
 
 impl FilePane {
     /// What the thread keeps of the pane: the leaves' files, by their checkout's id, their
@@ -92,7 +92,7 @@ impl FilePane {
                 let id = LeafId(self.next_leaf);
                 self.next_leaf += 1;
                 let mut leaf = Leaf::new(cx);
-                for item in items {
+                for (index, item) in items.iter().enumerate() {
                     let Some(file) = item.file(checkouts) else {
                         tracing::warn!(
                             path = %item.path.display(),
@@ -105,8 +105,11 @@ impl FilePane {
                     leaf.observers
                         .push(cx.observe(&tab, |this, tab, cx| this.restored(&tab, cx)));
                     leaf.tabs.push(tab);
+                    if index < *active {
+                        leaf.active = leaf.tabs.len();
+                    }
                 }
-                leaf.active = (*active).min(leaf.tabs.len().saturating_sub(1));
+                leaf.active = leaf.active.min(leaf.tabs.len().saturating_sub(1));
                 self.leaves.insert(id, leaf);
                 Node::Leaf(id)
             }
@@ -136,6 +139,9 @@ impl FilePane {
         for tab in &failed {
             self.restored(tab, cx);
         }
+        if self.restoring.is_empty() {
+            return;
+        }
         let timer = cx.background_executor().timer(RESTORE_TIMEOUT);
         self.restore_timeout = Some(cx.spawn(async move |this, cx| {
             timer.await;
@@ -144,7 +150,9 @@ impl FilePane {
                     .leaves
                     .values()
                     .flat_map(|leaf| &leaf.tabs)
-                    .filter(|tab| tab.read(cx).is_loading())
+                    .filter(|tab| {
+                        this.restoring.contains(&tab.entity_id()) && tab.read(cx).is_loading()
+                    })
                     .cloned()
                     .collect::<Vec<_>>();
                 for tab in loading {
@@ -210,5 +218,37 @@ impl FilePane {
         for leaf in empty {
             self.remove_leaf(leaf);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{AppContext as _, TestAppContext};
+
+    use super::*;
+    use crate::file_tab::FileRef;
+
+    #[gpui::test]
+    fn only_restored_tabs_expire_at_sixty_seconds(cx: &mut TestAppContext) {
+        let pane = cx.new(|cx| FilePane::new("settings.json".into(), cx));
+        pane.update(cx, |pane, cx| {
+            let file = FileRef::local("/checkout".into(), "restored.txt".into());
+            let tab = cx.new(|cx| FileTab::pending_for_test(file, cx));
+            pane.restoring.insert(tab.entity_id());
+            pane.push(pane.active, tab, None, cx);
+            pane.watch_restoring(cx);
+        });
+
+        cx.executor().advance_clock(Duration::from_secs(59));
+        assert_eq!(pane.read_with(cx, |pane, cx| pane.files(cx).len()), 1);
+
+        let opened = FileRef::local("/checkout".into(), "opened.txt".into());
+        pane.update(cx, |pane, cx| {
+            let tab = cx.new(|cx| FileTab::pending_for_test(opened.clone(), cx));
+            pane.push(pane.active, tab, None, cx);
+        });
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(pane.read_with(cx, FilePane::files), [opened]);
     }
 }

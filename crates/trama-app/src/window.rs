@@ -116,7 +116,7 @@ pub struct TramaWindow {
     /// Files requested while the thread's saved pane is loading.
     file_pane_restores: HashMap<ThreadId, Vec<(FileRef, Option<u32>)>>,
     /// The drag of the divider between the thread and the file pane, while it lasts.
-    thread_drag: Option<crate::right_side_layout::ThreadResize>,
+    thread_drag: Option<window_file_column::ThreadDrag>,
     stores: HashMap<ThreadId, Entity<ThreadStore>>,
     /// The window's subscription to the events of each store, such as a fork made (#142).
     store_events: HashMap<ThreadId, Subscription>,
@@ -435,7 +435,7 @@ impl TramaWindow {
                     window.focus(&focus, cx);
                     cx.notify();
                 }
-                FilePaneEvent::Changed => this.keep_file_pane(thread, pane, cx),
+                FilePaneEvent::Changed => this.keep_file_pane(thread, pane, None, cx),
             },
         );
         self.file_panes.insert(thread, (pane.clone(), events));
@@ -444,15 +444,30 @@ impl TramaWindow {
 
     /// Keeps what the thread's file pane shows, with the thread's width beside it, so it comes
     /// back when the thread opens again, also after a restart (#201); nothing to keep drops it.
-    fn keep_file_pane(&self, thread: ThreadId, pane: &Entity<FilePane>, cx: &Context<Self>) {
+    fn keep_file_pane(
+        &mut self,
+        thread: ThreadId,
+        pane: &Entity<FilePane>,
+        previous: Option<&str>,
+        cx: &Context<Self>,
+    ) {
         let pane = pane.read(cx);
-        let checkouts = self
-            .thread_checkouts
+        let checkouts = self.thread_checkouts.entry(thread).or_default();
+        if let Some(place) = self
+            .stores
             .get(&thread)
-            .cloned()
-            .unwrap_or_default();
+            .and_then(|store| store.read(cx).place())
+        {
+            checkouts.remember(place.checkout, &place.root);
+            for project in &place.attached {
+                checkouts.remember(project.checkout, &project.root);
+            }
+            for member in &place.terminal_members {
+                checkouts.remember(member.checkout, &member.root);
+            }
+        }
         let state = StoredState {
-            layout: pane.stored(&checkouts, cx),
+            layout: pane.stored(checkouts, cx),
             thread_width: pane.thread_width(),
         };
         let state = (!state.is_empty()).then(|| state.encode()).transpose();
@@ -463,6 +478,9 @@ impl TramaWindow {
                 return;
             }
         };
+        if previous.is_some() && state.as_deref() == previous {
+            return;
+        }
         let write = self.host.runtime().set_file_pane_state(thread, state);
         cx.background_spawn(async move {
             if let Err(error) = write.await {
@@ -486,14 +504,14 @@ impl TramaWindow {
             Ok::<_, trama_runtime::RuntimeError>((state, checkouts))
         });
         cx.spawn_in(window, async move |this, cx| {
-            let (state, checkouts) = match flatten(read.await) {
+            let (saved, checkouts) = match flatten(read.await) {
                 Ok(read) => read,
                 Err(error) => {
                     tracing::warn!(%thread, %error, "the file pane's state could not be read");
                     (None, Checkouts::default())
                 }
             };
-            let state = state.as_deref().and_then(StoredState::decode);
+            let state = saved.as_deref().and_then(StoredState::decode);
             this.update_in(cx, |this, window, cx| {
                 this.thread_checkouts.insert(thread, checkouts.clone());
                 let pending = this.file_pane_restores.remove(&thread).unwrap_or_default();
@@ -505,6 +523,7 @@ impl TramaWindow {
                     .as_ref()
                     .is_some_and(|open| open.row.id == thread);
                 let pane = this.open_file_pane(thread, window, cx);
+                let opened_files = !pending.is_empty();
                 pane.update(cx, |pane, cx| {
                     if let Some(state) = &state {
                         pane.restore_thread_width(state.thread_width);
@@ -517,8 +536,12 @@ impl TramaWindow {
                         pane.open_tab(file, row, open, window, cx);
                     }
                 });
-                // Kept again in the current format, with the checkouts by id.
-                this.keep_file_pane(thread, &pane, cx);
+                if open && opened_files {
+                    this.reveal_file_pane(window, cx);
+                }
+                if !opened_files {
+                    this.keep_file_pane(thread, &pane, saved.as_deref(), cx);
+                }
                 cx.notify();
             })
             .ok();
@@ -1259,7 +1282,7 @@ impl TramaWindow {
             )
     }
 
-    fn render_drawer(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn render_drawer(&self, width: f32, cx: &Context<Self>) -> impl IntoElement {
         let panel = match self.drawer.visible_panel() {
             Some(RightPanel::Highlights) => Some(self.highlights.clone().into_any_element()),
             Some(RightPanel::Project) => Some(self.project.clone().into_any_element()),
@@ -1276,7 +1299,7 @@ impl TramaWindow {
             .debug_selector(|| "right-drawer".to_owned())
             .relative()
             .h_full()
-            .w(px(self.drawer.width()))
+            .w(px(width))
             .flex_none()
             .bg(color(style::CONTENT_BACKGROUND))
             .border_l_1()
@@ -1333,11 +1356,21 @@ impl TramaWindow {
                     cx.notify();
                 }),
             )
-            .on_drop(cx.listener(|this, _: &DraggedDrawer, _, cx| {
-                this.drawer.finish_resize();
-                this.sync_drawer(cx);
-                cx.notify();
+            .capture_any_mouse_up(cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {
+                if event.button == gpui::MouseButton::Left {
+                    this.finish_drawer_resize(cx);
+                }
             }))
+            .on_mouse_up_out(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.finish_drawer_resize(cx)),
+            )
+    }
+
+    fn finish_drawer_resize(&mut self, cx: &mut Context<Self>) {
+        if self.drawer.finish_resize() {
+            self.sync_drawer(cx);
+        }
     }
 
     /// The window's commands: the account menu's, the new threads, and the command palette's
@@ -1524,7 +1557,9 @@ impl Render for TramaWindow {
             .cloned()
             .filter(|_| side.surfaces.file_pane);
         if let Some(pane) = &file_pane {
-            pane.update(cx, |pane, _| pane.set_drawer_toggle(!side.surfaces.drawer));
+            pane.update(cx, |pane, _| {
+                pane.set_drawer_toggle(side.surfaces.drawer_width.is_none());
+            });
         }
         let palette = self.render_palette(window);
         h_flex()
@@ -1603,8 +1638,8 @@ impl Render for TramaWindow {
             })
             .children(file_pane.map(|pane| Self::render_file_column(pane, cx)))
             .when(side.rail, |this| this.child(Self::render_rail(cx)))
-            .when(side.surfaces.drawer, |this| {
-                this.child(self.render_drawer(cx))
+            .when_some(side.surfaces.drawer_width, |this, width| {
+                this.child(self.render_drawer(width, cx))
             })
             .children(palette)
     }

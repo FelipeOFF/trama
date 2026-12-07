@@ -184,3 +184,26 @@ fn a_restored_split_keeps_each_side_between_a_tenth_and_nine_tenths() {
         "{shares:?}"
     );
 }
+
+#[test]
+fn restoring_three_children_keeps_their_normalized_shares_after_another_restore() {
+    let node = StoredNode::Split {
+        axis: StoredAxis::Horizontal,
+        children: vec![
+            (leaf(&["a.rs"]), 0.99).into(),
+            (leaf(&["b.rs"]), 0.005).into(),
+            (leaf(&["c.rs"]), 0.005).into(),
+        ],
+    };
+    let Some(first) = node.sanitized() else {
+        panic!("a split");
+    };
+    let Some(StoredNode::Split { children, .. }) = first.sanitized() else {
+        panic!("a split after restoring again");
+    };
+    assert_eq!(first.sanitized(), Some(first));
+    let total: f32 = children.iter().map(|child| child.share).sum();
+    for (child, expected) in children.iter().zip([0.8, 0.1, 0.1]) {
+        assert!((child.share / total - expected).abs() < 1e-6);
+    }
+}

@@ -10,7 +10,10 @@
 
 use std::sync::Arc;
 
-use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px, size};
+use gpui::{
+    Entity, Focusable as _, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px,
+    size,
+};
 use trama_app::file_pane_state::{
     Checkouts, StoredAxis, StoredItem, StoredLayout, StoredNode, StoredState,
 };
@@ -21,6 +24,7 @@ use trama_core::ThreadId;
 
 use crate::common::{Env, PERSON, answer, bounds, open_thread, open_window, shows, until};
 use crate::file_pane::{click, open_in_tree, open_tree, pane, tabs, write};
+use crate::file_splits::kept_state as kept;
 
 fn thread_of(window: &Entity<TramaWindow>, cx: &VisualTestContext) -> ThreadId {
     window.read_with(cx, |window, cx| {
@@ -32,19 +36,6 @@ fn thread_of(window: &Entity<TramaWindow>, cx: &VisualTestContext) -> ThreadId {
             .read(cx)
             .thread()
     })
-}
-
-fn kept(env: &Env, thread: ThreadId) -> Option<StoredState> {
-    let runtime = env.runtime().clone();
-    env.tokio
-        .block_on(
-            env.host
-                .spawn(async move { runtime.file_pane_state(thread).await }),
-        )
-        .unwrap()
-        .unwrap()
-        .as_deref()
-        .and_then(StoredState::decode)
 }
 
 fn keep(env: &Env, thread: ThreadId, json: &str) {
@@ -149,6 +140,8 @@ fn a_pane_dragged_too_narrow_folds_into_the_rail_without_keeping_it(cx: &mut Tes
     cx.run_until_parked();
     let before = thread_width(cx);
     let pane_width = f32::from(bounds(cx, "file-pane".to_owned()).size.width);
+    cx.simulate_keystrokes("cmd-f");
+    until(cx, |cx| shows(cx, "file-search-bar".to_owned()));
 
     // A pane left 200 px wide folds: the rail shows, the thread takes the room.
     drag_divider(cx, pane_width - 200.);
@@ -157,6 +150,12 @@ fn a_pane_dragged_too_narrow_folds_into_the_rail_without_keeping_it(cx: &mut Tes
     let rail = bounds(cx, "folded-file-pane-rail".to_owned());
     assert!((f32::from(rail.size.width) - RAIL_WIDTH).abs() < 0.5);
     assert_eq!(tabs(&window, cx).len(), 1, "the tabs stay");
+    assert!(cx.update(|gpui_window, cx| {
+        let view = window.read(cx).thread_view().unwrap().read(cx);
+        view.editor()
+            .focus_handle(cx)
+            .contains_focused(gpui_window, cx)
+    }));
     assert_eq!(
         kept(&env, thread).and_then(|kept| kept.thread_width),
         None,
@@ -180,10 +179,34 @@ fn a_narrow_window_hides_the_drawer_first_and_the_pane_next(cx: &mut TestAppCont
     // The drawer counts with its minimum width, as the reference's.
     let drawer = trama_app::right_drawer::MIN_WIDTH;
     let both = sidebar + 720. + drawer;
+    let handle = bounds(cx, "project-panel-resize-handle".to_owned()).center();
+    cx.simulate_mouse_down(handle, MouseButton::Left, Modifiers::none());
+    for offset in [40., 400.] {
+        cx.simulate_mouse_move(
+            point(handle.x - px(offset), handle.y),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+    }
+    cx.simulate_mouse_up(
+        point(handle.x - px(400.), handle.y),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    until(cx, |cx| {
+        window.read_with(cx, |window, _| {
+            (window.right_drawer_width() - 600.).abs() < 1.
+        })
+    });
     cx.simulate_resize(size(px(both + 20.), px(900.)));
     until(cx, |cx| {
         shows(cx, "file-pane".to_owned()) && shows(cx, "project-panel".to_owned())
     });
+    assert!((thread_width(cx) - 360.).abs() < 1.);
+    let file_width = f32::from(bounds(cx, "file-pane".to_owned()).size.width);
+    assert!((file_width - 360.).abs() < 1.);
+    let drawer_width = f32::from(bounds(cx, "right-drawer".to_owned()).size.width);
+    assert!((drawer_width - 200.).abs() < 1.);
 
     cx.simulate_resize(size(px(both - 20.), px(900.)));
     until(cx, |cx| !shows(cx, "project-panel".to_owned()));
@@ -191,7 +214,8 @@ fn a_narrow_window_hides_the_drawer_first_and_the_pane_next(cx: &mut TestAppCont
 
     cx.simulate_resize(size(px(sidebar + 700.), px(900.)));
     until(cx, |cx| !shows(cx, "file-pane".to_owned()));
-    assert!(shows(cx, "folded-file-pane-rail".to_owned()));
+    assert!(!shows(cx, "project-panel".to_owned()));
+    assert!(!shows(cx, "folded-file-pane-rail".to_owned()));
     assert!(
         window.read_with(cx, |window, _| window.right_drawer_open()),
         "hidden to fit, not closed"
@@ -201,6 +225,47 @@ fn a_narrow_window_hides_the_drawer_first_and_the_pane_next(cx: &mut TestAppCont
     until(cx, |cx| {
         shows(cx, "file-pane".to_owned()) && shows(cx, "project-panel".to_owned())
     });
+}
+
+#[gpui::test]
+fn a_missing_checkout_before_the_active_tab_preserves_the_selection(cx: &mut TestAppContext) {
+    let env = Env::new();
+    write(&env.project(), "a.txt", "a\n");
+    write(&env.project(), "b.txt", "b\n");
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Look at the files");
+    let items = vec![
+        StoredItem {
+            checkout_id: Some(trama_core::CheckoutId::new()),
+            root: None,
+            link_checkout: None,
+            path: "gone.txt".into(),
+        },
+        StoredItem::new(
+            &FileRef::local(env.project(), "a.txt".into()),
+            &Checkouts::default(),
+        ),
+        StoredItem::new(
+            &FileRef::local(env.project(), "b.txt".into()),
+            &Checkouts::default(),
+        ),
+    ];
+    let state = StoredState {
+        layout: Some(StoredLayout {
+            root: StoredNode::Leaf { items, active: 1 },
+            active: 0,
+        }),
+        thread_width: None,
+    };
+    keep(&env, thread, &state.encode().unwrap());
+
+    let (window, cx) = env.open(cx);
+    open_thread(&window, thread, cx);
+    until(cx, |cx| tabs(&window, cx).len() == 2);
+    assert_eq!(
+        crate::file_pane::active_path(&window, cx),
+        Some("a.txt".into())
+    );
 }
 
 #[gpui::test]
@@ -332,7 +397,7 @@ fn the_drawer_dragged_below_108_pixels_closes(cx: &mut TestAppContext) {
         !shows(cx, "project-panel".to_owned()),
         "below 108 px it hides"
     );
-    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(point(to.x, px(-20.)), MouseButton::Left, Modifiers::none());
     until(cx, |cx| {
         !window.read_with(cx, |window, _| window.right_drawer_open())
     });

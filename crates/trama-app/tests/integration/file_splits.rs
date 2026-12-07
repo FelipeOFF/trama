@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use gpui::{
     Entity, Focusable as _, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px,
+    size,
 };
 use trama_app::file_pane::{
     FilePane, LeafId, SPLIT_PANE, ZOOM_IN, ZOOM_OUT, split_pane_menu, tab_context_menu,
@@ -124,7 +125,7 @@ fn kept(env: &Env, thread: ThreadId) -> Option<StoredLayout> {
 }
 
 /// What the thread kept, as the database holds it.
-fn kept_state(env: &Env, thread: ThreadId) -> Option<StoredState> {
+pub fn kept_state(env: &Env, thread: ThreadId) -> Option<StoredState> {
     let runtime = env.runtime().clone();
     env.tokio
         .block_on(
@@ -526,6 +527,7 @@ fn opening_a_file_while_the_pane_loads_preserves_its_existing_tabs(cx: &mut Test
     );
 
     let (window, cx) = env.open(cx);
+    cx.simulate_resize(size(px(850.), px(700.)));
     cx.update(|_, cx| {
         let sidebar = window.read(cx).sidebar().clone();
         let project = window.read(cx).project_panel().clone();
@@ -538,11 +540,62 @@ fn opening_a_file_while_the_pane_loads_preserves_its_existing_tabs(cx: &mut Test
         });
     });
     until(cx, |cx| active_path(&window, cx) == Some("b.txt".into()));
+    // The test platform updates bounds on resize without delivering a viewport event.
+    let grown = cx.update(|window, _| window.bounds().size);
+    assert!(grown.width > px(850.), "opening the file grows the window");
+    cx.simulate_resize(grown);
+    until(cx, |cx| shows(cx, "file-pane".to_owned()));
     assert_eq!(leaf_paths(&window, cx), [vec!["a.txt", "b.txt"]]);
     until(cx, |_| {
         matches!(kept(&env, thread), Some(StoredLayout {
             root: StoredNode::Leaf { items, active: 1 }, ..
         }) if items.len() == 2)
+    });
+}
+
+#[gpui::test]
+fn a_project_attached_after_the_pane_opens_is_kept_by_checkout_id(cx: &mut TestAppContext) {
+    let env = Env::new();
+    write(&env.project(), "a.txt", "a\n");
+    let (window, cx) = open_tree(&env, cx);
+    open_in_tree(&window, cx, "a.txt");
+    let store = window.read_with(cx, |window, cx| {
+        window.thread_view().unwrap().read(cx).store().clone()
+    });
+    let thread = store.read_with(cx, |store, _| store.thread());
+    let attached = env.dir.path().canonicalize().unwrap().join("attached");
+    fs::create_dir(&attached).unwrap();
+    write(&attached, "b.txt", "b\n");
+    let projects = env
+        .tokio
+        .block_on(env.runtime().attach_project(thread, &attached, None))
+        .unwrap();
+    let checkout = projects[0].checkout;
+    until(cx, |cx| {
+        store.read_with(cx, |store, _| {
+            store.place().is_some_and(|place| {
+                place
+                    .attached
+                    .iter()
+                    .any(|project| project.root == attached)
+            })
+        })
+    });
+
+    cx.update(|_, cx| {
+        let project = window.read(cx).project_panel().clone();
+        project.update(cx, |_, cx| {
+            cx.emit(ProjectPanelEvent::Open(OpenFile {
+                root: attached.clone(),
+                path: "b.txt".into(),
+            }));
+        });
+    });
+    until(cx, |_| {
+        matches!(kept(&env, thread), Some(StoredLayout {
+            root: StoredNode::Leaf { items, .. }, ..
+        }) if items.iter().any(|item| item.path == std::path::Path::new("b.txt")
+            && item.checkout_id == Some(checkout) && item.root.is_none()))
     });
 }
 

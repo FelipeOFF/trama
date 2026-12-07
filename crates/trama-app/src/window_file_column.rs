@@ -27,6 +27,11 @@ pub const SHOW_PANE: &str = "Show Pane";
 #[derive(Debug, Clone, Copy)]
 pub(super) struct DraggedThreadDivider;
 
+pub(super) struct ThreadDrag {
+    resize: ThreadResize,
+    pane_focused: bool,
+}
+
 impl Render for DraggedThreadDivider {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         gpui::Empty
@@ -60,24 +65,19 @@ impl TramaWindow {
         let room = self.right_room(window, cx);
         let pane = self.nonempty_file_pane(cx).map(|pane| pane.read(cx));
         let zoomed = pane.is_some_and(FilePane::is_zoomed);
-        let dragged_fold = self.thread_drag.is_some_and(|drag| drag.folds);
-        let open = pane.is_some_and(|pane| !pane.is_folded()) && !dragged_fold;
-        // As the reference's, the drawer counts with its minimum width.
-        let drawer = self
-            .shows_drawer(cx)
-            .then_some(crate::right_drawer::MIN_WIDTH);
-        let surfaces = fit(room, drawer, open || zoomed, zoomed);
-        let rail = pane.is_some() && !surfaces.file_pane;
-        let thread_room = room
-            - if surfaces.drawer {
-                self.drawer.width()
-            } else {
-                0.
-            };
+        let dragged_fold = self
+            .thread_drag
+            .as_ref()
+            .is_some_and(|drag| drag.resize.folds);
+        let rail = pane.is_some_and(|pane| pane.is_folded() || dragged_fold);
+        let drawer = self.shows_drawer(cx).then(|| self.drawer.width());
+        let surfaces = fit(room, drawer, pane.is_some() && !rail, zoomed, rail);
+        let thread_room = room - surfaces.drawer_width.unwrap_or(0.);
         let thread_width = (surfaces.file_pane && !zoomed)
             .then(|| {
                 self.thread_drag
-                    .map(|drag| drag.width)
+                    .as_ref()
+                    .map(|drag| drag.resize.width)
                     .or_else(|| pane.and_then(FilePane::thread_width))
             })
             .flatten()
@@ -100,9 +100,19 @@ impl TramaWindow {
             pane.reveal();
             cx.notify();
         });
-        let needed = MIN_THREAD_WIDTH + MIN_FILE_PANE_WIDTH;
+        let needed = MIN_THREAD_WIDTH
+            + if pane.read(cx).is_zoomed() {
+                0.
+            } else {
+                MIN_FILE_PANE_WIDTH
+            }
+            + if self.shows_drawer(cx) {
+                crate::right_drawer::MIN_WIDTH
+            } else {
+                0.
+            };
         let lacking = needed - self.right_room(window, cx);
-        if lacking > 0. && !pane.read(cx).is_zoomed() {
+        if lacking > 0. {
             let size = window.bounds().size;
             window.resize(gpui::size(size.width + px(lacking), size.height));
         }
@@ -120,14 +130,21 @@ impl TramaWindow {
                     } else {
                         0.
                     };
-                    let drawer = if this.right_side(window, cx).surfaces.drawer {
-                        this.drawer.width()
-                    } else {
-                        0.
-                    };
-                    let room = this.right_room(window, cx) - drawer;
+                    let room = this.right_room(window, cx);
+                    let drawer = this.shows_drawer(cx).then(|| this.drawer.width());
+                    let beside_pane = fit(room, drawer, true, false, false);
+                    let room = room - beside_pane.drawer_width.unwrap_or(0.);
                     let pointer = f32::from(event.event.position.x) - left;
-                    this.thread_drag = Some(resize_thread(pointer, room));
+                    let pane_focused = match &this.thread_drag {
+                        Some(drag) if drag.resize.folds => drag.pane_focused,
+                        _ => this
+                            .file_pane()
+                            .is_some_and(|pane| pane.read(cx).contains_focused(window, cx)),
+                    };
+                    this.thread_drag = Some(ThreadDrag {
+                        resize: resize_thread(pointer, room),
+                        pane_focused,
+                    });
                     cx.notify();
                 },
             ))
@@ -136,28 +153,35 @@ impl TramaWindow {
                     this.finish_thread_resize(window, cx);
                 }
             }))
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| this.finish_thread_resize(window, cx)),
+            )
     }
 
     /// The release of the divider, as the reference's `finish_thread_pane_resize`.
     fn finish_thread_resize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ThreadResize { width, folds }) = self.thread_drag.take() else {
+        let Some(ThreadDrag {
+            resize,
+            pane_focused,
+        }) = self.thread_drag.take()
+        else {
             return;
         };
         let Some(pane) = self.nonempty_file_pane(cx).cloned() else {
             return;
         };
-        if folds {
-            let focused = pane.read(cx).focus_handle(cx).contains_focused(window, cx);
+        if resize.folds {
             pane.update(cx, |pane, cx| {
                 pane.fold();
                 cx.notify();
             });
-            if focused && let Some(view) = self.thread_view() {
+            if pane_focused && let Some(view) = self.thread_view() {
                 let focus = view.read(cx).editor().focus_handle(cx);
                 window.focus(&focus, cx);
             }
         } else {
-            pane.update(cx, |pane, cx| pane.set_thread_width(Some(width), cx));
+            pane.update(cx, |pane, cx| pane.set_thread_width(Some(resize.width), cx));
         }
         cx.notify();
     }
@@ -221,6 +245,10 @@ impl TramaWindow {
             .border_color(color(style::BORDER_VARIANT))
             .bg(color(style::CONTENT_BACKGROUND).opacity(0.8))
             .cursor_pointer()
+            .focusable()
+            .tab_stop(true)
+            .role(gpui::Role::Button)
+            .aria_label(SHOW_PANE)
             .tooltip(Tooltip::text(SHOW_PANE))
             .child(
                 div()
@@ -238,9 +266,11 @@ impl TramaWindow {
                             .color(Color::Custom(color(style::TEXT_MUTED).opacity(0.75))),
                     ),
             )
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                 this.reveal_file_pane(window, cx);
-                if let Some(pane) = this.file_pane().cloned() {
+                if matches!(event, ClickEvent::Keyboard(_))
+                    && let Some(pane) = this.file_pane()
+                {
                     let focus = pane.read(cx).focus_handle(cx);
                     window.focus(&focus, cx);
                 }

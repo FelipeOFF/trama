@@ -93,6 +93,14 @@ impl From<StoredAxis> for Axis {
 pub struct Checkouts(pub Vec<(CheckoutId, PathBuf)>);
 
 impl Checkouts {
+    /// Remembers the checkout for tabs opened before a project was detached or moved.
+    pub(crate) fn remember(&mut self, id: CheckoutId, root: &Path) {
+        match self.0.iter_mut().find(|(_, folder)| folder == root) {
+            Some((known, _)) => *known = id,
+            None => self.0.push((id, root.to_path_buf())),
+        }
+    }
+
     fn id_of(&self, root: &Path) -> Option<CheckoutId> {
         self.0
             .iter()
@@ -240,9 +248,32 @@ impl StoredNode {
 /// reference's restore keeps a split's ratio between 0.1 and 0.9.
 fn clamp_shares(children: &mut [StoredChild]) {
     use crate::pane_layout::MIN_SHARE;
-    let total: f32 = children.iter().map(|child| child.share).sum();
-    for child in children.iter_mut() {
-        child.share = (child.share / total).clamp(MIN_SHARE, 1. - MIN_SHARE);
+    if children.len() < 2 {
+        return;
+    }
+    let total: f64 = children.iter().map(|child| f64::from(child.share)).sum();
+    let smallest = children
+        .iter()
+        .map(|child| f64::from(child.share) / total)
+        .fold(1., f64::min);
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "the number of visible splits is small"
+    )]
+    let equal = 1. / children.len() as f64;
+    let minimum = f64::from(MIN_SHARE).min(equal);
+    // Move the shares towards an even split only as far as the smallest one needs.
+    let blend = if smallest < minimum {
+        (minimum - smallest) / (equal - smallest)
+    } else {
+        0.
+    };
+    for child in children {
+        let share = f64::from(child.share) / total;
+        #[expect(clippy::cast_possible_truncation, reason = "shares are stored as f32")]
+        {
+            child.share = share.mul_add(1. - blend, equal * blend) as f32;
+        }
     }
 }
 

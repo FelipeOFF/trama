@@ -17,23 +17,29 @@ pub const FOLD_BELOW: f32 = 216.;
 pub const RAIL_WIDTH: f32 = 12.;
 
 /// What shows right of the sidebar.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Surfaces {
-    pub drawer: bool,
+    pub drawer_width: Option<f32>,
     pub file_pane: bool,
 }
 
 /// What the room fits, as the reference's `fit_to_window_width`: the drawer hides first, then the
 /// file pane; a zoomed pane hides the thread and always shows.
-pub fn fit(room: f32, drawer: Option<f32>, file_pane: bool, zoomed: bool) -> Surfaces {
-    let thread = if zoomed { 0. } else { MIN_THREAD_WIDTH };
-    let pane = if file_pane { MIN_FILE_PANE_WIDTH } else { 0. };
-    let fits = |needed: f32| needed <= room + 1.;
-    let with_drawer = drawer.is_some_and(|drawer| fits(thread + pane + drawer));
-    let file_pane = file_pane && (zoomed || fits(thread + pane));
+pub fn fit(room: f32, drawer: Option<f32>, file_pane: bool, zoomed: bool, rail: bool) -> Surfaces {
+    let needed = MIN_THREAD_WIDTH
+        + if file_pane && !zoomed {
+            MIN_FILE_PANE_WIDTH
+        } else if rail {
+            RAIL_WIDTH
+        } else {
+            0.
+        };
+    let available = room - needed;
     Surfaces {
-        drawer: with_drawer || drawer.is_some_and(|drawer| !file_pane && fits(thread + drawer)),
-        file_pane,
+        drawer_width: drawer
+            .filter(|_| available >= crate::right_drawer::MIN_WIDTH)
+            .map(|width| width.min(available)),
+        file_pane: file_pane && (zoomed || available >= 0.),
     }
 }
 
@@ -50,16 +56,18 @@ pub struct ThreadResize {
 /// The thread's width for the divider at `pointer` pixels from the thread's left edge, with
 /// `room` pixels for the thread and the pane.
 pub fn resize_thread(pointer: f32, room: f32) -> ThreadResize {
-    let widest = room - MIN_FILE_PANE_WIDTH;
     ThreadResize {
-        width: pointer.max(MIN_THREAD_WIDTH).min(widest),
+        width: thread_width(pointer, room),
         folds: room - pointer < FOLD_BELOW,
     }
 }
 
 /// The thread's width a saved one gives in `room` pixels for the thread and the pane.
 pub fn thread_width(saved: f32, room: f32) -> f32 {
-    saved.max(MIN_THREAD_WIDTH).min(room - MIN_FILE_PANE_WIDTH)
+    saved.clamp(
+        MIN_THREAD_WIDTH,
+        (room - MIN_FILE_PANE_WIDTH).max(MIN_THREAD_WIDTH),
+    )
 }
 
 #[cfg(test)]
@@ -69,44 +77,43 @@ mod tests {
     #[test]
     fn the_drawer_hides_first_and_the_pane_next() {
         let both = Surfaces {
-            drawer: true,
+            drawer_width: Some(260.),
             file_pane: true,
         };
-        assert_eq!(fit(1000., Some(260.), true, false), both);
+        assert_eq!(fit(1000., Some(260.), true, false, false), both);
         assert_eq!(
-            fit(900., Some(260.), true, false),
+            fit(920., Some(600.), true, false, false),
             Surfaces {
-                drawer: false,
+                drawer_width: Some(200.),
                 file_pane: true
             }
         );
         assert_eq!(
-            fit(700., Some(260.), true, false),
+            fit(880., Some(260.), true, false, false),
             Surfaces {
-                drawer: true,
-                file_pane: false
-            },
-            "without the pane, the drawer fits again"
+                drawer_width: None,
+                file_pane: true
+            }
         );
         assert_eq!(
-            fit(500., Some(260.), true, false),
+            fit(700., Some(260.), true, false, false),
             Surfaces {
-                drawer: false,
+                drawer_width: None,
                 file_pane: false
             }
         );
         assert_eq!(
-            fit(500., None, true, true),
+            fit(500., Some(260.), true, true, false),
             Surfaces {
-                drawer: false,
+                drawer_width: None,
                 file_pane: true
             },
             "zoomed, the pane needs no thread beside it"
         );
         assert_eq!(
-            fit(400., Some(260.), false, false),
+            fit(400., Some(260.), false, false, true),
             Surfaces {
-                drawer: false,
+                drawer_width: None,
                 file_pane: false
             }
         );

@@ -44,9 +44,8 @@ pub struct RightDrawer {
     open: bool,
     panel: Option<RightPanel>,
     width: f32,
-    /// While the person drags the edge below `HIDE_BELOW`: the drawer hides, and closes on the
-    /// drop.
-    dragged_shut: bool,
+    /// The unclamped width while the person drags the edge.
+    dragged_width: Option<f32>,
 }
 
 impl RightDrawer {
@@ -58,7 +57,7 @@ impl RightDrawer {
             open: false,
             panel: None,
             width: DEFAULT_WIDTH,
-            dragged_shut: false,
+            dragged_width: None,
         };
         match read(&drawer.file) {
             Ok((open, panel, width)) => {
@@ -75,7 +74,7 @@ impl RightDrawer {
 
     /// Whether the drawer shows: open, and not dragged shut.
     pub const fn is_open(&self) -> bool {
-        self.open && !self.dragged_shut
+        self.open && !matches!(self.dragged_width, Some(width) if width < HIDE_BELOW)
     }
 
     /// The panel the drawer shows, if it shows one.
@@ -85,7 +84,10 @@ impl RightDrawer {
 
     /// The width of the drawer, in pixels.
     pub const fn width(&self) -> f32 {
-        self.width
+        match self.dragged_width {
+            Some(width) => clamp_width(width),
+            None => self.width,
+        }
     }
 
     /// "Toggle Right Sidebar": hides the drawer, or shows it with the panel last chosen. Without
@@ -138,28 +140,35 @@ impl RightDrawer {
     /// Follows a drag of the edge to the width, within the limits, without saving it; below
     /// `HIDE_BELOW` the drawer hides.
     pub const fn resize(&mut self, width: f32) {
-        self.dragged_shut = width < HIDE_BELOW;
-        self.width = clamp_width(width);
+        self.dragged_width = Some(width);
     }
 
     /// The drop of the edge: saves the width, in whole pixels, and closes the drawer when it was
     /// dragged shut.
-    pub fn finish_resize(&mut self) {
-        if std::mem::take(&mut self.dragged_shut) {
+    pub fn finish_resize(&mut self) -> bool {
+        let Some(width) = self.dragged_width.take() else {
+            return false;
+        };
+        let closed = width < HIDE_BELOW;
+        self.width = clamp_width(width);
+        if closed {
             self.open = false;
-            self.save();
         }
-        self.save_width();
-    }
-
-    /// Saves the width, in whole pixels.
-    fn save_width(&self) {
         #[expect(
             clippy::cast_possible_truncation,
             reason = "the width is clamped to a few hundred pixels"
         )]
         let width = self.width.round() as i64;
-        self.write("width", Value::from(width));
+        if let Err(error) = edit_settings_file(&self.file, |root| {
+            let drawer = drawer_object(root);
+            drawer.insert("width".to_owned(), Value::from(width));
+            if closed {
+                drawer.insert("open".to_owned(), Value::from(false));
+            }
+        }) {
+            tracing::warn!(%error, "the right drawer could not be saved");
+        }
+        true
     }
 
     fn save(&self) {
@@ -173,14 +182,6 @@ impl RightDrawer {
             drawer.insert("panel".to_owned(), panel.clone());
         }) {
             tracing::warn!(%error, "the right drawer could not be saved");
-        }
-    }
-
-    fn write(&self, key: &str, value: Value) {
-        if let Err(error) = edit_settings_file(&self.file, |root| {
-            drawer_object(root).insert(key.to_owned(), value.clone());
-        }) {
-            tracing::warn!(%error, key, "the right drawer setting could not be saved");
         }
     }
 }
