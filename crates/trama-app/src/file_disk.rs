@@ -22,6 +22,7 @@ pub struct DiskText {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileProblem {
+    Deleted,
     Unavailable,
     Folder,
     Binary,
@@ -37,15 +38,18 @@ pub enum Saved {
 
 impl FileDisk {
     pub fn read(&self) -> Result<DiskText, FileProblem> {
-        let resolved = trama_tools::path::resolve_path(&self.root, &self.path)
-            .map_err(|_| FileProblem::Unavailable)?;
-        let file = resolved.open_file().map_err(|_| FileProblem::Unavailable)?;
+        let resolved = trama_tools::path::resolve_path(&self.root, &self.path).map_err(|_| {
+            std::fs::metadata(self.root.join(&self.path))
+                .err()
+                .map_or(FileProblem::Unavailable, |error| read_problem(&error))
+        })?;
+        let file = resolved.open_file().map_err(|error| read_problem(&error))?;
         let metadata = file.metadata().map_err(|_| FileProblem::Unavailable)?;
         if metadata.is_dir() {
             return Err(FileProblem::Folder);
         }
         if !metadata.is_file() {
-            return Err(FileProblem::Unavailable);
+            return Err(FileProblem::Deleted);
         }
         self.read_text(file, resolved.real)
             .unwrap_or(Err(FileProblem::Unavailable))
@@ -101,6 +105,13 @@ impl FileDisk {
                 changed => Saved::Changed(changed),
             },
         }
+    }
+}
+
+fn read_problem(error: &io::Error) -> FileProblem {
+    match error.kind() {
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => FileProblem::Deleted,
+        _ => FileProblem::Unavailable,
     }
 }
 

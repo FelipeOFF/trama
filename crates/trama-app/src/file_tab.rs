@@ -46,6 +46,7 @@ pub const OPEN_IN_DEFAULT_APP: &str = "Open in Default App";
 /// A file that is not there, as the reference's `FileOpenError`.
 pub const FILE_UNAVAILABLE: &str =
     "The linked file or location is no longer available. It may have been moved or deleted.";
+pub const FILE_READ_FAILED: &str = "Couldn't read the file.";
 /// A path that names a folder, as the reference's `FileOpenError`.
 pub const REPLACED_BY_FOLDER: &str = "The matching file was replaced by a folder.";
 /// A link to a checkout the thread does not have, as the reference.
@@ -694,8 +695,10 @@ impl FileTab {
         let buffer = document.read(cx).buffer().clone();
         let multibuffer = cx.new(|cx| MultiBuffer::singleton(buffer.clone(), cx));
         let options = self.options;
+        let accepts_input = !document.read(cx).deleted();
         let editor = cx.new(|cx| {
             let mut editor = Editor::new(EditorMode::full(), multibuffer, None, window, cx);
+            editor.set_input_enabled(accepts_input);
             // The Vim of the file editor comes with #204.
             editor.set_use_modal_editing(false);
             editor.set_show_git_diff_gutter(false, cx);
@@ -709,17 +712,24 @@ impl FileTab {
         let events = cx.subscribe_in(
             &editor,
             window,
-            |this, _, event: &EditorEvent, window, cx| {
-                if matches!(
-                    event,
-                    EditorEvent::Edited { .. } | EditorEvent::SelectionsChanged { .. }
-                ) {
+            |this, _, event: &EditorEvent, window, cx| match event {
+                EditorEvent::InputIgnored { .. } => {
+                    this.refuse_deleted_edit(cx);
+                }
+                EditorEvent::Edited { .. } | EditorEvent::SelectionsChanged { .. } => {
                     this.render_markdown(window, cx);
                     cx.notify();
                 }
+                _ => {}
             },
         );
-        let observed = cx.observe(&document, |_, _, cx| cx.notify());
+        let observed = cx.observe(&document, |this, document, cx| {
+            if let Content::Text { editor, .. } = &this.content {
+                let accepts_input = !document.read(cx).deleted();
+                editor.update(cx, |editor, _| editor.set_input_enabled(accepts_input));
+            }
+            cx.notify();
+        });
         Content::Text {
             editor,
             buffer,
@@ -727,6 +737,19 @@ impl FileTab {
             markdown,
             _events: events,
             _document: observed,
+        }
+    }
+
+    fn refuse_deleted_edit(&self, cx: &mut Context<Self>) -> bool {
+        let Content::Text { document, .. } = &self.content else {
+            return false;
+        };
+        document.update(cx, FileDocument::refuse_edit)
+    }
+
+    fn capture_edit<A: gpui::Action>(&mut self, _: &A, _: &mut Window, cx: &mut Context<Self>) {
+        if self.refuse_deleted_edit(cx) {
+            cx.stop_propagation();
         }
     }
 
@@ -779,6 +802,8 @@ impl FileTab {
     }
 
     fn continue_list(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        use crate::markdown::{Continuation, code_block_around, list_continuation};
+
         let Content::Text {
             editor,
             buffer,
@@ -792,14 +817,15 @@ impl FileTab {
         if !document.read(cx).writable() {
             return false;
         }
-        let caret = {
+        let (caret, offset) = {
             let editor = editor.read(cx);
             let snapshot = editor.buffer().read(cx).snapshot(cx);
             let selection = editor.selections.newest_anchor();
             if editor.selections.count() != 1 || selection.start != selection.end {
                 return false;
             }
-            snapshot.offset_to_point(selection.head().to_offset(&snapshot))
+            let offset = selection.head().to_offset(&snapshot);
+            (snapshot.offset_to_point(offset), offset.0)
         };
         let line: String = {
             let buffer = buffer.read(cx);
@@ -808,18 +834,31 @@ impl FileTab {
                 .text_for_range(Point::new(caret.row, 0)..end)
                 .collect()
         };
-        match crate::markdown::list_continuation(&line) {
-            crate::markdown::Continuation::None => false,
-            crate::markdown::Continuation::Prefix(prefix) => {
+        let continuation = list_continuation(&line, caret.column as usize);
+        if continuation == Continuation::None {
+            return false;
+        }
+        let source = buffer.read(cx).text();
+        if code_block_around(&source, std::iter::once(0..source.len()), &(offset..offset)).is_some()
+        {
+            return false;
+        }
+        match continuation {
+            Continuation::None => false,
+            Continuation::Prefix(prefix) => {
                 editor.update(cx, |editor, cx| {
                     editor.insert(&format!("\n{prefix}"), window, cx);
                 });
                 true
             }
-            crate::markdown::Continuation::End { marker } => {
-                let end = Point::new(caret.row, u32::try_from(marker).unwrap_or(caret.column));
-                buffer.update(cx, |buffer, cx| {
-                    buffer.edit([(Point::new(caret.row, 0)..end, "")], None, cx);
+            Continuation::End { marker } => {
+                let line_start = offset - caret.column as usize;
+                let start = MultiBufferOffset(line_start + marker.start);
+                let end = MultiBufferOffset(line_start + marker.end);
+                editor.update(cx, |editor, cx| {
+                    editor.transact(window, cx, |editor, _, cx| {
+                        editor.edit([(start..end, "")], cx);
+                    });
                 });
                 true
             }
@@ -1349,7 +1388,8 @@ fn swap_red_and_blue(frame: &mut image::Frame) {
 
 const fn problem_message(problem: FileProblem) -> &'static str {
     match problem {
-        FileProblem::Unavailable => FILE_UNAVAILABLE,
+        FileProblem::Deleted => FILE_UNAVAILABLE,
+        FileProblem::Unavailable => FILE_READ_FAILED,
         FileProblem::Folder => REPLACED_BY_FOLDER,
         FileProblem::Binary => FILE_IS_BINARY,
         FileProblem::TooLarge => FILE_TOO_LARGE,
@@ -1823,22 +1863,41 @@ impl FileTab {
                     .into_any_element()
             }
             Content::Text {
-                editor,
-                markdown: true,
-                ..
-            } if self.preview => div()
-                .debug_selector(|| "markdown-preview".to_owned())
-                .key_context(FILE_EDITOR_CONTEXT)
-                .size_full()
-                .child(editor.clone())
-                .into_any_element(),
-            Content::Text { editor, .. } => div()
-                .debug_selector(|| "file-editor".to_owned())
-                .key_context(FILE_EDITOR_CONTEXT)
-                .size_full()
-                .child(editor.clone())
-                .into_any_element(),
+                editor, markdown, ..
+            } => self.render_editor(editor, *markdown, cx).into_any_element(),
         }
+    }
+
+    fn render_editor(
+        &self,
+        editor: &Entity<Editor>,
+        markdown: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        use editor::actions::{Backspace, Backtab, Cut, Delete, Newline, Paste, Redo, Tab, Undo};
+
+        let selector = if markdown && self.preview {
+            "markdown-preview"
+        } else {
+            "file-editor"
+        };
+        div()
+            .debug_selector(move || selector.to_owned())
+            .key_context(FILE_EDITOR_CONTEXT)
+            .size_full()
+            .capture_action(cx.listener(Self::capture_edit::<Backspace>))
+            .capture_action(cx.listener(Self::capture_edit::<Backtab>))
+            .capture_action(cx.listener(Self::capture_edit::<Cut>))
+            .capture_action(cx.listener(Self::capture_edit::<Delete>))
+            .capture_action(cx.listener(Self::capture_edit::<Newline>))
+            .capture_action(cx.listener(Self::capture_edit::<Paste>))
+            .capture_action(cx.listener(Self::capture_edit::<Redo>))
+            .capture_action(cx.listener(Self::capture_edit::<Tab>))
+            .capture_action(cx.listener(Self::capture_edit::<Undo>))
+            .capture_action(cx.listener(Self::capture_edit::<IndentListItem>))
+            .capture_action(cx.listener(Self::capture_edit::<OutdentListItem>))
+            .capture_action(cx.listener(Self::capture_edit::<InsertNewline>))
+            .child(editor.clone())
     }
 }
 

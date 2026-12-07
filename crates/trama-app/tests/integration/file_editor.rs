@@ -13,7 +13,7 @@ use std::path::Path;
 
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use trama_app::TramaWindow;
-use trama_app::file_tab::FileTab;
+use trama_app::file_tab::{FILE_READ_FAILED, FileTab};
 
 use crate::common::{Env, answer, shows, until};
 use crate::file_pane::{active, open_in_tree, open_tree, tab_message, write};
@@ -181,12 +181,47 @@ fn a_deleted_file_keeps_its_last_contents_refuses_edits_and_takes_a_new_file_on_
     cx.simulate_input("again");
     until(cx, |cx| shows(cx, "file-edit-refused".to_owned()));
 
+    fs::write(env.project().join("notes.txt"), b"binary\0").unwrap();
+    until(cx, |cx| {
+        tab_message(&window, cx).as_deref() == Some(trama_app::file_tab::FILE_IS_BINARY)
+    });
+    assert!(!shows(cx, "file-edit-refused".to_owned()));
+
     write(&env.project(), "notes.txt", "back\n");
 
     until(cx, |cx| {
         text(&window, cx).as_deref() == Some("back\n") && !tab.read_with(cx, FileTab::deleted)
     });
     assert!(!shows(cx, "file-edit-refused".to_owned()));
+}
+
+#[gpui::test]
+fn a_refused_edit_keeps_undo_and_redo_history(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let root = env.project();
+    let path = root.join("notes.txt");
+    write(&root, "notes.txt", "one\n");
+    let (window, cx) = open_tree(&env, cx);
+    open_in_tree(&window, cx, "notes.txt");
+    cx.simulate_input("saved ");
+    until(cx, |_| disk(&root, "notes.txt") == "saved one\n");
+    cx.simulate_keystrokes(&crate::file_pane::modifier("z"));
+    until(cx, |_| disk(&root, "notes.txt") == "one\n");
+
+    fs::remove_file(&path).unwrap();
+    let tab = active(&window, cx).unwrap();
+    until(cx, |cx| tab.read_with(cx, FileTab::deleted));
+    cx.simulate_input("refused ");
+    assert!(tab.read_with(cx, FileTab::edit_refused));
+
+    fs::write(&path, "one\n").unwrap();
+    until(cx, |cx| !tab.read_with(cx, FileTab::deleted));
+    cx.simulate_keystrokes(&crate::file_pane::modifier("shift-z"));
+    assert_eq!(text(&window, cx).as_deref(), Some("saved one\n"));
+    until(cx, |_| disk(&root, "notes.txt") == "saved one\n");
+    cx.simulate_keystrokes(&crate::file_pane::modifier("z"));
+    assert_eq!(text(&window, cx).as_deref(), Some("one\n"));
+    until(cx, |_| disk(&root, "notes.txt") == "one\n");
 }
 
 #[gpui::test]
@@ -205,6 +240,31 @@ fn a_file_the_person_cannot_write_opens_read_only(cx: &mut TestAppContext) {
 
     assert_eq!(text(&window, cx).as_deref(), Some("fixed\n"));
     assert_eq!(disk(&env.project(), "locked.txt"), "fixed\n");
+}
+
+#[gpui::test]
+fn losing_read_access_keeps_the_tab_out_of_the_deleted_state(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let env = Env::new();
+    let root = env.project();
+    let path = root.join("notes.txt");
+    write(&root, "notes.txt", "one\n");
+    let (window, cx) = open_tree(&env, cx);
+    open_in_tree(&window, cx, "notes.txt");
+    let tab = active(&window, cx).unwrap();
+    let permissions = fs::metadata(&path).unwrap().permissions();
+
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    until(cx, |cx| {
+        tab.read_with(cx, FileTab::deleted) || tab_message(&window, cx).is_some()
+    });
+    assert!(!tab.read_with(cx, FileTab::deleted));
+    assert_eq!(tab_message(&window, cx).as_deref(), Some(FILE_READ_FAILED));
+
+    fs::set_permissions(&path, permissions).unwrap();
+    until(cx, |cx| tab_message(&window, cx).is_none());
+    assert_eq!(text(&window, cx).as_deref(), Some("one\n"));
 }
 
 #[gpui::test]
@@ -534,11 +594,17 @@ fn a_pending_edit_waits_for_a_replacement_without_recreating_a_deleted_file(
     let (window, cx) = open_tree(&env, cx);
     open_in_tree(&window, cx, "notes.txt");
 
-    cx.update(|window, cx| window.dispatch_keystroke(gpui::Keystroke::parse("x").unwrap(), cx));
-    fs::remove_file(&path).unwrap();
+    cx.update(|window, cx| {
+        window.dispatch_keystroke(gpui::Keystroke::parse("x").unwrap(), cx);
+        fs::remove_file(&path).unwrap();
+    });
     let tab = active(&window, cx).unwrap();
     until(cx, |cx| tab.read_with(cx, FileTab::deleted));
     assert!(!path.exists());
+
+    cx.simulate_keystrokes("backspace");
+    assert!(tab.read_with(cx, FileTab::edit_refused));
+    assert_eq!(text(&window, cx).as_deref(), Some("xone\ntwo"));
 
     fs::write(&path, "one\nTWO").unwrap();
     until(cx, |_| disk(&root, "notes.txt") == "xone\nTWO");
@@ -568,4 +634,32 @@ fn return_continues_a_markdown_list_and_an_empty_item_ends_it(cx: &mut TestAppCo
     until(cx, |_| {
         disk(&env.project(), "TODO.md") == "1. one\n2. two\nafter\n"
     });
+}
+
+#[gpui::test]
+fn return_before_a_list_marker_and_inside_a_code_fence_inserts_a_plain_break(
+    cx: &mut TestAppContext,
+) {
+    let env = Env::new();
+    write(
+        &env.project(),
+        "guide.md",
+        "- item\n\n```diff\n- code\n```\n",
+    );
+    let (window, cx) = open_tree(&env, cx);
+    open_in_tree(&window, cx, "guide.md");
+
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        text(&window, cx).as_deref(),
+        Some("\n- item\n\n```diff\n- code\n```\n")
+    );
+
+    let tab = active(&window, cx).unwrap();
+    cx.update(|window, cx| tab.update(cx, |tab, cx| tab.go_to_row(4, window, cx)));
+    cx.simulate_keystrokes("right right right right right right enter");
+    assert_eq!(
+        text(&window, cx).as_deref(),
+        Some("\n- item\n\n```diff\n- code\n\n```\n")
+    );
 }

@@ -1956,8 +1956,8 @@ fn file_pane_screens(
 }
 
 /// The file editor (#202): an edit the disk changed under it, with "Restore my edit"; the
-/// Markdown rendered around the line being edited; and a file the person cannot write, with
-/// "Read-only". The guide goes back as it was after.
+/// Markdown rendered around the line being edited; a read-only file; and a deleted file.
+/// The guide goes back as it was after.
 fn editor_screens(
     cx: &mut VisualTestAppContext,
     window: WindowHandle<TramaWindow>,
@@ -2011,51 +2011,54 @@ fn editor_screens(
     open(cx, "Cargo.toml")?;
     save(cx, window, &out.join("file-editor-read-only.png"))?;
     std::fs::set_permissions(&manifest, permissions)?;
-    // A file deleted while its tab is open keeps its last contents and refuses an edit (L160).
-    let notes = root.join("NOTES.md");
-    std::fs::write(&notes, "# Notes\n\nThe routes stay small.\n")?;
+    deleted_editor_screen(cx, window, root, out)?;
     window.update(cx, |window, native, cx| {
         if let Some(pane) = window.file_pane().cloned() {
-            let file = FileRef::local(root.to_path_buf(), "NOTES.md".into());
-            pane.update(cx, |pane, cx| pane.open(file, None, native, cx));
+            pane.update(cx, |pane, cx| {
+                if let Some(index) = pane.active_index() {
+                    pane.close(index, native, cx);
+                }
+            });
         }
     })?;
-    let active_tab = |window: &TramaWindow, cx: &gpui::App| {
-        window
-            .file_pane()
-            .and_then(|pane| pane.read(cx).active_tab().cloned())
-    };
-    wait(cx, window, |window, cx| {
-        active_tab(window, cx).is_some_and(|tab| {
+    Ok(())
+}
+
+/// A deleted file that keeps its last contents and shows the refusal of an edit (L160).
+fn deleted_editor_screen(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    root: &Path,
+    out: &Path,
+) -> Result<()> {
+    let notes = root.join("NOTES.md");
+    std::fs::write(&notes, "# Notes\n\nThe routes stay small.\n")?;
+    let pane = window
+        .read_with(cx, |window, _| window.file_pane().cloned())?
+        .ok_or("the thread has no file pane")?;
+    window.update(cx, |_, native, cx| {
+        let file = FileRef::local(root.to_path_buf(), "NOTES.md".into());
+        pane.update(cx, |pane, cx| pane.open(file, None, native, cx));
+    })?;
+    wait(cx, window, |_, cx| {
+        pane.read(cx).active_tab().is_some_and(|tab| {
             tab.read(cx).file().path == Path::new("NOTES.md") && tab.read(cx).text(cx).is_some()
         })
     })?;
+    let tab = window
+        .read_with(cx, |_, cx| pane.read(cx).active_tab().cloned())?
+        .ok_or("the notes did not open")?;
     std::fs::remove_file(&notes)?;
-    wait(cx, window, |window, cx| {
-        active_tab(window, cx).is_some_and(|tab| tab.read(cx).deleted(cx))
-    })?;
+    wait(cx, window, |_, cx| tab.read(cx).deleted(cx))?;
     cx.simulate_input(window.into(), "x");
-    wait(cx, window, |window, cx| {
-        active_tab(window, cx).is_some_and(|tab| tab.read(cx).edit_refused(cx))
-    })?;
+    wait(cx, window, |_, cx| tab.read(cx).edit_refused(cx))?;
     save(cx, window, &out.join("file-editor-deleted.png"))?;
-    window.update(cx, |window, native, cx| {
-        if let Some(pane) = window.file_pane().cloned() {
-            pane.update(cx, |pane, cx| {
-                if let Some(index) = pane.active_index() {
-                    pane.close(index, native, cx);
-                }
-            });
-        }
-    })?;
-    window.update(cx, |window, native, cx| {
-        if let Some(pane) = window.file_pane().cloned() {
-            pane.update(cx, |pane, cx| {
-                if let Some(index) = pane.active_index() {
-                    pane.close(index, native, cx);
-                }
-            });
-        }
+    window.update(cx, |_, native, cx| {
+        pane.update(cx, |pane, cx| {
+            if let Some(index) = pane.active_index() {
+                pane.close(index, native, cx);
+            }
+        });
     })?;
     Ok(())
 }

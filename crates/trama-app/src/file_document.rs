@@ -57,8 +57,6 @@ pub struct FileDocument {
     writable: bool,
     problem: Option<FileProblem>,
     overlap: Option<Overlap>,
-    /// The text the tab keeps once the file is deleted, and whether an edit was refused since.
-    kept: Option<String>,
     refused: bool,
     save_failed: bool,
     pending: Option<Pending>,
@@ -128,7 +126,6 @@ impl FileDocument {
             writable: initial.writable,
             problem: None,
             overlap: None,
-            kept: None,
             refused: false,
             save_failed: false,
             pending: None,
@@ -159,7 +156,7 @@ impl FileDocument {
     pub const fn deleted(&self) -> bool {
         matches!(
             self.problem,
-            Some(FileProblem::Unavailable | FileProblem::Folder)
+            Some(FileProblem::Deleted | FileProblem::Folder)
         )
     }
 
@@ -207,16 +204,6 @@ impl FileDocument {
 
     /// The person's text goes to the disk, unless it already is there.
     fn save(&mut self, cx: &mut Context<Self>) {
-        if let Some(kept) = &self.kept {
-            // A deleted file keeps its last contents: the edit is taken back (L160).
-            if self.buffer.read(cx).text() != *kept {
-                let kept = kept.clone();
-                replace_text(&self.buffer, &kept, cx);
-                self.refused = true;
-                cx.notify();
-            }
-            return;
-        }
         if !self.writable() {
             return;
         }
@@ -282,14 +269,13 @@ impl FileDocument {
             Ok(disk) => disk,
             Err(problem) => {
                 if self.problem.replace(problem) != Some(problem) {
-                    self.kept = self.deleted().then(|| self.buffer.read(cx).text());
+                    self.refused &= self.deleted();
                     self.update_capability(cx);
                     cx.notify();
                 }
                 return;
             }
         };
-        self.kept = None;
         self.refused = false;
         if self.target != disk.real {
             self.watcher = watch(&self.disk.root.join(&self.disk.path), &disk.real, cx);
@@ -337,8 +323,7 @@ impl FileDocument {
     }
 
     fn update_capability(&self, cx: &mut Context<Self>) {
-        // A deleted file keeps taking keys, so an edit there can be refused with a message.
-        let capability = if self.writable() || (self.writable && self.deleted()) {
+        let capability = if self.writable() {
             language::Capability::ReadWrite
         } else {
             language::Capability::ReadOnly
@@ -360,6 +345,15 @@ impl FileDocument {
         let restored = overlap.reapply(&now);
         replace_text(&self.buffer, &restored, cx);
         cx.notify();
+    }
+
+    /// Reports an attempted edit while the buffer is frozen after deletion.
+    pub(crate) fn refuse_edit(&mut self, cx: &mut Context<Self>) -> bool {
+        let deleted = self.deleted();
+        if deleted && !std::mem::replace(&mut self.refused, true) {
+            cx.notify();
+        }
+        deleted
     }
 
     /// Hides the error of a refused edit.

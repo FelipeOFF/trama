@@ -463,18 +463,25 @@ fn a_list_item_is_a_dash_or_a_numbered_line_inside_any_quote_and_indentation() {
 #[test]
 fn return_continues_a_list_or_a_quote_and_an_empty_item_ends_the_list() {
     use trama_app::markdown::{Continuation, list_continuation};
+    let enter = |line: &str| list_continuation(line, line.len());
     let prefix = |text: &str| Continuation::Prefix(text.to_owned());
-    assert_eq!(list_continuation("- one"), prefix("- "));
-    assert_eq!(list_continuation("  + nested"), prefix("  + "));
-    assert_eq!(list_continuation("9. ninth"), prefix("10. "));
-    assert_eq!(list_continuation("* star"), prefix("* "));
-    assert_eq!(list_continuation("\t- tab"), prefix("\t- "));
-    assert_eq!(list_continuation("- [x] done"), prefix("- [ ] "));
-    assert_eq!(list_continuation("- [ ] "), Continuation::End { marker: 6 });
-    assert_eq!(list_continuation("> said"), prefix("> "));
-    assert_eq!(list_continuation(">> deeper"), prefix(">> "));
-    assert_eq!(list_continuation("- "), Continuation::End { marker: 2 });
-    assert_eq!(list_continuation("  3. "), Continuation::End { marker: 5 });
-    assert_eq!(list_continuation("plain"), Continuation::None);
-    assert_eq!(list_continuation("-dash"), Continuation::None);
+    assert_eq!(enter("- one"), prefix("- "));
+    assert_eq!(enter("  + nested"), prefix("  + "));
+    assert_eq!(enter("9. ninth"), prefix("10. "));
+    assert_eq!(enter("* star"), prefix("* "));
+    assert_eq!(enter("\t- tab"), prefix("\t- "));
+    assert_eq!(enter("- [x] done"), prefix("- [ ] "));
+    assert_eq!(enter("- [ ] "), Continuation::End { marker: 0..6 });
+    assert_eq!(enter("  > > 9. [x] done"), prefix("  > > 10. [ ] "));
+    assert_eq!(enter("> - "), Continuation::End { marker: 2..4 });
+    assert_eq!(enter("> said"), prefix("> "));
+    assert_eq!(enter(">"), prefix("> "));
+    assert_eq!(enter(">> deeper"), prefix(">> "));
+    assert_eq!(enter("- "), Continuation::End { marker: 0..2 });
+    assert_eq!(enter("  3. "), Continuation::End { marker: 0..5 });
+    assert_eq!(enter("plain"), Continuation::None);
+    assert_eq!(enter("-dash"), Continuation::None);
+    assert_eq!(enter("-é"), Continuation::None);
+    assert_eq!(enter("-"), Continuation::None);
+    assert_eq!(enter("18446744073709551616. item"), Continuation::None);
 }
