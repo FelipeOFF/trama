@@ -319,3 +319,206 @@ fn tab_indents_a_line_of_code_as_any_editor(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("shift-tab");
     until(cx, |_| disk(&env.project(), "main.rs") == "fn main() {}\n");
 }
+
+#[gpui::test]
+fn saving_preserves_a_utf8_bom_mixed_line_endings_and_no_final_newline(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let project = env.project();
+    let path = project.join("mixed.txt");
+    fs::write(&path, "\u{feff}café\r\none\ntwo\rlast").unwrap();
+    let (window, cx) = open_tree(&env, cx);
+    open_in_tree(&window, cx, "mixed.txt");
+    assert_eq!(text(&window, cx).as_deref(), Some("café\none\ntwo\nlast"));
+
+    cx.simulate_input("my ");
+
+    let saved = "\u{feff}my café\r\none\ntwo\rlast";
+    until(cx, |_| {
+        fs::read(&path).unwrap_or_default() == saved.as_bytes()
+    });
+    let from_disk = "\u{feff}my café\r\nONE\ntwo\rlast";
+    fs::write(&path, from_disk).unwrap();
+    until(cx, |cx| {
+        text(&window, cx).as_deref() == Some("my café\nONE\ntwo\nlast")
+    });
+    assert_eq!(fs::read(&path).unwrap(), from_disk.as_bytes());
+    assert!(!shows(cx, "file-overlap-notice".to_owned()));
+}
+
+#[gpui::test]
+fn closing_the_last_tab_saves_the_edits_already_queued(cx: &mut TestAppContext) {
+    let env = Env::new();
+    write(&env.project(), "notes.txt", "one");
+    let (window, cx) = open_tree(&env, cx);
+    open_in_tree(&window, cx, "notes.txt");
+    let pane = crate::file_pane::pane(&window, cx).unwrap();
+
+    for key in ["x", "y"] {
+        cx.update(|window, cx| window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx));
+    }
+    cx.update(|window, cx| pane.update(cx, |pane, cx| pane.close_all(window, cx)));
+
+    assert!(crate::file_pane::tabs(&window, cx).is_empty());
+    until(cx, |_| disk(&env.project(), "notes.txt") == "xyone");
+}
+
+#[gpui::test]
+fn a_later_external_reload_keeps_the_edits_offered_for_restore(cx: &mut TestAppContext) {
+    let env = Env::new();
+    write(&env.project(), "notes.txt", "one\ntwo\nthree\n");
+    let (window, cx) = open_tree(&env, cx);
+
+    edit_while_the_disk_changes(&env, &window, cx, "ONE\ntwo\nthree\n", "my ");
+    until(cx, |cx| shows(cx, "file-overlap-notice".to_owned()));
+    fs::write(env.project().join("notes.txt"), "ONE\ntwo\nTHREE\n").unwrap();
+    until(cx, |cx| {
+        text(&window, cx).as_deref() == Some("ONE\ntwo\nTHREE\n")
+    });
+
+    assert!(shows(cx, "file-overlap-notice".to_owned()));
+    crate::file_pane::click(cx, "restore-my-edit");
+    until(cx, |_| {
+        disk(&env.project(), "notes.txt") == "my one\ntwo\nTHREE\n"
+    });
+}
+
+#[gpui::test]
+fn a_replacement_is_rechecked_for_read_only_and_binary_state(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let env = Env::new();
+    let project = env.project();
+    write(&project, "notes.txt", "before\n");
+    let (window, cx) = open_tree(&env, cx);
+    open_in_tree(&window, cx, "notes.txt");
+    let path = project.join("notes.txt");
+    let temporary = project.join("replacement");
+
+    fs::write(&temporary, "locked\n").unwrap();
+    fs::set_permissions(&temporary, fs::Permissions::from_mode(0o444)).unwrap();
+    fs::rename(&temporary, &path).unwrap();
+    until(cx, |cx| {
+        text(&window, cx).as_deref() == Some("locked\n") && shows(cx, "file-read-only".to_owned())
+    });
+    cx.simulate_input("lost ");
+    assert_eq!(text(&window, cx).as_deref(), Some("locked\n"));
+
+    fs::write(&temporary, b"binary\0").unwrap();
+    fs::rename(&temporary, &path).unwrap();
+    until(cx, |cx| {
+        tab_message(&window, cx).as_deref() == Some(trama_app::file_tab::FILE_IS_BINARY)
+    });
+
+    fs::write(&temporary, "back").unwrap();
+    fs::rename(&temporary, &path).unwrap();
+    until(cx, |cx| {
+        text(&window, cx).as_deref() == Some("back") && !shows(cx, "file-read-only".to_owned())
+    });
+    open_in_tree(&window, cx, "notes.txt");
+    let tab = active(&window, cx).unwrap();
+    cx.update(|window, cx| tab.update(cx, |tab, cx| tab.go_to_row(0, window, cx)));
+    cx.simulate_input("my ");
+    until(cx, |_| disk(&project, "notes.txt") == "my back");
+}
+
+#[gpui::test]
+fn a_failed_save_is_visible_and_the_buffer_can_be_saved_after_repair(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let env = Env::new();
+    let project = env.project();
+    write(&project, "notes.txt", "one");
+    let (window, cx) = open_tree(&env, cx);
+    open_in_tree(&window, cx, "notes.txt");
+    let permissions = fs::metadata(&project).unwrap().permissions();
+
+    fs::set_permissions(&project, fs::Permissions::from_mode(0o555)).unwrap();
+    cx.simulate_input("x");
+    until(cx, |cx| shows(cx, "file-save-failed".to_owned()));
+    fs::set_permissions(&project, permissions).unwrap();
+
+    assert_eq!(disk(&project, "notes.txt"), "one");
+    assert_eq!(text(&window, cx).as_deref(), Some("xone"));
+    cx.simulate_input("y");
+    until(cx, |cx| {
+        disk(&project, "notes.txt") == "xyone" && !shows(cx, "file-save-failed".to_owned())
+    });
+}
+
+#[gpui::test]
+fn reloading_the_caret_line_keeps_the_caret_in_unchanged_text(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let project = env.project();
+    write(&project, "notes.txt", "start end\n");
+    let (window, cx) = open_tree(&env, cx);
+    open_in_tree(&window, cx, "notes.txt");
+    cx.simulate_keystrokes("right right right");
+
+    fs::write(project.join("notes.txt"), "start tail\n").unwrap();
+    until(cx, |cx| {
+        text(&window, cx).as_deref() == Some("start tail\n")
+    });
+
+    cx.simulate_input("X");
+    until(cx, |_| disk(&project, "notes.txt") == "staXrt tail\n");
+}
+
+#[gpui::test]
+fn reload_enforces_the_text_size_limit_already_used_by_the_tab(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let project = env.project();
+    write(&project, "notes.txt", "short");
+    fs::write(
+        env.settings_file(),
+        r#"{"file_pane": {"max_text_size": 5}}"#,
+    )
+    .unwrap();
+    let (window, cx) = open_tree(&env, cx);
+    open_in_tree(&window, cx, "notes.txt");
+
+    fs::write(project.join("notes.txt"), "longer").unwrap();
+
+    until(cx, |cx| {
+        tab_message(&window, cx).as_deref() == Some(trama_app::file_tab::FILE_TOO_LARGE)
+    });
+    assert!(shows(cx, "open-in-default-app".to_owned()));
+}
+
+#[gpui::test]
+fn a_tab_opened_through_an_internal_symlink_reloads_its_target(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let project = env.project();
+    write(&project, "sub/notes.txt", "original");
+    write(&project, "other.txt", "other");
+    std::os::unix::fs::symlink("sub/notes.txt", project.join("linked.txt")).unwrap();
+    let (window, cx) = open_tree(&env, cx);
+    open_in_tree(&window, cx, "other.txt");
+    let pane = crate::file_pane::pane(&window, cx).unwrap();
+    let file = trama_app::file_tab::FileRef::local(project.clone(), "linked.txt".into());
+    cx.update(|window, cx| pane.update(cx, |pane, cx| pane.open(file, None, window, cx)));
+    until(cx, |cx| text(&window, cx).as_deref() == Some("original"));
+
+    fs::write(project.join("sub/notes.txt"), "changed").unwrap();
+
+    until(cx, |cx| text(&window, cx).as_deref() == Some("changed"));
+}
+
+#[gpui::test]
+fn a_pending_edit_waits_for_a_replacement_without_recreating_a_deleted_file(
+    cx: &mut TestAppContext,
+) {
+    let env = Env::new();
+    let root = env.project();
+    let path = root.join("notes.txt");
+    write(&root, "notes.txt", "one\ntwo");
+    let (window, cx) = open_tree(&env, cx);
+    open_in_tree(&window, cx, "notes.txt");
+
+    cx.update(|window, cx| window.dispatch_keystroke(gpui::Keystroke::parse("x").unwrap(), cx));
+    fs::remove_file(&path).unwrap();
+    until(cx, |cx| {
+        tab_message(&window, cx).as_deref() == Some(FILE_UNAVAILABLE)
+    });
+    assert!(!path.exists());
+
+    fs::write(&path, "one\nTWO").unwrap();
+    until(cx, |_| disk(&root, "notes.txt") == "xone\nTWO");
+}

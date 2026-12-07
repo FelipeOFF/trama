@@ -90,26 +90,29 @@ impl From<StoredAxis> for Axis {
 /// The thread's checkouts, by id and folder: its own, the attached projects' and the members of
 /// virtual workspaces.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Checkouts(pub Vec<(CheckoutId, PathBuf)>);
+pub struct Checkouts {
+    pub entries: Vec<(CheckoutId, PathBuf)>,
+    pub workspace_root: Option<PathBuf>,
+}
 
 impl Checkouts {
     /// Remembers the checkout for tabs opened before a project was detached or moved.
     pub(crate) fn remember(&mut self, id: CheckoutId, root: &Path) {
-        match self.0.iter_mut().find(|(_, folder)| folder == root) {
+        match self.entries.iter_mut().find(|(_, folder)| folder == root) {
             Some((known, _)) => *known = id,
-            None => self.0.push((id, root.to_path_buf())),
+            None => self.entries.push((id, root.to_path_buf())),
         }
     }
 
     fn id_of(&self, root: &Path) -> Option<CheckoutId> {
-        self.0
+        self.entries
             .iter()
             .find(|(_, folder)| folder == root)
             .map(|(id, _)| *id)
     }
 
     fn root_of(&self, id: CheckoutId) -> Option<&Path> {
-        self.0
+        self.entries
             .iter()
             .find(|(checkout, _)| *checkout == id)
             .map(|(_, root)| root.as_path())

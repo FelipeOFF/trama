@@ -1,6 +1,17 @@
 use super::{Merged, merge};
 
 #[test]
+fn adjacent_changes_only_conflict_on_the_shared_line() {
+    assert_eq!(
+        merge("a\nb\nc", "a\nB mine\nC mine", "A disk\nB disk\nc"),
+        Merged {
+            text: "A disk\nB disk\nC mine".into(),
+            restored: Some("A disk\nB mine\nC mine".into()),
+        }
+    );
+}
+
+#[test]
 fn edits_on_different_lines_are_joined() {
     let base = "one\ntwo\nthree\nfour\n";
     let mine = "ONE\ntwo\nthree\nfour\n";

@@ -11,7 +11,7 @@
 //! with zoom; the other cases as the reference's messages of §6.7.
 
 use std::fs::File;
-use std::io::{BufRead as _, BufReader, Cursor, Read as _};
+use std::io::{Cursor, Read as _};
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -30,7 +30,8 @@ use theme::ActiveTheme as _;
 use trama_runtime::{Settings, SettingsScope};
 use ui::{ButtonLike, ContextMenu, PopoverMenu, Tooltip, prelude::*};
 
-use crate::file_document::{FileDocument, is_writable};
+use crate::file_disk::{DiskText, FileDisk, FileProblem};
+use crate::file_document::FileDocument;
 use crate::search_menu::{SearchMenu, SearchMenuDelegate, search_rank};
 use crate::style::{self, color};
 use crate::thread_view::LiveMarkdown;
@@ -59,6 +60,7 @@ pub const READ_ONLY: &str = "Read-only";
 /// which puts the person's lines back.
 pub const OVERLAP_NOTICE: &str = "The disk's changes replaced your edit.";
 pub const RESTORE_MY_EDIT: &str = "Restore my edit";
+const SAVE_FAILED: &str = "Couldn't save the file.";
 
 /// The tooltips and labels of the bar, as the reference's.
 pub const GO_TO_FILE: &str = "Go to File";
@@ -92,7 +94,6 @@ const SOFT_WRAP_KEY: &str = "file_pane.soft_wrap";
 const MAX_TEXT_SIZE_KEY: &str = "file_pane.max_text_size";
 const MAX_IMAGE_SIZE_KEY: &str = "file_pane.max_image_size";
 
-const BINARY_SAMPLE_BYTES: usize = 8_000;
 const MAX_IMAGE_PIXELS: usize = 16 * 1024 * 1024;
 const MAX_IMAGE_FRAMES: usize = 1024;
 
@@ -300,7 +301,7 @@ enum Content {
 /// What the disk gave for the file.
 enum Read {
     /// The text, and whether the person can write the file.
-    Text(String, bool),
+    Text(DiskText),
     Image(Arc<RenderImage>),
     Message(&'static str),
     TooLarge,
@@ -318,6 +319,7 @@ struct Search {
 /// The tab: its file, what it shows and its display options.
 pub struct FileTab {
     file: FileRef,
+    disk: Option<FileDisk>,
     content: Content,
     options: DisplayOptions,
     /// Whether a Markdown file shows rendered, as the reference opens it.
@@ -362,13 +364,21 @@ impl FileTab {
         row: Option<u32>,
         options: DisplayOptions,
         limits: SizeLimits,
+        workspace: Option<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut tab = Self::empty(file, options, cx);
         tab.pending_row = row;
         if let Some(root) = tab.file.root() {
-            tab.load(root.to_path_buf(), limits, window, cx);
+            let disk = FileDisk {
+                root: root.to_path_buf(),
+                path: tab.file.path.clone(),
+                workspace,
+                limit: limits.text,
+            };
+            tab.disk = Some(disk.clone());
+            tab.load(disk, limits.image, window, cx);
         } else {
             tab.content = Content::Message(NO_ATTACHED_WORKTREE.into());
             tab.failed = true;
@@ -379,6 +389,7 @@ impl FileTab {
     fn empty(file: FileRef, options: DisplayOptions, cx: &Context<Self>) -> Self {
         Self {
             file,
+            disk: None,
             content: Content::Loading,
             options,
             preview: true,
@@ -417,8 +428,8 @@ impl FileTab {
             Content::Loading => Some(OPENING_FILE),
             Content::Message(message) => Some(message),
             Content::TooLarge => Some(FILE_TOO_LARGE),
-            Content::Text { document, .. } if document.read(cx).gone() => Some(FILE_UNAVAILABLE),
-            Content::Text { .. } | Content::Image(_) => None,
+            Content::Text { document, .. } => document.read(cx).problem().map(problem_message),
+            Content::Image(_) => None,
         }
     }
 
@@ -464,7 +475,7 @@ impl FileTab {
     /// without the permission to.
     pub fn read_only(&self, cx: &App) -> bool {
         match &self.content {
-            Content::Text { document, .. } => !document.read(cx).writable(),
+            Content::Text { document, .. } => document.read(cx).read_only(),
             _ => false,
         }
     }
@@ -565,13 +576,10 @@ impl FileTab {
         self.outline.as_ref().map(|(menu, _)| menu)
     }
 
-    fn load(&mut self, root: PathBuf, limits: SizeLimits, window: &Window, cx: &Context<Self>) {
+    fn load(&mut self, disk: FileDisk, image_limit: u64, window: &Window, cx: &Context<Self>) {
         let path = self.file.path.clone();
         let svg = cx.svg_renderer();
-        let read = cx.background_spawn({
-            let path = path.clone();
-            async move { read(&root, &path, limits, svg) }
-        });
+        let read = cx.background_spawn(async move { read(&disk, image_limit, svg) });
         let registry = crate::languages::registry(cx);
         let language = crate::languages::for_path(&registry, &path);
         self.load_task = Some(cx.spawn_in(window, async move |this, cx| {
@@ -601,9 +609,7 @@ impl FileTab {
             Read::Failed(_) | Read::Message(FILE_UNAVAILABLE | REPLACED_BY_FOLDER)
         );
         self.content = match read {
-            Read::Text(text, writable) => {
-                self.text_content(text, writable, language, registry, window, cx)
-            }
+            Read::Text(text) => self.text_content(text, language, registry, window, cx),
             Read::Image(path) => Content::Image(path),
             Read::Message(message) => Content::Message(message.into()),
             Read::TooLarge => Content::TooLarge,
@@ -629,8 +635,7 @@ impl FileTab {
 
     fn text_content(
         &self,
-        text: String,
-        writable: bool,
+        initial: DiskText,
         language: Option<Arc<language::Language>>,
         registry: Arc<language::LanguageRegistry>,
         window: &mut Window,
@@ -639,12 +644,10 @@ impl FileTab {
         let markdown = language
             .as_ref()
             .is_some_and(|language| language.name().as_ref() == "Markdown");
-        let document = match self.file.root() {
-            Some(root) => FileDocument::open(
-                root,
-                &self.file.path,
-                text,
-                writable,
+        let document = match &self.disk {
+            Some(disk) => FileDocument::open(
+                disk.clone(),
+                initial,
                 |text, cx| {
                     cx.new(|cx| {
                         let mut buffer = Buffer::local(text, cx);
@@ -658,12 +661,10 @@ impl FileTab {
             None => unreachable!("only a local file is read"),
         };
         let buffer = document.read(cx).buffer().clone();
-        let writable = document.read(cx).writable();
         let multibuffer = cx.new(|cx| MultiBuffer::singleton(buffer.clone(), cx));
         let options = self.options;
         let editor = cx.new(|cx| {
             let mut editor = Editor::new(EditorMode::full(), multibuffer, None, window, cx);
-            editor.set_read_only(!writable);
             // The Vim of the file editor comes with #204.
             editor.set_use_modal_editing(false);
             editor.set_show_git_diff_gutter(false, cx);
@@ -1141,23 +1142,24 @@ pub fn is_image(path: &Path) -> bool {
 }
 
 /// Reads the file inside the checkout. A path that leaves the checkout counts as unavailable.
-fn read(root: &Path, path: &Path, limits: SizeLimits, svg: SvgRenderer) -> Read {
-    let file = match open(root, path) {
+fn read(disk: &FileDisk, image_limit: u64, svg: SvgRenderer) -> Read {
+    let (file, real) = match open(&disk.root, &disk.path) {
         Ok(file) => file,
         Err(instead) => return instead,
     };
-    if is_image(path) {
-        image_file(file, path, limits.image, svg)
+    if is_image(&disk.path) {
+        image_file(file, &disk.path, image_limit, svg)
     } else {
-        read_text(file, limits.text).map(|read| match read {
-            Read::Text(text, _) => Read::Text(text, is_writable(root, path)),
-            other => other,
+        disk.read_text(file, real).map(|read| match read {
+            Ok(text) => Read::Text(text),
+            Err(FileProblem::TooLarge) => Read::TooLarge,
+            Err(problem) => Read::Message(problem_message(problem)),
         })
     }
     .unwrap_or_else(io_error)
 }
 
-fn open(root: &Path, path: &Path) -> Result<File, Read> {
+fn open(root: &Path, path: &Path) -> Result<(File, PathBuf), Read> {
     let inside = !path.as_os_str().is_empty()
         && path
             .components()
@@ -1175,7 +1177,7 @@ fn open(root: &Path, path: &Path) -> Result<File, Read> {
     if !metadata.is_file() {
         return Err(Read::Message(FILE_UNAVAILABLE));
     }
-    Ok(file)
+    Ok((file, entry.real))
 }
 
 fn image_file(file: File, path: &Path, limit: u64, svg: SvgRenderer) -> std::io::Result<Read> {
@@ -1253,27 +1255,13 @@ fn swap_red_and_blue(frame: &mut image::Frame) {
     }
 }
 
-fn read_text(file: File, limit: u64) -> std::io::Result<Read> {
-    let mut reader = BufReader::with_capacity(BINARY_SAMPLE_BYTES, file);
-    // An empty file opens in an empty editor: the reference's "Empty file" names a side of a
-    // historical diff, not an open file.
-    let sample = reader.fill_buf()?;
-    if sample.contains(&0) {
-        return Ok(Read::Message(FILE_IS_BINARY));
+const fn problem_message(problem: FileProblem) -> &'static str {
+    match problem {
+        FileProblem::Unavailable => FILE_UNAVAILABLE,
+        FileProblem::Folder => REPLACED_BY_FOLDER,
+        FileProblem::Binary => FILE_IS_BINARY,
+        FileProblem::TooLarge => FILE_TOO_LARGE,
     }
-    // Check the bytes actually read so a file growing after it opened stays bounded.
-    let mut bytes = Vec::new();
-    reader
-        .take(limit.saturating_add(1))
-        .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > limit {
-        return Ok(Read::TooLarge);
-    }
-    Ok(
-        String::from_utf8(bytes).map_or(Read::Message(FILE_IS_BINARY), |text| {
-            Read::Text(text, false)
-        }),
-    )
 }
 
 /// A file that is gone is unavailable, as the reference says; another error shows as it is.
@@ -1593,7 +1581,8 @@ impl FileTab {
         let Content::Text { document, .. } = &self.content else {
             return None;
         };
-        if !document.read(cx).overlapped() {
+        let state = document.read(cx);
+        if !state.overlapped() || !state.writable() {
             return None;
         }
         let (restore, dismiss) = (document.downgrade(), document.downgrade());
@@ -1666,10 +1655,16 @@ impl FileTab {
     }
 
     fn render_content(&self, cx: &Context<Self>) -> AnyElement {
+        if let Content::Text { document, .. } = &self.content
+            && let Some(problem) = document.read(cx).problem()
+        {
+            return if problem == FileProblem::TooLarge {
+                Self::render_too_large(cx)
+            } else {
+                state(problem_message(problem).into())
+            };
+        }
         match &self.content {
-            Content::Text { document, .. } if document.read(cx).gone() => {
-                state(FILE_UNAVAILABLE.into())
-            }
             Content::Loading => state(OPENING_FILE.into()),
             Content::Message(message) => state(message.clone()),
             Content::TooLarge => Self::render_too_large(cx),
@@ -1859,6 +1854,10 @@ impl Render for FileTab {
             }))
             .child(self.render_bar(cx))
             .children(self.render_overlap(cx))
+            .when(matches!(&self.content, Content::Text { document, .. } if document.read(cx).save_failed()), |this| {
+                this.child(div().px_2().py_1().debug_selector(|| "file-save-failed".to_owned())
+                    .child(Label::new(SAVE_FAILED).size(LabelSize::Small).color(Color::Warning)))
+            })
             .children(self.render_search(cx))
             .child(
                 div()

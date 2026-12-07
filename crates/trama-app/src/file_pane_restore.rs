@@ -230,7 +230,7 @@ mod tests {
 
     #[gpui::test]
     fn only_restored_tabs_expire_at_sixty_seconds(cx: &mut TestAppContext) {
-        let pane = cx.new(|cx| FilePane::new("settings.json".into(), cx));
+        let pane = cx.new(|cx| FilePane::new("settings.json".into(), None, cx));
         pane.update(cx, |pane, cx| {
             let file = FileRef::local("/checkout".into(), "restored.txt".into());
             let tab = cx.new(|cx| FileTab::pending_for_test(file, cx));

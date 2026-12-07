@@ -90,10 +90,8 @@ pub fn merge(base: &str, mine: &str, disk: &str) -> Merged {
 
 /// The changed runs of one side against the base.
 fn hunks_of<'a>(base: &[&str], side: &'a [&'a str], which: Side) -> Vec<Hunk<'a>> {
-    let deadline = std::time::Instant::now() + DIFF_TIMEOUT;
-    let ops = similar::capture_diff_slices_deadline(Algorithm::Myers, base, side, Some(deadline));
     let mut hunks: Vec<(Range<usize>, Range<usize>)> = Vec::new();
-    for op in ops {
+    for op in diff(base, side) {
         if matches!(op, DiffOp::Equal { .. }) {
             continue;
         }
@@ -108,14 +106,29 @@ fn hunks_of<'a>(base: &[&str], side: &'a [&'a str], which: Side) -> Vec<Hunk<'a>
             _ => hunks.push((old, new)),
         }
     }
-    hunks
-        .into_iter()
-        .map(|(old, new)| Hunk {
-            base: old,
-            lines: &side[new],
-            side: which,
-        })
-        .collect()
+    let mut changes = Vec::new();
+    for (old, new) in hunks {
+        if old.len() == new.len() {
+            // A run of replacements can overlap in just one of its lines.
+            changes.extend(old.zip(new).map(|(from, to)| Hunk {
+                base: from..from + 1,
+                lines: &side[to..=to],
+                side: which,
+            }));
+        } else {
+            changes.push(Hunk {
+                base: old,
+                lines: &side[new],
+                side: which,
+            });
+        }
+    }
+    changes
+}
+
+pub(crate) fn diff(base: &[&str], side: &[&str]) -> Vec<DiffOp> {
+    let deadline = std::time::Instant::now() + DIFF_TIMEOUT;
+    similar::capture_diff_slices_deadline(Algorithm::Myers, base, side, Some(deadline))
 }
 
 /// Whether two changed runs touch the same base lines: they share a line, one inserts inside the

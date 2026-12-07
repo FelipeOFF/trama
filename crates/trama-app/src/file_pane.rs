@@ -167,6 +167,7 @@ pub struct FilePane {
     drop_target: Option<(LeafId, Direction)>,
     /// The instance's settings file, with the display options' defaults.
     settings: PathBuf,
+    workspace: Option<PathBuf>,
     /// Whether the title bar ends with the drawer's toggle, when the drawer is hidden.
     drawer_toggle: bool,
     focus: FocusHandle,
@@ -197,7 +198,7 @@ impl Focusable for FilePane {
 }
 
 impl FilePane {
-    pub fn new(settings: PathBuf, cx: &mut Context<Self>) -> Self {
+    pub fn new(settings: PathBuf, workspace: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
         let first = LeafId(0);
         Self {
             layout: Node::Leaf(first),
@@ -211,6 +212,7 @@ impl FilePane {
             restore_timeout: None,
             drop_target: None,
             settings,
+            workspace,
             drawer_toggle: false,
             focus: cx.focus_handle(),
         }
@@ -353,7 +355,17 @@ impl FilePane {
     ) -> Entity<FileTab> {
         let options = DisplayOptions::load(&self.settings);
         let limits = SizeLimits::load(&self.settings);
-        cx.new(|cx| FileTab::new(file, row, options, limits, window, cx))
+        cx.new(|cx| {
+            FileTab::new(
+                file,
+                row,
+                options,
+                limits,
+                self.workspace.clone(),
+                window,
+                cx,
+            )
+        })
     }
 
     fn index_of(&self, leaf: LeafId, file: &FileRef, cx: &App) -> Option<usize> {

@@ -91,11 +91,20 @@ fn version_one_reads_with_its_folders_and_links() {
 fn a_file_of_the_threads_checkout_is_kept_by_the_checkouts_id() {
     let id = CheckoutId::new();
     let file = FileRef::local("/old/place".into(), "src/main.rs".into());
-    let item = StoredItem::new(&file, &Checkouts(vec![(id, "/old/place".into())]));
+    let item = StoredItem::new(
+        &file,
+        &Checkouts {
+            entries: vec![(id, "/old/place".into())],
+            workspace_root: None,
+        },
+    );
     assert_eq!(item.checkout_id, Some(id));
     assert_eq!(item.root, None, "not the folder");
     // The checkout moved: the file opens in its new folder.
-    let moved = Checkouts(vec![(id, "/new/place".into())]);
+    let moved = Checkouts {
+        entries: vec![(id, "/new/place".into())],
+        workspace_root: None,
+    };
     assert_eq!(
         item.file(&moved),
         Some(FileRef::local("/new/place".into(), "src/main.rs".into()))

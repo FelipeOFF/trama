@@ -9,6 +9,7 @@ pub mod command_palette;
 pub mod composer;
 pub mod composer_settings;
 pub mod drawing;
+mod file_disk;
 pub mod file_document;
 pub mod file_pane;
 pub mod file_pane_state;

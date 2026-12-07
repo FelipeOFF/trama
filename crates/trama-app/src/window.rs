@@ -422,7 +422,11 @@ impl TramaWindow {
             return pane.clone();
         }
         let settings = self.host.runtime().instance().settings();
-        let pane = cx.new(|cx| FilePane::new(settings, cx));
+        let workspace = self
+            .thread_checkouts
+            .get(&thread)
+            .and_then(|known| known.workspace_root.clone());
+        let pane = cx.new(|cx| FilePane::new(settings, workspace, cx));
         let events = cx.subscribe_in(
             &pane,
             window,
@@ -1661,5 +1665,9 @@ async fn thread_checkouts(
             .chain(projects.virtual_members)
             .map(|member| (member.checkout, member.root)),
     );
-    Ok(Checkouts(checkouts))
+    let workspace = runtime.thread_workspace_root(thread).await?;
+    Ok(Checkouts {
+        entries: checkouts,
+        workspace_root: workspace,
+    })
 }

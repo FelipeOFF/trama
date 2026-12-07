@@ -31,6 +31,7 @@ fn private_contents_stay_private_during_a_failed_write_and_the_original_survives
         directory(root.path()),
         OsStr::new("private.txt"),
         false,
+        None,
         |file| {
             assert_eq!(
                 file.metadata()?.permissions().mode() & 0o077,
@@ -44,6 +45,29 @@ fn private_contents_stay_private_during_a_failed_write_and_the_original_survives
 
     assert!(result.is_err());
     assert_eq!(fs::read_to_string(&path).unwrap(), "original secret");
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn a_change_during_preparation_keeps_the_replacement_from_the_other_writer() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("document.txt");
+    fs::write(&path, "base").unwrap();
+
+    let saved = replace(
+        directory(root.path()),
+        OsStr::new("document.txt"),
+        false,
+        Some(b"base"),
+        |file| {
+            file.write_all(b"editor")?;
+            fs::write(&path, "other writer")
+        },
+    )
+    .unwrap();
+
+    assert!(!saved);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "other writer");
     assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
 }
 
@@ -67,4 +91,26 @@ fn committing_a_temporary_relinquishes_its_old_name() {
         fs::read_to_string(root.path().join("done.txt")).unwrap(),
         "committed"
     );
+}
+
+#[test]
+fn a_file_removed_during_preparation_is_not_created_again() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("document.txt");
+    fs::write(&path, "base").unwrap();
+
+    let error = replace(
+        directory(root.path()),
+        OsStr::new("document.txt"),
+        false,
+        Some(b"base"),
+        |file| {
+            file.write_all(b"editor")?;
+            fs::remove_file(&path)
+        },
+    )
+    .unwrap_err();
+
+    assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
 }

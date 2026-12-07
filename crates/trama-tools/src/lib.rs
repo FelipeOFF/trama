@@ -34,6 +34,8 @@ mod write_file;
 
 use std::path::{Path, PathBuf};
 
+pub use mutation::{Reservation, reserve};
+
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 pub use tokio_util::sync::CancellationToken;

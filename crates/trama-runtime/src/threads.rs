@@ -636,6 +636,17 @@ impl Runtime {
             .await
     }
 
+    /// The workspace root used to coordinate edits across the thread's checkouts.
+    pub async fn thread_workspace_root(
+        &self,
+        thread: ThreadId,
+    ) -> Result<Option<PathBuf>, RuntimeError> {
+        self.inner
+            .db
+            .run(move |db| db.workspace_root(db.thread(thread)?.workspace_id))
+            .await
+    }
+
     /// The thread's queue (D15): what the person sent during the open turn that the agent has not
     /// read yet, in the order it will be read.
     pub async fn queue(&self, thread: ThreadId) -> Result<Vec<QueuedMessage>, RuntimeError> {

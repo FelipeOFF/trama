@@ -117,7 +117,7 @@ impl Resolved {
 
     /// A pasta de `path` aberta pelo mesmo caminho seguro, com as pastas que faltam criadas, e o
     /// nome do arquivo nela.
-    fn parent<'p>(&self, path: &'p Path) -> io::Result<(OwnedFd, &'p OsStr)> {
+    fn parent<'p>(&self, path: &'p Path, create: bool) -> io::Result<(OwnedFd, &'p OsStr)> {
         let mut parts = self.parts(path)?;
         let name = parts.pop().ok_or_else(|| {
             io::Error::new(
@@ -129,7 +129,7 @@ impl Resolved {
         for part in parts {
             let flags = read_flags() | OFlags::DIRECTORY;
             directory = match fs::openat(&directory, part, flags, Mode::empty()) {
-                Err(rustix::io::Errno::NOENT) => {
+                Err(rustix::io::Errno::NOENT) if create => {
                     fs::mkdirat(&directory, part, Mode::from_raw_mode(0o777))?;
                     fs::openat(&directory, part, flags, Mode::empty())?
                 }
@@ -142,20 +142,26 @@ impl Resolved {
     /// Grava o arquivo em `path` com `bytes`. Um arquivo `new` não pode existir ainda; um que
     /// existe fica com as permissões dele.
     pub fn write(&self, path: &Path, bytes: &[u8], new: bool) -> io::Result<()> {
-        let (directory, name) = self.parent(path)?;
+        let (directory, name) = self.parent(path, true)?;
         super::write_file::write(directory, name, bytes, new)
+    }
+
+    /// Compares the existing file just before replacing it, under the caller's edit reservation.
+    pub fn write_if_unchanged(&self, expected: &[u8], bytes: &[u8]) -> io::Result<bool> {
+        let (directory, name) = self.parent(&self.real, false)?;
+        super::write_file::write_if_unchanged(directory, name, expected, bytes)
     }
 
     /// Apaga o arquivo em `path`.
     pub fn remove(&self, path: &Path) -> io::Result<()> {
-        let (directory, name) = self.parent(path)?;
+        let (directory, name) = self.parent(path, true)?;
         Ok(fs::unlinkat(&directory, name, AtFlags::empty())?)
     }
 
     /// Move o arquivo em `from` para `to`, que fica no checkout de `target`.
     pub fn rename(&self, from: &Path, target: &Self, to: &Path) -> io::Result<()> {
-        let (source, name) = self.parent(from)?;
-        let (destination, new_name) = target.parent(to)?;
+        let (source, name) = self.parent(from, true)?;
+        let (destination, new_name) = target.parent(to, true)?;
         Ok(fs::renameat_with(
             &source,
             name,
@@ -172,6 +178,12 @@ impl Resolved {
     /// Opens the resolved entry for a reader that needs its own size or format checks.
     pub fn open_file(&self) -> io::Result<File> {
         Ok(File::from(self.open(&self.real, OFlags::empty())?))
+    }
+
+    pub fn can_write(&self) -> bool {
+        self.open(&self.real, OFlags::WRONLY)
+            .and_then(|file| File::from(file).metadata())
+            .is_ok_and(|metadata| metadata.is_file())
     }
 
     pub fn entries(&self, path: &Path) -> io::Result<Vec<Entry>> {
@@ -196,7 +208,7 @@ impl Resolved {
 }
 
 /// Leituras mudam atime, e o marcador altera a pasta que o contém; nenhum dos dois é edição.
-fn revision(metadata: &fs::Stat) -> u64 {
+pub(crate) fn revision(metadata: &fs::Stat) -> u64 {
     let mut hash = DefaultHasher::new();
     (metadata.st_dev, metadata.st_ino, metadata.st_mode).hash(&mut hash);
     if FileType::from_raw_mode(metadata.st_mode) != FileType::Directory {
@@ -262,10 +274,16 @@ pub fn resolve_path(root: &Path, path: &Path) -> Result<Resolved, String> {
 /// [`resolve`]; a que falta fica como foi pedida. Um caminho com `.git` ou `.jj`, no pedido ou no
 /// real, é recusado.
 pub fn writable(root: &Path, path: &str) -> Result<Resolved, String> {
+    writable_path(root, Path::new(path))
+}
+
+/// Resolves a writable path without converting its filename to UTF-8.
+pub fn writable_path(root: &Path, path: &Path) -> Result<Resolved, String> {
+    let asked = path.display();
     // Um marcador num caminho não volta ao valor (J38): gravar com ele criaria outro arquivo.
-    if trama_core::redaction::has_marker(path) {
+    if trama_core::redaction::has_marker(&path.to_string_lossy()) {
         return Err(format!(
-            "`{path}` has a redaction marker, and a path cannot be restored from one, so nothing \
+            "`{asked}` has a redaction marker, and a path cannot be restored from one, so nothing \
              was written. Write the path without the marker."
         ));
     }
@@ -274,11 +292,11 @@ pub fn writable(root: &Path, path: &str) -> Result<Resolved, String> {
     let lexical = normalized(&root.join(path));
     if !lexical.starts_with(&root) {
         return Err(format!(
-            "`{path}` is outside the checkout; tools only reach files inside it."
+            "`{asked}` is outside the checkout; tools only reach files inside it."
         ));
     }
     if lexical == root {
-        return Err(format!("`{path}` is the checkout root, not a file."));
+        return Err(format!("`{asked}` is the checkout root, not a file."));
     }
     let mut existing = lexical.as_path();
     let mut missing = Vec::new();
@@ -291,10 +309,10 @@ pub fn writable(root: &Path, path: &str) -> Result<Resolved, String> {
     }
     let mut real = existing
         .canonicalize()
-        .map_err(|error| format!("`{path}` cannot be written: {error}"))?;
+        .map_err(|error| format!("`{asked}` cannot be written: {error}"))?;
     if !real.starts_with(&root) {
         return Err(format!(
-            "`{path}` goes through a symlink that leaves the checkout; tools only write files \
+            "`{asked}` goes through a symlink that leaves the checkout; tools only write files \
              inside it."
         ));
     }
@@ -302,7 +320,7 @@ pub fn writable(root: &Path, path: &str) -> Result<Resolved, String> {
     for candidate in [&lexical, &real] {
         if candidate.strip_prefix(&root).is_ok_and(in_version_control) {
             return Err(format!(
-                "`{path}` is inside a version control folder (`.git` or `.jj`), which the edit \
+                "`{asked}` is inside a version control folder (`.git` or `.jj`), which the edit \
                  tools never write."
             ));
         }
