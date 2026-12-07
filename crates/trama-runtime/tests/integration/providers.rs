@@ -151,10 +151,15 @@ async fn openai_answers_over_the_websocket_with_the_effort_of_the_model() {
     assert_completed(&outcome);
     assert_eq!(text, "Oi");
     let requests = server.requests();
+    // Catalog lookups for auxiliary work may arrive after the WebSocket handshake.
+    let (handshake, _) = requests
+        .split_at_checked(3)
+        .unwrap_or_else(|| panic!("requisições do turno incompletas: {:?}", paths(&requests)));
     assert_eq!(
-        paths(&requests),
+        paths(handshake),
         ["/models", "/models?client_version=0.999.0", "/responses"]
     );
+    assert_eq!(handshake[2].header("upgrade"), Some("websocket"));
     assert_eq!(
         requests[0].header("authorization"),
         Some("Bearer chave-openai")
