@@ -204,19 +204,27 @@ impl ThreadView {
             );
         }
         let query = self.vim_search.not_found.clone()?;
-        Some(
-            div()
-                .debug_selector(|| "vim-search-not-found".to_owned())
-                .px_3()
-                .py_1()
-                .child(
-                    Label::new(format!("{PATTERN_NOT_FOUND}: {query}"))
-                        .size(LabelSize::Small)
-                        .color(Color::Error),
-                )
-                .into_any_element(),
-        )
+        Some(vim_message(
+            "vim-search-not-found",
+            format!("{PATTERN_NOT_FOUND}: {query}"),
+        ))
     }
+}
+
+/// A message of Vim mode under the text, as Vim's message line: the search that found nothing,
+/// in the composer and in a file tab (#204), or the command line that was not a command.
+pub fn vim_message(selector: &'static str, message: String) -> AnyElement {
+    div()
+        .debug_selector(move || selector.to_owned())
+        .flex_none()
+        .px_3()
+        .py_1()
+        .child(
+            Label::new(message)
+                .size(LabelSize::Small)
+                .color(Color::Error),
+        )
+        .into_any_element()
 }
 
 #[cfg(test)]

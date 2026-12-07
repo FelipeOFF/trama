@@ -119,6 +119,7 @@ use terminals::{
 };
 pub use thread_menu::{HIGHLIGHT_NOTE_CONTEXT, START_REVIEW_DESCRIPTION};
 use thread_menu::{PendingNote, ThreadMenu};
+pub(crate) use vim_search::vim_message;
 pub use vim_search::{PATTERN_NOT_FOUND, VIM_SEARCH_CONTEXT};
 pub use work_in::{
     ISOLATED_CHECKOUT, ISOLATED_CHECKOUT_DESCRIPTION, LOCAL_CHECKOUT, LOCAL_CHECKOUT_DESCRIPTION,

@@ -5,7 +5,8 @@
 //! `n` repeats the last search and `N` repeats it the other way, around the ends; an empty query
 //! repeats the last one. `:` opens Vim's command line: the editor saves itself (L139), so `:w`
 //! has nothing to do, `:q`, `:wq` and `:x` close the tab, as `ZZ` and `ZQ`, and `:` with a
-//! number goes to that line.
+//! number goes to that line. A search that finds nothing says "Pattern not found", as the
+//! composer's, until the person goes on in the file.
 //!
 //! Zed's Vim searches and runs its commands through a workspace, which the app has not, so the
 //! app binds the same keys to the tab. The reference has no Vim mode.
@@ -18,6 +19,7 @@ use ui::prelude::*;
 
 use super::{Content, FileTab, find};
 use crate::style::{self, color};
+use crate::thread_view::{PATTERN_NOT_FOUND, vim_message};
 
 #[expect(
     clippy::derive_partial_eq_without_eq,
@@ -50,6 +52,61 @@ pub const VIM_COMMAND_CONTEXT: &str = "FileVimCommand";
 /// What the tab says of a command line that is not a command, as Vim.
 pub const NOT_AN_EDITOR_COMMAND: &str = "Not an editor command";
 
+/// Zed's Vim actions that change the text, at once or with the motion that follows: in a deleted
+/// file, whose text is read-only, they show the refusal of an edit (L160), as typing does.
+const VIM_EDITS: &[&str] = &[
+    "vim::AutoIndent",
+    "vim::ChangeCase",
+    "vim::ChangeToEndOfLine",
+    "vim::ConvertToLowerCase",
+    "vim::ConvertToUpperCase",
+    "vim::Decrement",
+    "vim::DeleteLeft",
+    "vim::DeleteRight",
+    "vim::DeleteToEndOfLine",
+    "vim::Exchange",
+    "vim::Increment",
+    "vim::Indent",
+    "vim::InsertEmptyLineAbove",
+    "vim::InsertEmptyLineBelow",
+    "vim::InsertLineAbove",
+    "vim::InsertLineBelow",
+    "vim::JoinLines",
+    "vim::JoinLinesNoWhitespace",
+    "vim::Outdent",
+    "vim::Paste",
+    "vim::PushAddSurrounds",
+    "vim::PushAutoIndent",
+    "vim::PushChange",
+    "vim::PushChangeSurrounds",
+    "vim::PushDelete",
+    "vim::PushDeleteSurrounds",
+    "vim::PushIndent",
+    "vim::PushLowercase",
+    "vim::PushOppositeCase",
+    "vim::PushOutdent",
+    "vim::PushReplace",
+    "vim::PushReplaceWithRegister",
+    "vim::PushRewrap",
+    "vim::PushShellCommand",
+    "vim::PushToggleBlockComments",
+    "vim::PushToggleComments",
+    "vim::PushUppercase",
+    "vim::Redo",
+    "vim::Repeat",
+    "vim::Rewrap",
+    "vim::Substitute",
+    "vim::SubstituteLine",
+    "vim::ToggleBlockComments",
+    "vim::ToggleComments",
+    "vim::ToggleReplace",
+    "vim::Undo",
+    "vim::UndoLastLine",
+    "vim::UndoReplace",
+    "vim::VisualDelete",
+    "vim::VisualDeleteLine",
+];
+
 /// The Vim state of a tab: the search `/` or `?` opened, the last query, and the command line.
 #[derive(Default)]
 pub(super) struct FileVim {
@@ -59,6 +116,8 @@ pub(super) struct FileVim {
     command: Option<Entity<Editor>>,
     /// The command line that was not a command.
     unknown: Option<String>,
+    /// The query the last search did not find, as the composer says it.
+    not_found: Option<String>,
 }
 
 /// A search opened by `/` or `?`: its direction, and where the caret was.
@@ -127,6 +186,29 @@ impl FileTab {
             }))
     }
 
+    /// Watches the keys typed in the window: a Vim command that edits, in this tab's editor while
+    /// its file is deleted, shows the refusal of the edit (L160).
+    pub(super) fn observe_vim_edits(cx: &mut Context<Self>) -> gpui::Subscription {
+        cx.observe_keystrokes(|tab, event, window, cx| {
+            let edits = event
+                .action
+                .as_ref()
+                .is_some_and(|action| VIM_EDITS.contains(&action.name()));
+            if edits {
+                tab.refuse_vim_edit(window, cx);
+            }
+        })
+    }
+
+    fn refuse_vim_edit(&self, window: &Window, cx: &mut Context<Self>) {
+        if self
+            .editor()
+            .is_some_and(|editor| editor.focus_handle(cx).is_focused(window))
+        {
+            self.refuse_deleted_edit(cx);
+        }
+    }
+
     /// The search `/` or `?` opened, while its field has the focus.
     pub(super) const fn vim_searching(&self) -> Option<Searching> {
         self.vim.searching
@@ -166,7 +248,7 @@ impl FileTab {
             return;
         };
         let origin = editor.read(cx).selections.newest_anchor().head();
-        self.vim.unknown = None;
+        self.clear_vim_message();
         self.deploy_search(window, cx);
         self.vim.searching = Some(Searching { backwards, origin });
         self.set_query("", window, cx);
@@ -233,6 +315,7 @@ impl FileTab {
         };
         let matches = find(&buffer.read(cx).text(), query);
         let index = next_match(&matches, from, backwards);
+        self.vim.not_found = index.is_none().then(|| query.to_owned());
         let shown = self.query(cx).as_deref() == Some(query);
         if let Some(search) = self.search.as_mut().filter(|_| shown) {
             search.matches = matches;
@@ -267,7 +350,7 @@ impl FileTab {
         if self.editor().is_none() {
             return;
         }
-        self.vim.unknown = None;
+        self.clear_vim_message();
         let field = cx.new(|cx| Editor::single_line(window, cx));
         window.focus(&field.focus_handle(cx), cx);
         self.vim.command = Some(field);
@@ -301,6 +384,7 @@ impl FileTab {
     /// Hides what the last command line said, once the person goes on in the file.
     pub(super) fn clear_vim_message(&mut self) {
         self.vim.unknown = None;
+        self.vim.not_found = None;
     }
 
     /// The command line under the file while it is open, or what the last one said.
@@ -327,20 +411,17 @@ impl FileTab {
                     .into_any_element(),
             );
         }
-        let line = self.vim.unknown.clone()?;
-        Some(
-            div()
-                .debug_selector(|| "file-vim-not-a-command".to_owned())
-                .flex_none()
-                .px_3()
-                .py_1()
-                .child(
-                    Label::new(format!("{NOT_AN_EDITOR_COMMAND}: {line}"))
-                        .size(LabelSize::Small)
-                        .color(Color::Error),
-                )
-                .into_any_element(),
-        )
+        if let Some(line) = &self.vim.unknown {
+            return Some(vim_message(
+                "file-vim-not-a-command",
+                format!("{NOT_AN_EDITOR_COMMAND}: {line}"),
+            ));
+        }
+        let query = self.vim.not_found.as_ref()?;
+        Some(vim_message(
+            "file-vim-search-not-found",
+            format!("{PATTERN_NOT_FOUND}: {query}"),
+        ))
     }
 }
 

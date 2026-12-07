@@ -473,3 +473,59 @@ fn colon_q_closes_the_split_that_owns_the_command_line(cx: &mut TestAppContext) 
     until(cx, |cx| !shows(cx, "file-tab-b.txt".to_owned()));
     assert!(shows(cx, "file-tab-a.txt".to_owned()));
 }
+
+#[gpui::test]
+fn a_search_that_finds_nothing_says_pattern_not_found_as_the_composer(cx: &mut TestAppContext) {
+    let env = env_with(r#"{ "vim_mode": true }"#);
+    write(&env.project(), "notes.txt", "abc xyz\n");
+    let (window, cx) = open_tree(&env, cx);
+    open_in_tree(&window, cx, "notes.txt");
+    cx.simulate_keystrokes("l");
+
+    cx.simulate_keystrokes("/");
+    cx.simulate_input("nothing");
+    cx.simulate_keystrokes("enter");
+    assert!(shows(cx, "file-vim-search-not-found".to_owned()));
+    assert_eq!(caret(&window, cx), 1);
+    assert_eq!(mode(&window, cx).as_deref(), Some("normal"));
+    // `n` repeats it and says it again; moving on in the file hides it.
+    cx.simulate_keystrokes("l");
+    assert!(!shows(cx, "file-vim-search-not-found".to_owned()));
+    cx.simulate_keystrokes("n");
+    assert!(shows(cx, "file-vim-search-not-found".to_owned()));
+    cx.simulate_keystrokes("l");
+    assert!(!shows(cx, "file-vim-search-not-found".to_owned()));
+
+    // A search that finds something says nothing.
+    cx.simulate_keystrokes("/");
+    cx.simulate_input("xyz");
+    cx.simulate_keystrokes("enter");
+    assert!(!shows(cx, "file-vim-search-not-found".to_owned()));
+    assert_eq!(caret(&window, cx), 4);
+}
+
+#[gpui::test]
+fn normal_mode_edits_in_a_deleted_file_show_the_refusal(cx: &mut TestAppContext) {
+    let env = env_with(r#"{ "vim_mode": true }"#);
+    let path = env.project().join("notes.txt");
+    fs::write(&path, "one\ntwo\n").unwrap();
+    let (window, cx) = open_tree(&env, cx);
+    open_in_tree(&window, cx, "notes.txt");
+    let tab = active(&window, cx).unwrap();
+    // Something to paste.
+    cx.simulate_keystrokes("y y");
+    fs::remove_file(&path).unwrap();
+    until(cx, |cx| tab.read_with(cx, FileTab::deleted));
+
+    // Moving and yanking edit nothing, so they say nothing.
+    cx.simulate_keystrokes("j k w y y");
+    assert!(!shows(cx, "file-edit-refused".to_owned()));
+    for keys in ["x", "d d", "p", "r z", "> >", "u", "shift-j", "o"] {
+        tab.update(cx, |tab, cx| tab.dismiss_refusal(cx));
+        cx.simulate_keystrokes(keys);
+        assert!(shows(cx, "file-edit-refused".to_owned()), "{keys}");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(text(&window, cx).as_deref(), Some("one\ntwo\n"), "{keys}");
+    }
+    assert!(!path.exists());
+}

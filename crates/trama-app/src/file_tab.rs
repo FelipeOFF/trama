@@ -355,6 +355,8 @@ pub struct FileTab {
     failed: bool,
     focus: FocusHandle,
     load_task: Option<Task<()>>,
+    /// Watches the Vim commands typed in the tab, to refuse their edits in a deleted file (L160).
+    _keystrokes: Option<Subscription>,
     image_limit: u64,
 }
 
@@ -389,7 +391,10 @@ impl FileTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut tab = Self::empty(file, options, cx);
+        let mut tab = Self {
+            _keystrokes: Some(Self::observe_vim_edits(cx)),
+            ..Self::empty(file, options, cx)
+        };
         cx.observe_global_in::<crate::vim_mode::VimMode>(window, Self::vim_mode_changed)
             .detach();
         tab.pending_row = row;
@@ -426,6 +431,7 @@ impl FileTab {
             failed: false,
             focus: cx.focus_handle(),
             load_task: None,
+            _keystrokes: None,
             image_limit: SizeLimits::default().image,
         }
     }
@@ -581,6 +587,13 @@ impl FileTab {
         match &self.content {
             Content::Text { document, .. } => document.read(cx).refused(),
             _ => false,
+        }
+    }
+
+    /// Hides the error of a refused edit, as "Dismiss Error".
+    pub fn dismiss_refusal(&self, cx: &mut App) {
+        if let Content::Text { document, .. } = &self.content {
+            document.update(cx, FileDocument::dismiss_refusal);
         }
     }
 
