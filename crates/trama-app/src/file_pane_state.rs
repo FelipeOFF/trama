@@ -2,7 +2,7 @@
 //!
 //! As the reference's `StoredThreadState::pane_state` (`StoredFilePaneLayout`,
 //! `StoredFilePaneNode`, `StoredFilePaneAxis`, `StoredPaneItem`): the splits with their shares,
-//! each leaf's files and active tab, the active leaf and the zoom. It is kept as JSON, and it
+//! each leaf's files and active tab and the active leaf; the zoom is not kept, as the reference's. It is kept as JSON, and it
 //! comes back when the thread opens again, also after a restart.
 
 use std::path::PathBuf;
@@ -21,8 +21,6 @@ pub struct StoredLayout {
     pub root: StoredNode,
     /// The active leaf, by its place among the leaves, left to right and top to bottom.
     pub active: usize,
-    #[serde(default)]
-    pub zoomed: bool,
 }
 
 /// A node of the splits.
@@ -190,7 +188,6 @@ mod tests {
                 children: vec![(leaf(&["a.rs"]), 0.3).into(), (leaf(&["b.rs"]), 0.7).into()],
             },
             active: 1,
-            zoomed: true,
         };
         assert_eq!(StoredLayout::decode(&layout.encode()), Some(layout));
         assert_eq!(StoredLayout::decode("{\"version\":0,\"layout\":{}}"), None);

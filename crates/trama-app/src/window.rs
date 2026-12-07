@@ -1294,6 +1294,13 @@ impl TramaWindow {
     /// toggle and quick actions (#178), which work with the palette closed too.
     fn window_actions(element: gpui::Div, cx: &Context<Self>) -> gpui::Div {
         element
+            .on_action(
+                cx.listener(|this, action: &crate::ActivatePane, window, cx| {
+                    if let Some(pane) = this.shown_file_pane(cx).cloned() {
+                        pane.update(cx, |pane, cx| pane.activate_pane_at(action.0, window, cx));
+                    }
+                }),
+            )
             .on_action(cx.listener(|this, _: &ResetForkIntroduction, _, cx| {
                 let settings = this.host.runtime().instance().settings();
                 crate::thread_view::set_fork_introduction(&settings, false, cx);

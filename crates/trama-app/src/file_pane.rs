@@ -2,12 +2,13 @@
 //! open in tabs, as the reference's `Pane`, with the tabs in the title bar's strip (image 7).
 //!
 //! The column is a tree of splits (`pane_layout`), as the reference's `FilePaneLayoutNode`: each
-//! leaf has its own tabs, its own strip and its own zoom and split buttons. A file opens in a tab
-//! of the active leaf, or activates the tab that already has it there. The tab's menu splits and
-//! closes as the reference's `build_tab_context_menu`; dragging a tab to the edge of a leaf splits
-//! it too. Taking the last tab out of a leaf closes the leaf; out of the last leaf, the pane hides.
-//! ⌘W closes the active tab while the focus is in the pane (the `FileViewer` context) and archives
-//! the thread outside it. The zoom hides the thread and keeps the splits.
+//! leaf has its own tabs and its "Split Pane" button; the zoom shows once, at the top right. A file
+//! opens in a tab of the active leaf, or activates the tab that already has it there. The tab's
+//! menu splits and closes as the reference's `build_tab_context_menu`, and a split opens a copy of
+//! the tab. Dragging a tab onto another of its leaf moves it there, and onto the edge of a leaf
+//! splits it (#201). Taking the last tab out of a leaf closes the leaf; out of the last leaf, the
+//! pane hides. ⌘W closes the active tab while the focus is in the pane (the `FileViewer` context)
+//! and archives the thread outside it. The zoom hides the thread and keeps the splits.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -25,9 +26,9 @@ use crate::pane_layout::{Axis, Direction, Node};
 use crate::style::{self, color};
 use crate::window::TITLE_BAR_HEIGHT;
 use crate::{
-    ActivatePaneDown, ActivatePaneLeft, ActivatePaneRight, ActivatePaneUp, CloseAllTabs, CloseFile,
-    CloseOtherTabs, CloseTabsToTheLeft, CloseTabsToTheRight, SplitPaneDown, SplitPaneLeft,
-    SplitPaneRight, SplitPaneUp, ToggleRightSidebar, ToggleZoom,
+    ActivatePane, ActivatePaneDown, ActivatePaneLeft, ActivatePaneRight, ActivatePaneUp,
+    CloseAllTabs, CloseFile, CloseOtherTabs, CloseTabsToTheLeft, CloseTabsToTheRight,
+    SplitPaneDown, SplitPaneLeft, SplitPaneRight, SplitPaneUp, ToggleRightSidebar, ToggleZoom,
 };
 
 /// The key context of the pane, as the reference's.
@@ -56,7 +57,7 @@ const DROP_EDGE: f32 = 0.25;
 pub enum FilePaneEvent {
     /// The last tab closed: the pane hides, and the focus goes back to the window.
     Emptied,
-    /// The tabs, the active ones, the splits or the zoom changed: what the thread keeps.
+    /// The tabs, the active ones or the splits changed: what the thread keeps.
     Changed,
 }
 
@@ -459,10 +460,10 @@ impl FilePane {
     /// Takes the empty leaf out of the splits, unless it is the last one; the active leaf moves
     /// to the first one when it was this.
     fn remove_leaf(&mut self, leaf: LeafId) {
-        if self.layout.remove(leaf) {
+        if let Some(next) = self.layout.remove(leaf) {
             self.leaves.remove(&leaf);
             if self.active == leaf {
-                self.active = self.layout.leaves()[0];
+                self.active = next;
             }
         }
     }
@@ -516,7 +517,9 @@ impl FilePane {
         };
         let (file, row) = {
             let tab = tab.read(cx);
-            (tab.file().clone(), tab.caret_row(cx))
+            // A Markdown file in its preview opens in its preview, without a row to go to.
+            let row = (!tab.shows_preview()).then(|| tab.caret_row(cx)).flatten();
+            (tab.file().clone(), row)
         };
         let new = self.add_leaf(leaf, direction, cx);
         let tab = self.new_tab(file, row, window, cx);
@@ -559,6 +562,47 @@ impl FilePane {
         self.push(new, tab, window, cx);
     }
 
+    /// "Activate Pane" by index, as the reference's: the leaf at the index, left to right and top
+    /// to bottom, takes the focus; without one, the active tab splits to the right.
+    pub fn activate_pane_at(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        match self.layout.leaves().get(index).copied() {
+            Some(leaf) => {
+                let tab = self.leaves.get(&leaf).map_or(0, |entry| entry.active);
+                self.activate_in(leaf, tab, window, cx);
+            }
+            None => self.split(Direction::Right, window, cx),
+        }
+    }
+
+    /// Moves the leaf's tab to another place among its tabs, as the reference's `move_tab`; the
+    /// active tab stays the active one.
+    pub fn move_tab(
+        &mut self,
+        leaf: LeafId,
+        from: usize,
+        to: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(entry) = self.leaves.get_mut(&leaf) else {
+            return;
+        };
+        if from == to || from >= entry.tabs.len() || to >= entry.tabs.len() {
+            return;
+        }
+        let active = entry.tabs[entry.active].clone();
+        let tab = entry.tabs.remove(from);
+        let observer = entry.observers.remove(from);
+        entry.tabs.insert(to, tab);
+        entry.observers.insert(to, observer);
+        let index = entry
+            .tabs
+            .iter()
+            .position(|tab| *tab == active)
+            .unwrap_or(to);
+        self.activate_in(leaf, index, window, cx);
+    }
+
     /// "Activate Pane Left/Right/Up/Down": moves the focus to the leaf next to the active one.
     pub fn activate_pane(
         &mut self,
@@ -578,13 +622,13 @@ impl FilePane {
         if self.is_empty() {
             return;
         }
+        // As the reference's `handle_toggle_zoom`, the zoom is not kept.
         self.zoomed = !self.zoomed;
-        cx.emit(FilePaneEvent::Changed);
         cx.notify();
     }
 
     /// What the thread keeps of the pane: the leaves' files, their active tabs, the splits with
-    /// their shares, the active leaf and the zoom.
+    /// their shares and the active leaf.
     pub fn stored(&self, cx: &App) -> StoredLayout {
         let leaves = self.layout.leaves();
         StoredLayout {
@@ -593,7 +637,6 @@ impl FilePane {
                 .iter()
                 .position(|leaf| *leaf == self.active)
                 .unwrap_or(0),
-            zoomed: self.zoomed,
         }
     }
 
@@ -630,7 +673,6 @@ impl FilePane {
         self.layout = self.restored_node(&node, window, cx);
         let leaves = self.layout.leaves();
         self.active = leaves.get(stored.active).copied().unwrap_or(leaves[0]);
-        self.zoomed = stored.zoomed;
         cx.notify();
     }
 
@@ -737,6 +779,18 @@ impl FilePane {
                         cx.stop_propagation();
                         cx.new(|_| dragged.clone())
                     })
+                    .on_drop({
+                        let pane = pane.clone();
+                        move |dragged: &DraggedTab, window, cx| {
+                            if dragged.leaf == leaf {
+                                cx.stop_propagation();
+                                pane.update(cx, |pane, cx| {
+                                    pane.move_tab(leaf, dragged.index, index, window, cx);
+                                })
+                                .ok();
+                            }
+                        }
+                    })
                     .on_click(move |_, window, cx| {
                         pane.update(cx, |pane, cx| pane.activate_in(leaf, index, window, cx))
                             .ok();
@@ -757,7 +811,6 @@ impl FilePane {
             .map(|index| self.render_tab(leaf, index, cx).into_any_element())
             .collect::<Vec<_>>();
         let pane = cx.entity().downgrade();
-        let zoom_tooltip = if self.zoomed { ZOOM_OUT } else { ZOOM_IN };
         h_flex()
             .h(px(TITLE_BAR_HEIGHT))
             .flex_none()
@@ -782,29 +835,8 @@ impl FilePane {
                     .gap_1()
                     .border_l_1()
                     .border_color(color(style::BORDER_VARIANT))
-                    .child(
-                        div()
-                            .debug_selector(move || format!("file-zoom-{}", leaf.0))
-                            .child(
-                                IconButton::new(
-                                    ("file-zoom", leaf.0),
-                                    if self.zoomed {
-                                        IconName::Minimize
-                                    } else {
-                                        IconName::Maximize
-                                    },
-                                )
-                                .icon_size(IconSize::Small)
-                                .icon_color(Color::Muted)
-                                .tooltip(Tooltip::text(zoom_tooltip))
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.select_leaf(leaf, cx);
-                                        this.toggle_zoom(cx);
-                                    },
-                                )),
-                            ),
-                    )
+                    // As the reference, the zoom shows once, at the top right.
+                    .when(top_right, |this| this.child(self.zoom_button(cx)))
                     .child(
                         div()
                             .debug_selector(move || format!("split-pane-menu-{}", leaf.0))
@@ -852,6 +884,22 @@ impl FilePane {
             )
     }
 
+    /// "Zoom In", or "Zoom Out" while zoomed.
+    fn zoom_button(&self, cx: &Context<Self>) -> impl IntoElement {
+        let (icon, tooltip) = if self.zoomed {
+            (IconName::Minimize, ZOOM_OUT)
+        } else {
+            (IconName::Maximize, ZOOM_IN)
+        };
+        div().debug_selector(|| "file-zoom".to_owned()).child(
+            IconButton::new("file-zoom", icon)
+                .icon_size(IconSize::Small)
+                .icon_color(Color::Muted)
+                .tooltip(Tooltip::text(tooltip))
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_zoom(cx))),
+        )
+    }
+
     fn render_leaf(&self, leaf: LeafId, top_right: bool, cx: &Context<Self>) -> AnyElement {
         let entry = &self.leaves[&leaf];
         let drop_target = self
@@ -861,7 +909,10 @@ impl FilePane {
         v_flex()
             .id(("file-pane-leaf", leaf.0))
             .debug_selector(move || format!("file-pane-leaf-{}", leaf.0))
-            .size_full()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .w_full()
             .track_focus(&entry.focus)
             .on_mouse_down(
                 MouseButton::Left,
@@ -924,7 +975,8 @@ impl FilePane {
                     let element = self.render_node(child, path, child_top_right, cx);
                     path.pop();
                     elements.push(
-                        div()
+                        // A column, so the child fills it whatever the split's axis.
+                        v_flex()
                             .flex_basis(px(0.))
                             .flex_grow(*share)
                             .flex_shrink_0()
@@ -939,12 +991,16 @@ impl FilePane {
                     }
                 }
                 let split_path = path.clone();
+                // Not `h_flex`, which centers its children instead of stretching them.
                 let container = match axis {
-                    Axis::Horizontal => h_flex(),
-                    Axis::Vertical => v_flex(),
+                    Axis::Horizontal => div().flex().flex_row(),
+                    Axis::Vertical => div().flex().flex_col(),
                 };
                 container
-                    .size_full()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .w_full()
                     .on_drag_move(cx.listener(
                         move |this, event: &DragMoveEvent<DraggedPaneSplit>, _, cx| {
                             let dragged = event.drag(cx);
@@ -952,15 +1008,17 @@ impl FilePane {
                                 return;
                             }
                             let (index, bounds) = (dragged.index, event.bounds);
-                            let at = match axis {
+                            let (offset, length) = match axis {
                                 Axis::Horizontal => {
-                                    (event.event.position.x - bounds.left()) / bounds.size.width
+                                    (event.event.position.x - bounds.left(), bounds.size.width)
                                 }
                                 Axis::Vertical => {
-                                    (event.event.position.y - bounds.top()) / bounds.size.height
+                                    (event.event.position.y - bounds.top(), bounds.size.height)
                                 }
                             };
-                            this.layout.resize(&split_path, index, at);
+                            let length = f32::from(length);
+                            let at = f32::from(offset) / length;
+                            this.layout.resize(&split_path, index, at, length);
                             cx.notify();
                         },
                     ))
@@ -1180,6 +1238,9 @@ impl FilePane {
             this.activate_pane(Direction::Down, window, cx);
         }))
         .on_action(cx.listener(|this, _: &ToggleZoom, _, cx| this.toggle_zoom(cx)))
+        .on_action(cx.listener(|this, action: &ActivatePane, window, cx| {
+            this.activate_pane_at(action.0, window, cx);
+        }))
     }
 }
 

@@ -338,6 +338,27 @@ pub use app_actions::{
     Open as OpenHighlight, SelectFirst as SelectFirstHighlight, SelectLast as SelectLastHighlight,
     SelectNext as SelectNextHighlight, SelectPrevious as SelectPreviousHighlight,
 };
+/// Focuses the split at a zero-based index (#201).
+///
+/// Counted left to right, top to bottom, or clones the active split to its right when that index
+/// is absent. Bound window-wide rather than inside the file pane, as the reference's.
+#[expect(
+    clippy::unsafe_derive_deserialize,
+    reason = "the `unsafe` is in the code GPUI's `Action` derive generates"
+)]
+#[derive(
+    Clone,
+    Debug,
+    PartialEq,
+    Eq,
+    serde::Deserialize,
+    gpui::private::schemars::JsonSchema,
+    gpui::Action,
+)]
+#[schemars(crate = "gpui::private::schemars")]
+#[action(namespace = pane)]
+pub struct ActivatePane(pub usize);
+
 pub use pane_actions::{
     ActivatePaneDown, ActivatePaneLeft, ActivatePaneRight, ActivatePaneUp, CloseAllTabs, CloseFile,
     CloseOtherTabs, CloseTabsToTheLeft, CloseTabsToTheRight, SplitPaneDown, SplitPaneLeft,
@@ -555,7 +576,7 @@ fn file_pane_bindings() -> Vec<KeyBinding> {
     use file_tab::{Find, FindNext, FindPrevious, UseSelectionForFind};
     let viewer = Some(file_pane::FILE_VIEWER_CONTEXT);
     let field = format!("{} > Editor", file_tab::SEARCH_BAR_CONTEXT);
-    vec![
+    let mut bindings = vec![
         KeyBinding::new(secondary("cmd-w", "ctrl-w"), CloseFile, viewer),
         KeyBinding::new(secondary("alt-cmd-t", "alt-ctrl-t"), CloseOtherTabs, viewer),
         KeyBinding::new(secondary("cmd-;", "ctrl-;"), ToggleLineNumbers, viewer),
@@ -597,7 +618,24 @@ fn file_pane_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("enter", FindNext, Some(&field)),
         KeyBinding::new("shift-enter", FindPrevious, Some(&field)),
         KeyBinding::new("escape", menu::Cancel, Some(&field)),
-    ]
+    ];
+    // ⌘2 to ⌘9 focus the splits from anywhere in the window, as the reference's
+    // `bind_column_focus_key_bindings`: ⌘2 the first one.
+    let keys = if cfg!(target_os = "macos") {
+        [
+            "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9",
+        ]
+    } else {
+        [
+            "ctrl-2", "ctrl-3", "ctrl-4", "ctrl-5", "ctrl-6", "ctrl-7", "ctrl-8", "ctrl-9",
+        ]
+    };
+    bindings.extend(
+        keys.into_iter()
+            .enumerate()
+            .map(|(index, keys)| KeyBinding::new(keys, ActivatePane(index), Some("TramaWindow"))),
+    );
+    bindings
 }
 
 /// The context of the Project panel's keys while no entry is being named.

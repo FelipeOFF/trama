@@ -75,8 +75,13 @@ impl Rect {
     }
 }
 
-/// The smallest share of a split one child keeps while the person drags the handle.
+/// The smallest share of a pair of children one keeps while the person drags the handle, as the
+/// reference's ratio between 0.1 and 0.9.
 pub const MIN_SHARE: f32 = 0.1;
+/// The smallest width of a leaf side by side with another, in pixels, as the reference's.
+pub const MIN_LEAF_WIDTH: f32 = 160.;
+/// The smallest height of a leaf above or below another, in pixels, as the reference's.
+pub const MIN_LEAF_HEIGHT: f32 = 120.;
 
 impl<L: Copy + PartialEq> Node<L> {
     /// The leaves, left to right and top to bottom.
@@ -138,19 +143,24 @@ impl<L: Copy + PartialEq> Node<L> {
     }
 
     /// Takes the leaf out; its room goes to its siblings, and a split left with one child gives
-    /// way to it. False when the leaf is the root, or not in the tree.
-    pub fn remove(&mut self, leaf: L) -> bool {
+    /// way to it. Gives the first leaf of the child that was next to it, which takes the focus, as
+    /// the reference's `remove_pane_leaf`; none when the leaf is the root, or not in the tree.
+    pub fn remove(&mut self, leaf: L) -> Option<L> {
         let Self::Split { axis, children } = self else {
-            return false;
+            return None;
         };
-        if let Some(index) = children
+        let next = if let Some(index) = children
             .iter()
             .position(|(child, _)| *child == Self::Leaf(leaf))
         {
             children.remove(index);
-        } else if !children.iter_mut().any(|(child, _)| child.remove(leaf)) {
-            return false;
-        }
+            let (child, _) = children.get(index).or_else(|| children.last())?;
+            child.first_leaf()
+        } else {
+            children
+                .iter_mut()
+                .find_map(|(child, _)| child.remove(leaf))?
+        };
         if children.len() == 1 {
             let (only, _) = children.remove(0);
             *self = only;
@@ -158,7 +168,14 @@ impl<L: Copy + PartialEq> Node<L> {
             let axis = *axis;
             flatten(axis, children);
         }
-        true
+        Some(next)
+    }
+
+    fn first_leaf(&self) -> L {
+        match self {
+            Self::Leaf(leaf) => *leaf,
+            Self::Split { children, .. } => children[0].0.first_leaf(),
+        }
     }
 
     /// Each leaf's rectangle in the unit square.
@@ -226,22 +243,56 @@ impl<L: Copy + PartialEq> Node<L> {
     }
 
     /// Moves the boundary after the split's child at the index to the fraction of the split's
-    /// length, keeping each side at least `MIN_SHARE` of the pair.
-    pub fn resize(&mut self, path: &[usize], index: usize, at: f32) {
-        let Some((_, children)) = self.split_at_mut(path) else {
+    /// length, in pixels, as the reference's drag of `file-pane-split-handle`: each side keeps its
+    /// leaves' minimum size (`MIN_LEAF_WIDTH`, `MIN_LEAF_HEIGHT`) and at least `MIN_SHARE` of the
+    /// pair; when both cannot, the pair splits in half.
+    pub fn resize(&mut self, path: &[usize], index: usize, at: f32, length: f32) {
+        let Some((axis, children)) = self.split_at_mut(path) else {
             return;
         };
-        if index + 1 >= children.len() {
+        if index + 1 >= children.len() || length <= 0. {
             return;
         }
         let total: f32 = children.iter().map(|(_, share)| share).sum();
         let before: f32 = children[..index].iter().map(|(_, share)| share).sum();
         let pair = children[index].1 + children[index + 1].1;
-        let first = at
-            .mul_add(total, -before)
-            .clamp(MIN_SHARE * pair, (1. - MIN_SHARE) * pair);
+        let per_pixel = total / length;
+        let low = (children[index].0.min_extent(axis) * per_pixel).max(MIN_SHARE * pair);
+        let high = children[index + 1]
+            .0
+            .min_extent(axis)
+            .mul_add(-per_pixel, pair)
+            .min((1. - MIN_SHARE) * pair);
+        let first = if low > high {
+            pair / 2.
+        } else {
+            at.mul_add(total, -before).clamp(low, high)
+        };
         children[index].1 = first;
         children[index + 1].1 = pair - first;
+    }
+
+    /// The smallest length, in pixels, the node takes along the axis.
+    fn min_extent(&self, axis: Axis) -> f32 {
+        match self {
+            Self::Leaf(_) => match axis {
+                Axis::Horizontal => MIN_LEAF_WIDTH,
+                Axis::Vertical => MIN_LEAF_HEIGHT,
+            },
+            Self::Split {
+                axis: own,
+                children,
+            } => {
+                let extents = children.iter().map(|(child, _)| child.min_extent(axis));
+                if *own == axis {
+                    #[expect(clippy::cast_precision_loss, reason = "a handful of children")]
+                    let dividers = (children.len() - 1) as f32;
+                    extents.sum::<f32>() + dividers
+                } else {
+                    extents.fold(0., f32::max)
+                }
+            }
+        }
     }
 }
 
@@ -322,7 +373,7 @@ mod tests {
         let mut tree = Node::Leaf(1);
         tree.split(1, 2, Direction::Right);
         tree.split(2, 3, Direction::Down);
-        assert!(tree.remove(3));
+        assert_eq!(tree.remove(3), Some(2), "2 was above 3");
         assert_eq!(tree.leaves(), vec![1, 2]);
         assert_eq!(
             shares(&tree),
@@ -330,9 +381,10 @@ mod tests {
             "the column of one gave way to 2"
         );
 
-        assert!(tree.remove(1));
+        assert_eq!(tree.remove(1), Some(2));
         assert_eq!(tree, Node::Leaf(2));
-        assert!(!tree.remove(2), "the root stays");
+        assert_eq!(tree.remove(2), None, "the root stays");
+        assert_eq!(tree.remove(9), None);
     }
 
     #[test]
@@ -342,7 +394,11 @@ mod tests {
         tree.split(2, 3, Direction::Right);
         tree.split(3, 4, Direction::Down);
         // 1 above; below, 2 beside the column of 3 and 4.
-        assert!(tree.remove(2));
+        assert_eq!(
+            tree.remove(2),
+            Some(3),
+            "the column of 3 and 4 was next to it"
+        );
         assert_eq!(tree.leaves(), vec![1, 3, 4]);
         assert_eq!(shares(&tree), vec![1., 0.5, 0.5]);
     }
@@ -364,23 +420,41 @@ mod tests {
 
     #[test]
     fn resizing_moves_the_boundary_within_the_pair() {
+        let ratio = |tree: &Node<u32>| {
+            let [first, second] = shares(tree)[..] else {
+                panic!("two children");
+            };
+            first / (first + second)
+        };
         let mut tree = Node::Leaf(1);
         tree.split(1, 2, Direction::Right);
-        tree.resize(&[], 0, 0.25);
-        let [first, second] = shares(&tree)[..] else {
-            panic!("two children");
-        };
-        assert!((first / (first + second) - 0.25).abs() < 1e-6);
+        tree.resize(&[], 0, 0.25, 1000.);
+        assert!((ratio(&tree) - 0.25).abs() < 1e-6);
 
-        tree.resize(&[], 0, 0.);
-        let [first, second] = shares(&tree)[..] else {
-            panic!("two children");
-        };
-        assert!(
-            (first / (first + second) - 0.1).abs() < 1e-6,
-            "kept a tenth"
-        );
-        tree.resize(&[], 1, 0.5);
-        tree.resize(&[7], 0, 0.5);
+        // A leaf keeps 160 px side by side, and a tenth of the pair.
+        tree.resize(&[], 0, 0., 1000.);
+        assert!((ratio(&tree) - 0.16).abs() < 1e-6, "{}", ratio(&tree));
+        tree.resize(&[], 0, 1., 4000.);
+        assert!((ratio(&tree) - 0.9).abs() < 1e-6, "kept a tenth");
+        // Too narrow for both: half each.
+        tree.resize(&[], 0, 0.2, 300.);
+        assert!((ratio(&tree) - 0.5).abs() < 1e-6);
+
+        // Above and below, 120 px, and a column of two leaves needs both and the divider.
+        let mut tree = Node::Leaf(1);
+        tree.split(1, 2, Direction::Down);
+        tree.split(2, 3, Direction::Right);
+        tree.split(1, 4, Direction::Right);
+        tree.resize(&[], 0, 0., 1000.);
+        assert!((ratio(&tree) - 0.12).abs() < 1e-6, "{}", ratio(&tree));
+        let mut column = Node::Leaf(1);
+        column.split(1, 2, Direction::Right);
+        column.split(2, 3, Direction::Down);
+        column.split(3, 4, Direction::Down);
+        column.resize(&[], 0, 1., 1000.);
+        assert!((ratio(&column) - 0.84).abs() < 1e-6, "{}", ratio(&column));
+        column.resize(&[], 1, 0.5, 1000.);
+        column.resize(&[7], 0, 0.5, 1000.);
+        column.resize(&[], 0, 0.5, 0.);
     }
 }

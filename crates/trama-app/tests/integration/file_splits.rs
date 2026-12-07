@@ -260,17 +260,22 @@ fn the_zoom_hides_and_shows_the_thread_and_keeps_the_splits(cx: &mut TestAppCont
     until(cx, |cx| !shows(cx, "thread-column".to_owned()));
     assert!(the_pane(&window, cx).read_with(cx, |pane, _| pane.is_zoomed()));
     assert_eq!(leaves(&window, cx).len(), 2, "the splits stay");
-    assert!(cx.debug_bounds("file-zoom-1").is_some());
+    // The zoom shows once, at the top right: in the right split.
+    let zoom = bounds(cx, "file-zoom".to_owned()).center();
+    assert!(bounds(cx, "file-pane-leaf-1".to_owned()).contains(&zoom));
+    assert!(!bounds(cx, "file-pane-leaf-0".to_owned()).contains(&zoom));
 
     cx.simulate_keystrokes("shift-escape");
     until(cx, |cx| shows(cx, "thread-column".to_owned()));
     assert_eq!(leaves(&window, cx).len(), 2);
 
-    // The button of a split zooms too, and its tooltip says what the next click does.
-    click(cx, "file-zoom-0");
+    // The button zooms too; each split has its "Split Pane" button.
+    click(cx, "file-zoom");
     until(cx, |cx| !shows(cx, "thread-column".to_owned()));
-    click(cx, "file-zoom-0");
+    click(cx, "file-zoom");
     until(cx, |cx| shows(cx, "thread-column".to_owned()));
+    assert!(shows(cx, "split-pane-menu-0".to_owned()));
+    assert!(shows(cx, "split-pane-menu-1".to_owned()));
     assert_ne!(ZOOM_IN, ZOOM_OUT);
     assert_eq!(SPLIT_PANE, "Split Pane");
 }
@@ -367,6 +372,14 @@ fn the_pane_comes_back_when_the_thread_opens_again_and_after_a_restart(cx: &mut 
 
     // After a restart, the splits, their sizes, the tabs and the active ones come back; the file
     // gone since shows as unavailable, and the layout holds.
+    // The zoom is not kept, as the reference's.
+    click(vcx, "file-zoom");
+    until(vcx, |cx| !shows(cx, "thread-column".to_owned()));
+    // The click went to the right split; a click on b.txt makes the left one active again.
+    click(vcx, "file-tab-b.txt");
+    until(vcx, |_| {
+        kept(&env, thread).is_some_and(|kept| kept.active == 0)
+    });
     fs::remove_file(env.project().join("gone.txt")).unwrap();
     let account = Arc::new(LocalAccount::named(PERSON));
     let (window, cx) = open_window(&mut vcx.cx, env.restarted_host(), account);
@@ -378,6 +391,8 @@ fn the_pane_comes_back_when_the_thread_opens_again_and_after_a_restart(cx: &mut 
         leaf_paths(&window, cx),
         [vec!["a.txt", "b.txt", "gone.txt"], vec!["a.txt"]]
     );
+    assert!(!the_pane(&window, cx).read_with(cx, |pane, _| pane.is_zoomed()));
+    assert!(shows(cx, "thread-column".to_owned()));
     let restored = root_shares(&window, cx);
     assert!((restored[0] - shares[0]).abs() < 1e-4 && (restored[1] - shares[1]).abs() < 1e-4);
     let pane = the_pane(&window, cx);
@@ -389,4 +404,85 @@ fn the_pane_comes_back_when_the_thread_opens_again_and_after_a_restart(cx: &mut 
         crate::file_pane::tab_message(&window, cx).as_deref() == Some(FILE_UNAVAILABLE)
     });
     assert_eq!(leaves(&window, cx).len(), 2);
+}
+
+#[gpui::test]
+fn the_number_keys_focus_a_split_and_a_dragged_tab_moves_in_its_split(cx: &mut TestAppContext) {
+    let env = Env::new();
+    write(&env.project(), "a.txt", "a\n");
+    write(&env.project(), "b.txt", "b\n");
+    let (window, cx) = open_tree(&env, cx);
+    open_in_tree(&window, cx, "a.txt");
+    open_in_tree(&window, cx, "b.txt");
+    let first = active_leaf(&window, cx);
+
+    // A tab dropped on another of its split takes its place; the active one stays active.
+    let from = bounds(cx, "file-tab-b.txt".to_owned()).center();
+    let to = bounds(cx, "file-tab-a.txt".to_owned()).center();
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(
+        point(from.x - px(10.), from.y),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    until(cx, |cx| leaf_paths(&window, cx) == [vec!["b.txt", "a.txt"]]);
+    assert_eq!(active_path(&window, cx), Some(PathBuf::from("b.txt")));
+    assert_eq!(
+        leaves(&window, cx).len(),
+        1,
+        "a drop on a tab does not split"
+    );
+
+    // ⌘3 has no second split: the active tab splits to the right, which takes the focus.
+    cx.simulate_keystrokes(&modifier("3"));
+    until(cx, |cx| leaves(&window, cx).len() == 2);
+    let second = active_leaf(&window, cx);
+    assert_eq!(leaf_paths(&window, cx)[1], ["b.txt"]);
+    // ⌘2 focuses the first split, from the thread's editor too.
+    cx.simulate_keystrokes(&modifier("2"));
+    until(cx, |cx| active_leaf(&window, cx) == first);
+    let view = window
+        .read_with(cx, |window, _| window.thread_view().cloned())
+        .unwrap();
+    cx.update(|window, cx| {
+        let editor = view.read(cx).editor().focus_handle(cx);
+        window.focus(&editor, cx);
+    });
+    cx.simulate_keystrokes(&modifier("3"));
+    until(cx, |cx| active_leaf(&window, cx) == second);
+    assert!(focused_in(&window, second, cx));
+
+    // Closing the active split's last tab gives the focus to the split that was next to it.
+    let menu = tab_menu(&window, second, 0, cx);
+    choose(&menu, SPLIT_DOWN, cx);
+    until(cx, |cx| leaves(&window, cx).len() == 3);
+    cx.simulate_keystrokes(&modifier("3"));
+    until(cx, |cx| active_leaf(&window, cx) == second);
+    let below = leaves(&window, cx)[2];
+    cx.simulate_keystrokes(&modifier("w"));
+    until(cx, |cx| leaves(&window, cx).len() == 2);
+    assert_eq!(active_leaf(&window, cx), below);
+    assert!(focused_in(&window, below, cx));
+}
+
+#[gpui::test]
+fn a_markdown_tab_split_in_its_preview_opens_in_its_preview(cx: &mut TestAppContext) {
+    let env = Env::new();
+    write(&env.project(), "notes.md", "# Notes\n\nSome text.\n");
+    let (window, cx) = open_tree(&env, cx);
+    open_in_tree(&window, cx, "notes.md");
+    let first = active_leaf(&window, cx);
+    let menu = tab_menu(&window, first, 0, cx);
+    choose(&menu, SPLIT_RIGHT, cx);
+    until(cx, |cx| leaves(&window, cx).len() == 2);
+    let second = active_leaf(&window, cx);
+    let pane = the_pane(&window, cx);
+    until(cx, |cx| {
+        pane.read_with(cx, |pane, cx| {
+            pane.leaf_active_tab(second)
+                .is_some_and(|tab| tab.read(cx).shows_preview())
+        })
+    });
 }
