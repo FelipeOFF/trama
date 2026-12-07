@@ -1,7 +1,7 @@
 //! The file pane (#200), in the GPUI test context: a file opened from the tree, the palette or a
-//! link of the transcript opens in a tab, read-only, and an open file activates its tab; the tabs
-//! close as the reference's menu and ⌘W; a file that is empty, binary or gone shows the
-//! reference's message; the tools of the bar (outline, search, Markdown preview, display options)
+//! link of the transcript opens in a tab, and an open file activates its tab; the tabs
+//! close as the reference's menu and ⌘W; a file that is binary or gone shows the reference's
+//! message; the tools of the bar (outline, search, Markdown preview, display options)
 //! and the image viewer work.
 
 // Assertions and fixture setup fail the test right away.
@@ -16,7 +16,7 @@ use gpui::{
 };
 use trama_app::file_pane::{FilePane, tab_context_menu};
 use trama_app::file_tab::{
-    EMPTY_FILE, FILE_IS_BINARY, FILE_TOO_LARGE, FILE_UNAVAILABLE, FileTab, IMAGE_UNDECODABLE,
+    FILE_IS_BINARY, FILE_TOO_LARGE, FILE_UNAVAILABLE, FileTab, IMAGE_UNDECODABLE,
     NO_ATTACHED_WORKTREE, display_options_menu,
 };
 use trama_app::{
@@ -73,7 +73,8 @@ fn tab_text(window: &Entity<TramaWindow>, cx: &VisualTestContext) -> Option<Stri
 }
 
 pub fn tab_message(window: &Entity<TramaWindow>, cx: &VisualTestContext) -> Option<String> {
-    active(window, cx).and_then(|tab| tab.read_with(cx, |tab, _| tab.message().map(str::to_owned)))
+    active(window, cx)
+        .and_then(|tab| tab.read_with(cx, |tab, cx| tab.message(cx).map(str::to_owned)))
 }
 
 fn caret_row(window: &Entity<TramaWindow>, cx: &VisualTestContext) -> Option<u32> {
@@ -118,7 +119,7 @@ pub fn open_in_tree(window: &Entity<TramaWindow>, cx: &mut VisualTestContext, pa
 }
 
 #[gpui::test]
-fn a_file_clicked_in_the_tree_opens_read_only_in_a_tab(cx: &mut TestAppContext) {
+fn a_file_clicked_in_the_tree_opens_in_a_tab(cx: &mut TestAppContext) {
     let env = Env::new();
     write(&env.project(), "notes.txt", "first\nsecond\n");
     let (window, cx) = open_tree(&env, cx);
@@ -138,13 +139,8 @@ fn a_file_clicked_in_the_tree_opens_read_only_in_a_tab(cx: &mut TestAppContext) 
         .unwrap()
         .read_with(cx, |tab, _| tab.editor().cloned())
         .unwrap();
-    assert!(editor.read_with(cx, editor::Editor::read_only));
-    cx.simulate_input("typed");
-    assert_eq!(
-        tab_text(&window, cx).as_deref(),
-        Some("first\nsecond\n"),
-        "the tab is read-only"
-    );
+    // The editor of #202 edits the file.
+    assert!(!editor.read_with(cx, editor::Editor::read_only));
     // The tab sits between the thread and the drawer.
     let thread = bounds(cx, "thread-column".to_owned());
     let file = bounds(cx, "file-pane".to_owned());
@@ -265,16 +261,24 @@ fn command_w_closes_the_tab_in_the_pane_and_archives_the_thread_outside_it(
 }
 
 #[gpui::test]
-fn an_empty_a_binary_and_a_removed_file_show_the_reference_states(cx: &mut TestAppContext) {
+fn an_empty_file_opens_an_empty_editor_and_a_binary_or_removed_one_shows_its_state(
+    cx: &mut TestAppContext,
+) {
     let env = Env::new();
     write(&env.project(), "empty.txt", "");
     fs::write(env.project().join("blob.bin"), [0_u8, 159, 146, 150]).unwrap();
     write(&env.project(), "gone.txt", "soon gone\n");
     let (window, cx) = open_tree(&env, cx);
 
+    // The reference's "Empty file" names a side of a historical diff: an empty file opens in an
+    // empty editor, where the person can write (#202).
     open_in_tree(&window, cx, "empty.txt");
-    assert_eq!(tab_message(&window, cx).as_deref(), Some(EMPTY_FILE));
-    assert!(shows(cx, format!("file-tab-state-{EMPTY_FILE}")));
+    assert_eq!(tab_message(&window, cx), None);
+    assert_eq!(tab_text(&window, cx).as_deref(), Some(""));
+    cx.simulate_input("first words");
+    until(cx, |_| {
+        fs::read_to_string(env.project().join("empty.txt")).unwrap() == "first words"
+    });
 
     open_in_tree(&window, cx, "blob.bin");
     assert_eq!(tab_message(&window, cx).as_deref(), Some(FILE_IS_BINARY));

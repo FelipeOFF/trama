@@ -545,6 +545,19 @@ pub struct Preview {
     pub formulas: Vec<RenderedMath>,
 }
 
+/// Whether the line is an item of a Markdown list, as the reference's `shift_list_items` reads
+/// it: after the indentation and any `>` of a quote, a `-` or a number with a `.`, then a space.
+pub fn is_list_item(line: &str) -> bool {
+    let rest = line.trim_start_matches([' ', '\t', '>']);
+    let marker = rest.strip_prefix('-').or_else(|| {
+        let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        (digits > 0)
+            .then(|| rest[digits..].strip_prefix('.'))
+            .flatten()
+    });
+    marker.is_some_and(|after| after.is_empty() || after.starts_with([' ', '\t']))
+}
+
 pub fn preview(text: &str, caret: usize) -> Preview {
     preview_outside(text, caret, &[])
 }

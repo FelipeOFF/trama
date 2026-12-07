@@ -37,6 +37,8 @@ language.workspace = true
 menu.workspace = true
 # The Mermaid diagrams and the formulas of the transcript (#148).
 mermaid_render.workspace = true
+# The watcher of the files open in the file pane (#202).
+notify = "9.0"
 quick-xml = "0.41"
 usvg = { version = "0.46", default-features = false }
 ratex-layout.workspace = true
@@ -45,6 +47,8 @@ ratex-svg.workspace = true
 ratex-types.workspace = true
 release_channel.workspace = true
 semver.workspace = true
+# The three-way merge of the file editor (#202).
+similar.workspace = true
 settings.workspace = true
 syntax_theme.workspace = true
 theme.workspace = true
@@ -69,8 +73,6 @@ trama-tools.workspace = true
 url.workspace = true
 # The composer's Vim mode (#154, L38), with Zed's Vim keymap.
 vim.workspace = true
-# The preview of a Markdown file in its tab (#200).
-zed_markdown.workspace = true
 
 [dev-dependencies]
 # The provider's fake server and scripts come from the tests of trama-llm, included by path, with

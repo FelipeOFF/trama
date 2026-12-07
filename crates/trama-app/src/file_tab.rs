@@ -1,12 +1,14 @@
-//! A file tab of the file pane (#200), read-only until the editor of #202, as the reference's
-//! `OpenFile`: the bar with the path and the file's tools, and the file under it.
+//! A file tab of the file pane (#200), as the reference's `OpenFile`: the bar with the path and
+//! the file's tools, and the file under it, which the person edits (#202).
 //!
 //! The bar follows `OpenFile::render_content` of the reference (§6.3 of `m6-reference-panes.md`):
-//! the path ("Go to File"), the symbol at the caret ("Show Symbol Outline"), the revision selector
-//! with only "Latest" until #205, the search, the Markdown preview of a Markdown file, the comment
-//! mode, off until #208, and "…" with the display options. A text file shows in Zed's editor,
-//! colored by tree-sitter; an image in a viewer with zoom; the other cases as the reference's
-//! messages of §6.7.
+//! the path ("Go to File"), the symbol at the caret ("Show Symbol Outline"), "Read-only" for a file
+//! the person cannot write, the revision selector with only "Latest" until #205, the search, the
+//! Markdown preview of a Markdown file, the comment mode, off until #208, and "…" with the display
+//! options. A text file shows in Zed's editor, colored by tree-sitter, over the text it shares with
+//! the file's other tabs ([`FileDocument`]), which saves itself and reloads from the disk; a
+//! Markdown file renders while the person edits it, as the composer. An image shows in a viewer
+//! with zoom; the other cases as the reference's messages of §6.7.
 
 use std::fs::File;
 use std::io::{BufRead as _, BufReader, Cursor, Read as _};
@@ -27,15 +29,14 @@ use language::{Buffer, OutlineItem, Point, ToOffset as _, language_settings::Sof
 use theme::ActiveTheme as _;
 use trama_runtime::{Settings, SettingsScope};
 use ui::{ButtonLike, ContextMenu, PopoverMenu, Tooltip, prelude::*};
-use zed_markdown::{Markdown, MarkdownElement, MarkdownFont, MarkdownStyle};
 
+use crate::file_document::{FileDocument, is_writable};
 use crate::search_menu::{SearchMenu, SearchMenuDelegate, search_rank};
 use crate::style::{self, color};
+use crate::thread_view::LiveMarkdown;
 
 /// The state of a tab while its file is read, as the reference's `LoadingTab`.
 pub const OPENING_FILE: &str = "Opening file";
-/// A file without content, as the reference.
-pub const EMPTY_FILE: &str = "Empty file";
 /// A file that is not text, as the reference's worktree error.
 pub const FILE_IS_BINARY: &str = "file is binary";
 pub const FILE_TOO_LARGE: &str = "File too large";
@@ -50,6 +51,14 @@ pub const REPLACED_BY_FOLDER: &str = "The matching file was replaced by a folder
 pub const NO_ATTACHED_WORKTREE: &str = "No attached worktree contains this file. Its worktree may have been removed, or the link copied from another thread.";
 /// An image the viewer cannot draw, as the reference's `image_file`.
 pub const IMAGE_UNDECODABLE: &str = "Could not decode the image";
+
+/// The label of a file the person cannot write (#202).
+pub const READ_ONLY: &str = "Read-only";
+
+/// The notice of a reload that replaced lines the person had changed (L148), and its button,
+/// which puts the person's lines back.
+pub const OVERLAP_NOTICE: &str = "The file changed on disk where you were editing.";
+pub const RESTORE_MY_EDIT: &str = "Restore my edit";
 
 /// The tooltips and labels of the bar, as the reference's.
 pub const GO_TO_FILE: &str = "Go to File";
@@ -68,6 +77,9 @@ pub const DISABLE_SOFT_WRAP: &str = "Disable Soft-Wrap";
 pub const ZOOM_IN: &str = "Zoom In";
 pub const ZOOM_OUT: &str = "Zoom Out";
 pub const FIT_TO_VIEW: &str = "Fit to View";
+
+/// The key context around the file's editor, apart from the search field's (#202).
+pub const FILE_EDITOR_CONTEXT: &str = "FileEditor";
 
 /// The key context of the search field.
 pub const SEARCH_BAR_CONTEXT: &str = "FileSearchBar";
@@ -117,6 +129,27 @@ mod search_actions {
     );
 }
 pub use search_actions::{Find, FindNext, FindPrevious, UseSelectionForFind};
+
+#[expect(
+    clippy::derive_partial_eq_without_eq,
+    reason = "GPUI's `actions!` derives `PartialEq` only"
+)]
+mod list_actions {
+    // In the reference's `editor6` namespace, as its keymap names them.
+    gpui::actions!(
+        editor6,
+        [
+            /// Indents the list item at the cursor.
+            IndentListItem,
+            /// Removes one indentation level from the list item at the cursor.
+            OutdentListItem,
+        ]
+    );
+}
+pub use list_actions::{IndentListItem, OutdentListItem};
+
+/// What a list item moves by, as the reference's.
+const LIST_INDENT: &str = "  ";
 
 /// A path in a local checkout, or in a checkout named by an unavailable link.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -250,9 +283,12 @@ enum Content {
     Text {
         editor: Entity<Editor>,
         buffer: Entity<Buffer>,
-        /// The rendered Markdown of a Markdown file.
-        markdown: Option<Entity<Markdown>>,
+        /// The text shared with the other tabs of the file, and its state on the disk (#202).
+        document: Entity<FileDocument>,
+        /// Whether the file is Markdown, which renders while the person edits it.
+        markdown: bool,
         _events: Subscription,
+        _document: Subscription,
     },
     Image(Arc<RenderImage>),
     /// A message of §6.7 instead of the file.
@@ -263,7 +299,8 @@ enum Content {
 
 /// What the disk gave for the file.
 enum Read {
-    Text(String),
+    /// The text, and whether the person can write the file.
+    Text(String, bool),
     Image(Arc<RenderImage>),
     Message(&'static str),
     TooLarge,
@@ -285,6 +322,8 @@ pub struct FileTab {
     options: DisplayOptions,
     /// Whether a Markdown file shows rendered, as the reference opens it.
     preview: bool,
+    /// The rendering of a Markdown file in its editor (#202), as the composer's.
+    live: LiveMarkdown,
     /// The row the tab goes to once its text is read.
     pending_row: Option<u32>,
     search: Option<Search>,
@@ -310,7 +349,7 @@ impl EventEmitter<DismissEvent> for FileTab {}
 impl Focusable for FileTab {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         match &self.content {
-            Content::Text { editor, .. } if !self.shows_preview() => editor.focus_handle(cx),
+            Content::Text { editor, .. } => editor.focus_handle(cx),
             _ => self.focus.clone(),
         }
     }
@@ -343,6 +382,7 @@ impl FileTab {
             content: Content::Loading,
             options,
             preview: true,
+            live: LiveMarkdown::default(),
             pending_row: None,
             search: None,
             outline: None,
@@ -372,11 +412,12 @@ impl FileTab {
     }
 
     /// The message the tab shows instead of the file: the loading one while it reads.
-    pub fn message(&self) -> Option<&str> {
+    pub fn message(&self, cx: &App) -> Option<&str> {
         match &self.content {
             Content::Loading => Some(OPENING_FILE),
             Content::Message(message) => Some(message),
             Content::TooLarge => Some(FILE_TOO_LARGE),
+            Content::Text { document, .. } if document.read(cx).gone() => Some(FILE_UNAVAILABLE),
             Content::Text { .. } | Content::Image(_) => None,
         }
     }
@@ -419,6 +460,15 @@ impl FileTab {
         }
     }
 
+    /// Whether the file is text the person cannot write: outside what the edit tools write, or
+    /// without the permission to.
+    pub fn read_only(&self, cx: &App) -> bool {
+        match &self.content {
+            Content::Text { document, .. } => !document.read(cx).writable(),
+            _ => false,
+        }
+    }
+
     /// Whether the tab shows an image.
     pub const fn is_image(&self) -> bool {
         matches!(self.content, Content::Image(_))
@@ -443,13 +493,7 @@ impl FileTab {
 
     /// Whether the file is Markdown, which has a preview.
     pub const fn is_markdown(&self) -> bool {
-        matches!(
-            &self.content,
-            Content::Text {
-                markdown: Some(_),
-                ..
-            }
-        )
+        matches!(&self.content, Content::Text { markdown: true, .. })
     }
 
     /// Whether the Markdown file shows rendered.
@@ -517,7 +561,7 @@ impl FileTab {
         self.load_task = Some(cx.spawn_in(window, async move |this, cx| {
             let read = read.await;
             let language = match read {
-                Read::Text(_) => language.await,
+                Read::Text(..) => language.await,
                 _ => None,
             };
             this.update_in(cx, |this, window, cx| {
@@ -541,7 +585,9 @@ impl FileTab {
             Read::Failed(_) | Read::Message(FILE_UNAVAILABLE | REPLACED_BY_FOLDER)
         );
         self.content = match read {
-            Read::Text(text) => self.text_content(text, language, registry, window, cx),
+            Read::Text(text, writable) => {
+                self.text_content(text, writable, language, registry, window, cx)
+            }
             Read::Image(path) => Content::Image(path),
             Read::Message(message) => Content::Message(message.into()),
             Read::TooLarge => Content::TooLarge,
@@ -558,6 +604,7 @@ impl FileTab {
         if let Some(row) = self.pending_row.take() {
             self.go_to_row(row, window, cx);
         }
+        self.restyle(window, cx);
         if had_focus {
             window.focus(&self.focus_handle(cx), cx);
         }
@@ -567,30 +614,40 @@ impl FileTab {
     fn text_content(
         &self,
         text: String,
+        writable: bool,
         language: Option<Arc<language::Language>>,
         registry: Arc<language::LanguageRegistry>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Content {
-        let is_markdown = language
+        let markdown = language
             .as_ref()
             .is_some_and(|language| language.name().as_ref() == "Markdown");
-        let markdown = is_markdown.then(|| {
-            let source = SharedString::from(text.clone());
-            let registry = Arc::clone(&registry);
-            cx.new(|cx| Markdown::new(source, Some(registry), None, cx))
-        });
-        let buffer = cx.new(|cx| {
-            let mut buffer = Buffer::local(text, cx);
-            buffer.set_language_registry(registry);
-            buffer.set_language(language, cx);
-            buffer
-        });
+        let document = match self.file.root() {
+            Some(root) => FileDocument::open(
+                root,
+                &self.file.path,
+                text,
+                writable,
+                |text, cx| {
+                    cx.new(|cx| {
+                        let mut buffer = Buffer::local(text, cx);
+                        buffer.set_language_registry(registry);
+                        buffer.set_language(language, cx);
+                        buffer
+                    })
+                },
+                cx,
+            ),
+            None => unreachable!("only a local file is read"),
+        };
+        let buffer = document.read(cx).buffer().clone();
+        let writable = document.read(cx).writable();
         let multibuffer = cx.new(|cx| MultiBuffer::singleton(buffer.clone(), cx));
         let options = self.options;
         let editor = cx.new(|cx| {
             let mut editor = Editor::new(EditorMode::full(), multibuffer, None, window, cx);
-            editor.set_read_only(true);
+            editor.set_read_only(!writable);
             // The Vim of the file editor comes with #204.
             editor.set_use_modal_editing(false);
             editor.set_show_git_diff_gutter(false, cx);
@@ -601,16 +658,27 @@ impl FileTab {
             apply_options(&mut editor, options, cx);
             editor
         });
-        let events = cx.subscribe(&editor, |_, _, event: &EditorEvent, cx| {
-            if matches!(event, EditorEvent::SelectionsChanged { .. }) {
-                cx.notify();
-            }
-        });
+        let events = cx.subscribe_in(
+            &editor,
+            window,
+            |this, _, event: &EditorEvent, window, cx| {
+                if matches!(
+                    event,
+                    EditorEvent::Edited { .. } | EditorEvent::SelectionsChanged { .. }
+                ) {
+                    this.render_markdown(window, cx);
+                    cx.notify();
+                }
+            },
+        );
+        let observed = cx.observe(&document, |_, _, cx| cx.notify());
         Content::Text {
             editor,
             buffer,
+            document,
             markdown,
             _events: events,
+            _document: observed,
         }
     }
 
@@ -626,10 +694,80 @@ impl FileTab {
             let row = row.min(buffer.max_point().row);
             buffer.point_to_offset(Point::new(row, 0))
         };
+        let editor = editor.clone();
         // A link to a row shows the source, where the row is.
-        self.preview = false;
-        select(editor, offset..offset, window, cx);
+        self.set_preview(false, window, cx);
+        select(&editor, offset..offset, window, cx);
         cx.notify();
+    }
+
+    /// ⇥ and ⇧⇥ in a Markdown file: the list items of the selected lines move in or out by two
+    /// spaces, as the reference's `shift_list_items`; elsewhere the keys indent as in any file.
+    pub fn shift_list_items(&mut self, indent: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.shift_list_lines(indent, cx)
+            && let Content::Text { editor, .. } = &self.content
+        {
+            editor.update(cx, |editor, cx| {
+                if indent {
+                    editor.tab(&editor::actions::Tab, window, cx);
+                } else {
+                    editor.backtab(&editor::actions::Backtab, window, cx);
+                }
+            });
+        }
+    }
+
+    /// Moves the list items of the selected lines; false when none is a list item.
+    fn shift_list_lines(&self, indent: bool, cx: &mut Context<Self>) -> bool {
+        let Content::Text {
+            editor,
+            buffer,
+            document,
+            markdown: true,
+            ..
+        } = &self.content
+        else {
+            return false;
+        };
+        if !document.read(cx).writable() {
+            return false;
+        }
+        let rows = {
+            let editor = editor.read(cx);
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let selection = editor.selections.newest_anchor();
+            let (start, end) = (
+                snapshot
+                    .offset_to_point(selection.start.to_offset(&snapshot))
+                    .row,
+                snapshot
+                    .offset_to_point(selection.end.to_offset(&snapshot))
+                    .row,
+            );
+            start.min(end)..=start.max(end)
+        };
+        let edits: Vec<(Range<Point>, &str)> = {
+            let buffer = buffer.read(cx);
+            rows.filter_map(|row| {
+                let start = Point::new(row, 0);
+                let line: String = buffer
+                    .text_for_range(start..Point::new(row, buffer.line_len(row)))
+                    .collect();
+                if !crate::markdown::is_list_item(&line) {
+                    return None;
+                }
+                if indent {
+                    return Some((start..start, LIST_INDENT));
+                }
+                let spaces = line.len() - line.trim_start_matches(' ').len();
+                let removed = u32::try_from(spaces.min(LIST_INDENT.len())).unwrap_or(0);
+                (removed > 0).then(|| (start..Point::new(row, removed), ""))
+            })
+            .collect()
+        };
+        let items = !edits.is_empty();
+        buffer.update(cx, |buffer, cx| buffer.edit(edits, None, cx));
+        items
     }
 
     /// The "…" menu's line numbers.
@@ -646,10 +784,58 @@ impl FileTab {
 
     fn apply_options(&self, cx: &mut Context<Self>) {
         if let Content::Text { editor, .. } = &self.content {
-            let options = self.options;
-            editor.update(cx, |editor, cx| apply_options(editor, options, cx));
+            let (options, preview) = (self.options, self.shows_preview());
+            editor.update(cx, |editor, cx| {
+                apply_options(editor, options, cx);
+                if preview {
+                    // Rendered Markdown wraps, as the composer's.
+                    editor.set_soft_wrap_mode(SoftWrap::EditorWidth, cx);
+                }
+            });
         }
         cx.notify();
+    }
+
+    /// Shows a Markdown file rendered or as its source.
+    fn set_preview(&mut self, preview: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.preview != preview {
+            self.preview = preview;
+            self.restyle(window, cx);
+        }
+    }
+
+    /// The editor's font and wrap, and its rendering, for the preview or the source.
+    fn restyle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Content::Text { editor, .. } = &self.content else {
+            return;
+        };
+        let editor = editor.clone();
+        let preview = self.shows_preview();
+        editor.update(cx, |editor, cx| {
+            editor.set_text_style_refinement(if preview {
+                crate::thread_view::prose_style()
+            } else {
+                gpui::TextStyleRefinement::default()
+            });
+            cx.notify();
+        });
+        self.apply_options(cx);
+        if preview {
+            self.live.render(&editor, window, cx);
+        } else {
+            self.live.clear(&editor, window, cx);
+        }
+    }
+
+    /// Renders the Markdown again after an edit or a move of the caret.
+    fn render_markdown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.shows_preview() {
+            return;
+        }
+        if let Content::Text { editor, .. } = &self.content {
+            let editor = editor.clone();
+            self.live.render(&editor, window, cx);
+        }
     }
 
     /// The Markdown button: the rendered file or its source.
@@ -658,7 +844,7 @@ impl FileTab {
             return;
         }
         let focused = self.focus_handle(cx).contains_focused(window, cx);
-        self.preview = !self.preview;
+        self.set_preview(!self.preview, window, cx);
         if self.preview && self.search.is_some() {
             self.dismiss_search(window, cx);
             return;
@@ -674,7 +860,7 @@ impl FileTab {
         if self.editor().is_none() {
             return;
         }
-        self.preview = false;
+        self.set_preview(false, window, cx);
         let field = if let Some(search) = &self.search {
             search.field.clone()
         } else {
@@ -865,8 +1051,9 @@ impl FileTab {
             return;
         };
         let offset = at.to_offset(&buffer.read(cx).snapshot());
-        self.preview = false;
-        select(editor, offset..offset, window, cx);
+        let editor = editor.clone();
+        self.set_preview(false, window, cx);
+        select(&editor, offset..offset, window, cx);
         cx.notify();
     }
 
@@ -946,7 +1133,10 @@ fn read(root: &Path, path: &Path, limits: SizeLimits, svg: SvgRenderer) -> Read 
     if is_image(path) {
         image_file(file, path, limits.image, svg)
     } else {
-        read_text(file, limits.text)
+        read_text(file, limits.text).map(|read| match read {
+            Read::Text(text, _) => Read::Text(text, is_writable(root, path)),
+            other => other,
+        })
     }
     .unwrap_or_else(io_error)
 }
@@ -1049,10 +1239,9 @@ fn swap_red_and_blue(frame: &mut image::Frame) {
 
 fn read_text(file: File, limit: u64) -> std::io::Result<Read> {
     let mut reader = BufReader::with_capacity(BINARY_SAMPLE_BYTES, file);
+    // An empty file opens in an empty editor: the reference's "Empty file" names a side of a
+    // historical diff, not an open file.
     let sample = reader.fill_buf()?;
-    if sample.is_empty() {
-        return Ok(Read::Message(EMPTY_FILE));
-    }
     if sample.contains(&0) {
         return Ok(Read::Message(FILE_IS_BINARY));
     }
@@ -1064,7 +1253,11 @@ fn read_text(file: File, limit: u64) -> std::io::Result<Read> {
     if bytes.len() as u64 > limit {
         return Ok(Read::TooLarge);
     }
-    Ok(String::from_utf8(bytes).map_or(Read::Message(FILE_IS_BINARY), Read::Text))
+    Ok(
+        String::from_utf8(bytes).map_or(Read::Message(FILE_IS_BINARY), |text| {
+            Read::Text(text, false)
+        }),
+    )
 }
 
 /// A file that is gone is unavailable, as the reference says; another error shows as it is.
@@ -1235,8 +1428,17 @@ impl FileTab {
                 if self.is_image() {
                     this.children(self.render_zoom_buttons(cx))
                 } else {
-                    this.child(Self::render_revision_selector())
-                        .when(is_text, |this| this.child(self.render_text_tools(cx)))
+                    this.when(self.read_only(cx), |this| {
+                        this.child(
+                            div().debug_selector(|| "file-read-only".to_owned()).child(
+                                Label::new(READ_ONLY)
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted),
+                            ),
+                        )
+                    })
+                    .child(Self::render_revision_selector())
+                    .when(is_text, |this| this.child(self.render_text_tools(cx)))
                 }
             }))
     }
@@ -1370,6 +1572,59 @@ impl FileTab {
         buttons
     }
 
+    /// The notice of a reload that kept the disk's lines where the person had changed them.
+    fn render_overlap(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
+        let Content::Text { document, .. } = &self.content else {
+            return None;
+        };
+        if !document.read(cx).overlapped() {
+            return None;
+        }
+        let (restore, dismiss) = (document.downgrade(), document.downgrade());
+        Some(
+            h_flex()
+                .debug_selector(|| "file-overlap-notice".to_owned())
+                .h(px(32.))
+                .flex_none()
+                .px_2()
+                .gap_2()
+                .border_b_1()
+                .border_color(color(style::BORDER_VARIANT))
+                .child(
+                    Icon::new(IconName::Warning)
+                        .size(IconSize::Small)
+                        .color(Color::Warning),
+                )
+                .child(
+                    div().flex_1().min_w_0().child(
+                        Label::new(OVERLAP_NOTICE)
+                            .size(LabelSize::Small)
+                            .color(Color::Muted)
+                            .truncate(),
+                    ),
+                )
+                .child(
+                    div().debug_selector(|| "restore-my-edit".to_owned()).child(
+                        Button::new("restore-my-edit", RESTORE_MY_EDIT)
+                            .size(ButtonSize::Compact)
+                            .style(ButtonStyle::Outlined)
+                            .on_click(move |_, _, cx| {
+                                restore.update(cx, FileDocument::restore).ok();
+                            }),
+                    ),
+                )
+                .child(
+                    div().debug_selector(|| "dismiss-overlap".to_owned()).child(
+                        IconButton::new("dismiss-overlap", IconName::Close)
+                            .icon_size(IconSize::Small)
+                            .on_click(move |_, _, cx| {
+                                dismiss.update(cx, FileDocument::dismiss_overlap).ok();
+                            }),
+                    ),
+                ),
+        )
+    }
+
     fn render_search(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
         let search = self.search.as_ref()?;
         Some(
@@ -1394,8 +1649,11 @@ impl FileTab {
         )
     }
 
-    fn render_content(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
+    fn render_content(&self, cx: &Context<Self>) -> AnyElement {
         match &self.content {
+            Content::Text { document, .. } if document.read(cx).gone() => {
+                state(FILE_UNAVAILABLE.into())
+            }
             Content::Loading => state(OPENING_FILE.into()),
             Content::Message(message) => state(message.clone()),
             Content::TooLarge => Self::render_too_large(cx),
@@ -1417,22 +1675,18 @@ impl FileTab {
                     .into_any_element()
             }
             Content::Text {
-                markdown: Some(markdown),
+                editor,
+                markdown: true,
                 ..
             } if self.preview => div()
-                .id("markdown-preview")
                 .debug_selector(|| "markdown-preview".to_owned())
+                .key_context(FILE_EDITOR_CONTEXT)
                 .size_full()
-                .overflow_y_scroll()
-                .px_5()
-                .py_3()
-                .child(MarkdownElement::new(
-                    markdown.clone(),
-                    MarkdownStyle::themed(MarkdownFont::Preview, window, cx),
-                ))
+                .child(editor.clone())
                 .into_any_element(),
             Content::Text { editor, .. } => div()
                 .debug_selector(|| "file-editor".to_owned())
+                .key_context(FILE_EDITOR_CONTEXT)
                 .size_full()
                 .child(editor.clone())
                 .into_any_element(),
@@ -1546,7 +1800,7 @@ pub fn display_options_menu(
 }
 
 impl Render for FileTab {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let outline = self.outline.as_ref().map(|(menu, _)| {
             gpui::deferred(
                 div()
@@ -1572,6 +1826,12 @@ impl Render for FileTab {
             .on_action(cx.listener(|this, _: &UseSelectionForFind, window, cx| {
                 this.use_selection_for_find(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &IndentListItem, window, cx| {
+                this.shift_list_items(true, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OutdentListItem, window, cx| {
+                this.shift_list_items(false, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &crate::ToggleOutline, window, cx| {
                 this.toggle_outline(window, cx);
             }))
@@ -1582,13 +1842,14 @@ impl Render for FileTab {
                 this.toggle_soft_wrap(cx);
             }))
             .child(self.render_bar(cx))
+            .children(self.render_overlap(cx))
             .children(self.render_search(cx))
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
                     .track_focus(&self.focus)
-                    .child(self.render_content(window, cx)),
+                    .child(self.render_content(cx)),
             )
             .children(outline)
     }

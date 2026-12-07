@@ -9,6 +9,7 @@ pub mod command_palette;
 pub mod composer;
 pub mod composer_settings;
 pub mod drawing;
+pub mod file_document;
 pub mod file_pane;
 pub mod file_pane_state;
 pub mod file_tab;
@@ -18,6 +19,7 @@ pub mod host;
 pub mod inbox;
 pub mod keymap;
 pub mod languages;
+pub mod line_merge;
 #[cfg(unix)]
 pub mod login_path;
 pub mod markdown;
@@ -577,6 +579,7 @@ fn file_pane_bindings() -> Vec<KeyBinding> {
     use file_tab::{Find, FindNext, FindPrevious, UseSelectionForFind};
     let viewer = Some(file_pane::FILE_VIEWER_CONTEXT);
     let field = format!("{} > Editor", file_tab::SEARCH_BAR_CONTEXT);
+    let editor = format!("{} > Editor", file_tab::FILE_EDITOR_CONTEXT);
     let mut bindings = vec![
         KeyBinding::new(secondary("cmd-w", "ctrl-w"), CloseFile, viewer),
         KeyBinding::new(secondary("alt-cmd-t", "alt-ctrl-t"), CloseOtherTabs, viewer),
@@ -616,6 +619,9 @@ fn file_pane_bindings() -> Vec<KeyBinding> {
             ActivatePaneDown,
             viewer,
         ),
+        // ⇥ and ⇧⇥ move a Markdown list item, and indent elsewhere (#202).
+        KeyBinding::new("tab", file_tab::IndentListItem, Some(&editor)),
+        KeyBinding::new("shift-tab", file_tab::OutdentListItem, Some(&editor)),
         KeyBinding::new("enter", FindNext, Some(&field)),
         KeyBinding::new("shift-enter", FindPrevious, Some(&field)),
         KeyBinding::new("escape", menu::Cancel, Some(&field)),

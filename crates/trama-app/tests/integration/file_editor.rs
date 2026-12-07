@@ -1,0 +1,288 @@
+//! The file editor (#202), in the GPUI test context: each edit goes to the disk without an
+//! action of the person and the tab has no modified marker (L139); a change on the disk reloads
+//! the editor, keeping the caret and the scroll, and joins the person's unsaved edit line by line,
+//! with "Restore my edit" where both changed the same lines (L148); a file that is gone or cannot
+//! be written shows the reference's state.
+
+// Assertions and fixture setup fail the test right away.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::fmt::Write as _;
+use std::fs;
+use std::path::Path;
+
+use gpui::{Entity, TestAppContext, VisualTestContext};
+use trama_app::TramaWindow;
+use trama_app::file_tab::{FILE_UNAVAILABLE, FileTab};
+
+use crate::common::{Env, answer, shows, until};
+use crate::file_pane::{active, open_in_tree, open_tree, tab_message, write};
+
+fn disk(root: &Path, path: &str) -> String {
+    fs::read_to_string(root.join(path)).unwrap_or_default()
+}
+
+fn text(window: &Entity<TramaWindow>, cx: &VisualTestContext) -> Option<String> {
+    active(window, cx).and_then(|tab| tab.read_with(cx, FileTab::text))
+}
+
+#[gpui::test]
+fn an_edit_reaches_the_disk_without_an_action_and_the_tab_has_no_marker(cx: &mut TestAppContext) {
+    let env = Env::new();
+    write(&env.project(), "notes.txt", "first\nsecond\n");
+    let (window, cx) = open_tree(&env, cx);
+    open_in_tree(&window, cx, "notes.txt");
+
+    cx.simulate_input("typed ");
+
+    until(cx, |_| {
+        disk(&env.project(), "notes.txt") == "typed first\nsecond\n"
+    });
+    assert_eq!(text(&window, cx).as_deref(), Some("typed first\nsecond\n"));
+    assert!(shows(cx, "file-tab-notes.txt-active".to_owned()));
+}
+
+fn caret_row(window: &Entity<TramaWindow>, cx: &VisualTestContext) -> Option<u32> {
+    active(window, cx).and_then(|tab| tab.read_with(cx, FileTab::caret_row))
+}
+
+fn scroll_top(window: &Entity<TramaWindow>, cx: &mut VisualTestContext) -> f64 {
+    let editor = active(window, cx)
+        .unwrap()
+        .read_with(cx, |tab, _| tab.editor().cloned())
+        .unwrap();
+    editor.update(cx, |editor, cx| editor.scroll_position(cx).y)
+}
+
+#[gpui::test]
+fn a_change_on_the_disk_reloads_the_editor_keeping_the_caret_and_the_scroll(
+    cx: &mut TestAppContext,
+) {
+    let env = Env::new();
+    let lines = (0..300).fold(String::new(), |mut lines, line| {
+        writeln!(lines, "line {line}").unwrap();
+        lines
+    });
+    write(&env.project(), "long.txt", &lines);
+    let (window, cx) = open_tree(&env, cx);
+    open_in_tree(&window, cx, "long.txt");
+    let tab = active(&window, cx).unwrap();
+    cx.update(|window, cx| tab.update(cx, |tab, cx| tab.go_to_row(200, window, cx)));
+    cx.run_until_parked();
+    let (row, top) = (caret_row(&window, cx), scroll_top(&window, cx));
+    assert_eq!(row, Some(200));
+    assert!(top > 100.0, "the view scrolled to the caret");
+
+    let changed = lines.replace("line 3\n", "line three\n");
+    fs::write(env.project().join("long.txt"), &changed).unwrap();
+
+    until(cx, |cx| {
+        text(&window, cx).as_deref() == Some(changed.as_str())
+    });
+    assert_eq!(caret_row(&window, cx), row);
+    assert!((scroll_top(&window, cx) - top).abs() < f64::EPSILON);
+    assert_eq!(
+        disk(&env.project(), "long.txt"),
+        changed,
+        "nothing written back"
+    );
+}
+
+/// Opens the file with the caret at the start, changes it on the disk and types before the
+/// editor sees the change, so the typed text is an edit not saved yet when the disk changed.
+fn edit_while_the_disk_changes(
+    env: &Env,
+    window: &Entity<TramaWindow>,
+    cx: &mut VisualTestContext,
+    disk_text: &str,
+    typed: &str,
+) {
+    open_in_tree(window, cx, "notes.txt");
+    fs::write(env.project().join("notes.txt"), disk_text).unwrap();
+    cx.simulate_input(typed);
+}
+
+#[gpui::test]
+fn edits_on_different_lines_are_joined(cx: &mut TestAppContext) {
+    let env = Env::new();
+    write(&env.project(), "notes.txt", "one\ntwo\nthree\n");
+    let (window, cx) = open_tree(&env, cx);
+
+    edit_while_the_disk_changes(&env, &window, cx, "one\ntwo\nTHREE\n", "my ");
+
+    let joined = "my one\ntwo\nTHREE\n";
+    until(cx, |cx| {
+        disk(&env.project(), "notes.txt") == joined && text(&window, cx).as_deref() == Some(joined)
+    });
+    assert!(!shows(cx, "file-overlap-notice".to_owned()));
+}
+
+#[gpui::test]
+fn where_both_change_the_same_lines_the_disk_stays_and_restore_my_edit_brings_mine_back(
+    cx: &mut TestAppContext,
+) {
+    let env = Env::new();
+    write(&env.project(), "notes.txt", "one\ntwo\nthree\n");
+    let (window, cx) = open_tree(&env, cx);
+
+    edit_while_the_disk_changes(&env, &window, cx, "ONE\ntwo\nTHREE\n", "my ");
+
+    let disk_version = "ONE\ntwo\nTHREE\n";
+    until(cx, |cx| shows(cx, "file-overlap-notice".to_owned()));
+    assert_eq!(text(&window, cx).as_deref(), Some(disk_version));
+    assert_eq!(disk(&env.project(), "notes.txt"), disk_version);
+
+    crate::file_pane::click(cx, "restore-my-edit");
+
+    let restored = "my one\ntwo\nTHREE\n";
+    until(cx, |cx| {
+        disk(&env.project(), "notes.txt") == restored
+            && text(&window, cx).as_deref() == Some(restored)
+    });
+    assert!(!shows(cx, "file-overlap-notice".to_owned()));
+}
+
+#[gpui::test]
+fn a_file_deleted_on_the_disk_shows_the_unavailable_state_until_it_comes_back(
+    cx: &mut TestAppContext,
+) {
+    let env = Env::new();
+    write(&env.project(), "notes.txt", "one\n");
+    let (window, cx) = open_tree(&env, cx);
+    open_in_tree(&window, cx, "notes.txt");
+
+    fs::remove_file(env.project().join("notes.txt")).unwrap();
+
+    until(cx, |cx| {
+        tab_message(&window, cx).as_deref() == Some(FILE_UNAVAILABLE)
+    });
+    assert!(shows(cx, format!("file-tab-state-{FILE_UNAVAILABLE}")));
+    assert!(!shows(cx, "file-editor".to_owned()));
+
+    write(&env.project(), "notes.txt", "back\n");
+
+    until(cx, |cx| {
+        text(&window, cx).as_deref() == Some("back\n") && tab_message(&window, cx).is_none()
+    });
+    assert!(shows(cx, "file-editor".to_owned()));
+}
+
+#[gpui::test]
+fn a_file_the_person_cannot_write_opens_read_only(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let env = Env::new();
+    write(&env.project(), "locked.txt", "fixed\n");
+    let path = env.project().join("locked.txt");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+    let (window, cx) = open_tree(&env, cx);
+    open_in_tree(&window, cx, "locked.txt");
+
+    assert!(shows(cx, "file-read-only".to_owned()));
+    cx.simulate_input("typed");
+    cx.run_until_parked();
+
+    assert_eq!(text(&window, cx).as_deref(), Some("fixed\n"));
+    assert_eq!(disk(&env.project(), "locked.txt"), "fixed\n");
+}
+
+#[gpui::test]
+fn the_persons_save_reaches_the_agent_in_the_next_turns_external_edits(cx: &mut TestAppContext) {
+    let env = Env::new();
+    write(&env.project(), "notes.txt", "first\n");
+    let (window, cx) = open_tree(&env, cx);
+    let thread = window.read_with(cx, |window, cx| {
+        window
+            .thread_view()
+            .unwrap()
+            .read(cx)
+            .store()
+            .read(cx)
+            .thread()
+    });
+    open_in_tree(&window, cx, "notes.txt");
+    cx.simulate_input("edited ");
+    until(cx, |_| {
+        disk(&env.project(), "notes.txt") == "edited first\n"
+    });
+
+    env.server.reply(answer("Seen."));
+    env.prompt(thread, "What changed?");
+
+    let told = env.server.requests().iter().any(|request| {
+        let body = request.json().to_string();
+        request.path.starts_with("/v1/messages")
+            && body.contains("<external-edits>")
+            && body.contains("notes.txt")
+    });
+    assert!(told, "the next turn's request has the external edit");
+}
+
+#[gpui::test]
+fn the_copies_of_a_file_in_two_splits_share_its_text(cx: &mut TestAppContext) {
+    let env = Env::new();
+    write(&env.project(), "notes.txt", "shared\n");
+    let (window, cx) = open_tree(&env, cx);
+    open_in_tree(&window, cx, "notes.txt");
+    cx.dispatch_action(trama_app::SplitPaneRight);
+    let pane = crate::file_pane::pane(&window, cx).unwrap();
+    let leaves = pane.read_with(cx, |pane, _| pane.leaves());
+    assert_eq!(leaves.len(), 2);
+    until(cx, |cx| {
+        pane.read_with(cx, |pane, cx| {
+            pane.leaf_active_tab(leaves[1])
+                .is_some_and(|tab| tab.read(cx).text(cx).is_some())
+        })
+    });
+
+    cx.simulate_input("one text, ");
+
+    let texts = |cx: &VisualTestContext| {
+        pane.read_with(cx, |pane, cx| {
+            leaves
+                .iter()
+                .map(|leaf| pane.leaf_active_tab(*leaf).unwrap().read(cx).text(cx))
+                .collect::<Vec<_>>()
+        })
+    };
+    until(cx, |_| {
+        disk(&env.project(), "notes.txt") == "one text, shared\n"
+    });
+    assert_eq!(
+        texts(cx),
+        [
+            Some("one text, shared\n".to_owned()),
+            Some("one text, shared\n".to_owned())
+        ]
+    );
+}
+
+#[gpui::test]
+fn markdown_stays_rendered_while_editing_and_tab_indents_a_list_item(cx: &mut TestAppContext) {
+    let env = Env::new();
+    write(&env.project(), "PLAN.md", "# Plan\n\n- one\n- two\n");
+    let (window, cx) = open_tree(&env, cx);
+    open_in_tree(&window, cx, "PLAN.md");
+    assert!(shows(cx, "markdown-preview".to_owned()));
+    // The line under the caret shows its markers, as in the composer.
+    assert!(!shows(cx, "heading".to_owned()));
+
+    // The caret goes to "- two" and the item moves in and back out.
+    cx.simulate_keystrokes("down down down");
+    assert!(shows(cx, "heading".to_owned()), "the title renders");
+    cx.simulate_keystrokes("tab");
+    until(cx, |_| {
+        disk(&env.project(), "PLAN.md") == "# Plan\n\n- one\n  - two\n"
+    });
+    assert!(shows(cx, "markdown-preview".to_owned()), "still rendered");
+    cx.simulate_keystrokes("shift-tab");
+    until(cx, |_| {
+        disk(&env.project(), "PLAN.md") == "# Plan\n\n- one\n- two\n"
+    });
+
+    // Typing on a line keeps the others rendered.
+    cx.simulate_input("x");
+    until(cx, |_| {
+        disk(&env.project(), "PLAN.md") == "# Plan\n\n- one\nx- two\n"
+    });
+    assert!(shows(cx, "heading".to_owned()));
+}

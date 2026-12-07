@@ -15,6 +15,7 @@ mod composer_bar;
 mod composer_draft;
 mod drawing;
 mod edit_message;
+mod file_editor;
 mod file_pane;
 mod file_splits;
 mod filter_menu;

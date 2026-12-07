@@ -435,3 +435,27 @@ fn a_diagram_above_the_draft_stays_drawn_with_the_caret_on_it_and_one_in_the_dra
     assert_eq!(on_draft.code_blocks[0].lines, 0..history.len());
     assert_eq!(on_draft.code.len(), 1);
 }
+
+#[test]
+fn a_list_item_is_a_dash_or_a_numbered_line_inside_any_quote_and_indentation() {
+    for item in [
+        "- one",
+        "  - nested",
+        "> - quoted",
+        "1. first",
+        "12. twelfth",
+        "-",
+        "\t- tab",
+    ] {
+        assert!(
+            trama_app::markdown::is_list_item(item),
+            "{item:?} is an item"
+        );
+    }
+    for other in ["plain", "-dash", "1.5 apples", "* star", "#. no", ""] {
+        assert!(
+            !trama_app::markdown::is_list_item(other),
+            "{other:?} is not"
+        );
+    }
+}

@@ -1907,7 +1907,7 @@ fn file_pane_screens(
             window.file_pane().is_some_and(|pane| {
                 pane.read(cx).active_tab().is_some_and(|tab| {
                     let tab = tab.read(cx);
-                    tab.file().path == Path::new(path) && tab.message().is_none()
+                    tab.file().path == Path::new(path) && tab.message(cx).is_none()
                 })
             })
         })
@@ -1972,7 +1972,7 @@ fn split_screens(
         pane.leaves().len() == 3
             && pane.leaves().iter().all(|leaf| {
                 pane.leaf_active_tab(*leaf)
-                    .is_some_and(|tab| tab.read(cx).message().is_none())
+                    .is_some_and(|tab| tab.read(cx).message(cx).is_none())
             })
     })?;
     save(cx, window, &out.join("file-pane-split.png"))?;
