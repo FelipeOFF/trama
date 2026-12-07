@@ -318,6 +318,10 @@ impl Runtime {
                 Err(error) => tracing::warn!(%error, %thread, "the SessionEnd hooks did not run"),
             }
         }
+        // Wait for writes already queued by the UI, even when there were no session hooks.
+        if let Err(error) = self.inner.db.run(|_| Ok(())).await {
+            tracing::warn!(%error, "pending database writes could not be flushed");
+        }
         notices
     }
 }

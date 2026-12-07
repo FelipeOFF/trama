@@ -14,6 +14,7 @@ mod edit_message;
 mod environments;
 mod evolution;
 mod external_edits;
+mod file_pane_states;
 mod foreign_blobs;
 mod fork;
 mod git_revision;

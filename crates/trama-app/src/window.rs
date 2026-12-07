@@ -11,7 +11,7 @@ use std::sync::Arc;
 use gpui::{DragMoveEvent, Entity, FocusHandle, Focusable as _, FontWeight, Subscription};
 use trama_core::{ThreadId, TurnId};
 use trama_runtime::ChildKind;
-use ui::prelude::*;
+use ui::{Tooltip, prelude::*};
 
 use crate::account::AccountProvider;
 use crate::command_palette::{self, CommandPalette, PaletteEvent};
@@ -51,6 +51,11 @@ struct OpenPalette {
 pub const TITLE_BAR_HEIGHT: f32 = 34.0;
 /// Room left in the sidebar's title bar for the traffic lights.
 const TRAFFIC_LIGHTS_WIDTH: f32 = 78.0;
+/// The reference uses a 12 px rail to reveal a folded file pane.
+const FILE_PANE_RAIL_WIDTH: f32 = 12.;
+const SHOW_FILE_PANE: &str = "Show Pane";
+/// Below this width the file column folds when the divider is released.
+const FILE_PANE_FOLD_WIDTH: f32 = 180.;
 /// The reference's description of the Changes panel's button.
 pub const CHANGES_PANEL_DESCRIPTION: &str =
     "Shows or hides the changes panel, showing the review diff when opening it.";
@@ -70,6 +75,15 @@ impl Render for DraggedSidebar {
 pub struct DraggedDrawer;
 
 impl Render for DraggedDrawer {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        gpui::Empty
+    }
+}
+
+#[derive(Clone, Copy)]
+struct DraggedFileColumn;
+
+impl Render for DraggedFileColumn {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         gpui::Empty
     }
@@ -106,8 +120,9 @@ pub struct TramaWindow {
     thread: Option<OpenThread>,
     /// The file pane of each thread opened, with the window's subscription to it (#200).
     file_panes: HashMap<ThreadId, (Entity<FilePane>, Subscription)>,
-    /// The last write of each thread's file pane state, which the next one waits for.
-    file_pane_writes: HashMap<ThreadId, gpui::Task<()>>,
+    /// Files requested while the thread's saved pane is loading.
+    file_pane_restores: HashMap<ThreadId, Vec<(FileRef, Option<u32>)>>,
+    file_pane_resize: Option<f32>,
     stores: HashMap<ThreadId, Entity<ThreadStore>>,
     /// The window's subscription to the events of each store, such as a fork made (#142).
     store_events: HashMap<ThreadId, Subscription>,
@@ -185,7 +200,8 @@ impl TramaWindow {
             project,
             thread: None,
             file_panes: HashMap::new(),
-            file_pane_writes: HashMap::new(),
+            file_pane_restores: HashMap::new(),
+            file_pane_resize: None,
             stores: HashMap::new(),
             store_events: HashMap::new(),
             drafts: HashMap::new(),
@@ -378,11 +394,19 @@ impl TramaWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(pane) = self.open_file_pane(window, cx) else {
+        let Some(thread) = self.thread.as_ref().map(|thread| thread.row.id) else {
             tracing::warn!(path = %file.path.display(), "a file opened without an open thread");
             return;
         };
-        pane.update(cx, |pane, cx| pane.open(file.clone(), row, window, cx));
+        if let Some(pending) = self.file_pane_restores.get_mut(&thread) {
+            pending.push((file.clone(), row));
+        } else {
+            let pane = self.open_file_pane(thread, window, cx);
+            pane.update(cx, |pane, cx| {
+                pane.reveal();
+                pane.open(file.clone(), row, window, cx);
+            });
+        }
         if let Some(root) = file.root() {
             self.project
                 .update(cx, |panel, cx| panel.reveal(root, &file.path, cx));
@@ -394,15 +418,15 @@ impl TramaWindow {
         cx.notify();
     }
 
-    /// The file pane of the open thread, made the first time a file opens in it.
+    /// The thread's file pane, made on first use.
     fn open_file_pane(
         &mut self,
+        thread: ThreadId,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> Option<Entity<FilePane>> {
-        let thread = self.thread.as_ref()?.row.id;
+    ) -> Entity<FilePane> {
         if let Some((pane, _)) = self.file_panes.get(&thread) {
-            return Some(pane.clone());
+            return pane.clone();
         }
         let settings = self.host.runtime().instance().settings();
         let pane = cx.new(|cx| FilePane::new(settings, cx));
@@ -422,37 +446,38 @@ impl TramaWindow {
             },
         );
         self.file_panes.insert(thread, (pane.clone(), events));
-        Some(pane)
+        pane
     }
 
     /// Keeps what the thread's file pane shows, so it comes back when the thread opens again,
     /// also after a restart (#201); an empty pane keeps nothing.
-    fn keep_file_pane(&mut self, thread: ThreadId, pane: &Entity<FilePane>, cx: &Context<Self>) {
+    fn keep_file_pane(&self, thread: ThreadId, pane: &Entity<FilePane>, cx: &Context<Self>) {
         let pane = pane.read(cx);
-        let state = (!pane.is_empty()).then(|| pane.stored(cx).encode());
-        let host = Arc::clone(&self.host);
-        // Each write waits for the one before, so the last state is the one kept.
-        let previous = self.file_pane_writes.remove(&thread);
-        let write = cx.background_spawn(async move {
-            if let Some(previous) = previous {
-                previous.await;
+        let state = (!pane.is_empty())
+            .then(|| pane.stored(cx).encode())
+            .transpose();
+        let state = match state {
+            Ok(state) => state,
+            Err(error) => {
+                tracing::warn!(%thread, %error, "the file pane's state could not be encoded");
+                return;
             }
-            let runtime = host.runtime().clone();
-            let written = host
-                .spawn(async move { runtime.set_file_pane_state(thread, state).await })
-                .await;
-            if let Err(error) = flatten(written) {
+        };
+        let write = self.host.runtime().set_file_pane_state(thread, state);
+        cx.background_spawn(async move {
+            if let Err(error) = write.await {
                 tracing::warn!(%thread, %error, "the file pane's state could not be kept");
             }
-        });
-        self.file_pane_writes.insert(thread, write);
+        })
+        .detach();
     }
 
     /// Opens again the file pane the thread kept, the first time the thread opens in the window.
-    fn restore_file_pane(&self, thread: ThreadId, window: &Window, cx: &Context<Self>) {
-        if self.file_panes.contains_key(&thread) {
+    fn restore_file_pane(&mut self, thread: ThreadId, window: &Window, cx: &Context<Self>) {
+        if self.file_panes.contains_key(&thread) || self.file_pane_restores.contains_key(&thread) {
             return;
         }
+        self.file_pane_restores.insert(thread, Vec::new());
         let runtime = self.host.runtime().clone();
         let read = self
             .host
@@ -462,23 +487,28 @@ impl TramaWindow {
                 Ok(state) => state,
                 Err(error) => {
                     tracing::warn!(%thread, %error, "the file pane's state could not be read");
-                    return;
+                    None
                 }
             };
-            let Some(layout) = state.as_deref().and_then(StoredLayout::decode) else {
-                return;
-            };
+            let layout = state.as_deref().and_then(StoredLayout::decode);
             this.update_in(cx, |this, window, cx| {
+                let pending = this.file_pane_restores.remove(&thread).unwrap_or_default();
+                if layout.is_none() && pending.is_empty() {
+                    return;
+                }
                 let open = this
                     .thread
                     .as_ref()
                     .is_some_and(|open| open.row.id == thread);
-                if !open || this.file_panes.contains_key(&thread) {
-                    return;
-                }
-                if let Some(pane) = this.open_file_pane(window, cx) {
-                    pane.update(cx, |pane, cx| pane.restore(&layout, window, cx));
-                }
+                let pane = this.open_file_pane(thread, window, cx);
+                pane.update(cx, |pane, cx| {
+                    if let Some(layout) = layout {
+                        pane.restore(&layout, window, cx);
+                    }
+                    for (file, row) in pending {
+                        pane.open_tab(file, row, open, window, cx);
+                    }
+                });
                 cx.notify();
             })
             .ok();
@@ -492,8 +522,8 @@ impl TramaWindow {
         self.file_panes.get(&thread).map(|(pane, _)| pane)
     }
 
-    /// The file pane of the open thread while it has tabs, and so shows.
-    fn shown_file_pane(&self, cx: &App) -> Option<&Entity<FilePane>> {
+    /// The open thread's file pane when it contains tabs, including while folded.
+    fn nonempty_file_pane(&self, cx: &App) -> Option<&Entity<FilePane>> {
         self.file_pane().filter(|pane| !pane.read(cx).is_empty())
     }
 
@@ -898,6 +928,7 @@ impl TramaWindow {
         let file_opened = cx.subscribe_in(&view, window, |this, _, event, window, cx| {
             this.open_transcript_file(event, window, cx);
         });
+        self.file_pane_resize = None;
         self.thread = Some(OpenThread {
             row,
             view,
@@ -1076,6 +1107,129 @@ impl TramaWindow {
             )
     }
 
+    fn file_column_max_width(&self, window: &Window, cx: &App) -> f32 {
+        let mut width = f32::from(window.viewport_size().width);
+        if self.sidebar_open {
+            width -= self.sidebar.read(cx).width();
+        }
+        if self.shows_drawer(cx) {
+            width -= self.drawer.width();
+        }
+        (width - FILE_PANE_FOLD_WIDTH).max(0.)
+    }
+
+    fn file_column_handlers(element: gpui::Div, cx: &Context<Self>) -> gpui::Div {
+        element
+            .on_drag_move(cx.listener(
+                |this, event: &DragMoveEvent<DraggedFileColumn>, window, cx| {
+                    let right = window.viewport_size().width
+                        - px(if this.shows_drawer(cx) {
+                            this.drawer.width()
+                        } else {
+                            0.
+                        });
+                    this.file_pane_resize = Some(f32::from(right - event.event.position.x));
+                    cx.notify();
+                },
+            ))
+            .capture_any_mouse_up(cx.listener(|this, event: &gpui::MouseUpEvent, window, cx| {
+                if event.button == gpui::MouseButton::Left {
+                    this.finish_file_column_resize(window, cx);
+                }
+            }))
+    }
+
+    fn finish_file_column_resize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(width) = self.file_pane_resize.take() else {
+            return;
+        };
+        if let Some(pane) = self.nonempty_file_pane(cx).cloned() {
+            pane.update(cx, |pane, _| {
+                if width < FILE_PANE_FOLD_WIDTH {
+                    pane.fold();
+                } else {
+                    pane.column_width = Some(width);
+                }
+            });
+            if pane.read(cx).is_folded()
+                && pane.focus_handle(cx).contains_focused(window, cx)
+                && let Some(view) = self.thread_view()
+            {
+                let focus = view.read(cx).editor().focus_handle(cx);
+                window.focus(&focus, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    fn render_file_column(
+        &self,
+        pane: Entity<FilePane>,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let file_pane = pane.read(cx);
+        if file_pane.is_folded() {
+            return div()
+                .id("folded-file-pane-rail")
+                .debug_selector(|| "folded-file-pane-rail".to_owned())
+                .h_full()
+                .w(px(FILE_PANE_RAIL_WIDTH))
+                .flex_none()
+                .border_l_1()
+                .border_color(color(style::BORDER_VARIANT))
+                .bg(color(style::TITLE_BAR_BACKGROUND))
+                .cursor_pointer()
+                .focusable()
+                .tab_stop(true)
+                .role(gpui::Role::Button)
+                .aria_label(SHOW_FILE_PANE)
+                .tooltip(Tooltip::text(SHOW_FILE_PANE))
+                .on_click(move |_, window, cx| {
+                    pane.update(cx, |pane, cx| {
+                        pane.reveal();
+                        window.focus(&pane.focus_handle(cx), cx);
+                        cx.notify();
+                    });
+                })
+                .into_any_element();
+        }
+        let zoomed = file_pane.is_zoomed();
+        let width = self.file_pane_resize.or(file_pane.column_width);
+        let width = width.map(|width| {
+            width
+                .max(FILE_PANE_FOLD_WIDTH)
+                .min(self.file_column_max_width(window, cx))
+        });
+        div()
+            .relative()
+            .h_full()
+            .flex_1()
+            .min_w_0()
+            .border_l_1()
+            .border_color(color(style::BORDER_VARIANT))
+            .child(pane)
+            .when(!zoomed, |this| {
+                this.when_some(width, |this, width| this.flex_none().w(px(width)))
+                    .child(
+                        div()
+                            .id("file-column-resize-handle")
+                            .debug_selector(|| "file-column-resize-handle".to_owned())
+                            .absolute()
+                            .top_0()
+                            .left(px(-3.))
+                            .w(px(6.))
+                            .h_full()
+                            .cursor_col_resize()
+                            .on_drag(DraggedFileColumn, |dragged, _, _, cx| {
+                                cx.stop_propagation();
+                                cx.new(|_| *dragged)
+                            }),
+                    )
+            })
+            .into_any_element()
+    }
+
     /// The thread's column: its title bar and the thread.
     fn render_thread_column(&self, cx: &Context<Self>) -> impl IntoElement {
         v_flex()
@@ -1129,7 +1283,10 @@ impl TramaWindow {
                 |this, open| this.child(crate::thread_view::merge_button(&open.view, cx)),
             )
             .when(
-                !self.shows_drawer(cx) && self.shown_file_pane(cx).is_none(),
+                !self.shows_drawer(cx)
+                    && self
+                        .nonempty_file_pane(cx)
+                        .is_none_or(|pane| pane.read(cx).is_folded()),
                 |this| this.child(drawer_toggle(false, cx)),
             )
     }
@@ -1296,8 +1453,11 @@ impl TramaWindow {
         element
             .on_action(
                 cx.listener(|this, action: &crate::ActivatePane, window, cx| {
-                    if let Some(pane) = this.shown_file_pane(cx).cloned() {
-                        pane.update(cx, |pane, cx| pane.activate_pane_at(action.0, window, cx));
+                    if let Some(pane) = this.nonempty_file_pane(cx).cloned() {
+                        pane.update(cx, |pane, cx| {
+                            pane.reveal();
+                            pane.activate_pane_at(action.0, window, cx);
+                        });
                     }
                 }),
             )
@@ -1468,7 +1628,7 @@ impl Render for TramaWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width = self.sidebar.read(cx).width();
         let shows_drawer = self.shows_drawer(cx);
-        let file_pane = self.shown_file_pane(cx).cloned();
+        let file_pane = self.nonempty_file_pane(cx).cloned();
         let zoomed = file_pane
             .as_ref()
             .is_some_and(|pane| pane.read(cx).is_zoomed());
@@ -1502,6 +1662,7 @@ impl Render for TramaWindow {
             .on_drop(cx.listener(|this, _: &DraggedSidebar, _, cx| {
                 this.sidebar.read(cx).finish_resize();
             }))
+            .map(|this| Self::file_column_handlers(this, cx))
             .map(|this| Self::drawer_handlers(this, cx))
             .when(self.sidebar_open, |this| {
                 this.child(
@@ -1547,15 +1708,7 @@ impl Render for TramaWindow {
                 )
             })
             .when(!zoomed, |this| this.child(self.render_thread_column(cx)))
-            .children(file_pane.map(|pane| {
-                div()
-                    .h_full()
-                    .flex_1()
-                    .min_w_0()
-                    .border_l_1()
-                    .border_color(color(style::BORDER_VARIANT))
-                    .child(pane)
-            }))
+            .children(file_pane.map(|pane| self.render_file_column(pane, window, cx)))
             .when(self.shows_drawer(cx), |this| {
                 this.child(self.render_drawer(cx))
             })

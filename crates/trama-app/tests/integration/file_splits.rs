@@ -20,7 +20,9 @@ use trama_app::file_pane::{
 use trama_app::file_pane_state::{StoredLayout, StoredNode};
 use trama_app::file_tab::FILE_UNAVAILABLE;
 use trama_app::pane_layout::{Axis, Node};
-use trama_app::{LocalAccount, SplitPaneDown, ToggleProjectPanel, TramaWindow};
+use trama_app::project_panel::{OpenFile, ProjectPanelEvent};
+use trama_app::sidebar::SidebarEvent;
+use trama_app::{LocalAccount, SplitPaneDown, SplitPaneLeft, ToggleProjectPanel, TramaWindow};
 use trama_core::ThreadId;
 use ui::ContextMenu;
 
@@ -211,6 +213,26 @@ fn closing_the_last_tab_of_a_split_closes_the_split(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_remaining_splits_fill_the_available_width(cx: &mut TestAppContext) {
+    let env = Env::new();
+    write(&env.project(), "a.txt", "a\n");
+    let (window, cx) = open_tree(&env, cx);
+    open_in_tree(&window, cx, "a.txt");
+    for count in 2..=4 {
+        cx.dispatch_action(SplitPaneLeft);
+        until(cx, |cx| leaves(&window, cx).len() == count);
+    }
+    for count in [3, 2] {
+        cx.simulate_keystrokes(&modifier(&(count + 2).to_string()));
+        cx.simulate_keystrokes(&modifier("w"));
+        until(cx, |cx| leaves(&window, cx).len() == count);
+    }
+    let right = leaves(&window, cx)[1];
+    let right = bounds(cx, format!("file-pane-leaf-{}", right.id())).right();
+    assert_eq!(right, bounds(cx, "file-pane".to_owned()).right());
+}
+
+#[gpui::test]
 fn the_chord_moves_the_focus_to_the_split_in_the_direction(cx: &mut TestAppContext) {
     let env = Env::new();
     write(&env.project(), "a.txt", "a\n");
@@ -312,9 +334,38 @@ fn a_tab_dragged_to_an_edge_splits_the_pane(cx: &mut TestAppContext) {
     assert!(!shows(cx, "file-pane-drop-0".to_owned()));
 }
 
+#[gpui::test]
+fn the_folded_file_column_reopens_with_its_splits(cx: &mut TestAppContext) {
+    let env = Env::new();
+    write(&env.project(), "a.txt", "a\n");
+    let (window, cx) = open_tree(&env, cx);
+    open_in_tree(&window, cx, "a.txt");
+    cx.dispatch_action(SplitPaneLeft);
+    until(cx, |cx| leaves(&window, cx).len() == 2);
+    let width = bounds(cx, "file-pane".to_owned()).size.width;
+    for reopen_with_key in [false, true] {
+        drag_horizontally(cx, "file-column-resize-handle", f32::from(width) - 24.);
+        until(cx, |cx| shows(cx, "folded-file-pane-rail".to_owned()));
+        assert!(!shows(cx, "file-pane".to_owned()));
+        if reopen_with_key {
+            cx.simulate_keystrokes(&modifier("3"));
+        } else {
+            click(cx, "folded-file-pane-rail");
+        }
+        until(cx, |cx| shows(cx, "file-pane".to_owned()));
+        assert_eq!(leaf_paths(&window, cx), [vec!["a.txt"], vec!["a.txt"]]);
+    }
+    let right = leaves(&window, cx)[1];
+    assert!(focused_in(&window, right, cx));
+}
+
 /// Drags the first handle of the root split by the offset.
 fn drag_handle(cx: &mut VisualTestContext, offset: f32) {
-    let handle = bounds(cx, "file-pane-split-handle-0".to_owned()).center();
+    drag_horizontally(cx, "file-pane-split-handle-0", offset);
+}
+
+fn drag_horizontally(cx: &mut VisualTestContext, selector: &str, offset: f32) {
+    let handle = bounds(cx, selector.to_owned()).center();
     cx.simulate_mouse_down(handle, MouseButton::Left, Modifiers::none());
     cx.simulate_mouse_move(
         point(handle.x + px(offset / 2.), handle.y),
@@ -356,7 +407,9 @@ fn the_pane_comes_back_when_the_thread_opens_again_and_after_a_restart(cx: &mut 
     the_pane(&window, vcx).update_in(vcx, |pane, window, cx| {
         pane.activate_in(first, 1, window, cx);
     });
-    drag_handle(vcx, -60.);
+    let split = bounds(vcx, "file-pane-split-handle-0".to_owned()).center();
+    let pane_left = bounds(vcx, "file-pane".to_owned()).left();
+    drag_handle(vcx, f32::from(pane_left - split.x) - 20.);
     let shares = root_shares(&window, vcx);
     assert!(shares[0] < shares[1], "the left split shrank: {shares:?}");
     until(vcx, |_| {
@@ -404,6 +457,75 @@ fn the_pane_comes_back_when_the_thread_opens_again_and_after_a_restart(cx: &mut 
         crate::file_pane::tab_message(&window, cx).as_deref() == Some(FILE_UNAVAILABLE)
     });
     assert_eq!(leaves(&window, cx).len(), 2);
+}
+
+#[test]
+fn the_last_pane_change_is_kept_even_if_the_window_stops_waiting_for_it() {
+    let env = Env::new();
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Look at the files");
+    let runtime = env.runtime();
+    let first = runtime.set_file_pane_state(thread, Some("first".to_owned()));
+    let last = runtime.set_file_pane_state(thread, Some("last".to_owned()));
+    env.tokio.block_on(async {
+        last.await.unwrap();
+        first.await.unwrap();
+        assert_eq!(
+            runtime.file_pane_state(thread).await.unwrap().as_deref(),
+            Some("last")
+        );
+    });
+    drop(runtime.set_file_pane_state(thread, None));
+    env.host.close();
+    let restarted = env.restarted_host();
+    let state = env
+        .tokio
+        .block_on(restarted.runtime().file_pane_state(thread));
+    assert_eq!(state.unwrap(), None);
+}
+
+#[gpui::test]
+fn opening_a_file_while_the_pane_loads_preserves_its_existing_tabs(cx: &mut TestAppContext) {
+    let env = Env::new();
+    write(&env.project(), "a.txt", "a\n");
+    write(&env.project(), "b.txt", "b\n");
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Look at the files");
+    let layout = StoredLayout {
+        root: StoredNode::Leaf {
+            items: vec![trama_app::file_pane_state::StoredItem::from(
+                &trama_app::file_tab::FileRef::local(env.project(), "a.txt".into()),
+            )],
+            active: 0,
+        },
+        active: 0,
+    };
+    env.tokio
+        .block_on(
+            env.runtime()
+                .set_file_pane_state(thread, Some(layout.encode().unwrap())),
+        )
+        .unwrap();
+
+    let (window, cx) = env.open(cx);
+    cx.update(|_, cx| {
+        let sidebar = window.read(cx).sidebar().clone();
+        let project = window.read(cx).project_panel().clone();
+        sidebar.update(cx, |_, cx| cx.emit(SidebarEvent::Selected(thread)));
+        project.update(cx, |_, cx| {
+            cx.emit(ProjectPanelEvent::Open(OpenFile {
+                root: env.project(),
+                path: "b.txt".into(),
+            }));
+        });
+    });
+    until(cx, |cx| active_path(&window, cx) == Some("b.txt".into()));
+    assert_eq!(leaf_paths(&window, cx), [vec!["a.txt", "b.txt"]]);
+    until(cx, |_| {
+        matches!(kept(&env, thread), Some(StoredLayout {
+            root: StoredNode::Leaf { items, active: 1 }, ..
+        }) if items.len() == 2)
+    });
 }
 
 #[gpui::test]

@@ -2,8 +2,8 @@
 //!
 //! As the reference's `StoredThreadState::pane_state` (`StoredFilePaneLayout`,
 //! `StoredFilePaneNode`, `StoredFilePaneAxis`, `StoredPaneItem`): the splits with their shares,
-//! each leaf's files and active tab and the active leaf; the zoom is not kept, as the reference's. It is kept as JSON, and it
-//! comes back when the thread opens again, also after a restart.
+//! each leaf's files and active tab and the active leaf. The layout comes back when the thread
+//! opens again, also after a restart. Zoom only applies to the current session.
 
 use std::path::PathBuf;
 
@@ -107,20 +107,24 @@ impl StoredItem {
     }
 }
 
+#[derive(Serialize, Deserialize)]
+struct Versioned<T> {
+    version: u32,
+    layout: T,
+}
+
 impl StoredLayout {
     /// The JSON the thread keeps, with the format's version.
-    pub fn encode(&self) -> String {
-        serde_json::json!({ "version": VERSION, "layout": self }).to_string()
+    pub fn encode(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string(&Versioned {
+            version: VERSION,
+            layout: self,
+        })
     }
 
     /// The layout the JSON holds; none when it is of another version or cannot be read.
     pub fn decode(json: &str) -> Option<Self> {
-        #[derive(Deserialize)]
-        struct Versioned {
-            version: u32,
-            layout: StoredLayout,
-        }
-        let versioned = serde_json::from_str::<Versioned>(json).ok()?;
+        let versioned = serde_json::from_str::<Versioned<Self>>(json).ok()?;
         (versioned.version == VERSION).then_some(versioned.layout)
     }
 }
@@ -161,81 +165,5 @@ impl StoredNode {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::path::PathBuf;
-
-    use super::{StoredAxis, StoredChild, StoredItem, StoredLayout, StoredNode};
-
-    fn leaf(paths: &[&str]) -> StoredNode {
-        StoredNode::Leaf {
-            items: paths
-                .iter()
-                .map(|path| StoredItem {
-                    root: Some(PathBuf::from("/checkout")),
-                    checkout: None,
-                    path: PathBuf::from(path),
-                })
-                .collect(),
-            active: 9,
-        }
-    }
-
-    #[test]
-    fn the_layout_reads_back_from_its_json() {
-        let layout = StoredLayout {
-            root: StoredNode::Split {
-                axis: StoredAxis::Horizontal,
-                children: vec![(leaf(&["a.rs"]), 0.3).into(), (leaf(&["b.rs"]), 0.7).into()],
-            },
-            active: 1,
-        };
-        assert_eq!(StoredLayout::decode(&layout.encode()), Some(layout));
-        assert_eq!(StoredLayout::decode("{\"version\":0,\"layout\":{}}"), None);
-        assert_eq!(StoredLayout::decode("not json"), None);
-    }
-
-    #[test]
-    fn sanitizing_drops_empty_leaves_and_bad_shares() {
-        let node = StoredNode::Split {
-            axis: StoredAxis::Vertical,
-            children: vec![
-                (leaf(&[]), 1.).into(),
-                StoredChild {
-                    node: StoredNode::Split {
-                        axis: StoredAxis::Horizontal,
-                        children: vec![
-                            (leaf(&["a.rs"]), f32::NAN).into(),
-                            (leaf(&["b.rs"]), -1.).into(),
-                        ],
-                    },
-                    share: 2.,
-                },
-            ],
-        };
-        let Some(StoredNode::Split { axis, children }) = node.sanitized() else {
-            panic!("the inner split is left");
-        };
-        assert_eq!(axis, StoredAxis::Horizontal);
-        assert_eq!(
-            children.iter().map(|child| child.share).collect::<Vec<_>>(),
-            [1., 1.]
-        );
-        let StoredNode::Leaf { active, .. } = &children[0].node else {
-            panic!("a leaf");
-        };
-        assert_eq!(*active, 0, "the active tab is one the leaf has");
-        assert_eq!(leaf(&[]).sanitized(), None);
-    }
-
-    #[test]
-    fn an_unattached_file_keeps_its_checkout() {
-        let file = trama_app_file();
-        let item = StoredItem::from(&file);
-        assert_eq!(item.root, None);
-        assert_eq!(item.file(), file);
-    }
-
-    fn trama_app_file() -> crate::file_tab::FileRef {
-        crate::file_tab::FileRef::unattached("other".into(), PathBuf::from("x.rs"))
-    }
-}
+#[path = "file_pane_state_tests.rs"]
+mod tests;

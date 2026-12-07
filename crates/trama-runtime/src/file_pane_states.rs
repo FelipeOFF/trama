@@ -14,15 +14,16 @@ impl Runtime {
             .await
     }
 
-    /// Keeps the state of the thread's file pane; none drops it.
-    pub async fn set_file_pane_state(
+    /// Queues the state of the thread's file pane in call order; none drops it.
+    pub fn set_file_pane_state(
         &self,
         thread: ThreadId,
         state: Option<String>,
-    ) -> Result<(), RuntimeError> {
-        self.inner
+    ) -> impl Future<Output = Result<(), RuntimeError>> + use<> {
+        let answer = self
+            .inner
             .db
-            .run(move |db| db.set_file_pane_state(thread, state.as_deref()))
-            .await
+            .enqueue(move |db| db.set_file_pane_state(thread, state.as_deref()));
+        async move { Ok(answer?.await.map_err(|_| RuntimeError::Stopped)??) }
     }
 }

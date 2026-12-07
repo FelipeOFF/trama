@@ -63,6 +63,17 @@ impl Bridge {
         &self,
         operation: impl FnOnce(&mut Db) -> Result<T, DbError> + Send + 'static,
     ) -> Result<T, RuntimeError> {
+        Ok(self
+            .enqueue(operation)?
+            .await
+            .map_err(|_| RuntimeError::Stopped)??)
+    }
+
+    /// Sends the operation now, even when its caller awaits the result later or drops it.
+    pub fn enqueue<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(&mut Db) -> Result<T, DbError> + Send + 'static,
+    ) -> Result<oneshot::Receiver<Result<T, DbError>>, RuntimeError> {
         let (reply, answer) = oneshot::channel();
         let redactions = crate::redaction::current();
         self.jobs
@@ -73,7 +84,7 @@ impl Bridge {
                 let _ = reply.send(operation(db));
             }))
             .map_err(|_| RuntimeError::Stopped)?;
-        Ok(answer.await.map_err(|_| RuntimeError::Stopped)??)
+        Ok(answer)
     }
 
     /// Roda uma escrita na thread com a `mutation_version` atual dela. Se outro processo gravar

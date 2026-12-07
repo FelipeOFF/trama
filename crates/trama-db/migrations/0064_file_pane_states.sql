@@ -1,6 +1,6 @@
 -- What each thread's file pane shows (#201), so it comes back when the thread opens again, also
 -- after a restart, as the reference keeps it in `StoredThreadState::pane_state`: the splits with
--- their shares, each leaf's files and active tab, the active leaf and the zoom, as the app's
+-- their shares, each leaf's files and active tab and the active leaf, as the app's
 -- versioned JSON. It goes away with the thread, and a fork does not copy it.
 
 CREATE TABLE IF NOT EXISTS file_pane_states (

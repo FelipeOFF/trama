@@ -94,6 +94,15 @@ impl Leaf {
         self.tabs.get(self.active)
     }
 
+    fn remove_tab(&mut self, index: usize) -> Entity<FileTab> {
+        let tab = self.tabs.remove(index);
+        drop(self.observers.remove(index));
+        if index < self.active || self.active >= self.tabs.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+        tab
+    }
+
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         self.active_tab()
             .map_or_else(|| self.focus.clone(), |tab| tab.focus_handle(cx))
@@ -134,13 +143,22 @@ impl Render for DraggedPaneSplit {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ColumnMode {
+    Open,
+    Folded,
+    Zoomed,
+}
+
 /// The pane: its splits, the leaves' tabs, the active leaf and the zoom.
 pub struct FilePane {
     layout: Node<LeafId>,
     leaves: HashMap<LeafId, Leaf>,
     active: LeafId,
     next_leaf: u64,
-    zoomed: bool,
+    mode: ColumnMode,
+    pub(crate) column_width: Option<f32>,
+    resizing: bool,
     /// Where a dragged tab would split the leaf under it, while it hovers an edge.
     drop_target: Option<(LeafId, Direction)>,
     /// The instance's settings file, with the display options' defaults.
@@ -155,7 +173,7 @@ impl std::fmt::Debug for FilePane {
         f.debug_struct("FilePane")
             .field("layout", &self.layout)
             .field("active", &self.active)
-            .field("zoomed", &self.zoomed)
+            .field("mode", &self.mode)
             .finish_non_exhaustive()
     }
 }
@@ -178,7 +196,9 @@ impl FilePane {
             leaves: HashMap::from([(first, Leaf::new(cx))]),
             active: first,
             next_leaf: 1,
-            zoomed: false,
+            mode: ColumnMode::Open,
+            column_width: None,
+            resizing: false,
             drop_target: None,
             settings,
             drawer_toggle: false,
@@ -208,7 +228,21 @@ impl FilePane {
 
     /// Whether the pane fills the window, with the thread hidden.
     pub const fn is_zoomed(&self) -> bool {
-        self.zoomed
+        matches!(self.mode, ColumnMode::Zoomed)
+    }
+
+    pub(crate) const fn is_folded(&self) -> bool {
+        matches!(self.mode, ColumnMode::Folded)
+    }
+
+    pub(crate) const fn reveal(&mut self) {
+        if self.is_folded() {
+            self.mode = ColumnMode::Open;
+        }
+    }
+
+    pub(crate) const fn fold(&mut self) {
+        self.mode = ColumnMode::Folded;
     }
 
     /// The index of the active tab of the active leaf.
@@ -255,16 +289,27 @@ impl FilePane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_tab(file, row, true, window, cx);
+    }
+
+    pub(crate) fn open_tab(
+        &mut self,
+        file: FileRef,
+        row: Option<u32>,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let leaf = self.active;
         if let Some(index) = self.index_of(leaf, &file, cx) {
             if let Some(row) = row {
                 self.leaves[&leaf].tabs[index].update(cx, |tab, cx| tab.go_to_row(row, window, cx));
             }
-            self.activate_in(leaf, index, window, cx);
+            self.activate_tab(leaf, index, focus.then_some(window), cx);
             return;
         }
         let tab = self.new_tab(file, row, window, cx);
-        self.push(leaf, tab, window, cx);
+        self.push(leaf, tab, focus.then_some(window), cx);
     }
 
     fn new_tab(
@@ -291,7 +336,7 @@ impl FilePane {
         &mut self,
         leaf: LeafId,
         tab: Entity<FileTab>,
-        window: &mut Window,
+        window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
         let observer = cx.observe(&tab, |_, _, cx| cx.notify());
@@ -301,7 +346,7 @@ impl FilePane {
         entry.observers.push(observer);
         entry.tabs.push(tab);
         let index = entry.tabs.len() - 1;
-        self.activate_in(leaf, index, window, cx);
+        self.activate_tab(leaf, index, window, cx);
     }
 
     /// Activates the tab of the active leaf, with the focus in it. The Project panel's selection
@@ -318,16 +363,27 @@ impl FilePane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.activate_tab(leaf, index, Some(window), cx);
+    }
+
+    fn activate_tab(
+        &mut self,
+        leaf: LeafId,
+        index: usize,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(entry) = self.leaves.get_mut(&leaf) else {
             return;
         };
         let Some(tab) = entry.tabs.get(index) else {
             return;
         };
-        let focus = tab.focus_handle(cx);
+        if let Some(window) = window {
+            window.focus(&tab.focus_handle(cx), cx);
+        }
         entry.active = index;
         self.active = leaf;
-        window.focus(&focus, cx);
         cx.emit(FilePaneEvent::Changed);
         cx.notify();
     }
@@ -375,11 +431,7 @@ impl FilePane {
         cx: &mut Context<Self>,
     ) {
         self.edit_tabs(leaf, index, window, cx, |entry| {
-            entry.tabs.remove(index);
-            drop(entry.observers.remove(index));
-            if index < entry.active || entry.active >= entry.tabs.len() {
-                entry.active = entry.active.saturating_sub(1);
-            }
+            drop(entry.remove_tab(index));
         });
     }
 
@@ -470,7 +522,8 @@ impl FilePane {
 
     fn closed(&mut self, focused: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_empty() {
-            self.zoomed = false;
+            self.mode = ColumnMode::Open;
+            self.column_width = None;
             cx.emit(FilePaneEvent::Emptied);
         } else if focused {
             let focus = self.focus_handle(cx);
@@ -523,7 +576,7 @@ impl FilePane {
         };
         let new = self.add_leaf(leaf, direction, cx);
         let tab = self.new_tab(file, row, window, cx);
-        self.push(new, tab, window, cx);
+        self.push(new, tab, Some(window), cx);
     }
 
     fn add_leaf(&mut self, beside: LeafId, direction: Direction, cx: &App) -> LeafId {
@@ -550,16 +603,12 @@ impl FilePane {
         if dragged.index >= source.tabs.len() || dragged.leaf == target && source.tabs.len() == 1 {
             return;
         }
-        let tab = source.tabs.remove(dragged.index);
-        drop(source.observers.remove(dragged.index));
-        if dragged.index < source.active || source.active >= source.tabs.len() {
-            source.active = source.active.saturating_sub(1);
-        }
+        let tab = source.remove_tab(dragged.index);
         if source.tabs.is_empty() {
             self.remove_leaf(dragged.leaf);
         }
         let new = self.add_leaf(target, direction, cx);
-        self.push(new, tab, window, cx);
+        self.push(new, tab, Some(window), cx);
     }
 
     /// "Activate Pane" by index, as the reference's: the leaf at the index, left to right and top
@@ -623,8 +672,18 @@ impl FilePane {
             return;
         }
         // As the reference's `handle_toggle_zoom`, the zoom is not kept.
-        self.zoomed = !self.zoomed;
+        self.mode = if self.is_zoomed() {
+            ColumnMode::Open
+        } else {
+            ColumnMode::Zoomed
+        };
         cx.notify();
+    }
+
+    fn finish_resize(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.resizing) {
+            cx.emit(FilePaneEvent::Changed);
+        }
     }
 
     /// What the thread keeps of the pane: the leaves' files, their active tabs, the splits with
@@ -886,7 +945,7 @@ impl FilePane {
 
     /// "Zoom In", or "Zoom Out" while zoomed.
     fn zoom_button(&self, cx: &Context<Self>) -> impl IntoElement {
-        let (icon, tooltip) = if self.zoomed {
+        let (icon, tooltip) = if self.is_zoomed() {
             (IconName::Minimize, ZOOM_OUT)
         } else {
             (IconName::Maximize, ZOOM_IN)
@@ -965,6 +1024,7 @@ impl FilePane {
             Node::Leaf(leaf) => self.render_leaf(*leaf, top_right, cx),
             Node::Split { axis, children } => {
                 let axis = *axis;
+                let total = children.iter().map(|(_, share)| share).sum::<f32>();
                 let last = children.len() - 1;
                 let mut elements = Vec::with_capacity(children.len() * 2);
                 for (index, (child, share)) in children.iter().enumerate() {
@@ -978,7 +1038,7 @@ impl FilePane {
                         // A column, so the child fills it whatever the split's axis.
                         v_flex()
                             .flex_basis(px(0.))
-                            .flex_grow(*share)
+                            .flex_grow(*share / total)
                             .flex_shrink_0()
                             .min_w_0()
                             .min_h_0()
@@ -1019,6 +1079,7 @@ impl FilePane {
                             let length = f32::from(length);
                             let at = f32::from(offset) / length;
                             this.layout.resize(&split_path, index, at, length);
+                            this.resizing = true;
                             cx.notify();
                         },
                     ))
@@ -1254,10 +1315,15 @@ impl Render for FilePane {
             .key_context(FILE_VIEWER_CONTEXT)
             .track_focus(&self.focus);
         Self::on_actions(root, cx)
-            .on_drop(cx.listener(|_, _: &DraggedPaneSplit, _, cx| {
-                cx.emit(FilePaneEvent::Changed);
-                cx.notify();
+            .capture_any_mouse_up(cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {
+                if event.button == MouseButton::Left {
+                    this.finish_resize(cx);
+                }
             }))
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.finish_resize(cx)),
+            )
             .on_drop(cx.listener(|this, _: &DraggedTab, _, cx| {
                 this.drop_target = None;
                 cx.notify();
