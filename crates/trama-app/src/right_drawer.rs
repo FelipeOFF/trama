@@ -10,12 +10,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use trama_runtime::{Settings, SettingsScope, edit_settings_file};
 
-/// The width the drawer has by default, in pixels.
-pub const DEFAULT_WIDTH: f32 = 280.0;
+/// The width the drawer has by default, in pixels, as the reference's.
+pub const DEFAULT_WIDTH: f32 = 260.0;
 /// The narrowest the drawer can be, as the settings schema allows, and the widest the app lets it
-/// be: the sidebar's limits.
+/// be, as the reference's.
 pub const MIN_WIDTH: f32 = 180.0;
-pub const MAX_WIDTH: f32 = 480.0;
+pub const MAX_WIDTH: f32 = 600.0;
+/// Dragging the drawer's edge so it would be narrower than this hides it, as the reference's
+/// `resize_panel_from_right_edge`.
+pub const HIDE_BELOW: f32 = 108.0;
 
 const OPEN_KEY: &str = "right_drawer.open";
 const PANEL_KEY: &str = "right_drawer.panel";
@@ -41,6 +44,9 @@ pub struct RightDrawer {
     open: bool,
     panel: Option<RightPanel>,
     width: f32,
+    /// While the person drags the edge below `HIDE_BELOW`: the drawer hides, and closes on the
+    /// drop.
+    dragged_shut: bool,
 }
 
 impl RightDrawer {
@@ -52,6 +58,7 @@ impl RightDrawer {
             open: false,
             panel: None,
             width: DEFAULT_WIDTH,
+            dragged_shut: false,
         };
         match read(&drawer.file) {
             Ok((open, panel, width)) => {
@@ -66,14 +73,14 @@ impl RightDrawer {
         drawer
     }
 
-    /// Whether the drawer shows.
+    /// Whether the drawer shows: open, and not dragged shut.
     pub const fn is_open(&self) -> bool {
-        self.open
+        self.open && !self.dragged_shut
     }
 
     /// The panel the drawer shows, if it shows one.
     pub fn visible_panel(&self) -> Option<RightPanel> {
-        self.panel.filter(|_| self.open)
+        self.panel.filter(|_| self.is_open())
     }
 
     /// The width of the drawer, in pixels.
@@ -128,13 +135,25 @@ impl RightDrawer {
         true
     }
 
-    /// Sets the width, within the limits, without saving it.
+    /// Follows a drag of the edge to the width, within the limits, without saving it; below
+    /// `HIDE_BELOW` the drawer hides.
     pub const fn resize(&mut self, width: f32) {
+        self.dragged_shut = width < HIDE_BELOW;
         self.width = clamp_width(width);
     }
 
+    /// The drop of the edge: saves the width, in whole pixels, and closes the drawer when it was
+    /// dragged shut.
+    pub fn finish_resize(&mut self) {
+        if std::mem::take(&mut self.dragged_shut) {
+            self.open = false;
+            self.save();
+        }
+        self.save_width();
+    }
+
     /// Saves the width, in whole pixels.
-    pub fn save_width(&self) {
+    fn save_width(&self) {
         #[expect(
             clippy::cast_possible_truncation,
             reason = "the width is clamped to a few hundred pixels"

@@ -43,6 +43,7 @@ mod socket;
 mod subagents;
 mod tags;
 mod terminal;
+mod thread_divider;
 mod thread_menu;
 mod thread_view;
 mod transcript;

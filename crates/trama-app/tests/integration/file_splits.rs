@@ -17,8 +17,7 @@ use gpui::{
 use trama_app::file_pane::{
     FilePane, LeafId, SPLIT_PANE, ZOOM_IN, ZOOM_OUT, split_pane_menu, tab_context_menu,
 };
-use trama_app::file_pane_state::{StoredLayout, StoredNode};
-use trama_app::file_tab::FILE_UNAVAILABLE;
+use trama_app::file_pane_state::{Checkouts, StoredItem, StoredLayout, StoredNode, StoredState};
 use trama_app::pane_layout::{Axis, Node};
 use trama_app::project_panel::{OpenFile, ProjectPanelEvent};
 use trama_app::sidebar::SidebarEvent;
@@ -121,6 +120,11 @@ fn focused_in(window: &Entity<TramaWindow>, leaf: LeafId, cx: &mut VisualTestCon
 
 /// The pane the thread kept, as the database holds it.
 fn kept(env: &Env, thread: ThreadId) -> Option<StoredLayout> {
+    kept_state(env, thread).and_then(|state| state.layout)
+}
+
+/// What the thread kept, as the database holds it.
+fn kept_state(env: &Env, thread: ThreadId) -> Option<StoredState> {
     let runtime = env.runtime().clone();
     env.tokio
         .block_on(
@@ -130,7 +134,7 @@ fn kept(env: &Env, thread: ThreadId) -> Option<StoredLayout> {
         .unwrap()
         .unwrap()
         .as_deref()
-        .and_then(StoredLayout::decode)
+        .and_then(StoredState::decode)
 }
 
 fn shares_of(layout: &StoredLayout) -> Vec<f32> {
@@ -423,8 +427,8 @@ fn the_pane_comes_back_when_the_thread_opens_again_and_after_a_restart(cx: &mut 
     until(vcx, |cx| shows(cx, "file-pane".to_owned()));
     assert_eq!(leaves(&window, vcx).len(), 2);
 
-    // After a restart, the splits, their sizes, the tabs and the active ones come back; the file
-    // gone since shows as unavailable, and the layout holds.
+    // After a restart, the splits, their sizes, the tabs and the active ones come back; the tab
+    // of the file gone since closes without a message, as the reference's.
     // The zoom is not kept, as the reference's.
     click(vcx, "file-zoom");
     until(vcx, |cx| !shows(cx, "thread-column".to_owned()));
@@ -440,23 +444,34 @@ fn the_pane_comes_back_when_the_thread_opens_again_and_after_a_restart(cx: &mut 
     until(cx, |cx| {
         pane(&window, cx).is_some_and(|pane| pane.read_with(cx, |pane, _| pane.leaves().len() == 2))
     });
-    assert_eq!(
-        leaf_paths(&window, cx),
-        [vec!["a.txt", "b.txt", "gone.txt"], vec!["a.txt"]]
-    );
+    until(cx, |cx| {
+        leaf_paths(&window, cx) == [vec!["a.txt", "b.txt"], vec!["a.txt"]]
+    });
     assert!(!the_pane(&window, cx).read_with(cx, |pane, _| pane.is_zoomed()));
     assert!(shows(cx, "thread-column".to_owned()));
     let restored = root_shares(&window, cx);
-    assert!((restored[0] - shares[0]).abs() < 1e-4 && (restored[1] - shares[1]).abs() < 1e-4);
+    let ratio = |shares: &[f32]| shares[0] / (shares[0] + shares[1]);
+    assert!(
+        (ratio(&restored) - ratio(&shares)).abs() < 1e-4,
+        "{restored:?} {shares:?}"
+    );
     let pane = the_pane(&window, cx);
     let left = pane.read_with(cx, |pane, _| pane.leaves()[0]);
     assert_eq!(pane.read_with(cx, |pane, _| pane.active_leaf()), left);
     assert_eq!(active_path(&window, cx), Some(PathBuf::from("b.txt")));
-    pane.update_in(cx, |pane, window, cx| pane.activate_in(left, 2, window, cx));
-    until(cx, |cx| {
-        crate::file_pane::tab_message(&window, cx).as_deref() == Some(FILE_UNAVAILABLE)
-    });
     assert_eq!(leaves(&window, cx).len(), 2);
+    // Kept again without the gone file, each tab by its checkout's id.
+    until(cx, |_| {
+        kept(&env, thread).is_some_and(|kept| match kept.root {
+            StoredNode::Split { children, .. } => matches!(
+                &children[0].node,
+                StoredNode::Leaf { items, .. }
+                    if items.len() == 2
+                        && items.iter().all(|item| item.checkout_id.is_some() && item.root.is_none())
+            ),
+            StoredNode::Leaf { .. } => false,
+        })
+    });
 }
 
 #[test]
@@ -493,19 +508,22 @@ fn opening_a_file_while_the_pane_loads_preserves_its_existing_tabs(cx: &mut Test
     let thread = env.answered("Look at the files");
     let layout = StoredLayout {
         root: StoredNode::Leaf {
-            items: vec![trama_app::file_pane_state::StoredItem::from(
+            items: vec![StoredItem::new(
                 &trama_app::file_tab::FileRef::local(env.project(), "a.txt".into()),
+                &Checkouts::default(),
             )],
             active: 0,
         },
         active: 0,
     };
-    env.tokio
-        .block_on(
-            env.runtime()
-                .set_file_pane_state(thread, Some(layout.encode().unwrap())),
-        )
-        .unwrap();
+    keep(
+        &env,
+        thread,
+        &StoredState {
+            layout: Some(layout),
+            thread_width: None,
+        },
+    );
 
     let (window, cx) = env.open(cx);
     cx.update(|_, cx| {
@@ -607,4 +625,14 @@ fn a_markdown_tab_split_in_its_preview_opens_in_its_preview(cx: &mut TestAppCont
                 .is_some_and(|tab| tab.read(cx).shows_preview())
         })
     });
+}
+
+/// Keeps the state for the thread, as an earlier session of the app did.
+fn keep(env: &Env, thread: ThreadId, state: &StoredState) {
+    env.tokio
+        .block_on(
+            env.runtime()
+                .set_file_pane_state(thread, Some(state.encode().unwrap())),
+        )
+        .unwrap();
 }

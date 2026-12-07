@@ -10,7 +10,7 @@
 //! pane hides. ⌘W closes the active tab while the focus is in the pane (the `FileViewer` context)
 //! and archives the thread outside it. The zoom hides the thread and keeps the splits.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
@@ -20,7 +20,6 @@ use gpui::{
 };
 use ui::{ContextMenu, PopoverMenu, Tooltip, prelude::*, right_click_menu};
 
-use crate::file_pane_state::{StoredItem, StoredLayout, StoredNode};
 use crate::file_tab::{DisplayOptions, FileRef, FileTab, SizeLimits};
 use crate::pane_layout::{Axis, Direction, Node};
 use crate::style::{self, color};
@@ -157,8 +156,13 @@ pub struct FilePane {
     active: LeafId,
     next_leaf: u64,
     mode: ColumnMode,
-    pub(crate) column_width: Option<f32>,
+    /// The thread's width beside the pane, as the person dragged the divider; none for the
+    /// automatic one. The thread keeps it (#201).
+    thread_width: Option<f32>,
     resizing: bool,
+    /// The kept tabs still opening after a restore, which close if they fail.
+    restoring: HashSet<gpui::EntityId>,
+    restore_timeout: Option<gpui::Task<()>>,
     /// Where a dragged tab would split the leaf under it, while it hovers an edge.
     drop_target: Option<(LeafId, Direction)>,
     /// The instance's settings file, with the display options' defaults.
@@ -180,6 +184,10 @@ impl std::fmt::Debug for FilePane {
 
 impl EventEmitter<FilePaneEvent> for FilePane {}
 
+#[path = "file_pane_restore.rs"]
+mod restore;
+pub use restore::RESTORE_TIMEOUT;
+
 impl Focusable for FilePane {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         self.leaves
@@ -197,8 +205,10 @@ impl FilePane {
             active: first,
             next_leaf: 1,
             mode: ColumnMode::Open,
-            column_width: None,
+            thread_width: None,
             resizing: false,
+            restoring: HashSet::new(),
+            restore_timeout: None,
             drop_target: None,
             settings,
             drawer_toggle: false,
@@ -243,6 +253,24 @@ impl FilePane {
 
     pub(crate) const fn fold(&mut self) {
         self.mode = ColumnMode::Folded;
+    }
+
+    /// The thread's width beside the pane, as the person dragged the divider; none for the
+    /// automatic one.
+    pub const fn thread_width(&self) -> Option<f32> {
+        self.thread_width
+    }
+
+    /// Keeps the thread's width beside the pane, or the automatic one, and tells the window.
+    pub(crate) fn set_thread_width(&mut self, width: Option<f32>, cx: &mut Context<Self>) {
+        self.thread_width = width;
+        cx.emit(FilePaneEvent::Changed);
+        cx.notify();
+    }
+
+    /// The thread's width the thread kept, before its tabs open again.
+    pub(crate) const fn restore_thread_width(&mut self, width: Option<f32>) {
+        self.thread_width = width;
     }
 
     /// The index of the active tab of the active leaf.
@@ -523,7 +551,6 @@ impl FilePane {
     fn closed(&mut self, focused: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_empty() {
             self.mode = ColumnMode::Open;
-            self.column_width = None;
             cx.emit(FilePaneEvent::Emptied);
         } else if focused {
             let focus = self.focus_handle(cx);
@@ -683,86 +710,6 @@ impl FilePane {
     fn finish_resize(&mut self, cx: &mut Context<Self>) {
         if std::mem::take(&mut self.resizing) {
             cx.emit(FilePaneEvent::Changed);
-        }
-    }
-
-    /// What the thread keeps of the pane: the leaves' files, their active tabs, the splits with
-    /// their shares and the active leaf.
-    pub fn stored(&self, cx: &App) -> StoredLayout {
-        let leaves = self.layout.leaves();
-        StoredLayout {
-            root: self.stored_node(&self.layout, cx),
-            active: leaves
-                .iter()
-                .position(|leaf| *leaf == self.active)
-                .unwrap_or(0),
-        }
-    }
-
-    fn stored_node(&self, node: &Node<LeafId>, cx: &App) -> StoredNode {
-        match node {
-            Node::Leaf(leaf) => {
-                let entry = &self.leaves[leaf];
-                StoredNode::Leaf {
-                    items: entry
-                        .tabs
-                        .iter()
-                        .map(|tab| StoredItem::from(tab.read(cx).file()))
-                        .collect(),
-                    active: entry.active,
-                }
-            }
-            Node::Split { axis, children } => StoredNode::Split {
-                axis: (*axis).into(),
-                children: children
-                    .iter()
-                    .map(|(child, share)| (self.stored_node(child, cx), *share).into())
-                    .collect(),
-            },
-        }
-    }
-
-    /// Opens again what the thread kept: each leaf's files, in tabs that read them, a gone file
-    /// showing as unavailable.
-    pub fn restore(&mut self, stored: &StoredLayout, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(node) = stored.root.sanitized() else {
-            return;
-        };
-        self.leaves.clear();
-        self.layout = self.restored_node(&node, window, cx);
-        let leaves = self.layout.leaves();
-        self.active = leaves.get(stored.active).copied().unwrap_or(leaves[0]);
-        cx.notify();
-    }
-
-    fn restored_node(
-        &mut self,
-        node: &StoredNode,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Node<LeafId> {
-        match node {
-            StoredNode::Leaf { items, active } => {
-                let id = LeafId(self.next_leaf);
-                self.next_leaf += 1;
-                let mut leaf = Leaf::new(cx);
-                for item in items {
-                    let tab = self.new_tab(item.file(), None, window, cx);
-                    leaf.observers
-                        .push(cx.observe(&tab, |_, _, cx| cx.notify()));
-                    leaf.tabs.push(tab);
-                }
-                leaf.active = (*active).min(leaf.tabs.len().saturating_sub(1));
-                self.leaves.insert(id, leaf);
-                Node::Leaf(id)
-            }
-            StoredNode::Split { axis, children } => Node::Split {
-                axis: (*axis).into(),
-                children: children
-                    .iter()
-                    .map(|child| (self.restored_node(&child.node, window, cx), child.share))
-                    .collect(),
-            },
         }
     }
 

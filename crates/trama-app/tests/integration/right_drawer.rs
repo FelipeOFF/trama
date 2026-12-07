@@ -320,7 +320,7 @@ fn the_panel_and_the_width_come_back_after_a_restart(cx: &mut TestAppContext) {
     }
     let saved = settings(&env)["right_drawer"]["width"].as_i64().unwrap();
     assert!(
-        (saved - 340).abs() <= 2,
+        (saved - 320).abs() <= 2,
         "the drawer grew by the drag: {saved}"
     );
     assert_eq!(settings(&env)["right_drawer"]["panel"], json!("changes"));

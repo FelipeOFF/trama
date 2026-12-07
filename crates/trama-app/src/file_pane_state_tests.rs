@@ -1,35 +1,114 @@
 use std::path::PathBuf;
 
-use super::{StoredAxis, StoredChild, StoredItem, StoredLayout, StoredNode, VERSION};
+use trama_core::CheckoutId;
+
+use super::{
+    Checkouts, StoredAxis, StoredChild, StoredItem, StoredLayout, StoredNode, StoredState, VERSION,
+};
+use crate::file_tab::FileRef;
+
+fn item(path: &str) -> StoredItem {
+    StoredItem {
+        checkout_id: None,
+        root: Some(PathBuf::from("/checkout")),
+        link_checkout: None,
+        path: PathBuf::from(path),
+    }
+}
 
 fn leaf(paths: &[&str]) -> StoredNode {
     StoredNode::Leaf {
-        items: paths
-            .iter()
-            .map(|path| StoredItem {
-                root: Some(PathBuf::from("/checkout")),
-                checkout: None,
-                path: PathBuf::from(path),
-            })
-            .collect(),
+        items: paths.iter().map(|path| item(path)).collect(),
         active: 9,
     }
 }
 
-#[test]
-fn the_layout_reads_back_from_its_json() {
-    let layout = StoredLayout {
+fn layout() -> StoredLayout {
+    StoredLayout {
         root: StoredNode::Split {
             axis: StoredAxis::Horizontal,
             children: vec![(leaf(&["a.rs"]), 0.3).into(), (leaf(&["b.rs"]), 0.7).into()],
         },
         active: 1,
+    }
+}
+
+#[test]
+fn the_state_reads_back_from_its_json() {
+    let state = StoredState {
+        layout: Some(layout()),
+        thread_width: Some(512.),
     };
-    let encoded = layout.encode().unwrap_or_else(|error| panic!("{error}"));
-    let other_version = serde_json::json!({ "version": VERSION + 1, "layout": layout });
-    assert_eq!(StoredLayout::decode(&encoded), Some(layout));
-    assert_eq!(StoredLayout::decode(&other_version.to_string()), None);
-    assert_eq!(StoredLayout::decode("not json"), None);
+    let encoded = state.encode().unwrap_or_else(|error| panic!("{error}"));
+    let other_version = serde_json::json!({ "version": VERSION + 1, "layout": layout() });
+    assert_eq!(StoredState::decode(&encoded), Some(state));
+    assert_eq!(StoredState::decode(&other_version.to_string()), None);
+    assert_eq!(StoredState::decode("not json"), None);
+    let width_only = StoredState {
+        layout: None,
+        thread_width: Some(400.),
+    };
+    let encoded = width_only
+        .encode()
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(StoredState::decode(&encoded), Some(width_only));
+    assert!(StoredState::default().is_empty());
+}
+
+#[test]
+fn version_one_reads_with_its_folders_and_links() {
+    let json = serde_json::json!({
+        "version": 1,
+        "layout": {
+            "root": { "kind": "leaf", "active": 0, "items": [
+                { "root": "/checkout", "path": "a.rs" },
+                { "checkout": "other", "path": "b.rs" },
+            ] },
+            "active": 0,
+        },
+    });
+    let state = StoredState::decode(&json.to_string()).unwrap_or_else(|| panic!("version 1"));
+    assert_eq!(state.thread_width, None);
+    let Some(StoredLayout {
+        root: StoredNode::Leaf { items, .. },
+        ..
+    }) = state.layout
+    else {
+        panic!("a leaf");
+    };
+    let checkouts = Checkouts::default();
+    assert_eq!(
+        items[0].file(&checkouts),
+        Some(FileRef::local("/checkout".into(), "a.rs".into()))
+    );
+    assert_eq!(
+        items[1].file(&checkouts),
+        Some(FileRef::unattached("other".into(), "b.rs".into()))
+    );
+}
+
+#[test]
+fn a_file_of_the_threads_checkout_is_kept_by_the_checkouts_id() {
+    let id = CheckoutId::new();
+    let file = FileRef::local("/old/place".into(), "src/main.rs".into());
+    let item = StoredItem::new(&file, &Checkouts(vec![(id, "/old/place".into())]));
+    assert_eq!(item.checkout_id, Some(id));
+    assert_eq!(item.root, None, "not the folder");
+    // The checkout moved: the file opens in its new folder.
+    let moved = Checkouts(vec![(id, "/new/place".into())]);
+    assert_eq!(
+        item.file(&moved),
+        Some(FileRef::local("/new/place".into(), "src/main.rs".into()))
+    );
+    assert_eq!(
+        item.file(&Checkouts::default()),
+        None,
+        "no longer the thread's"
+    );
+    // A folder that is none of the thread's checkouts is kept as it is.
+    let other = StoredItem::new(&file, &Checkouts::default());
+    assert_eq!(other.root, Some(PathBuf::from("/old/place")));
+    assert_eq!(other.file(&Checkouts::default()), Some(file));
 }
 
 #[cfg(unix)]
@@ -38,18 +117,20 @@ fn a_path_outside_the_json_format_returns_an_error() {
     use std::ffi::OsString;
     use std::os::unix::ffi::OsStringExt as _;
 
-    let layout = StoredLayout {
-        root: StoredNode::Leaf {
-            items: vec![StoredItem {
-                root: Some("/checkout".into()),
-                checkout: None,
-                path: OsString::from_vec(vec![0xff]).into(),
-            }],
+    let state = StoredState {
+        layout: Some(StoredLayout {
+            root: StoredNode::Leaf {
+                items: vec![StoredItem {
+                    path: OsString::from_vec(vec![0xff]).into(),
+                    ..item("x")
+                }],
+                active: 0,
+            },
             active: 0,
-        },
-        active: 0,
+        }),
+        thread_width: None,
     };
-    assert!(layout.encode().is_err());
+    assert!(state.encode().is_err());
 }
 
 #[test]
@@ -76,7 +157,7 @@ fn sanitizing_drops_empty_leaves_and_bad_shares() {
     assert_eq!(axis, StoredAxis::Horizontal);
     assert_eq!(
         children.iter().map(|child| child.share).collect::<Vec<_>>(),
-        [1., 1.]
+        [0.5, 0.5]
     );
     let StoredNode::Leaf { active, .. } = &children[0].node else {
         panic!("a leaf");
@@ -86,13 +167,20 @@ fn sanitizing_drops_empty_leaves_and_bad_shares() {
 }
 
 #[test]
-fn an_unattached_file_keeps_its_checkout() {
-    let file = trama_app_file();
-    let item = StoredItem::from(&file);
-    assert_eq!(item.root, None);
-    assert_eq!(item.file(), file);
-}
-
-fn trama_app_file() -> crate::file_tab::FileRef {
-    crate::file_tab::FileRef::unattached("other".into(), PathBuf::from("x.rs"))
+fn a_restored_split_keeps_each_side_between_a_tenth_and_nine_tenths() {
+    let node = StoredNode::Split {
+        axis: StoredAxis::Horizontal,
+        children: vec![
+            (leaf(&["a.rs"]), 0.01).into(),
+            (leaf(&["b.rs"]), 0.99).into(),
+        ],
+    };
+    let Some(StoredNode::Split { children, .. }) = node.sanitized() else {
+        panic!("a split");
+    };
+    let shares = children.iter().map(|child| child.share).collect::<Vec<_>>();
+    assert!(
+        (shares[0] - 0.1).abs() < 1e-6 && (shares[1] - 0.9).abs() < 1e-6,
+        "{shares:?}"
+    );
 }

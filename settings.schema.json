@@ -861,8 +861,8 @@
         "width": {
           "type": ["integer", "null"],
           "minimum": 180,
-          "default": 280,
-          "description": "A largura da gaveta, em pixels. O app limita a 480 pixels. Vale na próxima abertura do app."
+          "default": 260,
+          "description": "A largura da gaveta, em pixels, como a referência: padrão 260, mínimo 180, e o app limita a 600. Arrastar a borda abaixo de 108 pixels fecha a gaveta (`right_drawer.open` vira `false`), como o `resize_panel_from_right_edge` da referência. Quando a janela fica estreita, o app esconde primeiro a gaveta e depois o painel de arquivos, e os dois voltam quando cabem, sem mudar estas chaves. Vale na próxima abertura do app."
         }
       }
     },

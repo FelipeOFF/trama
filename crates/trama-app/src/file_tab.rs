@@ -290,6 +290,8 @@ pub struct FileTab {
     search: Option<Search>,
     outline: Option<(Entity<SearchMenu<OutlineDelegate>>, Subscription)>,
     zoom: f32,
+    /// Whether opening the file failed: it is gone, is a folder, or could not be read.
+    failed: bool,
     focus: FocusHandle,
     load_task: Option<Task<()>>,
 }
@@ -330,6 +332,7 @@ impl FileTab {
             tab.load(root.to_path_buf(), limits, window, cx);
         } else {
             tab.content = Content::Message(NO_ATTACHED_WORKTREE.into());
+            tab.failed = true;
         }
         tab
     }
@@ -344,6 +347,7 @@ impl FileTab {
             search: None,
             outline: None,
             zoom: 1.0,
+            failed: false,
             focus: cx.focus_handle(),
             load_task: None,
         }
@@ -370,6 +374,17 @@ impl FileTab {
             Content::TooLarge => Some(FILE_TOO_LARGE),
             Content::Text { .. } | Content::Image(_) => None,
         }
+    }
+
+    /// Whether the tab still reads its file.
+    pub const fn is_loading(&self) -> bool {
+        matches!(self.content, Content::Loading)
+    }
+
+    /// Whether opening the file failed: it is gone, was replaced by a folder, could not be read,
+    /// or its checkout is not the thread's.
+    pub const fn failed(&self) -> bool {
+        self.failed
     }
 
     /// The text of a text file, once read.
@@ -516,6 +531,10 @@ impl FileTab {
         cx: &mut Context<Self>,
     ) {
         let had_focus = self.focus.contains_focused(window, cx);
+        self.failed = matches!(
+            read,
+            Read::Failed(_) | Read::Message(FILE_UNAVAILABLE | REPLACED_BY_FOLDER)
+        );
         self.content = match read {
             Read::Text(text) => self.text_content(text, language, registry, window, cx),
             Read::Image(path) => Content::Image(path),

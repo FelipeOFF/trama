@@ -27,6 +27,7 @@ pub mod project_panel;
 pub mod project_tree;
 mod request_form;
 pub mod right_drawer;
+pub mod right_side_layout;
 pub mod search_menu;
 pub mod sidebar;
 pub mod sidebar_data;

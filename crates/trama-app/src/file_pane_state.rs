@@ -2,18 +2,30 @@
 //!
 //! As the reference's `StoredThreadState::pane_state` (`StoredFilePaneLayout`,
 //! `StoredFilePaneNode`, `StoredFilePaneAxis`, `StoredPaneItem`): the splits with their shares,
-//! each leaf's files and active tab and the active leaf. The layout comes back when the thread
-//! opens again, also after a restart. Zoom only applies to the current session.
+//! each leaf's files and active tab and the active leaf, with the thread's width beside the pane.
+//! It comes back when the thread opens again, also after a restart. The zoom and the fold only
+//! apply to the current session.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use trama_core::CheckoutId;
 
 use crate::file_tab::FileRef;
 use crate::pane_layout::Axis;
 
-/// The version of the format; a kept state of another version is dropped.
-pub const VERSION: u32 = 1;
+/// The version of the format. Version 1 named a tab's checkout by its folder; it still reads, and
+/// the thread keeps it again in this version once its pane opens.
+pub const VERSION: u32 = 2;
+
+/// What the thread keeps: the pane's layout, if it has tabs, and the thread's width beside it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct StoredState {
+    pub layout: Option<StoredLayout>,
+    /// The thread's width beside the file pane, in pixels, as the person dragged the divider;
+    /// none for the automatic one.
+    pub thread_width: Option<f32>,
+}
 
 /// The pane's layout.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -75,57 +87,116 @@ impl From<StoredAxis> for Axis {
     }
 }
 
-/// A tab's file: in a local checkout, by its root, or in a checkout a link named that the thread
-/// does not have.
+/// The thread's checkouts, by id and folder: its own, the attached projects' and the members of
+/// virtual workspaces.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Checkouts(pub Vec<(CheckoutId, PathBuf)>);
+
+impl Checkouts {
+    fn id_of(&self, root: &Path) -> Option<CheckoutId> {
+        self.0
+            .iter()
+            .find(|(_, folder)| folder == root)
+            .map(|(id, _)| *id)
+    }
+
+    fn root_of(&self, id: CheckoutId) -> Option<&Path> {
+        self.0
+            .iter()
+            .find(|(checkout, _)| *checkout == id)
+            .map(|(_, root)| root.as_path())
+    }
+}
+
+/// A tab's file.
+///
+/// In one of the thread's checkouts, by its id, as the reference names it by its
+/// `worktree_label`, so it survives the checkout moving; in another folder, by the folder (also
+/// version 1's way); or in a checkout a link named that the thread does not have.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub root: Option<PathBuf>,
+    pub checkout_id: Option<CheckoutId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub checkout: Option<String>,
+    pub root: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "checkout")]
+    pub link_checkout: Option<String>,
     pub path: PathBuf,
 }
 
-impl From<&FileRef> for StoredItem {
-    fn from(file: &FileRef) -> Self {
+impl StoredItem {
+    pub fn new(file: &FileRef, checkouts: &Checkouts) -> Self {
+        let checkout_id = file.root().and_then(|root| checkouts.id_of(root));
         Self {
-            root: file.root().map(PathBuf::from),
-            checkout: file.unattached_checkout().map(str::to_owned),
+            checkout_id,
+            root: file
+                .root()
+                .filter(|_| checkout_id.is_none())
+                .map(PathBuf::from),
+            link_checkout: file.unattached_checkout().map(str::to_owned),
             path: file.path.clone(),
         }
     }
-}
 
-impl StoredItem {
-    pub fn file(&self) -> FileRef {
-        match &self.root {
-            Some(root) => FileRef::local(root.clone(), self.path.clone()),
-            None => {
-                FileRef::unattached(self.checkout.clone().unwrap_or_default(), self.path.clone())
-            }
+    /// The tab's file; none when its checkout is no longer the thread's.
+    pub fn file(&self, checkouts: &Checkouts) -> Option<FileRef> {
+        if let Some(id) = self.checkout_id {
+            let root = checkouts.root_of(id)?;
+            return Some(FileRef::local(root.to_path_buf(), self.path.clone()));
         }
+        Some(match (&self.root, &self.link_checkout) {
+            (Some(root), _) => FileRef::local(root.clone(), self.path.clone()),
+            (None, link) => {
+                FileRef::unattached(link.clone().unwrap_or_default(), self.path.clone())
+            }
+        })
     }
 }
 
-#[derive(Serialize, Deserialize)]
-struct Versioned<T> {
-    version: u32,
-    layout: T,
-}
-
-impl StoredLayout {
+impl StoredState {
     /// The JSON the thread keeps, with the format's version.
     pub fn encode(&self) -> Result<String, serde_json::Error> {
+        #[derive(Serialize)]
+        struct Versioned<'a> {
+            version: u32,
+            layout: &'a Option<StoredLayout>,
+            thread_width: Option<f32>,
+        }
         serde_json::to_string(&Versioned {
             version: VERSION,
-            layout: self,
+            layout: &self.layout,
+            thread_width: self.thread_width,
         })
     }
 
-    /// The layout the JSON holds; none when it is of another version or cannot be read.
+    /// The state the JSON holds, also of version 1, which kept only the layout; none when it is
+    /// of another version or cannot be read.
     pub fn decode(json: &str) -> Option<Self> {
-        let versioned = serde_json::from_str::<Versioned<Self>>(json).ok()?;
-        (versioned.version == VERSION).then_some(versioned.layout)
+        #[derive(Deserialize)]
+        struct Versioned {
+            version: u32,
+            #[serde(default)]
+            layout: Option<StoredLayout>,
+            #[serde(default)]
+            thread_width: Option<f32>,
+        }
+        let versioned = serde_json::from_str::<Versioned>(json).ok()?;
+        match versioned.version {
+            1 => Some(Self {
+                layout: versioned.layout,
+                thread_width: None,
+            }),
+            VERSION => Some(Self {
+                layout: versioned.layout,
+                thread_width: versioned.thread_width.filter(|width| width.is_finite()),
+            }),
+            _ => None,
+        }
+    }
+
+    /// Whether there is nothing to keep.
+    pub const fn is_empty(&self) -> bool {
+        self.layout.is_none() && self.thread_width.is_none()
     }
 }
 
@@ -151,6 +222,7 @@ impl StoredNode {
                         Some(StoredChild { node, share })
                     })
                     .collect();
+                clamp_shares(&mut kept);
                 match kept.len() {
                     0 => None,
                     1 => kept.pop().map(|child| child.node),
@@ -161,6 +233,16 @@ impl StoredNode {
                 }
             }
         }
+    }
+}
+
+/// Keeps each child's part of its split between `MIN_SHARE` and `1 - MIN_SHARE`, as the
+/// reference's restore keeps a split's ratio between 0.1 and 0.9.
+fn clamp_shares(children: &mut [StoredChild]) {
+    use crate::pane_layout::MIN_SHARE;
+    let total: f32 = children.iter().map(|child| child.share).sum();
+    for child in children.iter_mut() {
+        child.share = (child.share / total).clamp(MIN_SHARE, 1. - MIN_SHARE);
     }
 }
 
