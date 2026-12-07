@@ -18,7 +18,7 @@ use crate::common::server::is_title_request;
 use crate::common::{finish, wait_until};
 use crate::isolation::{Scene, done, tool_call};
 use crate::native_subagent_limits::{
-    gated, open_gate, parent, spawned, start_order, started, waiting,
+    gated, open_gate, parent, side, spawned, start_order, started, waiting,
 };
 use crate::native_subagents::{
     CHILD_ANSWER, answer, has_report, is_child, offered, requests, rows, scene, spawn,
@@ -278,7 +278,18 @@ async fn the_parent_agent_stops_its_subthread_with_stop_subthread() {
     let runtime = &scene.env.runtime;
     let parent = parent(&scene).await;
     let child = spawned(runtime, parent, "a").await.thread;
-    started(runtime, child).await;
+    wait_until("the child reaching the provider", async || {
+        scene
+            .server
+            .side_requests()
+            .iter()
+            .any(is_child)
+            .then_some(())
+    })
+    .await;
+    // The child already has its blocked reply. A cancellation report can reach the provider
+    // before the test sees the child's final state, and must get an unblocked reply of its own.
+    scene.server.side(side, answer(CHILD_ANSWER));
     scene.server.reply(tool_call(
         "stop_subthread",
         &json!({ "thread": format!("trama://thread/{child}") }),
@@ -293,7 +304,8 @@ async fn the_parent_agent_stops_its_subthread_with_stop_subthread() {
         .unwrap();
     assert_eq!(ended(runtime, child).await, TurnState::Cancelled);
     open_gate(&scene, &gate, runtime, &[child]).await;
-    finish(handle).await;
+    let (_, outcome) = finish(handle).await;
+    assert!(matches!(outcome.turn.state, TurnState::Completed { .. }));
 
     let (result, failed) = tool_result(runtime, parent).await;
     assert!(!failed, "{result}");
