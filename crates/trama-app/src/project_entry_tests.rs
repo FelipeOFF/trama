@@ -198,6 +198,20 @@ fn the_changes_reach_the_disk() {
 }
 
 #[test]
+fn rename_does_not_recreate_a_source_folder_moved_while_waiting() {
+    let (_dir, checkout) = checkout();
+    let from = Path::new("src/main.rs");
+    let to = renamed_path(&checkout.root, from, "app.rs").unwrap();
+    checkout
+        .rename(Path::new("src"), Path::new("moved"))
+        .unwrap();
+
+    assert!(checkout.rename(from, &to).is_err());
+    assert!(checkout.root.join("moved/main.rs").is_file());
+    assert!(!checkout.root.join("src").exists());
+}
+
+#[test]
 fn a_change_never_replaces_an_entry_nor_reaches_version_control() {
     let (_dir, checkout) = checkout();
     let refused = checkout
@@ -229,6 +243,14 @@ fn a_change_never_replaces_an_entry_nor_reaches_version_control() {
             .is_err()
     );
     assert!(!checkout.root.join(".git/x").exists());
+    assert!(
+        checkout
+            .rename(Path::new(".git"), Path::new("metadata"))
+            .is_err()
+    );
+    assert!(checkout.rename(Path::new("src"), Path::new(".JJ")).is_err());
+    assert!(checkout.root.join(".git").is_dir());
+    assert!(checkout.root.join("src").is_dir());
 }
 
 #[test]

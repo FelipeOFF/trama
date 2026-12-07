@@ -14,7 +14,7 @@ use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-use trama_tools::path::Resolved;
+use trama_tools::path::{Resolved, in_version_control};
 
 /// What the person names: a file or a folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,9 +111,6 @@ impl fmt::Display for EntryError {
 
 impl std::error::Error for EntryError {}
 
-/// The version-control folders the edit tools never write.
-const VCS_DIRS: [&str; 2] = [".git", ".jj"];
-
 /// What the person typed for a new entry, read as the reference reads it: the spaces around go,
 /// and a `/` at the end makes it a folder. `None` for nothing typed, which cancels.
 pub fn typed_entry(text: &str, kind: EntryKind) -> Option<(String, EntryKind)> {
@@ -151,9 +148,7 @@ pub fn new_entry_path(root: &Path, parent: &Path, name: &str) -> Result<PathBuf,
         .fold(parent.to_path_buf(), |path, segment| path.join(segment));
     check_free(root, &path)?;
     check_case(root, &path)?;
-    if path.components().any(
-        |part| matches!(part, Component::Normal(name) if VCS_DIRS.iter().any(|vcs| name == *vcs)),
-    ) {
+    if in_version_control(&path) {
         return Err(EntryError::VcsMetadata(shown(&path)));
     }
     Ok(path)
@@ -183,7 +178,7 @@ pub fn renamed_path(root: &Path, from: &Path, name: &str) -> Result<PathBuf, Ent
         check_free(root, &to)?;
         check_case(root, &to)?;
     }
-    if VCS_DIRS.contains(&name) {
+    if in_version_control(&to) {
         return Err(EntryError::VcsMetadata(shown(&to)));
     }
     Ok(to)
@@ -300,6 +295,9 @@ impl Checkout {
                     .all(|part| matches!(part, Component::Normal(_)))
             })
             .ok_or_else(|| format!("`{}` is not an entry of the checkout.", path.display()))?;
+        if in_version_control(path) {
+            return Err(EntryError::VcsMetadata(shown(path)).to_string());
+        }
         let folder = path.parent().unwrap_or_else(|| Path::new(""));
         let probe = folder.join(PROBE);
         let resolved = trama_tools::path::writable_path(&self.root, &probe)?;

@@ -6,6 +6,7 @@
 //! file tree (#199), Changes and Highlights (#149).
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 
 use gpui::{DragMoveEvent, Entity, FocusHandle, Focusable as _, FontWeight, Subscription};
@@ -95,6 +96,13 @@ enum ReadTranscript {
     Through(Option<TurnId>),
 }
 
+#[derive(Default)]
+struct FilePaneRestore {
+    requested: Vec<(FileRef, Option<u32>)>,
+    /// A rename ran during this read. Fetch the updated paths before opening its tabs.
+    reload: bool,
+}
+
 /// The main window's root view.
 pub struct TramaWindow {
     host: Arc<Host>,
@@ -114,8 +122,8 @@ pub struct TramaWindow {
     /// The checkouts of each thread whose pane opened, which name its tabs' folders in what the
     /// thread keeps.
     thread_checkouts: HashMap<ThreadId, Checkouts>,
-    /// Files requested while the thread's saved pane is loading.
-    file_pane_restores: HashMap<ThreadId, Vec<(FileRef, Option<u32>)>>,
+    /// Restores under way, with files requested while the saved pane loads.
+    file_pane_restores: HashMap<ThreadId, FilePaneRestore>,
     /// The drag of the divider between the thread and the file pane, while it lasts.
     thread_drag: Option<window_file_column::ThreadDrag>,
     stores: HashMap<ThreadId, Entity<ThreadStore>>,
@@ -184,11 +192,7 @@ impl TramaWindow {
                     cx,
                 ),
                 ProjectPanelEvent::Renamed { root, from, to } => {
-                    for (pane, _) in this.file_panes.values() {
-                        pane.update(cx, |pane, cx| {
-                            pane.entry_renamed(root, from, to, window, cx);
-                        });
-                    }
+                    this.entry_renamed(root, from, to, window, cx);
                 }
                 ProjectPanelEvent::Deleted { root, path } => {
                     for (pane, _) in this.file_panes.values() {
@@ -412,7 +416,7 @@ impl TramaWindow {
             return;
         };
         if let Some(pending) = self.file_pane_restores.get_mut(&thread) {
-            pending.push((file.clone(), row));
+            pending.requested.push((file.clone(), row));
         } else {
             let pane = self.open_file_pane(thread, window, cx);
             pane.update(cx, |pane, cx| pane.open(file.clone(), row, window, cx));
@@ -518,7 +522,12 @@ impl TramaWindow {
         if self.file_panes.contains_key(&thread) || self.file_pane_restores.contains_key(&thread) {
             return;
         }
-        self.file_pane_restores.insert(thread, Vec::new());
+        self.file_pane_restores
+            .insert(thread, FilePaneRestore::default());
+        self.read_file_pane(thread, window, cx);
+    }
+
+    fn read_file_pane(&self, thread: ThreadId, window: &Window, cx: &Context<Self>) {
         let runtime = self.host.runtime().clone();
         let read = self.host.spawn(async move {
             let state = runtime.file_pane_state(thread).await?;
@@ -535,8 +544,19 @@ impl TramaWindow {
             };
             let state = saved.as_deref().and_then(StoredState::decode);
             this.update_in(cx, |this, window, cx| {
+                let Some(restore) = this.file_pane_restores.get_mut(&thread) else {
+                    return;
+                };
+                if std::mem::take(&mut restore.reload) {
+                    this.read_file_pane(thread, window, cx);
+                    return;
+                }
                 this.thread_checkouts.insert(thread, checkouts.clone());
-                let pending = this.file_pane_restores.remove(&thread).unwrap_or_default();
+                let pending = this
+                    .file_pane_restores
+                    .remove(&thread)
+                    .unwrap_or_default()
+                    .requested;
                 if state.is_none() && pending.is_empty() {
                     return;
                 }
@@ -569,6 +589,55 @@ impl TramaWindow {
             .ok();
         })
         .detach();
+    }
+
+    fn entry_renamed(
+        &mut self,
+        root: &Path,
+        from: &Path,
+        to: &Path,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (checkout, old, new) = (root.to_path_buf(), from.to_path_buf(), to.to_path_buf());
+        let write =
+            self.host
+                .runtime()
+                .rewrite_file_pane_states(checkout.clone(), move |json, ids| {
+                    let mut state = StoredState::decode(json)?;
+                    if !state.follow_rename(ids, &checkout, &old, &new) {
+                        return None;
+                    }
+                    state
+                        .encode()
+                        .inspect_err(
+                            |error| tracing::warn!(%error, "file pane state encoding failed"),
+                        )
+                        .ok()
+                });
+        cx.background_spawn(async move {
+            if let Err(error) = write.await {
+                tracing::warn!(%error, "the renamed paths in the file panes could not be kept");
+            }
+        })
+        .detach();
+        for restore in self.file_pane_restores.values_mut() {
+            restore.reload = true;
+            for (file, _) in &mut restore.requested {
+                if file
+                    .root()
+                    .is_some_and(|folder| crate::project_panel::same_folder(folder, root))
+                    && let Ok(rest) = file.path.strip_prefix(from)
+                {
+                    file.path = to.join(rest);
+                }
+            }
+        }
+        for (pane, _) in self.file_panes.values() {
+            pane.update(cx, |pane, cx| {
+                pane.entry_renamed(root, from, to, window, cx);
+            });
+        }
     }
 
     /// The file pane of the open thread, if a file opened in it.

@@ -160,7 +160,7 @@ impl Resolved {
 
     /// Move o arquivo em `from` para `to`, que fica no checkout de `target`.
     pub fn rename(&self, from: &Path, target: &Self, to: &Path) -> io::Result<()> {
-        let (source, name) = self.parent(from, true)?;
+        let (source, name) = self.parent(from, false)?;
         let (destination, new_name) = target.parent(to, true)?;
         Ok(fs::renameat_with(
             &source,
@@ -509,7 +509,7 @@ pub fn members_at(context: &Context, path: &str) -> Result<Option<Vec<Resolved>>
 }
 
 /// Se algum componente do caminho é uma pasta de controle de versão.
-fn in_version_control(relative: &Path) -> bool {
+pub fn in_version_control(relative: &Path) -> bool {
     relative.components().any(|part| {
         let Component::Normal(name) = part else {
             return false;

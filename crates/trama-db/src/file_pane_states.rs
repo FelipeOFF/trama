@@ -1,8 +1,10 @@
 //! What each thread's file pane shows (#201): the app's JSON of its splits and tabs, kept so it
 //! comes back when the thread opens again, also after a restart.
 
+use std::path::Path;
+
 use rusqlite::{OptionalExtension, params};
-use trama_core::ThreadId;
+use trama_core::{CheckoutId, ThreadId};
 
 use crate::threads::load_thread;
 use crate::{Db, DbError};
@@ -41,6 +43,38 @@ impl Db {
                     params![thread.as_bytes(), state],
                 )?,
             };
+            Ok(())
+        })
+    }
+
+    /// Rewrites saved panes in one transaction, giving the app the IDs for the checkout root
+    /// so it can update its versioned state, including panes the app has not opened.
+    pub fn rewrite_file_pane_states(
+        &mut self,
+        root: &Path,
+        mut rewrite: impl FnMut(&str, &[CheckoutId]) -> Option<String>,
+    ) -> Result<(), DbError> {
+        self.write(|tx, _| {
+            let mut checkouts = tx.prepare("SELECT id FROM checkouts WHERE root_path = ?1")?;
+            let ids = checkouts
+                .query_map([crate::workspaces::path_text(root)?], |row| {
+                    row.get::<_, Vec<u8>>(0)
+                })?
+                .map(|id| Ok(CheckoutId::from_bytes(&id?)?))
+                .collect::<Result<Vec<_>, DbError>>()?;
+            let mut panes = tx.prepare("SELECT thread_id, state FROM file_pane_states")?;
+            let states = panes
+                .query_map([], |row| {
+                    Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, String>(1)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut update =
+                tx.prepare("UPDATE file_pane_states SET state = ?1 WHERE thread_id = ?2")?;
+            for (thread, state) in states {
+                if let Some(state) = rewrite(&state, &ids) {
+                    update.execute(params![state, thread])?;
+                }
+            }
             Ok(())
         })
     }

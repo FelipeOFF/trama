@@ -209,9 +209,53 @@ impl StoredState {
     pub const fn is_empty(&self) -> bool {
         self.layout.is_none() && self.thread_width.is_none()
     }
+
+    /// Updates paths in every split, preserving the stored layout and active tabs.
+    pub(crate) fn follow_rename(
+        &mut self,
+        checkouts: &[CheckoutId],
+        root: &Path,
+        from: &Path,
+        to: &Path,
+    ) -> bool {
+        self.layout.as_mut().is_some_and(|layout| {
+            layout.root.update_items(&mut |item| {
+                let belongs = item.checkout_id.map_or_else(
+                    || {
+                        item.root
+                            .as_deref()
+                            .is_some_and(|folder| crate::project_panel::same_folder(folder, root))
+                    },
+                    |id| checkouts.contains(&id),
+                );
+                if belongs && let Ok(rest) = item.path.strip_prefix(from) {
+                    item.path = to.join(rest);
+                    return true;
+                }
+                false
+            })
+        })
+    }
 }
 
 impl StoredNode {
+    fn update_items(&mut self, update: &mut impl FnMut(&mut StoredItem) -> bool) -> bool {
+        let mut changed = false;
+        match self {
+            Self::Leaf { items, .. } => {
+                for item in items {
+                    changed |= update(item);
+                }
+            }
+            Self::Split { children, .. } => {
+                for child in children {
+                    changed |= child.node.update_items(update);
+                }
+            }
+        }
+        changed
+    }
+
     /// The node without empty leaves, splits of one child or shares that are not positive; none
     /// when nothing is left.
     pub fn sanitized(&self) -> Option<Self> {

@@ -11,6 +11,7 @@ use std::fs;
 use std::path::Path;
 
 use gpui::{Entity, Focusable as _, Modifiers, MouseButton, TestAppContext, VisualTestContext};
+use trama_app::file_pane_state::{StoredAxis, StoredItem, StoredLayout, StoredNode, StoredState};
 use trama_app::file_tab::FileTab;
 use trama_app::project_entry::EntryKind;
 use trama_app::project_panel::{
@@ -25,7 +26,7 @@ use trama_app::{
 
 use crate::common::{Env, answer, bounds, loaded, open_thread, shows, until};
 use crate::file_pane::{
-    active, active_path, choose, click, open_in_tree, open_tree, tab_message, tabs, write,
+    active, active_path, choose, click, open_in_tree, open_tree, pane, tab_message, tabs, write,
 };
 
 fn panel(window: &Entity<TramaWindow>, cx: &VisualTestContext) -> Entity<ProjectPanel> {
@@ -211,7 +212,12 @@ fn without_write_access_the_changes_are_off_with_the_reason(cx: &mut TestAppCont
     select(&window, cx, "locked/a.txt");
 
     let items = menu(&window, cx, "locked/a.txt");
+    select(&window, cx, "locked");
+    let folder_items = menu(&window, cx, "locked");
+    press(cx, "f2");
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(editing(&window, cx), None);
+    assert!(folder_items.contains(&format!("Rename ({})", read_only_reason("rename folders"))));
     assert!(items.contains(&format!("New File ({})", read_only_reason("create files"))));
     assert!(items.contains(&format!(
         "New Folder ({})",
@@ -223,6 +229,22 @@ fn without_write_access_the_changes_are_off_with_the_reason(cx: &mut TestAppCont
         read_only_reason("create files"),
         "This folder is read-only, so you can't create files."
     );
+}
+
+#[gpui::test]
+fn version_control_metadata_cannot_be_renamed_from_the_tree(cx: &mut TestAppContext) {
+    let env = Env::new();
+    write(&env.project(), ".jj/repo", "metadata\n");
+    let (window, cx) = open_tree(&env, cx);
+    select(&window, cx, ".jj");
+
+    assert!(
+        menu(&window, cx, ".jj")
+            .contains(&format!("Rename ({})", read_only_reason("rename folders")))
+    );
+    press(cx, "f2");
+    assert_eq!(editing(&window, cx), None);
+    assert!(env.project().join(".jj/repo").is_file());
 }
 
 #[gpui::test]
@@ -801,7 +823,10 @@ fn rename_with_f2_moves_a_folder_and_the_tabs_of_its_files(cx: &mut TestAppConte
     select(&window, cx, "src/lib.rs");
     open_in_tree(&window, cx, "src/lib.rs");
     open_in_tree(&window, cx, "src/main.rs");
-    cx.simulate_input("// edited\n");
+    let root = env.project();
+    let editor = active(&window, cx)
+        .unwrap()
+        .read_with(cx, |tab, _| tab.editor().unwrap().clone());
     until(cx, |cx| {
         kept_tabs(&env, &window, cx).contains("src/main.rs")
     });
@@ -819,10 +844,23 @@ fn rename_with_f2_moves_a_folder_and_the_tabs_of_its_files(cx: &mut TestAppConte
     });
     cx.simulate_keystrokes("cmd-a backspace");
     cx.simulate_input("app");
+    let held = trama_tools::reserve(&root, &root, &trama_tools::CancellationToken::new()).unwrap();
     press(cx, "enter");
+    assert!(root.join("src/main.rs").is_file());
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.handle_input("// edited\n", window, cx);
+        });
+    });
+    fs::write(root.join("src/lib.rs"), "pub fn edited() {}\n").unwrap();
+    drop(held);
 
     until(cx, |_| env.project().join("app/main.rs").is_file());
     assert!(!env.project().join("src").exists());
+    assert_eq!(
+        fs::read_to_string(root.join("app/lib.rs")).unwrap(),
+        "pub fn edited() {}\n"
+    );
     until(cx, |cx| {
         tabs(&window, cx) == [Path::new("app/lib.rs"), Path::new("app/main.rs")]
     });
@@ -843,7 +881,6 @@ fn rename_with_f2_moves_a_folder_and_the_tabs_of_its_files(cx: &mut TestAppConte
         kept.contains("app/main.rs") && kept.contains("app/lib.rs") && !kept.contains("src/")
     });
 
-    let editor = tab.read_with(cx, |tab, _| tab.editor().cloned()).unwrap();
     let focus = tab.read_with(cx, gpui::Focusable::focus_handle);
     cx.update(|window, cx| window.focus(&focus, cx));
     cx.update(|window, cx| {
@@ -857,4 +894,89 @@ fn rename_with_f2_moves_a_folder_and_the_tabs_of_its_files(cx: &mut TestAppConte
     until(cx, |_| {
         fs::read_to_string(env.project().join("app/main.rs")).unwrap() == "fn main() {}\n"
     });
+}
+
+#[gpui::test]
+fn a_folder_rename_keeps_tabs_of_a_thread_that_has_not_opened(cx: &mut TestAppContext) {
+    let env = Env::new();
+    write(&env.project(), "src/nested/main.txt", "main\n");
+    write(&env.project(), "src/nested/other.txt", "other\n");
+    write(&env.project(), "extra.txt", "extra\n");
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Keep file tabs for later");
+    let runtime = env.runtime();
+    let checkout = env.tokio.block_on(runtime.thread_checkout(thread)).unwrap();
+    let saved = |folder: &str| {
+        let by_id = |path: String| StoredItem {
+            checkout_id: Some(checkout.id),
+            root: None,
+            link_checkout: None,
+            path: path.into(),
+        };
+        let main = by_id(format!("src/{folder}/main.txt"));
+        let left = StoredNode::Leaf {
+            items: vec![main.clone(), by_id("extra.txt".to_owned())],
+            active: 0,
+        };
+        let right = StoredNode::Leaf {
+            items: vec![
+                main,
+                StoredItem {
+                    checkout_id: None,
+                    root: Some(env.project()),
+                    link_checkout: None,
+                    path: format!("src/{folder}/other.txt").into(),
+                },
+            ],
+            active: 1,
+        };
+        StoredState {
+            layout: Some(StoredLayout {
+                root: StoredNode::Split {
+                    axis: StoredAxis::Horizontal,
+                    children: vec![(left, 0.4).into(), (right, 0.6).into()],
+                },
+                active: 1,
+            }),
+            thread_width: Some(420.),
+        }
+    };
+    env.tokio
+        .block_on(runtime.set_file_pane_state(thread, Some(saved("nested").encode().unwrap())))
+        .unwrap();
+
+    let (window, cx) = open_tree(&env, cx);
+    select(&window, cx, "src/nested");
+    assert!(labels(&window, cx).contains(&"src/nested".to_owned()));
+    press(cx, "f2");
+    cx.simulate_input("nested/subfolder");
+    press(cx, "enter");
+    assert_eq!(
+        error(&window, cx).as_deref(),
+        Some("Enter a filename, not a path.")
+    );
+    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_input("app");
+    press(cx, "enter");
+    until(cx, |cx| editing(&window, cx).is_none());
+    assert!(env.project().join("src/app/main.txt").is_file());
+
+    let kept = env
+        .tokio
+        .block_on(runtime.file_pane_state(thread))
+        .unwrap()
+        .unwrap();
+    assert_eq!(StoredState::decode(&kept), Some(saved("app")));
+
+    open_thread(&window, thread, cx);
+    until(cx, |cx| {
+        active_path(&window, cx).as_deref() == Some(Path::new("src/app/other.txt"))
+    });
+    assert_eq!(tabs(&window, cx).len(), 2);
+    assert_eq!(
+        pane(&window, cx)
+            .unwrap()
+            .read_with(cx, |pane, _| pane.leaves().len()),
+        2
+    );
 }

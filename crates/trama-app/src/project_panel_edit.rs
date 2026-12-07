@@ -181,9 +181,7 @@ impl ProjectPanel {
             return;
         };
         let row = &self.rows()[index];
-        if matches!(row.kind, RowKind::Root { .. })
-            || !self.can_change(&self.folder_of_entry(index))
-        {
+        if matches!(row.kind, RowKind::Root { .. }) || !self.can_change_entry(index) {
             return;
         }
         let path = row.path.clone();
@@ -208,13 +206,13 @@ impl ProjectPanel {
         }
     }
 
-    /// The folder holding the entry, whose writing renames or deletes it.
-    fn folder_of_entry(&self, index: usize) -> PathBuf {
-        self.rows()
-            .get(index)
-            .and_then(|row| row.path.parent())
-            .map(Path::to_path_buf)
-            .unwrap_or_default()
+    /// Renaming or deleting needs write access to the containing folder and must respect a
+    /// read-only folder selected in the tree.
+    fn can_change_entry(&self, index: usize) -> bool {
+        let row = &self.rows()[index];
+        !trama_tools::path::in_version_control(&row.path)
+            && self.can_change(row.path.parent().unwrap_or_else(|| Path::new("")))
+            && (!row.kind.is_dir() || self.can_change(&row.path))
     }
 
     fn start_edit(
@@ -443,9 +441,7 @@ impl ProjectPanel {
             return;
         };
         let row = self.rows()[index].clone();
-        if matches!(row.kind, RowKind::Root { .. })
-            || !self.can_change(&self.folder_of_entry(index))
-        {
+        if matches!(row.kind, RowKind::Root { .. }) || !self.can_change_entry(index) {
             return;
         }
         let path = row.path;
@@ -643,7 +639,7 @@ impl ProjectPanel {
         }
         items.push(entry(COLLAPSE_ALL, None));
         if !matches!(row.kind, RowKind::Root { .. }) {
-            let writable = self.can_change(&self.folder_of_entry(index));
+            let writable = self.can_change_entry(index);
             items.push(MenuItem::Separator);
             let (rename, change) = if row.kind.is_dir() {
                 ("rename folders", "delete folders")
