@@ -651,7 +651,7 @@ fn file_pane_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("shift-tab", file_tab::OutdentListItem, Some(&editor)),
         // ↩ continues a Markdown list or quote (#202).
         KeyBinding::new("enter", file_tab::InsertNewline, Some(&editor)),
-        KeyBinding::new("enter", FindNext, Some(&field)),
+        KeyBinding::new("enter", menu::Confirm, Some(&field)),
         KeyBinding::new("shift-enter", FindPrevious, Some(&field)),
         KeyBinding::new("escape", menu::Cancel, Some(&field)),
         // Vim's command line in a file tab (#204).

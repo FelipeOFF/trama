@@ -246,6 +246,7 @@ impl ThreadView {
         let editor = parts.editor(window, cx);
         let terminals = store.read(cx).terminals().clone();
         let subscriptions = vec![
+            cx.observe_global_in::<crate::vim_mode::VimMode>(window, Self::vim_mode_changed),
             cx.observe_in(&terminals, window, |this, _, window, cx| {
                 this.sync_terminals(window, cx);
             }),

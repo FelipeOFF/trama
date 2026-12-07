@@ -33,7 +33,7 @@ pub const VIM_MODE_KEY: &str = "vim_mode";
 
 /// Whether Vim mode is on, from the instance's settings file; a file that is missing or does not
 /// hold valid settings gives the default, `false`.
-pub fn vim_mode(file: &Path) -> bool {
+fn vim_mode(file: &Path) -> bool {
     read(file).unwrap_or_else(|error| {
         tracing::warn!(%error, "the Vim mode setting could not be read; it stays off");
         false
@@ -59,61 +59,82 @@ impl Global for SettingsWatch {}
 /// on or off in the open editors (#204). A file that does not hold valid settings, as one half
 /// written, leaves the mode as it was.
 pub(crate) fn follow(file: PathBuf, cx: &mut App) {
+    let file = std::path::absolute(&file).unwrap_or(file);
     if cx
         .try_global::<SettingsWatch>()
         .is_some_and(|watch| watch.file == file)
     {
         return;
     }
-    let Some(folder) = file.parent().map(Path::to_path_buf) else {
-        return;
-    };
-    let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-    // The watcher reports the folder's real path, which a link in the path changes.
-    let real = std::fs::canonicalize(&folder)
-        .ok()
+    let watch = watch_settings(&file, cx);
+    // Read after subscribing so a concurrent change is either in the snapshot or queued.
+    apply(vim_mode(&file), cx);
+    if let Some(watch) = watch {
+        cx.set_global(watch);
+    }
+}
+
+fn watch_settings(file: &Path, cx: &App) -> Option<SettingsWatch> {
+    let folder = file.parent()?;
+    let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
+    let real_folder = folder.canonicalize().ok();
+    let real_file = real_folder
+        .as_ref()
         .zip(file.file_name())
         .map(|(folder, name)| folder.join(name));
-    let observed: Vec<PathBuf> = std::iter::once(file.clone()).chain(real).collect();
+    let target = file.canonicalize().ok();
+    let other = target
+        .as_deref()
+        .and_then(Path::parent)
+        .filter(|other| *other != folder && real_folder.as_deref() != Some(*other));
+    let observed: Vec<PathBuf> = std::iter::once(file.to_path_buf())
+        .chain(real_file)
+        .chain(target.clone())
+        .collect();
     let handler = move |event: notify::Result<notify::Event>| {
         if event.is_ok_and(|event| event.paths.iter().any(|path| observed.contains(path))) {
-            sender.send(()).ok();
+            sender.try_send(()).ok();
         }
     };
     let watcher = notify::recommended_watcher(handler).and_then(|mut watcher| {
-        notify::Watcher::watch(&mut watcher, &folder, notify::RecursiveMode::NonRecursive)?;
+        use notify::{RecursiveMode, Watcher as _};
+        watcher.watch(folder, RecursiveMode::NonRecursive)?;
+        if let Some(other) = other {
+            watcher.watch(other, RecursiveMode::NonRecursive)?;
+        }
         Ok(watcher)
     });
     let watcher = match watcher {
         Ok(watcher) => watcher,
         Err(error) => {
             tracing::warn!(%error, "the settings file is not watched; Vim mode changes on the next start");
-            return;
+            return None;
         }
     };
+    let file = file.to_path_buf();
     let read_file = file.clone();
     let task = cx.spawn(async move |cx: &mut AsyncApp| {
         while receiver.recv().await.is_some() {
-            while receiver.try_recv().is_ok() {}
-            let Ok(enabled) = read(&read_file) else {
-                continue;
-            };
-            cx.update(|cx| {
-                if let Err(error) = set_vim_mode(enabled, cx) {
-                    tracing::warn!(%error, "the Vim mode could not be set");
-                }
-            });
+            if let Ok(enabled) = read(&read_file) {
+                cx.update(|cx| apply(enabled, cx));
+            }
         }
     });
-    cx.set_global(SettingsWatch {
+    Some(SettingsWatch {
         file,
         _watcher: watcher,
         _task: task,
-    });
+    })
+}
+
+fn apply(enabled: bool, cx: &mut App) {
+    if let Err(error) = set_vim_mode(enabled, cx) {
+        tracing::warn!(%error, "the Vim mode could not be set");
+    }
 }
 
 /// Whether the app runs with Vim mode on.
-struct VimMode(bool);
+pub(crate) struct VimMode(bool);
 
 impl Global for VimMode {}
 
@@ -166,7 +187,10 @@ pub(crate) fn key_bindings(cx: &App) -> Vec<KeyBinding> {
 /// The composer's search, on the keys of Zed's Vim search, and in a file tab the tab's search
 /// and command line (#204), with `ZZ` and `ZQ`, which close the tab.
 fn search_key_bindings() -> Vec<KeyBinding> {
-    let context = Some(SEARCH_KEYS_CONTEXT);
+    let composer = format!(
+        "{} > Editor && {SEARCH_KEYS_CONTEXT}",
+        crate::thread_view::KEY_CONTEXT
+    );
     let file = format!(
         "{} > Editor && {SEARCH_KEYS_CONTEXT}",
         file_tab::FILE_EDITOR_CONTEXT
@@ -177,11 +201,12 @@ fn search_key_bindings() -> Vec<KeyBinding> {
     );
     let file = Some(file.as_str());
     let file_normal = Some(file_normal.as_str());
+    let composer = Some(composer.as_str());
     vec![
-        KeyBinding::new("/", ComposerSearch, context),
-        KeyBinding::new("?", ComposerSearchBackward, context),
-        KeyBinding::new("n", ComposerNextMatch, context),
-        KeyBinding::new("shift-n", ComposerPreviousMatch, context),
+        KeyBinding::new("/", ComposerSearch, composer),
+        KeyBinding::new("?", ComposerSearchBackward, composer),
+        KeyBinding::new("n", ComposerNextMatch, composer),
+        KeyBinding::new("shift-n", ComposerPreviousMatch, composer),
         KeyBinding::new("/", file_tab::FileVimSearch, file),
         KeyBinding::new("?", file_tab::FileVimSearchBackward, file),
         KeyBinding::new("n", file_tab::FileVimNextMatch, file),

@@ -12,7 +12,7 @@
 
 use std::ops::Range;
 
-use editor::{Editor, ToOffset as _};
+use editor::{Anchor, Editor, ToOffset as _};
 use gpui::{Action as _, Entity, Focusable as _};
 use ui::prelude::*;
 
@@ -65,7 +65,7 @@ pub(super) struct FileVim {
 #[derive(Clone, Copy)]
 pub(super) struct Searching {
     pub(super) backwards: bool,
-    pub(super) origin: usize,
+    pub(super) origin: Anchor,
 }
 
 /// What a command line asks for.
@@ -132,9 +132,27 @@ impl FileTab {
         self.vim.searching
     }
 
+    pub(super) const fn end_vim_search(&mut self) {
+        self.vim.searching = None;
+    }
+
     /// Whether the command line is open.
     pub const fn vim_command_open(&self) -> bool {
         self.vim.command.is_some()
+    }
+
+    pub(super) fn vim_mode_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::vim_mode::enabled(cx) {
+            return;
+        }
+        self.end_vim_search();
+        self.clear_vim_message();
+        if let Some(field) = self.vim.command.take()
+            && field.focus_handle(cx).is_focused(window)
+        {
+            window.focus(&self.focus_handle(cx), cx);
+        }
+        cx.notify();
     }
 
     /// `/`, or `?` backward: opens the search bar with an empty query, from the caret.
@@ -144,18 +162,14 @@ impl FileTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(origin) = self.caret(cx) else {
+        let Some(editor) = self.editor() else {
             return;
         };
+        let origin = editor.read(cx).selections.newest_anchor().head();
         self.vim.unknown = None;
-        self.vim.searching = Some(Searching { backwards, origin });
         self.deploy_search(window, cx);
-        if let Some(search) = &self.search {
-            search
-                .field
-                .update(cx, |field, cx| field.set_text("", window, cx));
-        }
-        self.update_matches(window, cx);
+        self.vim.searching = Some(Searching { backwards, origin });
+        self.set_query("", window, cx);
     }
 
     /// ↩ in the field of `/` or `?`: the caret goes to the match of the query, or of the last one
@@ -170,7 +184,9 @@ impl FileTab {
         } else {
             Some(typed.clone())
         };
-        if let Some(query) = query {
+        if let Some(query) = query
+            && let Some(origin) = self.offset(searching.origin, cx)
+        {
             if typed.is_empty()
                 && let Some(search) = &self.search
             {
@@ -178,7 +194,7 @@ impl FileTab {
                     .field
                     .update(cx, |field, cx| field.set_text(query.clone(), window, cx));
             }
-            self.vim_jump(&query, searching.backwards, searching.origin, window, cx);
+            self.vim_jump(&query, searching.backwards, origin, window, cx);
             self.vim.last = Some((query, searching.backwards));
         }
         window.focus(&self.focus_handle(cx), cx);
@@ -187,8 +203,10 @@ impl FileTab {
 
     /// ⎋ in the field of `/` or `?`: the caret goes back to where the search started.
     pub(super) fn cancel_vim_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(searching) = self.vim.searching.take() {
-            self.move_caret(searching.origin, window, cx);
+        if let Some(searching) = self.vim.searching.take()
+            && let Some(origin) = self.offset(searching.origin, cx)
+        {
+            self.move_caret(origin, window, cx);
         }
     }
 
@@ -214,29 +232,28 @@ impl FileTab {
             return;
         };
         let matches = find(&buffer.read(cx).text(), query);
-        let Some(index) = next_match(&matches, from, backwards) else {
-            return;
-        };
+        let index = next_match(&matches, from, backwards);
         let shown = self.query(cx).as_deref() == Some(query);
         if let Some(search) = self.search.as_mut().filter(|_| shown) {
-            search.active = Some(index);
+            search.matches = matches;
+            search.active = index;
+            self.show_matches(window, cx);
+        } else if let Some(index) = index {
+            self.move_caret(matches[index].start, window, cx);
+            cx.notify();
         }
-        self.move_caret(matches[index].start, window, cx);
-        cx.notify();
     }
 
     /// The offset of the caret, once the text is read.
     pub(super) fn caret(&self, cx: &App) -> Option<usize> {
         let editor = self.editor()?.read(cx);
+        self.offset(editor.selections.newest_anchor().head(), cx)
+    }
+
+    fn offset(&self, anchor: Anchor, cx: &App) -> Option<usize> {
+        let editor = self.editor()?.read(cx);
         let snapshot = editor.buffer().read(cx).snapshot(cx);
-        Some(
-            editor
-                .selections
-                .newest_anchor()
-                .head()
-                .to_offset(&snapshot)
-                .0,
-        )
+        Some(anchor.to_offset(&snapshot).0)
     }
 
     fn move_caret(&self, offset: usize, window: &mut Window, cx: &mut App) {

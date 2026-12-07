@@ -94,6 +94,19 @@ impl ThreadView {
         self.vim_search.field.as_ref().map(|field| field.backwards)
     }
 
+    pub(super) fn vim_mode_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::vim_mode::enabled(cx) {
+            return;
+        }
+        if let Some(field) = self.vim_search.field.take()
+            && field.editor.focus_handle(cx).is_focused(window)
+        {
+            self.focus_composer(window, cx);
+        }
+        self.vim_search.not_found = None;
+        cx.notify();
+    }
+
     /// Opens the search field (`/`, or `?` backward), with the focus in it.
     pub fn open_vim_search(
         &mut self,

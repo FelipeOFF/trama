@@ -277,3 +277,21 @@ fn escape_closes_the_search_and_a_query_with_no_match_leaves_the_caret(cx: &mut 
     cx.simulate_keystrokes("/ enter");
     assert!(shows(cx, "vim-search-not-found".to_owned()));
 }
+
+#[gpui::test]
+fn disabling_vim_returns_search_focus_to_the_composer(cx: &mut TestAppContext) {
+    let env = env_with(r#"{ "vim_mode": true }"#);
+    env.server.reply(answer("First answer."));
+    let thread = env.answered("First");
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, thread, cx);
+    cx.simulate_keystrokes("/");
+    assert!(shows(cx, "vim-search-forward".to_owned()));
+
+    std::fs::write(env.settings_file(), r#"{ "vim_mode": false }"#).unwrap();
+    until(cx, |cx| mode(&view, cx).is_none());
+
+    assert!(!shows(cx, "vim-search-forward".to_owned()));
+    cx.simulate_input("back in the composer");
+    assert_eq!(draft(&view, cx), "back in the composer");
+}

@@ -20,6 +20,7 @@ use gpui::{
 };
 use ui::{ContextMenu, Divider, PopoverMenu, Tooltip, prelude::*, right_click_menu};
 
+use crate::file_document::FileDocument;
 use crate::file_tab::{DisplayOptions, FileRef, FileTab, SizeLimits};
 use crate::pane_layout::{Axis, Direction, Node};
 use crate::style::{self, color};
@@ -529,6 +530,48 @@ impl FilePane {
         self.edit_tabs(leaf, index, window, cx, |entry| {
             drop(entry.remove_tab(index));
         });
+    }
+
+    fn close_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let entry = self
+            .leaves
+            .values()
+            .find(|entry| entry.focus.contains_focused(window, cx))
+            .or_else(|| self.leaves.get(&self.active));
+        if let Some(tab) = entry.and_then(Leaf::active_tab).cloned() {
+            self.close_after_save(tab, window, cx);
+        }
+    }
+
+    fn close_after_save(
+        &mut self,
+        tab: Entity<FileTab>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((leaf, index)) = self.leaves.iter().find_map(|(leaf, entry)| {
+            let index = entry.tabs.iter().position(|open| open == &tab)?;
+            Some((*leaf, index))
+        }) else {
+            return;
+        };
+        let Some(document) = tab.read(cx).document().cloned() else {
+            self.close_in(leaf, index, window, cx);
+            return;
+        };
+        if let Some(idle) = document.update(cx, FileDocument::prepare_close) {
+            cx.spawn_in(window, async move |pane, cx| {
+                if idle.await.is_ok() {
+                    pane.update_in(cx, |pane, window, cx| {
+                        pane.close_after_save(tab, window, cx);
+                    })
+                    .ok();
+                }
+            })
+            .detach();
+        } else if document.read(cx).can_close(cx) {
+            self.close_in(leaf, index, window, cx);
+        }
     }
 
     fn close_others_in(
@@ -1283,7 +1326,7 @@ pub fn tab_context_menu(
 impl FilePane {
     fn on_actions(div: gpui::Stateful<gpui::Div>, cx: &Context<Self>) -> gpui::Stateful<gpui::Div> {
         div.on_action(cx.listener(|this, _: &CloseFile, window, cx| {
-            this.with_active(window, cx, Self::close_in);
+            this.close_focused(window, cx);
         }))
         .on_action(cx.listener(|this, _: &CloseOtherTabs, window, cx| {
             this.with_active(window, cx, Self::close_others_in);

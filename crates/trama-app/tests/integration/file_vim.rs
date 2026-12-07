@@ -15,7 +15,7 @@ use trama_app::TramaWindow;
 use trama_app::file_tab::FileTab;
 
 use crate::common::{Env, shows, until};
-use crate::file_pane::{active, open_in_tree, open_tree, tabs, write};
+use crate::file_pane::{active, modifier, open_in_tree, open_tree, tabs, write};
 
 /// An instance whose settings file holds `settings`.
 fn env_with(settings: &str) -> Env {
@@ -130,6 +130,48 @@ fn a_change_of_the_setting_reaches_the_open_tabs_at_once(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn disabling_vim_closes_its_command_line_and_returns_input_to_the_file(cx: &mut TestAppContext) {
+    let env = env_with(r#"{ "vim_mode": true }"#);
+    write(&env.project(), "notes.txt", "one\n");
+    let (window, cx) = open_tree(&env, cx);
+    open_in_tree(&window, cx, "notes.txt");
+
+    cx.simulate_keystrokes(":");
+    cx.simulate_input("q");
+    assert!(shows(cx, "file-vim-command".to_owned()));
+
+    let replacement = env.settings_file().with_extension("tmp");
+    fs::write(&replacement, r#"{ "vim_mode": false }"#).unwrap();
+    fs::rename(replacement, env.settings_file()).unwrap();
+    until(cx, |cx| mode(&window, cx).is_none());
+
+    assert!(!shows(cx, "file-vim-command".to_owned()));
+    cx.simulate_input("x");
+    until(cx, |_| disk(&env.project(), "notes.txt") == "xone\n");
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn a_change_to_the_settings_symlink_target_reaches_both_splits(cx: &mut TestAppContext) {
+    let env = env_with(r#"{ "vim_mode": false }"#);
+    let target = env.project().join("editor-settings.json");
+    fs::rename(env.settings_file(), &target).unwrap();
+    std::os::unix::fs::symlink(&target, env.settings_file()).unwrap();
+    write(&env.project(), "notes.txt", "one\n");
+    let (window, cx) = open_tree(&env, cx);
+    open_in_tree(&window, cx, "notes.txt");
+    cx.dispatch_action(trama_app::SplitPaneRight);
+    until(cx, |cx| text(&window, cx).is_some());
+
+    fs::write(target, r#"{ "vim_mode": true }"#).unwrap();
+    until(cx, |cx| mode(&window, cx).as_deref() == Some("normal"));
+    cx.dispatch_action(trama_app::ActivatePaneLeft);
+    assert_eq!(mode(&window, cx).as_deref(), Some("normal"));
+    cx.simulate_keystrokes("x");
+    until(cx, |_| disk(&env.project(), "notes.txt") == "ne\n");
+}
+
+#[gpui::test]
 fn a_settings_file_that_does_not_parse_leaves_the_mode_as_it_was(cx: &mut TestAppContext) {
     let env = env_with(r#"{ "vim_mode": true }"#);
     write(&env.project(), "notes.txt", "one\n");
@@ -202,6 +244,83 @@ fn escape_in_the_search_leaves_the_caret_where_it_was(cx: &mut TestAppContext) {
     assert_eq!(mode(&window, cx).as_deref(), Some("normal"));
     cx.simulate_keystrokes("x");
     until(cx, |_| disk(&env.project(), "notes.txt") == "ac xyz\n");
+}
+
+#[gpui::test]
+fn cancelling_vim_search_preserves_the_original_position_after_reload(cx: &mut TestAppContext) {
+    let env = env_with(r#"{ "vim_mode": true }"#);
+    write(&env.project(), "notes.txt", "first\nneedle\n");
+    let (window, cx) = open_tree(&env, cx);
+    open_in_tree(&window, cx, "notes.txt");
+    cx.simulate_keystrokes("j l /");
+    cx.simulate_input("first");
+    assert_eq!(caret(&window, cx), 0);
+
+    write(&env.project(), "notes.txt", "new\nfirst\nneedle\n");
+    until(cx, |cx| {
+        text(&window, cx).as_deref() == Some("new\nfirst\nneedle\n")
+    });
+    cx.simulate_keystrokes("escape");
+    assert_eq!(caret(&window, cx), "new\nfirst\nn".len());
+}
+
+#[gpui::test]
+fn next_match_in_the_file_bar_uses_the_reloaded_text(cx: &mut TestAppContext) {
+    let env = env_with(r#"{ "vim_mode": true }"#);
+    write(&env.project(), "notes.txt", "a long line\nmatch match\n");
+    let (window, cx) = open_tree(&env, cx);
+    open_in_tree(&window, cx, "notes.txt");
+    cx.simulate_keystrokes("/");
+    cx.simulate_input("match");
+    cx.simulate_keystrokes("enter");
+
+    write(&env.project(), "notes.txt", "match\n");
+    until(cx, |cx| text(&window, cx).as_deref() == Some("match\n"));
+    cx.simulate_input("z");
+    assert_eq!(text(&window, cx).as_deref(), Some("match\n"));
+    cx.simulate_keystrokes(&format!("n {}", modifier("g")));
+    let tab = active(&window, cx).unwrap();
+    let matches = tab.read_with(cx, |tab, _| tab.search_matches().unwrap().0.to_vec());
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0], 0..5);
+    assert_eq!(caret(&window, cx), 0);
+}
+
+#[gpui::test]
+fn command_f_returns_an_active_vim_search_to_the_file_search(cx: &mut TestAppContext) {
+    let env = env_with(r#"{ "vim_mode": true }"#);
+    write(&env.project(), "notes.txt", "one two one\n");
+    let (window, cx) = open_tree(&env, cx);
+    open_in_tree(&window, cx, "notes.txt");
+    cx.simulate_keystrokes("/");
+    cx.simulate_input("one");
+    cx.simulate_keystrokes(&format!("{} enter", modifier("f")));
+    cx.simulate_input("two");
+    let tab = active(&window, cx).unwrap();
+    assert_eq!(tab.read_with(cx, FileTab::query).as_deref(), Some("two"));
+}
+
+#[gpui::test]
+fn insert_in_a_deleted_file_is_refused_and_vim_edits_its_replacement(cx: &mut TestAppContext) {
+    let env = env_with(r#"{ "vim_mode": true }"#);
+    let path = env.project().join("notes.txt");
+    fs::write(&path, "one\n").unwrap();
+    let (window, cx) = open_tree(&env, cx);
+    open_in_tree(&window, cx, "notes.txt");
+    let tab = active(&window, cx).unwrap();
+    fs::remove_file(&path).unwrap();
+    until(cx, |cx| tab.read_with(cx, FileTab::deleted));
+
+    cx.simulate_keystrokes("i");
+    cx.simulate_input("typed");
+    assert!(shows(cx, "file-edit-refused".to_owned()));
+    assert!(!path.exists());
+    assert_eq!(text(&window, cx).as_deref(), Some("one\n"));
+
+    fs::write(&path, "back\n").unwrap();
+    until(cx, |cx| text(&window, cx).as_deref() == Some("back\n"));
+    cx.simulate_keystrokes("escape 0 x");
+    until(cx, |_| disk(&env.project(), "notes.txt") == "ack\n");
 }
 
 #[gpui::test]
@@ -280,4 +399,77 @@ fn colon_wq_and_zz_close_the_tab_and_an_unknown_command_says_so(cx: &mut TestApp
     assert_eq!(mode(&window, cx).as_deref(), Some("normal"));
     cx.simulate_keystrokes("shift-z shift-z");
     until(cx, |cx| tabs(&window, cx) == [Path::new("a.txt")]);
+}
+
+#[gpui::test]
+fn vim_close_commands_save_edits_already_queued(cx: &mut TestAppContext) {
+    let env = env_with(r#"{ "vim_mode": true }"#);
+    let root = env.project();
+    write(&root, "q.txt", "score\n");
+    write(&root, "zz.txt", "stale\n");
+    let (window, cx) = open_tree(&env, cx);
+
+    for (file, keys, expected) in [
+        ("q.txt", ["x", ":", "q", "enter"], "core\n"),
+        ("zz.txt", ["x", "x", "shift-z", "shift-z"], "ale\n"),
+    ] {
+        open_in_tree(&window, cx, file);
+        for key in keys {
+            cx.update(|window, cx| {
+                window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+            });
+            cx.run_until_parked();
+        }
+        until(cx, |cx| tabs(&window, cx).is_empty());
+        until(cx, |_| disk(&root, file) == expected);
+    }
+}
+
+#[gpui::test]
+fn zz_keeps_the_tab_open_when_autosave_needs_to_restore_an_edit(cx: &mut TestAppContext) {
+    let env = env_with(r#"{ "vim_mode": true }"#);
+    let root = env.project();
+    write(&root, "notes.txt", "one\n");
+    let (window, cx) = open_tree(&env, cx);
+    open_in_tree(&window, cx, "notes.txt");
+
+    cx.update(|window, cx| {
+        write(&root, "notes.txt", "ONE\n");
+        for key in ["x", "shift-z", "shift-z"] {
+            window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+        }
+    });
+    until(cx, |cx| {
+        tabs(&window, cx).is_empty() || shows(cx, "file-overlap-notice".to_owned())
+    });
+    assert_eq!(tabs(&window, cx), [Path::new("notes.txt")]);
+    assert_eq!(disk(&root, "notes.txt"), "ONE\n");
+    crate::file_pane::click(cx, "restore-my-edit");
+    until(cx, |_| disk(&root, "notes.txt") == "ne\n");
+}
+
+#[gpui::test]
+fn colon_q_closes_the_split_that_owns_the_command_line(cx: &mut TestAppContext) {
+    let env = env_with(r#"{ "vim_mode": true }"#);
+    write(&env.project(), "a.txt", "one\n");
+    write(&env.project(), "b.txt", "two\n");
+    let (window, cx) = open_tree(&env, cx);
+    open_in_tree(&window, cx, "a.txt");
+    cx.dispatch_action(trama_app::SplitPaneRight);
+    open_in_tree(&window, cx, "b.txt");
+    cx.simulate_keystrokes(":");
+    cx.simulate_input("q");
+    let command_field = cx.update(|window, cx| window.focused(cx).unwrap());
+
+    let first = crate::common::bounds(cx, "file-pane-leaf-0".to_owned());
+    cx.simulate_click(
+        gpui::point(first.right() - gpui::px(50.), first.top() + gpui::px(15.)),
+        gpui::Modifiers::none(),
+    );
+    cx.update(|window, cx| window.focus(&command_field, cx));
+    assert_eq!(tabs(&window, cx), [Path::new("a.txt")]);
+    cx.simulate_keystrokes("enter");
+
+    until(cx, |cx| !shows(cx, "file-tab-b.txt".to_owned()));
+    assert!(shows(cx, "file-tab-a.txt".to_owned()));
 }

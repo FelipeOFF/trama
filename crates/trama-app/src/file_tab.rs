@@ -331,6 +331,7 @@ struct Search {
     matches: Vec<Range<usize>>,
     active: Option<usize>,
     _query: Subscription,
+    _blur: Subscription,
 }
 
 /// The tab: its file, what it shows and its display options.
@@ -389,6 +390,8 @@ impl FileTab {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut tab = Self::empty(file, options, cx);
+        cx.observe_global_in::<crate::vim_mode::VimMode>(window, Self::vim_mode_changed)
+            .detach();
         tab.pending_row = row;
         tab.image_limit = limits.image;
         if let Some(root) = tab.file.root() {
@@ -533,6 +536,13 @@ impl FileTab {
     pub const fn editor(&self) -> Option<&Entity<Editor>> {
         match &self.content {
             Content::Text { editor, .. } => Some(editor),
+            _ => None,
+        }
+    }
+
+    pub(crate) const fn document(&self) -> Option<&Entity<FileDocument>> {
+        match &self.content {
+            Content::Text { document, .. } => Some(document),
             _ => None,
         }
     }
@@ -757,10 +767,8 @@ impl FileTab {
         let buffer = document.read(cx).buffer().clone();
         let multibuffer = cx.new(|cx| MultiBuffer::singleton(buffer.clone(), cx));
         let options = self.options;
-        let accepts_input = !document.read(cx).deleted();
         let editor = cx.new(|cx| {
             let mut editor = Editor::new(EditorMode::full(), multibuffer, None, window, cx);
-            editor.set_input_enabled(accepts_input);
             // Zed's Vim takes the editor whenever `vim_mode` is on, as the composer (#204).
             editor.set_use_modal_editing(true);
             editor.set_show_git_diff_gutter(false, cx);
@@ -775,9 +783,10 @@ impl FileTab {
             &editor,
             window,
             |this, _, event: &EditorEvent, window, cx| match event {
-                EditorEvent::InputIgnored { .. } => {
+                EditorEvent::InputIgnored { .. } | EditorEvent::InputHandled { .. } => {
                     this.refuse_deleted_edit(cx);
                 }
+                EditorEvent::BufferEdited => this.refresh_search_matches(window, cx),
                 EditorEvent::Edited { .. } | EditorEvent::SelectionsChanged { .. } => {
                     this.clear_vim_message();
                     this.render_markdown(window, cx);
@@ -786,13 +795,7 @@ impl FileTab {
                 _ => {}
             },
         );
-        let observed = cx.observe(&document, |this, document, cx| {
-            if let Content::Text { editor, .. } = &this.content {
-                let accepts_input = !document.read(cx).deleted();
-                editor.update(cx, |editor, _| editor.set_input_enabled(accepts_input));
-            }
-            cx.notify();
-        });
+        let observed = cx.observe(&document, |_, _, cx| cx.notify());
         Content::Text {
             editor,
             buffer,
@@ -1071,6 +1074,7 @@ impl FileTab {
         if self.editor().is_none() {
             return;
         }
+        self.end_vim_search();
         self.set_preview(false, window, cx);
         let field = if let Some(search) = &self.search {
             search.field.clone()
@@ -1089,11 +1093,15 @@ impl FileTab {
                     }
                 },
             );
+            let blur = cx.on_blur(&field.focus_handle(cx), window, |this, _, _| {
+                this.end_vim_search();
+            });
             self.search = Some(Search {
                 field: field.clone(),
                 matches: Vec::new(),
                 active: None,
                 _query: query,
+                _blur: blur,
             });
             field
         };
@@ -1154,9 +1162,13 @@ impl FileTab {
         search.matches = find(&buffer.read(cx).text(), &query);
         // Vim's `/` and `?` follow the query from where they started, as Vim's incremental search.
         if let Some(searching) = searching {
-            search.active = next_match(&search.matches, searching.origin, searching.backwards);
+            let origin = searching
+                .origin
+                .to_offset(&editor.read(cx).buffer().read(cx).snapshot(cx))
+                .0;
+            search.active = next_match(&search.matches, origin, searching.backwards);
             if search.active.is_none() {
-                select(editor, searching.origin..searching.origin, window, cx);
+                select(editor, origin..origin, window, cx);
             }
             self.show_matches(window, cx);
             return;
@@ -1181,6 +1193,22 @@ impl FileTab {
         self.show_matches(window, cx);
     }
 
+    fn refresh_search_matches(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.vim_searching().is_some() {
+            self.update_matches(window, cx);
+            return;
+        }
+        let (Some(caret), Some(search), Content::Text { buffer, .. }) =
+            (self.caret(cx), &mut self.search, &self.content)
+        else {
+            return;
+        };
+        search.matches = find(&buffer.read(cx).text(), &search.field.read(cx).text(cx));
+        search.active = search.matches.iter().position(|found| found.start == caret);
+        self.paint_search_matches(cx);
+        cx.notify();
+    }
+
     /// ⌘G and ↩: the next match, around the end; ⌘⇧G and ⇧↩: the one before.
     pub fn select_match(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(search) = &mut self.search else {
@@ -1198,15 +1226,14 @@ impl FileTab {
         self.show_matches(window, cx);
     }
 
-    fn show_matches(&self, window: &mut Window, cx: &mut Context<Self>) {
+    fn paint_search_matches(&self, cx: &mut Context<Self>) {
         let (Some(search), Content::Text { editor, .. }) = (&self.search, &self.content) else {
             return;
         };
-        let matches = search.matches.clone();
-        let active = search.active;
         editor.update(cx, |editor, cx| {
             let snapshot = editor.buffer().read(cx).snapshot(cx);
-            let ranges = matches
+            let ranges = search
+                .matches
                 .iter()
                 .map(|found| {
                     snapshot.anchor_before(MultiBufferOffset(found.start))
@@ -1220,7 +1247,14 @@ impl FileTab {
                 cx,
             );
         });
-        if let Some(found) = active.and_then(|index| matches.get(index)) {
+    }
+
+    fn show_matches(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.paint_search_matches(cx);
+        if let (Some((matches, Some(active))), Some(editor)) =
+            (self.search_matches(), self.editor())
+            && let Some(found) = matches.get(active)
+        {
             // A selection would take Vim to visual mode: the caret goes to the match's start.
             let range = if crate::vim_mode::enabled(cx) {
                 found.start..found.start
@@ -1232,13 +1266,12 @@ impl FileTab {
         cx.notify();
     }
 
-    /// ↩ and ⌘G, or ⇧↩ and ⌘⇧G: the next or previous match; in the field of Vim's `/` or `?`,
-    /// the search goes to its match and the keys back to the file (#204).
-    fn find_next(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// ↩ in the search field navigates to the next match or confirms the active Vim search.
+    fn confirm_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.vim_searching().is_some() {
             self.confirm_vim_search(window, cx);
         } else {
-            self.select_match(forward, window, cx);
+            self.select_match(true, window, cx);
         }
     }
 
@@ -1902,6 +1935,9 @@ impl FileTab {
             h_flex()
                 .debug_selector(|| "file-search-bar".to_owned())
                 .key_context(SEARCH_BAR_CONTEXT)
+                .on_action(cx.listener(|this, _: &menu::Confirm, window, cx| {
+                    this.confirm_search(window, cx);
+                }))
                 .on_action(cx.listener(|this, _: &menu::Cancel, window, cx| {
                     this.dismiss_search(window, cx);
                 }))
@@ -2116,10 +2152,10 @@ impl Render for FileTab {
         Self::with_vim_actions(element, cx)
             .on_action(cx.listener(|this, _: &Find, window, cx| this.deploy_search(window, cx)))
             .on_action(cx.listener(|this, _: &FindNext, window, cx| {
-                this.find_next(true, window, cx);
+                this.select_match(true, window, cx);
             }))
             .on_action(cx.listener(|this, _: &FindPrevious, window, cx| {
-                this.find_next(false, window, cx);
+                this.select_match(false, window, cx);
             }))
             .on_action(cx.listener(|this, _: &UseSelectionForFind, window, cx| {
                 this.use_selection_for_find(window, cx);

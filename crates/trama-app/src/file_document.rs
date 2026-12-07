@@ -54,11 +54,7 @@ impl PausedDocuments {
             if disk.path.starts_with(path) && crate::project_panel::same_folder(&disk.root, root) {
                 document.update(cx, |document, _| {
                     document.pauses += 1;
-                    if document.pending.is_some() {
-                        let (sender, receiver) = oneshot::channel();
-                        document.idle.push(sender);
-                        paused.idle.push(receiver);
-                    }
+                    paused.idle.extend(document.wait_for_io());
                 });
                 paused.documents.push(document);
             }
@@ -245,6 +241,29 @@ impl FileDocument {
     /// puts back.
     pub const fn overlapped(&self) -> bool {
         self.overlap.is_some()
+    }
+
+    fn wait_for_io(&mut self) -> Option<oneshot::Receiver<()>> {
+        self.pending.as_ref()?;
+        let (sender, receiver) = oneshot::channel();
+        self.idle.push(sender);
+        Some(receiver)
+    }
+
+    pub(crate) fn prepare_close(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<oneshot::Receiver<()>> {
+        if self.pending.is_none() && !self.save_failed {
+            self.save(cx);
+        }
+        self.wait_for_io()
+    }
+
+    pub(crate) fn can_close(&self, cx: &App) -> bool {
+        self.overlap.is_none()
+            && !self.save_failed
+            && self.buffer.read(cx).text() == normalized(&self.base)
     }
 
     /// The file moved to `path` in the same checkout, renamed in the Project panel (#203): the
