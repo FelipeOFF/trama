@@ -314,8 +314,56 @@ fn oversized_text_and_binary_files_leave_the_pane_usable(cx: &mut TestAppContext
     assert_eq!(tab_message(&window, cx).as_deref(), Some(FILE_IS_BINARY));
     open_in_tree(&window, cx, "large.txt");
     assert_eq!(tab_message(&window, cx).as_deref(), Some(FILE_TOO_LARGE));
+    assert!(shows(cx, format!("file-tab-state-{FILE_TOO_LARGE}")));
     open_in_tree(&window, cx, "small.txt");
     assert_eq!(tab_text(&window, cx).as_deref(), Some("still here\n"));
+}
+
+#[gpui::test]
+fn the_size_limits_follow_the_settings_and_a_large_file_opens_in_the_system(
+    cx: &mut TestAppContext,
+) {
+    let env = Env::new();
+    write(&env.project(), "notes.txt", "twelve bytes");
+    image::RgbImage::new(64, 64)
+        .save(env.project().join("pixel.png"))
+        .unwrap();
+    fs::write(
+        env.settings_file(),
+        r#"{"file_pane": {"max_text_size": 11, "max_image_size": 16}}"#,
+    )
+    .unwrap();
+    let (window, cx) = open_tree(&env, cx);
+
+    open_in_tree(&window, cx, "notes.txt");
+    assert_eq!(tab_message(&window, cx).as_deref(), Some(FILE_TOO_LARGE));
+    assert!(cx.opened_url().is_none());
+    click(cx, "open-in-default-app");
+    until(cx, |cx| cx.opened_url().is_some());
+    let opened = url::Url::parse(&cx.opened_url().unwrap()).unwrap();
+    assert_eq!(
+        opened.to_file_path().unwrap().canonicalize().unwrap(),
+        env.project().join("notes.txt").canonicalize().unwrap()
+    );
+    open_in_tree(&window, cx, "pixel.png");
+    assert_eq!(tab_message(&window, cx).as_deref(), Some(FILE_TOO_LARGE));
+
+    // The limits apply to the next file opened.
+    fs::write(
+        env.settings_file(),
+        r#"{"file_pane": {"max_text_size": 12}}"#,
+    )
+    .unwrap();
+    cx.dispatch_action(CloseAllTabs);
+    until(cx, |cx| tabs(&window, cx).is_empty());
+    open_in_tree(&window, cx, "notes.txt");
+    assert_eq!(tab_text(&window, cx).as_deref(), Some("twelve bytes"));
+    open_in_tree(&window, cx, "pixel.png");
+    assert!(
+        active(&window, cx)
+            .unwrap()
+            .read_with(cx, |tab, _| tab.is_image())
+    );
 }
 
 /// Opens the thread, whose answer has the links, and waits for its checkout.

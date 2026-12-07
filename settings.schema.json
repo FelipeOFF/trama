@@ -870,12 +870,24 @@
       "type": ["object", "null"],
       "x-scope": "instance",
       "additionalProperties": false,
-      "description": "As abas de arquivo do painel de arquivos do app desktop (#200): como cada aba nova mostra o texto. O menu \"…\" (Display Options) de uma aba muda só essa aba, e estas chaves continuam como o padrão das próximas.",
+      "description": "As abas de arquivo do painel de arquivos do app desktop (#200): como cada aba nova mostra o texto e o maior arquivo que ela abre. O menu \"…\" (Display Options) de uma aba muda os números de linha e o soft wrap só dessa aba, e estas chaves continuam como o padrão das próximas.",
       "properties": {
         "line_numbers": {
           "type": ["boolean", "null"],
           "default": true,
           "description": "Mostra os números de linha numa aba de arquivo nova, como o `file_pane.line_numbers` da referência (\"Show line numbers in file tabs by default.\"). \"Show Line Numbers\" / \"Hide Line Numbers\" no menu \"…\" e ⌘; mudam só a aba ativa. Vale na próxima aba aberta."
+        },
+        "max_image_size": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "default": 33554432,
+          "description": "O maior arquivo de imagem, em bytes, que uma aba de arquivo abre. Acima dele, a aba mostra \"File too large\" e o botão \"Open in Default App\", que abre o arquivo no app do sistema. Os limites internos de decodificação (pixels e quadros) continuam valendo. Vale na próxima abertura de arquivo."
+        },
+        "max_text_size": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "default": 2097152,
+          "description": "O maior arquivo de texto, em bytes, que uma aba de arquivo abre. Acima dele, a aba mostra \"File too large\" e o botão \"Open in Default App\", que abre o arquivo no app do sistema. A referência não mostra limite para texto. Vale na próxima abertura de arquivo."
         },
         "soft_wrap": {
           "type": ["boolean", "null"],

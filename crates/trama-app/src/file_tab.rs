@@ -38,7 +38,9 @@ pub const OPENING_FILE: &str = "Opening file";
 pub const EMPTY_FILE: &str = "Empty file";
 /// A file that is not text, as the reference's worktree error.
 pub const FILE_IS_BINARY: &str = "file is binary";
-pub const FILE_TOO_LARGE: &str = "This file is too large to open.";
+pub const FILE_TOO_LARGE: &str = "File too large";
+/// The button of a file too large, which opens it in the system's app (L156).
+pub const OPEN_IN_DEFAULT_APP: &str = "Open in Default App";
 /// A file that is not there, as the reference's `FileOpenError`.
 pub const FILE_UNAVAILABLE: &str =
     "The linked file or location is no longer available. It may have been moved or deleted.";
@@ -74,9 +76,11 @@ pub const SEARCH_BAR_CONTEXT: &str = "FileSearchBar";
 const LINE_NUMBERS_KEY: &str = "file_pane.line_numbers";
 const SOFT_WRAP_KEY: &str = "file_pane.soft_wrap";
 
+/// The setting keys of the size limits (L156).
+const MAX_TEXT_SIZE_KEY: &str = "file_pane.max_text_size";
+const MAX_IMAGE_SIZE_KEY: &str = "file_pane.max_image_size";
+
 const BINARY_SAMPLE_BYTES: usize = 8_000;
-const MAX_TEXT_BYTES: u64 = 2 * 1024 * 1024;
-const MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_IMAGE_PIXELS: usize = 16 * 1024 * 1024;
 const MAX_IMAGE_FRAMES: usize = 1024;
 
@@ -191,6 +195,47 @@ impl DisplayOptions {
     }
 }
 
+/// The largest files a tab opens, in bytes (L156): the settings `file_pane.max_text_size` and
+/// `file_pane.max_image_size`. A larger file shows "File too large".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SizeLimits {
+    pub text: u64,
+    pub image: u64,
+}
+
+impl Default for SizeLimits {
+    fn default() -> Self {
+        Self {
+            text: 2 * 1024 * 1024,
+            image: 32 * 1024 * 1024,
+        }
+    }
+}
+
+impl SizeLimits {
+    /// The limits from the instance's settings file; a file that does not hold valid settings
+    /// gives the built-in ones, with a warning in the log.
+    pub fn load(file: &Path) -> Self {
+        let defaults = Self::default();
+        let read = Settings::load([(SettingsScope::Instance, file)]).and_then(|settings| {
+            Ok((
+                settings.get::<u64>(MAX_TEXT_SIZE_KEY)?,
+                settings.get::<u64>(MAX_IMAGE_SIZE_KEY)?,
+            ))
+        });
+        match read {
+            Ok((text, image)) => Self {
+                text: text.unwrap_or(defaults.text),
+                image: image.unwrap_or(defaults.image),
+            },
+            Err(error) => {
+                tracing::warn!(%error, "the file size limits could not be read; using the defaults");
+                defaults
+            }
+        }
+    }
+}
+
 /// What the tab shows.
 enum Content {
     Loading,
@@ -204,6 +249,8 @@ enum Content {
     Image(Arc<RenderImage>),
     /// A message of §6.7 instead of the file.
     Message(SharedString),
+    /// A file above its size limit, with the button that opens it in the system's app.
+    TooLarge,
 }
 
 /// What the disk gave for the file.
@@ -211,6 +258,7 @@ enum Read {
     Text(String),
     Image(Arc<RenderImage>),
     Message(&'static str),
+    TooLarge,
     Failed(String),
 }
 
@@ -264,13 +312,14 @@ impl FileTab {
         file: FileRef,
         row: Option<u32>,
         options: DisplayOptions,
+        limits: SizeLimits,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut tab = Self::empty(file, options, cx);
         tab.pending_row = row;
         if let Some(root) = tab.file.root() {
-            tab.load(root.to_path_buf(), window, cx);
+            tab.load(root.to_path_buf(), limits, window, cx);
         } else {
             tab.content = Content::Message(NO_ATTACHED_WORKTREE.into());
         }
@@ -310,6 +359,7 @@ impl FileTab {
         match &self.content {
             Content::Loading => Some(OPENING_FILE),
             Content::Message(message) => Some(message),
+            Content::TooLarge => Some(FILE_TOO_LARGE),
             Content::Text { .. } | Content::Image(_) => None,
         }
     }
@@ -427,12 +477,12 @@ impl FileTab {
         self.outline.as_ref().map(|(menu, _)| menu)
     }
 
-    fn load(&mut self, root: PathBuf, window: &Window, cx: &Context<Self>) {
+    fn load(&mut self, root: PathBuf, limits: SizeLimits, window: &Window, cx: &Context<Self>) {
         let path = self.file.path.clone();
         let svg = cx.svg_renderer();
         let read = cx.background_spawn({
             let path = path.clone();
-            async move { read(&root, &path, svg) }
+            async move { read(&root, &path, limits, svg) }
         });
         let registry = crate::languages::registry(cx);
         let language = crate::languages::for_path(&registry, &path);
@@ -462,6 +512,7 @@ impl FileTab {
             Read::Text(text) => self.text_content(text, language, registry, window, cx),
             Read::Image(path) => Content::Image(path),
             Read::Message(message) => Content::Message(message.into()),
+            Read::TooLarge => Content::TooLarge,
             Read::Failed(error) => Content::Message(error.into()),
         };
         if matches!(self.content, Content::Image(_)) {
@@ -855,15 +906,15 @@ pub fn is_image(path: &Path) -> bool {
 }
 
 /// Reads the file inside the checkout. A path that leaves the checkout counts as unavailable.
-fn read(root: &Path, path: &Path, svg: SvgRenderer) -> Read {
+fn read(root: &Path, path: &Path, limits: SizeLimits, svg: SvgRenderer) -> Read {
     let file = match open(root, path) {
         Ok(file) => file,
         Err(instead) => return instead,
     };
     if is_image(path) {
-        image_file(file, path, svg)
+        image_file(file, path, limits.image, svg)
     } else {
-        read_text(file)
+        read_text(file, limits.text)
     }
     .unwrap_or_else(io_error)
 }
@@ -889,11 +940,11 @@ fn open(root: &Path, path: &Path) -> Result<File, Read> {
     Ok(file)
 }
 
-fn image_file(file: File, path: &Path, svg: SvgRenderer) -> std::io::Result<Read> {
+fn image_file(file: File, path: &Path, limit: u64, svg: SvgRenderer) -> std::io::Result<Read> {
     let mut bytes = Vec::new();
-    file.take(MAX_IMAGE_BYTES + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_IMAGE_BYTES {
-        return Ok(Read::Message(FILE_TOO_LARGE));
+    file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Ok(Read::TooLarge);
     }
     let image =
         decode_image(&bytes, path, svg).map_or(Read::Message(IMAGE_UNDECODABLE), Read::Image);
@@ -964,7 +1015,7 @@ fn swap_red_and_blue(frame: &mut image::Frame) {
     }
 }
 
-fn read_text(file: File) -> std::io::Result<Read> {
+fn read_text(file: File, limit: u64) -> std::io::Result<Read> {
     let mut reader = BufReader::with_capacity(BINARY_SAMPLE_BYTES, file);
     let sample = reader.fill_buf()?;
     if sample.is_empty() {
@@ -975,9 +1026,11 @@ fn read_text(file: File) -> std::io::Result<Read> {
     }
     // Check the bytes actually read so a file growing after it opened stays bounded.
     let mut bytes = Vec::new();
-    reader.take(MAX_TEXT_BYTES + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_TEXT_BYTES {
-        return Ok(Read::Message(FILE_TOO_LARGE));
+    reader
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Ok(Read::TooLarge);
     }
     Ok(String::from_utf8(bytes).map_or(Read::Message(FILE_IS_BINARY), Read::Text))
 }
@@ -1313,6 +1366,7 @@ impl FileTab {
         match &self.content {
             Content::Loading => state(OPENING_FILE.into()),
             Content::Message(message) => state(message.clone()),
+            Content::TooLarge => Self::render_too_large(cx),
             Content::Image(file) => {
                 let zoom = self.zoom;
                 div()
@@ -1350,6 +1404,42 @@ impl FileTab {
                 .size_full()
                 .child(editor.clone())
                 .into_any_element(),
+        }
+    }
+}
+
+impl FileTab {
+    /// "File too large", with "Open in Default App" (L156).
+    fn render_too_large(cx: &Context<Self>) -> AnyElement {
+        v_flex()
+            .debug_selector(|| format!("file-tab-state-{FILE_TOO_LARGE}"))
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .p_4()
+            .child(Label::new(FILE_TOO_LARGE).color(Color::Muted))
+            .child(
+                div()
+                    .debug_selector(|| "open-in-default-app".to_owned())
+                    .child(
+                        Button::new("open-in-default-app", OPEN_IN_DEFAULT_APP)
+                            .style(ButtonStyle::Outlined)
+                            .on_click(cx.listener(|this, _, _, cx| this.open_in_default_app(cx))),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// Opens the tab's file in the system's app for it, as the file links did before #200.
+    pub fn open_in_default_app(&self, cx: &App) {
+        let Some(root) = self.file.root() else {
+            return;
+        };
+        if let Ok(url) = url::Url::from_file_path(root.join(&self.file.path)) {
+            cx.open_url(url.as_str());
+        } else {
+            tracing::warn!(path = %self.file.path.display(), "the file has no URL");
         }
     }
 }

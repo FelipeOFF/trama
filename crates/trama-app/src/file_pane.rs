@@ -14,7 +14,7 @@ use gpui::{
 };
 use ui::{ContextMenu, Tooltip, prelude::*, right_click_menu};
 
-use crate::file_tab::{DisplayOptions, FileRef, FileTab};
+use crate::file_tab::{DisplayOptions, FileRef, FileTab, SizeLimits};
 use crate::style::{self, color};
 use crate::window::TITLE_BAR_HEIGHT;
 use crate::{
@@ -129,7 +129,8 @@ impl FilePane {
             return;
         }
         let options = DisplayOptions::load(&self.settings);
-        let tab = cx.new(|cx| FileTab::new(file, row, options, window, cx));
+        let limits = SizeLimits::load(&self.settings);
+        let tab = cx.new(|cx| FileTab::new(file, row, options, limits, window, cx));
         self.push(tab, window, cx);
     }
 
