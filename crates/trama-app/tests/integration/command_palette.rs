@@ -270,6 +270,14 @@ fn a_file_of_the_open_thread_opens_and_stays_among_the_recent_files(cx: &mut Tes
     let thread = env.answered("Fix the parser");
     let (window, cx) = env.open(cx);
     open_thread(&window, thread, cx);
+    // The recent files show for the checkout of the open thread, once the thread knows it.
+    until(cx, |cx| {
+        window.read_with(cx, |window, cx| {
+            window
+                .thread_view()
+                .is_some_and(|view| view.read(cx).store().read(cx).place().is_some())
+        })
+    });
 
     let palette = open(&window, cx);
     cx.simulate_keystrokes(&modifier("4"));
