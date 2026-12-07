@@ -17,6 +17,7 @@ use crate::account::AccountProvider;
 use crate::command_palette::{self, CommandPalette, PaletteEvent};
 use crate::composer::Draft;
 use crate::file_pane::{FilePane, FilePaneEvent};
+use crate::file_pane_state::StoredLayout;
 use crate::file_tab::FileRef;
 use crate::highlights_panel::{HIGHLIGHTS_DESCRIPTION, HighlightsPanel};
 use crate::host::Host;
@@ -26,7 +27,7 @@ use crate::right_drawer::{RightDrawer, RightPanel};
 use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::sidebar_data::ThreadRow;
 use crate::style::{self, color};
-use crate::thread_store::{ThreadStore, ThreadStoreEvent};
+use crate::thread_store::{ThreadStore, ThreadStoreEvent, flatten};
 use crate::thread_view::{CheckoutFileOpened, ThreadView};
 use crate::user_menu::{self, UserMenuItem};
 use crate::vim_mode;
@@ -105,6 +106,8 @@ pub struct TramaWindow {
     thread: Option<OpenThread>,
     /// The file pane of each thread opened, with the window's subscription to it (#200).
     file_panes: HashMap<ThreadId, (Entity<FilePane>, Subscription)>,
+    /// The last write of each thread's file pane state, which the next one waits for.
+    file_pane_writes: HashMap<ThreadId, gpui::Task<()>>,
     stores: HashMap<ThreadId, Entity<ThreadStore>>,
     /// The window's subscription to the events of each store, such as a fork made (#142).
     store_events: HashMap<ThreadId, Subscription>,
@@ -182,6 +185,7 @@ impl TramaWindow {
             project,
             thread: None,
             file_panes: HashMap::new(),
+            file_pane_writes: HashMap::new(),
             stores: HashMap::new(),
             store_events: HashMap::new(),
             drafts: HashMap::new(),
@@ -402,18 +406,84 @@ impl TramaWindow {
         }
         let settings = self.host.runtime().instance().settings();
         let pane = cx.new(|cx| FilePane::new(settings, cx));
-        let events = cx.subscribe_in(&pane, window, |this, _, event, window, cx| match event {
-            FilePaneEvent::Emptied => {
-                let focus = this.thread_view().map_or_else(
-                    || this.focus.clone(),
-                    |view| view.read(cx).editor().focus_handle(cx),
-                );
-                window.focus(&focus, cx);
-                cx.notify();
-            }
-        });
+        let events = cx.subscribe_in(
+            &pane,
+            window,
+            move |this, pane, event, window, cx| match event {
+                FilePaneEvent::Emptied => {
+                    let focus = this.thread_view().map_or_else(
+                        || this.focus.clone(),
+                        |view| view.read(cx).editor().focus_handle(cx),
+                    );
+                    window.focus(&focus, cx);
+                    cx.notify();
+                }
+                FilePaneEvent::Changed => this.keep_file_pane(thread, pane, cx),
+            },
+        );
         self.file_panes.insert(thread, (pane.clone(), events));
         Some(pane)
+    }
+
+    /// Keeps what the thread's file pane shows, so it comes back when the thread opens again,
+    /// also after a restart (#201); an empty pane keeps nothing.
+    fn keep_file_pane(&mut self, thread: ThreadId, pane: &Entity<FilePane>, cx: &Context<Self>) {
+        let pane = pane.read(cx);
+        let state = (!pane.is_empty()).then(|| pane.stored(cx).encode());
+        let host = Arc::clone(&self.host);
+        // Each write waits for the one before, so the last state is the one kept.
+        let previous = self.file_pane_writes.remove(&thread);
+        let write = cx.background_spawn(async move {
+            if let Some(previous) = previous {
+                previous.await;
+            }
+            let runtime = host.runtime().clone();
+            let written = host
+                .spawn(async move { runtime.set_file_pane_state(thread, state).await })
+                .await;
+            if let Err(error) = flatten(written) {
+                tracing::warn!(%thread, %error, "the file pane's state could not be kept");
+            }
+        });
+        self.file_pane_writes.insert(thread, write);
+    }
+
+    /// Opens again the file pane the thread kept, the first time the thread opens in the window.
+    fn restore_file_pane(&self, thread: ThreadId, window: &Window, cx: &Context<Self>) {
+        if self.file_panes.contains_key(&thread) {
+            return;
+        }
+        let runtime = self.host.runtime().clone();
+        let read = self
+            .host
+            .spawn(async move { runtime.file_pane_state(thread).await });
+        cx.spawn_in(window, async move |this, cx| {
+            let state = match flatten(read.await) {
+                Ok(state) => state,
+                Err(error) => {
+                    tracing::warn!(%thread, %error, "the file pane's state could not be read");
+                    return;
+                }
+            };
+            let Some(layout) = state.as_deref().and_then(StoredLayout::decode) else {
+                return;
+            };
+            this.update_in(cx, |this, window, cx| {
+                let open = this
+                    .thread
+                    .as_ref()
+                    .is_some_and(|open| open.row.id == thread);
+                if !open || this.file_panes.contains_key(&thread) {
+                    return;
+                }
+                if let Some(pane) = this.open_file_pane(window, cx) {
+                    pane.update(cx, |pane, cx| pane.restore(&layout, window, cx));
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// The file pane of the open thread, if a file opened in it.
@@ -837,6 +907,7 @@ impl TramaWindow {
         });
         self.sync_highlights(cx);
         self.record_read(store, window, cx);
+        self.restore_file_pane(thread, window, cx);
         cx.notify();
     }
 
@@ -1003,6 +1074,17 @@ impl TramaWindow {
                         ),
                     ),
             )
+    }
+
+    /// The thread's column: its title bar and the thread.
+    fn render_thread_column(&self, cx: &Context<Self>) -> impl IntoElement {
+        v_flex()
+            .debug_selector(|| "thread-column".to_owned())
+            .h_full()
+            .flex_1()
+            .min_w_0()
+            .child(self.render_content_title_bar(cx))
+            .child(div().flex_1().min_h_0().child(self.render_content()))
     }
 
     fn render_content_title_bar(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -1380,6 +1462,9 @@ impl Render for TramaWindow {
         let width = self.sidebar.read(cx).width();
         let shows_drawer = self.shows_drawer(cx);
         let file_pane = self.shown_file_pane(cx).cloned();
+        let zoomed = file_pane
+            .as_ref()
+            .is_some_and(|pane| pane.read(cx).is_zoomed());
         if let Some(pane) = &file_pane {
             pane.update(cx, |pane, _| pane.set_drawer_toggle(!shows_drawer));
         }
@@ -1454,15 +1539,7 @@ impl Render for TramaWindow {
                         ),
                 )
             })
-            .child(
-                v_flex()
-                    .debug_selector(|| "thread-column".to_owned())
-                    .h_full()
-                    .flex_1()
-                    .min_w_0()
-                    .child(self.render_content_title_bar(cx))
-                    .child(div().flex_1().min_h_0().child(self.render_content())),
-            )
+            .when(!zoomed, |this| this.child(self.render_thread_column(cx)))
             .children(file_pane.map(|pane| {
                 div()
                     .h_full()

@@ -10,6 +10,7 @@ pub mod composer;
 pub mod composer_settings;
 pub mod drawing;
 pub mod file_pane;
+pub mod file_pane_state;
 pub mod file_tab;
 pub mod highlight;
 pub mod highlights_panel;
@@ -21,6 +22,7 @@ pub mod languages;
 pub mod login_path;
 pub mod markdown;
 pub mod mention_picker;
+pub mod pane_layout;
 pub mod project_panel;
 pub mod project_tree;
 mod request_form;
@@ -255,6 +257,25 @@ mod pane_actions {
             ToggleSoftWrap,
             /// Opens the symbol outline for the active file.
             ToggleOutline,
+            /// Expands the file drawer to fill the window, hiding the thread column while
+            /// preserving any splits; toggles back when zoomed.
+            ToggleZoom,
+            /// Splits the active file pane and opens the current item on the left.
+            SplitPaneLeft,
+            /// Splits the active file pane and opens the current item on the right.
+            SplitPaneRight,
+            /// Splits the active file pane and opens the current item above.
+            SplitPaneUp,
+            /// Splits the active file pane and opens the current item below.
+            SplitPaneDown,
+            /// Moves focus to the split neighbouring the active one on the left.
+            ActivatePaneLeft,
+            /// Moves focus to the split neighbouring the active one on the right.
+            ActivatePaneRight,
+            /// Moves focus to the split neighbouring the active one above.
+            ActivatePaneUp,
+            /// Moves focus to the split neighbouring the active one below.
+            ActivatePaneDown,
         ]
     );
 }
@@ -318,8 +339,9 @@ pub use app_actions::{
     SelectNext as SelectNextHighlight, SelectPrevious as SelectPreviousHighlight,
 };
 pub use pane_actions::{
-    CloseAllTabs, CloseFile, CloseOtherTabs, CloseTabsToTheLeft, CloseTabsToTheRight,
-    ToggleLineNumbers, ToggleOutline, ToggleSoftWrap,
+    ActivatePaneDown, ActivatePaneLeft, ActivatePaneRight, ActivatePaneUp, CloseAllTabs, CloseFile,
+    CloseOtherTabs, CloseTabsToTheLeft, CloseTabsToTheRight, SplitPaneDown, SplitPaneLeft,
+    SplitPaneRight, SplitPaneUp, ToggleLineNumbers, ToggleOutline, ToggleSoftWrap, ToggleZoom,
 };
 pub use project_panel_actions::{
     CollapseSelectedEntry, ExpandSelectedEntry, Open as OpenProjectEntry,
@@ -551,6 +573,27 @@ fn file_pane_bindings() -> Vec<KeyBinding> {
             viewer,
         ),
         KeyBinding::new(secondary("cmd-e", "ctrl-e"), UseSelectionForFind, viewer),
+        KeyBinding::new("shift-escape", ToggleZoom, viewer),
+        KeyBinding::new(
+            secondary("cmd-shift-k cmd-left", "ctrl-shift-k ctrl-left"),
+            ActivatePaneLeft,
+            viewer,
+        ),
+        KeyBinding::new(
+            secondary("cmd-shift-k cmd-right", "ctrl-shift-k ctrl-right"),
+            ActivatePaneRight,
+            viewer,
+        ),
+        KeyBinding::new(
+            secondary("cmd-shift-k cmd-up", "ctrl-shift-k ctrl-up"),
+            ActivatePaneUp,
+            viewer,
+        ),
+        KeyBinding::new(
+            secondary("cmd-shift-k cmd-down", "ctrl-shift-k ctrl-down"),
+            ActivatePaneDown,
+            viewer,
+        ),
         KeyBinding::new("enter", FindNext, Some(&field)),
         KeyBinding::new("shift-enter", FindPrevious, Some(&field)),
         KeyBinding::new("escape", menu::Cancel, Some(&field)),

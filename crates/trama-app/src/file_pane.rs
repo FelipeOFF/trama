@@ -1,25 +1,33 @@
-//! The file pane (#200): the column between the thread and the right-side drawer where files open
-//! in tabs, as the reference's `Pane`, with the tabs in the title bar's strip (image 7).
+//! The file pane (#200, #201): the column between the thread and the right-side drawer where files
+//! open in tabs, as the reference's `Pane`, with the tabs in the title bar's strip (image 7).
 //!
-//! A file opens in a tab, or activates the tab that already has it. The tab's menu closes as the
-//! reference's `build_tab_context_menu`; the splits of its first entries come with #201, as the
-//! zoom and split buttons right of the tabs. ⌘W closes the active tab while the focus is in the
-//! pane (the `FileViewer` context) and archives the thread outside it.
+//! The column is a tree of splits (`pane_layout`), as the reference's `FilePaneLayoutNode`: each
+//! leaf has its own tabs, its own strip and its own zoom and split buttons. A file opens in a tab
+//! of the active leaf, or activates the tab that already has it there. The tab's menu splits and
+//! closes as the reference's `build_tab_context_menu`; dragging a tab to the edge of a leaf splits
+//! it too. Taking the last tab out of a leaf closes the leaf; out of the last leaf, the pane hides.
+//! ⌘W closes the active tab while the focus is in the pane (the `FileViewer` context) and archives
+//! the thread outside it. The zoom hides the thread and keeps the splits.
 
+use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use gpui::{
-    Action as _, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Subscription,
-    WeakEntity, Window,
+    Action as _, App, Context, DragMoveEvent, Entity, EventEmitter, FocusHandle, Focusable,
+    MouseButton, Subscription, WeakEntity, Window,
 };
-use ui::{ContextMenu, Tooltip, prelude::*, right_click_menu};
+use ui::{ContextMenu, PopoverMenu, Tooltip, prelude::*, right_click_menu};
 
+use crate::file_pane_state::{StoredItem, StoredLayout, StoredNode};
 use crate::file_tab::{DisplayOptions, FileRef, FileTab, SizeLimits};
+use crate::pane_layout::{Axis, Direction, Node};
 use crate::style::{self, color};
 use crate::window::TITLE_BAR_HEIGHT;
 use crate::{
-    CloseAllTabs, CloseFile, CloseOtherTabs, CloseTabsToTheLeft, CloseTabsToTheRight,
-    ToggleRightSidebar,
+    ActivatePaneDown, ActivatePaneLeft, ActivatePaneRight, ActivatePaneUp, CloseAllTabs, CloseFile,
+    CloseOtherTabs, CloseTabsToTheLeft, CloseTabsToTheRight, SplitPaneDown, SplitPaneLeft,
+    SplitPaneRight, SplitPaneUp, ToggleRightSidebar, ToggleZoom,
 };
 
 /// The key context of the pane, as the reference's.
@@ -35,31 +43,118 @@ pub const CLOSE_OTHERS: &str = "Close Others";
 pub const CLOSE_LEFT: &str = "Close Left";
 pub const CLOSE_RIGHT: &str = "Close Right";
 pub const CLOSE_ALL: &str = "Close All";
+/// The buttons right of the tabs, as the reference's.
+pub const ZOOM_IN: &str = "Zoom In";
+pub const ZOOM_OUT: &str = "Zoom Out";
+pub const SPLIT_PANE: &str = "Split Pane";
+
+/// The share of a leaf's shorter side that counts as its edge for a tab dropped there.
+const DROP_EDGE: f32 = 0.25;
 
 /// What the pane tells the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FilePaneEvent {
     /// The last tab closed: the pane hides, and the focus goes back to the window.
     Emptied,
+    /// The tabs, the active ones, the splits or the zoom changed: what the thread keeps.
+    Changed,
 }
 
-/// The pane: its tabs, in order, and the active one.
-pub struct FilePane {
+/// A leaf of the splits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LeafId(u64);
+
+impl LeafId {
+    /// The number the leaf's selectors carry, as `file-pane-leaf-<id>`.
+    pub const fn id(self) -> u64 {
+        self.0
+    }
+}
+
+/// A leaf: its tabs, in order, and the active one.
+struct Leaf {
     tabs: Vec<Entity<FileTab>>,
     active: usize,
+    observers: Vec<Subscription>,
+    focus: FocusHandle,
+}
+
+impl Leaf {
+    fn new(cx: &App) -> Self {
+        Self {
+            tabs: Vec::new(),
+            active: 0,
+            observers: Vec::new(),
+            focus: cx.focus_handle(),
+        }
+    }
+
+    fn active_tab(&self) -> Option<&Entity<FileTab>> {
+        self.tabs.get(self.active)
+    }
+
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.active_tab()
+            .map_or_else(|| self.focus.clone(), |tab| tab.focus_handle(cx))
+    }
+}
+
+/// A tab being dragged: its leaf and its index there.
+#[derive(Debug, Clone)]
+pub struct DraggedTab {
+    leaf: LeafId,
+    index: usize,
+    title: SharedString,
+}
+
+impl Render for DraggedTab {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_3()
+            .py_1()
+            .bg(color(style::CONTENT_BACKGROUND))
+            .border_1()
+            .border_color(color(style::BORDER_VARIANT))
+            .child(Label::new(self.title.clone()).size(LabelSize::Small))
+    }
+}
+
+/// The handle between two children of a split, being dragged: the split's path in the tree and
+/// the child before the handle.
+#[derive(Debug, Clone)]
+pub struct DraggedPaneSplit {
+    path: Vec<usize>,
+    index: usize,
+}
+
+impl Render for DraggedPaneSplit {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        gpui::Empty
+    }
+}
+
+/// The pane: its splits, the leaves' tabs, the active leaf and the zoom.
+pub struct FilePane {
+    layout: Node<LeafId>,
+    leaves: HashMap<LeafId, Leaf>,
+    active: LeafId,
+    next_leaf: u64,
+    zoomed: bool,
+    /// Where a dragged tab would split the leaf under it, while it hovers an edge.
+    drop_target: Option<(LeafId, Direction)>,
     /// The instance's settings file, with the display options' defaults.
     settings: PathBuf,
     /// Whether the title bar ends with the drawer's toggle, when the drawer is hidden.
     drawer_toggle: bool,
     focus: FocusHandle,
-    observers: Vec<Subscription>,
 }
 
 impl std::fmt::Debug for FilePane {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("FilePane")
-            .field("tabs", &self.tabs.len())
+            .field("layout", &self.layout)
             .field("active", &self.active)
+            .field("zoomed", &self.zoomed)
             .finish_non_exhaustive()
     }
 }
@@ -68,52 +163,90 @@ impl EventEmitter<FilePaneEvent> for FilePane {}
 
 impl Focusable for FilePane {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.active_tab()
-            .map_or_else(|| self.focus.clone(), |tab| tab.focus_handle(cx))
+        self.leaves
+            .get(&self.active)
+            .map_or_else(|| self.focus.clone(), |leaf| leaf.focus_handle(cx))
     }
 }
 
 impl FilePane {
     pub fn new(settings: PathBuf, cx: &mut Context<Self>) -> Self {
+        let first = LeafId(0);
         Self {
-            tabs: Vec::new(),
-            active: 0,
+            layout: Node::Leaf(first),
+            leaves: HashMap::from([(first, Leaf::new(cx))]),
+            active: first,
+            next_leaf: 1,
+            zoomed: false,
+            drop_target: None,
             settings,
             drawer_toggle: false,
             focus: cx.focus_handle(),
-            observers: Vec::new(),
         }
     }
 
     /// Whether the pane has no tab, and so does not show.
-    pub const fn is_empty(&self) -> bool {
-        self.tabs.is_empty()
+    pub fn is_empty(&self) -> bool {
+        self.leaves.values().all(|leaf| leaf.tabs.is_empty())
     }
 
-    /// The index of the active tab.
+    /// The leaves, left to right and top to bottom.
+    pub fn leaves(&self) -> Vec<LeafId> {
+        self.layout.leaves()
+    }
+
+    /// The splits.
+    pub const fn layout(&self) -> &Node<LeafId> {
+        &self.layout
+    }
+
+    /// The active leaf, where files open and the actions go.
+    pub const fn active_leaf(&self) -> LeafId {
+        self.active
+    }
+
+    /// Whether the pane fills the window, with the thread hidden.
+    pub const fn is_zoomed(&self) -> bool {
+        self.zoomed
+    }
+
+    /// The index of the active tab of the active leaf.
     pub fn active_index(&self) -> Option<usize> {
-        (!self.tabs.is_empty()).then_some(self.active)
+        let leaf = self.leaves.get(&self.active)?;
+        (!leaf.tabs.is_empty()).then_some(leaf.active)
     }
 
-    /// The active tab.
+    /// The active tab of the active leaf.
     pub fn active_tab(&self) -> Option<&Entity<FileTab>> {
-        self.tabs.get(self.active)
+        self.leaves.get(&self.active)?.active_tab()
     }
 
-    /// The files of the tabs, in order.
+    /// The files of the active leaf's tabs, in order.
     pub fn files(&self, cx: &App) -> Vec<FileRef> {
-        self.tabs
-            .iter()
-            .map(|tab| tab.read(cx).file().clone())
-            .collect()
+        self.leaf_files(self.active, cx)
+    }
+
+    /// The files of the leaf's tabs, in order.
+    pub fn leaf_files(&self, leaf: LeafId, cx: &App) -> Vec<FileRef> {
+        self.leaves.get(&leaf).map_or_else(Vec::new, |leaf| {
+            leaf.tabs
+                .iter()
+                .map(|tab| tab.read(cx).file().clone())
+                .collect()
+        })
+    }
+
+    /// The active tab of the leaf.
+    pub fn leaf_active_tab(&self, leaf: LeafId) -> Option<&Entity<FileTab>> {
+        self.leaves.get(&leaf)?.active_tab()
     }
 
     pub(crate) const fn set_drawer_toggle(&mut self, shown: bool) {
         self.drawer_toggle = shown;
     }
 
-    /// Opens the file in a new tab, or activates the tab that has it, and goes to the row, counted
-    /// from zero. The tab takes the focus.
+    /// Opens the file in a new tab of the active leaf, or activates the tab there that has it,
+    /// and goes to the row, counted from zero. The tab takes the focus.
     pub fn open(
         &mut self,
         file: FileRef,
@@ -121,111 +254,228 @@ impl FilePane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(index) = self.index_of(&file, cx) {
+        let leaf = self.active;
+        if let Some(index) = self.index_of(leaf, &file, cx) {
             if let Some(row) = row {
-                self.tabs[index].update(cx, |tab, cx| tab.go_to_row(row, window, cx));
+                self.leaves[&leaf].tabs[index].update(cx, |tab, cx| tab.go_to_row(row, window, cx));
             }
-            self.activate(index, window, cx);
+            self.activate_in(leaf, index, window, cx);
             return;
         }
+        let tab = self.new_tab(file, row, window, cx);
+        self.push(leaf, tab, window, cx);
+    }
+
+    fn new_tab(
+        &self,
+        file: FileRef,
+        row: Option<u32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<FileTab> {
         let options = DisplayOptions::load(&self.settings);
         let limits = SizeLimits::load(&self.settings);
-        let tab = cx.new(|cx| FileTab::new(file, row, options, limits, window, cx));
-        self.push(tab, window, cx);
+        cx.new(|cx| FileTab::new(file, row, options, limits, window, cx))
     }
 
-    fn index_of(&self, file: &FileRef, cx: &App) -> Option<usize> {
-        self.tabs.iter().position(|tab| tab.read(cx).file() == file)
+    fn index_of(&self, leaf: LeafId, file: &FileRef, cx: &App) -> Option<usize> {
+        self.leaves
+            .get(&leaf)?
+            .tabs
+            .iter()
+            .position(|tab| tab.read(cx).file() == file)
     }
 
-    fn push(&mut self, tab: Entity<FileTab>, window: &mut Window, cx: &mut Context<Self>) {
-        self.observers
-            .push(cx.observe(&tab, |_, _, cx| cx.notify()));
-        self.tabs.push(tab);
-        self.activate(self.tabs.len() - 1, window, cx);
-    }
-
-    /// Activates the tab, with the focus in it. The Project panel's selection does not follow
-    /// (L153): only opening a file moves it.
-    pub fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self.tabs.get(index) else {
+    fn push(
+        &mut self,
+        leaf: LeafId,
+        tab: Entity<FileTab>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let observer = cx.observe(&tab, |_, _, cx| cx.notify());
+        let Some(entry) = self.leaves.get_mut(&leaf) else {
             return;
         };
-        self.active = index;
-        window.focus(&tab.focus_handle(cx), cx);
+        entry.observers.push(observer);
+        entry.tabs.push(tab);
+        let index = entry.tabs.len() - 1;
+        self.activate_in(leaf, index, window, cx);
+    }
+
+    /// Activates the tab of the active leaf, with the focus in it. The Project panel's selection
+    /// does not follow (L153): only opening a file moves it.
+    pub fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.activate_in(self.active, index, window, cx);
+    }
+
+    /// Activates the leaf and its tab, with the focus in it.
+    pub fn activate_in(
+        &mut self,
+        leaf: LeafId,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(entry) = self.leaves.get_mut(&leaf) else {
+            return;
+        };
+        let Some(tab) = entry.tabs.get(index) else {
+            return;
+        };
+        let focus = tab.focus_handle(cx);
+        entry.active = index;
+        self.active = leaf;
+        window.focus(&focus, cx);
+        cx.emit(FilePaneEvent::Changed);
         cx.notify();
     }
 
-    /// "Close": closes the tab; the one to its right becomes active, or the one to its left.
+    /// Makes the leaf the active one, as a click in it does, without moving the focus.
+    fn select_leaf(&mut self, leaf: LeafId, cx: &mut Context<Self>) {
+        if self.active != leaf && self.leaves.contains_key(&leaf) {
+            self.active = leaf;
+            cx.emit(FilePaneEvent::Changed);
+            cx.notify();
+        }
+    }
+
+    /// "Close": closes the tab of the active leaf; the one to its right becomes active, or the
+    /// one to its left.
     pub fn close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if index >= self.tabs.len() {
-            return;
-        }
-        let focused = self.contains_focus(window, cx);
-        self.tabs.remove(index);
-        drop(self.observers.remove(index));
-        if index < self.active || self.active >= self.tabs.len() {
-            self.active = self.active.saturating_sub(1);
-        }
-        self.closed(focused, window, cx);
+        self.close_in(self.active, index, window, cx);
     }
 
-    /// "Close Others": keeps only the tab.
+    /// "Close Others": keeps only the tab, in the active leaf.
     pub fn close_others(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if index >= self.tabs.len() {
-            return;
-        }
-        let focused = self.contains_focus(window, cx);
-        self.tabs = vec![self.tabs.remove(index)];
-        self.observers = vec![self.observers.remove(index)];
-        self.active = 0;
-        self.closed(focused, window, cx);
+        self.close_others_in(self.active, index, window, cx);
     }
 
-    /// "Close Left": closes the tabs left of the tab.
+    /// "Close Left": closes the tabs left of the tab, in the active leaf.
     pub fn close_left(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if index >= self.tabs.len() {
-            return;
-        }
-        let focused = self.contains_focus(window, cx);
-        self.tabs.drain(..index);
-        self.observers.drain(..index);
-        self.active = self.active.saturating_sub(index);
-        self.closed(focused, window, cx);
+        self.close_left_in(self.active, index, window, cx);
     }
 
-    /// "Close Right": closes the tabs right of the tab.
+    /// "Close Right": closes the tabs right of the tab, in the active leaf.
     pub fn close_right(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if index >= self.tabs.len() {
+        self.close_right_in(self.active, index, window, cx);
+    }
+
+    /// "Close All": closes the active leaf's tabs.
+    pub fn close_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_all_in(self.active, window, cx);
+    }
+
+    fn close_in(
+        &mut self,
+        leaf: LeafId,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit_tabs(leaf, index, window, cx, |entry| {
+            entry.tabs.remove(index);
+            drop(entry.observers.remove(index));
+            if index < entry.active || entry.active >= entry.tabs.len() {
+                entry.active = entry.active.saturating_sub(1);
+            }
+        });
+    }
+
+    fn close_others_in(
+        &mut self,
+        leaf: LeafId,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit_tabs(leaf, index, window, cx, |entry| {
+            entry.tabs = vec![entry.tabs.remove(index)];
+            entry.observers = vec![entry.observers.remove(index)];
+            entry.active = 0;
+        });
+    }
+
+    fn close_left_in(
+        &mut self,
+        leaf: LeafId,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit_tabs(leaf, index, window, cx, |entry| {
+            entry.tabs.drain(..index);
+            entry.observers.drain(..index);
+            entry.active = entry.active.saturating_sub(index);
+        });
+    }
+
+    fn close_right_in(
+        &mut self,
+        leaf: LeafId,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit_tabs(leaf, index, window, cx, |entry| {
+            entry.tabs.truncate(index + 1);
+            entry.observers.truncate(index + 1);
+            entry.active = entry.active.min(index);
+        });
+    }
+
+    fn close_all_in(&mut self, leaf: LeafId, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit_tabs(leaf, 0, window, cx, |entry| {
+            entry.tabs.clear();
+            entry.observers.clear();
+            entry.active = 0;
+        });
+    }
+
+    /// Changes the leaf's tabs, when it has the tab at the index (or is empty, for "Close All"),
+    /// and then closes the leaf if it has no tab left.
+    fn edit_tabs(
+        &mut self,
+        leaf: LeafId,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut Leaf),
+    ) {
+        let focused = self.focus.contains_focused(window, cx);
+        let Some(entry) = self.leaves.get_mut(&leaf) else {
+            return;
+        };
+        if index >= entry.tabs.len() && index > 0 {
             return;
         }
-        let focused = self.contains_focus(window, cx);
-        self.tabs.truncate(index + 1);
-        self.observers.truncate(index + 1);
-        self.active = self.active.min(index);
+        edit(entry);
+        if entry.tabs.is_empty() {
+            self.remove_leaf(leaf);
+        }
         self.closed(focused, window, cx);
     }
 
-    /// "Close All".
-    pub fn close_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let focused = self.contains_focus(window, cx);
-        self.tabs.clear();
-        self.observers.clear();
-        self.active = 0;
-        self.closed(focused, window, cx);
+    /// Takes the empty leaf out of the splits, unless it is the last one; the active leaf moves
+    /// to the first one when it was this.
+    fn remove_leaf(&mut self, leaf: LeafId) {
+        if self.layout.remove(leaf) {
+            self.leaves.remove(&leaf);
+            if self.active == leaf {
+                self.active = self.layout.leaves()[0];
+            }
+        }
     }
 
-    fn contains_focus(&self, window: &Window, cx: &App) -> bool {
-        self.focus.contains_focused(window, cx)
-    }
-
-    fn closed(&self, focused: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tabs.is_empty() {
+    fn closed(&mut self, focused: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_empty() {
+            self.zoomed = false;
             cx.emit(FilePaneEvent::Emptied);
         } else if focused {
             let focus = self.focus_handle(cx);
             window.focus(&focus, cx);
         }
+        cx.emit(FilePaneEvent::Changed);
         cx.notify();
     }
 
@@ -233,86 +483,281 @@ impl FilePane {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-        close: fn(&mut Self, usize, &mut Window, &mut Context<Self>),
+        close: fn(&mut Self, LeafId, usize, &mut Window, &mut Context<Self>),
     ) {
         if let Some(index) = self.active_index() {
-            close(self, index, window, cx);
+            close(self, self.active, index, window, cx);
         }
     }
 
-    fn render_tab(&self, index: usize, cx: &Context<Self>) -> impl IntoElement {
-        let tab = self.tabs[index].read(cx);
-        let title = tab.title();
-        let path = tab.file().path.display().to_string();
-        let active = index == self.active;
-        let pane = cx.entity().downgrade();
-        let selector = format!("file-tab-{path}");
-        let group = SharedString::from(format!("file-tab-{index}"));
-        right_click_menu(("file-tab-context-menu", index))
-            .trigger({
-                let pane = pane.clone();
-                move |_, _, _| {
-                    let close_pane = pane.clone();
-                    let close_selector = format!("close-tab-{path}");
-                    h_flex()
-                        .id(("file-tab", index))
-                        .debug_selector(move || selector)
-                        .group(group.clone())
-                        .h_full()
-                        .pl_3()
-                        .pr_1()
-                        .gap_1()
-                        .flex_none()
-                        .cursor_pointer()
-                        .border_r_1()
-                        .border_color(color(style::BORDER_VARIANT))
-                        .bg(color(if active {
-                            style::CONTENT_BACKGROUND
-                        } else {
-                            style::TITLE_BAR_BACKGROUND
-                        }))
-                        .child(Label::new(title).size(LabelSize::Small).color(if active {
-                            Color::Default
-                        } else {
-                            Color::Muted
-                        }))
-                        .when(active, |this| {
-                            this.child(
-                                div().debug_selector(move || format!("file-tab-{path}-active")),
-                            )
-                        })
-                        .child(
-                            div()
-                                .debug_selector(move || close_selector)
-                                .invisible()
-                                .group_hover(group, Styled::visible)
-                                .child(
-                                    IconButton::new(("close-tab", index), IconName::Close)
-                                        .icon_size(IconSize::XSmall)
-                                        .icon_color(Color::Muted)
-                                        .on_click(move |_, window, cx| {
-                                            cx.stop_propagation();
-                                            close_pane
-                                                .update(cx, |pane, cx| {
-                                                    pane.close(index, window, cx);
-                                                })
-                                                .ok();
-                                        }),
-                                ),
-                        )
-                        .on_click(move |_, window, cx| {
-                            pane.update(cx, |pane, cx| pane.activate(index, window, cx))
-                                .ok();
-                        })
-                }
-            })
-            .menu(move |window, cx| tab_context_menu(pane.clone(), index, window, cx))
+    /// "Split Left/Right/Up/Down": opens the active leaf's tab in a new leaf on that side, which
+    /// becomes the active one.
+    pub fn split(&mut self, direction: Direction, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.active_index() {
+            self.split_tab(self.active, index, direction, window, cx);
+        }
     }
 
-    fn render_title_bar(&self, cx: &Context<Self>) -> impl IntoElement {
-        let tabs = (0..self.tabs.len())
-            .map(|index| self.render_tab(index, cx).into_any_element())
+    /// Opens the leaf's tab in a new leaf on that side of it, which becomes the active one.
+    pub fn split_tab(
+        &mut self,
+        leaf: LeafId,
+        index: usize,
+        direction: Direction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self
+            .leaves
+            .get(&leaf)
+            .and_then(|entry| entry.tabs.get(index))
+        else {
+            return;
+        };
+        let (file, row) = {
+            let tab = tab.read(cx);
+            (tab.file().clone(), tab.caret_row(cx))
+        };
+        let new = self.add_leaf(leaf, direction, cx);
+        let tab = self.new_tab(file, row, window, cx);
+        self.push(new, tab, window, cx);
+    }
+
+    fn add_leaf(&mut self, beside: LeafId, direction: Direction, cx: &App) -> LeafId {
+        let new = LeafId(self.next_leaf);
+        self.next_leaf += 1;
+        self.leaves.insert(new, Leaf::new(cx));
+        self.layout.split(beside, new, direction);
+        new
+    }
+
+    /// Moves the tab to a new leaf on that side of the leaf it is dropped on; the leaf it left
+    /// closes when it has no tab left.
+    fn drop_tab(
+        &mut self,
+        dragged: &DraggedTab,
+        target: LeafId,
+        direction: Direction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(source) = self.leaves.get_mut(&dragged.leaf) else {
+            return;
+        };
+        if dragged.index >= source.tabs.len() || dragged.leaf == target && source.tabs.len() == 1 {
+            return;
+        }
+        let tab = source.tabs.remove(dragged.index);
+        drop(source.observers.remove(dragged.index));
+        if dragged.index < source.active || source.active >= source.tabs.len() {
+            source.active = source.active.saturating_sub(1);
+        }
+        if source.tabs.is_empty() {
+            self.remove_leaf(dragged.leaf);
+        }
+        let new = self.add_leaf(target, direction, cx);
+        self.push(new, tab, window, cx);
+    }
+
+    /// "Activate Pane Left/Right/Up/Down": moves the focus to the leaf next to the active one.
+    pub fn activate_pane(
+        &mut self,
+        direction: Direction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(leaf) = self.layout.neighbor(self.active, direction)
+            && let Some(index) = self.leaves.get(&leaf).map(|entry| entry.active)
+        {
+            self.activate_in(leaf, index, window, cx);
+        }
+    }
+
+    /// "Zoom In" / "Zoom Out": the pane fills the window, with the thread hidden, or goes back.
+    pub fn toggle_zoom(&mut self, cx: &mut Context<Self>) {
+        if self.is_empty() {
+            return;
+        }
+        self.zoomed = !self.zoomed;
+        cx.emit(FilePaneEvent::Changed);
+        cx.notify();
+    }
+
+    /// What the thread keeps of the pane: the leaves' files, their active tabs, the splits with
+    /// their shares, the active leaf and the zoom.
+    pub fn stored(&self, cx: &App) -> StoredLayout {
+        let leaves = self.layout.leaves();
+        StoredLayout {
+            root: self.stored_node(&self.layout, cx),
+            active: leaves
+                .iter()
+                .position(|leaf| *leaf == self.active)
+                .unwrap_or(0),
+            zoomed: self.zoomed,
+        }
+    }
+
+    fn stored_node(&self, node: &Node<LeafId>, cx: &App) -> StoredNode {
+        match node {
+            Node::Leaf(leaf) => {
+                let entry = &self.leaves[leaf];
+                StoredNode::Leaf {
+                    items: entry
+                        .tabs
+                        .iter()
+                        .map(|tab| StoredItem::from(tab.read(cx).file()))
+                        .collect(),
+                    active: entry.active,
+                }
+            }
+            Node::Split { axis, children } => StoredNode::Split {
+                axis: (*axis).into(),
+                children: children
+                    .iter()
+                    .map(|(child, share)| (self.stored_node(child, cx), *share).into())
+                    .collect(),
+            },
+        }
+    }
+
+    /// Opens again what the thread kept: each leaf's files, in tabs that read them, a gone file
+    /// showing as unavailable.
+    pub fn restore(&mut self, stored: &StoredLayout, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(node) = stored.root.sanitized() else {
+            return;
+        };
+        self.leaves.clear();
+        self.layout = self.restored_node(&node, window, cx);
+        let leaves = self.layout.leaves();
+        self.active = leaves.get(stored.active).copied().unwrap_or(leaves[0]);
+        self.zoomed = stored.zoomed;
+        cx.notify();
+    }
+
+    fn restored_node(
+        &mut self,
+        node: &StoredNode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Node<LeafId> {
+        match node {
+            StoredNode::Leaf { items, active } => {
+                let id = LeafId(self.next_leaf);
+                self.next_leaf += 1;
+                let mut leaf = Leaf::new(cx);
+                for item in items {
+                    let tab = self.new_tab(item.file(), None, window, cx);
+                    leaf.observers
+                        .push(cx.observe(&tab, |_, _, cx| cx.notify()));
+                    leaf.tabs.push(tab);
+                }
+                leaf.active = (*active).min(leaf.tabs.len().saturating_sub(1));
+                self.leaves.insert(id, leaf);
+                Node::Leaf(id)
+            }
+            StoredNode::Split { axis, children } => Node::Split {
+                axis: (*axis).into(),
+                children: children
+                    .iter()
+                    .map(|child| (self.restored_node(&child.node, window, cx), child.share))
+                    .collect(),
+            },
+        }
+    }
+
+    fn render_tab(&self, leaf: LeafId, index: usize, cx: &Context<Self>) -> impl IntoElement {
+        let entry = &self.leaves[&leaf];
+        let tab = entry.tabs[index].read(cx);
+        let title: SharedString = tab.title().into();
+        let path = tab.file().path.display().to_string();
+        let active = index == entry.active;
+        let focused = active && leaf == self.active;
+        let pane = cx.entity().downgrade();
+        let selector = format!("file-tab-{path}");
+        let group = SharedString::from(format!("file-tab-{}-{index}", leaf.0));
+        let dragged = DraggedTab {
+            leaf,
+            index,
+            title: title.clone(),
+        };
+        right_click_menu(SharedString::from(format!(
+            "file-tab-context-menu-{}-{index}",
+            leaf.0
+        )))
+        .trigger({
+            let pane = pane.clone();
+            move |_, _, _| {
+                let close_pane = pane.clone();
+                let close_selector = format!("close-tab-{path}");
+                h_flex()
+                    .id(SharedString::from(format!("file-tab-{}-{index}", leaf.0)))
+                    .debug_selector(move || selector)
+                    .group(group.clone())
+                    .h_full()
+                    .pl_3()
+                    .pr_1()
+                    .gap_1()
+                    .flex_none()
+                    .cursor_pointer()
+                    .border_r_1()
+                    .border_color(color(style::BORDER_VARIANT))
+                    .bg(color(if active {
+                        style::CONTENT_BACKGROUND
+                    } else {
+                        style::TITLE_BAR_BACKGROUND
+                    }))
+                    .child(Label::new(title).size(LabelSize::Small).color(if active {
+                        Color::Default
+                    } else {
+                        Color::Muted
+                    }))
+                    .when(focused, |this| {
+                        this.child(div().debug_selector(move || format!("file-tab-{path}-active")))
+                    })
+                    .child(
+                        div()
+                            .debug_selector(move || close_selector)
+                            .invisible()
+                            .group_hover(group, Styled::visible)
+                            .child(
+                                IconButton::new(("close-tab", index), IconName::Close)
+                                    .icon_size(IconSize::XSmall)
+                                    .icon_color(Color::Muted)
+                                    .on_click(move |_, window, cx| {
+                                        cx.stop_propagation();
+                                        close_pane
+                                            .update(cx, |pane, cx| {
+                                                pane.close_in(leaf, index, window, cx);
+                                            })
+                                            .ok();
+                                    }),
+                            ),
+                    )
+                    .on_drag(dragged.clone(), |dragged, _, _, cx| {
+                        cx.stop_propagation();
+                        cx.new(|_| dragged.clone())
+                    })
+                    .on_click(move |_, window, cx| {
+                        pane.update(cx, |pane, cx| pane.activate_in(leaf, index, window, cx))
+                            .ok();
+                    })
+            }
+        })
+        .menu(move |window, cx| tab_context_menu(pane.clone(), leaf, index, window, cx))
+    }
+
+    fn render_title_bar(
+        &self,
+        leaf: LeafId,
+        top_right: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let count = self.leaves[&leaf].tabs.len();
+        let tabs = (0..count)
+            .map(|index| self.render_tab(leaf, index, cx).into_any_element())
             .collect::<Vec<_>>();
+        let pane = cx.entity().downgrade();
+        let zoom_tooltip = if self.zoomed { ZOOM_OUT } else { ZOOM_IN };
         h_flex()
             .h(px(TITLE_BAR_HEIGHT))
             .flex_none()
@@ -321,7 +766,7 @@ impl FilePane {
             .border_color(color(style::BORDER_VARIANT))
             .child(
                 h_flex()
-                    .id("file-tabs")
+                    .id(("file-tabs", leaf.0))
                     .debug_selector(|| "file-tabs".to_owned())
                     .h_full()
                     .flex_1()
@@ -337,26 +782,51 @@ impl FilePane {
                     .gap_1()
                     .border_l_1()
                     .border_color(color(style::BORDER_VARIANT))
-                    // The zoom and the splits come with #201.
                     .child(
-                        div().debug_selector(|| "file-zoom".to_owned()).child(
-                            IconButton::new("file-zoom", IconName::Maximize)
+                        div()
+                            .debug_selector(move || format!("file-zoom-{}", leaf.0))
+                            .child(
+                                IconButton::new(
+                                    ("file-zoom", leaf.0),
+                                    if self.zoomed {
+                                        IconName::Minimize
+                                    } else {
+                                        IconName::Maximize
+                                    },
+                                )
                                 .icon_size(IconSize::Small)
                                 .icon_color(Color::Muted)
-                                .disabled(true)
-                                .tooltip(Tooltip::text("Zoom In")),
-                        ),
+                                .tooltip(Tooltip::text(zoom_tooltip))
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.select_leaf(leaf, cx);
+                                        this.toggle_zoom(cx);
+                                    },
+                                )),
+                            ),
                     )
                     .child(
-                        div().debug_selector(|| "split-pane-menu".to_owned()).child(
-                            IconButton::new("split-pane-menu", IconName::Split)
-                                .icon_size(IconSize::Small)
-                                .icon_color(Color::Muted)
-                                .disabled(true)
-                                .tooltip(Tooltip::text("Split Pane")),
-                        ),
+                        div()
+                            .debug_selector(move || format!("split-pane-menu-{}", leaf.0))
+                            .child(
+                                PopoverMenu::new(("split-pane-menu", leaf.0))
+                                    .anchor(gpui::Anchor::TopRight)
+                                    .attach(gpui::Anchor::BottomRight)
+                                    .menu(move |window, cx| {
+                                        Some(split_pane_menu(pane.clone(), leaf, window, cx))
+                                    })
+                                    .trigger_with_tooltip(
+                                        IconButton::new(
+                                            ("split-pane-menu", leaf.0),
+                                            IconName::Split,
+                                        )
+                                        .icon_size(IconSize::Small)
+                                        .icon_color(Color::Muted),
+                                        Tooltip::text(SPLIT_PANE),
+                                    ),
+                            ),
                     )
-                    .when(self.drawer_toggle, |this| {
+                    .when(top_right && self.drawer_toggle, |this| {
                         this.child(
                             div()
                                 .debug_selector(|| "toggle-right-sidebar".to_owned())
@@ -381,49 +851,279 @@ impl FilePane {
                     }),
             )
     }
+
+    fn render_leaf(&self, leaf: LeafId, top_right: bool, cx: &Context<Self>) -> AnyElement {
+        let entry = &self.leaves[&leaf];
+        let drop_target = self
+            .drop_target
+            .filter(|(target, _)| *target == leaf)
+            .map(|(_, direction)| direction);
+        v_flex()
+            .id(("file-pane-leaf", leaf.0))
+            .debug_selector(move || format!("file-pane-leaf-{}", leaf.0))
+            .size_full()
+            .track_focus(&entry.focus)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| this.select_leaf(leaf, cx)),
+            )
+            .child(self.render_title_bar(leaf, top_right, cx))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .children(entry.active_tab().cloned())
+                    .on_drag_move(cx.listener(
+                        move |this, event: &DragMoveEvent<DraggedTab>, _, cx| {
+                            let direction = drop_direction(event);
+                            let target = direction.map(|direction| (leaf, direction));
+                            if this.drop_target.filter(|(at, _)| *at == leaf) != target
+                                && (target.is_some()
+                                    || this.drop_target.is_some_and(|(at, _)| at == leaf))
+                            {
+                                this.drop_target = target;
+                                cx.notify();
+                            }
+                        },
+                    ))
+                    .on_drop(cx.listener(move |this, dragged: &DraggedTab, window, cx| {
+                        let target = this.drop_target.take();
+                        if let Some((at, direction)) = target
+                            && at == leaf
+                        {
+                            this.drop_tab(dragged, leaf, direction, window, cx);
+                        }
+                        cx.notify();
+                    }))
+                    .children(drop_target.map(|direction| {
+                        drop_overlay(leaf, direction, cx.theme().colors().drop_target_background)
+                    })),
+            )
+            .into_any_element()
+    }
+
+    fn render_node(
+        &self,
+        node: &Node<LeafId>,
+        path: &mut Vec<usize>,
+        top_right: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        match node {
+            Node::Leaf(leaf) => self.render_leaf(*leaf, top_right, cx),
+            Node::Split { axis, children } => {
+                let axis = *axis;
+                let last = children.len() - 1;
+                let mut elements = Vec::with_capacity(children.len() * 2);
+                for (index, (child, share)) in children.iter().enumerate() {
+                    path.push(index);
+                    let child_top_right = top_right
+                        && (axis == Axis::Vertical && index == 0
+                            || axis == Axis::Horizontal && index == last);
+                    let element = self.render_node(child, path, child_top_right, cx);
+                    path.pop();
+                    elements.push(
+                        div()
+                            .flex_basis(px(0.))
+                            .flex_grow(*share)
+                            .flex_shrink_0()
+                            .min_w_0()
+                            .min_h_0()
+                            .overflow_hidden()
+                            .child(element)
+                            .into_any_element(),
+                    );
+                    if index < last {
+                        elements.push(split_handle(axis, path.clone(), index).into_any_element());
+                    }
+                }
+                let split_path = path.clone();
+                let container = match axis {
+                    Axis::Horizontal => h_flex(),
+                    Axis::Vertical => v_flex(),
+                };
+                container
+                    .size_full()
+                    .on_drag_move(cx.listener(
+                        move |this, event: &DragMoveEvent<DraggedPaneSplit>, _, cx| {
+                            let dragged = event.drag(cx);
+                            if dragged.path != split_path {
+                                return;
+                            }
+                            let (index, bounds) = (dragged.index, event.bounds);
+                            let at = match axis {
+                                Axis::Horizontal => {
+                                    (event.event.position.x - bounds.left()) / bounds.size.width
+                                }
+                                Axis::Vertical => {
+                                    (event.event.position.y - bounds.top()) / bounds.size.height
+                                }
+                            };
+                            this.layout.resize(&split_path, index, at);
+                            cx.notify();
+                        },
+                    ))
+                    .children(elements)
+                    .into_any_element()
+            }
+        }
+    }
 }
 
-/// The tab's menu, as the reference's `build_tab_context_menu`. The splits come with #201.
+/// The handle between two children of a split, which resizes them.
+fn split_handle(axis: Axis, path: Vec<usize>, index: usize) -> impl IntoElement {
+    let mut id = String::from("file-pane-split-handle-");
+    for step in &path {
+        let _ = write!(id, "{step}-");
+    }
+    let _ = write!(id, "{index}");
+    let selector = id.clone();
+    div()
+        .id(SharedString::from(id))
+        .debug_selector(move || selector)
+        .flex_none()
+        .bg(color(style::BORDER_VARIANT))
+        .map(|this| match axis {
+            Axis::Horizontal => this.w(px(1.)).h_full().cursor_col_resize(),
+            Axis::Vertical => this.h(px(1.)).w_full().cursor_row_resize(),
+        })
+        .child(div().absolute().map(|this| match axis {
+            Axis::Horizontal => this.w(px(6.)).h_full().left(px(-3.)),
+            Axis::Vertical => this.h(px(6.)).w_full().top(px(-3.)),
+        }))
+        .relative()
+        .on_drag(DraggedPaneSplit { path, index }, |dragged, _, _, cx| {
+            cx.stop_propagation();
+            cx.new(|_| dragged.clone())
+        })
+}
+
+/// The side of a leaf a dragged tab would split it at: an edge, within `DROP_EDGE` of the leaf's
+/// shorter side.
+fn drop_direction(event: &DragMoveEvent<DraggedTab>) -> Option<Direction> {
+    let bounds = event.bounds;
+    if !bounds.contains(&event.event.position) {
+        return None;
+    }
+    let edge = bounds.size.width.min(bounds.size.height) * DROP_EDGE;
+    let x = event.event.position.x - bounds.left();
+    let y = event.event.position.y - bounds.top();
+    let distances = [
+        (x, Direction::Left),
+        (bounds.size.width - x, Direction::Right),
+        (y, Direction::Up),
+        (bounds.size.height - y, Direction::Down),
+    ];
+    distances
+        .into_iter()
+        .filter(|(distance, _)| *distance < edge)
+        .min_by(|a, b| f32::from(a.0).total_cmp(&f32::from(b.0)))
+        .map(|(_, direction)| direction)
+}
+
+/// The half of the leaf a dropped tab would take.
+fn drop_overlay(leaf: LeafId, direction: Direction, background: gpui::Hsla) -> impl IntoElement {
+    div()
+        .debug_selector(move || format!("file-pane-drop-{}", leaf.0))
+        .absolute()
+        .bg(background)
+        .map(|this| match direction {
+            Direction::Left => this.top_0().left_0().h_full().w_1_2(),
+            Direction::Right => this.top_0().right_0().h_full().w_1_2(),
+            Direction::Up => this.top_0().left_0().w_full().h_1_2(),
+            Direction::Down => this.bottom_0().left_0().w_full().h_1_2(),
+        })
+}
+
+/// The four splits, each with its action.
+fn split_entries(
+    menu: ContextMenu,
+    pane: &WeakEntity<FilePane>,
+    leaf: LeafId,
+    index: Option<usize>,
+) -> ContextMenu {
+    let entry = |label: &'static str, action: Box<dyn gpui::Action>, direction: Direction| {
+        let pane = pane.clone();
+        ui::ContextMenuEntry::new(label)
+            .action(action)
+            .handler(move |window, cx| {
+                pane.update(cx, |pane, cx| {
+                    let index = index.or_else(|| pane.leaves.get(&leaf).map(|entry| entry.active));
+                    if let Some(index) = index {
+                        pane.split_tab(leaf, index, direction, window, cx);
+                    }
+                })
+                .ok();
+            })
+    };
+    menu.item(entry(SPLIT_LEFT, Box::new(SplitPaneLeft), Direction::Left))
+        .item(entry(
+            SPLIT_RIGHT,
+            Box::new(SplitPaneRight),
+            Direction::Right,
+        ))
+        .item(entry(SPLIT_UP, Box::new(SplitPaneUp), Direction::Up))
+        .item(entry(SPLIT_DOWN, Box::new(SplitPaneDown), Direction::Down))
+}
+
+/// The "Split Pane" button's menu, as the reference's `build_split_pane_menu`: the leaf's active
+/// tab opens in the new split.
+pub fn split_pane_menu(
+    pane: WeakEntity<FilePane>,
+    leaf: LeafId,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<ContextMenu> {
+    ContextMenu::build(window, cx, move |menu, _, _| {
+        split_entries(menu, &pane, leaf, None)
+    })
+}
+
+/// The tab's menu, as the reference's `build_tab_context_menu`.
 pub fn tab_context_menu(
     pane: WeakEntity<FilePane>,
+    leaf: LeafId,
     index: usize,
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<ContextMenu> {
     ContextMenu::build(window, cx, move |menu, _, _| {
-        let entry =
-            |label: &'static str,
-             action: Box<dyn gpui::Action>,
-             close: fn(&mut FilePane, usize, &mut Window, &mut Context<FilePane>)| {
-                let pane = pane.clone();
-                ui::ContextMenuEntry::new(label)
-                    .action(action)
-                    .handler(move |window, cx| {
-                        pane.update(cx, |pane, cx| close(pane, index, window, cx))
-                            .ok();
-                    })
-            };
+        let entry = |label: &'static str,
+                     action: Box<dyn gpui::Action>,
+                     close: fn(
+            &mut FilePane,
+            LeafId,
+            usize,
+            &mut Window,
+            &mut Context<FilePane>,
+        )| {
+            let pane = pane.clone();
+            ui::ContextMenuEntry::new(label)
+                .action(action)
+                .handler(move |window, cx| {
+                    pane.update(cx, |pane, cx| close(pane, leaf, index, window, cx))
+                        .ok();
+                })
+        };
         let close_all = pane.clone();
-        menu.item(ui::ContextMenuEntry::new(SPLIT_LEFT).disabled(true))
-            .item(ui::ContextMenuEntry::new(SPLIT_RIGHT).disabled(true))
-            .item(ui::ContextMenuEntry::new(SPLIT_UP).disabled(true))
-            .item(ui::ContextMenuEntry::new(SPLIT_DOWN).disabled(true))
+        split_entries(menu, &pane, leaf, Some(index))
             .separator()
-            .item(entry(CLOSE, Box::new(CloseFile), FilePane::close))
+            .item(entry(CLOSE, Box::new(CloseFile), FilePane::close_in))
             .item(entry(
                 CLOSE_OTHERS,
                 Box::new(CloseOtherTabs),
-                FilePane::close_others,
+                FilePane::close_others_in,
             ))
             .item(entry(
                 CLOSE_LEFT,
                 Box::new(CloseTabsToTheLeft),
-                FilePane::close_left,
+                FilePane::close_left_in,
             ))
             .item(entry(
                 CLOSE_RIGHT,
                 Box::new(CloseTabsToTheRight),
-                FilePane::close_right,
+                FilePane::close_right_in,
             ))
             .separator()
             .item(
@@ -431,40 +1131,80 @@ pub fn tab_context_menu(
                     .action(Box::new(CloseAllTabs))
                     .handler(move |window, cx| {
                         close_all
-                            .update(cx, |pane, cx| pane.close_all(window, cx))
+                            .update(cx, |pane, cx| pane.close_all_in(leaf, window, cx))
                             .ok();
                     }),
             )
     })
 }
 
+impl FilePane {
+    fn on_actions(div: gpui::Stateful<gpui::Div>, cx: &Context<Self>) -> gpui::Stateful<gpui::Div> {
+        div.on_action(cx.listener(|this, _: &CloseFile, window, cx| {
+            this.with_active(window, cx, Self::close_in);
+        }))
+        .on_action(cx.listener(|this, _: &CloseOtherTabs, window, cx| {
+            this.with_active(window, cx, Self::close_others_in);
+        }))
+        .on_action(cx.listener(|this, _: &CloseTabsToTheLeft, window, cx| {
+            this.with_active(window, cx, Self::close_left_in);
+        }))
+        .on_action(cx.listener(|this, _: &CloseTabsToTheRight, window, cx| {
+            this.with_active(window, cx, Self::close_right_in);
+        }))
+        .on_action(cx.listener(|this, _: &CloseAllTabs, window, cx| {
+            this.close_all(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &SplitPaneLeft, window, cx| {
+            this.split(Direction::Left, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &SplitPaneRight, window, cx| {
+            this.split(Direction::Right, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &SplitPaneUp, window, cx| {
+            this.split(Direction::Up, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &SplitPaneDown, window, cx| {
+            this.split(Direction::Down, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &ActivatePaneLeft, window, cx| {
+            this.activate_pane(Direction::Left, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &ActivatePaneRight, window, cx| {
+            this.activate_pane(Direction::Right, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &ActivatePaneUp, window, cx| {
+            this.activate_pane(Direction::Up, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &ActivatePaneDown, window, cx| {
+            this.activate_pane(Direction::Down, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &ToggleZoom, _, cx| this.toggle_zoom(cx)))
+    }
+}
+
 impl Render for FilePane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
+        let layout = self.layout.clone();
+        let body = self.render_node(&layout, &mut Vec::new(), true, cx);
+        let root = div()
+            .id("file-pane")
             .debug_selector(|| "file-pane".to_owned())
             .key_context(FILE_VIEWER_CONTEXT)
-            .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &CloseFile, window, cx| {
-                this.with_active(window, cx, Self::close);
+            .track_focus(&self.focus);
+        Self::on_actions(root, cx)
+            .on_drop(cx.listener(|_, _: &DraggedPaneSplit, _, cx| {
+                cx.emit(FilePaneEvent::Changed);
+                cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &CloseOtherTabs, window, cx| {
-                this.with_active(window, cx, Self::close_others);
-            }))
-            .on_action(cx.listener(|this, _: &CloseTabsToTheLeft, window, cx| {
-                this.with_active(window, cx, Self::close_left);
-            }))
-            .on_action(cx.listener(|this, _: &CloseTabsToTheRight, window, cx| {
-                this.with_active(window, cx, Self::close_right);
-            }))
-            .on_action(cx.listener(|this, _: &CloseAllTabs, window, cx| {
-                this.close_all(window, cx);
+            .on_drop(cx.listener(|this, _: &DraggedTab, _, cx| {
+                this.drop_target = None;
+                cx.notify();
             }))
             .size_full()
+            .flex()
+            .flex_col()
             .bg(color(style::CONTENT_BACKGROUND))
-            .child(self.render_title_bar(cx))
-            .children(
-                self.active_tab()
-                    .map(|tab| div().flex_1().min_h_0().child(tab.clone())),
-            )
+            .child(body)
     }
 }

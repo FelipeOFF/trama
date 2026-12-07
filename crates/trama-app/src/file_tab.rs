@@ -152,6 +152,14 @@ impl FileRef {
             FileCheckout::Unattached(_) => None,
         }
     }
+
+    /// The checkout a link named that the thread does not have.
+    pub fn unattached_checkout(&self) -> Option<&str> {
+        match &self.checkout {
+            FileCheckout::Local(_) => None,
+            FileCheckout::Unattached(checkout) => Some(checkout),
+        }
+    }
 }
 
 /// How the file tabs show text, by default: the settings `file_pane.line_numbers` and

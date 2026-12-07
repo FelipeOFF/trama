@@ -154,6 +154,7 @@ mod error;
 mod external_edits;
 mod external_redaction;
 mod file_index;
+mod file_pane_states;
 mod fork;
 mod gemini;
 mod git;

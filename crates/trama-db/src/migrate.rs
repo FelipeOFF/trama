@@ -336,6 +336,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "imported_read_only",
         sql: include_str!("../migrations/0063_imported_read_only.sql"),
     },
+    Migration {
+        version: 64,
+        name: "file_pane_states",
+        sql: include_str!("../migrations/0064_file_pane_states.sql"),
+    },
 ];
 
 /// A versão de schema mais nova que este binário conhece.

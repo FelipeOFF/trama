@@ -2414,7 +2414,7 @@ async fn read_watch(mut watch: Watch, forward: mpsc::UnboundedSender<Forward>) {
 }
 
 /// The result of runtime work started from GPUI, with the task's failure as an error too.
-fn flatten<T>(
+pub(crate) fn flatten<T>(
     result: Result<Result<T, RuntimeError>, tokio::task::JoinError>,
 ) -> Result<T, String> {
     match result {

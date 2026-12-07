@@ -28,7 +28,7 @@ use ui::ContextMenu;
 
 use crate::common::{Env, answer, bounds, character, document, open_thread, shows, until};
 
-fn modifier(key: &str) -> String {
+pub fn modifier(key: &str) -> String {
     if cfg!(target_os = "macos") {
         format!("cmd-{key}")
     } else {
@@ -36,23 +36,23 @@ fn modifier(key: &str) -> String {
     }
 }
 
-fn click(cx: &mut VisualTestContext, selector: &str) {
+pub fn click(cx: &mut VisualTestContext, selector: &str) {
     let at = bounds(cx, selector.to_owned()).center();
     cx.simulate_click(at, Modifiers::none());
 }
 
-fn write(root: &Path, path: &str, text: &str) {
+pub fn write(root: &Path, path: &str, text: &str) {
     let path = root.join(path);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, text).unwrap();
 }
 
-fn pane(window: &Entity<TramaWindow>, cx: &VisualTestContext) -> Option<Entity<FilePane>> {
+pub fn pane(window: &Entity<TramaWindow>, cx: &VisualTestContext) -> Option<Entity<FilePane>> {
     window.read_with(cx, |window, _| window.file_pane().cloned())
 }
 
 /// The paths of the tabs, in order.
-fn tabs(window: &Entity<TramaWindow>, cx: &VisualTestContext) -> Vec<PathBuf> {
+pub fn tabs(window: &Entity<TramaWindow>, cx: &VisualTestContext) -> Vec<PathBuf> {
     pane(window, cx).map_or_else(Vec::new, |pane| {
         pane.read_with(cx, |pane, cx| {
             pane.files(cx).into_iter().map(|file| file.path).collect()
@@ -60,11 +60,11 @@ fn tabs(window: &Entity<TramaWindow>, cx: &VisualTestContext) -> Vec<PathBuf> {
     })
 }
 
-fn active(window: &Entity<TramaWindow>, cx: &VisualTestContext) -> Option<Entity<FileTab>> {
+pub fn active(window: &Entity<TramaWindow>, cx: &VisualTestContext) -> Option<Entity<FileTab>> {
     pane(window, cx).and_then(|pane| pane.read_with(cx, |pane, _| pane.active_tab().cloned()))
 }
 
-fn active_path(window: &Entity<TramaWindow>, cx: &VisualTestContext) -> Option<PathBuf> {
+pub fn active_path(window: &Entity<TramaWindow>, cx: &VisualTestContext) -> Option<PathBuf> {
     active(window, cx).map(|tab| tab.read_with(cx, |tab, _| tab.file().path.clone()))
 }
 
@@ -72,7 +72,7 @@ fn tab_text(window: &Entity<TramaWindow>, cx: &VisualTestContext) -> Option<Stri
     active(window, cx).and_then(|tab| tab.read_with(cx, FileTab::text))
 }
 
-fn tab_message(window: &Entity<TramaWindow>, cx: &VisualTestContext) -> Option<String> {
+pub fn tab_message(window: &Entity<TramaWindow>, cx: &VisualTestContext) -> Option<String> {
     active(window, cx).and_then(|tab| tab.read_with(cx, |tab, _| tab.message().map(str::to_owned)))
 }
 
@@ -91,7 +91,7 @@ fn tree_selection(window: &Entity<TramaWindow>, cx: &VisualTestContext) -> Optio
 }
 
 /// Opens the thread and its Project panel, with the tree read.
-fn open_tree<'a>(
+pub fn open_tree<'a>(
     env: &Env,
     cx: &'a mut TestAppContext,
 ) -> (Entity<TramaWindow>, &'a mut VisualTestContext) {
@@ -109,7 +109,7 @@ fn open_tree<'a>(
 }
 
 /// Clicks the file in the tree and waits for its tab to be read.
-fn open_in_tree(window: &Entity<TramaWindow>, cx: &mut VisualTestContext, path: &str) {
+pub fn open_in_tree(window: &Entity<TramaWindow>, cx: &mut VisualTestContext, path: &str) {
     click(cx, &format!("project-entry-{path}"));
     until(cx, |cx| {
         active_path(window, cx).as_deref() == Some(Path::new(path))
@@ -557,7 +557,7 @@ fn code_is_colored_and_its_outline_goes_to_a_symbol(cx: &mut TestAppContext) {
     let pane = pane(&window, cx).unwrap();
     assert!(
         pane.read_with(cx, |pane, _| format!("{pane:?}"))
-            .contains("tabs: 1")
+            .contains("layout: Leaf(")
     );
 
     // The revision selector has only "Latest" until #205.
@@ -730,9 +730,14 @@ fn tab_menu(
     index: usize,
     cx: &mut VisualTestContext,
 ) -> Entity<ContextMenu> {
-    let pane = pane(window, cx).unwrap().downgrade();
-    cx.update(|window, cx| tab_context_menu(pane, index, window, cx))
+    let pane = pane(window, cx).unwrap();
+    let leaf = pane.read_with(cx, |pane, _| pane.active_leaf());
+    let pane = pane.downgrade();
+    cx.update(|window, cx| tab_context_menu(pane, leaf, index, window, cx))
 }
+
+/// The tab menu's "Close", after the four splits.
+const CLOSE_ENTRY: usize = 4;
 
 #[gpui::test]
 fn the_tab_menu_acts_on_the_tab_clicked(cx: &mut TestAppContext) {
@@ -750,26 +755,26 @@ fn the_tab_menu_acts_on_the_tab_clicked(cx: &mut TestAppContext) {
             .map(|path| path.display().to_string())
             .collect::<Vec<_>>()
     };
-    // The splits come with #201: the enabled entries are Close, Close Others, Close Left, Close
-    // Right and Close All. Each acts on the tab of the menu, not on the active one.
+    // After Split Left, Right, Up and Down: Close, Close Others, Close Left, Close Right and Close
+    // All. Each acts on the tab of the menu, not on the active one.
     let menu = tab_menu(&window, 1, cx);
-    choose(&menu, 0, cx);
+    choose(&menu, CLOSE_ENTRY, cx);
     until(cx, |cx| names(cx) == ["a.txt", "c.txt", "d.txt"]);
     assert_eq!(active_path(&window, cx), Some(PathBuf::from("d.txt")));
 
     let menu = tab_menu(&window, 1, cx);
-    choose(&menu, 2, cx);
+    choose(&menu, CLOSE_ENTRY + 2, cx);
     until(cx, |cx| names(cx) == ["c.txt", "d.txt"]);
     let menu = tab_menu(&window, 0, cx);
-    choose(&menu, 3, cx);
+    choose(&menu, CLOSE_ENTRY + 3, cx);
     until(cx, |cx| names(cx) == ["c.txt"]);
     open_in_tree(&window, cx, "a.txt");
     open_in_tree(&window, cx, "b.txt");
     let menu = tab_menu(&window, 1, cx);
-    choose(&menu, 1, cx);
+    choose(&menu, CLOSE_ENTRY + 1, cx);
     until(cx, |cx| names(cx) == ["a.txt"]);
     let menu = tab_menu(&window, 0, cx);
-    choose(&menu, 4, cx);
+    choose(&menu, CLOSE_ENTRY + 4, cx);
     until(cx, |cx| names(cx).is_empty());
     // A right click opens the menu on a tab.
     open_in_tree(&window, cx, "a.txt");
@@ -778,7 +783,7 @@ fn the_tab_menu_acts_on_the_tab_clicked(cx: &mut TestAppContext) {
     cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
     cx.run_until_parked();
     let menu = tab_menu(&window, 0, cx);
-    choose(&menu, 4, cx);
+    choose(&menu, CLOSE_ENTRY + 4, cx);
     until(cx, |cx| names(cx).is_empty());
     assert!(!shows(cx, "file-pane".to_owned()));
 }

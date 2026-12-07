@@ -65,6 +65,8 @@ use std::time::{Duration, Instant};
 use gpui::{AppContext as _, Image, ImageFormat, VisualTestAppContext, WindowHandle, px, size};
 use serde_json::{Value, json};
 use server::{Piece, Reply, TestServer};
+use trama_app::file_pane::FilePane;
+use trama_app::pane_layout::Direction;
 use trama_app::{Host, LocalAccount, TramaWindow};
 use trama_core::external::SessionId;
 use trama_core::{
@@ -75,7 +77,7 @@ use trama_db::Db;
 use trama_runtime::{Instance, Options, Prompt, SpawnRequest};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 109] = [
+const SCREENS: [&str; 111] = [
     "empty-state",
     "user-menu",
     "thread",
@@ -146,6 +148,8 @@ const SCREENS: [&str; 109] = [
     "file-pane-outline",
     "file-pane-search",
     "file-pane-markdown",
+    "file-pane-split",
+    "file-pane-zoom",
     "highlight-menu",
     "highlight-note",
     "highlights-panel",
@@ -1942,10 +1946,48 @@ fn file_pane_screens(
     })?;
     open(cx, "README.md")?;
     save(cx, window, &out.join("file-pane-markdown.png"))?;
-    window.update(cx, |window, native, cx| {
-        if let Some(pane) = window.file_pane().cloned() {
-            pane.update(cx, |pane, cx| pane.close_all(native, cx));
-        }
+    split_screens(cx, window, out)
+}
+
+/// The splits and the zoom of the file pane (#201): the guide split to the right and the source
+/// split below it, then the pane zoomed over the thread. All the tabs close after.
+fn split_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    out: &Path,
+) -> Result<()> {
+    let pane = window
+        .read_with(cx, |window, _| window.file_pane().cloned())?
+        .ok_or("the thread has no file pane")?;
+    window.update(cx, |_, native, cx| {
+        pane.update(cx, |pane, cx| {
+            pane.split(Direction::Right, native, cx);
+            let first = pane.leaves()[0];
+            pane.activate_in(first, 0, native, cx);
+            pane.split(Direction::Down, native, cx);
+        });
+    })?;
+    wait(cx, window, |_, cx| {
+        let pane = pane.read(cx);
+        pane.leaves().len() == 3
+            && pane.leaves().iter().all(|leaf| {
+                pane.leaf_active_tab(*leaf)
+                    .is_some_and(|tab| tab.read(cx).message().is_none())
+            })
+    })?;
+    save(cx, window, &out.join("file-pane-split.png"))?;
+    window.update(cx, |_, _, cx| {
+        pane.update(cx, FilePane::toggle_zoom);
+    })?;
+    cx.run_until_parked();
+    save(cx, window, &out.join("file-pane-zoom.png"))?;
+    window.update(cx, |_, native, cx| {
+        pane.update(cx, |pane, cx| {
+            pane.toggle_zoom(cx);
+            while !pane.is_empty() {
+                pane.close_all(native, cx);
+            }
+        });
     })?;
     cx.run_until_parked();
     Ok(())
