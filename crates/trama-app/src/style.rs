@@ -96,5 +96,6 @@ pub const SETTINGS: &str = r#"{
   "cursor_blink": false,
   "current_line_highlight": "none",
   "show_wrap_guides": false,
-  "scrollbar": { "show": "never" }
+  "scrollbar": { "show": "never" },
+  "gutter": { "folds": false }
 }"#;

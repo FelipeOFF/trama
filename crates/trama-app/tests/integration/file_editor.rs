@@ -286,3 +286,36 @@ fn markdown_stays_rendered_while_editing_and_tab_indents_a_list_item(cx: &mut Te
     });
     assert!(shows(cx, "heading".to_owned()));
 }
+
+#[gpui::test]
+fn dismissing_the_overlap_notice_keeps_the_disks_lines(cx: &mut TestAppContext) {
+    let env = Env::new();
+    write(&env.project(), "notes.txt", "one\ntwo\n");
+    let (window, cx) = open_tree(&env, cx);
+
+    edit_while_the_disk_changes(&env, &window, cx, "ONE\ntwo\n", "my ");
+    until(cx, |cx| shows(cx, "file-overlap-notice".to_owned()));
+
+    crate::file_pane::click(cx, "dismiss-overlap");
+
+    until(cx, |cx| !shows(cx, "file-overlap-notice".to_owned()));
+    assert_eq!(text(&window, cx).as_deref(), Some("ONE\ntwo\n"));
+    assert_eq!(disk(&env.project(), "notes.txt"), "ONE\ntwo\n");
+}
+
+#[gpui::test]
+fn tab_indents_a_line_of_code_as_any_editor(cx: &mut TestAppContext) {
+    let env = Env::new();
+    write(&env.project(), "main.rs", "fn main() {}\n");
+    let (window, cx) = open_tree(&env, cx);
+    open_in_tree(&window, cx, "main.rs");
+
+    cx.simulate_keystrokes("tab");
+
+    until(cx, |_| {
+        let text = disk(&env.project(), "main.rs");
+        text.ends_with("fn main() {}\n") && text.starts_with(' ')
+    });
+    cx.simulate_keystrokes("shift-tab");
+    until(cx, |_| disk(&env.project(), "main.rs") == "fn main() {}\n");
+}

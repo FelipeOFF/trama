@@ -57,7 +57,7 @@ pub const READ_ONLY: &str = "Read-only";
 
 /// The notice of a reload that replaced lines the person had changed (L148), and its button,
 /// which puts the person's lines back.
-pub const OVERLAP_NOTICE: &str = "The file changed on disk where you were editing.";
+pub const OVERLAP_NOTICE: &str = "The disk's changes replaced your edit.";
 pub const RESTORE_MY_EDIT: &str = "Restore my edit";
 
 /// The tooltips and labels of the bar, as the reference's.
@@ -466,6 +466,22 @@ impl FileTab {
         match &self.content {
             Content::Text { document, .. } => !document.read(cx).writable(),
             _ => false,
+        }
+    }
+
+    /// Whether the last reload kept the disk's lines where the person had changed them, with the
+    /// notice that offers "Restore my edit".
+    pub fn overlapped(&self, cx: &App) -> bool {
+        match &self.content {
+            Content::Text { document, .. } => document.read(cx).overlapped(),
+            _ => false,
+        }
+    }
+
+    /// Hides the notice of the overlap, keeping the disk's lines.
+    pub fn dismiss_overlap(&self, cx: &mut App) {
+        if let Content::Text { document, .. } = &self.content {
+            document.update(cx, FileDocument::dismiss_overlap);
         }
     }
 

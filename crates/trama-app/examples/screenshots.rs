@@ -77,7 +77,7 @@ use trama_db::Db;
 use trama_runtime::{Instance, Options, Prompt, SpawnRequest};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 111] = [
+const SCREENS: [&str; 114] = [
     "empty-state",
     "user-menu",
     "thread",
@@ -148,6 +148,9 @@ const SCREENS: [&str; 111] = [
     "file-pane-outline",
     "file-pane-search",
     "file-pane-markdown",
+    "file-editor-overlap",
+    "file-editor-markdown",
+    "file-editor-read-only",
     "file-pane-split",
     "file-pane-zoom",
     "highlight-menu",
@@ -1946,7 +1949,76 @@ fn file_pane_screens(
     })?;
     open(cx, "README.md")?;
     save(cx, window, &out.join("file-pane-markdown.png"))?;
+    editor_screens(cx, window, &root, out, &open)?;
     split_screens(cx, window, out)
+}
+
+/// The file editor (#202): an edit the disk changed under it, with "Restore my edit"; the
+/// Markdown rendered around the line being edited; and a file the person cannot write, with
+/// "Read-only". The guide goes back as it was after.
+fn editor_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    root: &Path,
+    out: &Path,
+    open: &dyn Fn(&mut VisualTestAppContext, &'static str) -> Result<()>,
+) -> Result<()> {
+    let tab = window
+        .read_with(cx, |window, cx| {
+            window
+                .file_pane()
+                .and_then(|pane| pane.read(cx).active_tab().cloned())
+        })?
+        .ok_or("the guide did not open")?;
+    // The agent renames the title while the person types in it.
+    std::fs::write(
+        root.join("README.md"),
+        SAMPLE_GUIDE.replace("# cortex", "# cortex server"),
+    )?;
+    cx.simulate_input(window.into(), "The ");
+    wait(cx, window, |_, cx| tab.read(cx).overlapped(cx))?;
+    save(cx, window, &out.join("file-editor-overlap.png"))?;
+    window.update(cx, |_, _, cx| {
+        tab.update(cx, |tab, cx| tab.dismiss_overlap(cx));
+    })?;
+    std::fs::write(root.join("README.md"), SAMPLE_GUIDE)?;
+    wait(cx, window, |_, cx| {
+        tab.read(cx).text(cx).as_deref() == Some(SAMPLE_GUIDE)
+    })?;
+    cx.simulate_keystrokes(
+        window.into(),
+        "down down down down down down down down down down down down down down",
+    );
+    cx.simulate_keystrokes(window.into(), "tab");
+    wait(cx, window, |_, cx| {
+        tab.read(cx)
+            .text(cx)
+            .is_some_and(|text| text.contains("\n  - Write a test"))
+    })?;
+    save(cx, window, &out.join("file-editor-markdown.png"))?;
+    cx.simulate_keystrokes(window.into(), "shift-tab");
+    wait(cx, window, |_, cx| {
+        tab.read(cx).text(cx).as_deref() == Some(SAMPLE_GUIDE)
+    })?;
+    let manifest = root.join("Cargo.toml");
+    let permissions = std::fs::metadata(&manifest)?.permissions();
+    std::fs::set_permissions(
+        &manifest,
+        std::os::unix::fs::PermissionsExt::from_mode(0o444),
+    )?;
+    open(cx, "Cargo.toml")?;
+    save(cx, window, &out.join("file-editor-read-only.png"))?;
+    std::fs::set_permissions(&manifest, permissions)?;
+    window.update(cx, |window, native, cx| {
+        if let Some(pane) = window.file_pane().cloned() {
+            pane.update(cx, |pane, cx| {
+                if let Some(index) = pane.active_index() {
+                    pane.close(index, native, cx);
+                }
+            });
+        }
+    })?;
+    Ok(())
 }
 
 /// The splits and the zoom of the file pane (#201): the guide split to the right and the source
