@@ -185,9 +185,10 @@ pub async fn choose(
         }
     };
     providers::check_agent_id(&spec.provider, settings)?;
-    let provider = providers::exists(&spec.provider, settings)
-        || providers.confirm_local(&spec.provider, settings).await;
-    if !provider && !crate::agents::external(settings, &spec.provider)? {
+    if !providers::exists(&spec.provider, settings)
+        && !crate::agents::external(settings, &spec.provider)?
+        && !providers.confirm_local(&spec.provider, settings).await
+    {
         return Err(RuntimeError::UnknownProvider {
             provider: spec.provider,
         });
@@ -244,21 +245,20 @@ pub async fn prepare(
     spec: &ModelSpec,
     listed: Option<Model>,
 ) -> Result<Result<TurnModel, Failure>, RuntimeError> {
-    let provider = providers.build(&spec.provider, settings)?;
-    let models = match listed.filter(|model| model.id == spec.model) {
-        Some(model) => vec![model],
-        None => match provider.models().await {
-            Ok(models) => models,
+    let (provider, local_models) = providers.build_with_local_catalog(&spec.provider, settings)?;
+    let lookup = |model: &Model| model.id == spec.model;
+    let model = match (local_models, listed) {
+        (Some(models), _) => models.iter().find(|model| lookup(model)).cloned(),
+        (None, Some(model)) if lookup(&model) => Some(model),
+        _ => match provider.models().await {
+            Ok(models) => models.into_iter().find(lookup),
             Err(failure) => return Ok(Err(failure)),
         },
-    };
-    let model = models
-        .into_iter()
-        .find(|model| model.id == spec.model)
-        .ok_or_else(|| RuntimeError::UnknownModel {
-            provider: spec.provider.clone(),
-            model: spec.model.clone(),
-        })?;
+    }
+    .ok_or_else(|| RuntimeError::UnknownModel {
+        provider: spec.provider.clone(),
+        model: spec.model.clone(),
+    })?;
     Ok(Ok(TurnModel {
         provider_id: Arc::from(spec.provider.as_str()),
         provider,

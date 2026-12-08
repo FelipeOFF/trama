@@ -7,11 +7,13 @@
 //! 0.4), with the type and the publisher of each, which an OpenAI-compatible listing does not
 //! have. A confirmed server works as a provider with its preset, without a declaration.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
+use futures_util::{StreamExt, stream};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use trama_llm::Model;
+use trama_llm::credentials::{Credential, Credentials, ProviderId};
 use trama_llm::custom::Preset;
 
 use crate::Settings;
@@ -24,6 +26,8 @@ const PROBE_TIMEOUT: &str = "probe_timeout_ms";
 
 /// The default of `local_models.probe_timeout_ms`.
 const DEFAULT_PROBE_TIMEOUT_MS: u64 = 1000;
+const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
+const OLLAMA_SHOW_CONCURRENCY: usize = 8;
 
 /// Which server's API confirms it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,29 +82,25 @@ impl LocalServer {
             .unwrap_or(self.default_port)
     }
 
-    /// The base address of its Chat Completions, with the version (`…/v1`).
-    pub fn base_url(&self, settings: &Settings) -> String {
-        format!("{}/v1", self.origin(settings))
-    }
-
-    fn origin(&self, settings: &Settings) -> String {
-        format!("http://localhost:{}", self.port(settings))
-    }
-
     /// The conversing models of the server at its port, when its own API confirms that it is this
     /// server; `None` for another service, a closed port or a server that does not answer within
-    /// `local_models.probe_timeout_ms`. LM Studio gets the `token`, when the person has one.
-    pub async fn probe(&self, settings: &Settings, token: Option<String>) -> Option<Vec<Model>> {
-        let origin = self.origin(settings);
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .ok()?;
+    /// `local_models.probe_timeout_ms`, including the lookup of any LM Studio token.
+    pub async fn probe(
+        &self,
+        port: u16,
+        settings: &Settings,
+        credentials: Arc<Credentials>,
+    ) -> Option<Arc<[Model]>> {
+        let origin = format!("http://localhost:{port}");
         let probe = async {
+            let client = reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .ok()?;
             match self.api {
                 Api::Ollama => ollama(&client, &origin).await,
-                Api::LmStudio => lm_studio(&client, &origin, token.as_deref()).await,
+                Api::LmStudio => lm_studio(&client, &origin, credentials).await,
             }
         };
         let models = tokio::time::timeout(probe_timeout(settings), probe)
@@ -113,8 +113,24 @@ impl LocalServer {
             confirmed = models.is_some(),
             "probed a local model server"
         );
-        models
+        models.filter(|models| !models.is_empty()).map(Arc::from)
     }
+}
+
+async fn lm_studio_token(credentials: Arc<Credentials>) -> Option<String> {
+    tokio::task::spawn_blocking(move || {
+        let id = ProviderId::Custom("lm-studio".to_owned());
+        let resolved = credentials
+            .resolve_with(&id, &[Preset::LmStudio.env_var()])
+            .ok()??;
+        let Credential::ApiKey { key } = resolved.credential else {
+            return None;
+        };
+        Some(key)
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// `local_models.probe_timeout_ms`, one second without it.
@@ -127,21 +143,22 @@ fn probe_timeout(settings: &Settings) -> Duration {
     Duration::from_millis(millis)
 }
 
-/// The JSON of a successful `GET`, if it has the shape of `T`.
-async fn get<T: DeserializeOwned>(
-    client: &reqwest::Client,
-    url: &str,
-    token: Option<&str>,
-) -> Option<T> {
-    let mut request = client.get(url);
-    if let Some(token) = token {
-        request = request.bearer_auth(token);
-    }
-    let response = request.send().await.ok()?;
+/// The JSON of a successful response with a bounded body, including chunked responses.
+async fn json<T: DeserializeOwned>(request: reqwest::RequestBuilder) -> Option<T> {
+    read_json(request.send().await.ok()?).await
+}
+
+async fn read_json<T: DeserializeOwned>(mut response: reqwest::Response) -> Option<T> {
     if !response.status().is_success() {
         return None;
     }
-    let body = response.bytes().await.ok()?;
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if chunk.len() > MAX_RESPONSE_BYTES - body.len() {
+            return None;
+        }
+        body.extend_from_slice(&chunk);
+    }
     serde_json::from_slice(&body).ok()
 }
 
@@ -159,24 +176,53 @@ struct OllamaTags {
 struct OllamaModel {
     name: String,
     model: Option<String>,
+    digest: String,
+}
+
+#[derive(Deserialize)]
+struct OllamaDetails {
+    capabilities: Vec<String>,
 }
 
 /// Ollama's local models, when it answers its version and its tags.
 async fn ollama(client: &reqwest::Client, origin: &str) -> Option<Vec<Model>> {
-    let version: OllamaVersion = get(client, &format!("{origin}/api/version"), None).await?;
-    let tags: OllamaTags = get(client, &format!("{origin}/api/tags"), None).await?;
-    tracing::debug!(version = version.version, "found Ollama");
+    let version: OllamaVersion = json(client.get(format!("{origin}/api/version"))).await?;
+    if version.version.trim().is_empty() {
+        return None;
+    }
+    let tags: OllamaTags = json(client.get(format!("{origin}/api/tags"))).await?;
     Some(
-        tags.models
-            .into_iter()
-            .map(|listed| {
-                let mut model = Model::new(listed.model.unwrap_or_else(|| listed.name.clone()));
-                model.display_name = listed.name;
-                model
-            })
-            .filter(|model| crate::providers::chats(&model.id))
-            .collect(),
+        stream::iter(tags.models)
+            .map(|listed| ollama_chat(client, origin, listed))
+            .buffered(OLLAMA_SHOW_CONCURRENCY)
+            .filter_map(std::future::ready)
+            .collect()
+            .await,
     )
+}
+
+async fn ollama_chat(client: &reqwest::Client, origin: &str, listed: OllamaModel) -> Option<Model> {
+    let id = listed.model.unwrap_or_else(|| listed.name.clone());
+    if id.trim().is_empty() || listed.digest.trim().is_empty() {
+        return None;
+    }
+    let details: OllamaDetails = json(
+        client
+            .post(format!("{origin}/api/show"))
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(serde_json::json!({"model": id}).to_string()),
+    )
+    .await?;
+    if !details
+        .capabilities
+        .iter()
+        .any(|capability| capability == "completion")
+    {
+        return None;
+    }
+    let mut model = Model::new(id);
+    model.display_name = listed.name;
+    Some(model)
 }
 
 #[derive(Deserialize)]
@@ -185,14 +231,58 @@ struct LmStudioModels {
 }
 
 #[derive(Deserialize)]
+struct LegacyLmStudioModels {
+    data: Vec<LmStudioModel>,
+}
+
+#[derive(Deserialize)]
 struct LmStudioModel {
     #[serde(rename = "type")]
     kind: String,
     /// LM Studio's own field, which an OpenAI-compatible listing does not have.
     publisher: String,
+    #[serde(alias = "id")]
     key: String,
     display_name: Option<String>,
     max_context_length: Option<u64>,
+    #[serde(default)]
+    loaded_instances: Vec<LmStudioInstance>,
+}
+
+#[derive(Deserialize)]
+struct LmStudioInstance {
+    id: String,
+    config: LmStudioInstanceConfig,
+}
+
+#[derive(Deserialize)]
+struct LmStudioInstanceConfig {
+    context_length: u64,
+}
+
+impl LmStudioModel {
+    fn chat_models(self) -> Vec<Model> {
+        let name = self.display_name.unwrap_or_else(|| self.key.clone());
+        if self.loaded_instances.is_empty() {
+            let mut model = Model::new(self.key);
+            model.display_name = name;
+            model.context_window = self.max_context_length;
+            return vec![model];
+        }
+        self.loaded_instances
+            .into_iter()
+            .map(|loaded| {
+                let mut model = Model::new(loaded.id);
+                model.display_name = if model.id == self.key {
+                    name.clone()
+                } else {
+                    format!("{name} ({})", model.id)
+                };
+                model.context_window = Some(loaded.config.context_length);
+                model
+            })
+            .collect()
+    }
 }
 
 /// LM Studio's LLMs, when its own listing has at least one model, each with its type and
@@ -200,30 +290,32 @@ struct LmStudioModel {
 async fn lm_studio(
     client: &reqwest::Client,
     origin: &str,
-    token: Option<&str>,
+    credentials: Arc<Credentials>,
 ) -> Option<Vec<Model>> {
-    let listing: LmStudioModels = get(client, &format!("{origin}/api/v1/models"), token).await?;
-    if listing.models.is_empty()
-        || listing
-            .models
-            .iter()
-            .any(|model| model.publisher.is_empty())
+    let request = || client.get(format!("{origin}/api/v1/models"));
+    let mut response = request().send().await.ok()?;
+    if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+        let token = lm_studio_token(credentials).await?;
+        response = request().bearer_auth(token).send().await.ok()?;
+    }
+    let models = if response.status() == reqwest::StatusCode::NOT_FOUND {
+        let legacy: LegacyLmStudioModels =
+            json(client.get(format!("{origin}/api/v0/models"))).await?;
+        legacy.data
+    } else {
+        read_json::<LmStudioModels>(response).await?.models
+    };
+    if models
+        .iter()
+        .any(|model| model.publisher.trim().is_empty() || model.key.trim().is_empty())
     {
         return None;
     }
     Some(
-        listing
-            .models
+        models
             .into_iter()
             .filter(|listed| matches!(listed.kind.as_str(), "llm" | "vlm"))
-            .map(|listed| {
-                let mut model = Model::new(listed.key);
-                if let Some(name) = listed.display_name {
-                    model.display_name = name;
-                }
-                model.context_window = listed.max_context_length;
-                model
-            })
+            .flat_map(LmStudioModel::chat_models)
             .collect(),
     )
 }

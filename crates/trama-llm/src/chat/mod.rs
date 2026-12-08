@@ -36,9 +36,30 @@ impl ChatCompletions {
         base_url: impl Into<String>,
         credential: RequestCredential,
     ) -> Self {
+        Self::with_service(name.into(), Service::new(base_url, credential))
+    }
+
+    pub(crate) fn on_loopback(name: String, port: u16) -> Self {
+        let client = http::Client::new(
+            reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(http::CONNECT_TIMEOUT),
+        );
+        Self::with_service(
+            name,
+            Service::with_client(
+                format!("http://localhost:{port}/v1"),
+                RequestCredential::None,
+                client,
+            ),
+        )
+    }
+
+    fn with_service(name: String, service: Service) -> Self {
         Self {
-            name: name.into(),
-            service: Service::new(base_url, credential),
+            name,
+            service,
             options: request::BodyOptions::default(),
         }
     }

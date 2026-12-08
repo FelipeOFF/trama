@@ -18,6 +18,7 @@ test = false
 [dependencies]
 # The images of a thread go to the model in base64 (L40).
 base64.workspace = true
+futures-util.workspace = true
 jiff.workspace = true
 regex.workspace = true
 # The pty of the interactive terminals of the threads (#146).
@@ -57,7 +58,6 @@ url.workspace = true
 # O servidor local roteirizado e os emissores dos logins vêm dos testes do trama-llm, incluídos
 # pelo caminho, com as dependências deles.
 base64.workspace = true
-futures-util.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
 tokio-tungstenite.workspace = true
 trama-core = { workspace = true, features = ["test-support"] }

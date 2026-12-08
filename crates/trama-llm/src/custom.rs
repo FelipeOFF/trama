@@ -184,6 +184,16 @@ impl CustomProvider {
         }
     }
 
+    /// Um preset descoberto no loopback. O chat usa o mesmo destino direto da sondagem.
+    pub fn from_local_preset(id: impl Into<String>, preset: Preset, port: u16) -> Self {
+        let id = id.into();
+        Self {
+            api: Api::Chat(ChatCompletions::on_loopback(id.clone(), port)),
+            id,
+            preset: Some(preset),
+        }
+    }
+
     /// Resolve a chave nas credenciais a cada request: a variável de ambiente do preset, senão a
     /// chave guardada para o provider (`ProviderId::Custom` com o id dele). Sem nenhuma, o
     /// request vai sem chave.

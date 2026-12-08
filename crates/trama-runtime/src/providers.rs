@@ -18,7 +18,7 @@ use serde_json::{Map, Value};
 use trama_core::CacheTtl;
 use trama_llm::chatgpt::ChatGptLogin;
 use trama_llm::copilot::{GitHub, Login};
-use trama_llm::credentials::{Credential, Credentials, ProviderId, credential_env_vars};
+use trama_llm::credentials::{Credentials, ProviderId, credential_env_vars};
 use trama_llm::custom::{CustomApi, CustomProvider, Preset};
 use trama_llm::grok::GrokLogin;
 use trama_llm::opencode::Plan;
@@ -437,7 +437,7 @@ pub fn builtin_problems(values: &Map<String, Value>, file: &Path) -> Vec<Setting
 
 /// Se `id` é um provider: um da M3a ou um custom das settings.
 pub fn exists(id: &str, settings: &Settings) -> bool {
-    Builtin::from_id(id).is_some() || settings.keys(SECTION).iter().any(|name| name == id)
+    Builtin::from_id(id).is_some() || declared(id, settings)
 }
 
 /// Whether the settings declare a provider `id`.
@@ -462,7 +462,8 @@ fn declared_at(port: u16, settings: &Settings) -> bool {
         })
         .filter_map(|url| reqwest::Url::parse(&url).ok())
         .any(|url| {
-            matches!(url.host_str(), Some("localhost" | "127.0.0.1"))
+            matches!(url.scheme(), "http" | "https")
+                && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
                 && url.port_or_known_default() == Some(port)
         })
 }
@@ -496,8 +497,40 @@ pub struct Providers {
     catalog_hash: RandomState,
     /// Whether it looks for the local model servers (#213).
     local_servers: bool,
-    /// The local model servers the last probe confirmed, with their conversing models.
-    confirmed: Mutex<HashMap<&'static str, Vec<Model>>>,
+    local_catalogs: Mutex<HashMap<&'static str, LocalCatalog>>,
+}
+
+type LocalModels = Arc<[Model]>;
+type ProbeResult = Arc<tokio::sync::OnceCell<Option<LocalModels>>>;
+
+#[derive(Default)]
+struct LocalCatalog {
+    port: u16,
+    latest: ProbeResult,
+    previous: Option<LocalModels>,
+}
+
+impl LocalCatalog {
+    fn models(&self) -> Option<LocalModels> {
+        self.latest.get().unwrap_or(&self.previous).clone()
+    }
+
+    fn probe(&mut self, port: u16, refresh: bool) -> ProbeResult {
+        if self.port != port {
+            *self = Self {
+                port,
+                ..Self::default()
+            };
+        } else if self
+            .latest
+            .get()
+            .is_some_and(|result| refresh || result.is_none())
+        {
+            self.previous = self.models();
+            self.latest = Arc::default();
+        }
+        Arc::clone(&self.latest)
+    }
 }
 
 type Catalogs = Mutex<HashMap<String, Catalog>>;
@@ -526,7 +559,7 @@ impl Providers {
             catalogs: Arc::default(),
             catalog_hash: RandomState::new(),
             local_servers: true,
-            confirmed: Mutex::default(),
+            local_catalogs: Mutex::default(),
         }
     }
 
@@ -541,79 +574,61 @@ impl Providers {
     /// probe's deadline (#213, L145), and keeps the ones their own API confirms, with the models
     /// they list. A server that is gone or no longer confirmed leaves the list.
     pub async fn probe_local_servers(&self, settings: &Settings) {
-        if !self.local_servers {
-            return;
-        }
         let [first, second] = &local_servers::SERVERS;
-        tokio::join!(self.probe(first, settings), self.probe(second, settings));
+        tokio::join!(
+            self.probe(first.id, settings, true),
+            self.probe(second.id, settings, true)
+        );
     }
 
     /// Whether `id` is a local model server that works as a provider now: one the person did not
     /// declare, which the last probe confirmed or, without one, a probe confirms now, as for
     /// `trama run -m ollama/<model>`.
     pub async fn confirm_local(&self, id: &str, settings: &Settings) -> bool {
-        let Some(server) = local_servers::server(id) else {
-            return false;
-        };
-        if !self.local_servers || declared(id, settings) {
-            return false;
-        }
-        if self.confirmed_models(id).is_some() {
-            return true;
-        }
-        self.probe(server, settings).await
+        self.local_catalog(id, settings).is_some() || self.probe(id, settings, false).await
     }
 
-    async fn probe(&self, server: &'static LocalServer, settings: &Settings) -> bool {
-        let credentials = Arc::clone(&self.credentials);
-        let token = tokio::task::spawn_blocking(move || {
-            credentials
-                .resolve_with(
-                    &ProviderId::Custom(server.id.to_owned()),
-                    &[server.preset.env_var()],
-                )
-                .ok()
-                .flatten()
-        })
-        .await
-        .ok()
-        .flatten()
-        .and_then(|resolved| match resolved.credential {
-            Credential::ApiKey { key } => Some(key),
-            Credential::OAuth(_) => None,
-        });
-        let models = server
-            .probe(settings, token)
-            .await
-            .filter(|models| !models.is_empty());
-        let confirmed = models.is_some();
-        let mut servers = self
-            .confirmed
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        match models {
-            Some(models) => servers.insert(server.id, models),
-            None => servers.remove(server.id),
+    async fn probe(&self, id: &str, settings: &Settings, refresh: bool) -> bool {
+        let Some((server, port)) = self.local_endpoint(id, settings) else {
+            return false;
         };
-        drop(servers);
-        confirmed
-    }
-
-    fn confirmed_models(&self, id: &str) -> Option<Vec<Model>> {
-        self.confirmed
+        let result = self
+            .local_catalogs
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(id)
-            .cloned()
+            .entry(server.id)
+            .or_default()
+            .probe(port, refresh);
+        result
+            .get_or_init(|| server.probe(port, settings, self.credentials()))
+            .await
+            .is_some()
     }
 
-    /// The models of the local server `id` the last probe confirmed, unless the person declared
-    /// a provider with its id.
-    fn local_models(&self, id: &str, settings: &Settings) -> Option<Vec<Model>> {
-        if declared(id, settings) {
-            return None;
-        }
-        self.confirmed_models(id)
+    fn local_endpoint(&self, id: &str, settings: &Settings) -> Option<(&'static LocalServer, u16)> {
+        let server = local_servers::server(id)?;
+        let port = server.port(settings);
+        (self.local_servers
+            && !declared(id, settings)
+            && !declared_at(port, settings)
+            && !matches!(crate::agents::declared(settings, id), Ok(Some(_))))
+        .then_some((server, port))
+    }
+
+    fn local_catalog(
+        &self,
+        id: &str,
+        settings: &Settings,
+    ) -> Option<(&'static LocalServer, u16, LocalModels)> {
+        let (server, port) = self.local_endpoint(id, settings)?;
+        let models = self
+            .local_catalogs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(server.id)
+            .filter(|catalog| catalog.port == port)
+            .and_then(LocalCatalog::models)?;
+        Some((server, port, models))
     }
 
     /// O modelo padrão do primeiro provider da M3a com credencial (H17), pelo catálogo dele
@@ -693,6 +708,17 @@ impl Providers {
     /// local model servers the probe confirmed (#213), unless a declared provider already points
     /// at the same port.
     pub async fn listed(&self, settings: &Settings) -> Vec<String> {
+        let mut ids = self.configured(settings).await;
+        ids.extend(
+            local_servers::SERVERS
+                .iter()
+                .filter(|server| self.local_catalog(server.id, settings).is_some())
+                .map(|server| server.id.to_owned()),
+        );
+        ids
+    }
+
+    async fn configured(&self, settings: &Settings) -> Vec<String> {
         let credentials = Arc::clone(&self.credentials);
         let mut ids: Vec<String> = tokio::task::spawn_blocking(move || {
             Builtin::ALL
@@ -709,13 +735,6 @@ impl Providers {
                 .into_iter()
                 .filter(|id| Builtin::from_id(id).is_none() && exists(id, settings)),
         );
-        ids.extend(
-            local_servers::SERVERS
-                .iter()
-                .filter(|server| self.local_models(server.id, settings).is_some())
-                .filter(|server| !declared_at(server.port(settings), settings))
-                .map(|server| server.id.to_owned()),
-        );
         ids
     }
 
@@ -723,8 +742,8 @@ impl Providers {
     /// last listing of this run comes at once, and the provider is asked again in the background
     /// for the next time (L142); without one, the provider is asked now.
     pub async fn chat_models(&self, id: &str, settings: &Settings) -> Result<Vec<Model>, String> {
-        if let Some(models) = self.local_models(id, settings) {
-            return Ok(models);
+        if let Some((_, _, models)) = self.local_catalog(id, settings) {
+            return Ok(models.to_vec());
         }
         let provider = self
             .build(id, settings)
@@ -747,7 +766,7 @@ impl Providers {
     /// Asks each provider with a credential for its catalog, so the selector's first opening
     /// shows it at once (L142). A provider that fails is asked again when the selector opens.
     pub async fn load_catalogs(&self, settings: &Settings) {
-        for id in self.listed(settings).await {
+        for id in self.configured(settings).await {
             if let Ok(provider) = self.build(&id, settings) {
                 let fingerprint = self.catalog_fingerprint(&id, settings).await;
                 self.select_catalog(&id, fingerprint);
@@ -816,16 +835,25 @@ impl Providers {
 
     /// O provider com este id, pronto para o turno.
     pub fn build(&self, id: &str, settings: &Settings) -> Result<Arc<dyn Provider>, RuntimeError> {
+        self.build_with_local_catalog(id, settings)
+            .map(|(provider, _)| provider)
+    }
+
+    /// Builds a provider with the native catalog of a confirmed local endpoint, if available.
+    pub(crate) fn build_with_local_catalog(
+        &self,
+        id: &str,
+        settings: &Settings,
+    ) -> Result<(Arc<dyn Provider>, Option<LocalModels>), RuntimeError> {
         check_agent_id(id, settings)?;
         let key = format!("{SECTION}.{id}");
         let builtin = Builtin::from_id(id);
-        if let Some(server) = local_servers::server(id)
-            && self.local_models(id, settings).is_some()
-        {
-            let local = CustomProvider::from_preset(id, server.preset)
-                .with_base_url(server.base_url(settings))
-                .with_credentials(self.credentials());
-            return Ok(Arc::new(local));
+        if let Some((server, port, models)) = self.local_catalog(id, settings) {
+            let mut provider = CustomProvider::from_local_preset(id, server.preset, port);
+            if server.preset == Preset::LmStudio {
+                provider = provider.with_credentials(self.credentials());
+            }
+            return Ok((Arc::new(provider), Some(models)));
         }
         if !exists(id, settings) {
             return Err(RuntimeError::UnknownProvider {
@@ -836,10 +864,11 @@ impl Providers {
             .get_at(&[SECTION, id])
             .map_err(RuntimeError::from)?
             .unwrap_or_default();
-        Ok(match builtin {
+        let provider = match builtin {
             Some(builtin) => self.builtin(builtin, section),
             None => self.custom(id, &key, section)?,
-        })
+        };
+        Ok((provider, None))
     }
 
     fn builtin(&self, builtin: Builtin, section: Section) -> Arc<dyn Provider> {
