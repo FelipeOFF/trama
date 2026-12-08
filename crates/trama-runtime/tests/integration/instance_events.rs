@@ -78,7 +78,19 @@ async fn every_subscriber_hears_the_new_thread_and_its_turn_start_and_end() {
                 },
             ]
         );
+        let base = until(events, |event| {
+            *event == InstanceEvent::TurnBaseChanged { thread }
+        })
+        .await;
+        assert_eq!(base, [InstanceEvent::TurnBaseChanged { thread }]);
     }
+    let checkout = env.other_connection().thread(thread).unwrap().checkout_id;
+    let base = env
+        .runtime
+        .before_last_turn(thread, checkout)
+        .await
+        .unwrap();
+    assert_eq!(base.map(|version| version.turn), Some(turn));
     release.notify_one();
     finish(handle).await;
 

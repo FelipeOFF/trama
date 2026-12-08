@@ -38,7 +38,6 @@ pub use merge::{GitMerge, MergeReport, PieceMerge, PieceOutcome};
 pub use teardown::{Ahead, CheckoutListing, Left, PieceLeft, Pruned, Unmerged, UnmergedSeal};
 
 pub use create::{create, create_for_first_turn, fork_copy, remount};
-pub use teardown::sync_copies;
 
 /// A setting do checkout das threads novas.
 pub const NEW_THREAD_CHECKOUT_SETTING: &str = "workspace.new_thread_checkout";

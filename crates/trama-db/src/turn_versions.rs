@@ -125,9 +125,8 @@ impl Db {
         })
     }
 
-    /// The state of the checkout before the thread's last turn: what the start of the last turn
-    /// that recorded the checkout found, the base of the diff of the last turn (#206). None when
-    /// no turn of the thread recorded the checkout, or its last one did not record its start.
+    /// The state of the checkout before the thread's last turn, the base of the diff of the
+    /// last turn (#206). None when that turn did not record the checkout at its start.
     pub fn before_last_turn(
         &self,
         thread: ThreadId,
@@ -210,19 +209,23 @@ pub fn record(
     heads: &Heads,
 ) -> Result<(), DbError> {
     load_turn(tx, at.turn)?;
+    if at.moment == TurnMoment::Start
+        && tx.query_row(
+            "SELECT EXISTS (
+                 SELECT 1 FROM turn_versions WHERE turn_id = ?1 AND checkout_id = ?2 AND moment = 'start'
+             )",
+            params![at.turn.as_bytes(), checkout.as_bytes()],
+            |row| row.get(0),
+        )?
+    {
+        return Ok(());
+    }
     let state = state_of(tx, timeline, heads, at.now)?;
-    let conflict = match at.moment {
-        TurnMoment::Start => "DO NOTHING",
-        TurnMoment::End => {
-            "DO UPDATE SET version_id = excluded.version_id, recorded_at = excluded.recorded_at"
-        }
-    };
     tx.execute(
-        &format!(
-            "INSERT INTO turn_versions (turn_id, checkout_id, moment, version_id, recorded_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT (turn_id, checkout_id, moment) {conflict}"
-        ),
+        "INSERT INTO turn_versions (turn_id, checkout_id, moment, version_id, recorded_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (turn_id, checkout_id, moment) DO UPDATE SET
+             version_id = excluded.version_id, recorded_at = excluded.recorded_at",
         params![
             at.turn.as_bytes(),
             checkout.as_bytes(),
@@ -337,7 +340,7 @@ impl RawVersion {
     }
 }
 
-/// The start of the thread's last turn that recorded the checkout, with the tree of its timeline.
+/// The checkout at the start of the thread's last turn, with the tree of its timeline.
 fn before_last_turn(
     tx: &Transaction<'_>,
     thread: ThreadId,
@@ -349,10 +352,9 @@ fn before_last_turn(
                 "SELECT {VERSION_COLUMNS} FROM turn_versions {VERSION_JOINS}
                  WHERE turn_versions.checkout_id = ?2 AND turn_versions.moment = 'start'
                    AND turn_versions.turn_id = (
-                       SELECT turns.id FROM turn_versions
-                       JOIN turns ON turns.id = turn_versions.turn_id
-                       WHERE turns.thread_id = ?1 AND turn_versions.checkout_id = ?2
-                       ORDER BY turns.turn_index DESC
+                       SELECT id FROM turns
+                       WHERE thread_id = ?1
+                       ORDER BY turn_index DESC
                        LIMIT 1)"
             ),
             params![thread.as_bytes(), checkout.as_bytes()],

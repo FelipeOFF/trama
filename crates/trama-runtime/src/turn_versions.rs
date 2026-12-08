@@ -30,9 +30,14 @@ pub async fn sync_turn(
             let _ = events.send(TurnEvent::SyncFailed { message });
         }
     }
+    if moment == TurnMoment::Start {
+        inner.events.send(crate::InstanceEvent::TurnBaseChanged {
+            thread: turn.thread_id,
+        });
+    }
 }
 
-async fn snapshot(
+pub async fn snapshot(
     inner: &Inner,
     turn: &Turn,
     moment: TurnMoment,
@@ -84,8 +89,7 @@ async fn snapshot(
 
 impl crate::Runtime {
     /// The file at the absolute `path` as it was before the thread's last turn, as the reference's
-    /// "Recorded version"; none when no turn of the thread recorded a checkout that holds the path
-    /// at its start.
+    /// "Before Last Turn"; none when the last turn did not record the checkout at its start.
     pub async fn file_before_last_turn(
         &self,
         thread: trama_core::ThreadId,
@@ -96,9 +100,7 @@ impl crate::Runtime {
             .run(move |db| db.file_before_last_turn(thread, &path))
             .await
     }
-}
 
-impl crate::Runtime {
     /// The state of the checkout before the thread's last turn, the base of the diff of the last
     /// turn (#206); none when the last turn did not record its start.
     pub async fn before_last_turn(

@@ -146,6 +146,13 @@ async fn rounds(
     cancel: CancellationToken,
     events: mpsc::UnboundedSender<TurnEvent>,
 ) -> Result<TurnOutcome, RuntimeError> {
+    Box::pin(crate::turn_versions::sync_turn(
+        &inner,
+        &turn,
+        trama_db::TurnMoment::Start,
+        &events,
+    ))
+    .await;
     let model = match model {
         Ok(model) => model,
         Err(failure) => {
@@ -160,14 +167,6 @@ async fn rounds(
     };
     let (context, system, settings) =
         Box::pin(start(inner, turn, &model, begun, cancel, events)).await?;
-    // Before the tools, with the person's edits since the turn before (L172).
-    Box::pin(crate::turn_versions::sync_turn(
-        &context.inner,
-        &context.turn,
-        trama_db::TurnMoment::Start,
-        &context.events,
-    ))
-    .await;
     Box::pin(follow_rounds(
         context,
         model,
@@ -447,8 +446,6 @@ async fn start(
             Ok((scope, db.workspace_root(workspace)?))
         })
         .await?;
-    // A cópia isolada sem git entra na linha do tempo antes do turno.
-    notify_synced(&events, crate::isolation::sync_copies(&inner, thread).await);
     let (members, start) = crate::tools::members_of(&scope);
     let external_edits = external_edits::for_turn(&inner, thread, &scope);
     let folders = scope.roots();
@@ -824,12 +821,5 @@ pub const fn added(a: Option<TokenUsage>, b: Option<TokenUsage>) -> Option<Token
         (Some(a), Some(b)) => Some(a.plus(b)),
         (Some(usage), None) | (None, Some(usage)) => Some(usage),
         (None, None) => None,
-    }
-}
-
-/// Avisa quem acompanha o turno do que o sync da cópia isolada deixou para depois.
-fn notify_synced(events: &mpsc::UnboundedSender<TurnEvent>, warnings: Vec<trama_db::SyncWarning>) {
-    if !warnings.is_empty() {
-        let _ = events.send(TurnEvent::Synced { warnings });
     }
 }

@@ -346,6 +346,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "turn_versions",
         sql: include_str!("../migrations/0065_turn_versions.sql"),
     },
+    Migration {
+        version: 66,
+        name: "turn_version_moments",
+        sql: include_str!("../migrations/0066_turn_version_moments.sql"),
+    },
 ];
 
 /// A versão de schema mais nova que este binário conhece.
@@ -390,7 +395,9 @@ fn apply_one(
     if current >= migration.version {
         return Ok(());
     }
-    tx.execute_batch(migration.sql)?;
+    if migration.version != 66 || !has_turn_version_moments(&tx)? {
+        tx.execute_batch(migration.sql)?;
+    }
     if let Some(table) = broken_reference(&tx)? {
         return Err(DbError::BrokenReference {
             version: migration.version,
@@ -404,6 +411,15 @@ fn apply_one(
     tx.pragma_update(None, "user_version", migration.version)?;
     tx.commit()?;
     Ok(())
+}
+
+/// Bancos abertos durante o #205 podem já ter recebido a coluna pela migration 0065.
+fn has_turn_version_moments(conn: &Connection) -> Result<bool, DbError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('turn_versions') WHERE name = 'moment')",
+        [],
+        |row| row.get(0),
+    )?)
 }
 
 /// A tabela da primeira linha que aponta para uma linha que não existe, se houver uma.

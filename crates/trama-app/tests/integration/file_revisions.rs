@@ -19,7 +19,7 @@ use trama_app::{SplitPaneRight, ToggleProjectPanel, TramaWindow};
 use trama_core::{ThreadId, Timestamp};
 
 use crate::common::anthropic::{message_end, message_start};
-use crate::common::{Env, Reply, answer, open_thread, shows, tool_use_block, until};
+use crate::common::{Env, Reply, answer, held, open_thread, shows, tool_use_block, until};
 use crate::file_pane::{active, choose, click, open_in_tree, pane, tabs, write};
 
 /// Opens the thread after its first turn, with the Project panel read; returns the thread too.
@@ -88,7 +88,7 @@ fn the_recorded_version_opens_read_only_in_its_own_tab_with_its_age_and_view_lat
         entries(&latest, cx),
         [
             entry(LATEST, true, false),
-            entry(RECORDED_VERSION, false, true)
+            entry("Before Last Turn", false, true)
         ]
     );
     assert!(shows(cx, "file-revision-selector-trigger".to_owned()));
@@ -363,4 +363,50 @@ fn a_file_without_a_version_from_before_the_last_turn_reads_as_the_reference() {
         trama_app::file_tab::no_version_before_last_turn(std::path::Path::new("src/new.rs")),
         "No version of src/new.rs is available from before the last turn."
     );
+}
+
+#[gpui::test]
+fn an_open_file_gains_a_recorded_version_while_the_next_turn_runs(cx: &mut TestAppContext) {
+    let env = Env::new();
+    write(&env.project(), "notes.txt", "existing file\n");
+    let (window, thread, cx) = open_after_a_turn(&env, cx);
+    open_in_tree(&window, cx, "notes.txt");
+    let root = active(&window, cx)
+        .unwrap()
+        .read_with(cx, |tab, _| tab.file().root().unwrap().to_path_buf());
+    write(&env.project(), "new.txt", "added between turns\n");
+    let pane = pane(&window, cx).unwrap();
+    cx.update(|window, cx| {
+        pane.update(cx, |pane, cx| {
+            pane.open(FileRef::local(root, "new.txt".into()), None, window, cx);
+        });
+    });
+    until(cx, |cx| tabs(&window, cx).len() == 2);
+    let latest = active(&window, cx).unwrap();
+    until(cx, |cx| {
+        latest.read_with(cx, |tab, _| tab.recorded().is_some())
+    });
+    assert_eq!(entries(&latest, cx), [entry(LATEST, true, false)]);
+    let (reply, release) = held("Done.");
+    env.server.reply(reply);
+    let runtime = env.runtime().clone();
+    let sent = env
+        .tokio
+        .block_on(env.host.spawn(async move {
+            runtime
+                .prompt_thread(thread, trama_runtime::Prompt::text("Look again"))
+                .await
+                .unwrap()
+        }))
+        .unwrap();
+    let trama_runtime::Sent::Started(handle) = sent else {
+        panic!("the next turn did not start");
+    };
+
+    until(cx, |cx| {
+        shows(cx, "file-revision-selector-trigger".to_owned())
+    });
+
+    release.notify_one();
+    env.finish(handle);
 }

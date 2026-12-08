@@ -99,6 +99,49 @@ async fn an_acp_turn_records_the_tree_as_it_was_before_the_agent_wrote() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_acp_turn_records_start_and_end_when_opening_the_session_fails() {
+    let server = TestServer::start().await;
+    let fake = FakeAgent::new([]);
+    let env = Env::with_agent(&server, &fake).await;
+    let file = env.project().join("notes.txt");
+    fake.script([Script::handshake()
+        .expect("session/new")
+        .write_file(&file, "while opening the session\n")
+        .fail(-32603, "cannot open session")]);
+    let opened = env.runtime.open_workspace(env.project()).await.unwrap();
+    fs::write(&file, "before\n").unwrap();
+
+    let handle = env
+        .runtime
+        .start_thread(
+            opened.opened.checkout.id,
+            Prompt::text("Look around").with_model(ModelSpec::new("claude-agent", "default")),
+        )
+        .await
+        .unwrap();
+    let thread = handle.thread();
+    let (_, outcome) = finish(handle).await;
+
+    assert!(matches!(
+        outcome.turn.state,
+        trama_core::TurnState::Failed { .. }
+    ));
+    let db = env.other_connection();
+    let versions = db.turn_versions(outcome.turn.id).unwrap();
+    let moments: Vec<_> = versions.iter().map(|version| version.moment).collect();
+    assert_eq!(moments, [TurnMoment::Start, TurnMoment::End]);
+    assert_ne!(versions[0].state, versions[1].state);
+    let recorded = db
+        .file_before_last_turn(thread, &path_in(&db, thread, "notes.txt"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        recorded.content,
+        Some(FileContent::Text("before\n".to_owned()))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_thread_in_an_isolated_copy_records_the_copy_as_it_was_before_the_turn() {
     use crate::isolation::{Scene, done, editing, isolated};
 
@@ -125,6 +168,40 @@ async fn a_thread_in_an_isolated_copy_records_the_copy_as_it_was_before_the_turn
             .unwrap(),
         None,
         "the original folder is not the thread's"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_start_of_an_isolated_turn_keeps_protected_edits_out_of_the_tree() {
+    use crate::isolation::{Scene, done, isolated};
+    let scene = Scene::new(isolated()).await;
+    fs::write(scene.project().join("a.txt"), "plain\n").unwrap();
+    scene.server.reply(done());
+    let (thread, _) = scene.run(Prompt::text("Look at a.txt")).await;
+    let copy = scene.copy(thread).await;
+    let protected = "synthetic_secret_33516632581";
+    fs::write(copy.join(".env"), format!("API_TOKEN={protected}\n")).unwrap();
+    fs::write(copy.join("a.txt"), protected).unwrap();
+    scene.server.reply(done());
+
+    let sent = scene
+        .env
+        .runtime
+        .prompt_thread(thread, Prompt::text("Look again"))
+        .await
+        .unwrap();
+    let trama_runtime::Sent::Started(handle) = sent else {
+        panic!("the second turn did not start");
+    };
+    let (_, outcome) = finish(handle).await;
+
+    let db = scene.env.other_connection();
+    assert!(db.turn_versions(outcome.turn.id).unwrap().is_empty());
+    assert_eq!(fs::read_to_string(copy.join("a.txt")).unwrap(), protected);
+    assert_eq!(
+        db.file_before_last_turn(thread, &copy.join("a.txt"))
+            .unwrap(),
+        None,
     );
 }
 

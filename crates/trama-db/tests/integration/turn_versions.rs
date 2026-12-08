@@ -12,10 +12,10 @@ use std::path::Path;
 
 use common::{Env, model, text};
 use trama_core::{StopReason, Thread, Turn, TurnId, TurnState};
+use trama_db::{FileContent, TurnFile, TurnMoment};
 
 const START: TurnMoment = TurnMoment::Start;
 const END: TurnMoment = TurnMoment::End;
-use trama_db::{FileContent, TurnFile, TurnMoment};
 
 fn write(root: &Path, relative: &str, body: &str) {
     let path = root.join(relative);
@@ -108,10 +108,18 @@ fn a_second_start_of_the_same_turn_keeps_the_first() {
         .file_before_last_turn(thread.id, &root.join("notes.md"))
         .unwrap();
     assert_eq!(text_of(file).as_deref(), Some("before\n"));
+    let states: i64 = rusqlite::Connection::open(env.db_path())
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM tree_versions", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(
+        states, 1,
+        "a repeated start must not create an unused state"
+    );
 }
 
 #[test]
-fn a_last_turn_recorded_only_at_its_end_has_no_version_from_before_it() {
+fn a_last_turn_without_a_start_does_not_show_an_earlier_turns_version() {
     let mut env = common::env();
     let checkout = env.opened.checkout.id;
     let root = env.opened.checkout.root.clone();
@@ -120,10 +128,15 @@ fn a_last_turn_recorded_only_at_its_end_has_no_version_from_before_it() {
     env.db.sync_turn(first.id, START, checkout).unwrap();
     env.db.sync_turn(first.id, END, checkout).unwrap();
     let second = next_turn(&mut env, &thread, &first);
+    let path = root.join("notes.md");
 
+    assert_eq!(env.db.before_last_turn(thread.id, checkout).unwrap(), None);
+    assert_eq!(
+        env.db.file_before_last_turn(thread.id, &path).unwrap(),
+        None
+    );
     env.db.sync_turn(second.id, END, checkout).unwrap();
 
-    let path = root.join("notes.md");
     assert_eq!(
         env.db.file_before_last_turn(thread.id, &path).unwrap(),
         None
@@ -337,7 +350,7 @@ fn the_migration_adds_the_turn_versions_to_an_existing_database() {
         .execute_batch(
             "DROP TABLE turn_versions;
              DROP TABLE tree_versions;
-             DELETE FROM schema_migrations WHERE version = 65;
+             DELETE FROM schema_migrations WHERE version > 64;
              PRAGMA user_version = 64;",
         )
         .unwrap();
@@ -351,4 +364,77 @@ fn the_migration_adds_the_turn_versions_to_an_existing_database() {
         .file_before_last_turn(thread.id, &root.join("notes.md"))
         .unwrap();
     assert_eq!(text_of(file).as_deref(), Some("first\n"));
+}
+
+#[test]
+fn an_existing_version_65_keeps_end_records_and_can_record_starts() {
+    let mut env = common::env();
+    let checkout = env.opened.checkout.id;
+    let root = env.opened.checkout.root.clone();
+    let (thread, turn) = env.streaming();
+    write(&root, "notes.md", "old end\n");
+    env.db.sync_turn(turn.id, END, checkout).unwrap();
+    let old_end = env.db.turn_versions(turn.id).unwrap().pop().unwrap();
+    rusqlite::Connection::open(env.db_path())
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE turn_versions_v65 (
+                 turn_id BLOB NOT NULL REFERENCES turns (id) ON DELETE CASCADE,
+                 checkout_id BLOB NOT NULL REFERENCES checkouts (id) ON DELETE CASCADE,
+                 version_id INTEGER NOT NULL REFERENCES tree_versions (id) ON DELETE CASCADE,
+                 recorded_at INTEGER NOT NULL,
+                 PRIMARY KEY (turn_id, checkout_id)
+             ) STRICT;
+             INSERT INTO turn_versions_v65
+                 SELECT turn_id, checkout_id, version_id, recorded_at FROM turn_versions;
+             DROP TABLE turn_versions;
+             ALTER TABLE turn_versions_v65 RENAME TO turn_versions;
+             CREATE INDEX turn_versions_by_version ON turn_versions (version_id);
+             CREATE INDEX turn_versions_by_checkout ON turn_versions (checkout_id);
+             DELETE FROM schema_migrations WHERE version > 65;
+             PRAGMA user_version = 65;",
+        )
+        .unwrap();
+
+    env.reopen();
+
+    assert_eq!(env.db.turn_versions(turn.id).unwrap(), [old_end]);
+    assert_eq!(env.db.before_last_turn(thread.id, checkout).unwrap(), None);
+
+    let next = next_turn(&mut env, &thread, &turn);
+    write(&root, "notes.md", "new start\n");
+    env.db.sync_turn(next.id, START, checkout).unwrap();
+    let latest = env
+        .db
+        .file_before_last_turn(thread.id, &root.join("notes.md"))
+        .unwrap();
+    assert_eq!(text_of(latest).as_deref(), Some("new start\n"));
+}
+
+#[test]
+fn a_version_65_that_already_has_moments_keeps_its_start_records() {
+    let mut env = common::env();
+    let checkout = env.opened.checkout.id;
+    let (thread, turn) = env.streaming();
+    env.db.sync_turn(turn.id, START, checkout).unwrap();
+    let before = env.db.before_last_turn(thread.id, checkout).unwrap();
+    rusqlite::Connection::open(env.db_path())
+        .unwrap()
+        .execute_batch(
+            "DELETE FROM schema_migrations WHERE version > 65;
+             PRAGMA user_version = 65;",
+        )
+        .unwrap();
+
+    env.reopen();
+
+    assert!(before.is_some());
+    assert_eq!(
+        env.db.info().unwrap().schema_version,
+        trama_db::SCHEMA_VERSION
+    );
+    assert_eq!(
+        env.db.before_last_turn(thread.id, checkout).unwrap(),
+        before
+    );
 }

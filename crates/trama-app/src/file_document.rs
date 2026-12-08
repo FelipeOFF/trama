@@ -19,7 +19,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use gpui::{App, AppContext as _, Context, Entity, Global, Task, WeakEntity};
+use gpui::{App, AppContext as _, AsyncApp, Context, Entity, Global, Task, WeakEntity};
 use language::Buffer;
 use tokio::sync::oneshot;
 
@@ -31,6 +31,36 @@ use crate::line_merge;
 struct Documents(HashMap<PathBuf, WeakEntity<FileDocument>>);
 
 impl Global for Documents {}
+
+/// Gives the editor's queued writes a chance to reach disk before a prompt captures it.
+#[allow(
+    clippy::future_not_send,
+    reason = "AsyncApp is not Send; the future runs on the GPUI foreground executor"
+)]
+pub(crate) async fn flush_saves(roots: &[PathBuf], cx: &mut AsyncApp) {
+    let documents = cx.update(|cx| {
+        cx.try_global::<Documents>()
+            .into_iter()
+            .flat_map(|documents| documents.0.values())
+            .filter_map(WeakEntity::upgrade)
+            .filter(|document| {
+                let disk = &document.read(cx).disk;
+                roots.iter().any(|root| disk.root.starts_with(root))
+            })
+            .collect::<Vec<_>>()
+    });
+    for document in documents {
+        while let Some(idle) = document.update(cx, |document, cx| {
+            if document.pauses == 0 {
+                document.prepare_close(cx)
+            } else {
+                Some(document.on_idle())
+            }
+        }) {
+            idle.await.ok();
+        }
+    }
+}
 
 /// An entry mutation waits for the affected documents' current I/O. The buffers can still be
 /// edited while the tree works, and they save against the resulting path after it finishes.
@@ -245,9 +275,13 @@ impl FileDocument {
 
     fn wait_for_io(&mut self) -> Option<oneshot::Receiver<()>> {
         self.pending.as_ref()?;
+        Some(self.on_idle())
+    }
+
+    fn on_idle(&mut self) -> oneshot::Receiver<()> {
         let (sender, receiver) = oneshot::channel();
         self.idle.push(sender);
-        Some(receiver)
+        receiver
     }
 
     pub(crate) fn prepare_close(
@@ -559,4 +593,63 @@ fn replace_text(buffer: &Entity<Buffer>, new: &str, cx: &mut App) {
             buffer.edit(language::text_diff(&old, new), None, cx);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[gpui::test]
+    #[expect(
+        clippy::future_not_send,
+        reason = "GPUI drives this future on the UI thread"
+    )]
+    async fn sending_waits_for_an_edit_queued_while_a_file_operation_is_in_progress(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let path = root.join("notes.txt");
+        std::fs::write(&path, "before").unwrap();
+        let disk = FileDisk {
+            root: root.clone(),
+            path: "notes.txt".into(),
+            workspace: None,
+            limit: 1024,
+        };
+        let initial = disk.read().unwrap();
+        let document = cx.update(|cx| {
+            FileDocument::open(
+                disk,
+                initial,
+                |text, cx| cx.new(|cx| Buffer::local(text, cx)),
+                cx,
+            )
+        });
+        // This test drives the file explicitly on GPUI's deterministic scheduler.
+        drop(document.update(cx, |document, _| document.watcher.take()));
+        let buffer = document.read_with(cx, |document, _| document.buffer().clone());
+        let mut paused = cx.update(|cx| PausedDocuments::under(&root, Path::new(""), cx));
+        paused.wait().await;
+        cx.update(|cx| replace_text(&buffer, "edited", cx));
+        let (done, mut completion) = oneshot::channel();
+        let saved = path.clone();
+        let flush = cx.spawn(|mut cx| async move {
+            flush_saves(&[root], &mut cx).await;
+            done.send(std::fs::read_to_string(saved).unwrap()).unwrap();
+        });
+
+        cx.run_until_parked();
+        assert_eq!(
+            completion.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        );
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "before");
+
+        cx.update(|cx| paused.resume(cx));
+        assert_eq!(completion.await.unwrap(), "edited");
+        flush.await;
+    }
 }

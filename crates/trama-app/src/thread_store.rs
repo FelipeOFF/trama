@@ -360,9 +360,8 @@ pub struct ThreadStore {
     host: Arc<Host>,
     thread: ThreadId,
     recorded: Vec<TurnRecord>,
-    /// How many turns of the thread this runtime ended since the store opened, as their end
-    /// recorded the thread's tree (#205).
-    turns_ended: u64,
+    /// Changes to the thread's recorded file revisions since the store opened (#205).
+    file_revisions_changed: u64,
     /// The comment chains of the recorded transcript, and the ones shown, with the replies of the
     /// live turn as they stream (L87).
     recorded_comment_threads: Arc<[CommentThread]>,
@@ -500,7 +499,7 @@ impl ThreadStore {
             host,
             thread,
             recorded: Vec::new(),
-            turns_ended: 0,
+            file_revisions_changed: 0,
             recorded_comment_threads: Arc::from([]),
             comment_threads: Arc::from([]),
             comment_draft: comment_draft::CommentDraft::new(&host_for_draft, thread),
@@ -586,10 +585,9 @@ impl ThreadStore {
             .map(|record| record.turn.id)
     }
 
-    /// How many turns of the thread ended in this runtime since the store opened; a change says
-    /// the thread's tree has a new recorded state (#205).
-    pub(crate) const fn turns_ended(&self) -> u64 {
-        self.turns_ended
+    /// Changes to the thread's recorded file revisions since the store opened (#205).
+    pub(crate) const fn file_revisions_changed(&self) -> u64 {
+        self.file_revisions_changed
     }
 
     /// Whether a turn this store started is running.
@@ -1633,6 +1631,10 @@ impl ThreadStore {
         let thread = self.thread;
         cx.spawn(async move |this, cx| {
             loop {
+                let Ok(roots) = this.read_with(cx, |this, _| this.checkout_roots()) else {
+                    break;
+                };
+                crate::file_document::flush_saves(&roots, cx).await;
                 let runtime = host.runtime().clone();
                 let mut prompt = Prompt::new(std::mem::take(&mut submission.content));
                 let flush = if submission.with_comments {
@@ -1701,6 +1703,17 @@ impl ThreadStore {
             }
         })
         .detach();
+    }
+
+    fn checkout_roots(&self) -> Vec<PathBuf> {
+        self.place
+            .iter()
+            .flat_map(|place| {
+                std::iter::once(&place.root)
+                    .chain(place.terminal_members.iter().map(|member| &member.root))
+            })
+            .cloned()
+            .collect()
     }
 
     /// Forks the thread (L32, "Fork Thread") through the chosen message, or its latest
@@ -2277,8 +2290,9 @@ impl ThreadStore {
                     continue;
                 };
                 let updated = this.update(cx, |this, cx| {
-                    if matches!(change, Change::Both | Change::All) {
-                        this.turns_ended += 1;
+                    if matches!(change, Change::FileRevision | Change::Both | Change::All) {
+                        this.file_revisions_changed += 1;
+                        cx.notify();
                     }
                     if matches!(change, Change::Requests | Change::Both | Change::All) {
                         this.reload_requests();
@@ -2311,6 +2325,7 @@ enum Change {
     Both,
     All,
     Highlights,
+    FileRevision,
     /// The projects attached to the thread (#150).
     Place,
 }
@@ -2342,6 +2357,7 @@ fn concerns(event: &InstanceEvent, thread: ThreadId) -> Option<Change> {
         InstanceEvent::TurnEnded {
             thread: changed, ..
         } => (changed, Change::Both),
+        InstanceEvent::TurnBaseChanged { thread: changed } => (changed, Change::FileRevision),
         InstanceEvent::RequestOpened {
             thread: changed, ..
         }

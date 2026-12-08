@@ -43,6 +43,8 @@ pub enum InstanceEvent {
     ThreadDeleted { thread: ThreadId },
     /// A turn of the thread started to run in this runtime.
     TurnStarted { thread: ThreadId, turn: TurnId },
+    /// The start sync has finished and readers can look up the turn's base.
+    TurnBaseChanged { thread: ThreadId },
     /// A turn of the thread that ran in this runtime ended, whatever the outcome.
     TurnEnded { thread: ThreadId, turn: TurnId },
     /// The status of the thread after a turn started or ended.

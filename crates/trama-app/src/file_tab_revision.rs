@@ -1,7 +1,7 @@
 //! The revision of a file tab (#205, L147, L172), as the reference's `render_revision_controls`.
 //!
 //! The start of each turn records the state of the thread's tree, before the turn's tools. A tab
-//! of the latest file offers, beside "Latest", the "Recorded version": the file as it was before the
+//! of the latest file offers, beside "Latest", "Before Last Turn": the file as it was before the
 //! thread's last turn, as the reference's base of the last turn, which opens in a tab of its own,
 //! read only, with how old it is and "View Latest". A tab of a recorded version that is no longer
 //! the one before the last turn marks "Historical revision", which only says what the tab shows.
@@ -24,7 +24,7 @@ use crate::file_pane::FilePane;
 use crate::turn_files::TurnFiles;
 
 /// The menu's entries and the button of a recorded version, as the reference's.
-pub const RECORDED_VERSION: &str = "Recorded version";
+pub const RECORDED_VERSION: &str = "Before Last Turn";
 pub const HISTORICAL_REVISION: &str = "Historical revision";
 pub const VIEW_LATEST: &str = "View Latest";
 
@@ -262,7 +262,7 @@ impl FileTab {
     }
 
     /// The entries of the revision menu, as the reference's: "Latest", checked in a tab of the
-    /// latest file; "Recorded version", when the file was there before the last turn, checked in
+    /// latest file; "Before Last Turn", when the file was there before the last turn, checked in
     /// the tab that shows it; and "Historical revision", checked and never enabled, in a tab of a
     /// recorded version that is no longer the one before the last turn. A checked entry cannot be
     /// chosen.

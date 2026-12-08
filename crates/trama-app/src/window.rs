@@ -86,8 +86,8 @@ struct OpenThread {
     row: ThreadRow,
     view: Entity<ThreadView>,
     read: ReadTranscript,
-    /// The turns ended that the file pane already followed (#205).
-    turns_ended: Option<u64>,
+    /// The change count that the file pane already followed (#205).
+    file_revisions_changed: Option<u64>,
     _observer: Subscription,
     _file_opened: Subscription,
 }
@@ -742,14 +742,18 @@ impl TramaWindow {
         }
     }
 
-    /// After a turn of the open thread ended, its file pane reads again each tab's file as it was
-    /// before the last turn (#205).
-    fn follow_turns_ended(&mut self, thread: ThreadId, turns_ended: u64, cx: &mut Context<Self>) {
+    /// Reads the open thread's file revisions again when a turn records its base (#205).
+    fn refresh_file_revisions(
+        &mut self,
+        thread: ThreadId,
+        file_revisions_changed: u64,
+        cx: &mut Context<Self>,
+    ) {
         let Some(open) = &mut self.thread else { return };
-        if open.turns_ended == Some(turns_ended) {
+        if open.file_revisions_changed == Some(file_revisions_changed) {
             return;
         }
-        open.turns_ended = Some(turns_ended);
+        open.file_revisions_changed = Some(file_revisions_changed);
         if let Some((pane, _)) = self.file_panes.get(&thread) {
             pane.update(cx, |pane, cx| pane.refresh_recorded(cx));
         }
@@ -767,11 +771,11 @@ impl TramaWindow {
         let highlights_empty = store.highlights_loaded() && store.highlights().is_empty();
         let seen = store.last_finished();
         let loaded = store.loaded();
-        let turns_ended = store.turns_ended();
+        let file_revisions_changed = store.file_revisions_changed();
         if self.thread.as_ref().map(|open| open.row.id) != Some(thread) {
             return;
         }
-        self.follow_turns_ended(thread, turns_ended, cx);
+        self.refresh_file_revisions(thread, file_revisions_changed, cx);
         self.refresh_highlights_availability(highlights_empty, window, cx);
         let Some(open) = &mut self.thread else { return };
         if !loaded || open.read == ReadTranscript::Through(seen) {
@@ -1089,7 +1093,7 @@ impl TramaWindow {
             row,
             view,
             read: ReadTranscript::Loading,
-            turns_ended: None,
+            file_revisions_changed: None,
             _observer: observer,
             _file_opened: file_opened,
         });

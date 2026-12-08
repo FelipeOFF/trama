@@ -137,6 +137,13 @@ impl AcpTurn {
         &mut self,
         agent: Result<Agent, Failure>,
     ) -> Result<TurnOutcome, RuntimeError> {
+        crate::turn_versions::sync_turn(
+            &self.inner,
+            &self.turn,
+            trama_db::TurnMoment::Start,
+            &self.events,
+        )
+        .await;
         let agent = match agent {
             Ok(agent) => agent,
             Err(failure) => return self.finish(Outcome::Failed(failure)).await,
@@ -228,14 +235,6 @@ impl AcpTurn {
             .chain(edits.as_deref())
             .collect();
         let appended = (!appended.is_empty()).then(|| appended.join("\n\n"));
-        // Before the agent's tools, with the person's edits since the turn before (L172).
-        crate::turn_versions::sync_turn(
-            &self.inner,
-            &self.turn,
-            trama_db::TurnMoment::Start,
-            &self.events,
-        )
-        .await;
         let prompted = self
             .cancel
             .run_until_cancelled(self.prompt(
@@ -249,9 +248,7 @@ impl AcpTurn {
         let Some((session, stream)) = prompted else {
             return self.finish(Outcome::Cancelled).await;
         };
-        let outcome = self
-            .follow_session(session, stream, place.checkout_id)
-            .await;
+        let outcome = self.follow_session(session, stream).await;
         drop(reached);
         outcome
     }
@@ -302,7 +299,6 @@ impl AcpTurn {
         &mut self,
         session: Session,
         stream: Result<TurnStream, Failure>,
-        checkout: CheckoutId,
     ) -> Result<TurnOutcome, RuntimeError> {
         self.watch_title(&session);
         let prompted = stream.is_ok();
@@ -350,7 +346,7 @@ impl AcpTurn {
                 final_state(end.outcome)
             };
             self.record_machine().await?;
-            self.sync(checkout).await;
+            self.sync().await;
             // A resposta gravada é a que o turno mostrou, já redigida, e não a crua do agente.
             self.reply.close(self.reply.content().to_vec(), state).await
         }
@@ -436,6 +432,7 @@ impl AcpTurn {
     /// Fecha o turno antes de o agente receber o prompt.
     async fn finish(&self, outcome: Outcome) -> Result<TurnOutcome, RuntimeError> {
         self.record_machine().await?;
+        self.sync().await;
         let closed = self.reply.close(Vec::new(), final_state(outcome)).await?;
         Ok(TurnOutcome { turn: closed })
     }
@@ -685,19 +682,17 @@ impl AcpTurn {
 
     /// Leva as mudanças que o agente fez no disco à linha do tempo montada (G04) e grava o estado
     /// da árvore para o turno (#205).
-    async fn sync(&self, checkout: CheckoutId) {
-        let turn = self.turn.id;
-        let event = match self
-            .inner
-            .db
-            .run(move |db| db.sync_turn(turn, trama_db::TurnMoment::End, checkout))
-            .await
+    async fn sync(&self) {
+        let event = match crate::turn_versions::snapshot(
+            &self.inner,
+            &self.turn,
+            trama_db::TurnMoment::End,
+        )
+        .await
         {
-            Ok(synced) => TurnEvent::Synced {
-                warnings: synced.warnings,
-            },
+            Ok(warnings) => TurnEvent::Synced { warnings },
             Err(error) => TurnEvent::SyncFailed {
-                message: error.to_string(),
+                message: self.inner.redactions().text(&error).into_owned(),
             },
         };
         let _ = self.events.send(event);

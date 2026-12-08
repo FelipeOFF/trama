@@ -157,23 +157,7 @@ pub struct Pruned {
     pub unmerged: Unmerged,
 }
 
-/// Traz para as linhas do tempo o disco das peças da cópia que não têm git, antes e depois do
-/// turno de provider: o merge, o arquivamento e a conferência do que falta mesclar partem delas.
-pub async fn sync_copies(inner: &Inner, thread: ThreadId) -> Vec<SyncWarning> {
-    let synced = inner
-        .db
-        .run(move |db| {
-            let isolation = db.working_isolation(thread)?;
-            Ok(sync_in(db, isolation.as_slice()))
-        })
-        .await;
-    synced.unwrap_or_else(|error| {
-        tracing::warn!(%error, "the isolated checkout did not sync");
-        Vec::new()
-    })
-}
-
-/// Como [`sync_copies`], com as cópias já lidas do banco.
+/// Traz as mudanças do disco das cópias sem git antes de consultar ou mesclar seu trabalho.
 async fn sync_isolations(inner: &Inner, isolations: &[Isolation]) -> Vec<SyncWarning> {
     let isolations = isolations.to_vec();
     let synced = inner.db.run(move |db| Ok(sync_in(db, &isolations))).await;
