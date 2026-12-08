@@ -334,6 +334,13 @@ Duas dúvidas que surgiram na implementação do #199. A referência não tem um
 | L178 `agent-login-check-timeout` | **Decisão do Felipe (08/12), no #212, mantém a divergência da L174:** o login dos agentes é consultado na abertura do app, e não só ao abrir Settings › Agent Connections, como faz a referência. A consulta tem o prazo da setting `agents.login_check_timeout`, em segundos, com padrão 30. Quando o prazo acaba, o processo da consulta é encerrado e o estado do login vira falha, com o motivo; a próxima detecção ou o "Refresh Account" tenta de novo. |
 | L179 `login-shell-timeout-setting` | **Decisão do Felipe (08/12), no #211:** o prazo para ler o ambiente do login shell vira a setting `login_shell.timeout`, em segundos, com padrão 10, no lugar da constante de 30 s. A captura continua entrando na pasta pessoal antes de carregar o shell. O log em arquivo, em `~/.trama/logs/`, fica para o #229. |
 
+## Rodada 27: Grok Build e a chave da xAI (#226)
+
+| Id | Decisão |
+|---|---|
+| L180 `grok-build-known-agent` | **Decisão do Felipe (08/12), no #226, complementa a L141 e a L175:** o Grok Build entra como sexto agente conhecido, com o id do registry `grok-build` (distribuição npx no registry do ACP), em "Other Agents", com o mesmo interruptor `agents.grok-build.enabled`, desligado por padrão, a mesma migração das threads e a mesma detecção na abertura dos outros. O login é o do próprio Grok Build. **Na referência:** a 0.30 só conhece o `claude-acp` e o `codex-acp` entre os agentes do registry; o Trama diverge, como já faz com o Gemini, o Antigravity e o Kimi Code. |
+| L181 `grok-source-key-fallback` | **Decisão do Felipe (08/12), no #226, diverge da referência:** a fonte "Grok" do agente nativo aceita a assinatura da conta xAI (SuperGrok, login por código de dispositivo), como a referência, e também a `XAI_API_KEY` (ambiente, arquivo ou Keychain, F19), contra a API pública da xAI. Com login na conta feito, vale a assinatura; sem login, vale a chave, cobrada pela API. Assim a variável no `.zshrc` não troca a assinatura pela cobrança por uso. Na referência, a chave da xAI só serve ao provider custom com o preset `xai`, que continua existindo. |
+
 ## Apêndice: as sete telas, descritas em detalhe
 
 Cópia de `docs/research/m6-screenshots.md`, incluída aqui a pedido do Felipe.
