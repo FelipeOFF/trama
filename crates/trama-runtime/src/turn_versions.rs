@@ -1,30 +1,42 @@
-//! The tree's state at the end of each turn (#205, L147): the end of a provider turn syncs the
-//! thread's checkout, as the end of an ACP agent's turn already did, and both record the state of
-//! the tree for the turn, so the file pane can show a file as the thread's last turn left it.
+//! The tree's state at the start and at the end of each turn (#205, L147, L172): a provider turn
+//! and an ACP agent's turn sync the thread's checkout before the turn's tools and at its end, and
+//! record the state of the tree for the turn, so the file pane can show a file as it was before the
+//! thread's last turn.
 
 use tokio::sync::mpsc::UnboundedSender;
 use trama_core::Turn;
-use trama_db::SyncWarning;
+use trama_db::{SyncWarning, TurnMoment};
 
 use crate::runtime::Inner;
 use crate::{RuntimeError, TurnEvent};
 
-/// Takes the same edit reservation as the editor and tools before recording the disk state.
-pub async fn sync_provider_turn(inner: &Inner, turn: &Turn, events: &UnboundedSender<TurnEvent>) {
-    match snapshot(inner, turn).await {
+/// Syncs the thread's checkout and records its state for the turn at the moment, under the same
+/// edit reservation as the editor and the tools. A failure is told in the turn's events and the
+/// turn goes on.
+pub async fn sync_turn(
+    inner: &Inner,
+    turn: &Turn,
+    moment: TurnMoment,
+    events: &UnboundedSender<TurnEvent>,
+) {
+    match snapshot(inner, turn, moment).await {
         Ok(warnings) if !warnings.is_empty() => {
             let _ = events.send(TurnEvent::Synced { warnings });
         }
         Ok(_) => {}
         Err(error) => {
             let message = inner.redactions().text(&error).into_owned();
-            tracing::warn!(%message, "the thread's checkout did not sync at the end of the turn");
+            tracing::warn!(%message, ?moment, "the thread's checkout did not sync for the turn");
             let _ = events.send(TurnEvent::SyncFailed { message });
         }
     }
 }
 
-async fn snapshot(inner: &Inner, turn: &Turn) -> Result<Vec<SyncWarning>, String> {
+async fn snapshot(
+    inner: &Inner,
+    turn: &Turn,
+    moment: TurnMoment,
+) -> Result<Vec<SyncWarning>, String> {
     let (thread, id) = (turn.thread_id, turn.id);
     let (workspace, root) = inner
         .db
@@ -51,12 +63,12 @@ async fn snapshot(inner: &Inner, turn: &Turn) -> Result<Vec<SyncWarning>, String
         .run(move |db| {
             let Some(isolation) = db.working_isolation(thread)? else {
                 let checkout = db.thread(thread)?.checkout_id;
-                return Ok(db.sync_turn(id, checkout)?.warnings);
+                return Ok(db.sync_turn(id, moment, checkout)?.warnings);
             };
             let mut warnings = Vec::new();
             // The pieces have their own checkouts. The directory grouping them has no tree.
             for checkout in isolation.pieces.iter().filter_map(|piece| piece.checkout) {
-                match db.sync_turn_only(id, checkout) {
+                match db.sync_turn_only(id, moment, checkout) {
                     Ok(synced) => warnings.extend(synced.warnings),
                     Err(error) => warnings.push(SyncWarning::RepositorySkipped {
                         checkout,
@@ -71,16 +83,32 @@ async fn snapshot(inner: &Inner, turn: &Turn) -> Result<Vec<SyncWarning>, String
 }
 
 impl crate::Runtime {
-    /// The file at the absolute `path` as the thread's last turn that recorded the tree left it;
-    /// none when no turn of the thread recorded a checkout that holds the path.
-    pub async fn turn_file(
+    /// The file at the absolute `path` as it was before the thread's last turn, as the reference's
+    /// "Recorded version"; none when no turn of the thread recorded a checkout that holds the path
+    /// at its start.
+    pub async fn file_before_last_turn(
         &self,
         thread: trama_core::ThreadId,
         path: std::path::PathBuf,
     ) -> Result<Option<trama_db::TurnFile>, RuntimeError> {
         self.inner
             .db
-            .run(move |db| db.turn_file(thread, &path))
+            .run(move |db| db.file_before_last_turn(thread, &path))
+            .await
+    }
+}
+
+impl crate::Runtime {
+    /// The state of the checkout before the thread's last turn, the base of the diff of the last
+    /// turn (#206); none when the last turn did not record its start.
+    pub async fn before_last_turn(
+        &self,
+        thread: trama_core::ThreadId,
+        checkout: trama_core::CheckoutId,
+    ) -> Result<Option<trama_db::TurnVersion>, RuntimeError> {
+        self.inner
+            .db
+            .run(move |db| db.before_last_turn(thread, checkout))
             .await
     }
 }

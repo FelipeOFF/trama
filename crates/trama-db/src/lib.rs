@@ -119,7 +119,7 @@ pub use trama_sync::{Heads, PackError, PostponeReason};
 pub use trees::{FileContent, TimelineFile};
 pub use turn_checkout_threads::TurnCheckoutThreads;
 pub use turn_environments::TurnEnvironments;
-pub use turn_versions::{TurnFile, TurnVersion};
+pub use turn_versions::{TurnFile, TurnMoment, TurnVersion};
 pub use turns::{
     MentionedConversation, Submitted, ThreadModelContext, Transcript, TurnRecord, TurnReply,
 };

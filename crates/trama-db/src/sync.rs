@@ -15,6 +15,7 @@ use trama_sync::{
 };
 
 use crate::stored::{non_negative, parse, saturated};
+use crate::turn_versions::TurnMoment;
 use crate::workspaces::availability_of;
 use crate::{Db, DbError, batch, marker, trees};
 
@@ -610,7 +611,7 @@ impl Db {
     pub(crate) fn sync_inner(
         &mut self,
         checkout: CheckoutId,
-        turn: Option<TurnId>,
+        turn: Option<(TurnId, TurnMoment)>,
     ) -> Result<Synced, DbError> {
         let (mut synced, inner) = self.sync_alone(checkout, turn)?;
         for repository in inner {
@@ -644,7 +645,7 @@ impl Db {
     pub(crate) fn sync_alone(
         &mut self,
         checkout: CheckoutId,
-        turn: Option<TurnId>,
+        turn: Option<(TurnId, TurnMoment)>,
     ) -> Result<(Synced, Vec<CheckoutId>), DbError> {
         let redactions = turn.map(|_| self.redactions.clone());
         self.write(|tx, clock| {
@@ -655,8 +656,9 @@ impl Db {
                 inner,
             } = import_mount(tx, checkout, now, redactions.as_ref())?;
             let heads = trees::heads(tx, timeline.id)?;
-            if let Some(turn) = turn {
-                crate::turn_versions::record(tx, turn, checkout, timeline.id, &heads, now)?;
+            if let Some((turn, moment)) = turn {
+                let at = crate::turn_versions::At { turn, moment, now };
+                crate::turn_versions::record(tx, at, checkout, timeline.id, &heads)?;
             }
             let files = pending_export(tx, checkout, timeline.tree_id, &heads, tree)?;
             let warnings = write_disk(tx, checkout, timeline.tree_id, &heads, files.as_deref())?;

@@ -113,14 +113,14 @@ pub async fn run(
     events: mpsc::UnboundedSender<TurnEvent>,
 ) -> Result<TurnOutcome, RuntimeError> {
     let mut closed_here = false;
-    let ran = rounds(
+    let ran = Box::pin(rounds(
         Arc::clone(&inner),
         turn.clone(),
         model,
         begun,
         cancel.clone(),
         events.clone(),
-    );
+    ));
     let outcome = lease::run(&inner, turn.id, cancel.clone(), async {
         let outcome = ran.await?;
         closed_here = true;
@@ -160,6 +160,14 @@ async fn rounds(
     };
     let (context, system, settings) =
         Box::pin(start(inner, turn, &model, begun, cancel, events)).await?;
+    // Before the tools, with the person's edits since the turn before (L172).
+    Box::pin(crate::turn_versions::sync_turn(
+        &context.inner,
+        &context.turn,
+        trama_db::TurnMoment::Start,
+        &context.events,
+    ))
+    .await;
     Box::pin(follow_rounds(
         context,
         model,
@@ -792,7 +800,7 @@ async fn close(
     stop: Option<&CancellationToken>,
     events: &mpsc::UnboundedSender<TurnEvent>,
 ) -> Result<TurnOutcome, RuntimeError> {
-    crate::turn_versions::sync_provider_turn(inner, turn, events).await;
+    crate::turn_versions::sync_turn(inner, turn, trama_db::TurnMoment::End, events).await;
     let id = turn.id;
     let stop = stop.cloned();
     let closed = inner

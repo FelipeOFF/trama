@@ -742,9 +742,8 @@ impl TramaWindow {
         }
     }
 
-    /// Acknowledges the visible transcript, through the last finished turn it includes.
-    /// After a turn of the open thread ended, its file pane reads again what the last turn
-    /// recorded of each tab's file (#205).
+    /// After a turn of the open thread ended, its file pane reads again each tab's file as it was
+    /// before the last turn (#205).
     fn follow_turns_ended(&mut self, thread: ThreadId, turns_ended: u64, cx: &mut Context<Self>) {
         let Some(open) = &mut self.thread else { return };
         if open.turns_ended == Some(turns_ended) {
@@ -756,6 +755,7 @@ impl TramaWindow {
         }
     }
 
+    /// Acknowledges the visible transcript, through the last finished turn it includes.
     fn record_read(
         &mut self,
         store: Entity<ThreadStore>,

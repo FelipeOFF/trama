@@ -1,10 +1,12 @@
-//! The revision of a file tab (#205, L147), as the reference's `render_revision_controls`.
+//! The revision of a file tab (#205, L147, L172), as the reference's `render_revision_controls`.
 //!
-//! The end of each turn records the state of the thread's tree. A tab of the latest file offers,
-//! beside "Latest", the "Recorded version": the file as the thread's last turn left it, which opens
-//! in a tab of its own, read only, with how old it is and "View Latest". A tab of a recorded
-//! version that is no longer the last turn's marks "Historical revision", which only says what the
-//! tab shows. Without a recorded version of the file, a tab of the latest file shows no control.
+//! The start of each turn records the state of the thread's tree, before the turn's tools. A tab
+//! of the latest file offers, beside "Latest", the "Recorded version": the file as it was before the
+//! thread's last turn, as the reference's base of the last turn, which opens in a tab of its own,
+//! read only, with how old it is and "View Latest". A tab of a recorded version that is no longer
+//! the one before the last turn marks "Historical revision", which only says what the tab shows.
+//! Without a version of the file from before the last turn, as for a file the turn created, a tab
+//! of the latest file shows no control.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -25,6 +27,15 @@ use crate::turn_files::TurnFiles;
 pub const RECORDED_VERSION: &str = "Recorded version";
 pub const HISTORICAL_REVISION: &str = "Historical revision";
 pub const VIEW_LATEST: &str = "View Latest";
+
+/// The reference's message for a file without a version from before the last turn, as the turn
+/// created it.
+pub fn no_version_before_last_turn(path: &std::path::Path) -> String {
+    format!(
+        "No version of {} is available from before the last turn.",
+        path.display()
+    )
+}
 /// What comes before the age of a recorded version.
 const CREATED: &str = "Created";
 
@@ -33,8 +44,8 @@ const CREATED: &str = "Created";
 pub(super) struct Revision {
     files: Option<TurnFiles>,
     pane: Option<WeakEntity<FilePane>>,
-    /// The file as the thread's last turn left it, once read; none while unknown, or when no turn
-    /// recorded its checkout.
+    /// The file as it was before the thread's last turn, once read; none while unknown, or when
+    /// the last turn did not record its checkout at its start.
     recorded: Option<Arc<TurnFile>>,
     /// The recorded version the tab shows; none in a tab of the latest file.
     shown: Option<Arc<TurnFile>>,
@@ -81,7 +92,7 @@ impl FileTab {
         self.refresh_recorded(cx);
     }
 
-    /// Reads again the file as the thread's last turn left it, as after a turn ended.
+    /// Reads again the file as it was before the thread's last turn, as after a turn ended.
     pub fn refresh_recorded(&mut self, cx: &mut Context<Self>) {
         self.read_recorded(None, cx);
     }
@@ -136,7 +147,7 @@ impl FileTab {
         true
     }
 
-    /// The file as the thread's last turn left it, once read.
+    /// The file as it was before the thread's last turn, once read.
     pub fn recorded(&self) -> Option<&TurnFile> {
         self.revision.recorded.as_deref()
     }
@@ -174,7 +185,10 @@ impl FileTab {
         match &recorded.content {
             Some(FileContent::Text(text)) => tab.show_recorded(text.clone(), window, cx),
             Some(_) => tab.content = Content::Message(FILE_IS_BINARY.into()),
-            None => tab.content = Content::Message(super::FILE_UNAVAILABLE.into()),
+            None => {
+                let message = no_version_before_last_turn(&tab.file.path);
+                tab.content = Content::Message(message.into());
+            }
         }
         tab
     }
@@ -248,9 +262,10 @@ impl FileTab {
     }
 
     /// The entries of the revision menu, as the reference's: "Latest", checked in a tab of the
-    /// latest file; "Recorded version", when the last turn recorded the file, checked in the tab
-    /// that shows it; and "Historical revision", checked and never enabled, in a tab of a recorded
-    /// version that is no longer the last turn's. A checked entry cannot be chosen.
+    /// latest file; "Recorded version", when the file was there before the last turn, checked in
+    /// the tab that shows it; and "Historical revision", checked and never enabled, in a tab of a
+    /// recorded version that is no longer the one before the last turn. A checked entry cannot be
+    /// chosen.
     pub fn revision_entries(&self) -> Vec<RevisionEntry> {
         self.choices().into_iter().map(|(entry, _)| entry).collect()
     }
@@ -295,7 +310,7 @@ impl FileTab {
         entries
     }
 
-    /// The last turn's version of the file, when the file was there at the end of it.
+    /// The version of the file from before the last turn, when the file was there.
     fn recorded_version(&self) -> Option<&TurnFile> {
         self.revision
             .recorded
@@ -318,7 +333,8 @@ impl FileTab {
         });
     }
 
-    /// Opens the last turn's version of the file in a tab of its own, or the tab that has it.
+    /// Opens the version of the file from before the last turn in a tab of its own, or the tab
+    /// that has it.
     pub fn view_recorded(&self, window: &mut Window, cx: &mut Context<Self>) {
         let tab = cx.entity();
         window.defer(cx, move |window, cx| {
@@ -326,8 +342,8 @@ impl FileTab {
         });
     }
 
-    /// The age and the revision button, or nothing in a tab of the latest file the last turn did
-    /// not record.
+    /// The age and the revision button, or nothing in a tab of the latest file without a version
+    /// from before the last turn.
     pub(super) fn render_revision_controls(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let shown = self.shown_revision();
         if shown.is_none() && self.recorded_version().is_none() {

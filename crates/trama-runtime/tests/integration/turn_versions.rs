@@ -1,6 +1,7 @@
-//! The tree's state at the end of each turn (#205, L147): the end of a provider turn and of an ACP
-//! agent's turn syncs the thread's checkout and records the state of its tree, tied to the turn,
-//! so the file pane can show a file as the last turn left it.
+//! The tree's state at the start and at the end of each turn (#205, L147, L172): a provider turn
+//! and an ACP agent's turn sync the thread's checkout before their tools and at their end, and
+//! record the state of its tree, tied to the turn, so the file pane can show a file as it was
+//! before the thread's last turn.
 
 // Asserções e preparação de fixtures devem falhar imediatamente no teste.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
@@ -15,7 +16,7 @@ use common::anthropic::{message_end, message_start, text_block};
 use common::{Env, Reply, TestServer, finish, tool_use_block};
 use serde_json::json;
 use trama_core::ThreadId;
-use trama_db::{Db, FileContent};
+use trama_db::{Db, FileContent, TurnMoment};
 use trama_runtime::{ModelSpec, Prompt};
 
 /// The file at `relative` in the thread's checkout, by the path the database keeps for it.
@@ -25,7 +26,7 @@ fn path_in(db: &Db, thread: ThreadId, relative: &str) -> PathBuf {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_end_of_a_provider_turn_records_the_tree_as_the_turn_left_it() {
+async fn a_provider_turn_records_the_tree_as_it_was_before_its_tools() {
     let server = TestServer::start().await;
     let env = Env::new(&server).await;
     fs::write(env.project().join("notes.txt"), "before\n").unwrap();
@@ -49,19 +50,23 @@ async fn the_end_of_a_provider_turn_records_the_tree_as_the_turn_left_it() {
 
     let db = env.other_connection();
     let file = db
-        .turn_file(thread, &path_in(&db, thread, "notes.txt"))
+        .file_before_last_turn(thread, &path_in(&db, thread, "notes.txt"))
         .unwrap()
         .expect("the provider turn recorded no state of the tree");
     assert_eq!(file.turn, outcome.turn.id);
-    assert_eq!(file.content, Some(FileContent::Text("after\n".to_owned())));
+    assert_eq!(file.content, Some(FileContent::Text("before\n".to_owned())));
+    let versions = db.turn_versions(outcome.turn.id).unwrap();
+    let moments: Vec<_> = versions.iter().map(|version| version.moment).collect();
+    assert_eq!(moments, [TurnMoment::Start, TurnMoment::End]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_end_of_an_acp_turn_records_the_tree_as_the_turn_left_it() {
+async fn an_acp_turn_records_the_tree_as_it_was_before_the_agent_wrote() {
     let server = TestServer::start().await;
     let fake = FakeAgent::new([]);
     let env = Env::with_agent(&server, &fake).await;
     let file = env.project().join("notes.txt");
+    fs::write(&file, "before\n").unwrap();
     fake.script([Script::handshake()
         .new_session("sess-1", &[model_option("default")])
         .accept_prompt()
@@ -83,18 +88,18 @@ async fn the_end_of_an_acp_turn_records_the_tree_as_the_turn_left_it() {
 
     let db = env.other_connection();
     let recorded = db
-        .turn_file(thread, &path_in(&db, thread, "notes.txt"))
+        .file_before_last_turn(thread, &path_in(&db, thread, "notes.txt"))
         .unwrap()
         .expect("the ACP turn recorded no state of the tree");
     assert_eq!(recorded.turn, outcome.turn.id);
     assert_eq!(
         recorded.content,
-        Some(FileContent::Text("done\n".to_owned()))
+        Some(FileContent::Text("before\n".to_owned()))
     );
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_thread_in_an_isolated_copy_records_the_copy_as_the_turn_left_it() {
+async fn a_thread_in_an_isolated_copy_records_the_copy_as_it_was_before_the_turn() {
     use crate::isolation::{Scene, done, editing, isolated};
 
     let scene = Scene::new(isolated()).await;
@@ -108,17 +113,62 @@ async fn a_thread_in_an_isolated_copy_records_the_copy_as_the_turn_left_it() {
 
     let db = scene.env.other_connection();
     let recorded = db
-        .turn_file(thread, &copy.join("a.txt"))
+        .file_before_last_turn(thread, &copy.join("a.txt"))
         .unwrap()
         .expect("the turn recorded no state of the copy");
     assert_eq!(
         recorded.content,
-        Some(FileContent::Text("two\n".to_owned()))
+        Some(FileContent::Text("one\n".to_owned()))
     );
     assert_eq!(
-        db.turn_file(thread, &scene.project().join("a.txt"))
+        db.file_before_last_turn(thread, &scene.project().join("a.txt"))
             .unwrap(),
         None,
         "the original folder is not the thread's"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_next_turn_starts_from_the_persons_edits_since_the_turn_before() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    fs::write(env.project().join("notes.txt"), "first\n").unwrap();
+    server.reply(Reply::sse(
+        message_start("msg_1", 10) + &text_block(0, &["Seen."]) + &message_end("end_turn", 1),
+    ));
+    let handle = env.start("Look at the notes").await;
+    let thread = handle.thread();
+    finish(handle).await;
+    fs::write(env.project().join("notes.txt"), "the person's\n").unwrap();
+    server.reply(Reply::sse(
+        message_start("msg_2", 10) + &text_block(0, &["Again."]) + &message_end("end_turn", 1),
+    ));
+
+    let sent = env
+        .runtime
+        .prompt_thread(thread, Prompt::text("Look again"))
+        .await
+        .unwrap();
+    let trama_runtime::Sent::Started(handle) = sent else {
+        panic!("the prompt did not open a turn");
+    };
+    let (_, outcome) = finish(handle).await;
+
+    let db = env.other_connection();
+    let before = db
+        .file_before_last_turn(thread, &path_in(&db, thread, "notes.txt"))
+        .unwrap()
+        .expect("the second turn recorded no state at its start");
+    assert_eq!(before.turn, outcome.turn.id);
+    assert_eq!(
+        before.content,
+        Some(FileContent::Text("the person's\n".to_owned()))
+    );
+    let checkout = db.thread(thread).unwrap().checkout_id;
+    let base = env
+        .runtime
+        .before_last_turn(thread, checkout)
+        .await
+        .unwrap();
+    assert_eq!(base.map(|version| version.state), Some(before.state));
 }

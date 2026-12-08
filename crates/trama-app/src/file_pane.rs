@@ -172,7 +172,7 @@ pub struct FilePane {
     /// The instance's settings file, with the display options' defaults.
     settings: PathBuf,
     workspace: Option<PathBuf>,
-    /// Where the tabs read their files as the thread's last turn left them (#205).
+    /// Where the tabs read their files as they were before the thread's last turn (#205).
     turn_files: Option<TurnFiles>,
     /// Whether the title bar ends with the drawer's toggle, when the drawer is hidden.
     drawer_toggle: bool,
@@ -225,7 +225,8 @@ impl FilePane {
         }
     }
 
-    /// Where the tabs opened from now on read their files as the thread's last turn left them.
+    /// Where the tabs opened from now on read their files as they were before the thread's last
+    /// turn.
     pub fn set_turn_files(&mut self, files: TurnFiles) {
         self.turn_files = Some(files);
     }
@@ -486,7 +487,7 @@ impl FilePane {
         })
     }
 
-    /// Reads again what the last turn recorded of each tab's file, as after a turn ended.
+    /// Reads again each tab's file as it was before the thread's last turn, as after a turn ended.
     pub fn refresh_recorded(&self, cx: &mut Context<Self>) {
         for tab in self.leaves.values().flat_map(|leaf| &leaf.tabs) {
             tab.update(cx, FileTab::refresh_recorded);

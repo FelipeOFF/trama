@@ -228,6 +228,14 @@ impl AcpTurn {
             .chain(edits.as_deref())
             .collect();
         let appended = (!appended.is_empty()).then(|| appended.join("\n\n"));
+        // Before the agent's tools, with the person's edits since the turn before (L172).
+        crate::turn_versions::sync_turn(
+            &self.inner,
+            &self.turn,
+            trama_db::TurnMoment::Start,
+            &self.events,
+        )
+        .await;
         let prompted = self
             .cancel
             .run_until_cancelled(self.prompt(
@@ -682,7 +690,7 @@ impl AcpTurn {
         let event = match self
             .inner
             .db
-            .run(move |db| db.sync_turn(turn, checkout))
+            .run(move |db| db.sync_turn(turn, trama_db::TurnMoment::End, checkout))
             .await
         {
             Ok(synced) => TurnEvent::Synced {

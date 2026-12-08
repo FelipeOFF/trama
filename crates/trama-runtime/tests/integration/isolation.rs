@@ -1767,13 +1767,13 @@ async fn unarchiving_mounts_the_worktree_again_on_the_branch_that_kept_the_work(
     let recorded = scene
         .env
         .runtime
-        .turn_file(thread, copy.join("a.txt"))
+        .file_before_last_turn(thread, copy.join("a.txt"))
         .await
         .unwrap()
         .expect("the isolated Git worktree's turn recorded no version");
     assert_eq!(
         recorded.content,
-        Some(trama_runtime::FileContent::Text("dois\n".to_owned()))
+        Some(trama_runtime::FileContent::Text("um\n".to_owned()))
     );
     let before = scene.env.runtime.thread_isolation(thread).await.unwrap();
     let branch = before.unwrap().pieces[0].branch.clone().unwrap();
@@ -1802,7 +1802,7 @@ async fn unarchiving_mounts_the_worktree_again_on_the_branch_that_kept_the_work(
     let restored = scene
         .env
         .runtime
-        .turn_file(thread, copy.join("a.txt"))
+        .file_before_last_turn(thread, copy.join("a.txt"))
         .await
         .unwrap();
     assert_eq!(restored, Some(recorded));

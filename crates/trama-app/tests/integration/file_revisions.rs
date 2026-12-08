@@ -9,6 +9,7 @@
 use std::fs;
 
 use gpui::{Entity, TestAppContext, VisualTestContext};
+use serde_json::json;
 use trama_app::file_pane_state::{Checkouts, StoredNode};
 use trama_app::file_tab::{
     FileRef, FileTab, HISTORICAL_REVISION, LATEST, RECORDED_VERSION, RevisionEntry, revision_menu,
@@ -17,7 +18,8 @@ use trama_app::time_label::{revision_age, revision_time};
 use trama_app::{SplitPaneRight, ToggleProjectPanel, TramaWindow};
 use trama_core::{ThreadId, Timestamp};
 
-use crate::common::{Env, answer, open_thread, shows, until};
+use crate::common::anthropic::{message_end, message_start};
+use crate::common::{Env, Reply, answer, open_thread, shows, tool_use_block, until};
 use crate::file_pane::{active, choose, click, open_in_tree, pane, tabs, write};
 
 /// Opens the thread after its first turn, with the Project panel read; returns the thread too.
@@ -26,6 +28,14 @@ fn open_after_a_turn<'a>(
     cx: &'a mut TestAppContext,
 ) -> (Entity<TramaWindow>, ThreadId, &'a mut VisualTestContext) {
     env.server.reply(answer("Done."));
+    open_after_the_turn(env, cx)
+}
+
+/// Opens the thread after a first turn whose replies the caller gave the server.
+fn open_after_the_turn<'a>(
+    env: &Env,
+    cx: &'a mut TestAppContext,
+) -> (Entity<TramaWindow>, ThreadId, &'a mut VisualTestContext) {
     let thread = env.answered("Look at the files");
     let (window, cx) = env.open(cx);
     open_thread(&window, thread, cx);
@@ -311,5 +321,46 @@ fn the_age_of_a_recorded_version_reads_as_the_reference() {
     assert_eq!(
         revision_time(at(2, 3, 8, 0), &today),
         "Feb 3, 2026 at 8:00 AM"
+    );
+}
+
+#[gpui::test]
+fn the_recorded_version_is_the_file_before_the_agents_edit_in_the_last_turn(
+    cx: &mut TestAppContext,
+) {
+    let env = Env::new();
+    write(&env.project(), "notes.txt", "before the turn\n");
+    let edit = json!({
+        "path": "notes.txt",
+        "edits": [{ "old_string": "before", "new_string": "after" }],
+    });
+    env.server.reply(Reply::sse(
+        message_start("msg_1", 10)
+            + &tool_use_block(0, "toolu_1", "edit_file", &edit)
+            + &message_end("tool_use", 5),
+    ));
+    env.server.reply(answer("Edited."));
+    let (window, _, cx) = open_after_the_turn(&env, cx);
+    open_in_tree(&window, cx, "notes.txt");
+    let latest = active(&window, cx).unwrap();
+    until(cx, |cx| {
+        latest.read_with(cx, |tab, _| tab.recorded().is_some())
+            && text(&latest, cx).as_deref() == Some("after the turn\n")
+    });
+
+    choose_revision(&latest, 0, cx);
+
+    until(cx, |cx| tabs(&window, cx).len() == 2);
+    let recorded = active(&window, cx).unwrap();
+    until(cx, |cx| {
+        text(&recorded, cx).as_deref() == Some("before the turn\n")
+    });
+}
+
+#[test]
+fn a_file_without_a_version_from_before_the_last_turn_reads_as_the_reference() {
+    assert_eq!(
+        trama_app::file_tab::no_version_before_last_turn(std::path::Path::new("src/new.rs")),
+        "No version of src/new.rs is available from before the last turn."
     );
 }

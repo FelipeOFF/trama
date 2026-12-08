@@ -169,7 +169,8 @@ pub use vim::{
 #[path = "file_tab_revision.rs"]
 mod revision;
 pub use revision::{
-    HISTORICAL_REVISION, RECORDED_VERSION, RevisionEntry, Shown, VIEW_LATEST, revision_menu,
+    HISTORICAL_REVISION, RECORDED_VERSION, RevisionEntry, Shown, VIEW_LATEST,
+    no_version_before_last_turn, revision_menu,
 };
 
 /// What a list item moves by, as the reference's.

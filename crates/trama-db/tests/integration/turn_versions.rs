@@ -1,6 +1,6 @@
-//! The tree's state at the end of each turn (#205, L147): the end of a turn syncs the checkout and
-//! records the heads of its timeline, tied to the turn, so the file pane can show a file as the
-//! thread's last turn left it.
+//! The tree's state at the start and at the end of each turn (#205, L147, L172): the turn syncs the
+//! checkout and records the heads of its timeline, tied to the turn, so the file pane can show a
+//! file as it was before the thread's last turn, as the reference's "Recorded version".
 
 // Asserções e preparação de fixtures devem falhar imediatamente no teste.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
@@ -12,7 +12,10 @@ use std::path::Path;
 
 use common::{Env, model, text};
 use trama_core::{StopReason, Thread, Turn, TurnId, TurnState};
-use trama_db::{FileContent, TurnFile};
+
+const START: TurnMoment = TurnMoment::Start;
+const END: TurnMoment = TurnMoment::End;
+use trama_db::{FileContent, TurnFile, TurnMoment};
 
 fn write(root: &Path, relative: &str, body: &str) {
     let path = root.join(relative);
@@ -55,19 +58,77 @@ fn text_of(file: Option<TurnFile>) -> Option<String> {
 }
 
 #[test]
-fn the_file_shows_as_the_last_turn_of_the_thread_left_it() {
+fn the_file_shows_as_it_was_before_the_last_turn_of_the_thread() {
     let mut env = common::env();
     let checkout = env.opened.checkout.id;
     let root = env.opened.checkout.root.clone();
     let (thread, turn) = env.streaming();
-    write(&root, "notes.md", "first\n");
+    write(&root, "notes.md", "the person's, before the turn\n");
 
-    env.db.sync_turn(turn.id, checkout).unwrap();
+    env.db.sync_turn(turn.id, START, checkout).unwrap();
+    write(&root, "notes.md", "the agent's\n");
+    env.db.sync_turn(turn.id, END, checkout).unwrap();
     write(&root, "notes.md", "edited after the turn\n");
 
-    let file = env.db.turn_file(thread.id, &root.join("notes.md")).unwrap();
+    let file = env
+        .db
+        .file_before_last_turn(thread.id, &root.join("notes.md"))
+        .unwrap();
     assert_eq!(file.as_ref().map(|file| file.turn), Some(turn.id));
-    assert_eq!(text_of(file).as_deref(), Some("first\n"));
+    assert_eq!(
+        text_of(file).as_deref(),
+        Some("the person's, before the turn\n")
+    );
+    let versions = env.db.turn_versions(turn.id).unwrap();
+    assert_eq!(
+        versions
+            .iter()
+            .map(|version| version.moment)
+            .collect::<Vec<_>>(),
+        [START, END]
+    );
+    let before = env.db.before_last_turn(thread.id, checkout).unwrap();
+    assert_eq!(before.as_ref(), Some(&versions[0]));
+}
+
+#[test]
+fn a_second_start_of_the_same_turn_keeps_the_first() {
+    let mut env = common::env();
+    let checkout = env.opened.checkout.id;
+    let root = env.opened.checkout.root.clone();
+    let (thread, turn) = env.streaming();
+    write(&root, "notes.md", "before\n");
+    env.db.sync_turn(turn.id, START, checkout).unwrap();
+    write(&root, "notes.md", "during\n");
+
+    env.db.sync_turn(turn.id, START, checkout).unwrap();
+
+    let file = env
+        .db
+        .file_before_last_turn(thread.id, &root.join("notes.md"))
+        .unwrap();
+    assert_eq!(text_of(file).as_deref(), Some("before\n"));
+}
+
+#[test]
+fn a_last_turn_recorded_only_at_its_end_has_no_version_from_before_it() {
+    let mut env = common::env();
+    let checkout = env.opened.checkout.id;
+    let root = env.opened.checkout.root.clone();
+    let (thread, first) = env.streaming();
+    write(&root, "notes.md", "first\n");
+    env.db.sync_turn(first.id, START, checkout).unwrap();
+    env.db.sync_turn(first.id, END, checkout).unwrap();
+    let second = next_turn(&mut env, &thread, &first);
+
+    env.db.sync_turn(second.id, END, checkout).unwrap();
+
+    let path = root.join("notes.md");
+    assert_eq!(
+        env.db.file_before_last_turn(thread.id, &path).unwrap(),
+        None
+    );
+    assert_eq!(env.db.before_last_turn(thread.id, checkout).unwrap(), None);
 }
 
 #[test]
@@ -79,7 +140,7 @@ fn a_missing_turn_does_not_commit_a_checkout_sync() {
     let before = env.db.timeline_files(initial.timeline.id).unwrap();
     write(&root, "notes.md", "no turn\n");
 
-    assert!(env.db.sync_turn(TurnId::new(), checkout).is_err());
+    assert!(env.db.sync_turn(TurnId::new(), END, checkout).is_err());
     assert_eq!(env.db.timeline_files(initial.timeline.id).unwrap(), before);
 }
 
@@ -90,50 +151,65 @@ fn a_turn_that_changed_nothing_shares_the_state_the_earlier_turn_recorded() {
     let root = env.opened.checkout.root.clone();
     let (thread, first) = env.streaming();
     write(&root, "notes.md", "first\n");
-    env.db.sync_turn(first.id, checkout).unwrap();
+    env.db.sync_turn(first.id, END, checkout).unwrap();
     let second = next_turn(&mut env, &thread, &first);
     env.clock.advance(1_000);
-    env.db.sync_turn(second.id, checkout).unwrap();
+    env.db.sync_turn(second.id, END, checkout).unwrap();
     let third = next_turn(&mut env, &thread, &second);
+    env.db.sync_turn(third.id, START, checkout).unwrap();
     write(&root, "notes.md", "third\n");
-    env.db.sync_turn(third.id, checkout).unwrap();
+    env.db.sync_turn(third.id, END, checkout).unwrap();
 
-    let state = |turn: &Turn| {
+    let state = |turn: &Turn, moment: TurnMoment| {
         let versions = env.db.turn_versions(turn.id).unwrap();
-        assert_eq!(versions.len(), 1);
-        assert_eq!(versions[0].checkout, checkout);
-        versions[0].clone()
+        let version = versions
+            .iter()
+            .find(|version| version.moment == moment)
+            .unwrap();
+        assert_eq!(version.checkout, checkout);
+        version.clone()
     };
-    let (first, second, third) = (state(&first), state(&second), state(&third));
+    let (first, second) = (state(&first, END), state(&second, END));
+    let (third_start, third_end) = (state(&third, START), state(&third, END));
     assert_eq!(second.state, first.state);
     assert_eq!(second.heads, first.heads);
     assert_eq!(
         second.recorded_at.as_millis(),
         first.recorded_at.as_millis() + 1_000
     );
-    assert_ne!(third.state, second.state);
-    let file = env.db.turn_file(thread.id, &root.join("notes.md")).unwrap();
-    assert_eq!(file.map(|file| file.state), Some(third.state));
+    // The start of a turn that finds the tree as the earlier turn left it shares that state.
+    assert_eq!(third_start.state, second.state);
+    assert_ne!(third_end.state, third_start.state);
+    let file = env
+        .db
+        .file_before_last_turn(thread.id, &root.join("notes.md"))
+        .unwrap();
+    assert_eq!(file.map(|file| file.state), Some(third_start.state));
 }
 
 #[test]
-fn the_last_turn_wins_and_a_file_it_did_not_have_has_no_contents() {
+fn the_last_turn_wins_and_a_file_it_did_not_start_with_has_no_contents() {
     let mut env = common::env();
     let checkout = env.opened.checkout.id;
     let root = env.opened.checkout.root.clone();
     let (thread, first) = env.streaming();
     write(&root, "notes.md", "first\n");
     write(&root, "gone.md", "soon deleted\n");
-    env.db.sync_turn(first.id, checkout).unwrap();
+    env.db.sync_turn(first.id, START, checkout).unwrap();
     let second = next_turn(&mut env, &thread, &first);
     write(&root, "notes.md", "second\n");
     fs::remove_file(root.join("gone.md")).unwrap();
-    env.db.sync_turn(second.id, checkout).unwrap();
+    env.db.sync_turn(second.id, START, checkout).unwrap();
 
-    let notes = env.db.turn_file(thread.id, &root.join("notes.md")).unwrap();
+    let before = |path: &str| {
+        env.db
+            .file_before_last_turn(thread.id, &root.join(path))
+            .unwrap()
+    };
+    let notes = before("notes.md");
     assert_eq!(notes.as_ref().map(|file| file.turn), Some(second.id));
     assert_eq!(text_of(notes).as_deref(), Some("second\n"));
-    let gone = env.db.turn_file(thread.id, &root.join("gone.md")).unwrap();
+    let gone = before("gone.md");
     assert_eq!(gone.as_ref().map(|file| file.turn), Some(second.id));
     assert_eq!(gone.unwrap().content, None);
 }
@@ -145,19 +221,21 @@ fn a_thread_without_a_recorded_turn_or_a_path_outside_its_checkouts_has_no_turn_
     let root = env.opened.checkout.root.clone();
     let (thread, turn) = env.streaming();
     write(&root, "notes.md", "first\n");
+    let notes = root.join("notes.md");
 
     assert_eq!(
-        env.db.turn_file(thread.id, &root.join("notes.md")).unwrap(),
+        env.db.file_before_last_turn(thread.id, &notes).unwrap(),
         None
     );
-    env.db.sync_turn(turn.id, checkout).unwrap();
+    env.db.sync_turn(turn.id, START, checkout).unwrap();
     let other = env.dir.path().join("elsewhere/notes.md");
-    assert_eq!(env.db.turn_file(thread.id, &other).unwrap(), None);
-    let idle = env.thread();
     assert_eq!(
-        env.db.turn_file(idle.id, &root.join("notes.md")).unwrap(),
+        env.db.file_before_last_turn(thread.id, &other).unwrap(),
         None
     );
+    let idle = env.thread();
+    assert_eq!(env.db.file_before_last_turn(idle.id, &notes).unwrap(), None);
+    assert_eq!(env.db.before_last_turn(idle.id, checkout).unwrap(), None);
 }
 
 #[test]
@@ -167,23 +245,29 @@ fn compacting_the_tree_keeps_only_the_state_it_still_has() {
     let root = env.opened.checkout.root.clone();
     let (thread, first) = env.streaming();
     write(&root, "notes.md", "first\n");
-    let synced = env.db.sync_turn(first.id, checkout).unwrap();
+    let synced = env.db.sync_turn(first.id, END, checkout).unwrap();
     let second = next_turn(&mut env, &thread, &first);
+    env.db.sync_turn(second.id, START, checkout).unwrap();
     write(&root, "notes.md", "second\n");
-    env.db.sync_turn(second.id, checkout).unwrap();
+    env.db.sync_turn(second.id, END, checkout).unwrap();
 
     env.db.compact_tree(synced.timeline.tree_id).unwrap();
 
     assert_eq!(env.db.turn_versions(first.id).unwrap(), []);
-    let file = env.db.turn_file(thread.id, &root.join("notes.md")).unwrap();
-    assert_eq!(file.as_ref().map(|file| file.turn), Some(second.id));
-    assert_eq!(text_of(file).as_deref(), Some("second\n"));
+    let notes = root.join("notes.md");
+    // The state from before the second turn is gone with the old epoch.
+    assert_eq!(
+        env.db.file_before_last_turn(thread.id, &notes).unwrap(),
+        None
+    );
     let third = next_turn(&mut env, &thread, &second);
-    env.db.sync_turn(third.id, checkout).unwrap();
+    env.db.sync_turn(third.id, START, checkout).unwrap();
     assert_eq!(
         env.db.turn_versions(third.id).unwrap()[0].state,
         env.db.turn_versions(second.id).unwrap()[0].state
     );
+    let file = env.db.file_before_last_turn(thread.id, &notes).unwrap();
+    assert_eq!(text_of(file).as_deref(), Some("second\n"));
 }
 
 #[test]
@@ -193,7 +277,7 @@ fn a_new_recorded_state_cannot_reuse_the_id_of_one_removed_by_compaction() {
     let root = env.opened.checkout.root.clone();
     let (thread, first) = env.streaming();
     write(&root, "notes.md", "first\n");
-    let synced = env.db.sync_turn(first.id, checkout).unwrap();
+    let synced = env.db.sync_turn(first.id, END, checkout).unwrap();
     let previous = env.db.turn_versions(first.id).unwrap()[0].state;
     write(&root, "notes.md", "different\n");
     env.db.sync_checkout(checkout).unwrap();
@@ -201,12 +285,12 @@ fn a_new_recorded_state_cannot_reuse_the_id_of_one_removed_by_compaction() {
     assert!(env.db.turn_versions(first.id).unwrap().is_empty());
 
     let second = next_turn(&mut env, &thread, &first);
-    env.db.sync_turn(second.id, checkout).unwrap();
+    env.db.sync_turn(second.id, END, checkout).unwrap();
     assert_ne!(env.db.turn_versions(second.id).unwrap()[0].state, previous);
 }
 
 #[test]
-fn a_file_of_a_repository_inside_the_checkout_shows_as_the_turn_left_that_repository() {
+fn a_file_of_a_repository_inside_the_checkout_shows_as_that_repository_was_before_the_turn() {
     let (dir, _clock, mut db) = common::temp_db();
     let root = fs::canonicalize(dir.path()).unwrap().join("acme");
     fs::create_dir_all(root.join("api")).unwrap();
@@ -228,13 +312,17 @@ fn a_file_of_a_repository_inside_the_checkout_shows_as_the_turn_left_that_reposi
         .turn()
         .unwrap();
 
-    db.sync_turn(turn.id, opened.checkout.id).unwrap();
+    db.sync_turn(turn.id, START, opened.checkout.id).unwrap();
     write(&root, "api/main.rs", "fn main() { later() }\n");
 
     assert_eq!(db.turn_versions(turn.id).unwrap().len(), 2);
-    let file = db.turn_file(thread.id, &root.join("api/main.rs")).unwrap();
+    let file = db
+        .file_before_last_turn(thread.id, &root.join("api/main.rs"))
+        .unwrap();
     assert_eq!(text_of(file).as_deref(), Some("fn main() {}\n"));
-    let readme = db.turn_file(thread.id, &root.join("README.md")).unwrap();
+    let readme = db
+        .file_before_last_turn(thread.id, &root.join("README.md"))
+        .unwrap();
     assert_eq!(text_of(readme).as_deref(), Some("acme\n"));
 }
 
@@ -256,8 +344,11 @@ fn the_migration_adds_the_turn_versions_to_an_existing_database() {
     env.reopen();
     write(&root, "notes.md", "first\n");
 
-    env.db.sync_turn(turn.id, checkout).unwrap();
+    env.db.sync_turn(turn.id, START, checkout).unwrap();
 
-    let file = env.db.turn_file(thread.id, &root.join("notes.md")).unwrap();
+    let file = env
+        .db
+        .file_before_last_turn(thread.id, &root.join("notes.md"))
+        .unwrap();
     assert_eq!(text_of(file).as_deref(), Some("first\n"));
 }

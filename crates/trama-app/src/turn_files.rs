@@ -1,5 +1,5 @@
-//! Where a file tab reads its file as the thread's last turn left it (#205, L147): the state of
-//! the tree that the end of each turn recorded, through the runtime.
+//! Where a file tab reads its file as it was before the thread's last turn (#205, L147, L172):
+//! the state of the tree that the start of each turn recorded, through the runtime.
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -30,8 +30,8 @@ impl TurnFiles {
         Self { thread, host }
     }
 
-    /// The file at the absolute path as the thread's last recorded turn left it; none when no
-    /// turn recorded its checkout. A failed read says why.
+    /// The file at the absolute path as it was before the thread's last turn; none when the last
+    /// turn did not record its checkout at its start. A failed read says why.
     pub fn read(
         &self,
         path: PathBuf,
@@ -40,7 +40,7 @@ impl TurnFiles {
         let thread = self.thread;
         let task = self
             .host
-            .spawn(async move { runtime.turn_file(thread, path).await });
+            .spawn(async move { runtime.file_before_last_turn(thread, path).await });
         async move {
             match task.await {
                 Ok(read) => read.map_err(|error| error.to_string()),
