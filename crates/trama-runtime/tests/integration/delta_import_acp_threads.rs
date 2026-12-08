@@ -565,32 +565,38 @@ async fn a_thread_of_a_declared_agent_continues_in_it() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_thread_of_a_known_agent_of_the_registry_continues_in_the_agent_of_the_same_id() {
     let server = TestServer::start().await;
-    let env = Env::new(&server).await;
-    let data = acp_thread().data(&acp_fields("codex-acp", Some("gpt-5.5")));
+    for (id, name, model) in [
+        ("codex-acp", "Codex", "gpt-5.5"),
+        ("gemini", "Gemini CLI", "gemini-3-pro"),
+        ("antigravity-acp", "Google Antigravity", "default"),
+        ("kimi-code", "Kimi Code", "default"),
+    ] {
+        let env = Env::new(&server).await;
+        let data = acp_thread().data(&acp_fields(id, Some(model)));
 
-    let report = imported(&env, &data).await;
+        let report = imported(&env, &data).await;
 
-    let thread = created(&report);
-    let transcript = env.runtime.transcript(thread).await.unwrap();
-    assert_eq!(
-        transcript.turns[0].turn.model,
-        ModelRef::new("codex-acp", "gpt-5.5")
-    );
-    assert_eq!(
-        env.other_connection().imported_read_only(thread).unwrap(),
-        None
-    );
-    let agent = report.entries[0].agent.as_ref().unwrap();
-    assert_eq!(
-        agent.describe(),
-        "agente ACP codex-acp do Delta: continua no Codex, numa sessão nova"
-    );
-    let last = transcript.turns.last().unwrap();
-    assert_eq!(
-        describe(&last.messages[0].content[0]),
-        "notice Warning: Codex hasn't seen this conversation / This thread was imported from \
-         Delta. Your next message starts a new Codex session with the conversation so far."
-    );
+        let thread = created(&report);
+        let transcript = env.runtime.transcript(thread).await.unwrap();
+        assert_eq!(transcript.turns[0].turn.model, ModelRef::new(id, model));
+        assert_eq!(
+            env.other_connection().imported_read_only(thread).unwrap(),
+            None
+        );
+        let agent = report.entries[0].agent.as_ref().unwrap();
+        assert_eq!(
+            agent.describe(),
+            format!("agente ACP {id} do Delta: continua no {name}, numa sessão nova")
+        );
+        let last = transcript.turns.last().unwrap();
+        assert_eq!(
+            describe(&last.messages[0].content[0]),
+            format!(
+                "notice Warning: {name} hasn't seen this conversation / This thread was imported from \
+                 Delta. Your next message starts a new {name} session with the conversation so far."
+            )
+        );
+    }
 }
 
 #[test]

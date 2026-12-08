@@ -448,8 +448,10 @@ impl Agents {
         agent: Result<Agent, Failure>,
         (settings, checkout): Place<'_>,
     ) -> Result<Agent, Failure> {
-        let declaration = declared(settings, provider);
-        if (matches!(declaration, Ok(Some(_))) || known(provider).is_some())
+        let switched_off = settings
+            .get_at::<bool>(&[SECTION, provider, "enabled"])
+            .is_ok_and(|enabled| enabled == Some(false));
+        if (switched_off || known(provider).is_some())
             && let Some(name) = off(settings, provider)
         {
             return Err(Failure::new(
@@ -457,7 +459,7 @@ impl Agents {
                 off_message(&name),
             ));
         }
-        match declaration {
+        match declared(settings, provider) {
             Ok(Some(declaration)) => {
                 self.declared(provider, declaration, (settings, checkout))
                     .await
@@ -664,18 +666,15 @@ impl Agents {
         Ok((command, kind))
     }
 
-    /// A process of the declared agent `id` of its own, outside the runtime's, as the login check
-    /// of the app's opening starts it (L177): its command as it is, without the Trama's settings
-    /// of the Gemini CLI, as the probe of a known agent.
-    pub(crate) async fn probe(
+    /// The command for the startup login probe (L177), without the turn's Gemini settings.
+    pub(crate) async fn probe_command(
         &self,
         id: &str,
         declaration: &Declaration,
-    ) -> Result<Agent, Failure> {
-        let (command, _) = self.command(id, declaration).await?;
-        Agent::start(command)
+    ) -> Result<AgentCommand, Failure> {
+        self.command(id, declaration)
             .await
-            .map_err(|error| failure(id, &error))
+            .map(|(command, _)| command)
     }
 
     /// A pasta e o arquivo de settings de sistema de um processo do Gemini CLI, gravado com os

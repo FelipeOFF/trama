@@ -439,6 +439,19 @@ pub fn exists(id: &str, settings: &Settings) -> bool {
     Builtin::from_id(id).is_some() || settings.keys(SECTION).iter().any(|name| name == id)
 }
 
+/// Refuses a provider with a reserved agent id, including overrides supplied at runtime.
+pub fn check_agent_id(id: &str, settings: &Settings) -> Result<(), crate::SettingsError> {
+    if let Some(agent) = crate::known_agents::known(id)
+        && settings
+            .get_at::<serde_json::Value>(&[SECTION, id])?
+            .is_some()
+    {
+        let key = format!("{SECTION}.{id}");
+        return Err(crate::agents::known_conflict(&key, None, agent));
+    }
+    Ok(())
+}
+
 /// Se o provider `id` aceita um pedido auxiliar, como o do título da thread (H19). A assinatura do
 /// `ChatGPT` e os providers custom não aceitam.
 pub fn accepts_auxiliary(id: &str) -> bool {
@@ -671,6 +684,7 @@ impl Providers {
 
     /// O provider com este id, pronto para o turno.
     pub fn build(&self, id: &str, settings: &Settings) -> Result<Arc<dyn Provider>, RuntimeError> {
+        check_agent_id(id, settings)?;
         let key = format!("{SECTION}.{id}");
         let builtin = Builtin::from_id(id);
         if !exists(id, settings) {

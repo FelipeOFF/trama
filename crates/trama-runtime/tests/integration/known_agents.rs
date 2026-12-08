@@ -680,6 +680,33 @@ async fn a_known_agent_with_more_than_its_switch_refuses_the_turn_with_the_confl
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_provider_given_with_a_known_agent_id_is_refused_with_the_conflict() {
+    let server = TestServer::start().await;
+    let env = Env::with(&server, |options| {
+        options.with_setting(
+            "providers.codex-acp",
+            json!({"api": "chat_completions", "base_url": server.base_url()}),
+        )
+    })
+    .await;
+
+    let refused = turn_on_refused(&env, ModelSpec::new("codex-acp", "default")).await;
+
+    assert!(
+        refused.contains("`providers.codex-acp`")
+            && refused.contains("o id `codex-acp` é do agente conhecido Codex"),
+        "{refused}"
+    );
+    let check = env.runtime.check_settings(None).await.unwrap();
+    assert!(
+        check
+            .problems
+            .iter()
+            .any(|problem| problem.to_string() == refused)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_agent_that_is_off_refuses_the_turn_without_installing_its_adapter() {
     let server = TestServer::start().await;
     let fake = FakeAgent::new([hello()]);
@@ -742,6 +769,9 @@ async fn a_queued_turn_of_an_agent_turned_off_meanwhile_fails_with_the_refusal()
         .accept_prompt()
         .wait_for_file(&go)
         .chunk("sess-1", "msg-1", "First")
+        .idle("sess-1", "end_turn")
+        .accept_prompt()
+        .chunk("sess-1", "msg-2", "Second")
         .idle("sess-1", "end_turn")]);
     let env = env_with_login_shell(&server).await;
     write_settings(
@@ -765,10 +795,7 @@ async fn a_queued_turn_of_an_agent_turned_off_meanwhile_fails_with_the_refusal()
         .await
         .unwrap();
     assert!(sent.queued().is_some(), "the prompt goes to the queue");
-    write_settings(
-        &env,
-        &json!({"agents": {"mine": {"command": fake.executable(), "enabled": false}}}),
-    );
+    write_settings(&env, &json!({"agents": {"mine": {"enabled": false}}}));
     fs::write(&go, "").unwrap();
     let (_, last) = finish(handle).await;
 
@@ -793,8 +820,7 @@ fn silent(never: &std::path::Path) -> Script {
 #[tokio::test(flavor = "multi_thread")]
 async fn at_startup_a_declared_agent_that_is_on_is_asked_its_login_without_installing_anything() {
     let server = TestServer::start().await;
-    let scratch = tempfile::tempdir().unwrap();
-    let fake = FakeAgent::new([signed_in(), silent(&scratch.path().join("never"))]);
+    let fake = FakeAgent::new([signed_in()]);
     let env = env_with_login_shell(&server).await;
     write_settings(
         &env,
@@ -815,33 +841,23 @@ async fn at_startup_a_declared_agent_that_is_on_is_asked_its_login_without_insta
     assert_eq!(fake.launched(), 1);
     assert!(!env.instance().join("agents/mine").exists());
     fake.gone(0).await;
-
-    write_settings(
-        &env,
-        &json!({"agents": {"mine": {"command": fake.executable()}, "login_check_timeout": 1}}),
-    );
-    env.runtime.detect_agents().await;
-
-    let states = env.runtime.agent_states().unwrap();
-    let LoginState::Failed { reason } = &state(&states, "mine").login else {
-        panic!("not a failure: {states:?}");
-    };
-    assert_eq!(reason, "O mine não respondeu à consulta do login em 1 s.");
-    fake.gone(1).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_declared_agent_that_does_not_start_or_answer_in_time_fails_its_login() {
+async fn a_declared_login_probe_classifies_and_sanitizes_initialization_errors() {
     let server = TestServer::start().await;
-    let scratch = tempfile::tempdir().unwrap();
-    let fake = FakeAgent::new([Script::default().wait_for_file(&scratch.path().join("never"))]);
-    let env = env_with_login_shell(&server).await;
+    let rejected = FakeAgent::new([Script::default()
+        .expect("initialize")
+        .fail(-32603, "fixture-private-diagnostic")]);
+    let auth_required = FakeAgent::new([Script::default()
+        .expect("initialize")
+        .fail(-32000, "fixture-private-login")]);
+    let env = Env::new(&server).await;
     write_settings(
         &env,
         &json!({"agents": {
-            "late": {"command": fake.executable()},
-            "missing": {"command": "no-such-agent"},
-            "login_check_timeout": 1,
+            "rejected": {"command": rejected.executable()},
+            "auth-required": {"command": auth_required.executable()},
         }}),
     );
 
@@ -849,9 +865,108 @@ async fn a_declared_agent_that_does_not_start_or_answer_in_time_fails_its_login(
 
     let states = env.runtime.agent_states().unwrap();
     assert_eq!(
+        state(&states, "rejected").login,
+        LoginState::Failed {
+            reason: "O rejected recusou `initialize` (erro ACP -32603).".to_owned()
+        }
+    );
+    assert_eq!(state(&states, "auth-required").login, LoginState::SignedOut);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_declared_login_probe_lets_the_shell_use_its_own_timeout() {
+    const CHILD: &str = "TRAMA_TEST_DECLARED_LOGIN_SHELL";
+    if std::env::var_os(CHILD).is_some() {
+        let scratch = tempfile::tempdir().unwrap();
+        let instance = trama_runtime::Instance::at(scratch.path().join("instance"));
+        let runtime = trama_runtime::Runtime::open_with(
+            instance.clone(),
+            trama_runtime::Options::default().with_env(|_| None),
+        )
+        .await
+        .unwrap();
+        fs::write(
+            instance.settings(),
+            json!({
+                "login_shell": {"timeout": 4},
+                "agents": {
+                    "claude-agent": {"enabled": true},
+                    "mine": {"command": "/bin/false"},
+                    "login_check_timeout": 1
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        runtime.detect_agents().await;
+
+        let states = runtime.agent_states().unwrap();
+        assert!(
+            matches!(
+                &state(&states, "mine").login,
+                LoginState::Failed { reason } if reason.contains("login shell") && reason.contains("4 s")
+            ),
+            "{states:?}"
+        );
+        assert!(
+            matches!(
+                &state(&states, "claude-agent").adapter,
+                AdapterState::Failed { reason, installed: None }
+                    if reason.contains("login shell") && reason.contains("4 s")
+            ),
+            "{states:?}"
+        );
+        return;
+    }
+
+    let scratch = tempfile::tempdir().unwrap();
+    let shell = scratch.path().join("shell");
+    common::xprotect::known_executable(&shell, "#!/bin/sh\nexec /bin/sleep 300\n");
+    let output = tokio::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "known_agents::a_declared_login_probe_lets_the_shell_use_its_own_timeout",
+        ])
+        .env(CHILD, "1")
+        .env("SHELL", shell)
+        .kill_on_drop(true)
+        .output();
+    let output = tokio::time::timeout(common::PATIENCE, output)
+        .await
+        .unwrap()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{stdout}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_declared_agent_that_does_not_start_or_answer_in_time_fails_its_login() {
+    let server = TestServer::start().await;
+    let scratch = tempfile::tempdir().unwrap();
+    let fake = FakeAgent::new([Script::default()
+        .expect("initialize")
+        .wait_for_file(&scratch.path().join("never"))]);
+    let env = env_with_login_shell(&server).await;
+    write_settings(
+        &env,
+        &json!({"agents": {
+            "late": {"command": fake.executable()},
+            "missing": {"command": "no-such-agent"},
+            "login_check_timeout": 5,
+        }}),
+    );
+
+    tokio::join!(env.runtime.detect_agents(), fake.wait_for("initialize"));
+
+    let states = env.runtime.agent_states().unwrap();
+    assert_eq!(
         state(&states, "late").login,
         LoginState::Failed {
-            reason: "O late não respondeu à consulta do login em 1 s.".to_owned()
+            reason: "O late não respondeu à consulta do login em 5 s.".to_owned()
         }
     );
     let LoginState::Failed { reason } = &state(&states, "missing").login else {
@@ -862,26 +977,36 @@ async fn a_declared_agent_that_does_not_start_or_answer_in_time_fails_its_login(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_known_agent_that_does_not_answer_its_login_in_time_fails_and_its_process_ends() {
+async fn a_known_agent_login_timeout_ends_its_process_and_the_next_detection_retries() {
     let server = TestServer::start().await;
     let scratch = tempfile::tempdir().unwrap();
-    let fake = FakeAgent::new([silent(&scratch.path().join("never"))]);
+    let fake = FakeAgent::new([silent(&scratch.path().join("never")), signed_in()]);
     let env = Env::with_agent_and(&server, &fake, |options| options).await;
     write_settings(
         &env,
-        &json!({"agents": {"claude-agent": {"enabled": true}, "login_check_timeout": 1}}),
+        &json!({"agents": {"claude-agent": {"enabled": true}, "login_check_timeout": 5}}),
     );
 
-    env.runtime.detect_agents().await;
+    tokio::join!(env.runtime.detect_agents(), fake.wait_for("auth/status"));
 
     let states = env.runtime.agent_states().unwrap();
     assert_eq!(
         state(&states, "claude-agent").login,
         LoginState::Failed {
-            reason: "O Claude Agent não respondeu à consulta do login em 1 s.".to_owned()
+            reason: "O Claude Agent não respondeu à consulta do login em 5 s.".to_owned()
         }
     );
     fake.gone(0).await;
+
+    write_settings(
+        &env,
+        &json!({"agents": {"claude-agent": {"enabled": true}}}),
+    );
+    env.runtime.detect_agents().await;
+    let states = env.runtime.agent_states().unwrap();
+    assert_eq!(state(&states, "claude-agent").login, LoginState::SignedIn);
+    assert_eq!(fake.params("auth/status").len(), 2);
+    fake.gone(1).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -891,19 +1016,22 @@ async fn an_update_that_does_not_start_in_time_goes_back_to_the_previous_adapter
     let working = FakeAgent::new([signed_in()]);
     serve_codex(&server, "2.13.0", archive(&working, "codex-acp"));
     let env = env_with_registry(&server).await;
-    write_settings(
-        &env,
-        &json!({"agents": {"codex-acp": {"enabled": true}, "login_check_timeout": 1}}),
-    );
+    write_settings(&env, &json!({"agents": {"codex-acp": {"enabled": true}}}));
     env.runtime.detect_agents().await;
     let agent_dir = env.instance().join("agents/codex-acp");
     let pointer = agent_dir.join("cached-installation");
     let previous = fs::read_to_string(&pointer).unwrap();
-    let late = FakeAgent::new([Script::default().wait_for_file(&scratch.path().join("never"))]);
+    let late = FakeAgent::new([Script::default()
+        .expect("initialize")
+        .wait_for_file(&scratch.path().join("never"))]);
     serve_codex(&server, "2.14.0", archive(&late, "codex-acp"));
     fs::remove_file(agent_dir.join("update-check.json")).unwrap();
 
-    env.runtime.detect_agents().await;
+    write_settings(
+        &env,
+        &json!({"agents": {"codex-acp": {"enabled": true}, "login_check_timeout": 5}}),
+    );
+    tokio::join!(env.runtime.detect_agents(), late.wait_for("initialize"));
 
     assert_eq!(fs::read_to_string(pointer).unwrap(), previous);
     let states = env.runtime.agent_states().unwrap();
@@ -915,7 +1043,7 @@ async fn an_update_that_does_not_start_in_time_goes_back_to_the_previous_adapter
     assert_eq!(
         codex.login,
         LoginState::Failed {
-            reason: "O Codex não respondeu à consulta do login em 1 s.".to_owned()
+            reason: "O Codex não respondeu à consulta do login em 5 s.".to_owned()
         }
     );
     late.gone(0).await;

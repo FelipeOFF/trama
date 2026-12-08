@@ -304,39 +304,29 @@ impl Runtime {
         let Some((started, deadline)) = self.start_adapter(agent, patience).await else {
             return;
         };
-        let login = match started {
-            Ok(started) => match answer(deadline, started.auth_status()).await {
-                Ok(status) => login_state(status.state),
-                Err(error) => login_failure(agent.policy.name, agent.id, &error, patience),
-            },
-            Err(error) => login_failure(agent.policy.name, agent.id, &error, patience),
-        };
+        let login = probe_login(started, deadline, agent.policy.name, agent.id, patience).await;
         self.login_changed(agent.id, login);
     }
 
     /// Asks the login of the declared agent `id` in a process of its own that ends right after,
     /// with its command as it is (L177).
     async fn check_declared(&self, id: &str, declaration: Declaration, patience: Duration) {
+        let command = match self.inner.agents.probe_command(id, &declaration).await {
+            Ok(command) => command,
+            Err(failure) => {
+                self.login_changed(
+                    id,
+                    LoginState::Failed {
+                        reason: failure.message,
+                    },
+                );
+                return;
+            }
+        };
         self.login_changed(id, LoginState::Checking);
         let deadline = Instant::now() + patience;
-        let started = self.inner.agents.probe(id, &declaration);
-        let login = match tokio::time::timeout_at(deadline, started).await {
-            Ok(Ok(started)) => match answer(deadline, started.auth_status()).await {
-                Ok(status) => login_state(status.state),
-                Err(error) => login_failure(id, id, &error, patience),
-            },
-            Ok(Err(failure)) => LoginState::Failed {
-                reason: failure.message,
-            },
-            Err(_) => login_failure(
-                id,
-                id,
-                &Error::NoAnswer {
-                    method: "initialize",
-                },
-                patience,
-            ),
-        };
+        let started = answer(deadline, "initialize", Agent::start(command)).await;
+        let login = probe_login(started, deadline, id, id, patience).await;
         self.login_changed(id, login);
     }
 
@@ -418,7 +408,7 @@ impl Runtime {
     async fn start_probe(&self, id: &str, installation: Installation, patience: Duration) -> Probe {
         self.login_changed(id, LoginState::Checking);
         let deadline = Instant::now() + patience;
-        let started = answer(deadline, installation.start()).await;
+        let started = answer(deadline, "initialize", installation.start()).await;
         (started, deadline)
     }
 
@@ -558,16 +548,33 @@ const fn login_state(state: AuthState) -> LoginState {
 /// The probe process of an agent, or why it did not start, with the deadline of its login check.
 type Probe = (Result<Agent, Error>, Instant);
 
+/// Reads the login within the probe deadline and closes the probe process.
+async fn probe_login(
+    started: Result<Agent, Error>,
+    deadline: Instant,
+    name: &str,
+    id: &str,
+    patience: Duration,
+) -> LoginState {
+    let status = match started {
+        Ok(agent) => answer(deadline, "auth/status", agent.auth_status()).await,
+        Err(error) => Err(error),
+    };
+    match status {
+        Ok(status) => login_state(status.state),
+        Err(error) => login_failure(name, id, &error, patience),
+    }
+}
+
 /// What `request` answers, or [`Error::NoAnswer`] once the deadline passes.
 async fn answer<T>(
     deadline: Instant,
+    method: &'static str,
     request: impl Future<Output = Result<T, Error>>,
 ) -> Result<T, Error> {
     tokio::time::timeout_at(deadline, request)
         .await
-        .unwrap_or(Err(Error::NoAnswer {
-            method: "auth/status",
-        }))
+        .unwrap_or(Err(Error::NoAnswer { method }))
 }
 
 /// How long the login check of the app's opening waits for each agent (L178):

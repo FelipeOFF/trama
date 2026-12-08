@@ -184,6 +184,7 @@ pub async fn choose(
             }
         }
     };
+    providers::check_agent_id(&spec.provider, settings)?;
     if !providers::exists(&spec.provider, settings)
         && !crate::agents::external(settings, &spec.provider)?
     {
