@@ -8,13 +8,14 @@
 use crate::common;
 
 use common::{env, model, text};
+use trama_core::external::{ExternalBlock, Notice, NoticeSeverity};
 use trama_core::{
     CheckoutId, CommentEntry, CommentGroup, Comments, ContentBlock, ImageBlock, MessageId,
     ModelRef, Role, StopReason, TagColor, ThreadMetadata, Timestamp, TurnState,
 };
 use trama_db::{
-    DbError, ForkKind, ImportOutcome, Imported, ImportedAddition, ImportedSegment, ImportedThread,
-    ImportedTurn,
+    ACP_SESSION_NOTICE_KEY, DbError, ForkKind, ImportOutcome, Imported, ImportedAddition,
+    ImportedSegment, ImportedThread, ImportedTurn,
 };
 
 const fn at(seconds: i64) -> Timestamp {
@@ -149,6 +150,84 @@ fn importing_the_same_thread_again_changes_nothing() {
 
     assert_eq!(again, ImportOutcome::Unchanged(first.thread()));
     assert_eq!(env.db.load_transcript(first.thread()).unwrap(), before);
+}
+
+fn acp_notice(title: String, description: String) -> Vec<ContentBlock> {
+    vec![ContentBlock::External(ExternalBlock::Notice(Notice {
+        severity: NoticeSeverity::Warning,
+        title,
+        description: Some(description),
+    }))]
+}
+
+#[test]
+fn upgrading_unlocks_only_delta_threads_of_newly_known_agents() {
+    let mut env = env();
+    let cases = [
+        ("delta", "codex-acp", Some("Codex"), true),
+        ("delta", "gemini", Some("Gemini CLI"), true),
+        ("delta", "antigravity-acp", Some("Google Antigravity"), true),
+        ("delta", "kimi-code", Some("Kimi Code"), true),
+        ("delta", "gemini-acp", None, true),
+        ("other", "codex-acp", None, true),
+        ("delta", "codex-acp", None, false),
+    ];
+    let fixtures: Vec<_> = cases
+        .into_iter()
+        .enumerate()
+        .map(|(index, (source, provider, name, blocked))| {
+            let reason = format!(
+                "It ran on {provider} in Delta, and Trama has no equivalent agent, so it can't be continued here."
+            );
+            let mut notice = segment(ACP_SESSION_NOTICE_KEY, Role::Assistant, "", 10);
+            notice.content = if blocked {
+                acp_notice("This thread is read-only".to_owned(), reason.clone())
+            } else {
+                acp_notice("Existing session notice".to_owned(), "Keep this warning.".to_owned())
+            };
+            let mut imported = delta_thread(&env, &index.to_string(), vec![first_turn(), turn(vec![notice], 10)]);
+            imported.source = source.to_owned();
+            imported.read_only = blocked.then_some(reason);
+            for turn in &mut imported.turns {
+                turn.model = ModelRef::new(provider, "original-model");
+            }
+            let id = env.db.import_thread(&imported).unwrap().thread();
+            let before = env.db.load_transcript(id).unwrap();
+            assert_eq!(env.db.imported_read_only(id).unwrap(), imported.read_only);
+            (imported, id, before, provider, name)
+        })
+        .collect();
+
+    // 0068 changes data only, so the fixture already has the shape of a v67 database.
+    rusqlite::Connection::open(env.db_path())
+        .unwrap()
+        .execute_batch(
+            "DELETE FROM schema_migrations WHERE version = 68; PRAGMA user_version = 67;",
+        )
+        .unwrap();
+    env.reopen();
+
+    for (mut imported, id, mut expected, provider, name) in fixtures {
+        if let Some(name) = name {
+            let notice = acp_notice(
+                format!("{name} hasn't seen this conversation"),
+                format!(
+                    "This thread was imported from Delta. Your next message starts a new {name} session with the conversation so far."
+                ),
+            );
+            imported.read_only = None;
+            imported.turns[1].segments[0].content.clone_from(&notice);
+            expected.turns[1].messages[0].content = notice;
+        }
+        assert_eq!(env.db.imported_read_only(id).unwrap(), imported.read_only);
+        assert_eq!(env.db.load_transcript(id).unwrap(), expected);
+        let context = env.db.thread_model_context(id).unwrap();
+        assert_eq!(context.imported_acp_provider.as_deref(), Some(provider));
+        assert_eq!(
+            env.db.import_thread(&imported).unwrap(),
+            ImportOutcome::Unchanged(id)
+        );
+    }
 }
 
 #[test]

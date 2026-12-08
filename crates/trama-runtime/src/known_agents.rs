@@ -238,43 +238,43 @@ impl Runtime {
 
     /// What the app does with the agents when it opens (L142), in the background, all at once:
     /// loads the catalogs of the providers with a credential; for each known agent that is on,
-    /// installs its adapter from the registry, or updates it, and asks its login (`auth/status`);
-    /// and asks the login of each declared agent that is on, without installing or updating it
-    /// (L177). An agent counts as on when the instance's settings or those of a workspace of the
-    /// instance turn it on. The login check has `agents.login_check_timeout` seconds (L178), after
-    /// which its process ends and the login fails. A failure goes to the agent's state.
+    /// installs its adapter from the registry, or updates it, and asks its login (`auth/status`).
+    /// A known agent counts as on when the instance or a registered workspace turns it on.
+    /// For declared agents, only the instance's settings supply commands for the login check
+    /// (L177, I07). The login check has `agents.login_check_timeout` seconds (L178), after which
+    /// its process ends and the login fails. A failure goes to the agent's state.
     pub async fn detect_agents(&self) {
-        let places = match self.detection_settings().await {
-            Ok(places) => places,
+        let (instance, workspaces) = match self.detection_settings().await {
+            Ok(settings) => settings,
             Err(error) => {
                 tracing::warn!(%error, "the agents were not detected: the settings could not be read");
                 return;
             }
         };
-        let patience = login_check_timeout(&places[0]);
+        let patience = login_check_timeout(&instance);
         let mut checks = tokio::task::JoinSet::new();
-        let runtime = self.clone();
-        let catalogs = places[0].clone();
-        checks.spawn(async move { runtime.inner.providers.load_catalogs(&catalogs).await });
-        for agent in KNOWN_AGENTS
-            .iter()
-            .filter(|agent| places.iter().any(|settings| enabled(settings, agent.id)))
-        {
+        for agent in KNOWN_AGENTS.iter().filter(|agent| {
+            enabled(&instance, agent.id)
+                || workspaces
+                    .iter()
+                    .any(|settings| enabled(settings, agent.id))
+        }) {
             let runtime = self.clone();
             checks.spawn(async move { runtime.check_agent(agent, patience).await });
         }
-        for (id, declaration) in declared_on(&places) {
+        for (id, declaration) in declared_on(&instance) {
             let runtime = self.clone();
             checks.spawn(async move { runtime.check_declared(&id, declaration, patience).await });
         }
+        let runtime = self.clone();
+        checks.spawn(async move { runtime.inner.providers.load_catalogs(&instance).await });
         while checks.join_next().await.is_some() {}
     }
 
-    /// The settings the detection looks at: the instance's first, then the effective settings of
-    /// each workspace of the instance, the ones the app lists when it opens. A workspace whose
-    /// settings cannot be read is left out.
-    async fn detection_settings(&self) -> Result<Vec<Settings>, RuntimeError> {
-        let mut places = vec![self.inner.live_settings(None)?];
+    /// The instance's settings and, for known agents' switches, the effective settings of each
+    /// registered workspace that can be read.
+    async fn detection_settings(&self) -> Result<(Settings, Vec<Settings>), RuntimeError> {
+        let instance = self.inner.live_settings(None)?;
         let roots = self
             .inner
             .db
@@ -285,9 +285,10 @@ impl Runtime {
                     .collect::<Result<Vec<_>, _>>()
             })
             .await?;
+        let mut workspaces = Vec::new();
         for root in roots.into_iter().flatten() {
             match self.inner.live_settings(Some(&root)) {
-                Ok(settings) => places.push(settings),
+                Ok(settings) => workspaces.push(settings),
                 Err(error) => tracing::warn!(
                     %error,
                     root = %root.display(),
@@ -295,7 +296,7 @@ impl Runtime {
                 ),
             }
         }
-        Ok(places)
+        Ok((instance, workspaces))
     }
 
     /// Installs or updates the adapter of the known agent and asks its login, in a process of its
@@ -591,21 +592,15 @@ fn login_check_timeout(settings: &Settings) -> Duration {
 /// The default of `agents.login_check_timeout`, in seconds.
 const DEFAULT_LOGIN_CHECK_TIMEOUT: u64 = 30;
 
-/// The declared agents that are on, each once, with the declaration of the first settings that
-/// turn it on.
-fn declared_on(places: &[Settings]) -> Vec<(String, agents::Declaration)> {
-    let mut found: Vec<(String, agents::Declaration)> = Vec::new();
-    for settings in places {
-        for id in agents::ids(settings) {
-            if found.iter().any(|(seen, _)| *seen == id) || !enabled(settings, &id) {
-                continue;
-            }
-            if let Ok(Some(declaration)) = agents::declared(settings, &id) {
-                found.push((id, declaration));
-            }
-        }
-    }
-    found
+/// The declared agents that are on in the instance's settings.
+fn declared_on(instance: &Settings) -> impl Iterator<Item = (String, Declaration)> + '_ {
+    agents::ids(instance)
+        .into_iter()
+        .filter(move |id| enabled(instance, id))
+        .filter_map(move |id| {
+            let declaration = agents::declared(instance, &id).ok().flatten()?;
+            Some((id, declaration))
+        })
 }
 
 fn login_failure(name: &str, id: &str, error: &Error, patience: Duration) -> LoginState {

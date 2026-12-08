@@ -844,6 +844,47 @@ async fn at_startup_a_declared_agent_that_is_on_is_asked_its_login_without_insta
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn at_startup_workspace_commands_wait_for_the_first_turn() {
+    let server = TestServer::start().await;
+    let instance_agent = FakeAgent::new([signed_in()]);
+    let workspace_agent = FakeAgent::new([hello()]);
+    let env = env_with_login_shell(&server).await;
+    write_settings(
+        &env,
+        &json!({"agents": {
+            "mine": {"command": instance_agent.executable()},
+            "off": {"command": instance_agent.executable(), "enabled": false},
+        }}),
+    );
+    env.runtime.open_workspace(env.project()).await.unwrap();
+    let workspace = env.project().join(".trama/settings.json");
+    fs::create_dir_all(workspace.parent().unwrap()).unwrap();
+    fs::write(
+        &workspace,
+        json!({"agents": {
+            "mine": {"command": workspace_agent.executable()},
+            "off": {"command": workspace_agent.executable(), "enabled": true},
+            "local": {"command": workspace_agent.executable()},
+        }})
+        .to_string(),
+    )
+    .unwrap();
+
+    env.runtime.detect_agents().await;
+
+    let states = env.runtime.agent_states().unwrap();
+    assert_eq!(state(&states, "mine").login, LoginState::SignedIn);
+    assert_eq!(state(&states, "off").login, LoginState::Unchecked);
+    assert_eq!(instance_agent.launched(), 1);
+    assert_eq!(workspace_agent.launched(), 0);
+
+    let first = turn_on(&env, ModelSpec::new("local", "default")).await;
+
+    assert_eq!(first.turn.state, completed());
+    assert_eq!(workspace_agent.launched(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_declared_login_probe_classifies_and_sanitizes_initialization_errors() {
     let server = TestServer::start().await;
     let rejected = FakeAgent::new([Script::default()

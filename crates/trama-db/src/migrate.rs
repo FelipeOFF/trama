@@ -356,6 +356,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "settings_migrations",
         sql: include_str!("../migrations/0067_settings_migrations.sql"),
     },
+    Migration {
+        version: 68,
+        name: "unlock_delta_known_agents",
+        sql: include_str!("../migrations/0068_unlock_delta_known_agents.sql"),
+    },
 ];
 
 /// A versão de schema mais nova que este binário conhece.
