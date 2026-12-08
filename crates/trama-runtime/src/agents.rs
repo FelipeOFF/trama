@@ -242,8 +242,14 @@ pub struct Agents {
     /// Cada agente declarado que subiu, com a declaração com que ele subiu.
     declared: tokio::sync::Mutex<HashMap<String, Declared>>,
     /// A sessão aberta de cada thread, com o agente dela.
-    sessions: Mutex<HashMap<ThreadId, (String, Session)>>,
+    sessions: Mutex<HashMap<ThreadId, OpenSession>>,
     titles: Mutex<HashMap<ThreadId, TitleTask>>,
+}
+
+struct OpenSession {
+    provider: String,
+    agent: Agent,
+    session: Session,
 }
 
 /// Um agente declarado que subiu: a declaração com que ele subiu, o agente, que agente ele é e a
@@ -366,8 +372,8 @@ impl Agents {
         let options = options.or_else(|| {
             self.sessions()
                 .get(&thread)
-                .filter(|(owner, _)| owner == provider)
-                .map(|(_, session)| session.config_options())
+                .filter(|open| open.provider == provider && open.agent.same_instance(&started))
+                .map(|open| open.session.config_options())
         });
         let Some(option) = options.as_deref().and_then(model_option) else {
             return Ok(None);
@@ -386,8 +392,8 @@ impl Agents {
 
     /// O agente do turno que a fila abre depois de um turno do `provider` (H53): o declarado sobe
     /// de novo quando a declaração dele mudou nas settings, e o processo anterior acaba quando os
-    /// turnos e as sessões que ainda o usam terminam. Sem uma declaração que valha, fica o agente
-    /// do turno anterior.
+    /// turnos e as sessões que ainda o usam terminam. Ao remover a declaração de um agente
+    /// conhecido, o próximo turno usa o adaptador do registry.
     pub async fn reload(
         &self,
         provider: &str,
@@ -398,6 +404,9 @@ impl Agents {
             Ok(Some(declaration)) => {
                 self.declared(provider, declaration, (settings, checkout))
                     .await
+            }
+            Ok(None) if let Some(known) = known(provider) => {
+                Box::pin(self.known(known, (settings, checkout))).await
             }
             _ => agent,
         }
@@ -506,11 +515,13 @@ impl Agents {
 
     /// Que agente o provider `provider` executa: o declarado que subiu com esse id, ou o
     /// conhecido.
-    pub async fn kind(&self, provider: &str) -> Kind {
+    pub async fn kind(&self, provider: &str, agent: &Agent) -> Kind {
         if provider == claude_agent::PROVIDER {
             return Kind::ClaudeAgent;
         }
-        if let Some(declared) = self.declared.lock().await.get(provider) {
+        if let Some(declared) = self.declared.lock().await.get(provider)
+            && declared.agent.same_instance(agent)
+        {
             return declared.kind.clone();
         }
         match self.known.get(provider) {
@@ -518,6 +529,7 @@ impl Agents {
                 .lock()
                 .await
                 .as_ref()
+                .filter(|started| started.agent.same_instance(agent))
                 .map_or(Kind::Other, |started| started.kind.clone()),
             None => Kind::Other,
         }
@@ -538,8 +550,7 @@ impl Agents {
             return Ok(current.agent.clone());
         }
         // As sessões do processo da declaração anterior não continuam no novo.
-        self.sessions()
-            .retain(|_, (provider, _)| provider.as_str() != id);
+        self.sessions().retain(|_, open| open.provider != id);
         let mut environment = self.environment().await?;
         environment.extend(
             declaration
@@ -631,9 +642,9 @@ impl Agents {
 
     /// A sessão aberta da thread no agente `provider`, que sai daqui enquanto o turno a usa. A de
     /// outro agente, de quando a thread usava outro, é descartada.
-    pub fn take_session(&self, thread: ThreadId, provider: &str) -> Option<Session> {
-        let kept = self.sessions().remove(&thread);
-        kept.and_then(|(owner, session)| (owner == provider).then_some(session))
+    pub fn take_session(&self, thread: ThreadId, provider: &str) -> Option<(Agent, Session)> {
+        let open = self.sessions().remove(&thread)?;
+        (open.provider == provider).then_some((open.agent, open.session))
     }
 
     /// Drops the open session of the thread, whatever its agent: the thread's messages it saw
@@ -643,9 +654,15 @@ impl Agents {
     }
 
     /// Guarda a sessão da thread no agente `provider` aberta para o próximo turno.
-    pub fn keep_session(&self, thread: ThreadId, provider: &str, session: Session) {
-        self.sessions()
-            .insert(thread, (provider.to_owned(), session));
+    pub fn keep_session(&self, thread: ThreadId, provider: &str, agent: &Agent, session: Session) {
+        self.sessions().insert(
+            thread,
+            OpenSession {
+                provider: provider.to_owned(),
+                agent: agent.clone(),
+                session,
+            },
+        );
     }
 
     pub fn watch_title(&self, inner: &crate::runtime::Inner, thread: ThreadId, session: &Session) {
@@ -657,7 +674,7 @@ impl Agents {
         );
     }
 
-    fn sessions(&self) -> MutexGuard<'_, HashMap<ThreadId, (String, Session)>> {
+    fn sessions(&self) -> MutexGuard<'_, HashMap<ThreadId, OpenSession>> {
         self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }

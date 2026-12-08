@@ -175,7 +175,7 @@ impl AcpTurn {
         self.servers_left_out(left_out, &session);
         self.bind(&session).await?;
         self.watch_title(&session);
-        let session = match self.configure(session).await? {
+        let session = match self.configure(&agent, session).await? {
             Ok(session) => session,
             Err(closed) => return Ok(closed),
         };
@@ -248,7 +248,7 @@ impl AcpTurn {
         let Some((session, stream)) = prompted else {
             return self.finish(Outcome::Cancelled).await;
         };
-        let outcome = self.follow_session(session, stream).await;
+        let outcome = self.follow_session(agent, session, stream).await;
         drop(reached);
         outcome
     }
@@ -275,6 +275,7 @@ impl AcpTurn {
     /// a sessão guardada para o próximo.
     async fn configure(
         &self,
+        agent: &Agent,
         session: Session,
     ) -> Result<Result<Session, TurnOutcome>, RuntimeError> {
         let thread = self.turn.thread_id;
@@ -288,7 +289,7 @@ impl AcpTurn {
             Some(Err(failure)) => {
                 self.inner
                     .agents
-                    .keep_session(thread, self.provider(), session);
+                    .keep_session(thread, self.provider(), agent, session);
                 Err(self.finish(Outcome::Failed(failure)).await?)
             }
             None => Err(self.finish(Outcome::Cancelled).await?),
@@ -297,6 +298,7 @@ impl AcpTurn {
 
     async fn follow_session(
         &mut self,
+        agent: &Agent,
         session: Session,
         stream: Result<TurnStream, Failure>,
     ) -> Result<TurnOutcome, RuntimeError> {
@@ -328,7 +330,7 @@ impl AcpTurn {
             crate::agent_title::sync(&self.inner, self.turn.thread_id, &session).await?;
             self.inner
                 .agents
-                .keep_session(self.turn.thread_id, self.provider(), session);
+                .keep_session(self.turn.thread_id, self.provider(), agent, session);
             // O agente que recebeu o prompt e não informou nada fica marcado como sem uso.
             if prompted {
                 let reported = self.reported.take().unwrap_or_default();
@@ -381,7 +383,7 @@ impl AcpTurn {
         place: &mut Place,
     ) -> Result<(Vec<String>, bool), RuntimeError> {
         let thread = self.turn.thread_id;
-        let overlay = match self.inner.agents.kind(self.provider()).await {
+        let overlay = match self.inner.agents.kind(self.provider(), agent).await {
             Kind::ClaudeAgent => claude_overlay::prepare(&self.inner, thread).await?,
             kind => agent_overlay::prepare(&self.inner, thread, &kind).await?,
         };
@@ -447,10 +449,20 @@ impl AcpTurn {
         place: &Place,
         wants_server: bool,
     ) -> Result<Session, Failure> {
-        if let Some(session) = self
+        let open = self
             .inner
             .agents
-            .take_session(self.turn.thread_id, self.provider())
+            .take_session(self.turn.thread_id, self.provider());
+        if open
+            .as_ref()
+            .is_some_and(|(owner, _)| !agent.same_instance(owner))
+        {
+            return agent
+                .open_session(&place.setup)
+                .await
+                .map_err(|error| agents::failure(self.provider(), &error));
+        }
+        if let Some((_, session)) = open
             && !session.has_ended()
             && session.binding().cwd == place.checkout_root
             && place
@@ -471,9 +483,12 @@ impl AcpTurn {
             return match agent.resume_session(&place.setup, &session.binding()).await {
                 Ok(resumed) => Ok(resumed),
                 Err(error) => {
-                    self.inner
-                        .agents
-                        .keep_session(self.turn.thread_id, self.provider(), session);
+                    self.inner.agents.keep_session(
+                        self.turn.thread_id,
+                        self.provider(),
+                        agent,
+                        session,
+                    );
                     Err(agents::failure(self.provider(), &error))
                 }
             };

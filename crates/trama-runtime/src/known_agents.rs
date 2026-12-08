@@ -11,9 +11,9 @@ use std::collections::HashMap;
 use std::sync::PoisonError;
 
 use serde_json::{Map, Value};
-use trama_acp::AuthState;
-use trama_acp::install::Policy;
 use trama_acp::install::allowlist;
+use trama_acp::install::{Installation, Installer, Policy, Update};
+use trama_acp::{Agent, AuthState, Error};
 use trama_db::ENABLE_AGENTS_WITH_THREADS;
 
 use crate::agents::{self, Entry};
@@ -222,34 +222,26 @@ impl Runtime {
     /// Installs or updates the adapter of the known agent and asks its login, in a process of its
     /// own that ends right after.
     async fn check_agent(&self, agent: &KnownAgent) {
-        let states = &self.inner.agent_states;
-        let installation = self.update_adapter(agent).await;
-        let Some(installation) = installation else {
+        let Some(started) = self.start_adapter(agent).await else {
             return;
         };
-        states.set_login(agent.id, LoginState::Checking);
-        self.agents_changed();
-        let login = match installation.start().await {
+        let login = match started {
             Ok(started) => match started.auth_status().await {
                 Ok(status) => login_state(status.state),
                 Err(error) => login_failure(agent, &error),
             },
             Err(error) => login_failure(agent, &error),
         };
-        states.set_login(agent.id, login);
-        self.agents_changed();
+        self.login_changed(agent.id, login);
     }
 
-    /// The adapter of the known agent, installed now or updated from the registry, with the state
-    /// on the way; none when there is no adapter to start.
-    async fn update_adapter(&self, agent: &KnownAgent) -> Option<trama_acp::install::Installation> {
-        let states = &self.inner.agent_states;
+    /// Starts a fresh probe process, installing or updating the adapter when needed.
+    async fn start_adapter(&self, agent: &KnownAgent) -> Option<Result<Agent, Error>> {
         let agents = &self.inner.agents;
         let environment = match agents.environment().await {
             Ok(environment) => environment,
             Err(failure) => {
-                states.set_adapter(agent.id, failed(failure.message, None));
-                self.agents_changed();
+                self.adapter_changed(agent.id, failed(failure.message, None));
                 return None;
             }
         };
@@ -257,7 +249,7 @@ impl Runtime {
             && let Some(path) =
                 (agents.env())(trama_acp::EXECUTABLE_ENV).filter(|path| !path.is_empty())
         {
-            let installation = trama_acp::install::Installation::from_override(path.as_ref());
+            let installation = Installation::from_override(path.as_ref());
             let (adapter, installation) = match installation {
                 Ok(installation) => (
                     AdapterState::Installed { version: None },
@@ -265,27 +257,33 @@ impl Runtime {
                 ),
                 Err(error) => (failed(error.to_string(), None), None),
             };
-            states.set_adapter(agent.id, adapter);
-            self.agents_changed();
-            return installation;
+            self.adapter_changed(agent.id, adapter);
+            return Some(self.start_probe(agent.id, installation?).await);
         }
         let installer = agents.installer(agent).environment(environment);
+        self.start_registry_adapter(agent, &installer).await
+    }
+
+    async fn start_registry_adapter(
+        &self,
+        agent: &KnownAgent,
+        installer: &Installer,
+    ) -> Option<Result<Agent, Error>> {
         let current = installer.current();
-        let installed = current
-            .as_ref()
-            .and_then(|current| current.version().map(str::to_owned));
         let working = if current.is_some() {
             AdapterState::Updating
         } else {
             AdapterState::Installing
         };
-        states.set_adapter(agent.id, working);
-        self.agents_changed();
+        self.adapter_changed(agent.id, working);
         let outcome = match current {
-            Some(current) => installer
-                .update()
-                .await
-                .map(|update| update.map_or(current, |update| update.current().clone())),
+            Some(current) => match installer.update().await {
+                Ok(Some(update)) => {
+                    return Some(self.start_update(agent, installer, update).await);
+                }
+                Ok(None) => Ok(installer.current().unwrap_or(current)),
+                Err(error) => Err(error),
+            },
             None => installer.install().await,
         };
         let (adapter, installation) = match outcome {
@@ -298,12 +296,49 @@ impl Runtime {
             Err(error) => {
                 tracing::warn!(agent = agent.id, %error, "the agent's adapter was not installed or updated");
                 let kept = installer.current();
+                let installed = kept
+                    .as_ref()
+                    .and_then(Installation::version)
+                    .map(str::to_owned);
                 (failed(error.to_string(), installed), kept)
             }
         };
-        states.set_adapter(agent.id, adapter);
-        self.agents_changed();
-        installation
+        self.adapter_changed(agent.id, adapter);
+        Some(self.start_probe(agent.id, installation?).await)
+    }
+
+    async fn start_probe(&self, id: &str, installation: Installation) -> Result<Agent, Error> {
+        self.login_changed(id, LoginState::Checking);
+        installation.start().await
+    }
+
+    async fn start_update(
+        &self,
+        agent: &KnownAgent,
+        installer: &Installer,
+        update: Update,
+    ) -> Result<Agent, Error> {
+        self.login_changed(agent.id, LoginState::Checking);
+        let started = update.start().await;
+        let adapter = match &started {
+            Ok(started) => {
+                let version = started.installation.version().map(str::to_owned);
+                match &started.failed_update {
+                    Some(error) => failed(probe_failure(agent, error), version),
+                    None => AdapterState::Installed { version },
+                }
+            }
+            Err(error) => failed(
+                probe_failure(agent, error),
+                installer
+                    .current()
+                    .as_ref()
+                    .and_then(Installation::version)
+                    .map(str::to_owned),
+            ),
+        };
+        self.adapter_changed(agent.id, adapter);
+        started.map(|started| started.agent)
     }
 
     /// Turns on, once, the known agents that already have threads (L143): the first time the app
@@ -358,26 +393,38 @@ impl Runtime {
     fn agents_changed(&self) {
         self.inner.events.send(InstanceEvent::AgentsChanged);
     }
+
+    fn adapter_changed(&self, id: &str, adapter: AdapterState) {
+        self.inner.agent_states.set_adapter(id, adapter);
+        self.agents_changed();
+    }
+
+    fn login_changed(&self, id: &str, login: LoginState) {
+        self.inner.agent_states.set_login(id, login);
+        self.agents_changed();
+    }
 }
 
 /// Sets `agents.<id>.enabled` to `true` for each id whose entry does not set it.
 fn turn_on(values: &mut Map<String, Value>, ids: &[&str]) {
-    let section = values
-        .entry(agents::SECTION)
-        .or_insert_with(|| Value::Object(Map::new()));
-    let Value::Object(section) = section else {
+    let Some(section) = object_or_null(values.entry(agents::SECTION).or_insert(Value::Null)) else {
         return;
     };
     for id in ids {
-        let entry = section
-            .entry((*id).to_owned())
-            .or_insert_with(|| Value::Object(Map::new()));
-        if let Value::Object(entry) = entry
-            && !entry.contains_key("enabled")
-        {
-            entry.insert("enabled".to_owned(), Value::Bool(true));
+        if let Some(entry) = object_or_null(section.entry(*id).or_insert(Value::Null)) {
+            let enabled = entry.entry("enabled").or_insert(Value::Null);
+            if enabled.is_null() {
+                *enabled = Value::Bool(true);
+            }
         }
     }
+}
+
+fn object_or_null(value: &mut Value) -> Option<&mut Map<String, Value>> {
+    if value.is_null() {
+        *value = Value::Object(Map::new());
+    }
+    value.as_object_mut()
 }
 
 /// Whether `id` runs as a known agent: known and not declared with a command of the person's.
@@ -398,11 +445,24 @@ const fn login_state(state: AuthState) -> LoginState {
     }
 }
 
-fn login_failure(agent: &KnownAgent, error: &trama_acp::Error) -> LoginState {
+fn login_failure(agent: &KnownAgent, error: &Error) -> LoginState {
     match error {
-        trama_acp::Error::Authentication { .. } => LoginState::SignedOut,
+        Error::Authentication { .. } => LoginState::SignedOut,
         _ => LoginState::Failed {
-            reason: agents::failure(agent.id, error).message,
+            reason: probe_failure(agent, error),
         },
+    }
+}
+
+fn probe_failure(agent: &KnownAgent, error: &Error) -> String {
+    match error {
+        Error::Rejected { method, code, .. } => {
+            format!(
+                "O {} recusou `{method}` (erro ACP {code}).",
+                agent.policy.name
+            )
+        }
+        Error::Authentication { .. } => format!("O {} precisa de login.", agent.policy.name),
+        _ => agents::failure(agent.id, error).message,
     }
 }

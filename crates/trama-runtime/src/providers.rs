@@ -6,10 +6,12 @@
 //! de um provider da M3a declara um provider custom, com um `preset` ou com a `api` e o
 //! `base_url`.
 
+use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+use std::hash::BuildHasher;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -449,7 +451,15 @@ pub struct Providers {
     env: EnvLookup,
     /// The last conversing models each provider listed in this run (L142), which the selector
     /// shows at once while it asks the provider again.
-    catalogs: Arc<std::sync::Mutex<HashMap<String, Vec<Model>>>>,
+    catalogs: Arc<Catalogs>,
+    catalog_hash: RandomState,
+}
+
+type Catalogs = Mutex<HashMap<String, Catalog>>;
+
+struct Catalog {
+    fingerprint: u64,
+    models: Option<Vec<Model>>,
 }
 
 impl fmt::Debug for Providers {
@@ -469,6 +479,7 @@ impl Providers {
             credentials: Arc::new(credentials::for_instance(instance, &env, keys, home)),
             env,
             catalogs: Arc::default(),
+            catalog_hash: RandomState::new(),
         }
     }
 
@@ -573,15 +584,18 @@ impl Providers {
         let provider = self
             .build(id, settings)
             .map_err(|error| error.to_string())?;
-        let cached = self.catalogs().get(id).cloned();
+        let fingerprint = self.catalog_fingerprint(id, settings).await;
+        let cached = self.select_catalog(id, fingerprint);
         match cached {
             Some(models) => {
                 let catalogs = Arc::clone(&self.catalogs);
                 let id = id.to_owned();
-                tokio::spawn(async move { list(&catalogs, &id, provider.as_ref()).await });
+                tokio::spawn(
+                    async move { list(&catalogs, &id, fingerprint, provider.as_ref()).await },
+                );
                 Ok(models)
             }
-            None => list(&self.catalogs, id, provider.as_ref()).await,
+            None => list(&self.catalogs, id, fingerprint, provider.as_ref()).await,
         }
     }
 
@@ -589,22 +603,70 @@ impl Providers {
     /// shows it at once (L142). A provider that fails is asked again when the selector opens.
     pub async fn load_catalogs(&self, settings: &Settings) {
         for id in self.listed(settings).await {
-            if let Ok(provider) = self.build(&id, settings)
-                && let Err(failure) = list(&self.catalogs, &id, provider.as_ref()).await
-            {
-                tracing::warn!(
-                    provider = id,
-                    failure,
-                    "the provider's catalog did not load"
-                );
+            if let Ok(provider) = self.build(&id, settings) {
+                let fingerprint = self.catalog_fingerprint(&id, settings).await;
+                self.select_catalog(&id, fingerprint);
+                if list(&self.catalogs, &id, fingerprint, provider.as_ref())
+                    .await
+                    .is_err()
+                {
+                    tracing::warn!(provider = id, "the provider's catalog did not load");
+                }
             }
         }
     }
 
-    fn catalogs(&self) -> std::sync::MutexGuard<'_, HashMap<String, Vec<Model>>> {
-        self.catalogs
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    /// The effective connection settings and credential, hashed with a process-local key.
+    async fn catalog_fingerprint(&self, id: &str, settings: &Settings) -> Option<u64> {
+        let config = settings.get_at::<Value>(&[SECTION, id]).ok()?;
+        let builtin = Builtin::from_id(id);
+        let preset = settings
+            .get_at::<PresetName>(&[SECTION, id, "preset"])
+            .ok()?;
+        let id = id.to_owned();
+        let credentials = self.credentials();
+        let env = Arc::clone(&self.env);
+        let hash = self.catalog_hash.clone();
+        tokio::task::spawn_blocking(move || {
+            let resolved = match (builtin, preset) {
+                (Some(builtin), _) => credentials.resolve(&builtin.credential()),
+                (None, Some(preset)) => {
+                    credentials.resolve_with(&ProviderId::Custom(id), &[preset.preset().env_var()])
+                }
+                (None, None) => credentials.resolve(&ProviderId::Custom(id)),
+            }
+            .ok()?;
+            let credential = resolved.map(|resolved| resolved.credential);
+            let anthropic_url = (builtin == Some(Builtin::Anthropic))
+                .then(|| env(ANTHROPIC_BASE_URL))
+                .flatten();
+            let bytes = serde_json::to_vec(&(config, credential, anthropic_url)).ok()?;
+            Some(hash.hash_one(bytes))
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
+    fn select_catalog(&self, id: &str, fingerprint: Option<u64>) -> Option<Vec<Model>> {
+        let mut catalogs = self.catalogs.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(fingerprint) = fingerprint else {
+            catalogs.remove(id);
+            return None;
+        };
+        let catalog = catalogs.entry(id.to_owned()).or_insert(Catalog {
+            fingerprint,
+            models: None,
+        });
+        if catalog.fingerprint != fingerprint {
+            *catalog = Catalog {
+                fingerprint,
+                models: None,
+            };
+        }
+        let models = catalog.models.clone();
+        drop(catalogs);
+        models
     }
 
     /// O provider com este id, pronto para o turno.
@@ -884,8 +946,9 @@ mod tests;
 
 /// The conversing models of the provider's catalog, kept as its last listing when it answers.
 async fn list(
-    catalogs: &std::sync::Mutex<HashMap<String, Vec<Model>>>,
+    catalogs: &Catalogs,
     id: &str,
+    fingerprint: Option<u64>,
     provider: &dyn Provider,
 ) -> Result<Vec<Model>, String> {
     let models: Vec<Model> = provider
@@ -895,9 +958,12 @@ async fn list(
         .into_iter()
         .filter(|model| chats(&model.id))
         .collect();
-    catalogs
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(id.to_owned(), models.clone());
+    let mut catalogs = catalogs.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(catalog) = catalogs.get_mut(id)
+        && Some(catalog.fingerprint) == fingerprint
+    {
+        catalog.models = Some(models.clone());
+    }
+    drop(catalogs);
     Ok(models)
 }

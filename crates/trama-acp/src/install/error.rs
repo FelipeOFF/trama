@@ -100,11 +100,10 @@ pub enum InstallError {
     #[error("não há npm ao lado do Node.js em `{}` nem no PATH do login shell", .node.display())]
     NpmNotFound { node: PathBuf },
     /// O npm terminou com erro.
-    #[error("o npm não instalou o {agent} ({termination}): {stderr}")]
+    #[error("o npm não instalou o {agent} ({termination})")]
     Npm {
         agent: &'static str,
         termination: String,
-        stderr: String,
     },
     /// O pacote instalado pelo npm não declara o executável.
     #[error("o pacote npm do {agent} não declara o executável: {reason}")]

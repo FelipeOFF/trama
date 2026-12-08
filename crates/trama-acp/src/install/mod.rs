@@ -123,6 +123,7 @@ impl Installer {
             check_every: CHECK_EVERY,
             http: reqwest::Client::builder()
                 .connect_timeout(Duration::from_secs(10))
+                .read_timeout(Duration::from_secs(30))
                 .build()
                 .map_err(Arc::new),
         }
@@ -201,6 +202,9 @@ impl Installer {
 
     /// A instalação atual ou, sem ela, a versão que o registry lista, instalada agora.
     pub async fn install(&self) -> Result<Installation, InstallError> {
+        if let Some(current) = self.current() {
+            return Ok(current);
+        }
         let _guard = self.lock().await?;
         if let Some(current) = self.current() {
             return Ok(current);
@@ -615,7 +619,7 @@ impl Update {
             }),
             Err(error) => {
                 tracing::warn!(
-                    "the {} update failed to start; starting its previous installation: {error}",
+                    "the {} update failed to start; starting its previous installation",
                     self.installer.policy.name
                 );
                 let previous = self.roll_back().await?;

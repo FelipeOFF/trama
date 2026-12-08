@@ -10,9 +10,6 @@ use tokio::process::Command;
 
 use super::{InstallError, MINIMUM_NODE_MAJOR};
 
-/// Quanto do fim do stderr do npm vai na mensagem de erro.
-const STDERR_TAIL: usize = 2000;
-
 /// O Node.js a usar: o configurado, ou o primeiro `node` do PATH do login shell. A versão é
 /// conferida.
 pub async fn node(
@@ -32,26 +29,26 @@ pub async fn node(
             path: node.clone(),
             reason: error.to_string(),
         })?;
-    let version = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     if !output.status.success() {
         return Err(InstallError::NodeNotRunnable {
             path: node,
             reason: format!("`node --version` terminou com {}", output.status),
         });
     }
-    let major = version
+    let version = String::from_utf8_lossy(&output.stdout);
+    let version = version
+        .trim()
         .strip_prefix('v')
-        .and_then(|version| version.split('.').next())
-        .and_then(|major| major.parse::<u64>().ok())
+        .and_then(|version| semver::Version::parse(version).ok())
         .ok_or_else(|| InstallError::NodeNotRunnable {
             path: node.clone(),
-            reason: format!("`node --version` respondeu `{version}`"),
+            reason: "`node --version` não informou uma versão válida".to_owned(),
         })?;
-    if major < MINIMUM_NODE_MAJOR {
+    if version.major < MINIMUM_NODE_MAJOR {
         return Err(InstallError::NodeTooOld {
             agent,
             path: node,
-            version,
+            version: format!("v{}.{}.{}", version.major, version.minor, version.patch),
         });
     }
     Ok(node)
@@ -84,7 +81,7 @@ pub async fn install(
         .ok_or_else(|| InstallError::NpmNotFound {
             node: node.to_owned(),
         })?;
-    let output = command(&npm, node, environment)
+    let status = command(&npm, node, environment)
         .arg("install")
         .arg("--prefix")
         .arg(dir)
@@ -93,23 +90,18 @@ pub async fn install(
         .args(["--no-audit", "--no-fund", "--no-update-notifier"])
         .arg(package.spec)
         .stdin(Stdio::null())
-        .output()
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
         .await
         .map_err(|error| InstallError::Npm {
             agent,
-            termination: format!("não rodou `{}`", npm.display()),
-            stderr: error.to_string(),
+            termination: format!("não rodou `{}`: {error}", npm.display()),
         })?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let start = stderr.len().saturating_sub(STDERR_TAIL);
-        let start = (start..stderr.len())
-            .find(|&at| stderr.is_char_boundary(at))
-            .unwrap_or(stderr.len());
+    if !status.success() {
         return Err(InstallError::Npm {
             agent,
-            termination: output.status.to_string(),
-            stderr: stderr[start..].trim().to_owned(),
+            termination: status.to_string(),
         });
     }
     executable(
@@ -148,6 +140,7 @@ fn executable(
 /// no PATH, para os scripts com `#!/usr/bin/env node` acharem o mesmo Node.js.
 fn command(program: &Path, node: &Path, environment: &[(OsString, OsString)]) -> Command {
     let mut command = Command::new(program);
+    command.kill_on_drop(true);
     command.env_clear();
     command.envs(environment.iter().map(|(key, value)| (key, value)));
     let path = environment

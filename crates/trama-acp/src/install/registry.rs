@@ -8,8 +8,8 @@ use reqwest::header::{ETAG, IF_NONE_MATCH};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::InstallError;
 use super::allowlist::Policy;
+use super::{InstallError, write_atomically};
 
 /// A cópia guardada do registry, com o `ETag` da resposta que a trouxe.
 #[derive(Debug, Serialize, Deserialize)]
@@ -74,7 +74,8 @@ pub async fn fetch(http: &reqwest::Client, url: &str, cache: &Path) -> Result<Va
 fn save(path: &Path, cached: &Cached) {
     let written = serde_json::to_vec(cached)
         .map_err(std::io::Error::from)
-        .and_then(|bytes| std::fs::write(path, bytes));
+        .map_err(InstallError::io(path))
+        .and_then(|bytes| write_atomically(path, &bytes));
     if let Err(error) = written {
         tracing::warn!("could not cache the ACP registry: {error}");
     }

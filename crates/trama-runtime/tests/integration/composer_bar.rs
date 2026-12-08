@@ -8,6 +8,7 @@ use crate::common;
 
 use std::fs;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use common::agent::{FakeAgent, Script, model_option};
 use common::anthropic::{
@@ -111,6 +112,35 @@ async fn the_catalog_lists_the_models_of_the_providers_and_of_the_agents() {
             .find(&ModelSpec::new("claude-agent", "opus"))
             .is_some()
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_catalog_drops_the_old_listing_when_the_provider_key_changes() {
+    let server = TestServer::start().await;
+    let changed = Arc::new(AtomicBool::new(false));
+    let base_url = server.base_url();
+    let env = Env::with(&server, |options| {
+        let changed = changed.clone();
+        options.with_env(move |name| match name {
+            "ANTHROPIC_API_KEY" if changed.load(Ordering::Relaxed) => Some("new-key".into()),
+            "ANTHROPIC_API_KEY" => Some("old-key".into()),
+            "ANTHROPIC_BASE_URL" => Some(base_url.clone()),
+            _ => None,
+        })
+    })
+    .await;
+    let thread = answered(&env, &server, 12, 3).await;
+    env.runtime.detect_agents().await;
+
+    changed.store(true, Ordering::Relaxed);
+    server.always(
+        "GET",
+        "/v1/models",
+        listing(vec![listed("claude-new", 32_000)]),
+    );
+    let catalog = env.runtime.model_catalog(thread).await.unwrap();
+
+    assert_eq!(catalog.sources[0].models[0].spec.model, "claude-new");
 }
 
 #[tokio::test(flavor = "multi_thread")]

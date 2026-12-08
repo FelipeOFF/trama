@@ -136,7 +136,8 @@ async fn the_migration_turns_on_once_the_known_agents_that_already_have_threads(
     finish(handle).await;
     fs::write(
         env.runtime.instance().settings(),
-        json!({"agents": {"codex": {"enabled": false}}}).to_string(),
+        json!({"agents": {"codex": {"enabled": false}, "claude-agent": {"enabled": null}}})
+            .to_string(),
     )
     .unwrap();
 
@@ -293,6 +294,7 @@ async fn at_startup_each_known_agent_that_is_on_gets_its_adapter_and_is_asked_it
         "an agent that is off is left alone"
     );
     assert_eq!(fake.params("auth/status").len(), 1);
+    fake.gone(0).await;
 
     // The next opening checks the registry again, after the hour between checks.
     serve_codex(&server, "2.14.0", archive(&fake, "codex-acp"));
@@ -308,6 +310,66 @@ async fn at_startup_each_known_agent_that_is_on_gets_its_adapter_and_is_asked_it
         }
     );
     assert_eq!(codex.login, LoginState::SignedOut);
+    fake.gone(1).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broken_startup_update_keeps_the_previous_adapter_and_checks_its_login() {
+    let server = TestServer::start().await;
+    let working = FakeAgent::new([signed_in(), signed_in()]);
+    serve_codex(&server, "2.13.0", archive(&working, "codex-acp"));
+    let env = env_with_registry(&server).await;
+    fs::write(
+        env.runtime.instance().settings(),
+        json!({"agents": {"codex": {"enabled": true}}}).to_string(),
+    )
+    .unwrap();
+    env.runtime.detect_agents().await;
+
+    let agent_dir = env.instance().join("agents/codex-acp");
+    let pointer = agent_dir.join("cached-installation");
+    let previous = fs::read_to_string(&pointer).unwrap();
+    let broken = FakeAgent::new([Script::default().expect("initialize").reply(json!({}))]);
+    serve_codex(&server, "2.14.0", archive(&broken, "codex-acp"));
+    fs::remove_file(agent_dir.join("update-check.json")).unwrap();
+
+    env.runtime.detect_agents().await;
+
+    assert_eq!(fs::read_to_string(pointer).unwrap(), previous);
+    let states = env.runtime.agent_states().unwrap();
+    let codex = state(&states, "codex");
+    assert!(matches!(
+        &codex.adapter,
+        AdapterState::Failed { installed: Some(version), .. } if version == "2.13.0"
+    ));
+    assert_eq!(codex.login, LoginState::SignedIn);
+    assert_eq!(working.params("auth/status").len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_login_probe_does_not_expose_the_agents_error_message() {
+    let server = TestServer::start().await;
+    let fake =
+        FakeAgent::new([
+            Script::handshake_with(json!({"session": {}, "auth": {"status": {}}}))
+                .expect("auth/status")
+                .fail(-32603, "fixture-private-diagnostic"),
+        ]);
+    serve_codex(&server, "2.13.0", archive(&fake, "codex-acp"));
+    let env = env_with_registry(&server).await;
+    fs::write(
+        env.runtime.instance().settings(),
+        json!({"agents": {"codex": {"enabled": true}}}).to_string(),
+    )
+    .unwrap();
+    env.runtime.detect_agents().await;
+
+    let states = env.runtime.agent_states().unwrap();
+    assert!(matches!(
+        &state(&states, "codex").login,
+        LoginState::Failed { reason } if reason.contains("-32603")
+            && !reason.contains("fixture-private-diagnostic")
+    ));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -374,6 +436,42 @@ fn hello() -> Script {
         .accept_prompt()
         .chunk("sess-1", "msg-1", "Olá")
         .idle("sess-1", "end_turn")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_a_known_agents_command_sends_the_next_prompt_to_its_registry_adapter() {
+    let server = TestServer::start().await;
+    let declared = FakeAgent::new([hello()
+        .accept_prompt()
+        .chunk("sess-1", "msg-2", "Ainda no agente declarado")
+        .idle("sess-1", "end_turn")]);
+    let adapter = FakeAgent::new([hello()]);
+    serve_codex(&server, "2.13.0", archive(&adapter, "codex-acp"));
+    let env = env_with_registry(&server).await;
+    let path = env.runtime.instance().settings();
+    fs::write(
+        &path,
+        json!({"agents": {"codex": {"command": declared.executable()}}}).to_string(),
+    )
+    .unwrap();
+    let first = turn_on(&env, ModelSpec::new("codex", "default")).await;
+    assert_eq!(first.turn.state, completed());
+
+    fs::write(
+        path,
+        json!({"agents": {"codex": {"enabled": true}}}).to_string(),
+    )
+    .unwrap();
+    let sent = env
+        .runtime
+        .prompt_thread(first.turn.thread_id, Prompt::text("Continue"))
+        .await
+        .unwrap();
+    let second = finish(sent.started().unwrap()).await.1;
+
+    assert_eq!(adapter.params("session/prompt").len(), 1);
+    assert_eq!(declared.params("session/prompt").len(), 1);
+    assert_eq!(second.turn.state, completed());
 }
 
 #[tokio::test(flavor = "multi_thread")]

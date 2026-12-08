@@ -5,7 +5,10 @@
 
 use crate::common;
 
+use std::future::{Future, poll_fn};
 use std::path::Path;
+use std::pin::pin;
+use std::task::Poll;
 use std::time::Duration;
 
 use common::install::{
@@ -137,6 +140,28 @@ async fn a_late_rollback_preserves_a_newer_installation() {
 /// O caminho de um arquivo de release no servidor de teste.
 fn release(version: &str, file: &str) -> String {
     format!("{RELEASES}v{version}/{file}")
+}
+
+#[tokio::test]
+async fn an_installed_adapter_is_available_while_another_operation_holds_the_install_lock() {
+    let server = TestServer::start().await;
+    let fake = FakeAgent::new(Script::new().handshake());
+    serve_binary(&server, "0.107.0", agent_zip(&fake));
+    let root = tempfile::tempdir().unwrap();
+    let installer = installer(&server, root.path());
+    let installed = within(installer.install()).await.unwrap();
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(root.path().join("claude-acp/.install.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+
+    let mut reuse = pin!(installer.install());
+    let Poll::Ready(Ok(current)) = poll_fn(|cx| Poll::Ready(reuse.as_mut().poll(cx))).await else {
+        panic!("an installed adapter must be available without waiting for an update");
+    };
+    assert_eq!(current.dir(), installed.dir());
 }
 
 /// Serve no servidor o registry com o binário `archive` da versão e o arquivo dele.
@@ -819,7 +844,7 @@ async fn the_native_platform_selects_the_binary_without_an_override() {
 }
 
 #[tokio::test]
-async fn npm_failure_keeps_only_the_utf8_tail_and_does_not_publish_an_installation() {
+async fn npm_failure_keeps_the_exit_status_without_exposing_its_output() {
     let server = TestServer::start().await;
     server.route(
         REGISTRY,
@@ -828,27 +853,24 @@ async fn npm_failure_keeps_only_the_utf8_tail_and_does_not_publish_an_installati
     let root = tempfile::tempdir().unwrap();
     let tools = tempfile::tempdir().unwrap();
     let node = node(tools.path(), "v22.0.0");
-    let stderr = format!("{}!", "é".repeat(1_001));
     known_executable(
         &tools.path().join("npm"),
-        &format!("#!/bin/sh\nprintf '%s' '{stderr}' >&2\nexit 17\n"),
+        "#!/bin/sh\nprintf '%s' \"$PRIVATE_SETTING\" >&2\nexit 17\n",
     );
 
-    let error = within(installer(&server, root.path()).node(&node).install())
-        .await
-        .unwrap_err();
+    let error = within(
+        installer(&server, root.path())
+            .node(&node)
+            .environment([("PRIVATE_SETTING", "fixture-private-diagnostic")])
+            .install(),
+    )
+    .await
+    .unwrap_err();
 
-    let trama_acp::install::InstallError::Npm {
-        agent,
-        termination,
-        stderr,
-    } = error
-    else {
-        panic!("expected npm failure, got {error:?}");
-    };
-    assert_eq!(agent, "Claude Agent");
-    assert_eq!(termination, "exit status: 17");
-    assert_eq!(stderr, format!("{}!", "é".repeat(999)));
+    assert_eq!(
+        error.to_string(),
+        "o npm não instalou o Claude Agent (exit status: 17)"
+    );
     assert_eq!(installations(root.path()), Vec::<String>::new());
     assert!(!root.path().join("claude-acp/cached-installation").exists());
 }
