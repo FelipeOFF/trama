@@ -154,13 +154,13 @@ pub enum RuntimeError {
     /// O arquivo de settings não pôde ser gravado, com o motivo.
     #[error("{reason}")]
     SettingsNotSaved { reason: String },
-    /// O provider não é um da M3a, um agente conhecido, um custom das settings nem um agente
-    /// declarado nelas.
+    /// O provider não é um da M3a, um agente conhecido, um servidor local de modelos confirmado,
+    /// um custom das settings nem um agente declarado nelas.
     #[error(
         "o provider `{provider}` não existe: use anthropic, openai, chatgpt, google, grok, \
          copilot, openrouter, opencode, opencode-go, um agente conhecido (claude-agent, codex-acp, \
-         gemini, antigravity-acp, kimi-code), um provider custom das settings ou um agente \
-         declarado em `agents.<id>`"
+         gemini, antigravity-acp, kimi-code), um servidor local de modelos confirmado (ollama, \
+         lm-studio), um provider custom das settings ou um agente declarado em `agents.<id>`"
     )]
     UnknownProvider { provider: String },
     /// Um hook `UserPromptSubmit` recusou o prompt, que não foi gravado nem entrou na fila

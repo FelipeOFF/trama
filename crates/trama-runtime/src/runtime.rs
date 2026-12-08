@@ -274,6 +274,9 @@ impl Runtime {
             options.env,
             options.keys,
             options.home.as_deref(),
+        )
+        .with_local_servers(
+            options.local_model_servers == crate::options::LocalModelServers::Probe,
         );
         let events = crate::instance_events::InstanceEvents::default();
         let terminals = crate::terminals::Terminals::new(options.pty_host, events.clone());

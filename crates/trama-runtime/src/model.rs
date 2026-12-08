@@ -185,9 +185,9 @@ pub async fn choose(
         }
     };
     providers::check_agent_id(&spec.provider, settings)?;
-    if !providers::exists(&spec.provider, settings)
-        && !crate::agents::external(settings, &spec.provider)?
-    {
+    let provider = providers::exists(&spec.provider, settings)
+        || providers.confirm_local(&spec.provider, settings).await;
+    if !provider && !crate::agents::external(settings, &spec.provider)? {
         return Err(RuntimeError::UnknownProvider {
             provider: spec.provider,
         });

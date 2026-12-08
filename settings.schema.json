@@ -1066,6 +1066,35 @@
         }
       }
     },
+    "local_models": {
+      "type": ["object", "null"],
+      "x-scope": "instance",
+      "additionalProperties": false,
+      "description": "Os servidores locais de modelos que o Trama procura sozinho na abertura do app, em `localhost`: o Ollama e o LM Studio. Antes de listar, o Trama confere pela API própria de cada um que é mesmo aquele servidor, e não outro serviço na porta: o Ollama responde a versão (`/api/version`) e os modelos (`/api/tags`), e o LM Studio lista os modelos na API REST dele (`/api/v1/models`, do LM Studio 0.4 em diante), com o tipo e o publisher de cada um. O servidor confirmado aparece no seletor de modelo como o provider `ollama` ou `lm-studio`, com os modelos que conversam (no LM Studio, os do tipo `llm` e `vlm`), sem declarar nada; um servidor sem modelo que converse não aparece. A sondagem roda em segundo plano e não atrasa a abertura; um modelo `ollama/<modelo>` ou `lm-studio/<modelo>` pedido antes dela, como no `trama run -m`, sonda o servidor na hora. Um provider declarado em `providers` com o mesmo id, ou com o endereço em `localhost` na mesma porta, vale no lugar do servidor achado. O LM Studio recebe a chave de LM_API_TOKEN ou a guardada para `custom:lm-studio`, quando há uma. A referência só tem os presets.",
+      "properties": {
+        "probe_timeout_ms": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "maximum": 60000,
+          "default": 1000,
+          "description": "Quantos milissegundos a sondagem de cada servidor local tem, somando as respostas que a confirmam. Passado o prazo, o servidor fica de fora do seletor. Vale na próxima abertura do app."
+        },
+        "ollama_port": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "maximum": 65535,
+          "default": 11434,
+          "description": "A porta em `localhost` onde o Trama procura o Ollama e onde o provider `ollama` conversa (`http://localhost:<porta>/v1`). Vale na próxima abertura do app."
+        },
+        "lm_studio_port": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "maximum": 65535,
+          "default": 1234,
+          "description": "A porta em `localhost` onde o Trama procura o LM Studio e onde o provider `lm-studio` conversa (`http://localhost:<porta>/v1`). Vale na próxima abertura do app."
+        }
+      }
+    },
     "vim_mode": {
       "type": ["boolean", "null"],
       "x-scope": "instance",

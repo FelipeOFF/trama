@@ -267,6 +267,11 @@ impl Runtime {
             checks.spawn(async move { runtime.check_declared(&id, declaration, patience).await });
         }
         let runtime = self.clone();
+        let settings = instance.clone();
+        checks.spawn(async move {
+            runtime.inner.providers.probe_local_servers(&settings).await;
+        });
+        let runtime = self.clone();
         checks.spawn(async move { runtime.inner.providers.load_catalogs(&instance).await });
         while checks.join_next().await.is_some() {}
     }

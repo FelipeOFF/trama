@@ -922,7 +922,9 @@ async fn a_declared_login_probe_lets_the_shell_use_its_own_timeout() {
         let instance = trama_runtime::Instance::at(scratch.path().join("instance"));
         let runtime = trama_runtime::Runtime::open_with(
             instance.clone(),
-            trama_runtime::Options::default().with_env(|_| None),
+            trama_runtime::Options::default()
+                .with_env(|_| None)
+                .with_local_model_servers(false),
         )
         .await
         .unwrap();

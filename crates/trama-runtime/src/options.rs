@@ -115,6 +115,15 @@ pub struct Options {
     pub(crate) background_terminals: bool,
     /// Which native subagents the runtime watches (#189).
     pub(crate) subagent_watch: crate::subagent_queue::Watch,
+    /// Whether the runtime looks for the local model servers, Ollama and LM Studio (#213).
+    pub(crate) local_model_servers: LocalModelServers,
+}
+
+/// Whether the runtime looks for the local model servers (#213).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalModelServers {
+    Probe,
+    Skip,
 }
 
 impl Default for Options {
@@ -144,6 +153,7 @@ impl Default for Options {
             pty_host: Arc::new(crate::LocalPty),
             background_terminals: false,
             subagent_watch: crate::subagent_queue::Watch::Own,
+            local_model_servers: LocalModelServers::Probe,
         }
     }
 }
@@ -277,6 +287,19 @@ impl Options {
     #[must_use]
     pub const fn with_background_terminals(mut self, on: bool) -> Self {
         self.background_terminals = on;
+        self
+    }
+
+    /// Whether the runtime looks for the local model servers, Ollama and LM Studio, on the ports
+    /// of the settings (#213). On by default; the tests turn it off so the machine's own servers
+    /// stay out of them.
+    #[must_use]
+    pub const fn with_local_model_servers(mut self, on: bool) -> Self {
+        self.local_model_servers = if on {
+            LocalModelServers::Probe
+        } else {
+            LocalModelServers::Skip
+        };
         self
     }
 

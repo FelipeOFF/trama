@@ -538,6 +538,8 @@ fn options(
     };
     let no_agent = agent.unwrap_or_else(|| dir.path().join("agent-not-configured"));
     options
+        // The machine's own Ollama or LM Studio stay out of the tests (#213).
+        .with_local_model_servers(false)
         .with_home(home.clone())
         .with_system_root(dir.path().join("system"))
         .with_key_source(keys.clone())

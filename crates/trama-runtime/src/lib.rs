@@ -174,6 +174,7 @@ mod isolation;
 mod known_agents;
 mod land;
 mod lease;
+mod local_servers;
 mod login_shell;
 mod machine;
 mod machine_sampler;

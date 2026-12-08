@@ -18,7 +18,7 @@ use serde_json::{Map, Value};
 use trama_core::CacheTtl;
 use trama_llm::chatgpt::ChatGptLogin;
 use trama_llm::copilot::{GitHub, Login};
-use trama_llm::credentials::{Credentials, ProviderId, credential_env_vars};
+use trama_llm::credentials::{Credential, Credentials, ProviderId, credential_env_vars};
 use trama_llm::custom::{CustomApi, CustomProvider, Preset};
 use trama_llm::grok::GrokLogin;
 use trama_llm::opencode::Plan;
@@ -27,6 +27,7 @@ use trama_llm::{
     Provider, anthropic,
 };
 
+use crate::local_servers::{self, LocalServer};
 use crate::model::{DEFAULT_MODEL, DEFAULT_PROVIDER, ModelSpec};
 use crate::options::{EnvLookup, SharedKeys};
 use crate::{Instance, RuntimeError, Settings, SettingsError, credentials};
@@ -439,6 +440,33 @@ pub fn exists(id: &str, settings: &Settings) -> bool {
     Builtin::from_id(id).is_some() || settings.keys(SECTION).iter().any(|name| name == id)
 }
 
+/// Whether the settings declare a provider `id`.
+fn declared(id: &str, settings: &Settings) -> bool {
+    settings.keys(SECTION).iter().any(|name| name == id)
+}
+
+/// Whether a provider of the settings talks to `localhost` at `port`, by its address or its
+/// preset's, as a declared Ollama.
+fn declared_at(port: u16, settings: &Settings) -> bool {
+    settings
+        .keys(SECTION)
+        .iter()
+        .filter(|id| Builtin::from_id(id).is_none())
+        .filter_map(|id| settings.get_at::<Section>(&[SECTION, id]).ok().flatten())
+        .filter_map(|section| {
+            section.base_url.or_else(|| {
+                section
+                    .preset
+                    .map(|preset| preset.preset().base_url().to_owned())
+            })
+        })
+        .filter_map(|url| reqwest::Url::parse(&url).ok())
+        .any(|url| {
+            matches!(url.host_str(), Some("localhost" | "127.0.0.1"))
+                && url.port_or_known_default() == Some(port)
+        })
+}
+
 /// Refuses a provider with a reserved agent id, including overrides supplied at runtime.
 pub fn check_agent_id(id: &str, settings: &Settings) -> Result<(), crate::SettingsError> {
     if let Some(agent) = crate::known_agents::known(id)
@@ -466,6 +494,10 @@ pub struct Providers {
     /// shows at once while it asks the provider again.
     catalogs: Arc<Catalogs>,
     catalog_hash: RandomState,
+    /// Whether it looks for the local model servers (#213).
+    local_servers: bool,
+    /// The local model servers the last probe confirmed, with their conversing models.
+    confirmed: Mutex<HashMap<&'static str, Vec<Model>>>,
 }
 
 type Catalogs = Mutex<HashMap<String, Catalog>>;
@@ -493,7 +525,95 @@ impl Providers {
             env,
             catalogs: Arc::default(),
             catalog_hash: RandomState::new(),
+            local_servers: true,
+            confirmed: Mutex::default(),
         }
+    }
+
+    /// Whether the providers look for the local model servers (#213).
+    #[must_use]
+    pub const fn with_local_servers(mut self, on: bool) -> Self {
+        self.local_servers = on;
+        self
+    }
+
+    /// Looks for the local model servers, Ollama and LM Studio, at their ports, each within the
+    /// probe's deadline (#213, L145), and keeps the ones their own API confirms, with the models
+    /// they list. A server that is gone or no longer confirmed leaves the list.
+    pub async fn probe_local_servers(&self, settings: &Settings) {
+        if !self.local_servers {
+            return;
+        }
+        let [first, second] = &local_servers::SERVERS;
+        tokio::join!(self.probe(first, settings), self.probe(second, settings));
+    }
+
+    /// Whether `id` is a local model server that works as a provider now: one the person did not
+    /// declare, which the last probe confirmed or, without one, a probe confirms now, as for
+    /// `trama run -m ollama/<model>`.
+    pub async fn confirm_local(&self, id: &str, settings: &Settings) -> bool {
+        let Some(server) = local_servers::server(id) else {
+            return false;
+        };
+        if !self.local_servers || declared(id, settings) {
+            return false;
+        }
+        if self.confirmed_models(id).is_some() {
+            return true;
+        }
+        self.probe(server, settings).await
+    }
+
+    async fn probe(&self, server: &'static LocalServer, settings: &Settings) -> bool {
+        let credentials = Arc::clone(&self.credentials);
+        let token = tokio::task::spawn_blocking(move || {
+            credentials
+                .resolve_with(
+                    &ProviderId::Custom(server.id.to_owned()),
+                    &[server.preset.env_var()],
+                )
+                .ok()
+                .flatten()
+        })
+        .await
+        .ok()
+        .flatten()
+        .and_then(|resolved| match resolved.credential {
+            Credential::ApiKey { key } => Some(key),
+            Credential::OAuth(_) => None,
+        });
+        let models = server
+            .probe(settings, token)
+            .await
+            .filter(|models| !models.is_empty());
+        let confirmed = models.is_some();
+        let mut servers = self
+            .confirmed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match models {
+            Some(models) => servers.insert(server.id, models),
+            None => servers.remove(server.id),
+        };
+        drop(servers);
+        confirmed
+    }
+
+    fn confirmed_models(&self, id: &str) -> Option<Vec<Model>> {
+        self.confirmed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(id)
+            .cloned()
+    }
+
+    /// The models of the local server `id` the last probe confirmed, unless the person declared
+    /// a provider with its id.
+    fn local_models(&self, id: &str, settings: &Settings) -> Option<Vec<Model>> {
+        if declared(id, settings) {
+            return None;
+        }
+        self.confirmed_models(id)
     }
 
     /// O modelo padrão do primeiro provider da M3a com credencial (H17), pelo catálogo dele
@@ -569,7 +689,9 @@ impl Providers {
     }
 
     /// The providers whose models the model selector lists (#151): the built-in ones with a
-    /// credential, in the order of the default model, and the custom ones of the settings.
+    /// credential, in the order of the default model, the custom ones of the settings, and the
+    /// local model servers the probe confirmed (#213), unless a declared provider already points
+    /// at the same port.
     pub async fn listed(&self, settings: &Settings) -> Vec<String> {
         let credentials = Arc::clone(&self.credentials);
         let mut ids: Vec<String> = tokio::task::spawn_blocking(move || {
@@ -587,6 +709,13 @@ impl Providers {
                 .into_iter()
                 .filter(|id| Builtin::from_id(id).is_none() && exists(id, settings)),
         );
+        ids.extend(
+            local_servers::SERVERS
+                .iter()
+                .filter(|server| self.local_models(server.id, settings).is_some())
+                .filter(|server| !declared_at(server.port(settings), settings))
+                .map(|server| server.id.to_owned()),
+        );
         ids
     }
 
@@ -594,6 +723,9 @@ impl Providers {
     /// last listing of this run comes at once, and the provider is asked again in the background
     /// for the next time (L142); without one, the provider is asked now.
     pub async fn chat_models(&self, id: &str, settings: &Settings) -> Result<Vec<Model>, String> {
+        if let Some(models) = self.local_models(id, settings) {
+            return Ok(models);
+        }
         let provider = self
             .build(id, settings)
             .map_err(|error| error.to_string())?;
@@ -687,6 +819,14 @@ impl Providers {
         check_agent_id(id, settings)?;
         let key = format!("{SECTION}.{id}");
         let builtin = Builtin::from_id(id);
+        if let Some(server) = local_servers::server(id)
+            && self.local_models(id, settings).is_some()
+        {
+            let local = CustomProvider::from_preset(id, server.preset)
+                .with_base_url(server.base_url(settings))
+                .with_credentials(self.credentials());
+            return Ok(Arc::new(local));
+        }
         if !exists(id, settings) {
             return Err(RuntimeError::UnknownProvider {
                 provider: id.to_owned(),

@@ -389,6 +389,7 @@ impl Env {
     /// Outro runtime na mesma instância, como o de outro processo, com o mesmo agente falso.
     pub async fn reopen_with_agent(&self, server: &TestServer, fake: &FakeAgent) -> Runtime {
         let options = claude_agent_on(Options::default())
+            .with_local_model_servers(false)
             .with_home(self.home())
             .with_system_root(self.system())
             .with_key_source(self.keys.clone())
