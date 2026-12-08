@@ -1,9 +1,10 @@
 //! O agente do Trama que continua uma thread de um agente ACP do Delta (#194, L127).
 //!
-//! O `claude-acp` do Delta é o mesmo agente do registry do ACP que o Trama instala como o Claude
-//! Agent (`trama_acp::install::AGENT_ID`), e a thread dele continua no Claude Agent. Outro agente
-//! continua no agente declarado nas settings com o mesmo id (`agents.<id>`). Sem nenhum dos dois,
-//! a thread entra somente leitura, com o motivo no aviso da thread e na recusa do prompt.
+//! O Delta guarda o agente pelo id do registry do ACP. Um agente que o Trama conhece continua no
+//! agente conhecido desse id (L175): o `claude-acp` no Claude Agent, e o `codex-acp`, o `gemini`,
+//! o `antigravity-acp` e o `kimi-code` no agente de mesmo id. Outro agente continua no agente
+//! declarado nas settings com o mesmo id (`agents.<id>`). Sem nenhum dos dois, a thread entra
+//! somente leitura, com o motivo no aviso da thread e na recusa do prompt.
 //!
 //! A thread importada não guarda a sessão do agente no Delta: o primeiro prompt abre uma sessão
 //! nova, e o aviso no fim do transcript diz que o agente não viu a conversa antiga.
@@ -17,25 +18,19 @@ use trama_db::{ImportedSegment, ImportedTurn};
 
 use crate::Instance;
 use crate::agents::{self, CONFIGURED_MODEL};
-use crate::claude_agent;
+use crate::known_agents::by_registry_id;
 use crate::settings::{Scope, Settings};
 
 pub use trama_db::ACP_SESSION_NOTICE_KEY as NOTICE_KEY;
-
-/// O nome do Claude Agent nos avisos, como a interface o mostra.
-const CLAUDE_AGENT_NAME: &str = "Claude Agent";
 
 /// O provider dos turnos de um agente ACP que o Delta não identificou.
 const UNKNOWN_AGENT: &str = "acp";
 
 pub(super) fn provider_id(agent_id: &str) -> &str {
-    match agent_id {
-        trama_acp::install::AGENT_ID => claude_agent::PROVIDER,
-        id => id,
-    }
+    by_registry_id(agent_id).map_or(agent_id, |agent| agent.id)
 }
 
-/// Os agentes ACP que o Trama roda: o Claude Agent e os declarados nas settings.
+/// Os agentes ACP que o Trama roda: os conhecidos e os declarados nas settings.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AgentMap {
     declared: BTreeSet<String>,
@@ -51,14 +46,13 @@ impl AgentMap {
     /// Os agentes declarados nas `settings` que valem; uma declaração inválida fica de fora.
     pub fn from_settings(settings: &Settings) -> Self {
         Self::with_declared(
-            settings
-                .keys(agents::SECTION)
+            agents::ids(settings)
                 .into_iter()
                 .filter(|id| matches!(agents::declared(settings, id), Ok(Some(_)))),
         )
     }
 
-    /// O Claude Agent e os agentes declarados com estes ids.
+    /// Os agentes conhecidos e os agentes declarados com estes ids.
     pub fn with_declared(ids: impl IntoIterator<Item = String>) -> Self {
         Self {
             declared: ids.into_iter().collect(),
@@ -68,9 +62,9 @@ impl AgentMap {
     /// Como entra a thread do agente `agent_id` do Delta.
     pub fn resolve(&self, agent_id: Option<&str>) -> AcpAgent {
         let trama = match agent_id {
-            Some(trama_acp::install::AGENT_ID) => Some(TramaAgent {
-                provider: claude_agent::PROVIDER.to_owned(),
-                name: CLAUDE_AGENT_NAME.to_owned(),
+            Some(id) if let Some(agent) = by_registry_id(id) => Some(TramaAgent {
+                provider: agent.id.to_owned(),
+                name: agent.policy.name.to_owned(),
             }),
             Some(id) if self.declared.contains(id) => Some(TramaAgent {
                 provider: id.to_owned(),

@@ -28,8 +28,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use serde::Deserialize;
 use tempfile::TempDir;
 use trama_acp::{
-    Agent, AgentCommand, Error, Failure, GEMINI_SETTINGS_ENV, Session, login_shell_environment,
-    user_shell,
+    Agent, AgentCommand, Error, Failure, GEMINI_SETTINGS_ENV, Session,
+    login_shell_environment_within, user_shell,
 };
 use trama_core::{FailureCategory, ThreadId};
 
@@ -127,12 +127,54 @@ pub fn external(settings: &Settings, id: &str) -> Result<bool, SettingsError> {
     Ok(known(id).is_some() || declared(settings, id)?.is_some())
 }
 
+/// What refuses the turn of an agent that is off (L176).
+pub fn off_message(name: &str) -> String {
+    format!("Turn on {name} in Settings to continue.")
+}
+
+/// The name of the external agent `id` when its switch is off (L176): the registry's name of a
+/// known agent, the id of a declared one.
+fn off(settings: &Settings, id: &str) -> Option<String> {
+    (!crate::known_agents::enabled(settings, id))
+        .then(|| known(id).map_or_else(|| id.to_owned(), |agent| agent.policy.name.to_owned()))
+}
+
+/// The key of `agents` with how long the login check of the app's opening waits (L178).
+pub const LOGIN_CHECK_TIMEOUT: &str = "login_check_timeout";
+
+/// The keys of `agents` that are options of the section, and not agents.
+const OPTIONS: [&str; 1] = [LOGIN_CHECK_TIMEOUT];
+
+/// The ids of the agents in `agents`, without the options of the section.
+pub fn ids(settings: &Settings) -> Vec<String> {
+    settings
+        .keys(SECTION)
+        .into_iter()
+        .filter(|id| !OPTIONS.contains(&id.as_str()))
+        .collect()
+}
+
+/// Why the entry `key` cannot take the id of the known agent (L175): a provider or a declared
+/// agent with it.
+pub fn known_conflict(key: &str, file: Option<&Path>, agent: &KnownAgent) -> SettingsError {
+    let (id, name) = (agent.id, agent.policy.name);
+    let message = if key.starts_with(SECTION) {
+        format!(
+            "`{id}` é o agente conhecido {name} do Trama, que só aceita o interruptor `enabled`; \
+             declare o seu agente com outro id"
+        )
+    } else {
+        format!("o id `{id}` é do agente conhecido {name} do Trama; dê outro id ao provider")
+    };
+    SettingsError::invalid(key, file, message)
+}
+
 /// A declaração do agente `id` nas settings, se há uma.
 ///
-/// Um id que já é de um provider, do Claude Agent ou de uma credencial, como a da `TypeSafe`, uma
-/// seção `agents` que não é um objeto, uma declaração sem comando, ou um argumento ou variável
-/// que o processo não aceita, não vale. Um agente conhecido sem `command` só tem o interruptor e
-/// não é declarado; com `command`, a declaração troca o adaptador dele, menos no Claude Agent.
+/// Um id que já é de um provider, de um agente conhecido ou de uma credencial, como a da
+/// `TypeSafe`, uma seção `agents` que não é um objeto, uma declaração sem comando, ou um
+/// argumento ou variável que o processo não aceita, não vale. Um agente conhecido só tem o
+/// interruptor e não é declarado (L175).
 pub fn declared(settings: &Settings, id: &str) -> Result<Option<Declaration>, SettingsError> {
     if let Some(section) = settings.get_at::<serde_json::Value>(&[SECTION])?
         && !section.is_object()
@@ -143,27 +185,20 @@ pub fn declared(settings: &Settings, id: &str) -> Result<Option<Declaration>, Se
             "a seção `agents` precisa ser um objeto com os agentes declarados",
         ));
     }
-    if !settings.keys(SECTION).iter().any(|declared| declared == id) {
+    if !ids(settings).iter().any(|declared| declared == id) {
         return Ok(None);
     }
     let key = format!("{SECTION}.{id}");
     let Some(entry) = settings.get_at::<Entry>(&[SECTION, id])? else {
         return Ok(None);
     };
-    if entry.command.is_none() && known(id).is_some() {
-        if entry.args.is_empty() && entry.env.is_empty() {
+    if let Some(agent) = known(id) {
+        if entry.command.is_none() && entry.args.is_empty() && entry.env.is_empty() {
             return Ok(None);
         }
-        return Err(SettingsError::invalid(
-            &key,
-            None,
-            format!(
-                "`{id}` é um agente conhecido do Trama: `args` e `env` só valem com o `command` \
-                 que troca o adaptador dele"
-            ),
-        ));
+        return Err(known_conflict(&key, None, agent));
     }
-    if id == claude_agent::PROVIDER || providers::exists(id, settings) {
+    if providers::exists(id, settings) {
         return Err(SettingsError::invalid(
             &key,
             None,
@@ -229,6 +264,8 @@ fn checked(declaration: Declaration, key: &str) -> Result<Declaration, SettingsE
 /// sessões abertas das threads.
 pub struct Agents {
     installs: PathBuf,
+    /// The instance, whose settings say how long the login shell has (L179).
+    instance: Instance,
     /// O registry e o prefixo das releases no lugar dos públicos, como nos testes.
     registry: Option<(String, String)>,
     env: EnvLookup,
@@ -284,6 +321,7 @@ impl Agents {
     pub fn new(instance: &Instance, options: &Options) -> Self {
         Self {
             installs: instance.agents(),
+            instance: instance.clone(),
             registry: options.agent_registry.clone(),
             env: options.env.clone(),
             environment: options.agent_environment.clone(),
@@ -303,9 +341,10 @@ impl Agents {
     /// provider. Sobe o agente, se ele ainda não subiu, e confere o modelo entre os que ele
     /// oferece. `None` quando o provider não é um agente externo.
     ///
-    /// Um modelo que o agente não oferece é recusado antes de a thread nascer. O agente que não
-    /// sobe ou não responde, como sem login ou com um comando que não existe, não impede o turno:
-    /// ele termina com a falha.
+    /// Um agente desligado (L176) e um modelo que o agente não oferece são recusados antes de a
+    /// thread nascer, sem subir nem instalar o agente. O agente que não sobe ou não responde,
+    /// como sem login ou com um comando que não existe, não impede o turno: ele termina com a
+    /// falha.
     pub async fn prepare(
         &self,
         spec: &ModelSpec,
@@ -313,6 +352,15 @@ impl Agents {
         settings: &Settings,
     ) -> Result<Option<Result<Agent, Failure>>, RuntimeError> {
         let declaration = declared(settings, &spec.provider)?;
+        if declaration.is_none() && known(&spec.provider).is_none() {
+            return Ok(None);
+        }
+        if let Some(name) = off(settings, &spec.provider) {
+            return Err(RuntimeError::AgentOff {
+                id: spec.provider.clone(),
+                name,
+            });
+        }
         let started = if let Some(declaration) = declaration {
             self.declared(&spec.provider, declaration, (settings, checkout))
                 .await
@@ -392,15 +440,24 @@ impl Agents {
 
     /// O agente do turno que a fila abre depois de um turno do `provider` (H53): o declarado sobe
     /// de novo quando a declaração dele mudou nas settings, e o processo anterior acaba quando os
-    /// turnos e as sessões que ainda o usam terminam. Ao remover a declaração de um agente
-    /// conhecido, o próximo turno usa o adaptador do registry.
+    /// turnos e as sessões que ainda o usam terminam. Um agente que foi desligado (L176) termina
+    /// o turno com a recusa, sem subir.
     pub async fn reload(
         &self,
         provider: &str,
         agent: Result<Agent, Failure>,
         (settings, checkout): Place<'_>,
     ) -> Result<Agent, Failure> {
-        match declared(settings, provider) {
+        let declaration = declared(settings, provider);
+        if (matches!(declaration, Ok(Some(_))) || known(provider).is_some())
+            && let Some(name) = off(settings, provider)
+        {
+            return Err(Failure::new(
+                FailureCategory::InvalidRequest,
+                off_message(&name),
+            ));
+        }
+        match declaration {
             Ok(Some(declaration)) => {
                 self.declared(provider, declaration, (settings, checkout))
                     .await
@@ -551,37 +608,14 @@ impl Agents {
         }
         // As sessões do processo da declaração anterior não continuam no novo.
         self.sessions().retain(|_, open| open.provider != id);
-        let mut environment = self.environment().await?;
-        environment.extend(
-            declaration
-                .env
-                .iter()
-                .map(|(name, value)| (OsString::from(name), OsString::from(value))),
-        );
-        let program = resolve(id, &declaration, &environment)?;
-        let kind = Kind::of(&program, &environment, &self.system);
-        let mut command = declaration
-            .args
-            .iter()
-            .fold(AgentCommand::new(program), AgentCommand::arg)
-            .envs(environment);
+        let (mut command, kind) = self.command(id, &declaration).await?;
         let files = match &kind {
             Kind::Gemini { system_settings } => {
                 let (dir, file) = self.gemini_settings(id, system_settings, place)?;
                 command = command.gemini_cli(file);
                 Some(dir)
             }
-            Kind::Antigravity => {
-                if !declaration
-                    .args
-                    .iter()
-                    .any(|arg| arg == PROCESS_PER_SESSION)
-                {
-                    command = command.arg(PROCESS_PER_SESSION);
-                }
-                None
-            }
-            Kind::ClaudeAgent | Kind::Other => None,
+            Kind::ClaudeAgent | Kind::Antigravity | Kind::Other => None,
         };
         let agent = Agent::start(command)
             .await
@@ -595,6 +629,53 @@ impl Agents {
         started.insert(id.to_owned(), declared);
         drop(started);
         Ok(agent)
+    }
+
+    /// The command that starts the declared agent `id`, with what agent it is: the declaration's
+    /// command, arguments and extra environment over the login shell's, and the
+    /// `--process-per-session` of the Antigravity (I66).
+    async fn command(
+        &self,
+        id: &str,
+        declaration: &Declaration,
+    ) -> Result<(AgentCommand, Kind), Failure> {
+        let mut environment = self.environment().await?;
+        environment.extend(
+            declaration
+                .env
+                .iter()
+                .map(|(name, value)| (OsString::from(name), OsString::from(value))),
+        );
+        let program = resolve(id, declaration, &environment)?;
+        let kind = Kind::of(&program, &environment, &self.system);
+        let mut command = declaration
+            .args
+            .iter()
+            .fold(AgentCommand::new(program), AgentCommand::arg)
+            .envs(environment);
+        if kind == Kind::Antigravity
+            && !declaration
+                .args
+                .iter()
+                .any(|arg| arg == PROCESS_PER_SESSION)
+        {
+            command = command.arg(PROCESS_PER_SESSION);
+        }
+        Ok((command, kind))
+    }
+
+    /// A process of the declared agent `id` of its own, outside the runtime's, as the login check
+    /// of the app's opening starts it (L177): its command as it is, without the Trama's settings
+    /// of the Gemini CLI, as the probe of a known agent.
+    pub(crate) async fn probe(
+        &self,
+        id: &str,
+        declaration: &Declaration,
+    ) -> Result<Agent, Failure> {
+        let (command, _) = self.command(id, declaration).await?;
+        Agent::start(command)
+            .await
+            .map_err(|error| failure(id, &error))
     }
 
     /// A pasta e o arquivo de settings de sistema de um processo do Gemini CLI, gravado com os
@@ -634,9 +715,12 @@ impl Agents {
     pub(crate) async fn environment(&self) -> Result<BTreeMap<OsString, OsString>, Failure> {
         match &self.environment {
             Some(environment) => Ok(environment.clone()),
-            None => login_shell_environment(&user_shell())
-                .await
-                .map_err(|error| Failure::new(FailureCategory::Unknown, error.to_string())),
+            None => login_shell_environment_within(
+                &user_shell(),
+                crate::login_shell_timeout(&self.instance),
+            )
+            .await
+            .map_err(|error| Failure::new(FailureCategory::Unknown, error.to_string())),
         }
     }
 

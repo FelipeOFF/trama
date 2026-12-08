@@ -190,7 +190,7 @@ async fn a_gemini_turn_gets_the_session_end_hooks_of_the_trama_and_a_notice_for_
     let command = named(&fake, "gemini");
     declare(
         &env,
-        "gemini",
+        "gemini-cli",
         &command,
         &["--acp"],
         &json!({"hooks": {
@@ -215,7 +215,7 @@ async fn a_gemini_turn_gets_the_session_end_hooks_of_the_trama_and_a_notice_for_
         ]}]}}),
     );
 
-    let (events, params) = turn(&env, &fake, "gemini").await;
+    let (events, params) = turn(&env, &fake, "gemini-cli").await;
 
     let expected = json!({"hooks": {"SessionEnd": [
         {"hooks": [{"type": "command", "command": "echo fim", "timeout": 5000}]},
@@ -256,7 +256,7 @@ async fn the_gemini_file_keeps_the_system_settings_and_names_a_hook_the_gemini_c
     let command = named(&fake, "gemini");
     declare(
         &env,
-        "gemini",
+        "gemini-cli",
         &command,
         &["--acp"],
         &json!({"hooks": {"SessionEnd": [{"hooks": [
@@ -284,7 +284,7 @@ async fn the_gemini_file_keeps_the_system_settings_and_names_a_hook_the_gemini_c
         ]}]}),
     );
 
-    let (events, _) = turn(&env, &fake, "gemini").await;
+    let (events, _) = turn(&env, &fake, "gemini-cli").await;
 
     let data = env.home().join(".claude/plugins/data/kit-loja");
     let plugin = format!(
@@ -325,7 +325,7 @@ async fn the_gemini_cli_gets_only_the_servers_it_does_not_load_by_name_or_endpoi
     let command = named(&fake, "gemini");
     declare(
         &env,
-        "gemini",
+        "gemini-cli",
         &command,
         &["--acp"],
         &json!({"mcp": {"servers": {
@@ -356,7 +356,7 @@ async fn the_gemini_cli_gets_only_the_servers_it_does_not_load_by_name_or_endpoi
         &json!({"mcpServers": {"ws": {"httpUrl": "https://DOCS.example/mcp/"}}}),
     );
 
-    let (_, params) = turn(&env, &fake, "gemini").await;
+    let (_, params) = turn(&env, &fake, "gemini-cli").await;
 
     assert_eq!(
         params["mcpServers"],

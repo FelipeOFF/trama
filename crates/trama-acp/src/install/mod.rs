@@ -611,7 +611,18 @@ impl Update {
 
     /// Sobe a versão nova; se ela não sobe, volta o ponteiro à anterior e sobe a anterior.
     pub async fn start(self) -> Result<Started, Error> {
-        match Agent::start_installed(self.current.clone(), crate::StartReason::Update).await {
+        Box::pin(self.start_until(None)).await
+    }
+
+    /// Como [`Update::start`], com um prazo para cada processo responder ao `initialize`: a
+    /// versão nova que não responde a tempo conta como uma que não sobe, e a anterior que não
+    /// responde falha com [`Error::NoAnswer`]. Um processo fora do prazo é encerrado.
+    pub async fn start_until(
+        self,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<Started, Error> {
+        let first = Agent::start_installed(self.current.clone(), crate::StartReason::Update);
+        match within(deadline, first).await {
             Ok(agent) => Ok(Started {
                 agent,
                 installation: self.current,
@@ -623,9 +634,9 @@ impl Update {
                     self.installer.policy.name
                 );
                 let previous = self.roll_back().await?;
-                let agent =
-                    Agent::start_installed(previous.clone(), crate::StartReason::UpdateFailed)
-                        .await?;
+                let again =
+                    Agent::start_installed(previous.clone(), crate::StartReason::UpdateFailed);
+                let agent = within(deadline, again).await?;
                 Ok(Started {
                     agent,
                     installation: previous,
@@ -650,6 +661,22 @@ impl Update {
         drop(current);
         installer.prune_locked();
         Ok(previous)
+    }
+}
+
+/// The agent that `start` brings up, or [`Error::NoAnswer`] once the deadline passes, which drops
+/// the starting process and ends it.
+async fn within(
+    deadline: Option<tokio::time::Instant>,
+    start: impl Future<Output = Result<Agent, Error>>,
+) -> Result<Agent, Error> {
+    match deadline {
+        Some(deadline) => tokio::time::timeout_at(deadline, start)
+            .await
+            .unwrap_or(Err(Error::NoAnswer {
+                method: "initialize",
+            })),
+        None => start.await,
     }
 }
 

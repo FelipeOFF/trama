@@ -432,7 +432,8 @@ async fn a_declaration_that_does_not_hold_is_a_usage_error_before_the_thread_is_
         (
             "claude-agent",
             json!({"command": "agy"}),
-            "o id `claude-agent` já é de um provider do Trama; declare o agente com outro id",
+            "`claude-agent` é o agente conhecido Claude Agent do Trama, que só aceita o interruptor \
+             `enabled`; declare o seu agente com outro id",
         ),
         (
             "typesafe",

@@ -366,20 +366,29 @@ impl Env {
     ) -> Self {
         let lookup = lookup(server, Some(fake.executable()));
         Self::with(server, move |options: Options| {
-            adjust(options.with_env(lookup))
+            adjust(claude_agent_on(options.with_env(lookup)))
         })
         .await
+    }
+
+    /// Como [`Env::with_agent`], sem ligar o Claude Agent: só o arquivo de settings o liga.
+    pub async fn with_agent_switch_in_files(server: &TestServer, fake: &FakeAgent) -> Self {
+        let lookup = lookup(server, Some(fake.executable()));
+        Self::with(server, move |options: Options| options.with_env(lookup)).await
     }
 
     /// Como [`Env::with_agent`], com `TRAMA_CLAUDE_ACP_EXECUTABLE` em `executable`, ou sem ela.
     pub async fn with_agent_at(server: &TestServer, executable: Option<PathBuf>) -> Self {
         let lookup = lookup(server, executable);
-        Self::with(server, move |options: Options| options.with_env(lookup)).await
+        Self::with(server, move |options: Options| {
+            claude_agent_on(options.with_env(lookup))
+        })
+        .await
     }
 
     /// Outro runtime na mesma instância, como o de outro processo, com o mesmo agente falso.
     pub async fn reopen_with_agent(&self, server: &TestServer, fake: &FakeAgent) -> Runtime {
-        let options = Options::default()
+        let options = claude_agent_on(Options::default())
             .with_home(self.home())
             .with_system_root(self.system())
             .with_key_source(self.keys.clone())
@@ -392,6 +401,12 @@ impl Env {
             .await
             .unwrap()
     }
+}
+
+/// The options with the Claude Agent's switch on (L143, L176): it starts off, and an agent that is
+/// off refuses the turn.
+pub fn claude_agent_on(options: Options) -> Options {
+    options.with_setting("agents.claude-agent.enabled", serde_json::json!(true))
 }
 
 /// As variáveis de ambiente do runtime: a Anthropic no servidor local e o executável do Claude

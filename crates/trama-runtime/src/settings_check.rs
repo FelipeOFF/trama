@@ -161,7 +161,7 @@ pub async fn merged(inner: &Inner, settings: &Settings) -> Result<Vec<RuntimeErr
             .into_iter()
             .map(RuntimeError::from),
     );
-    for id in settings.keys(agents::SECTION) {
+    for id in agents::ids(settings) {
         let declared = agents::declared(settings, &id);
         keep(
             &mut found,

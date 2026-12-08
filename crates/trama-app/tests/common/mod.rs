@@ -529,8 +529,15 @@ fn options(
 ) -> Options {
     let base_url = server.base_url();
     let home = dir.path().join("home");
+    // A test with the fake Claude Agent turns its switch on: an agent that is off refuses the
+    // turn (L176).
+    let options = if agent.is_some() {
+        Options::default().with_setting("agents.claude-agent.enabled", true)
+    } else {
+        Options::default()
+    };
     let no_agent = agent.unwrap_or_else(|| dir.path().join("agent-not-configured"));
-    Options::default()
+    options
         .with_home(home.clone())
         .with_system_root(dir.path().join("system"))
         .with_key_source(keys.clone())

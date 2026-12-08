@@ -50,6 +50,7 @@ fn script(steps: impl IntoIterator<Item = Value>) -> Value {
 
 /// O `trama run` no Claude Agent, sem nenhuma chave de provider no ambiente.
 async fn run(cli: &Cli, agent: &ClaudeAgent, args: &[&str]) -> std::process::Output {
+    cli.claude_agent_on();
     output(
         cli.bare()
             .env("TRAMA_HOME", cli.instance())

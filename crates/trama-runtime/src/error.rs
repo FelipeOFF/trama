@@ -158,8 +158,8 @@ pub enum RuntimeError {
     /// declarado nelas.
     #[error(
         "o provider `{provider}` não existe: use anthropic, openai, chatgpt, google, grok, \
-         copilot, openrouter, opencode, opencode-go, um agente conhecido (claude-agent, codex, \
-         gemini, antigravity, kimi-code), um provider custom das settings ou um agente \
+         copilot, openrouter, opencode, opencode-go, um agente conhecido (claude-agent, codex-acp, \
+         gemini, antigravity-acp, kimi-code), um provider custom das settings ou um agente \
          declarado em `agents.<id>`"
     )]
     UnknownProvider { provider: String },
@@ -176,6 +176,15 @@ pub enum RuntimeError {
     /// O modelo não está no catálogo do provider.
     #[error("o modelo `{model}` não está no catálogo do provider `{provider}`")]
     UnknownModel { provider: String, model: String },
+    /// The turn's agent is off (L176): its switch, `agents.<id>.enabled`, is not on, and the
+    /// Trama neither starts nor installs it.
+    #[error("{}", crate::agents::off_message(name))]
+    AgentOff {
+        /// The agent's id, as `codex-acp`.
+        id: String,
+        /// The name to show: the registry's name of a known agent, the id of a declared one.
+        name: String,
+    },
     /// Um hook `UserPromptExpansion` recusou expandir o `/nome` do prompt, ou pediu para parar,
     /// e nada foi gravado.
     #[error(
@@ -295,6 +304,7 @@ impl RuntimeError {
             self,
             Self::UnknownProvider { .. }
                 | Self::UnknownModel { .. }
+                | Self::AgentOff { .. }
                 | Self::ResourceRefused { .. }
                 | Self::AmbiguousReference { .. }
                 | Self::UnknownEnvironmentReference { .. }

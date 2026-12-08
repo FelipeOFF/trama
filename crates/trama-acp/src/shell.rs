@@ -17,8 +17,8 @@ use crate::process::Exit;
 /// dela fica de fora.
 const MARKER: &str = "__TRAMA_LOGIN_SHELL_ENVIRONMENT__";
 
-/// Quanto o Trama espera o shell montar o ambiente.
-pub const LOGIN_SHELL_PATIENCE: Duration = Duration::from_secs(30);
+/// Quanto o Trama espera o shell montar o ambiente sem a setting `login_shell.timeout` (L179).
+pub const DEFAULT_LOGIN_SHELL_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// O shell da pessoa: o `SHELL` do ambiente de lançamento do Trama, ou `/bin/sh` sem ele.
 pub fn user_shell() -> PathBuf {
@@ -36,7 +36,7 @@ pub fn user_shell() -> PathBuf {
 /// É o ambiente do agente: o Trama o passa ao [`AgentCommand`](crate::AgentCommand), mais os
 /// extras, e o agente sobe só com ele, sem a chave de API da Anthropic.
 pub async fn login_shell_environment(shell: &Path) -> Result<BTreeMap<OsString, OsString>, Error> {
-    login_shell_environment_within(shell, LOGIN_SHELL_PATIENCE).await
+    login_shell_environment_within(shell, DEFAULT_LOGIN_SHELL_TIMEOUT).await
 }
 
 /// O [`login_shell_environment`], esperando o shell no máximo `patience`.

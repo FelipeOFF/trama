@@ -212,11 +212,19 @@ fn dock_startup_preserves_arguments_and_marks_the_relaunch_without_running_it() 
 
     let dir = tempfile::tempdir().unwrap();
     let shell = profile_shell(dir.path());
+    let instance = dir.path().join("instance");
+    std::fs::create_dir_all(&instance).unwrap();
+    std::fs::write(
+        instance.join("settings.json"),
+        r#"{"login_shell": {"timeout": 60}}"#,
+    )
+    .unwrap();
     let output = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", TEST])
         .stdin(Stdio::null())
         .env(PROBE, "1")
         .env("SHELL", shell)
+        .env("TRAMA_HOME", instance)
         .env_remove(LOGIN_ENVIRONMENT_MARK)
         .env_remove("FAKE_API_KEY")
         .output()

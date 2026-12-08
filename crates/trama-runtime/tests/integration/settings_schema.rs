@@ -976,3 +976,26 @@ async fn the_check_refuses_a_hook_that_does_not_hold_and_warns_a_type_that_does_
         )]
     );
 }
+
+#[test]
+fn the_login_shell_timeout_comes_from_the_instance_file_or_is_ten_seconds() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = trama_runtime::Instance::at(dir.path());
+    let timeout = || trama_runtime::login_shell_timeout(&instance);
+
+    assert_eq!(timeout(), std::time::Duration::from_secs(10));
+    write(
+        &instance.settings(),
+        &json!({"login_shell": {"timeout": 3}}),
+    );
+    assert_eq!(timeout(), std::time::Duration::from_secs(3));
+    write(
+        &instance.settings(),
+        &json!({"login_shell": {"timeout": 0}}),
+    );
+    assert_eq!(
+        timeout(),
+        trama_runtime::DEFAULT_LOGIN_SHELL_TIMEOUT,
+        "a file that is not valid leaves the default"
+    );
+}

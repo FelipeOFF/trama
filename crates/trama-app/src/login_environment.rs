@@ -74,6 +74,15 @@ pub fn plan(
     (!changes.is_empty()).then_some(changes)
 }
 
+/// How long the login shell has (L179): `login_shell.timeout` of the instance's settings, read
+/// before the app opens the instance, or the default without an instance.
+fn patience() -> Duration {
+    trama_runtime::Instance::from_env()
+        .map_or(trama_runtime::DEFAULT_LOGIN_SHELL_TIMEOUT, |instance| {
+            trama_runtime::login_shell_timeout(&instance)
+        })
+}
+
 #[cfg(unix)]
 fn relaunch_command(changes: BTreeMap<OsString, OsString>) -> std::io::Result<Command> {
     let mut command = Command::new(std::env::current_exe()?);
@@ -93,7 +102,7 @@ pub fn adopt(replace_process: impl FnOnce(&mut Command) -> std::io::Error) {
         std::io::stdin().is_terminal(),
         std::env::var_os(LOGIN_ENVIRONMENT_MARK).is_some(),
         &trama_runtime::user_shell(),
-        trama_runtime::LOGIN_SHELL_PATIENCE,
+        patience(),
     ) else {
         return;
     };

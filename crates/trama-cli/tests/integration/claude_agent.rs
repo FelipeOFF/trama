@@ -14,6 +14,7 @@ use trama_core::{Effort, ModelRef};
 
 /// O `trama run` no Claude Agent, sem nenhuma chave de provider no ambiente.
 fn run(cli: &Cli, agent: &ClaudeAgent, args: &[&str]) -> Command {
+    cli.claude_agent_on();
     let mut command = cli.bare();
     command
         .env("TRAMA_HOME", cli.instance())
@@ -30,13 +31,35 @@ fn script(steps: impl IntoIterator<Item = Value>) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_known_agent_that_is_off_refuses_the_run_without_installing_it() {
+    let cli = Cli::new();
+    let agent = ClaudeAgent::new(&json!([]));
+
+    let result = output(
+        cli.bare()
+            .env("TRAMA_HOME", cli.instance())
+            .env("TRAMA_CLAUDE_ACP_EXECUTABLE", agent.executable())
+            .args(["run", "--model", "codex-acp/default", "Oi"]),
+    )
+    .await;
+
+    assert_eq!(result.status.code(), Some(2), "a usage error");
+    assert!(
+        stderr(&result).contains("Turn on Codex in Settings to continue."),
+        "{}",
+        stderr(&result)
+    );
+    assert!(!cli.instance().join("agents/codex-acp").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_agent_model_flag_overrides_invalid_settings_and_persists_its_effort() {
     let cli = Cli::new();
     let agent = ClaudeAgent::new(&script([chunk("msg-1", "Olá"), idle("end_turn")]));
     std::fs::create_dir_all(cli.instance()).unwrap();
     std::fs::write(
         cli.instance().join("settings.json"),
-        r#"{"model": "sem-provider"}"#,
+        r#"{"model": "sem-provider", "agents": {"claude-agent": {"enabled": true}}}"#,
     )
     .unwrap();
 
@@ -198,6 +221,7 @@ async fn the_json_result_of_a_claude_agent_turn_has_no_usage() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unconfigured_test_agent_fails_locally_without_installing_anything() {
     let cli = Cli::new();
+    cli.claude_agent_on();
     let result = common::output(cli.bare().env("TRAMA_HOME", cli.instance()).args([
         "run",
         "--model",

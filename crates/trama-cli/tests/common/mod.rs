@@ -113,6 +113,19 @@ impl Cli {
         self.dir.path().join("instancia")
     }
 
+    /// Liga o Claude Agent no arquivo de settings da instância, sem mexer no resto dele: ele
+    /// começa desligado, e um agente desligado recusa o turno (L176).
+    pub fn claude_agent_on(&self) {
+        fs::create_dir_all(self.instance()).unwrap();
+        let file = self.instance().join("settings.json");
+        let mut settings: Value = fs::read(&file).map_or_else(
+            |_| json!({}),
+            |bytes| serde_json::from_slice(&bytes).unwrap(),
+        );
+        settings["agents"]["claude-agent"]["enabled"] = json!(true);
+        fs::write(file, settings.to_string()).unwrap();
+    }
+
     pub fn project(&self) -> PathBuf {
         self.dir.path().join("projeto")
     }

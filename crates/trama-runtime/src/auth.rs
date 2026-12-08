@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use trama_acp::install::{Installation, Installer};
-use trama_acp::{EXECUTABLE_ENV, login_shell_environment, user_shell};
+use trama_acp::{EXECUTABLE_ENV, login_shell_environment_within, user_shell};
 use trama_llm::credentials::{Credential, Credentials, Resolved, Source};
 
 pub use trama_acp::{
@@ -268,7 +268,8 @@ impl Auth {
         if installed.is_none() && !install {
             return Ok(None);
         }
-        let environment = login_shell_environment(&user_shell()).await?;
+        let patience = crate::login_shell_timeout(&self.instance);
+        let environment = login_shell_environment_within(&user_shell(), patience).await?;
         let installation = match installed {
             Some(installation) => installation,
             None => installer

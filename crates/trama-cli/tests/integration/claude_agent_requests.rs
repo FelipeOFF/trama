@@ -46,6 +46,7 @@ fn answer(agent: &ClaudeAgent, id: &Value) -> Value {
 
 /// O `trama run` no Claude Agent com o stdin no pseudo-terminal.
 fn start(cli: &Cli, agent: &ClaudeAgent, pty: &Pty, args: &[&str]) -> (Child, ChildStderr) {
+    cli.claude_agent_on();
     let mut child = cli
         .bare()
         .env("TRAMA_HOME", cli.instance())

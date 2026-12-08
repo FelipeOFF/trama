@@ -4,11 +4,15 @@
 //!
 //! Each one starts off and turns on with its switch, `agents.<id>.enabled`, which the selector
 //! reads every time it opens (L143). A known agent needs no declaration: the Trama installs its
-//! adapter from the registry the first time it runs. A `command` in `agents.<id>` declares the
-//! agent instead, with the person's own command, as any other declared agent.
+//! adapter from the registry the first time it runs. Its id is the registry's (L175), and neither a
+//! provider nor a declared agent can take it: the settings refuse the conflict.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::PoisonError;
+use std::time::Duration;
+
+use tokio::time::Instant;
 
 use serde_json::{Map, Value};
 use trama_acp::install::allowlist;
@@ -16,14 +20,15 @@ use trama_acp::install::{Installation, Installer, Policy, Update};
 use trama_acp::{Agent, AuthState, Error};
 use trama_db::ENABLE_AGENTS_WITH_THREADS;
 
-use crate::agents::{self, Entry};
+use crate::agents::{self, Declaration, Entry};
 use crate::instance_events::InstanceEvent;
-use crate::{Runtime, RuntimeError, Settings, claude_agent};
+use crate::{Runtime, RuntimeError, Settings, SettingsError, claude_agent, providers};
 
 /// An agent the Trama knows by itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KnownAgent {
-    /// The id in the settings and in the model, as `codex/<model>`.
+    /// The id in the settings and in the model, as `codex-acp/<model>`: the registry's id, as the
+    /// reference keeps the switch (L175), but `claude-agent`, which the Trama had before.
     pub id: &'static str,
     /// The policy of its adapter in the registry, with its name.
     pub policy: Policy,
@@ -36,7 +41,7 @@ pub const KNOWN_AGENTS: [KnownAgent; 5] = [
         policy: allowlist::CLAUDE_AGENT,
     },
     KnownAgent {
-        id: "codex",
+        id: "codex-acp",
         policy: allowlist::CODEX,
     },
     KnownAgent {
@@ -44,7 +49,7 @@ pub const KNOWN_AGENTS: [KnownAgent; 5] = [
         policy: allowlist::GEMINI,
     },
     KnownAgent {
-        id: "antigravity",
+        id: "antigravity-acp",
         policy: allowlist::ANTIGRAVITY,
     },
     KnownAgent {
@@ -56,6 +61,47 @@ pub const KNOWN_AGENTS: [KnownAgent; 5] = [
 /// The known agent with this id.
 pub fn known(id: &str) -> Option<&'static KnownAgent> {
     KNOWN_AGENTS.iter().find(|agent| agent.id == id)
+}
+
+/// The known agent with this id in the ACP registry, as `claude-acp` for the Claude Agent.
+pub fn by_registry_id(id: &str) -> Option<&'static KnownAgent> {
+    KNOWN_AGENTS.iter().find(|agent| agent.policy.id == id)
+}
+
+/// The problems of a settings file that gives the id of a known agent to a provider or to a
+/// declared agent (L175): an entry `agents.<id>` with more than the switch, or `providers.<id>`.
+/// `null` only clears the key and counts as nothing.
+pub fn conflicts(values: &Map<String, Value>, file: &Path) -> Vec<SettingsError> {
+    let entry = |section: &str, id: &str| {
+        values
+            .get(section)
+            .and_then(Value::as_object)
+            .and_then(|section| section.get(id))
+            .filter(|value| !value.is_null())
+            .cloned()
+    };
+    KNOWN_AGENTS
+        .iter()
+        .flat_map(|agent| {
+            let declared = entry(agents::SECTION, agent.id).filter(|entry| {
+                entry.as_object().is_some_and(|entry| {
+                    entry
+                        .iter()
+                        .any(|(name, value)| name != "enabled" && !value.is_null())
+                })
+            });
+            let provider = entry(providers::SECTION, agent.id);
+            [
+                declared.map(|_| agents::SECTION),
+                provider.map(|_| providers::SECTION),
+            ]
+            .into_iter()
+            .flatten()
+            .map(move |section| {
+                agents::known_conflict(&format!("{section}.{}", agent.id), Some(file), agent)
+            })
+        })
+        .collect()
 }
 
 /// Whether the agent `id` is on: its switch, `agents.<id>.enabled`, or, without one, off for a
@@ -163,21 +209,18 @@ impl Runtime {
     /// as the runtime last saw them. [`InstanceEvent::AgentsChanged`] tells when they change.
     pub fn agent_states(&self) -> Result<Vec<AgentState>, RuntimeError> {
         let settings = self.inner.live_settings(None)?;
-        let declared: Vec<String> = settings
-            .keys(agents::SECTION)
+        let declared = agents::ids(&settings)
             .into_iter()
             .filter(|id| matches!(agents::declared(&settings, id), Ok(Some(_))))
-            .collect();
-        let known = KNOWN_AGENTS
+            .map(|id| (id.clone(), id));
+        let builtin = KNOWN_AGENTS
             .iter()
-            .filter(|agent| !declared.iter().any(|id| id == agent.id))
             .map(|agent| (agent.id.to_owned(), agent.policy.name.to_owned()));
-        let declared = declared.iter().map(|id| (id.clone(), id.clone()));
-        Ok(known
+        Ok(builtin
             .chain(declared)
             .map(|(id, name)| {
                 let (adapter, login) = self.inner.agent_states.get(&id);
-                let adapter = if known_agent(&settings, &id) {
+                let adapter = if known(&id).is_some() {
                     adapter
                 } else {
                     AdapterState::Declared
@@ -193,50 +236,113 @@ impl Runtime {
             .collect())
     }
 
-    /// What the app does with the agents when it opens (L142), in the background: for each known
-    /// agent that is on, installs its adapter from the registry, or updates it, and asks its
-    /// login (`auth/status`), and loads the catalogs of the providers with a credential, all at
-    /// once. A failure goes to the agent's state.
+    /// What the app does with the agents when it opens (L142), in the background, all at once:
+    /// loads the catalogs of the providers with a credential; for each known agent that is on,
+    /// installs its adapter from the registry, or updates it, and asks its login (`auth/status`);
+    /// and asks the login of each declared agent that is on, without installing or updating it
+    /// (L177). An agent counts as on when the instance's settings or those of a workspace of the
+    /// instance turn it on. The login check has `agents.login_check_timeout` seconds (L178), after
+    /// which its process ends and the login fails. A failure goes to the agent's state.
     pub async fn detect_agents(&self) {
-        let settings = match self.inner.live_settings(None) {
-            Ok(settings) => settings,
+        let places = match self.detection_settings().await {
+            Ok(places) => places,
             Err(error) => {
                 tracing::warn!(%error, "the agents were not detected: the settings could not be read");
                 return;
             }
         };
+        let patience = login_check_timeout(&places[0]);
         let mut checks = tokio::task::JoinSet::new();
         let runtime = self.clone();
-        let catalogs = settings.clone();
+        let catalogs = places[0].clone();
         checks.spawn(async move { runtime.inner.providers.load_catalogs(&catalogs).await });
         for agent in KNOWN_AGENTS
             .iter()
-            .filter(|agent| known_agent(&settings, agent.id) && enabled(&settings, agent.id))
+            .filter(|agent| places.iter().any(|settings| enabled(settings, agent.id)))
         {
             let runtime = self.clone();
-            checks.spawn(async move { runtime.check_agent(agent).await });
+            checks.spawn(async move { runtime.check_agent(agent, patience).await });
+        }
+        for (id, declaration) in declared_on(&places) {
+            let runtime = self.clone();
+            checks.spawn(async move { runtime.check_declared(&id, declaration, patience).await });
         }
         while checks.join_next().await.is_some() {}
     }
 
+    /// The settings the detection looks at: the instance's first, then the effective settings of
+    /// each workspace of the instance, the ones the app lists when it opens. A workspace whose
+    /// settings cannot be read is left out.
+    async fn detection_settings(&self) -> Result<Vec<Settings>, RuntimeError> {
+        let mut places = vec![self.inner.live_settings(None)?];
+        let roots = self
+            .inner
+            .db
+            .run(|db| {
+                db.list_workspaces()?
+                    .iter()
+                    .map(|workspace| db.workspace_root(workspace.id))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .await?;
+        for root in roots.into_iter().flatten() {
+            match self.inner.live_settings(Some(&root)) {
+                Ok(settings) => places.push(settings),
+                Err(error) => tracing::warn!(
+                    %error,
+                    root = %root.display(),
+                    "the agents of a workspace were not detected"
+                ),
+            }
+        }
+        Ok(places)
+    }
+
     /// Installs or updates the adapter of the known agent and asks its login, in a process of its
     /// own that ends right after.
-    async fn check_agent(&self, agent: &KnownAgent) {
-        let Some(started) = self.start_adapter(agent).await else {
+    async fn check_agent(&self, agent: &KnownAgent, patience: Duration) {
+        let Some((started, deadline)) = self.start_adapter(agent, patience).await else {
             return;
         };
         let login = match started {
-            Ok(started) => match started.auth_status().await {
+            Ok(started) => match answer(deadline, started.auth_status()).await {
                 Ok(status) => login_state(status.state),
-                Err(error) => login_failure(agent, &error),
+                Err(error) => login_failure(agent.policy.name, agent.id, &error, patience),
             },
-            Err(error) => login_failure(agent, &error),
+            Err(error) => login_failure(agent.policy.name, agent.id, &error, patience),
         };
         self.login_changed(agent.id, login);
     }
 
-    /// Starts a fresh probe process, installing or updating the adapter when needed.
-    async fn start_adapter(&self, agent: &KnownAgent) -> Option<Result<Agent, Error>> {
+    /// Asks the login of the declared agent `id` in a process of its own that ends right after,
+    /// with its command as it is (L177).
+    async fn check_declared(&self, id: &str, declaration: Declaration, patience: Duration) {
+        self.login_changed(id, LoginState::Checking);
+        let deadline = Instant::now() + patience;
+        let started = self.inner.agents.probe(id, &declaration);
+        let login = match tokio::time::timeout_at(deadline, started).await {
+            Ok(Ok(started)) => match answer(deadline, started.auth_status()).await {
+                Ok(status) => login_state(status.state),
+                Err(error) => login_failure(id, id, &error, patience),
+            },
+            Ok(Err(failure)) => LoginState::Failed {
+                reason: failure.message,
+            },
+            Err(_) => login_failure(
+                id,
+                id,
+                &Error::NoAnswer {
+                    method: "initialize",
+                },
+                patience,
+            ),
+        };
+        self.login_changed(id, login);
+    }
+
+    /// Starts a fresh probe process, installing or updating the adapter when needed, with the
+    /// deadline of the login check, which starts with the process.
+    async fn start_adapter(&self, agent: &KnownAgent, patience: Duration) -> Option<Probe> {
         let agents = &self.inner.agents;
         let environment = match agents.environment().await {
             Ok(environment) => environment,
@@ -258,17 +364,19 @@ impl Runtime {
                 Err(error) => (failed(error.to_string(), None), None),
             };
             self.adapter_changed(agent.id, adapter);
-            return Some(self.start_probe(agent.id, installation?).await);
+            return Some(self.start_probe(agent.id, installation?, patience).await);
         }
         let installer = agents.installer(agent).environment(environment);
-        self.start_registry_adapter(agent, &installer).await
+        self.start_registry_adapter(agent, &installer, patience)
+            .await
     }
 
     async fn start_registry_adapter(
         &self,
         agent: &KnownAgent,
         installer: &Installer,
-    ) -> Option<Result<Agent, Error>> {
+        patience: Duration,
+    ) -> Option<Probe> {
         let current = installer.current();
         let working = if current.is_some() {
             AdapterState::Updating
@@ -279,7 +387,7 @@ impl Runtime {
         let outcome = match current {
             Some(current) => match installer.update().await {
                 Ok(Some(update)) => {
-                    return Some(self.start_update(agent, installer, update).await);
+                    return Some(self.start_update(agent, installer, update, patience).await);
                 }
                 Ok(None) => Ok(installer.current().unwrap_or(current)),
                 Err(error) => Err(error),
@@ -304,12 +412,14 @@ impl Runtime {
             }
         };
         self.adapter_changed(agent.id, adapter);
-        Some(self.start_probe(agent.id, installation?).await)
+        Some(self.start_probe(agent.id, installation?, patience).await)
     }
 
-    async fn start_probe(&self, id: &str, installation: Installation) -> Result<Agent, Error> {
+    async fn start_probe(&self, id: &str, installation: Installation, patience: Duration) -> Probe {
         self.login_changed(id, LoginState::Checking);
-        installation.start().await
+        let deadline = Instant::now() + patience;
+        let started = answer(deadline, installation.start()).await;
+        (started, deadline)
     }
 
     async fn start_update(
@@ -317,19 +427,24 @@ impl Runtime {
         agent: &KnownAgent,
         installer: &Installer,
         update: Update,
-    ) -> Result<Agent, Error> {
+        patience: Duration,
+    ) -> Probe {
         self.login_changed(agent.id, LoginState::Checking);
-        let started = update.start().await;
+        let deadline = Instant::now() + patience;
+        let started = update.start_until(Some(deadline)).await;
         let adapter = match &started {
             Ok(started) => {
                 let version = started.installation.version().map(str::to_owned);
                 match &started.failed_update {
-                    Some(error) => failed(probe_failure(agent, error), version),
+                    Some(error) => failed(
+                        probe_failure(agent.policy.name, agent.id, error, patience),
+                        version,
+                    ),
                     None => AdapterState::Installed { version },
                 }
             }
             Err(error) => failed(
-                probe_failure(agent, error),
+                probe_failure(agent.policy.name, agent.id, error, patience),
                 installer
                     .current()
                     .as_ref()
@@ -338,7 +453,7 @@ impl Runtime {
             ),
         };
         self.adapter_changed(agent.id, adapter);
-        started.map(|started| started.agent)
+        (started.map(|started| started.agent), deadline)
     }
 
     /// Turns on, once, the known agents that already have threads (L143): the first time the app
@@ -427,11 +542,6 @@ fn object_or_null(value: &mut Value) -> Option<&mut Map<String, Value>> {
     value.as_object_mut()
 }
 
-/// Whether `id` runs as a known agent: known and not declared with a command of the person's.
-fn known_agent(settings: &Settings, id: &str) -> bool {
-    known(id).is_some() && !matches!(agents::declared(settings, id), Ok(Some(_)))
-}
-
 const fn failed(reason: String, installed: Option<String>) -> AdapterState {
     AdapterState::Failed { reason, installed }
 }
@@ -445,24 +555,71 @@ const fn login_state(state: AuthState) -> LoginState {
     }
 }
 
-fn login_failure(agent: &KnownAgent, error: &Error) -> LoginState {
+/// The probe process of an agent, or why it did not start, with the deadline of its login check.
+type Probe = (Result<Agent, Error>, Instant);
+
+/// What `request` answers, or [`Error::NoAnswer`] once the deadline passes.
+async fn answer<T>(
+    deadline: Instant,
+    request: impl Future<Output = Result<T, Error>>,
+) -> Result<T, Error> {
+    tokio::time::timeout_at(deadline, request)
+        .await
+        .unwrap_or(Err(Error::NoAnswer {
+            method: "auth/status",
+        }))
+}
+
+/// How long the login check of the app's opening waits for each agent (L178):
+/// `agents.login_check_timeout` of the instance's settings, 30 seconds without it.
+fn login_check_timeout(settings: &Settings) -> Duration {
+    let seconds = settings
+        .get_at::<u64>(&[agents::SECTION, agents::LOGIN_CHECK_TIMEOUT])
+        .ok()
+        .flatten()
+        .unwrap_or(DEFAULT_LOGIN_CHECK_TIMEOUT);
+    Duration::from_secs(seconds)
+}
+
+/// The default of `agents.login_check_timeout`, in seconds.
+const DEFAULT_LOGIN_CHECK_TIMEOUT: u64 = 30;
+
+/// The declared agents that are on, each once, with the declaration of the first settings that
+/// turn it on.
+fn declared_on(places: &[Settings]) -> Vec<(String, agents::Declaration)> {
+    let mut found: Vec<(String, agents::Declaration)> = Vec::new();
+    for settings in places {
+        for id in agents::ids(settings) {
+            if found.iter().any(|(seen, _)| *seen == id) || !enabled(settings, &id) {
+                continue;
+            }
+            if let Ok(Some(declaration)) = agents::declared(settings, &id) {
+                found.push((id, declaration));
+            }
+        }
+    }
+    found
+}
+
+fn login_failure(name: &str, id: &str, error: &Error, patience: Duration) -> LoginState {
     match error {
         Error::Authentication { .. } => LoginState::SignedOut,
         _ => LoginState::Failed {
-            reason: probe_failure(agent, error),
+            reason: probe_failure(name, id, error, patience),
         },
     }
 }
 
-fn probe_failure(agent: &KnownAgent, error: &Error) -> String {
+fn probe_failure(name: &str, id: &str, error: &Error, patience: Duration) -> String {
     match error {
         Error::Rejected { method, code, .. } => {
-            format!(
-                "O {} recusou `{method}` (erro ACP {code}).",
-                agent.policy.name
-            )
+            format!("O {name} recusou `{method}` (erro ACP {code}).")
         }
-        Error::Authentication { .. } => format!("O {} precisa de login.", agent.policy.name),
-        _ => agents::failure(agent.id, error).message,
+        Error::Authentication { .. } => format!("O {name} precisa de login."),
+        Error::NoAnswer { .. } => format!(
+            "O {name} não respondeu à consulta do login em {} s.",
+            patience.as_secs()
+        ),
+        _ => agents::failure(id, error).message,
     }
 }

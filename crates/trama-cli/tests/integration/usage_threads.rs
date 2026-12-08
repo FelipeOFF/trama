@@ -61,6 +61,7 @@ fn reported_turn(cost: f64, input: u64, output: u64) -> Vec<Value> {
 
 /// Roda um `trama run --json` no Claude Agent e devolve a thread.
 async fn run_agent(cli: &Cli, agent: &ClaudeAgent) -> ThreadId {
+    cli.claude_agent_on();
     let run = output(
         cli.bare()
             .env("TRAMA_HOME", cli.instance())

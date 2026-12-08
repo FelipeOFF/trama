@@ -95,12 +95,8 @@ impl Runtime {
             };
             sources.push(source);
         }
-        let known = KNOWN_AGENTS
-            .iter()
-            .filter(|agent| !matches!(agents::declared(&settings, agent.id), Ok(Some(_))))
-            .map(|agent| agent.id.to_owned());
-        let declared = settings
-            .keys(agents::SECTION)
+        let known = KNOWN_AGENTS.iter().map(|agent| agent.id.to_owned());
+        let declared = agents::ids(&settings)
             .into_iter()
             .filter(|id| matches!(agents::declared(&settings, id), Ok(Some(_))));
         let enabled: Vec<String> = known

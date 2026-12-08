@@ -486,7 +486,7 @@ async fn an_acp_turn_keeps_each_level_change_in_its_transcript_and_the_agent_get
         .idle("sess-1", "cancelled")]);
     let executable = fake.executable().display().to_string();
     let env = Env::with(&server, move |options| {
-        options
+        common::agent::claude_agent_on(options)
             .with_env(move |name| {
                 (name == "TRAMA_CLAUDE_ACP_EXECUTABLE").then(|| executable.clone())
             })

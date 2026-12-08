@@ -174,6 +174,7 @@ mod isolation;
 mod known_agents;
 mod land;
 mod lease;
+mod login_shell;
 mod machine;
 mod machine_sampler;
 mod mcp;
@@ -276,6 +277,7 @@ pub use isolation::{
 };
 pub use known_agents::{AdapterState, AgentState, KNOWN_AGENTS, KnownAgent, LoginState};
 pub use land::{BUILTIN_LAND_SKILL, CREATE_MERGE_SKILL_PROMPT, LandFork, MergeSkill};
+pub use login_shell::{DEFAULT_LOGIN_SHELL_TIMEOUT, login_shell_timeout};
 pub use machine_sampler::{
     FileSampler, MACHINE_SAMPLE_FILE_VAR, MachineSample, MachineSampler, SystemSampler,
 };
@@ -333,8 +335,8 @@ pub use threads::{
 pub use tools::settings_file::edit as edit_settings_file;
 pub use tools::{MAX_TERMINAL_TIMEOUT_SETTING, SANDBOX_SETTING};
 pub use trama_acp::{
-    ElicitationAnswer, ElicitationMode, ElicitationRequest, LOGIN_SHELL_PATIENCE, PermissionAnswer,
-    PermissionKind, PermissionOption, PermissionRequest, PermissionSubject, ReplyError, RequestId,
+    ElicitationAnswer, ElicitationMode, ElicitationRequest, PermissionAnswer, PermissionKind,
+    PermissionOption, PermissionRequest, PermissionSubject, ReplyError, RequestId,
     elicitation_form, login_shell_environment, login_shell_environment_within, user_shell,
 };
 pub use trama_core::{CompactionMethod, ThreadMetadata};
