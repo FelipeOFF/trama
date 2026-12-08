@@ -159,7 +159,7 @@ pub enum RuntimeError {
     #[error(
         "o provider `{provider}` não existe: use anthropic, openai, chatgpt, google, grok, \
          copilot, openrouter, opencode, opencode-go, um agente conhecido (claude-agent, codex-acp, \
-         gemini, antigravity-acp, kimi-code), um servidor local de modelos confirmado (ollama, \
+         gemini, antigravity-acp, kimi-code, grok-build), um servidor local de modelos confirmado (ollama, \
          lm-studio), um provider custom das settings ou um agente declarado em `agents.<id>`"
     )]
     UnknownProvider { provider: String },

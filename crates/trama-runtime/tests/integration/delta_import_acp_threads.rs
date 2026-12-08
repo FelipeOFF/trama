@@ -570,6 +570,7 @@ async fn a_thread_of_a_known_agent_of_the_registry_continues_in_the_agent_of_the
         ("gemini", "Gemini CLI", "gemini-3-pro"),
         ("antigravity-acp", "Google Antigravity", "default"),
         ("kimi-code", "Kimi Code", "default"),
+        ("grok-build", "Grok Build", "grok-build"),
     ] {
         let env = Env::new(&server).await;
         let data = acp_thread().data(&acp_fields(id, Some(model)));

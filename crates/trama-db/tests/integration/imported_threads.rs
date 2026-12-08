@@ -202,7 +202,7 @@ fn upgrading_unlocks_only_delta_threads_of_newly_known_agents() {
     rusqlite::Connection::open(env.db_path())
         .unwrap()
         .execute_batch(
-            "DELETE FROM schema_migrations WHERE version = 68; PRAGMA user_version = 67;",
+            "DELETE FROM schema_migrations WHERE version >= 68; PRAGMA user_version = 67;",
         )
         .unwrap();
     env.reopen();
@@ -228,6 +228,69 @@ fn upgrading_unlocks_only_delta_threads_of_newly_known_agents() {
             ImportOutcome::Unchanged(id)
         );
     }
+}
+
+#[test]
+fn upgrading_to_grok_build_unlocks_its_delta_threads_and_turns_on_its_switch_once() {
+    let mut env = env();
+    let reason = "It ran on grok-build in Delta, and Trama has no equivalent agent, so it can't be continued here.";
+    let blocked = |env: &common::Env, key: &str, provider: &str| {
+        let notice = segment(ACP_SESSION_NOTICE_KEY, Role::Assistant, "", 10);
+        let mut imported = delta_thread(env, key, vec![first_turn(), turn(vec![notice], 10)]);
+        imported.turns[1].segments[0].content =
+            acp_notice("This thread is read-only".to_owned(), reason.to_owned());
+        imported.read_only = Some(reason.to_owned());
+        for turn in &mut imported.turns {
+            turn.model = ModelRef::new(provider, "original-model");
+        }
+        imported
+    };
+    let grok = blocked(&env, "grok", "grok-build");
+    let grok_id = env.db.import_thread(&grok).unwrap().thread();
+    let mut grok_expected = env.db.load_transcript(grok_id).unwrap();
+    let other = blocked(&env, "other", "grok-cli");
+    let other_id = env.db.import_thread(&other).unwrap().thread();
+    let other_expected = env.db.load_transcript(other_id).unwrap();
+    // A v68 database where the first change of the switches already ran.
+    env.db
+        .finish_settings_migration(trama_db::ENABLE_AGENTS_WITH_THREADS)
+        .unwrap();
+    env.db
+        .finish_settings_migration(trama_db::ENABLE_GROK_BUILD_WITH_THREADS)
+        .unwrap();
+    rusqlite::Connection::open(env.db_path())
+        .unwrap()
+        .execute_batch(
+            "DELETE FROM schema_migrations WHERE version = 69; PRAGMA user_version = 68;",
+        )
+        .unwrap();
+    env.reopen();
+
+    let notice = acp_notice(
+        "Grok Build hasn't seen this conversation".to_owned(),
+        "This thread was imported from Delta. Your next message starts a new Grok Build session with the conversation so far.".to_owned(),
+    );
+    grok_expected.turns[1].messages[0]
+        .content
+        .clone_from(&notice);
+    assert_eq!(env.db.imported_read_only(grok_id).unwrap(), None);
+    assert_eq!(env.db.load_transcript(grok_id).unwrap(), grok_expected);
+    assert_eq!(
+        env.db.imported_read_only(other_id).unwrap(),
+        Some(reason.to_owned())
+    );
+    assert_eq!(env.db.load_transcript(other_id).unwrap(), other_expected);
+    assert!(
+        env.db
+            .settings_migration_pending(trama_db::ENABLE_GROK_BUILD_WITH_THREADS)
+            .unwrap()
+    );
+    assert!(
+        !env.db
+            .settings_migration_pending(trama_db::ENABLE_AGENTS_WITH_THREADS)
+            .unwrap(),
+        "the first change does not come back"
+    );
 }
 
 #[test]

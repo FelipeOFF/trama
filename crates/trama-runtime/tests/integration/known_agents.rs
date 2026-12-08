@@ -1,5 +1,5 @@
-//! The agents the Trama knows by itself (#212, L141 to L143): the Claude Agent, Codex, the Gemini
-//! CLI, Antigravity and Kimi Code, each off until its switch `agents.<id>.enabled` turns it on,
+//! The agents the Trama knows by itself (#212, L141 to L143, L180): the Claude Agent, Codex, the
+//! Gemini CLI, Antigravity, Kimi Code and Grok Build, each off until its switch `agents.<id>.enabled` turns it on,
 //! with its adapter from the ACP registry. The registry and the agent are fakes on the local test
 //! server: nothing goes to the network.
 
@@ -70,6 +70,7 @@ async fn every_known_agent_starts_off_and_its_switch_counts_at_once_without_a_de
             "claude-agent": {"enabled": true},
             "antigravity-acp": {"enabled": true},
             "gemini": {"enabled": true},
+            "grok-build": {"enabled": true},
         }})
         .to_string(),
     )
@@ -82,9 +83,16 @@ async fn every_known_agent_starts_off_and_its_switch_counts_at_once_without_a_de
             "codex-acp",
             "gemini",
             "antigravity-acp",
-            "kimi-code"
+            "kimi-code",
+            "grok-build"
         ]
     );
+    let grok = on
+        .sources
+        .iter()
+        .find(|source| source.id == "grok-build")
+        .unwrap();
+    assert_eq!(grok.name, "Grok Build");
     let codex = on
         .sources
         .iter()
@@ -269,7 +277,8 @@ async fn at_startup_each_known_agent_that_is_on_gets_its_adapter_and_is_asked_it
             "codex-acp",
             "gemini",
             "antigravity-acp",
-            "kimi-code"
+            "kimi-code",
+            "grok-build"
         ]
     );
     assert_eq!(state(&before, "codex-acp").adapter, AdapterState::Unchecked);
@@ -645,6 +654,12 @@ fn a_provider_or_a_declared_agent_with_a_known_agents_id_makes_the_file_invalid(
     );
     let (key, _) = refused(json!({"agents": {"kimi-code": {"enabled": true, "args": ["--x"]}}}));
     assert_eq!(key, "agents.kimi-code");
+    let (key, message) = refused(json!({"providers": {"grok-build": {"preset": "xai"}}}));
+    assert_eq!(key, "providers.grok-build");
+    assert!(
+        message.contains("o id `grok-build` é do agente conhecido Grok Build"),
+        "{message}"
+    );
 
     fs::write(
         &file,
@@ -1119,4 +1134,129 @@ async fn at_startup_an_agent_on_only_in_a_workspace_of_the_instance_is_detected(
         }
     );
     assert_eq!(codex.login, LoginState::SignedIn);
+}
+
+/// Serves the registry with Grok Build as its entry lists it: `npx` with the `agent stdio`
+/// arguments (L180).
+fn serve_grok_build(server: &TestServer) {
+    server.always(
+        "GET",
+        REGISTRY,
+        Reply::json(
+            200,
+            json!({"version": "1.0.0", "agents": [{
+                "id": "grok-build",
+                "name": "Grok Build",
+                "version": "1.0.108",
+                "distribution": {"npx": {
+                    "package": "@xai-official/grok@1.0.108",
+                    "args": ["agent", "stdio"],
+                }},
+            }]}),
+        ),
+    );
+}
+
+/// The runtime with Grok Build on the registry of the test server and a Node.js and an npm that
+/// install it as the fake agent, with `setting` applied.
+async fn env_with_grok_build(
+    server: &TestServer,
+    fake: &FakeAgent,
+    tools: &std::path::Path,
+    setting: Option<(&'static str, Value)>,
+) -> Env {
+    let bin = tools.join("bin");
+    node_and_npm(&bin, fake, "@xai-official/grok", "grok", "bin/grok");
+    serve_grok_build(server);
+    let base = server.base_url();
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    Env::with(server, move |options| {
+        let options = options
+            .with_agent_registry(format!("{base}{REGISTRY}"), format!("{base}{RELEASES}"))
+            .with_agent_environment([("PATH", path.as_str()), ("HOME", "/trama-test/home")]);
+        match setting {
+            Some((key, value)) => options.with_setting(key, value),
+            None => options,
+        }
+    })
+    .await
+}
+
+/// The arguments the fake agent's process `index` started with.
+fn launch_args(fake: &FakeAgent, index: usize) -> Vec<String> {
+    fake.launch(index)["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn at_startup_grok_build_comes_from_npm_with_the_registry_arguments_and_its_own_login() {
+    let server = TestServer::start().await;
+    let fake = FakeAgent::new([signed_in()]);
+    let tools = tempfile::tempdir().unwrap();
+    let env = env_with_grok_build(&server, &fake, tools.path(), None).await;
+    write_settings(&env, &json!({"agents": {"grok-build": {"enabled": true}}}));
+
+    env.runtime.detect_agents().await;
+
+    let states = env.runtime.agent_states().unwrap();
+    let grok = state(&states, "grok-build");
+    assert_eq!(grok.name, "Grok Build");
+    assert!(grok.enabled);
+    assert_eq!(
+        grok.adapter,
+        AdapterState::Installed {
+            version: Some("1.0.108".to_owned())
+        }
+    );
+    assert_eq!(grok.login, LoginState::SignedIn);
+    let args = launch_args(&fake, 0);
+    assert!(
+        args.windows(2).any(|pair| pair == ["agent", "stdio"]),
+        "{args:?}"
+    );
+    assert!(
+        env.instance().join("agents").join("grok-build").exists(),
+        "the adapter goes to the folder of its registry id"
+    );
+    fake.gone(0).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn grok_build_runs_the_turn_and_is_turned_on_even_after_the_first_migration_ran() {
+    let server = TestServer::start().await;
+    let fake = FakeAgent::new([hello()]);
+    let tools = tempfile::tempdir().unwrap();
+    let env = env_with_grok_build(
+        &server,
+        &fake,
+        tools.path(),
+        Some(("agents.grok-build.enabled", json!(true))),
+    )
+    .await;
+    // A database where the first migration of the switches already ran, before Grok Build.
+    trama_db::Db::open(&env.runtime.instance().database(), env.clock.clone())
+        .unwrap()
+        .finish_settings_migration(trama_db::ENABLE_AGENTS_WITH_THREADS)
+        .unwrap();
+
+    let outcome = turn_on(&env, ModelSpec::new("grok-build", "default")).await;
+
+    assert_eq!(outcome.turn.state, completed());
+    env.runtime.enable_agents_with_threads().await.unwrap();
+    assert_eq!(
+        settings(&env)["agents"],
+        json!({"grok-build": {"enabled": true}})
+    );
+    write_settings(&env, &json!({"agents": {"grok-build": {"enabled": false}}}));
+    env.runtime.enable_agents_with_threads().await.unwrap();
+    assert_eq!(
+        settings(&env)["agents"],
+        json!({"grok-build": {"enabled": false}}),
+        "it runs once"
+    );
 }

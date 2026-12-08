@@ -1,5 +1,5 @@
-//! The agents the Trama knows by itself (L141): the Claude Agent, Codex, the Gemini CLI,
-//! Antigravity and Kimi Code, in the order the model selector lists them, each with the policy of
+//! The agents the Trama knows by itself (L141, L180): the Claude Agent, Codex, the Gemini CLI,
+//! Antigravity, Kimi Code and Grok Build, in the order the model selector lists them, each with the policy of
 //! its adapter in the ACP registry (`trama_acp::install::allowlist`).
 //!
 //! Each one starts off and turns on with its switch, `agents.<id>.enabled`, which the selector
@@ -18,7 +18,7 @@ use serde_json::{Map, Value};
 use trama_acp::install::allowlist;
 use trama_acp::install::{Installation, Installer, Policy, Update};
 use trama_acp::{Agent, AuthState, Error};
-use trama_db::ENABLE_AGENTS_WITH_THREADS;
+use trama_db::{ENABLE_AGENTS_WITH_THREADS, ENABLE_GROK_BUILD_WITH_THREADS};
 
 use crate::agents::{self, Declaration, Entry};
 use crate::instance_events::InstanceEvent;
@@ -35,7 +35,7 @@ pub struct KnownAgent {
 }
 
 /// The known agents, in the selector's order.
-pub const KNOWN_AGENTS: [KnownAgent; 5] = [
+pub const KNOWN_AGENTS: [KnownAgent; 6] = [
     KnownAgent {
         id: claude_agent::PROVIDER,
         policy: allowlist::CLAUDE_AGENT,
@@ -55,6 +55,10 @@ pub const KNOWN_AGENTS: [KnownAgent; 5] = [
     KnownAgent {
         id: "kimi-code",
         policy: allowlist::KIMI_CODE,
+    },
+    KnownAgent {
+        id: "grok-build",
+        policy: allowlist::GROK_BUILD,
     },
 ];
 
@@ -454,24 +458,33 @@ impl Runtime {
 
     /// Turns on, once, the known agents that already have threads (L143): the first time the app
     /// opens with the agents' switch, each one whose `agents.<id>.enabled` the instance's settings
-    /// do not set gets `true` there. Later calls do nothing.
+    /// do not set gets `true` there. Later calls do nothing. An agent that became known later, as
+    /// Grok Build (L180), has a change of its own, which runs once even where the first one already
+    /// ran.
     pub async fn enable_agents_with_threads(&self) -> Result<(), RuntimeError> {
-        let providers = self
+        let pending = self
             .inner
             .db
             .run(|db| {
-                if !db.settings_migration_pending(ENABLE_AGENTS_WITH_THREADS)? {
+                let mut pending = Vec::new();
+                for migration in AGENT_MIGRATIONS {
+                    if db.settings_migration_pending(migration.name)? {
+                        pending.push(migration);
+                    }
+                }
+                if pending.is_empty() {
                     return Ok(None);
                 }
-                Ok(Some(db.turn_providers()?))
+                Ok(Some((pending, db.turn_providers()?)))
             })
             .await?;
-        let Some(providers) = providers else {
+        let Some((pending, providers)) = pending else {
             return Ok(());
         };
         let ids: Vec<&'static str> = providers
             .iter()
             .filter_map(|provider| known(provider))
+            .filter(|agent| pending.iter().any(|migration| migration.covers(agent)))
             .map(|agent| agent.id)
             .collect();
         if !ids.is_empty() {
@@ -485,7 +498,11 @@ impl Runtime {
         }
         self.inner
             .db
-            .run(|db| db.finish_settings_migration(ENABLE_AGENTS_WITH_THREADS))
+            .run(move |db| {
+                pending
+                    .iter()
+                    .try_for_each(|migration| db.finish_settings_migration(migration.name))
+            })
             .await
     }
 
@@ -515,6 +532,32 @@ impl Runtime {
         self.agents_changed();
     }
 }
+
+/// A one-time change that turns on the known agents with threads, and the agents it covers.
+#[derive(Debug, Clone, Copy)]
+struct AgentMigration {
+    name: &'static str,
+    /// The only agent it covers; `None` covers every known agent.
+    only: Option<&'static str>,
+}
+
+impl AgentMigration {
+    fn covers(self, agent: &KnownAgent) -> bool {
+        self.only.is_none_or(|id| id == agent.id)
+    }
+}
+
+/// The changes that turn on the known agents with threads (L143, L180).
+const AGENT_MIGRATIONS: [AgentMigration; 2] = [
+    AgentMigration {
+        name: ENABLE_AGENTS_WITH_THREADS,
+        only: None,
+    },
+    AgentMigration {
+        name: ENABLE_GROK_BUILD_WITH_THREADS,
+        only: Some(allowlist::GROK_BUILD.id),
+    },
+];
 
 /// Sets `agents.<id>.enabled` to `true` for each id whose entry does not set it.
 fn turn_on(values: &mut Map<String, Value>, ids: &[&str]) {

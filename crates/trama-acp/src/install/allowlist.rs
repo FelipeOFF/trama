@@ -75,8 +75,25 @@ pub const KIMI_CODE: Policy = Policy {
     minimum: (0, 0, 0),
 };
 
+/// Grok Build, xAI's coding agent, which speaks ACP itself with `agent stdio` (L180).
+pub const GROK_BUILD: Policy = Policy {
+    id: "grok-build",
+    name: "Grok Build",
+    npm_package: Some("@xai-official/grok"),
+    npm_bin: Some("grok"),
+    releases: None,
+    minimum: (0, 0, 0),
+};
+
 /// Every agent the Trama installs from the registry.
-pub const POLICIES: [Policy; 5] = [CLAUDE_AGENT, CODEX, GEMINI, ANTIGRAVITY, KIMI_CODE];
+pub const POLICIES: [Policy; 6] = [
+    CLAUDE_AGENT,
+    CODEX,
+    GEMINI,
+    ANTIGRAVITY,
+    KIMI_CODE,
+    GROK_BUILD,
+];
 
 /// The policy of the agent with this registry id.
 pub fn policy_for_agent(id: &str) -> Option<&'static Policy> {

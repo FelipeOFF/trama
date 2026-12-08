@@ -1,8 +1,8 @@
 //! O agente do Trama que continua uma thread de um agente ACP do Delta (#194, L127).
 //!
 //! O Delta guarda o agente pelo id do registry do ACP. Um agente que o Trama conhece continua no
-//! agente conhecido desse id (L175): o `claude-acp` no Claude Agent, e o `codex-acp`, o `gemini`,
-//! o `antigravity-acp` e o `kimi-code` no agente de mesmo id. Outro agente continua no agente
+//! agente conhecido desse id (L175, L180): o `claude-acp` no Claude Agent, e o `codex-acp`, o
+//! `gemini`, o `antigravity-acp`, o `kimi-code` e o `grok-build` no agente de mesmo id. Outro agente continua no agente
 //! declarado nas settings com o mesmo id (`agents.<id>`). Sem nenhum dos dois, a thread entra
 //! somente leitura, com o motivo no aviso da thread e na recusa do prompt.
 //!

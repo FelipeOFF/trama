@@ -7,6 +7,10 @@ use crate::{Db, DbError};
 /// The change that turns on the known agents that already have threads (L143).
 pub const ENABLE_AGENTS_WITH_THREADS: &str = "enable-agents-with-threads";
 
+/// The change that turns on Grok Build when it already has threads (L180), for a database where
+/// [`ENABLE_AGENTS_WITH_THREADS`] already ran before Grok Build was a known agent.
+pub const ENABLE_GROK_BUILD_WITH_THREADS: &str = "enable-grok-build-with-threads";
+
 impl Db {
     /// Whether the change `name` is still to be made.
     pub fn settings_migration_pending(&self, name: &str) -> Result<bool, DbError> {
