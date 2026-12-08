@@ -271,7 +271,15 @@ impl OpenAi {
         .await?;
         Ok(listed
             .iter()
-            .map(|model| self.offered(catalog::fixed(&model.slug).unwrap_or_else(|| model.model())))
+            .map(|listed| {
+                // The fixed table, or else the catalog, gives the capabilities; the catalog gives
+                // the name the subscription shows, as the reference.
+                let mut model = catalog::fixed(&listed.slug).unwrap_or_else(|| listed.model());
+                if let Some(name) = listed.display_name() {
+                    name.clone_into(&mut model.display_name);
+                }
+                self.offered(model)
+            })
             .collect())
     }
 }

@@ -1267,7 +1267,14 @@
         "issuer": {
           "$ref": "#/$defs/url",
           "x-default": "o do provider",
-          "description": "O emissor do login por assinatura. Vale no chatgpt e no grok."
+          "description": "O emissor do login por assinatura. Vale no chatgpt e no grok, no login e na renovação do token. A variável TRAMA_CHATGPT_ISSUER ou TRAMA_GROK_ISSUER passa na frente. Vale no próximo login."
+        },
+        "callback_port": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "maximum": 65535,
+          "x-default": "1455, e 1457 se a 1455 estiver ocupada",
+          "description": "A porta em `localhost` onde o login do chatgpt espera o retorno do navegador. Com ela, o login usa só essa porta. A variável TRAMA_CHATGPT_CALLBACK_PORT passa na frente. Vale só no chatgpt, no próximo login."
         },
         "github_url": {
           "$ref": "#/$defs/url",

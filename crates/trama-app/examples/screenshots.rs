@@ -75,6 +75,7 @@ use trama_core::{
     ThreadId, Timestamp, TurnId, TurnState,
 };
 use trama_db::Db;
+use trama_llm::credentials::{Credential, Credentials, OAuthTokens, ProviderId};
 use trama_runtime::{Instance, Options, Prompt, SpawnRequest};
 
 /// The screenshots the script saves, in order.
@@ -235,7 +236,7 @@ fn run() -> Result<()> {
     );
     server.reply(merge_call());
     sample_skill(dir.path())?;
-    let host = Arc::new(Host::open(instance, options(dir.path(), &server))?);
+    let (host, _subscriptions) = open_host(instance, dir.path(), &server, &tokio)?;
 
     let mut cx = VisualTestAppContext::with_asset_source(
         gpui_platform::current_platform(false),
@@ -4302,12 +4303,23 @@ fn results(db: &mut Db, thread: ThreadId, turn: TurnId, outputs: &[(&str, &str)]
 
 /// The runtime's options for the sample instance: a temporary home, the key in memory, Anthropic
 /// on the local fake server and no reading of the real machine.
-fn options(dir: &Path, server: &TestServer) -> Options {
+fn options(
+    dir: &Path,
+    server: &TestServer,
+    subscriptions: &Subscriptions,
+    keys: &keys::MemoryKey,
+) -> Options {
     let base_url = server.base_url();
     Options::default()
         .with_home(dir.join("home"))
         .with_system_root(dir.join("system"))
-        .with_key_source(keys::MemoryKey::empty())
+        .with_key_source(keys.clone())
+        // The "ChatGPT Subscription" and "Grok" sources of the model selector (#226).
+        .with_setting(
+            "providers.chatgpt.base_url",
+            subscriptions.chatgpt.base_url(),
+        )
+        .with_setting("providers.grok.base_url", subscriptions.grok.base_url())
         .with_machine_sampler(machine::FakeMachine::default())
         .with_env(move |name| match name {
             "ANTHROPIC_API_KEY" => Some("sample-key".to_owned()),
@@ -4317,6 +4329,87 @@ fn options(dir: &Path, server: &TestServer) -> Options {
         // The inline terminal's shell, with a plain prompt and nothing of the person's machine.
         .with_env_vars([("PATH", "/usr/bin:/bin"), ("PS1", "$ ")])
         .with_setting("terminal.shell", "/bin/sh")
+}
+
+/// The app's host on the instance, with Anthropic on `server` and the two subscriptions signed in
+/// on their own fake servers, which live as long as the returned [`Subscriptions`].
+fn open_host(
+    instance: Instance,
+    dir: &Path,
+    server: &TestServer,
+    tokio: &tokio::runtime::Runtime,
+) -> Result<(Arc<Host>, Subscriptions)> {
+    let subscriptions = Subscriptions::start(tokio);
+    let keys = keys::MemoryKey::empty();
+    let host = Arc::new(Host::open(
+        instance,
+        options(dir, server, &subscriptions, &keys),
+    )?);
+    Subscriptions::sign_in(host.runtime().instance(), &keys)?;
+    Ok((host, subscriptions))
+}
+
+/// The fake Codex backend of the `ChatGPT` subscription and the fake Grok proxy, each with the
+/// models it lists, for the sources of the model selector (#226).
+struct Subscriptions {
+    chatgpt: TestServer,
+    grok: TestServer,
+}
+
+impl Subscriptions {
+    fn start(tokio: &tokio::runtime::Runtime) -> Self {
+        let chatgpt = tokio.block_on(TestServer::start());
+        let grok = tokio.block_on(TestServer::start());
+        let listed = |slug: &str, name: &str, priority: i32| {
+            json!({
+                "slug": slug, "display_name": name, "visibility": "list", "priority": priority,
+                "default_reasoning_level": "medium",
+                "supported_reasoning_levels": [{ "effort": "low" }, { "effort": "medium" }],
+                "context_window": 372_000,
+            })
+        };
+        chatgpt.always(
+            "GET",
+            "/models",
+            Reply::json(
+                200,
+                json!({ "models": [
+                    listed("gpt-5.6-sol", "GPT-5.6 Sol", 1),
+                    listed("gpt-5.6-terra", "GPT-5.6 Terra", 2),
+                ] }),
+            ),
+        );
+        grok.always(
+            "GET",
+            "/models",
+            Reply::json(
+                200,
+                json!({ "data": [
+                    { "model": "grok-4.7", "name": "Grok 4.7", "apiBackend": "responses",
+                      "contextWindow": 512_000 },
+                    { "model": "grok-4.6", "name": "Grok 4.6", "apiBackend": "responses",
+                      "contextWindow": 256_000 },
+                ] }),
+            ),
+        );
+        Self { chatgpt, grok }
+    }
+
+    /// Keeps a login of each account in the instance, as `trama auth login` does.
+    fn sign_in(instance: &Instance, keys: &keys::MemoryKey) -> Result<()> {
+        let credentials = Credentials::new(instance.dir(), keys.clone());
+        let expires = Timestamp::from_millis(SystemClock.now().as_millis() + 3_600_000);
+        for (provider, access) in [
+            (ProviderId::ChatGpt, "sample-chatgpt-access"),
+            (ProviderId::Grok, "sample-grok-access"),
+        ] {
+            let tokens = OAuthTokens::new("sample-refresh").with_access(access, Some(expires));
+            credentials
+                .set(&provider, Credential::OAuth(tokens))
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
 }
 
 /// The model the fake server lists.

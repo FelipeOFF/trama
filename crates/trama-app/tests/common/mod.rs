@@ -18,6 +18,8 @@ pub mod keys;
 pub mod machine;
 #[path = "../../../trama-runtime/tests/common/mcp.rs"]
 pub mod mcp;
+#[path = "../../../trama-llm/tests/common/openai.rs"]
+pub mod openai;
 #[path = "../../../trama-llm/tests/common/server.rs"]
 pub mod server;
 #[path = "../../../trama-llm/tests/common/websocket.rs"]

@@ -165,6 +165,9 @@ struct Listing {
 pub struct Listed {
     /// O id do modelo, o que vai no request.
     pub(crate) slug: String,
+    /// The name the selector shows, as the reference reads it (`CatalogModel::display_name`).
+    #[serde(default)]
+    display_name: Option<String>,
     #[serde(default)]
     default_reasoning_level: Option<String>,
     #[serde(default)]
@@ -208,6 +211,14 @@ fn reasoning(name: &str) -> Option<Reasoning> {
 }
 
 impl Listed {
+    /// The name the catalog gives the model, if any that is not blank.
+    pub(crate) fn display_name(&self) -> Option<&str> {
+        self.display_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+    }
+
     /// O modelo com o que o catálogo anuncia.
     ///
     /// O esforço padrão é o `default_reasoning_level`; sem ele (ou com `none`), `medium` quando

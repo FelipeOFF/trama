@@ -21,6 +21,8 @@ pub use trama_llm::login::{DeviceCode, DevicePolling, LoginError, SignIn};
 
 use crate::environments::EnvironmentName;
 use crate::options::EnvLookup;
+use crate::providers::{self, LoginSettings};
+use crate::settings::{Scope, Settings};
 use crate::{Instance, Options, RuntimeError, credentials};
 
 /// Os providers com credencial, na ordem em que o status os mostra. A `TypeSafe` não é provider de
@@ -216,31 +218,46 @@ impl Auth {
         .await
     }
 
-    /// O login do `ChatGPT` pelo navegador, guardado nas credenciais da instância, com o emissor
-    /// e a porta do retorno de [`CHATGPT_ISSUER_VAR`] e [`CHATGPT_CALLBACK_PORT_VAR`].
+    /// O login do `ChatGPT` pelo navegador, guardado nas credenciais da instância. O emissor e a
+    /// porta do retorno vêm de [`CHATGPT_ISSUER_VAR`] e [`CHATGPT_CALLBACK_PORT_VAR`], senão de
+    /// `providers.chatgpt.issuer` e `providers.chatgpt.callback_port` (#226).
     pub fn chatgpt(&self) -> ChatGptLogin {
+        let settings = self.login_settings(ProviderId::ChatGpt);
         let login = ChatGptLogin::new(Arc::clone(&self.credentials));
-        let login = match self.var(CHATGPT_ISSUER_VAR) {
+        let login = match self.var(CHATGPT_ISSUER_VAR).or(settings.issuer) {
             Some(issuer) => login.with_issuer(issuer),
             None => login,
         };
-        match self
+        let port = self
             .var(CHATGPT_CALLBACK_PORT_VAR)
             .and_then(|port| port.trim().parse::<u16>().ok())
-        {
+            .or(settings.callback_port);
+        match port {
             Some(port) => login.with_callback_ports([port]),
             None => login,
         }
     }
 
     /// O login do Grok com código de dispositivo, guardado nas credenciais da instância, com o
-    /// emissor de [`GROK_ISSUER_VAR`].
+    /// emissor de [`GROK_ISSUER_VAR`], senão de `providers.grok.issuer` (#226).
     pub fn grok(&self) -> GrokLogin {
+        let settings = self.login_settings(ProviderId::Grok);
         let login = GrokLogin::new(Arc::clone(&self.credentials));
-        match self.var(GROK_ISSUER_VAR) {
+        match self.var(GROK_ISSUER_VAR).or(settings.issuer) {
             Some(issuer) => login.with_issuer(issuer),
             None => login,
         }
+    }
+
+    /// What the login of `provider` reads from the instance's settings. A file that cannot be
+    /// read leaves the login on its defaults, with a warning in the log.
+    fn login_settings(&self, provider: ProviderId) -> LoginSettings {
+        Settings::load([(Scope::Instance, self.instance.settings())])
+            .and_then(|settings| providers::login_settings(&provider.name(), &settings))
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, provider = %provider.name(), "the login has its default settings");
+                LoginSettings::default()
+            })
     }
 
     /// O login do GitHub Copilot com código de dispositivo, guardado nas credenciais da instância,

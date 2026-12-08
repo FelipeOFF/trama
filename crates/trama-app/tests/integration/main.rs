@@ -46,6 +46,7 @@ mod sidebar_settings;
 mod sidebar_subthreads;
 mod socket;
 mod subagents;
+mod subscription_sources;
 mod tags;
 mod terminal;
 mod thread_divider;

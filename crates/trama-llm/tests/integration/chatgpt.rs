@@ -547,6 +547,7 @@ async fn the_models_are_the_codex_catalog_asked_with_the_login_and_the_account()
                 thinking: ThinkingMode::Adaptive,
                 efforts: up_to_xhigh.clone(),
                 default_effort: Some(Effort::Medium),
+                display_name: "Nome de gpt-5.3-codex".to_owned(),
                 ..openai_model("gpt-5.3-codex")
             },
             Model {
@@ -554,6 +555,7 @@ async fn the_models_are_the_codex_catalog_asked_with_the_login_and_the_account()
                 thinking: ThinkingMode::Adaptive,
                 efforts: up_to_xhigh,
                 default_effort: Some(Effort::Medium),
+                display_name: "Nome de gpt-5.5".to_owned(),
                 ..openai_model("gpt-5.5")
             },
             Model {
@@ -562,6 +564,7 @@ async fn the_models_are_the_codex_catalog_asked_with_the_login_and_the_account()
                 efforts: vec![Effort::Low, Effort::High],
                 default_effort: Some(Effort::High),
                 can_disable_thinking: true,
+                display_name: "Nome de gpt-5.3-codex-spark".to_owned(),
                 ..openai_model("gpt-5.3-codex-spark")
             },
         ])

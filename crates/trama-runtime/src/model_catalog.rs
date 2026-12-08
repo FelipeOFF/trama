@@ -5,7 +5,7 @@
 use trama_core::ThreadId;
 
 use crate::known_agents::KNOWN_AGENTS;
-use crate::{ModelSpec, Runtime, RuntimeError, agents};
+use crate::{ModelSpec, Runtime, RuntimeError, agents, providers};
 
 /// The reference's name of an agent's own model, when the agent offers no choice.
 pub const AGENT_CONFIGURED_MODEL: &str = "Agent-configured model";
@@ -35,6 +35,9 @@ impl ModelCatalog {
 pub struct CatalogSource {
     /// The provider's or the agent's id, as in `provider/model-id`.
     pub id: String,
+    /// The name to show: the reference's name of a built-in provider, as "`ChatGPT` Subscription"
+    /// and "Grok" (#226), or of a known agent, as "Codex"; the id of any other source.
+    pub name: String,
     /// Whether it is an external agent, which runs the whole turn.
     pub agent: bool,
     pub models: Vec<CatalogModel>,
@@ -72,6 +75,7 @@ impl Runtime {
         let mut sources = Vec::new();
         for id in self.inner.providers.listed(&settings).await {
             let models = self.inner.providers.chat_models(&id, &settings).await;
+            let name = providers::source_name(&id);
             let source = match models {
                 Ok(models) => CatalogSource {
                     models: models
@@ -83,11 +87,13 @@ impl Runtime {
                         })
                         .collect(),
                     id,
+                    name,
                     agent: false,
                     failure: None,
                 },
                 Err(failure) => CatalogSource {
                     id,
+                    name,
                     agent: false,
                     models: Vec::new(),
                     failure: Some(failure),
@@ -134,8 +140,13 @@ impl Runtime {
                 ),
                 Err(failure) => (Vec::new(), Some(failure.message)),
             };
+            let name = KNOWN_AGENTS
+                .iter()
+                .find(|known| known.id == id)
+                .map_or_else(|| id.clone(), |known| known.policy.name.to_owned());
             sources.push(CatalogSource {
                 id,
+                name,
                 agent: true,
                 models,
                 failure,

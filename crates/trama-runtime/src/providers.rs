@@ -85,6 +85,21 @@ impl Builtin {
         Self::ALL.into_iter().find(|builtin| builtin.id() == id)
     }
 
+    /// The name the reference shows for the provider, as a source of the model selector (#226).
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Anthropic => "Anthropic",
+            Self::OpenAi => "OpenAI",
+            Self::ChatGpt => "ChatGPT Subscription",
+            Self::Google => "Google AI",
+            Self::Grok => "Grok",
+            Self::Copilot => "GitHub Copilot Chat",
+            Self::OpenRouter => "OpenRouter",
+            Self::OpenCodeGo => "OpenCode Go",
+            Self::OpenCodeZen => "OpenCode Zen",
+        }
+    }
+
     /// O vendor dos modelos do provider, quando ele só serve os do próprio dono; `None` nos que
     /// revendem modelos de outros, como o `OpenCode`, o Copilot e o `OpenRouter`.
     const fn vendor(self) -> Option<&'static str> {
@@ -312,6 +327,7 @@ struct Section {
     catalog_url: Option<String>,
     usage_url: Option<String>,
     issuer: Option<String>,
+    callback_port: Option<u16>,
     github_url: Option<String>,
     github_api_url: Option<String>,
     #[serde(default)]
@@ -354,6 +370,32 @@ impl Ttl {
 /// O vendor dos modelos do provider embutido `id`, quando ele só serve os do próprio dono.
 pub fn own_vendor(id: &str) -> Option<&'static str> {
     Builtin::from_id(id).and_then(Builtin::vendor)
+}
+
+/// The name the model selector shows for the provider `id`: the reference's name of a built-in
+/// provider, as "`ChatGPT` Subscription" and "Grok" (#226), and the id itself of a custom provider
+/// or a local model server.
+pub fn source_name(id: &str) -> String {
+    Builtin::from_id(id).map_or_else(|| id.to_owned(), |builtin| builtin.name().to_owned())
+}
+
+/// What the login of a built-in subscription provider reads from the settings (#226): the issuer
+/// of `providers.<id>.issuer` and, in `chatgpt`, the port of the browser's return of
+/// `providers.chatgpt.callback_port`. A key that is not set keeps the provider's own.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LoginSettings {
+    pub issuer: Option<String>,
+    pub callback_port: Option<u16>,
+}
+
+/// The login settings of the provider `id`.
+pub fn login_settings(id: &str, settings: &Settings) -> Result<LoginSettings, SettingsError> {
+    let section: Section = settings.get_at(&[SECTION, id])?.unwrap_or_default();
+    Ok(LoginSettings {
+        issuer: section.issuer,
+        callback_port: section.callback_port,
+    })
 }
 
 /// Se o provider `id` é um embutido de acesso por assinatura (J22).

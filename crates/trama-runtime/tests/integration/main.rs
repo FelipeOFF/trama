@@ -116,6 +116,7 @@ mod skill_commands;
 mod skill_hooks;
 mod skills;
 mod stream_redaction;
+mod subscription_sources;
 mod system_prompt;
 mod tags;
 mod terminal;
