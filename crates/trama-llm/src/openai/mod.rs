@@ -216,7 +216,9 @@ impl OpenAi {
         if let Some(bearer) = &bearer {
             http = http.headers(bearer.headers.clone());
         }
-        http::json(http, &format!("de {name}"), failure::error_response).await
+        http::json(http, &format!("de {name}"), failure::error_response)
+            .await
+            .map_err(|failure| without_bearer(failure, key))
     }
 
     /// Os modelos da listagem `/models`, com as capacidades da tabela fixa e do catálogo do
@@ -356,12 +358,17 @@ impl Provider for OpenAi {
                         )?
                         .header("content-type", "application/json")
                         .body(body);
-                    if let Some(bearer) = bearer {
+                    let key = if let Some(bearer) = bearer {
                         http = http.headers(bearer.headers);
-                    }
-                    http::open(http, events::Responses::default(), failure::error_response)
-                        .await
-                        .map(Transport::Sse)
+                        Some(bearer.key)
+                    } else {
+                        None
+                    };
+                    let attempt =
+                        http::open(http, events::Responses::default(), failure::error_response)
+                            .await
+                            .map_err(|failure| without_bearer(failure, key.as_deref()))?;
+                    Ok(Transport::Sse { attempt, key })
                 }
             },
         )
@@ -371,16 +378,30 @@ impl Provider for OpenAi {
 /// O transporte de uma tentativa.
 enum Transport {
     WebSocket(WsAttempt),
-    Sse(SseAttempt<events::Responses>),
+    Sse {
+        attempt: SseAttempt<events::Responses>,
+        key: Option<String>,
+    },
 }
 
 impl Attempt for Transport {
     async fn next(&mut self) -> Step {
         match self {
             Self::WebSocket(attempt) => attempt.next().await,
-            Self::Sse(attempt) => attempt.next().await,
+            Self::Sse { attempt, key } => match attempt.next().await {
+                Step::Failed(failure) => Step::Failed(without_bearer(failure, key.as_deref())),
+                step => step,
+            },
         }
     }
+}
+
+/// O texto de erro pode vir da API e repetir o bearer que recebeu.
+fn without_bearer(mut failure: Failure, key: Option<&str>) -> Failure {
+    if let Some(key) = key.map(str::trim).filter(|key| !key.is_empty()) {
+        failure.message = failure.message.replace(key, "[redacted]");
+    }
+    failure
 }
 
 /// O 404 da `OpenAI` conta como temporário, como na referência (F03).

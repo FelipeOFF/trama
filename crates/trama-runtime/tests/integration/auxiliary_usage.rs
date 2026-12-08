@@ -95,6 +95,7 @@ async fn the_title_of_a_new_thread_records_its_request_with_the_purpose_title() 
             attempt: 0,
             purpose: Purpose::Title,
             access_provider: "anthropic".to_owned(),
+            metered_api: false,
             model_provider: "anthropic".to_owned(),
             model: "claude-opus-5-5".to_owned(),
             usage: plain(40, 30),
@@ -109,6 +110,7 @@ async fn the_title_of_a_new_thread_records_its_request_with_the_purpose_title() 
         [DailyUsage {
             local_day: "2025-11-16".to_owned(),
             access_provider: "anthropic".to_owned(),
+            metered_api: false,
             model_provider: "anthropic".to_owned(),
             model: "claude-opus-5-5".to_owned(),
             purpose: Purpose::Title,
@@ -272,6 +274,7 @@ async fn a_stop_prompt_hook_records_its_request_with_the_thread_and_the_turn() {
             attempt: 0,
             purpose: Purpose::HookPrompt,
             access_provider: "anthropic".to_owned(),
+            metered_api: false,
             model_provider: "anthropic".to_owned(),
             model: "claude-opus-5-5".to_owned(),
             usage: plain(20, 2),

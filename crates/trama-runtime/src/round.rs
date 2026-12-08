@@ -220,7 +220,7 @@ pub struct Round<'a> {
     recorder: Recorder,
     calls: Calls,
     /// O uso de cada tentativa que o provider mediu até aqui, na ordem.
-    attempts: Vec<TokenUsage>,
+    attempts: crate::usage::Attempts,
     /// Se a tentativa em curso já informou uso: sem isso, a última medida é de uma descartada.
     current_measured: bool,
     /// A compactação nativa que a tentativa em curso recebeu.
@@ -235,7 +235,7 @@ impl<'a> Round<'a> {
             context,
             recorder: Recorder::new(context.inner.db.clone(), &context.turn),
             calls: Calls::new(Arc::clone(&context.tools), context.tool_context()),
-            attempts: Vec::new(),
+            attempts: crate::usage::Attempts::default(),
             current_measured: false,
             compacted: None,
             redaction: StreamRedaction::new(context.inner.redactions()),
@@ -249,14 +249,14 @@ impl<'a> Round<'a> {
 
     /// O uso de cada tentativa da rodada que o provider mediu, na ordem: o que o fim do stream
     /// informou ou, sem fim, o das tentativas descartadas até ali.
-    pub fn attempts(&self) -> &[TokenUsage] {
+    pub const fn attempts(&self) -> &crate::usage::Attempts {
         &self.attempts
     }
 
     /// O uso da tentativa que valeu, a última, quando o provider o informou nela.
     pub fn valid_attempt(&self) -> Option<TokenUsage> {
         self.current_measured
-            .then(|| self.attempts.last().copied())
+            .then(|| self.attempts.tokens.last().copied())
             .flatten()
     }
 
@@ -269,8 +269,11 @@ impl<'a> Round<'a> {
         result
     }
 
-    async fn run_inner(&mut self, stream: EventStream) -> Result<RoundEnd, RuntimeError> {
-        let end = match self.follow(stream).await? {
+    async fn run_inner(&mut self, mut stream: EventStream) -> Result<RoundEnd, RuntimeError> {
+        let followed = self.follow(&mut stream).await;
+        self.attempts.metered_api = stream.metered_api();
+        drop(stream);
+        let end = match followed? {
             Followed::End(end) => end,
             Followed::Retry { attempt, wait } => {
                 self.stop_tools().await?;
@@ -278,7 +281,7 @@ impl<'a> Round<'a> {
                 return Ok(RoundEnd::Retry { attempt, wait });
             }
         };
-        self.attempts.clone_from(&end.attempts);
+        self.attempts.tokens.clone_from(&end.attempts);
         if matches!(end.outcome, Outcome::Completed { .. }) && !self.calls.is_empty() {
             self.recorder.finish_reply(end.content).await?;
             return self.wait_tools().await;
@@ -317,7 +320,7 @@ impl<'a> Round<'a> {
     /// Uma nova tentativa do provider depois de alguma tool começar não é seguida: o request dela
     /// não traz as tools da tentativa que falhou. Sair daqui descarta o stream, e o provider
     /// desiste dela.
-    async fn follow(&mut self, mut stream: EventStream) -> Result<Followed, RuntimeError> {
+    async fn follow(&mut self, stream: &mut EventStream) -> Result<Followed, RuntimeError> {
         let mut batch = tokio::time::interval(self.context.inner.flush_interval);
         batch.set_missed_tick_behavior(MissedTickBehavior::Delay);
         batch.reset();
@@ -325,7 +328,7 @@ impl<'a> Round<'a> {
             tokio::select! {
                 event = stream.next() => {
                     let event = event
-                        .unwrap_or_else(|| StreamEvent::End(lost_end(self.attempts.clone())));
+                        .unwrap_or_else(|| StreamEvent::End(lost_end(self.attempts.tokens.clone())));
                     for event in self.redaction.apply(event) {
                         if let Some(followed) = self.receive(event).await? {
                             return Ok(followed);
@@ -352,7 +355,7 @@ impl<'a> Round<'a> {
                 failure,
                 usage,
             } if !self.calls.is_empty() => {
-                self.attempts.extend(usage);
+                self.attempts.tokens.extend(usage);
                 self.context.notify(retrying(attempt, wait, failure));
                 Ok(Some(Followed::Retry { attempt, wait }))
             }
@@ -391,7 +394,7 @@ impl<'a> Round<'a> {
                 failure,
                 usage,
             } => {
-                self.attempts.extend(usage);
+                self.attempts.tokens.extend(usage);
                 self.current_measured = false;
                 self.compacted = None;
                 self.context.notify(retrying(attempt, wait, failure));

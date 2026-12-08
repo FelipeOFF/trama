@@ -348,7 +348,8 @@ fn the_migration_adds_the_turn_versions_to_an_existing_database() {
     rusqlite::Connection::open(env.db_path())
         .unwrap()
         .execute_batch(
-            "DROP TABLE turn_versions;
+            "ALTER TABLE request_usage DROP COLUMN metered_api;
+             DROP TABLE turn_versions;
              DROP TABLE tree_versions;
              DELETE FROM schema_migrations WHERE version > 64;
              PRAGMA user_version = 64;",
@@ -378,7 +379,8 @@ fn an_existing_version_65_keeps_end_records_and_can_record_starts() {
     rusqlite::Connection::open(env.db_path())
         .unwrap()
         .execute_batch(
-            "CREATE TABLE turn_versions_v65 (
+            "ALTER TABLE request_usage DROP COLUMN metered_api;
+             CREATE TABLE turn_versions_v65 (
                  turn_id BLOB NOT NULL REFERENCES turns (id) ON DELETE CASCADE,
                  checkout_id BLOB NOT NULL REFERENCES checkouts (id) ON DELETE CASCADE,
                  version_id INTEGER NOT NULL REFERENCES tree_versions (id) ON DELETE CASCADE,
@@ -421,7 +423,8 @@ fn a_version_65_that_already_has_moments_keeps_its_start_records() {
     rusqlite::Connection::open(env.db_path())
         .unwrap()
         .execute_batch(
-            "DELETE FROM schema_migrations WHERE version > 65;
+            "ALTER TABLE request_usage DROP COLUMN metered_api;
+             DELETE FROM schema_migrations WHERE version > 65;
              PRAGMA user_version = 65;",
         )
         .unwrap();

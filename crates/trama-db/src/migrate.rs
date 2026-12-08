@@ -366,6 +366,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "known_agent_grok_build",
         sql: include_str!("../migrations/0069_known_agent_grok_build.sql"),
     },
+    Migration {
+        version: 70,
+        name: "metered_api_usage",
+        sql: include_str!("../migrations/0070_metered_api_usage.sql"),
+    },
 ];
 
 /// A versão de schema mais nova que este binário conhece.

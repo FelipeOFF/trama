@@ -15,6 +15,7 @@ use trama_core::{
 };
 
 use super::{Billed, Compacted, Job, Measured, Method, Pending};
+use crate::usage::Attempts;
 
 /// The setting of the budget of soft compaction, in bytes (#180).
 pub const MAX_BYTES_SETTING: &str = "compaction.soft_max_bytes";
@@ -68,12 +69,12 @@ impl Method for Soft {
         let compacted = match trimmed(job.messages, self.max_bytes) {
             Some(content) => Compacted::Done {
                 content,
-                attempts: Vec::new(),
+                attempts: Attempts::default(),
                 measured: Measured::Yes,
             },
             None => Compacted::Failed {
                 message: NOTHING_TO_TRIM.to_owned(),
-                attempts: Vec::new(),
+                attempts: Attempts::default(),
             },
         };
         Box::pin(std::future::ready(compacted))

@@ -176,6 +176,7 @@ fn old_title(thread: ThreadId, back: i64) -> RequestUsage {
         attempt: 0,
         purpose: Purpose::Title,
         access_provider: "anthropic".to_owned(),
+        metered_api: false,
         model_provider: "anthropic".to_owned(),
         model: "claude-opus-5-5".to_owned(),
         usage: TokenUsage {

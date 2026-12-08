@@ -17,6 +17,7 @@ use trama_llm::{Model, Outcome, Request};
 use super::trigger::REQUEST_LIMIT_BYTES;
 use super::{Billed, Compacted, Job, Measured, Method, Pending, Size};
 use crate::auxiliary;
+use crate::usage::Attempts;
 
 /// O tamanho máximo do resumo.
 pub const SUMMARY_LIMIT_BYTES: usize = 64 * 1024;
@@ -147,7 +148,7 @@ async fn summarize(mut job: Job<'_>) -> Compacted {
     let Some(request) = job.conversation.take().or_else(|| transcript_request(&job)) else {
         return Compacted::Failed {
             message: "a janela do modelo não comporta a conversa no pedido de resumo".to_owned(),
-            attempts: Vec::new(),
+            attempts: Attempts::default(),
         };
     };
     let stream = job.model.provider.stream(request, job.cancel.clone());

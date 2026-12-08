@@ -7,6 +7,8 @@
 use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
 
 use tokio::sync::mpsc;
@@ -28,12 +30,21 @@ const BUFFER: usize = 64;
 #[derive(Debug)]
 pub struct EventStream {
     events: mpsc::Receiver<StreamEvent>,
+    metered_api: Option<Arc<AtomicBool>>,
 }
 
 impl EventStream {
     /// O próximo evento, ou `None` depois do fim.
     pub async fn next(&mut self) -> Option<StreamEvent> {
         self.events.recv().await
+    }
+
+    /// Se uma fonte de assinatura abriu este stream pela API cobrada por uso, após o primeiro
+    /// evento. A escolha vale também para os retries que o stream repassa.
+    pub fn metered_api(&self) -> bool {
+        self.metered_api
+            .as_ref()
+            .is_some_and(|metered| metered.load(Ordering::Relaxed))
     }
 }
 
@@ -43,25 +54,6 @@ impl futures_core::Stream for EventStream {
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<StreamEvent>> {
         self.events.poll_recv(cx)
     }
-}
-
-/// The stream that `open` gives, read in a task of its own: for a provider that only knows how to
-/// answer once it reads the credentials, outside the runtime. Dropping the stream drops the one
-/// it forwards, and with it the connection.
-pub fn deferred(open: impl Future<Output = EventStream> + Send + 'static) -> EventStream {
-    let (sender, events) = mpsc::channel(BUFFER);
-    tokio::spawn(async move {
-        let mut forwarded = tokio::select! {
-            () = sender.closed() => return,
-            stream = open => stream,
-        };
-        while let Some(event) = forwarded.next().await {
-            if sender.send(event).await.is_err() {
-                return;
-            }
-        }
-    });
-    EventStream { events }
 }
 
 /// Um passo de uma tentativa.
@@ -124,7 +116,10 @@ where
         };
         let _ = sender.send(StreamEvent::End(partial.finish(outcome))).await;
     });
-    EventStream { events }
+    EventStream {
+        events,
+        metered_api: None,
+    }
 }
 
 /// Repassa o stream que `open` abrir, como o de um adapter escolhido depois de uma consulta.
@@ -135,7 +130,20 @@ pub fn forward<F>(cancel: CancellationToken, open: F) -> EventStream
 where
     F: Future<Output = Result<EventStream, Failure>> + Send + 'static,
 {
+    forward_billed(
+        cancel,
+        async move { open.await.map(|stream| (stream, false)) },
+    )
+}
+
+/// Como [`forward`], quando a escolha do backend também decide a forma de cobrança.
+pub fn forward_billed<F>(cancel: CancellationToken, open: F) -> EventStream
+where
+    F: Future<Output = Result<(EventStream, bool), Failure>> + Send + 'static,
+{
     let (sender, events) = mpsc::channel(BUFFER);
+    let metered_api = Arc::new(AtomicBool::new(false));
+    let billing = Arc::clone(&metered_api);
     tokio::spawn(async move {
         let opened = tokio::select! {
             biased;
@@ -144,7 +152,10 @@ where
             opened = open => opened.map_err(Outcome::Failed),
         };
         let mut inner = match opened {
-            Ok(inner) => inner,
+            Ok((inner, metered)) => {
+                billing.store(metered, Ordering::Relaxed);
+                inner
+            }
             Err(outcome) => {
                 let end = Partial::default().finish(outcome);
                 let _ = sender.send(StreamEvent::End(end)).await;
@@ -165,7 +176,10 @@ where
             }
         }
     });
-    EventStream { events }
+    EventStream {
+        events,
+        metered_api: Some(metered_api),
+    }
 }
 
 /// As tentativas até o fim: concluída, ou com a falha que a política não repete.

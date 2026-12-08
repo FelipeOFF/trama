@@ -131,6 +131,44 @@ async fn with_only_the_key_in_the_environment_the_turn_goes_to_the_xai_api() {
 }
 
 #[tokio::test]
+async fn an_unreadable_login_does_not_send_the_turn_to_the_paid_api() {
+    let servers = Servers::start().await;
+    let (_dir, credentials) = credentials(Some("xai-test-key"));
+    signed_in(&credentials, &ProviderId::Grok, "at-grok", 3600, None);
+    std::fs::write(credentials.path(), "corrupted login file").unwrap();
+
+    let ended = outcome(&servers.grok(&credentials)).await;
+
+    assert!(
+        matches!(ended, Outcome::Failed(failure) if failure.category == FailureCategory::Authentication)
+    );
+    assert!(servers.api.requests().is_empty());
+}
+
+#[tokio::test]
+async fn the_xai_api_key_is_redacted_from_errors_returned_by_the_api() {
+    let servers = Servers::start().await;
+    let (_dir, credentials) = credentials(Some("xai-test-key"));
+    let reply = || {
+        Reply::json(
+            401,
+            json!({ "error": { "message": "rejected xai-test-key" } }),
+        )
+    };
+    servers.api.reply(reply());
+    servers.api.reply(reply());
+    let provider = servers.grok(&credentials);
+
+    let listing = provider.models().await.unwrap_err();
+    let Outcome::Failed(turn) = outcome(&provider).await else {
+        panic!("the request should have failed");
+    };
+
+    assert_eq!(listing.message, "rejected [redacted]");
+    assert_eq!(turn.message, "rejected [redacted]");
+}
+
+#[tokio::test]
 async fn with_only_a_stored_key_the_models_come_from_the_xai_api_listing() {
     let servers = Servers::start().await;
     servers.api.reply(api_listing());

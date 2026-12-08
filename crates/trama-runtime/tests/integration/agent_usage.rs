@@ -146,6 +146,7 @@ async fn the_meta_tokens_become_one_record_per_model_with_the_vendor_or_the_agen
         attempt,
         purpose: Purpose::Conversation,
         access_provider: "claude-agent".to_owned(),
+        metered_api: false,
         model_provider: provider.to_owned(),
         model: model.to_owned(),
         usage: tokens(input, output, 0, 0),

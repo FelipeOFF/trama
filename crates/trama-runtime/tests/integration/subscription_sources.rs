@@ -15,7 +15,10 @@ use common::{Env, Reply, TestServer, finish, openai, streamed_text};
 use serde_json::json;
 use trama_core::{StopReason, ThreadId, Timestamp, TurnState};
 use trama_llm::credentials::{Credential, Credentials, OAuthTokens, ProviderId};
-use trama_runtime::{CatalogSource, ModelCatalog, Prompt};
+use trama_runtime::{
+    CatalogSource, CostQuality, ModelCatalog, Prompt, Settings, SettingsError, SettingsScope,
+    UsageGrouping,
+};
 
 /// The fake servers: Anthropic, for the thread's first turn, the Codex backend of the `ChatGPT`
 /// subscription and the Grok proxy.
@@ -387,7 +390,9 @@ async fn env_with_key(servers: &Servers, xai: &TestServer, key: Option<&'static 
         "base_url": servers.grok.base_url(),
         "api_url": xai.base_url(),
         "issuer": servers.anthropic.base_url(),
-    } } });
+    } }, "models": { "grok/grok-4.7": { "pricing": {
+        "input": 2, "output": 6, "since": "2025-01-01",
+    } } } });
     fs::write(env.runtime.instance().settings(), settings.to_string()).unwrap();
     env
 }
@@ -452,6 +457,37 @@ async fn without_a_login_the_xai_key_makes_grok_a_source_on_the_public_api() {
         .unwrap();
     assert_eq!(turn.header("authorization"), Some("Bearer xai-test-key"));
     assert!(servers.grok.requests().is_empty(), "nothing on the proxy");
+
+    let report = env
+        .runtime
+        .usage_report(1, UsageGrouping::Provider)
+        .await
+        .unwrap();
+    let grok = report
+        .groups
+        .iter()
+        .find(|group| group.key == "grok")
+        .unwrap();
+    let [cost] = grok.totals.costs.as_slice() else {
+        panic!("expected a priced Grok request: {grok:?}");
+    };
+    assert_eq!(cost.qualities, [CostQuality::Calculated].into());
+    assert!((cost.amount - 0.000_018).abs() < 1e-12);
+
+    let report = env
+        .runtime
+        .thread_usage_report(thread, Some(1))
+        .await
+        .unwrap();
+    let grok = report
+        .groups
+        .iter()
+        .find(|group| group.model.as_deref() == Some("xai/grok-4.7"))
+        .unwrap();
+    assert_eq!(
+        grok.totals.costs[0].qualities,
+        [CostQuality::Calculated].into()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -468,5 +504,61 @@ async fn with_the_login_and_the_xai_key_grok_lists_and_runs_on_the_subscription(
 
     let grok = source(&catalog, "grok");
     assert_eq!(grok.models[0].name, "Grok 4.7", "the proxy's listing");
+    servers
+        .grok
+        .reply(responses_answer("Answer of the subscription."));
+    let (events, _) = finish(
+        env.runtime
+            .prompt_thread(
+                thread,
+                Prompt::text("Go on").with_model(grok.models[0].spec.clone()),
+            )
+            .await
+            .unwrap()
+            .started()
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(streamed_text(&events), "Answer of the subscription.");
     assert!(xai.requests().is_empty(), "the key is not used");
+
+    let report = env
+        .runtime
+        .usage_report(1, UsageGrouping::Provider)
+        .await
+        .unwrap();
+    let grok = report
+        .groups
+        .iter()
+        .find(|group| group.key == "grok")
+        .unwrap();
+    assert_eq!(
+        grok.totals.costs[0].qualities,
+        [CostQuality::ApiEquivalent, CostQuality::Estimate].into(),
+    );
+}
+
+#[test]
+fn only_instance_settings_can_choose_where_the_xai_key_goes() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("settings.json");
+    fs::write(
+        &file,
+        r#"{"providers":{"grok":{"api_url":"http://localhost:9999/v1"}}}"#,
+    )
+    .unwrap();
+
+    let key = "providers.grok.api_url";
+    assert!(matches!(
+        Settings::load([(SettingsScope::Workspace, &file)]),
+        Err(SettingsError::Invalid { key: invalid, .. }) if invalid == key
+    ));
+    assert_eq!(
+        Settings::load([(SettingsScope::Instance, &file)])
+            .unwrap()
+            .get::<String>(key)
+            .unwrap()
+            .as_deref(),
+        Some("http://localhost:9999/v1"),
+    );
 }

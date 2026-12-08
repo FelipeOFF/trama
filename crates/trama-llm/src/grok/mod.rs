@@ -16,7 +16,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use trama_core::FailureCategory;
 
-use crate::credentials::{Credential, Credentials, ProviderId, Resolved};
+use crate::credentials::{Credential, CredentialError, Credentials, ProviderId, Resolved};
 use crate::login::device::{DeviceAuthorization, Issuer, Step};
 use crate::login::session::Subscription;
 use crate::login::{
@@ -277,37 +277,55 @@ impl Grok {
     /// The subscription when there is a login, else the xAI key when there is one, else the
     /// subscription, which asks for the login. The credentials are read outside the runtime: the
     /// keychain may wait for the person.
-    async fn access(&self) -> Access {
+    async fn access(&self) -> Result<Access, Failure> {
         let credentials = Arc::clone(&self.credentials);
         tokio::task::spawn_blocking(move || {
-            if matches!(credentials.get(&PROVIDER), Ok(Some(Credential::OAuth(_)))) {
-                return Access::Subscription;
+            if matches!(credentials.get(&PROVIDER)?, Some(Credential::OAuth(_))) {
+                return Ok(Access::Subscription);
             }
-            match credentials.resolve(&ProviderId::XAi) {
-                Ok(Some(Resolved {
+            Ok(match credentials.resolve(&ProviderId::XAi)? {
+                Some(Resolved {
                     credential: Credential::ApiKey { .. },
                     ..
-                })) => Access::ApiKey,
+                }) => Access::ApiKey,
                 _ => Access::Subscription,
-            }
+            })
         })
         .await
-        .unwrap_or(Access::Subscription)
+        .map_err(|_| {
+            Failure::new(
+                FailureCategory::Internal,
+                None,
+                "a leitura do login do Grok parou",
+            )
+        })?
+        .map_err(|error: CredentialError| {
+            Failure::new(
+                FailureCategory::Authentication,
+                None,
+                format!("não foi possível ler as credenciais do Grok: {error}"),
+            )
+        })
     }
 
     /// Os modelos da listagem do proxy que o Trama usa (F24). Sem nenhum, a conta não tem acesso
     /// a um modelo do Trama, e a listagem falha.
     async fn list_models(&self) -> Result<Vec<Model>, Failure> {
-        let models = match self.access().await {
-            Access::Subscription => {
-                listed(self.responses.get::<models::Listing>("/models", "Grok"))
-                    .await?
-                    .models()
+        let models = listed(async {
+            match self.access().await? {
+                Access::Subscription => self
+                    .responses
+                    .get::<models::Listing>("/models", "Grok")
+                    .await
+                    .map(|listing| listing.models()),
+                Access::ApiKey => self
+                    .api
+                    .get::<models::ApiListing>("/models", "xAI")
+                    .await
+                    .map(|listing| listing.models()),
             }
-            Access::ApiKey => listed(self.api.get::<models::ApiListing>("/models", "xAI"))
-                .await?
-                .models(),
-        };
+        })
+        .await?;
         if models.is_empty() {
             return Err(Failure::new(
                 FailureCategory::PermissionDenied,
@@ -344,11 +362,12 @@ impl Provider for Grok {
 
     fn stream(&self, request: Request, cancel: CancellationToken) -> EventStream {
         let grok = self.clone();
-        crate::stream::deferred(async move {
-            match grok.access().await {
-                Access::Subscription => grok.responses.stream(request, cancel),
-                Access::ApiKey => grok.api.stream(request, cancel),
-            }
+        crate::stream::forward_billed(cancel.clone(), async move {
+            let (provider, metered) = match grok.access().await? {
+                Access::Subscription => (grok.responses, false),
+                Access::ApiKey => (grok.api, true),
+            };
+            Ok((provider.stream(request, cancel), metered))
         })
     }
 }

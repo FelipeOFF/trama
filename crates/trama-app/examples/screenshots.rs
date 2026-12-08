@@ -2506,6 +2506,7 @@ fn composer_bar_screens(
             attempt: 0,
             purpose: trama_core::Purpose::Conversation,
             access_provider: "anthropic".to_owned(),
+            metered_api: false,
             model_provider: "anthropic".to_owned(),
             model: "claude-opus-5-5".to_owned(),
             usage: trama_core::TokenUsage {

@@ -162,7 +162,7 @@ impl Jev {
         let result = tokio::select! {
             result = answered(self.timeout(), compacting) => result,
             () = job.cancel.cancelled() => {
-                return Compacted::Cancelled { attempts: metered.spent().measured };
+                return Compacted::Cancelled { attempts: metered.spent().measured.into() };
             }
         };
         let spent = metered.spent();
@@ -178,7 +178,7 @@ impl Jev {
         match result {
             Ok(result) if result.reduction_ratio() >= MIN_REDUCTION => Compacted::Done {
                 content: marker(&messages, &result, &options),
-                attempts: spent.measured,
+                attempts: spent.measured.into(),
                 measured: if spent.unmeasured {
                     Measured::No
                 } else {
@@ -256,8 +256,11 @@ fn reported(usage: Option<&serde_json::Value>) -> Option<TokenUsage> {
     })
 }
 
-const fn failed(message: String, attempts: Vec<TokenUsage>) -> Compacted {
-    Compacted::Failed { message, attempts }
+fn failed(message: String, attempts: Vec<TokenUsage>) -> Compacted {
+    Compacted::Failed {
+        message,
+        attempts: attempts.into(),
+    }
 }
 
 /// O resultado da compactação, ou os segundos do prazo que venceu sem resposta do System One.

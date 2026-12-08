@@ -202,7 +202,8 @@ fn upgrading_unlocks_only_delta_threads_of_newly_known_agents() {
     rusqlite::Connection::open(env.db_path())
         .unwrap()
         .execute_batch(
-            "DELETE FROM schema_migrations WHERE version >= 68; PRAGMA user_version = 67;",
+            "ALTER TABLE request_usage DROP COLUMN metered_api;
+             DELETE FROM schema_migrations WHERE version >= 68; PRAGMA user_version = 67;",
         )
         .unwrap();
     env.reopen();
@@ -261,7 +262,8 @@ fn upgrading_to_grok_build_unlocks_its_delta_threads_and_turns_on_its_switch_onc
     rusqlite::Connection::open(env.db_path())
         .unwrap()
         .execute_batch(
-            "DELETE FROM schema_migrations WHERE version = 69; PRAGMA user_version = 68;",
+            "ALTER TABLE request_usage DROP COLUMN metered_api;
+             DELETE FROM schema_migrations WHERE version >= 69; PRAGMA user_version = 68;",
         )
         .unwrap();
     env.reopen();

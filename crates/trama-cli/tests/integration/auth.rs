@@ -409,19 +409,26 @@ impl Pty {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn in_a_terminal_the_key_is_typed_without_echo() {
+    for (id, name) in [("anthropic", "Anthropic"), ("xai", "xAI")] {
+        login_without_echo(id, name).await;
+    }
+}
+
+async fn login_without_echo(id: &str, name: &str) {
     let cli = Cli::new();
     let mut pty = Pty::open();
     let shown = pty.capture();
     let mut child = cli
         .auth()
-        .args(["auth", "login", "anthropic"])
+        .args(["auth", "login", id])
         .stdin(pty.stdin())
         .spawn()
         .unwrap();
     let mut err = child.stderr.take().unwrap();
     let mut asked = Vec::new();
+    let prompt = format!("Chave de API ({name}): ");
     tokio::time::timeout(PATIENCE, async {
-        while !String::from_utf8_lossy(&asked).contains("Chave de API (Anthropic): ") {
+        while !String::from_utf8_lossy(&asked).contains(&prompt) {
             let mut piece = [0; 64];
             let read = err.read(&mut piece).await.unwrap();
             assert_ne!(read, 0, "o stderr fechou antes do rótulo");
@@ -445,13 +452,15 @@ async fn in_a_terminal_the_key_is_typed_without_echo() {
     .await;
 
     assert_eq!(login.status.code(), Some(0));
-    assert_eq!(stdout(&login), "Anthropic: chave de API guardada.\n");
+    assert_eq!(stdout(&login), format!("{name}: chave de API guardada.\n"));
     assert!(
         !shown.contains("chave-do-terminal"),
         "o terminal mostrou: {shown:?}"
     );
     assert!(
-        stdout(&status).starts_with("anthropic     chave guardada\n"),
+        stdout(&status).lines().any(|line| line
+            .strip_prefix(id)
+            .is_some_and(|rest| rest.trim() == "chave guardada")),
         "{}",
         stdout(&status)
     );

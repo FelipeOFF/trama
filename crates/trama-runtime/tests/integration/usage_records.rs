@@ -98,6 +98,7 @@ async fn a_round_records_its_request_with_the_two_parcels_and_adds_it_to_the_day
             attempt: 0,
             purpose: Purpose::Conversation,
             access_provider: "anthropic".to_owned(),
+            metered_api: false,
             model_provider: "anthropic".to_owned(),
             model: "claude-opus-5-5".to_owned(),
             usage: used,
@@ -114,6 +115,7 @@ async fn a_round_records_its_request_with_the_two_parcels_and_adds_it_to_the_day
         [DailyUsage {
             local_day: "2025-11-16".to_owned(),
             access_provider: "anthropic".to_owned(),
+            metered_api: false,
             model_provider: "anthropic".to_owned(),
             model: "claude-opus-5-5".to_owned(),
             purpose: Purpose::Conversation,

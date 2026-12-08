@@ -10,14 +10,14 @@ use std::sync::{Mutex, PoisonError};
 
 use tokio::sync::watch;
 use tokio::task::{Id, JoinSet};
-use trama_core::{ContentBlock, ModelRef, StopReason, ThreadId, TokenUsage};
+use trama_core::{ContentBlock, ModelRef, StopReason, ThreadId};
 use trama_db::RequestRound;
 use trama_llm::{EventStream, Outcome, Request, StreamEnd, StreamEvent};
 
 use crate::model::{self, MODEL_SETTING, ModelSpec, TurnModel};
 use crate::providers::{self, DefaultModel};
 use crate::runtime::Inner;
-use crate::usage::{self, Requested};
+use crate::usage::{self, Attempts, Requested};
 use crate::{RuntimeError, thread_title::SentModel};
 use crate::{Settings, SettingsError};
 
@@ -193,7 +193,7 @@ pub async fn answer(
 
 /// Lê o stream até o fim e devolve o fim, se ele veio, e o uso de cada tentativa que o provider
 /// mediu: o que o fim informou ou, sem fim, o das tentativas descartadas até ali.
-pub async fn drain(mut stream: EventStream) -> (Option<StreamEnd>, Vec<TokenUsage>) {
+pub async fn drain(mut stream: EventStream) -> (Option<StreamEnd>, Attempts) {
     let mut attempts = Vec::new();
     let mut end = None;
     while let Some(event) = stream.next().await {
@@ -206,7 +206,13 @@ pub async fn drain(mut stream: EventStream) -> (Option<StreamEnd>, Vec<TokenUsag
             _ => {}
         }
     }
-    (end, attempts)
+    (
+        end,
+        Attempts {
+            tokens: attempts,
+            metered_api: stream.metered_api(),
+        },
+    )
 }
 
 /// O texto dos blocos de texto da resposta, juntos.
