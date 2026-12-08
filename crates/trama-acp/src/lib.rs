@@ -70,7 +70,9 @@ pub use routes::Refusal as PromptRefusal;
 pub use session::Session;
 pub use session_events::{SessionEvent, SessionEvents};
 pub use setup::{SessionBinding, SessionSetup};
-pub use shell::{login_shell_environment, user_shell};
+pub use shell::{
+    LOGIN_SHELL_PATIENCE, login_shell_environment, login_shell_environment_within, user_shell,
+};
 /// O sinal de cancelamento que [`Session::prompt`] recebe.
 pub use tokio_util::sync::CancellationToken;
 pub use turn::{Failure, Outcome, TurnEnd, TurnEvent, TurnStream};

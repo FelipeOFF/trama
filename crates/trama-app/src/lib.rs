@@ -22,7 +22,7 @@ pub mod keymap;
 pub mod languages;
 pub mod line_merge;
 #[cfg(unix)]
-pub mod login_path;
+pub mod login_environment;
 pub mod markdown;
 pub mod mention_picker;
 pub mod pane_layout;

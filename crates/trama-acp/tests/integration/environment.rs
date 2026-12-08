@@ -39,7 +39,7 @@ async fn the_environment_comes_from_a_login_interactive_shell_without_its_startu
     let dir = tempfile::tempdir().unwrap();
     let shell = fake_shell(
         &dir,
-        "echo 'Bem-vinda ao shell falso'\n\
+        "echo 'Bem-vinda ao shell falso __TRAMA_LOGIN_SHELL_ENVIRONMENT__NOISE=garbage'\n\
          exec /usr/bin/env -i HOME=/home/pessoa PATH=/opt/pessoa/bin:/usr/bin:/bin \
          LANG=pt_BR.UTF-8 ANTHROPIC_API_KEY=sk-ant-teste 'NOTA=linha 1\nlinha 2=fim' \
          /bin/sh -c \"$4\"",

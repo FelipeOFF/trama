@@ -331,9 +331,9 @@ pub use threads::{
 pub use tools::settings_file::edit as edit_settings_file;
 pub use tools::{MAX_TERMINAL_TIMEOUT_SETTING, SANDBOX_SETTING};
 pub use trama_acp::{
-    ElicitationAnswer, ElicitationMode, ElicitationRequest, PermissionAnswer, PermissionKind,
-    PermissionOption, PermissionRequest, PermissionSubject, ReplyError, RequestId,
-    elicitation_form, login_shell_environment, user_shell,
+    ElicitationAnswer, ElicitationMode, ElicitationRequest, LOGIN_SHELL_PATIENCE, PermissionAnswer,
+    PermissionKind, PermissionOption, PermissionRequest, PermissionSubject, ReplyError, RequestId,
+    elicitation_form, login_shell_environment, login_shell_environment_within, user_shell,
 };
 pub use trama_core::{CompactionMethod, ThreadMetadata};
 pub use trama_db::NotificationId;

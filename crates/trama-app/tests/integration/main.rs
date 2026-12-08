@@ -27,7 +27,7 @@ mod highlights;
 mod images;
 mod inbox;
 mod land;
-mod login_path;
+mod login_environment;
 mod markdown;
 mod native_subagents;
 mod new_thread_in;

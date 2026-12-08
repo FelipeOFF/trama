@@ -7,9 +7,8 @@ use trama_app::{Host, LocalAccount};
 use trama_runtime::{Instance, Options};
 
 fn main() {
-    // From the Dock or the Finder, the app starts again with the login shell's PATH (#157).
     #[cfg(unix)]
-    trama_app::login_path::adopt();
+    trama_app::login_environment::adopt(std::os::unix::process::CommandExt::exec);
     gpui_platform::application()
         .with_assets(trama_app::Assets)
         .run(|cx| {

@@ -15,10 +15,10 @@ use crate::process::Exit;
 
 /// Marca o começo do ambiente na saída do shell: o que os arquivos de inicialização escrevem antes
 /// dela fica de fora.
-const MARKER: &[u8] = b"__TRAMA_LOGIN_SHELL_ENVIRONMENT__";
+const MARKER: &str = "__TRAMA_LOGIN_SHELL_ENVIRONMENT__";
 
 /// Quanto o Trama espera o shell montar o ambiente.
-const PATIENCE: Duration = Duration::from_secs(30);
+pub const LOGIN_SHELL_PATIENCE: Duration = Duration::from_secs(30);
 
 /// O shell da pessoa: o `SHELL` do ambiente de lançamento do Trama, ou `/bin/sh` sem ele.
 pub fn user_shell() -> PathBuf {
@@ -30,17 +30,25 @@ pub fn user_shell() -> PathBuf {
 /// O ambiente que o login shell `shell` monta, rodado como login e interativo, para ler o que a
 /// pessoa configura tanto no perfil quanto no rc.
 ///
+/// Como na referência, o shell entra na pasta da pessoa antes de imprimir o ambiente, para que
+/// ferramentas como direnv, asdf e mise ajustem o ambiente ao `cd`.
+///
 /// É o ambiente do agente: o Trama o passa ao [`AgentCommand`](crate::AgentCommand), mais os
 /// extras, e o agente sobe só com ele, sem a chave de API da Anthropic.
 pub async fn login_shell_environment(shell: &Path) -> Result<BTreeMap<OsString, OsString>, Error> {
+    login_shell_environment_within(shell, LOGIN_SHELL_PATIENCE).await
+}
+
+/// O [`login_shell_environment`], esperando o shell no máximo `patience`.
+pub async fn login_shell_environment_within(
+    shell: &Path,
+    patience: Duration,
+) -> Result<BTreeMap<OsString, OsString>, Error> {
     let failed = |reason: String| Error::LoginShell {
         shell: shell.to_owned(),
         reason,
     };
-    let script = format!(
-        "printf %s {}; exec /usr/bin/env -0",
-        String::from_utf8_lossy(MARKER)
-    );
+    let script = format!("cd 2>/dev/null; printf '\\000%s\\000' {MARKER}; exec /usr/bin/env -0");
     let output = Command::new(shell)
         .args(["-l", "-i", "-c", &script])
         .env_clear()
@@ -55,27 +63,23 @@ pub async fn login_shell_environment(shell: &Path) -> Result<BTreeMap<OsString, 
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .output();
-    let output = time::timeout(PATIENCE, output)
+    let output = time::timeout(patience, output)
         .await
-        .map_err(|_| failed(format!("ele não respondeu em {} s", PATIENCE.as_secs())))?
+        .map_err(|_| failed(format!("ele não respondeu em {} s", patience.as_secs())))?
         .map_err(|error| failed(error.to_string()))?;
     if !output.status.success() {
         return Err(failed(format!("ele saiu {}", Exit(output.status))));
     }
-    let Some(start) = output
-        .stdout
-        .windows(MARKER.len())
-        .position(|window| window == MARKER)
-    else {
+    let mut fields = output.stdout.split(|byte| *byte == 0);
+    if !fields.any(|field| field == MARKER.as_bytes()) {
         return Err(failed("ele não imprimiu o ambiente".to_owned()));
-    };
-    Ok(parse(&output.stdout[start + MARKER.len()..]))
+    }
+    Ok(parse(fields))
 }
 
 /// As variáveis `NOME=valor` separadas por NUL, como o `env -0` imprime.
-fn parse(environment: &[u8]) -> BTreeMap<OsString, OsString> {
+fn parse<'a>(environment: impl Iterator<Item = &'a [u8]>) -> BTreeMap<OsString, OsString> {
     environment
-        .split(|byte| *byte == 0)
         .filter_map(|entry| {
             let equals = entry.iter().position(|byte| *byte == b'=')?;
             let (key, value) = (&entry[..equals], &entry[equals + 1..]);

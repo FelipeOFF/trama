@@ -14,7 +14,7 @@ Harness desktop local-first de agentes de codificação, em Rust. Threads persis
 
 ## Instalar o app no macOS
 
-O `scripts/install_app.sh` usa Cargo e Python 3 para compilar o `trama-app` em release, montar o `Trama.app` (o `Info.plist` com a versão do workspace, o ícone e o binário com os assets embutidos), assinar o pacote ad hoc e instalá-lo em `~/Applications`. Depois disso, o Trama abre pelo Dock, pelo Finder ou pelo Spotlight. Para atualizar, rode o script de novo: o pacote novo só substitui o antigo depois de a assinatura ser verificada. Se o app estiver aberto, feche e abra de novo para usar a versão nova.
+O `scripts/install_app.sh` usa Cargo e Python 3 para compilar o `trama-app` em release, montar o `Trama.app` (o `Info.plist` com a versão do workspace, o ícone e o binário com os assets embutidos), assinar o pacote ad hoc e instalá-lo em `~/Applications`. Depois disso, o Trama abre pelo Dock, pelo Finder ou pelo Spotlight. Aberto assim, ele herda o ambiente do login shell, como a referência: o `PATH` e as variáveis que o perfil e o rc exportam, como as chaves de API. Um shell que falha ou não responde em 30 s não impede a abertura: o app segue com o ambiente que tem e registra um aviso no log. Aberto pelo terminal, o app usa o ambiente do terminal. Para atualizar, rode o script de novo: o pacote novo só substitui o antigo depois de a assinatura ser verificada. Se o app estiver aberto, feche e abra de novo para usar a versão nova.
 
 ```sh
 scripts/install_app.sh
