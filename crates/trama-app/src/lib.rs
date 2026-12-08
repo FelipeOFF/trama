@@ -45,6 +45,7 @@ pub mod thread_store;
 pub mod thread_view;
 pub mod time_label;
 pub mod transcript;
+pub mod turn_files;
 pub mod user_menu;
 pub mod vim_mode;
 pub mod window;

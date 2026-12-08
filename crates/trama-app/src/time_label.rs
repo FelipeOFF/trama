@@ -59,3 +59,54 @@ fn absolute(at: &Zoned, now: &Zoned) -> String {
     };
     format!("{day} at {time}")
 }
+
+/// How old a recorded version of a file is (#205), as the reference's `format_relative_time`.
+///
+/// "Just now" under a minute, then minutes, hours, "Yesterday" between one and two days, days,
+/// weeks, months of 30 days and years of 365.
+pub fn revision_age(at: Timestamp, now: Timestamp) -> String {
+    const MINUTE: i64 = 60;
+    const HOUR: i64 = 60 * MINUTE;
+    const DAY: i64 = 24 * HOUR;
+    // Below each limit, in seconds, the age counts in the unit's size.
+    const UNITS: [(i64, i64, &str); 6] = [
+        (HOUR, MINUTE, "minute"),
+        (DAY, HOUR, "hour"),
+        (7 * DAY, DAY, "day"),
+        (30 * DAY, 7 * DAY, "week"),
+        (365 * DAY, 30 * DAY, "month"),
+        (i64::MAX, 365 * DAY, "year"),
+    ];
+    let seconds = (now.as_millis() - at.as_millis()).max(0) / 1000;
+    if seconds < MINUTE {
+        return "Just now".to_owned();
+    }
+    if (DAY..2 * DAY).contains(&seconds) {
+        return "Yesterday".to_owned();
+    }
+    UNITS
+        .iter()
+        .find(|(limit, _, _)| seconds < *limit)
+        .map_or_else(String::new, |(_, size, unit)| ago(seconds / size, unit))
+}
+
+/// When a recorded version of a file was made, on `now`'s clock, as the reference's
+/// `format_local_timestamp`: "Today at 3:04 PM", "Yesterday at 3:04 PM" or "Nov 7, 2026 at 8:00
+/// AM".
+pub fn revision_time(at: Timestamp, now: &Zoned) -> String {
+    let Ok(at) = jiff::Timestamp::from_millisecond(at.as_millis()) else {
+        return String::new();
+    };
+    let at = at.to_zoned(now.time_zone().clone());
+    let today = now.date();
+    if at.date() == today {
+        at.strftime("Today at %-I:%M %p").to_string()
+    } else if today
+        .yesterday()
+        .is_ok_and(|yesterday| yesterday == at.date())
+    {
+        at.strftime("Yesterday at %-I:%M %p").to_string()
+    } else {
+        at.strftime("%b %-d, %Y at %-I:%M %p").to_string()
+    }
+}

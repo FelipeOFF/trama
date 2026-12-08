@@ -39,14 +39,26 @@ impl FilePane {
     fn stored_node(&self, node: &Node<LeafId>, checkouts: &Checkouts, cx: &App) -> StoredNode {
         match node {
             Node::Leaf(leaf) => {
+                // A tab of a recorded version (#205) is not kept: it comes back as the latest.
                 let entry = &self.leaves[leaf];
+                let kept: Vec<_> = entry
+                    .tabs
+                    .iter()
+                    .map(|tab| tab.read(cx))
+                    .enumerate()
+                    .filter(|(_, tab)| !tab.is_recorded())
+                    .collect();
+                let active = kept
+                    .iter()
+                    .position(|(index, _)| *index >= entry.active)
+                    .unwrap_or(kept.len())
+                    .min(kept.len().saturating_sub(1));
                 StoredNode::Leaf {
-                    items: entry
-                        .tabs
+                    items: kept
                         .iter()
-                        .map(|tab| StoredItem::new(tab.read(cx).file(), checkouts))
+                        .map(|(_, tab)| StoredItem::new(tab.file(), checkouts))
                         .collect(),
-                    active: entry.active,
+                    active,
                 }
             }
             Node::Split { axis, children } => StoredNode::Split {

@@ -563,11 +563,6 @@ fn code_is_colored_and_its_outline_goes_to_a_symbol(cx: &mut TestAppContext) {
         pane.read_with(cx, |pane, _| format!("{pane:?}"))
             .contains("layout: Leaf(")
     );
-
-    // The revision selector has only "Latest" until #205.
-    click(cx, "file-revision-selector-trigger");
-    cx.run_until_parked();
-    assert_eq!(tabs(&window, cx).len(), 1);
 }
 
 #[gpui::test]

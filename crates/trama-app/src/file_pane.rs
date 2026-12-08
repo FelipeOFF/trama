@@ -24,12 +24,14 @@ use crate::file_document::FileDocument;
 use crate::file_tab::{DisplayOptions, FileRef, FileTab, SizeLimits};
 use crate::pane_layout::{Axis, Direction, Node};
 use crate::style::{self, color};
+use crate::turn_files::TurnFiles;
 use crate::window::TITLE_BAR_HEIGHT;
 use crate::{
     ActivatePane, ActivatePaneDown, ActivatePaneLeft, ActivatePaneRight, ActivatePaneUp,
     CloseAllTabs, CloseFile, CloseOtherTabs, CloseTabsToTheLeft, CloseTabsToTheRight,
     SplitPaneDown, SplitPaneLeft, SplitPaneRight, SplitPaneUp, ToggleRightSidebar, ToggleZoom,
 };
+use trama_runtime::TurnFile;
 
 /// The key context of the pane, as the reference's.
 pub const FILE_VIEWER_CONTEXT: &str = "FileViewer";
@@ -169,6 +171,8 @@ pub struct FilePane {
     /// The instance's settings file, with the display options' defaults.
     settings: PathBuf,
     workspace: Option<PathBuf>,
+    /// Where the tabs read their files as the thread's last turn left them (#205).
+    turn_files: Option<TurnFiles>,
     /// Whether the title bar ends with the drawer's toggle, when the drawer is hidden.
     drawer_toggle: bool,
     focus: FocusHandle,
@@ -214,9 +218,15 @@ impl FilePane {
             drop_target: None,
             settings,
             workspace,
+            turn_files: None,
             drawer_toggle: false,
             focus: cx.focus_handle(),
         }
+    }
+
+    /// Where the tabs opened from now on read their files as the thread's last turn left them.
+    pub fn set_turn_files(&mut self, files: TurnFiles) {
+        self.turn_files = Some(files);
     }
 
     /// Whether the pane has no tab, and so does not show.
@@ -408,8 +418,9 @@ impl FilePane {
     ) -> Entity<FileTab> {
         let options = DisplayOptions::load(&self.settings);
         let limits = SizeLimits::load(&self.settings);
+        let (pane, files) = (cx.entity().downgrade(), self.turn_files.clone());
         cx.new(|cx| {
-            FileTab::new(
+            let mut tab = FileTab::new(
                 file,
                 row,
                 options,
@@ -417,16 +428,58 @@ impl FilePane {
                 self.workspace.clone(),
                 window,
                 cx,
-            )
+            );
+            tab.connect(pane, files, cx);
+            tab
         })
     }
 
+    /// The tab of the leaf that has the latest file.
     fn index_of(&self, leaf: LeafId, file: &FileRef, cx: &App) -> Option<usize> {
-        self.leaves
-            .get(&leaf)?
-            .tabs
-            .iter()
-            .position(|tab| tab.read(cx).file() == file)
+        self.leaves.get(&leaf)?.tabs.iter().position(|tab| {
+            let tab = tab.read(cx);
+            tab.file() == file && !tab.is_recorded()
+        })
+    }
+
+    /// Opens the file as a turn recorded it (#205) in a new tab of the active leaf, read only, or
+    /// activates the tab there that has that version. The tab takes the focus.
+    pub fn open_recorded(
+        &mut self,
+        file: FileRef,
+        recorded: &TurnFile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let leaf = self.active;
+        let found = self.leaves.get(&leaf).and_then(|entry| {
+            entry.tabs.iter().position(|tab| {
+                let tab = tab.read(cx);
+                tab.file() == &file
+                    && tab
+                        .shown_revision()
+                        .is_some_and(|shown| shown.state == recorded.state)
+            })
+        });
+        if let Some(index) = found {
+            self.activate_tab(leaf, index, Some(window), cx);
+            return;
+        }
+        let options = DisplayOptions::load(&self.settings);
+        let (pane, files) = (cx.entity().downgrade(), self.turn_files.clone());
+        let tab = cx.new(|cx| {
+            let mut tab = FileTab::recorded_tab(file, recorded, options, window, cx);
+            tab.connect(pane, files, cx);
+            tab
+        });
+        self.push(leaf, tab, Some(window), cx);
+    }
+
+    /// Reads again what the last turn recorded of each tab's file, as after a turn ended.
+    pub fn refresh_recorded(&self, cx: &mut Context<Self>) {
+        for tab in self.leaves.values().flat_map(|leaf| &leaf.tabs) {
+            tab.update(cx, FileTab::refresh_recorded);
+        }
     }
 
     fn push(

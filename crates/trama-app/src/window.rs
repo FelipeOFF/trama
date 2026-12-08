@@ -86,6 +86,8 @@ struct OpenThread {
     row: ThreadRow,
     view: Entity<ThreadView>,
     read: ReadTranscript,
+    /// The turns ended that the file pane already followed (#205).
+    turns_ended: u64,
     _observer: Subscription,
     _file_opened: Subscription,
 }
@@ -445,7 +447,12 @@ impl TramaWindow {
             .thread_checkouts
             .get(&thread)
             .and_then(|known| known.workspace_root.clone());
-        let pane = cx.new(|cx| FilePane::new(settings, workspace, cx));
+        let files = crate::turn_files::TurnFiles::new(thread, Arc::clone(&self.host));
+        let pane = cx.new(|cx| {
+            let mut pane = FilePane::new(settings, workspace, cx);
+            pane.set_turn_files(files);
+            pane
+        });
         let events = cx.subscribe_in(
             &pane,
             window,
@@ -736,6 +743,19 @@ impl TramaWindow {
     }
 
     /// Acknowledges the visible transcript, through the last finished turn it includes.
+    /// After a turn of the open thread ended, its file pane reads again what the last turn
+    /// recorded of each tab's file (#205).
+    fn follow_turns_ended(&mut self, thread: ThreadId, turns_ended: u64, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.thread else { return };
+        if open.turns_ended == turns_ended {
+            return;
+        }
+        open.turns_ended = turns_ended;
+        if let Some((pane, _)) = self.file_panes.get(&thread) {
+            pane.update(cx, |pane, cx| pane.refresh_recorded(cx));
+        }
+    }
+
     fn record_read(
         &mut self,
         store: Entity<ThreadStore>,
@@ -747,9 +767,11 @@ impl TramaWindow {
         let highlights_empty = store.highlights_loaded() && store.highlights().is_empty();
         let seen = store.last_finished();
         let loaded = store.loaded();
+        let turns_ended = store.turns_ended();
         if self.thread.as_ref().map(|open| open.row.id) != Some(thread) {
             return;
         }
+        self.follow_turns_ended(thread, turns_ended, cx);
         self.refresh_highlights_availability(highlights_empty, window, cx);
         let Some(open) = &mut self.thread else { return };
         if !loaded || open.read == ReadTranscript::Through(seen) {
@@ -1063,10 +1085,12 @@ impl TramaWindow {
             this.open_transcript_file(event, window, cx);
         });
         self.thread_drag = None;
+        let turns_ended = store.read(cx).turns_ended();
         self.thread = Some(OpenThread {
             row,
             view,
             read: ReadTranscript::Loading,
+            turns_ended,
             _observer: observer,
             _file_opened: file_opened,
         });

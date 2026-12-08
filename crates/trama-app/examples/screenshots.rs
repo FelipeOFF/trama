@@ -78,7 +78,7 @@ use trama_db::Db;
 use trama_runtime::{Instance, Options, Prompt, SpawnRequest};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 120] = [
+const SCREENS: [&str; 122] = [
     "empty-state",
     "user-menu",
     "thread",
@@ -156,6 +156,8 @@ const SCREENS: [&str; 120] = [
     "file-editor-markdown",
     "file-editor-read-only",
     "file-editor-deleted",
+    "file-revision-menu",
+    "file-revision-recorded",
     "file-editor-vim-search",
     "file-editor-vim-command",
     "file-pane-split",
@@ -312,13 +314,19 @@ fn run() -> Result<()> {
     agent_terminal_screens(&mut cx, window, &host, &tokio, &server, &out)?;
     comment_screens(&mut cx, window, &host, &tokio, &server, &seeded, &out)?;
     palette_screens(&mut cx, window, &server, &seeded, dir.path(), &out)?;
+    revision_screens(&mut cx, window, &host, &tokio, &server, &seeded, &out)?;
     // Last: the subagent it leaves stopped and its parent's requests aside stay out of the way.
     native_subagent_control_screens(&mut cx, window, &host, &tokio, &server, &seeded, &out)?;
     drop(handle);
+    print_screens(&out);
+    Ok(())
+}
+
+/// The path of each screenshot taken, one per line.
+fn print_screens(out: &Path) {
     for name in SCREENS {
         println!("{}", out.join(format!("{name}.png")).display());
     }
-    Ok(())
 }
 
 /// The account menu of the sidebar's footer (#167), open over the empty center.
@@ -2119,6 +2127,105 @@ fn file_vim_screens(
     })?;
     cx.update(|cx| trama_app::set_vim_mode(false, cx))?;
     open(cx, "README.md")
+}
+
+/// The revision of a file (#205): after a turn of the open thread, the person changes the source,
+/// and the revision menu offers the "Recorded version", which opens read only in a tab of its own
+/// with its age and "View Latest". The tabs close after.
+fn revision_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    host: &Arc<Host>,
+    tokio: &tokio::runtime::Runtime,
+    server: &TestServer,
+    seeded: &Seeded,
+    out: &Path,
+) -> Result<()> {
+    let thread = seeded.open;
+    window.update(cx, |window, _, cx| {
+        window
+            .sidebar()
+            .update(cx, |sidebar, cx| sidebar.select(thread, cx));
+    })?;
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            let store = view.read(cx).store().read(cx);
+            store.thread() == thread && store.place().is_some()
+        })
+    })?;
+    let root = window
+        .read_with(cx, |window, cx| {
+            window
+                .project_panel()
+                .read(cx)
+                .root()
+                .map(Path::to_path_buf)
+        })?
+        .ok_or("the Project panel has no checkout")?;
+    std::fs::write(root.join("src/main.rs"), SAMPLE_SOURCE)?;
+    server.reply(answer("The routes stay as they are."));
+    let runtime = host.runtime().clone();
+    let sent = tokio.block_on(host.spawn(async move {
+        runtime
+            .prompt_thread(thread, Prompt::text("Check the routes"))
+            .await
+    }))??;
+    if let trama_runtime::Sent::Started(mut handle) = sent {
+        tokio.block_on(async { while handle.next_event().await.is_some() {} });
+    }
+    let file = FileRef::local(root.clone(), "src/main.rs".into());
+    window.update(cx, |window, native, cx| {
+        if let Some(pane) = window.file_pane().cloned() {
+            pane.update(cx, |pane, cx| pane.open(file, None, native, cx));
+        }
+    })?;
+    let latest = |window: &TramaWindow, cx: &gpui::App| {
+        window
+            .file_pane()
+            .and_then(|pane| pane.read(cx).active_tab().cloned())
+            .filter(|tab| tab.read(cx).file().path == Path::new("src/main.rs"))
+    };
+    wait(cx, window, |window, cx| {
+        latest(window, cx).is_some_and(|tab| tab.read(cx).recorded().is_some())
+    })?;
+    let tab = window
+        .read_with(cx, |window, cx| latest(window, cx))?
+        .ok_or("the source did not open")?;
+    let edited = SAMPLE_SOURCE.replacen("fn main", "/// Serves the routes.\nfn main", 1);
+    std::fs::write(root.join("src/main.rs"), &edited)?;
+    wait(cx, window, |_, cx| {
+        tab.read(cx).text(cx).as_deref() == Some(edited.as_str())
+    })?;
+    window.update(cx, |_, native, cx| {
+        tab.update(cx, |tab, cx| tab.toggle_revision_menu(native, cx));
+    })?;
+    cx.run_until_parked();
+    save(cx, window, &out.join("file-revision-menu.png"))?;
+    window.update(cx, |_, native, cx| {
+        tab.update(cx, |tab, cx| tab.toggle_revision_menu(native, cx));
+        tab.update(cx, |tab, cx| tab.view_recorded(native, cx));
+    })?;
+    wait(cx, window, |window, cx| {
+        window
+            .file_pane()
+            .and_then(|pane| pane.read(cx).active_tab().cloned())
+            .is_some_and(|tab| {
+                tab.read(cx).is_recorded()
+                    && tab.read(cx).text(cx).as_deref() == Some(SAMPLE_SOURCE)
+            })
+    })?;
+    save(cx, window, &out.join("file-revision-recorded.png"))?;
+    window.update(cx, |window, native, cx| {
+        if let Some(pane) = window.file_pane().cloned() {
+            pane.update(cx, |pane, cx| {
+                while let Some(index) = pane.active_index() {
+                    pane.close(index, native, cx);
+                }
+            });
+        }
+    })?;
+    std::fs::write(root.join("src/main.rs"), SAMPLE_SOURCE)?;
+    Ok(())
 }
 
 /// A deleted file that keeps its last contents and shows the refusal of an edit (L160).

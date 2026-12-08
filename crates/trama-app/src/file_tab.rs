@@ -3,7 +3,7 @@
 //!
 //! The bar follows `OpenFile::render_content` of the reference (§6.3 of `m6-reference-panes.md`):
 //! the path ("Go to File"), the symbol at the caret ("Show Symbol Outline"), "Read-only" for a file
-//! the person cannot write, the revision selector with only "Latest" until #205, the search, the
+//! the person cannot write, the revision selector (#205), the search, the
 //! Markdown preview of a Markdown file, the comment mode, off until #208, and "…" with the display
 //! options. A text file shows in Zed's editor, colored by tree-sitter, over the text it shares with
 //! the file's other tabs ([`FileDocument`]), which saves itself and reloads from the disk; a
@@ -166,6 +166,12 @@ pub use vim::{
     next_match,
 };
 
+#[path = "file_tab_revision.rs"]
+mod revision;
+pub use revision::{
+    HISTORICAL_REVISION, RECORDED_VERSION, RevisionEntry, Shown, VIEW_LATEST, revision_menu,
+};
+
 /// What a list item moves by, as the reference's.
 const LIST_INDENT: &str = "  ";
 
@@ -301,12 +307,13 @@ enum Content {
     Text {
         editor: Entity<Editor>,
         buffer: Entity<Buffer>,
-        /// The text shared with the other tabs of the file, and its state on the disk (#202).
-        document: Entity<FileDocument>,
+        /// The text shared with the other tabs of the file, and its state on the disk (#202);
+        /// none in a tab that shows the version a turn recorded (#205), which is not on the disk.
+        document: Option<Entity<FileDocument>>,
         /// Whether the file is Markdown, which renders while the person edits it.
         markdown: bool,
         _events: Subscription,
-        _document: Subscription,
+        _document: Option<Subscription>,
         _vim_edits: Subscription,
     },
     Image(Arc<RenderImage>),
@@ -359,6 +366,8 @@ pub struct FileTab {
     /// Observes resolved keys in the file editor to dismiss Vim's messages.
     _keystrokes: Option<Subscription>,
     image_limit: u64,
+    /// The file's recorded versions (#205), and the one the tab shows.
+    revision: revision::Revision,
 }
 
 impl std::fmt::Debug for FileTab {
@@ -434,6 +443,7 @@ impl FileTab {
             load_task: None,
             _keystrokes: None,
             image_limit: SizeLimits::default().image,
+            revision: revision::Revision::default(),
         }
     }
 
@@ -454,7 +464,11 @@ impl FileTab {
             disk.path.clone_from(&path);
         }
         self.file.path = path;
-        if let Content::Text { document, .. } = &self.content {
+        if let Content::Text {
+            document: Some(document),
+            ..
+        } = &self.content
+        {
             document.update(cx, |document, cx| document.move_to(&self.file.path, cx));
             self.refresh_language(window, cx);
         } else if self.is_loading()
@@ -490,7 +504,11 @@ impl FileTab {
     /// The tab's file was deleted from the Project panel: the tab reads the disk again and shows
     /// the file deleted (L160).
     pub(crate) fn recheck(&self, cx: &mut Context<Self>) {
-        if let Content::Text { document, .. } = &self.content {
+        if let Content::Text {
+            document: Some(document),
+            ..
+        } = &self.content
+        {
             document.update(cx, FileDocument::recheck);
         }
     }
@@ -509,14 +527,17 @@ impl FileTab {
             Content::Loading => Some(OPENING_FILE),
             Content::Message(message) => Some(message),
             Content::TooLarge => Some(FILE_TOO_LARGE),
-            Content::Text { document, .. } => {
+            Content::Text {
+                document: Some(document),
+                ..
+            } => {
                 let document = document.read(cx);
                 document
                     .problem()
                     .filter(|_| !document.deleted())
                     .map(problem_message)
             }
-            Content::Image(_) => None,
+            Content::Text { document: None, .. } | Content::Image(_) => None,
         }
     }
 
@@ -549,7 +570,10 @@ impl FileTab {
 
     pub(crate) const fn document(&self) -> Option<&Entity<FileDocument>> {
         match &self.content {
-            Content::Text { document, .. } => Some(document),
+            Content::Text {
+                document: Some(document),
+                ..
+            } => Some(document),
             _ => None,
         }
     }
@@ -569,7 +593,10 @@ impl FileTab {
     /// without the permission to.
     pub fn read_only(&self, cx: &App) -> bool {
         match &self.content {
-            Content::Text { document, .. } => document.read(cx).read_only(),
+            Content::Text {
+                document: Some(document),
+                ..
+            } => document.read(cx).read_only(),
             _ => false,
         }
     }
@@ -578,7 +605,10 @@ impl FileTab {
     /// shows its last contents (L160).
     pub fn deleted(&self, cx: &App) -> bool {
         match &self.content {
-            Content::Text { document, .. } => document.read(cx).deleted(),
+            Content::Text {
+                document: Some(document),
+                ..
+            } => document.read(cx).deleted(),
             _ => false,
         }
     }
@@ -586,14 +616,21 @@ impl FileTab {
     /// Whether an edit was refused since the file was deleted.
     pub fn edit_refused(&self, cx: &App) -> bool {
         match &self.content {
-            Content::Text { document, .. } => document.read(cx).refused(),
+            Content::Text {
+                document: Some(document),
+                ..
+            } => document.read(cx).refused(),
             _ => false,
         }
     }
 
     /// Hides the error of a refused edit, as "Dismiss Error".
     pub fn dismiss_refusal(&self, cx: &mut App) {
-        if let Content::Text { document, .. } = &self.content {
+        if let Content::Text {
+            document: Some(document),
+            ..
+        } = &self.content
+        {
             document.update(cx, FileDocument::dismiss_refusal);
         }
     }
@@ -602,14 +639,21 @@ impl FileTab {
     /// notice that offers "Restore my edit".
     pub fn overlapped(&self, cx: &App) -> bool {
         match &self.content {
-            Content::Text { document, .. } => document.read(cx).overlapped(),
+            Content::Text {
+                document: Some(document),
+                ..
+            } => document.read(cx).overlapped(),
             _ => false,
         }
     }
 
     /// Hides the notice of the overlap, keeping the disk's lines.
     pub fn dismiss_overlap(&self, cx: &mut App) {
-        if let Content::Text { document, .. } = &self.content {
+        if let Content::Text {
+            document: Some(document),
+            ..
+        } = &self.content
+        {
             document.update(cx, FileDocument::dismiss_overlap);
         }
     }
@@ -817,16 +861,20 @@ impl FileTab {
         Content::Text {
             editor,
             buffer,
-            document,
+            document: Some(document),
             markdown,
             _events: events,
-            _document: observed,
+            _document: Some(observed),
             _vim_edits: vim_edits,
         }
     }
 
     fn refuse_deleted_edit(&self, cx: &mut Context<Self>) -> bool {
-        let Content::Text { document, .. } = &self.content else {
+        let Content::Text {
+            document: Some(document),
+            ..
+        } = &self.content
+        else {
             return false;
         };
         document.update(cx, FileDocument::refuse_edit)
@@ -892,7 +940,7 @@ impl FileTab {
         let Content::Text {
             editor,
             buffer,
-            document,
+            document: Some(document),
             markdown: true,
             ..
         } = &self.content
@@ -955,7 +1003,7 @@ impl FileTab {
         let Content::Text {
             editor,
             buffer,
-            document,
+            document: Some(document),
             markdown: true,
             ..
         } = &self.content
@@ -1715,39 +1763,10 @@ impl FileTab {
                             ),
                         )
                     })
-                    .child(Self::render_revision_selector())
+                    .children(self.render_revision_controls(cx))
                     .when(is_text, |this| this.child(self.render_text_tools(cx)))
                 }
             }))
-    }
-
-    /// "Latest" with its chevron: only the latest version until #205.
-    fn render_revision_selector() -> impl IntoElement {
-        div()
-            .debug_selector(|| "file-revision-selector-trigger".to_owned())
-            .child(
-                PopoverMenu::new("file-revision-selector")
-                    .anchor(gpui::Anchor::TopRight)
-                    .attach(gpui::Anchor::BottomRight)
-                    .menu(|window, cx| {
-                        Some(ContextMenu::build(window, cx, |menu, _, _| {
-                            menu.toggleable_entry(
-                                LATEST,
-                                true,
-                                IconPosition::Start,
-                                None,
-                                |_, _| {},
-                            )
-                        }))
-                    })
-                    .trigger_with_tooltip(
-                        Button::new("file-revision-selector-trigger", LATEST)
-                            .size(ButtonSize::Compact)
-                            .style(ButtonStyle::Outlined)
-                            .end_icon(Icon::new(IconName::ChevronDown).size(IconSize::XSmall)),
-                        Tooltip::text(SELECT_FILE_REVISION),
-                    ),
-            )
     }
 
     fn render_text_tools(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -1852,7 +1871,11 @@ impl FileTab {
 
     /// The error of an edit refused in a deleted file (L160), with "Dismiss Error".
     fn render_refused(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
-        let Content::Text { document, .. } = &self.content else {
+        let Content::Text {
+            document: Some(document),
+            ..
+        } = &self.content
+        else {
             return None;
         };
         if !document.read(cx).refused() {
@@ -1896,7 +1919,11 @@ impl FileTab {
 
     /// The notice of a reload that kept the disk's lines where the person had changed them.
     fn render_overlap(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
-        let Content::Text { document, .. } = &self.content else {
+        let Content::Text {
+            document: Some(document),
+            ..
+        } = &self.content
+        else {
             return None;
         };
         let state = document.read(cx);
@@ -1976,7 +2003,10 @@ impl FileTab {
     }
 
     fn render_content(&self, cx: &Context<Self>) -> AnyElement {
-        if let Content::Text { document, .. } = &self.content
+        if let Content::Text {
+            document: Some(document),
+            ..
+        } = &self.content
             && let Some(problem) = document.read(cx).problem()
             && !document.read(cx).deleted()
         {
@@ -2199,7 +2229,7 @@ impl Render for FileTab {
             }))
             .child(self.render_bar(cx))
             .children(self.render_overlap(cx))
-            .when(matches!(&self.content, Content::Text { document, .. } if document.read(cx).save_failed()), |this| {
+            .when(matches!(&self.content, Content::Text { document: Some(document), .. } if document.read(cx).save_failed()), |this| {
                 this.child(div().px_2().py_1().debug_selector(|| "file-save-failed".to_owned())
                     .child(Label::new(SAVE_FAILED).size(LabelSize::Small).color(Color::Warning)))
             })

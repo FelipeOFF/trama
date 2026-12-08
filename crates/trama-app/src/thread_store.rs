@@ -360,6 +360,9 @@ pub struct ThreadStore {
     host: Arc<Host>,
     thread: ThreadId,
     recorded: Vec<TurnRecord>,
+    /// How many turns of the thread this runtime ended since the store opened, as their end
+    /// recorded the thread's tree (#205).
+    turns_ended: u64,
     /// The comment chains of the recorded transcript, and the ones shown, with the replies of the
     /// live turn as they stream (L87).
     recorded_comment_threads: Arc<[CommentThread]>,
@@ -497,6 +500,7 @@ impl ThreadStore {
             host,
             thread,
             recorded: Vec::new(),
+            turns_ended: 0,
             recorded_comment_threads: Arc::from([]),
             comment_threads: Arc::from([]),
             comment_draft: comment_draft::CommentDraft::new(&host_for_draft, thread),
@@ -580,6 +584,12 @@ impl ThreadStore {
             .rev()
             .find(|record| record.turn.state.is_final())
             .map(|record| record.turn.id)
+    }
+
+    /// How many turns of the thread ended in this runtime since the store opened; a change says
+    /// the thread's tree has a new recorded state (#205).
+    pub(crate) const fn turns_ended(&self) -> u64 {
+        self.turns_ended
     }
 
     /// Whether a turn this store started is running.
@@ -2267,6 +2277,9 @@ impl ThreadStore {
                     continue;
                 };
                 let updated = this.update(cx, |this, cx| {
+                    if matches!(change, Change::Both | Change::All) {
+                        this.turns_ended += 1;
+                    }
                     if matches!(change, Change::Requests | Change::Both | Change::All) {
                         this.reload_requests();
                         cx.notify();
