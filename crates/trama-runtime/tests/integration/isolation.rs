@@ -1764,6 +1764,17 @@ async fn unarchiving_mounts_the_worktree_again_on_the_branch_that_kept_the_work(
     scene.server.reply(done());
     let (thread, _) = scene.run(Prompt::text("mude")).await;
     let copy = scene.copy(thread).await;
+    let recorded = scene
+        .env
+        .runtime
+        .turn_file(thread, copy.join("a.txt"))
+        .await
+        .unwrap()
+        .expect("the isolated Git worktree's turn recorded no version");
+    assert_eq!(
+        recorded.content,
+        Some(trama_runtime::FileContent::Text("dois\n".to_owned()))
+    );
     let before = scene.env.runtime.thread_isolation(thread).await.unwrap();
     let branch = before.unwrap().pieces[0].branch.clone().unwrap();
     scene.env.runtime.archive_thread(thread).await.unwrap();
@@ -1788,6 +1799,13 @@ async fn unarchiving_mounts_the_worktree_again_on_the_branch_that_kept_the_work(
         .unwrap();
     assert!(again.is_live());
     assert_eq!(again.root, copy);
+    let restored = scene
+        .env
+        .runtime
+        .turn_file(thread, copy.join("a.txt"))
+        .await
+        .unwrap();
+    assert_eq!(restored, Some(recorded));
     assert_eq!(again.pieces[0].branch.as_deref(), Some(branch.as_str()));
     assert_eq!(fs::read_to_string(copy.join("a.txt")).unwrap(), "dois\n");
     assert_eq!(

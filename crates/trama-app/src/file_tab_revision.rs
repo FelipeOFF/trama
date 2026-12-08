@@ -35,9 +35,9 @@ pub(super) struct Revision {
     pane: Option<WeakEntity<FilePane>>,
     /// The file as the thread's last turn left it, once read; none while unknown, or when no turn
     /// recorded its checkout.
-    recorded: Option<TurnFile>,
+    recorded: Option<Arc<TurnFile>>,
     /// The recorded version the tab shows; none in a tab of the latest file.
-    shown: Option<Shown>,
+    shown: Option<Arc<TurnFile>>,
     menu: PopoverMenuHandle<ContextMenu>,
     task: Option<Task<()>>,
 }
@@ -128,22 +128,31 @@ impl FileTab {
 
     /// Keeps the recorded version read; whether it changed.
     fn take_recorded(&mut self, recorded: Option<TurnFile>, cx: &mut Context<Self>) -> bool {
-        if self.revision.recorded == recorded {
+        if self.revision.recorded.as_deref() == recorded.as_ref() {
             return false;
         }
-        self.revision.recorded = recorded;
+        self.revision.recorded = recorded.map(Arc::new);
         cx.notify();
         true
     }
 
     /// The file as the thread's last turn left it, once read.
-    pub const fn recorded(&self) -> Option<&TurnFile> {
-        self.revision.recorded.as_ref()
+    pub fn recorded(&self) -> Option<&TurnFile> {
+        self.revision.recorded.as_deref()
     }
 
     /// The recorded version the tab shows; none in a tab of the latest file.
-    pub const fn shown_revision(&self) -> Option<Shown> {
-        self.revision.shown
+    pub fn shown_revision(&self) -> Option<Shown> {
+        let shown = self.revision.shown.as_ref()?;
+        Some(Shown {
+            state: shown.state,
+            turn: shown.turn,
+            recorded_at: shown.recorded_at,
+        })
+    }
+
+    pub(crate) fn shown_file(&self) -> Option<Arc<TurnFile>> {
+        self.revision.shown.clone()
     }
 
     /// Whether the tab shows a recorded version of the file, read only.
@@ -154,18 +163,14 @@ impl FileTab {
     /// A tab of the file as a turn recorded it, read only.
     pub(crate) fn recorded_tab(
         file: FileRef,
-        recorded: &TurnFile,
+        recorded: Arc<TurnFile>,
         options: DisplayOptions,
         window: &Window,
         cx: &Context<Self>,
     ) -> Self {
         let mut tab = Self::empty(file, options, cx);
-        tab.revision.shown = Some(Shown {
-            state: recorded.state,
-            turn: recorded.turn,
-            recorded_at: recorded.recorded_at,
-        });
-        tab.revision.recorded = Some(recorded.clone());
+        tab.revision.shown = Some(Arc::clone(&recorded));
+        tab.revision.recorded = Some(Arc::clone(&recorded));
         match &recorded.content {
             Some(FileContent::Text(text)) => tab.show_recorded(text.clone(), window, cx),
             Some(_) => tab.content = Content::Message(FILE_IS_BINARY.into()),
@@ -256,6 +261,7 @@ impl FileTab {
         let shows_recorded = recorded.is_some_and(|recorded| {
             self.revision
                 .shown
+                .as_ref()
                 .is_some_and(|shown| shown.state == recorded.state)
         });
         let mut entries = vec![(
@@ -293,7 +299,7 @@ impl FileTab {
     fn recorded_version(&self) -> Option<&TurnFile> {
         self.revision
             .recorded
-            .as_ref()
+            .as_deref()
             .filter(|recorded| recorded.content.is_some())
     }
 
@@ -323,7 +329,7 @@ impl FileTab {
     /// The age and the revision button, or nothing in a tab of the latest file the last turn did
     /// not record.
     pub(super) fn render_revision_controls(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let shown = self.revision.shown;
+        let shown = self.shown_revision();
         if shown.is_none() && self.recorded_version().is_none() {
             return None;
         }

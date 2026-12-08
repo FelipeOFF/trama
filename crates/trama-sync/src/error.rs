@@ -5,6 +5,9 @@ use trama_core::FileId;
 /// Erros da árvore e da leitura do disco.
 #[derive(Debug, thiserror::Error)]
 pub enum SyncError {
+    /// A snapshot would persist content protected by the active redaction rules.
+    #[error("A versão do turno contém um segredo protegido e não pôde ser gravada.")]
+    ProtectedContent,
     /// O disco não pôde ser lido; nada foi importado.
     #[error("não foi possível ler {path}: {reason}")]
     Disk {

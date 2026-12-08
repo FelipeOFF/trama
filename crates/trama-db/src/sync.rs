@@ -1,14 +1,17 @@
 //! O sync do checkout: traz o disco para a linha do tempo montada, escreve no disco o que mudou
 //! nela e guarda o índice da montagem.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, ToSql, Transaction};
-use trama_core::{Availability, CheckoutId, FileId, Timeline, Timestamp, TreeId};
+use trama_core::{
+    Availability, CheckoutId, FileId, Redactions, Timeline, Timestamp, TreeId, TurnId,
+};
 use trama_sync::{
-    CommitInfo, ContentHash, Edit, File, Heads, IndexEntry, PostponeReason, Postponed,
-    Tree as Document,
+    CommitInfo, Content, ContentHash, Edit, File, Heads, Import, IndexEntry, PostponeReason,
+    Postponed, SyncError, Tree as Document,
 };
 
 use crate::stored::{non_negative, parse, saturated};
@@ -77,17 +80,13 @@ pub fn checkout_root(conn: &Connection, checkout: CheckoutId) -> Result<PathBuf,
     })
 }
 
-/// A árvore da linha do tempo montada no checkout; no primeiro sync, uma árvore nova, com a
-/// linha do tempo principal montada nele.
-fn mounted_tree(
+/// Cria e monta a linha do tempo principal no primeiro sync do checkout.
+fn create_mount(
     tx: &Transaction<'_>,
     checkout: CheckoutId,
     actor: [u8; 16],
     now: Timestamp,
 ) -> Result<(Document, Timeline), DbError> {
-    if let Some(timeline) = trees::mounted(tx, checkout)? {
-        return Ok((trees::load(tx, timeline.tree_id, actor)?, timeline));
-    }
     let info = CommitInfo {
         message: "create tree",
         time: now,
@@ -302,10 +301,53 @@ pub fn import(
     timeline: &Timeline,
     now: Timestamp,
 ) -> Result<Vec<CheckoutId>, DbError> {
+    let pending = read_import(tx, checkout, None)?;
+    persist_import(
+        tx,
+        tree,
+        checkout,
+        timeline,
+        now,
+        pending.index,
+        pending.import,
+    )?;
+    Ok(pending.inner)
+}
+
+struct DiskImport {
+    index: Vec<IndexEntry>,
+    import: Import,
+    inner: Vec<CheckoutId>,
+}
+
+fn read_import(
+    tx: &Transaction<'_>,
+    checkout: CheckoutId,
+    redactions: Option<&Redactions>,
+) -> Result<DiskImport, DbError> {
     let root = checkout_root(tx, checkout)?;
     let index = read_index(tx, checkout)?;
     let excluded = excluded(tx, checkout, &root)?;
     let import = trama_sync::import(&root, &excluded.paths, &index)?;
+    if let Some(redactions) = redactions {
+        reject_protected_content(&import, redactions)?;
+    }
+    Ok(DiskImport {
+        index,
+        import,
+        inner: excluded.inner,
+    })
+}
+
+fn persist_import(
+    tx: &Transaction<'_>,
+    tree: &mut Document,
+    checkout: CheckoutId,
+    timeline: &Timeline,
+    now: Timestamp,
+    index: Vec<IndexEntry>,
+    import: Import,
+) -> Result<(), DbError> {
     let info = CommitInfo {
         message: "import from disk",
         time: now,
@@ -333,7 +375,30 @@ pub fn import(
             .filter(|heads| **heads != disk_after)
             .cloned()
     })?;
-    Ok(excluded.inner)
+    Ok(())
+}
+
+/// The tree is also materialized back to disk. Reject the import before storing bytes that
+/// the redactor would replace.
+fn reject_protected_content(import: &Import, redactions: &Redactions) -> Result<(), SyncError> {
+    let protected = |text: &str| matches!(redactions.text(text), Cow::Owned(_));
+    let contents = import.edits.iter().filter_map(|edit| match edit {
+        Edit::Create { content, .. } | Edit::Write { content, .. } => match content {
+            Content::Text(text) | Content::Link(text) => Some(text),
+            Content::Binary(_) => None,
+        },
+        _ => None,
+    });
+    if import.upserted.iter().any(|entry| protected(&entry.path))
+        || contents.into_iter().any(|text| protected(text))
+        || import
+            .blobs
+            .iter()
+            .any(|blob| protected(&String::from_utf8_lossy(&blob.bytes)))
+    {
+        return Err(SyncError::ProtectedContent);
+    }
+    Ok(())
 }
 
 /// Escreve no disco do checkout o que mudou nos `files` da linha do tempo montada nele, nos heads
@@ -539,21 +604,18 @@ impl Db {
     /// indisponível, ou cujo disco não pôde ser lido, fica de fora com
     /// [`SyncWarning::RepositorySkipped`], sem parar os outros.
     pub fn sync_checkout(&mut self, checkout: CheckoutId) -> Result<Synced, DbError> {
-        Ok(self.sync_inner(checkout)?.0)
+        self.sync_inner(checkout, None)
     }
 
-    /// As [`Db::sync_checkout`], with the checkouts it synced: the one asked for first, then the
-    /// repositories inside it that did not fall out.
     pub(crate) fn sync_inner(
         &mut self,
         checkout: CheckoutId,
-    ) -> Result<(Synced, Vec<CheckoutId>), DbError> {
-        let (mut synced, inner) = self.sync_alone(checkout)?;
-        let mut checkouts = vec![checkout];
+        turn: Option<TurnId>,
+    ) -> Result<Synced, DbError> {
+        let (mut synced, inner) = self.sync_alone(checkout, turn)?;
         for repository in inner {
-            match self.sync_alone(repository) {
+            match self.sync_alone(repository, turn) {
                 Ok((repository_synced, _)) => {
-                    checkouts.push(repository);
                     let warnings = repository_synced.warnings.into_iter();
                     synced
                         .warnings
@@ -568,30 +630,35 @@ impl Db {
                 Err(error) => return Err(error),
             }
         }
-        Ok((synced, checkouts))
+        Ok(synced)
     }
 
     /// Como [`Db::sync_checkout`], sem o sync dos checkouts que ficam dentro dele, como os
     /// worktrees de um checkout isolado, que guardam as edições no git.
     pub fn sync_only(&mut self, checkout: CheckoutId) -> Result<Synced, DbError> {
-        Ok(self.sync_alone(checkout)?.0)
+        Ok(self.sync_alone(checkout, None)?.0)
     }
 
     /// O sync de um checkout só, numa transação; devolve também os checkouts do mesmo workspace
     /// que ficam dentro dele.
-    fn sync_alone(&mut self, checkout: CheckoutId) -> Result<(Synced, Vec<CheckoutId>), DbError> {
+    pub(crate) fn sync_alone(
+        &mut self,
+        checkout: CheckoutId,
+        turn: Option<TurnId>,
+    ) -> Result<(Synced, Vec<CheckoutId>), DbError> {
+        let redactions = turn.map(|_| self.redactions.clone());
         self.write(|tx, clock| {
             let now = clock.now();
-            ensure_available(tx, checkout)?;
-            let (mut tree, timeline) = mounted_tree(tx, checkout, trees::actor(tx)?, now)?;
-            let inner = import(tx, &mut tree, checkout, &timeline, now)?;
+            let ImportedMount {
+                timeline,
+                tree,
+                inner,
+            } = import_mount(tx, checkout, now, redactions.as_ref())?;
             let heads = trees::heads(tx, timeline.id)?;
-            // O disco já reflete a linha do tempo, a não ser depois de um merge ou de uma escrita
-            // que pulou arquivos.
-            let behind = trees::disk_heads(tx, checkout)? != heads
-                || !read_behind(tx, checkout)?.is_empty()
-                || trees::unwritten(tx, checkout)?;
-            let files = behind.then(|| tree.files(&heads)).transpose()?;
+            if let Some(turn) = turn {
+                crate::turn_versions::record(tx, turn, checkout, timeline.id, &heads, now)?;
+            }
+            let files = pending_export(tx, checkout, timeline.tree_id, &heads, tree)?;
             let warnings = write_disk(tx, checkout, timeline.tree_id, &heads, files.as_deref())?;
             let synced = Synced {
                 timeline: trees::timeline(tx, timeline.id)?,
@@ -599,6 +666,78 @@ impl Db {
             };
             Ok((synced, inner))
         })
+    }
+}
+
+struct ImportedMount {
+    timeline: Timeline,
+    tree: Option<Document>,
+    inner: Vec<CheckoutId>,
+}
+
+fn import_mount(
+    tx: &Transaction<'_>,
+    checkout: CheckoutId,
+    now: Timestamp,
+    redactions: Option<&Redactions>,
+) -> Result<ImportedMount, DbError> {
+    ensure_available(tx, checkout)?;
+    let (mut tree, timeline) = if let Some(timeline) = trees::mounted(tx, checkout)? {
+        (None, timeline)
+    } else {
+        let (tree, timeline) = create_mount(tx, checkout, trees::actor(tx)?, now)?;
+        (Some(tree), timeline)
+    };
+    let pending = read_import(tx, checkout, redactions)?;
+    if pending.import.edits.is_empty() {
+        write_index(tx, checkout, &pending.import.upserted, &[])?;
+    } else {
+        let mut document = load_document(tx, timeline.tree_id, tree)?;
+        persist_import(
+            tx,
+            &mut document,
+            checkout,
+            &timeline,
+            now,
+            pending.index,
+            pending.import,
+        )?;
+        tree = Some(document);
+    }
+    Ok(ImportedMount {
+        timeline,
+        tree,
+        inner: pending.inner,
+    })
+}
+
+/// O disco já reflete a linha do tempo, a não ser depois de um merge ou de uma escrita
+/// que pulou arquivos.
+fn pending_export(
+    tx: &Transaction<'_>,
+    checkout: CheckoutId,
+    tree: TreeId,
+    heads: &Heads,
+    document: Option<Document>,
+) -> Result<Option<Vec<File>>, DbError> {
+    if trees::disk_heads(tx, checkout)? != *heads
+        || !read_behind(tx, checkout)?.is_empty()
+        || trees::unwritten(tx, checkout)?
+    {
+        Ok(Some(load_document(tx, tree, document)?.files(heads)?))
+    } else {
+        Ok(None)
+    }
+}
+
+fn load_document(
+    tx: &Transaction<'_>,
+    tree: TreeId,
+    document: Option<Document>,
+) -> Result<Document, DbError> {
+    match document {
+        Some(document) => Ok(document),
+        None => trees::load(tx, tree, trees::actor(tx)?),
     }
 }
 

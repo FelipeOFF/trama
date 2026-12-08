@@ -501,8 +501,12 @@ impl Db {
     }
 
     /// A raiz do checkout registrado, de qualquer workspace, mais próximo que contém `dir` ou é
-    /// ele, pelo caminho canônico.
-    pub fn enclosing_checkout(&self, dir: &Path) -> Result<Option<PathBuf>, DbError> {
+    /// ele, pelo caminho canônico. Uma remontagem pode reutilizar a raiz exata que foi arquivada.
+    pub fn enclosing_checkout(
+        &self,
+        dir: &Path,
+        remount: Option<&Path>,
+    ) -> Result<Option<PathBuf>, DbError> {
         let (dir, _) = crate::workspaces::target_path(dir)?;
         self.read(|tx| {
             let mut statement = tx.prepare("SELECT root_path FROM checkouts")?;
@@ -513,6 +517,7 @@ impl Db {
                 .into_iter()
                 .map(PathBuf::from)
                 .filter(|root| dir.starts_with(root))
+                .filter(|root| *root != dir || remount != Some(root.as_path()))
                 .max_by_key(|root| root.components().count()))
         })
     }

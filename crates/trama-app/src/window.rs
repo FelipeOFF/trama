@@ -87,7 +87,7 @@ struct OpenThread {
     view: Entity<ThreadView>,
     read: ReadTranscript,
     /// The turns ended that the file pane already followed (#205).
-    turns_ended: u64,
+    turns_ended: Option<u64>,
     _observer: Subscription,
     _file_opened: Subscription,
 }
@@ -747,10 +747,10 @@ impl TramaWindow {
     /// recorded of each tab's file (#205).
     fn follow_turns_ended(&mut self, thread: ThreadId, turns_ended: u64, cx: &mut Context<Self>) {
         let Some(open) = &mut self.thread else { return };
-        if open.turns_ended == turns_ended {
+        if open.turns_ended == Some(turns_ended) {
             return;
         }
-        open.turns_ended = turns_ended;
+        open.turns_ended = Some(turns_ended);
         if let Some((pane, _)) = self.file_panes.get(&thread) {
             pane.update(cx, |pane, cx| pane.refresh_recorded(cx));
         }
@@ -1085,12 +1085,11 @@ impl TramaWindow {
             this.open_transcript_file(event, window, cx);
         });
         self.thread_drag = None;
-        let turns_ended = store.read(cx).turns_ended();
         self.thread = Some(OpenThread {
             row,
             view,
             read: ReadTranscript::Loading,
-            turns_ended,
+            turns_ended: None,
             _observer: observer,
             _file_opened: file_opened,
         });

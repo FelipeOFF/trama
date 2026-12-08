@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::path::Path;
 use std::time::Duration;
 
@@ -15,7 +16,8 @@ pub struct Db {
     pub(crate) conn: Connection,
     clock: Box<dyn Clock>,
     /// Os segredos que o conteúdo gravado não pode trazer.
-    redactions: Redactions,
+    pub(crate) redactions: Redactions,
+    pub(crate) turn_version_files: RefCell<Option<crate::turn_versions::VersionFiles>>,
 }
 
 /// Identidade e versão do banco local.
@@ -53,6 +55,7 @@ impl Db {
             conn,
             clock: Box::new(clock),
             redactions: Redactions::new(),
+            turn_version_files: RefCell::default(),
         };
         db.write(|tx, clock| {
             tx.execute(

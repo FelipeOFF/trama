@@ -7,7 +7,7 @@
 -- new epoch no longer has.
 
 CREATE TABLE IF NOT EXISTS tree_versions (
-    id          INTEGER PRIMARY KEY,
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
     timeline_id BLOB    NOT NULL REFERENCES timelines (id) ON DELETE CASCADE,
     heads       BLOB    NOT NULL,
     created_at  INTEGER NOT NULL,
@@ -24,3 +24,4 @@ CREATE TABLE IF NOT EXISTS turn_versions (
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS turn_versions_by_version ON turn_versions (version_id);
+CREATE INDEX IF NOT EXISTS turn_versions_by_checkout ON turn_versions (checkout_id);

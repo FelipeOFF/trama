@@ -13,6 +13,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use gpui::{
     Action as _, App, Context, DragMoveEvent, Entity, EventEmitter, FocusHandle, Focusable,
@@ -465,14 +466,24 @@ impl FilePane {
             self.activate_tab(leaf, index, Some(window), cx);
             return;
         }
+        let tab = self.new_recorded_tab(file, Arc::new(recorded.clone()), window, cx);
+        self.push(leaf, tab, Some(window), cx);
+    }
+
+    fn new_recorded_tab(
+        &self,
+        file: FileRef,
+        recorded: Arc<TurnFile>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<FileTab> {
         let options = DisplayOptions::load(&self.settings);
         let (pane, files) = (cx.entity().downgrade(), self.turn_files.clone());
-        let tab = cx.new(|cx| {
+        cx.new(|cx| {
             let mut tab = FileTab::recorded_tab(file, recorded, options, window, cx);
             tab.connect(pane, files, cx);
             tab
-        });
-        self.push(leaf, tab, Some(window), cx);
+        })
     }
 
     /// Reads again what the last turn recorded of each tab's file, as after a turn ended.
@@ -759,14 +770,17 @@ impl FilePane {
         else {
             return;
         };
-        let (file, row) = {
+        let (file, row, shown) = {
             let tab = tab.read(cx);
             // A Markdown file in its preview opens in its preview, without a row to go to.
             let row = (!tab.shows_preview()).then(|| tab.caret_row(cx)).flatten();
-            (tab.file().clone(), row)
+            (tab.file().clone(), row, tab.shown_file())
         };
         let new = self.add_leaf(leaf, direction, cx);
-        let tab = self.new_tab(file, row, window, cx);
+        let tab = match shown {
+            Some(shown) => self.new_recorded_tab(file, shown, window, cx),
+            None => self.new_tab(file, row, window, cx),
+        };
         self.push(new, tab, Some(window), cx);
     }
 

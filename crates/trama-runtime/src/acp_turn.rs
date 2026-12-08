@@ -342,11 +342,11 @@ impl AcpTurn {
                 final_state(end.outcome)
             };
             self.record_machine().await?;
+            self.sync(checkout).await;
             // A resposta gravada é a que o turno mostrou, já redigida, e não a crua do agente.
             self.reply.close(self.reply.content().to_vec(), state).await
         }
         .await;
-        self.sync(checkout).await;
         // O que mudou no disco durante o turno é do agente (#128).
         crate::external_edits::acp_closed(&self.inner, &self.turn).await;
         Ok(TurnOutcome { turn: closed? })

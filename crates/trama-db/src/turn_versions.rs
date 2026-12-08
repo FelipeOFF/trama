@@ -5,6 +5,7 @@
 //! A state is kept once per timeline: a turn that left the tree as it was points to the state an
 //! earlier turn recorded.
 
+use std::fmt;
 use std::path::{Path, PathBuf};
 
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -40,43 +41,36 @@ pub struct TurnFile {
     pub content: Option<FileContent>,
 }
 
+/// The last tree state read on this connection. Its heads identify immutable contents.
+pub struct VersionFiles {
+    tree: TreeId,
+    heads: Heads,
+    files: Vec<trama_sync::File>,
+}
+
+impl fmt::Debug for VersionFiles {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VersionFiles")
+            .field("tree", &self.tree)
+            .field("files", &self.files.len())
+            .finish_non_exhaustive()
+    }
+}
+
 impl Db {
     /// Syncs the checkout, as [`Db::sync_checkout`], and records for the turn the state of the
     /// timeline mounted in it and in each repository inside it that synced.
     pub fn sync_turn(&mut self, turn: TurnId, checkout: CheckoutId) -> Result<Synced, DbError> {
-        let (synced, checkouts) = self.sync_inner(checkout)?;
-        self.record_turn_versions(turn, &checkouts)?;
-        Ok(synced)
+        self.sync_inner(checkout, Some(turn))
     }
 
-    /// Records for the turn the state of the timeline mounted in each checkout, as it is now; a
-    /// checkout without a mounted timeline is left out. A second record of the same checkout for
-    /// the turn replaces the first.
-    pub fn record_turn_versions(
+    /// Records only the checkout named by the caller, without syncing neighboring checkouts.
+    pub fn sync_turn_only(
         &mut self,
         turn: TurnId,
-        checkouts: &[CheckoutId],
-    ) -> Result<(), DbError> {
-        self.write(|tx, clock| {
-            load_turn(tx, turn)?;
-            let now = clock.now();
-            for &checkout in checkouts {
-                let Some(timeline) = trees::mounted(tx, checkout)? else {
-                    continue;
-                };
-                let heads = trees::heads(tx, timeline.id)?;
-                let state = state_of(tx, timeline.id, &heads, now)?;
-                tx.execute(
-                    "INSERT INTO turn_versions (turn_id, checkout_id, version_id, recorded_at)
-                     VALUES (?1, ?2, ?3, ?4)
-                     ON CONFLICT (turn_id, checkout_id) DO UPDATE SET
-                         version_id = excluded.version_id,
-                         recorded_at = excluded.recorded_at",
-                    params![turn.as_bytes(), checkout.as_bytes(), state, now.as_millis()],
-                )?;
-            }
-            Ok(())
-        })
+        checkout: CheckoutId,
+    ) -> Result<Synced, DbError> {
+        Ok(self.sync_alone(checkout, Some(turn))?.0)
     }
 
     /// The states the turn recorded, one for each checkout, in the order they were recorded.
@@ -126,15 +120,7 @@ impl Db {
             let Some(last) = last_version(tx, thread, checkout)? else {
                 return Ok(None);
             };
-            let tree = trees::load(tx, last.tree, trees::actor(tx)?)?;
-            let files = tree.files(&last.heads)?;
-            let file = files
-                .into_iter()
-                .filter(|file| Path::new(&file.path) == relative)
-                .collect();
-            let content = trees::timeline_files(tx, last.tree, file)?
-                .pop()
-                .map(|file| file.content);
+            let content = self.version_file(tx, &last, &relative)?;
             Ok(Some(TurnFile {
                 turn: last.turn,
                 state: last.state,
@@ -143,6 +129,57 @@ impl Db {
             }))
         })
     }
+
+    fn version_file(
+        &self,
+        tx: &Transaction<'_>,
+        last: &LastVersion,
+        path: &Path,
+    ) -> Result<Option<FileContent>, DbError> {
+        let mut cache = self.turn_version_files.borrow_mut();
+        if !cache
+            .as_ref()
+            .is_some_and(|version| version.tree == last.tree && version.heads == last.heads)
+        {
+            let tree = trees::load(tx, last.tree, trees::actor(tx)?)?;
+            *cache = Some(VersionFiles {
+                tree: last.tree,
+                heads: last.heads.clone(),
+                files: tree.files(&last.heads)?,
+            });
+        }
+        let file = cache
+            .iter()
+            .flat_map(|version| &version.files)
+            .find(|file| Path::new(&file.path) == path)
+            .cloned();
+        Ok(
+            trees::timeline_files(tx, last.tree, file.into_iter().collect())?
+                .pop()
+                .map(|file| file.content),
+        )
+    }
+}
+
+pub fn record(
+    tx: &Transaction<'_>,
+    turn: TurnId,
+    checkout: CheckoutId,
+    timeline: TimelineId,
+    heads: &Heads,
+    now: Timestamp,
+) -> Result<(), DbError> {
+    load_turn(tx, turn)?;
+    let state = state_of(tx, timeline, heads, now)?;
+    tx.execute(
+        "INSERT INTO turn_versions (turn_id, checkout_id, version_id, recorded_at)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (turn_id, checkout_id) DO UPDATE SET
+             version_id = excluded.version_id,
+             recorded_at = excluded.recorded_at",
+        params![turn.as_bytes(), checkout.as_bytes(), state, now.as_millis()],
+    )?;
+    Ok(())
 }
 
 /// The id of the timeline's state with the heads, kept on first use.

@@ -127,18 +127,8 @@ pub async fn run(
         Ok(outcome)
     })
     .await?;
-    notify_synced(
-        &events,
-        crate::isolation::sync_copies(&inner, turn.thread_id).await,
-    );
     transcript::sync(&inner, turn.thread_id).await;
     if closed_here {
-        match crate::turn_versions::sync_provider_turn(&inner, &outcome.turn).await {
-            Ok(warnings) => notify_synced(&events, warnings),
-            Err(error) => {
-                tracing::warn!(%error, "the thread's checkout did not sync at the end of the turn");
-            }
-        }
         turn_end::closed(&inner, &outcome.turn, events, &cancel).await;
     }
     Ok(outcome)
@@ -160,7 +150,7 @@ async fn rounds(
         Ok(model) => model,
         Err(failure) => {
             let state = round::final_state(Outcome::Failed(failure));
-            return close(&inner, &turn, None, state, None, None).await;
+            return close(&inner, &turn, None, state, None, None, &events).await;
         }
     };
     let begun = TurnStart {
@@ -779,7 +769,16 @@ async fn closing(
         .profile()
         .is_some()
         .then_some(&context.cancel);
-    close(&context.inner, &context.turn, reply, state, usage, stop).await
+    close(
+        &context.inner,
+        &context.turn,
+        reply,
+        state,
+        usage,
+        stop,
+        &context.events,
+    )
+    .await
 }
 
 /// Fecha o turno: a resposta final, o estado e o uso de todas as rodadas numa transação só. With
@@ -791,7 +790,9 @@ async fn close(
     state: TurnState,
     usage: Option<TokenUsage>,
     stop: Option<&CancellationToken>,
+    events: &mpsc::UnboundedSender<TurnEvent>,
 ) -> Result<TurnOutcome, RuntimeError> {
+    crate::turn_versions::sync_provider_turn(inner, turn, events).await;
     let id = turn.id;
     let stop = stop.cloned();
     let closed = inner

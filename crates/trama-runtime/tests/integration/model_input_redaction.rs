@@ -202,9 +202,6 @@ async fn the_value_is_nowhere_in_the_database_the_log_the_requests_or_the_hooks(
         format!("token={VALUE}\noutro={token}\n"),
     )
     .unwrap();
-    // The end of the turn syncs the checkout to its tree (#205), which keeps the files' contents
-    // as they are: the file with the value stays out of it, as a file ignored by git.
-    fs::write(env.project().join(".gitignore"), "token.txt\n").unwrap();
     let hooks = tempfile::tempdir().unwrap();
     let record = |file: &str| json!({ "type": "command", "command": format!("cat >> '{}'", hooks.path().join(file).display()) });
     settings(
@@ -266,6 +263,10 @@ async fn the_value_is_nowhere_in_the_database_the_log_the_requests_or_the_hooks(
     assert_eq!(files_holding(hooks.path()), Vec::<String>::new());
     let post = fs::read_to_string(hooks.path().join("post.jsonl")).unwrap();
     assert!(post.contains(MARKER), "{post}");
+    assert_eq!(
+        fs::read_to_string(env.project().join("token.txt")).unwrap(),
+        format!("token={VALUE}\noutro={token}\n"),
+    );
     drop(env.runtime.close().await);
     assert_eq!(files_holding(&env.instance()), Vec::<String>::new());
     let logged = logs.text();

@@ -11,7 +11,7 @@ use std::fs;
 use std::path::Path;
 
 use common::{Env, model, text};
-use trama_core::{StopReason, Thread, Turn, TurnState};
+use trama_core::{StopReason, Thread, Turn, TurnId, TurnState};
 use trama_db::{FileContent, TurnFile};
 
 fn write(root: &Path, relative: &str, body: &str) {
@@ -68,6 +68,19 @@ fn the_file_shows_as_the_last_turn_of_the_thread_left_it() {
     let file = env.db.turn_file(thread.id, &root.join("notes.md")).unwrap();
     assert_eq!(file.as_ref().map(|file| file.turn), Some(turn.id));
     assert_eq!(text_of(file).as_deref(), Some("first\n"));
+}
+
+#[test]
+fn a_missing_turn_does_not_commit_a_checkout_sync() {
+    let mut env = common::env();
+    let checkout = env.opened.checkout.id;
+    let root = env.opened.checkout.root.clone();
+    let initial = env.db.sync_checkout(checkout).unwrap();
+    let before = env.db.timeline_files(initial.timeline.id).unwrap();
+    write(&root, "notes.md", "no turn\n");
+
+    assert!(env.db.sync_turn(TurnId::new(), checkout).is_err());
+    assert_eq!(env.db.timeline_files(initial.timeline.id).unwrap(), before);
 }
 
 #[test]
@@ -171,6 +184,25 @@ fn compacting_the_tree_keeps_only_the_state_it_still_has() {
         env.db.turn_versions(third.id).unwrap()[0].state,
         env.db.turn_versions(second.id).unwrap()[0].state
     );
+}
+
+#[test]
+fn a_new_recorded_state_cannot_reuse_the_id_of_one_removed_by_compaction() {
+    let mut env = common::env();
+    let checkout = env.opened.checkout.id;
+    let root = env.opened.checkout.root.clone();
+    let (thread, first) = env.streaming();
+    write(&root, "notes.md", "first\n");
+    let synced = env.db.sync_turn(first.id, checkout).unwrap();
+    let previous = env.db.turn_versions(first.id).unwrap()[0].state;
+    write(&root, "notes.md", "different\n");
+    env.db.sync_checkout(checkout).unwrap();
+    env.db.compact_tree(synced.timeline.tree_id).unwrap();
+    assert!(env.db.turn_versions(first.id).unwrap().is_empty());
+
+    let second = next_turn(&mut env, &thread, &first);
+    env.db.sync_turn(second.id, checkout).unwrap();
+    assert_ne!(env.db.turn_versions(second.id).unwrap()[0].state, previous);
 }
 
 #[test]

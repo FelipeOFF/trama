@@ -14,7 +14,7 @@ use trama_app::file_tab::{
     FileRef, FileTab, HISTORICAL_REVISION, LATEST, RECORDED_VERSION, RevisionEntry, revision_menu,
 };
 use trama_app::time_label::{revision_age, revision_time};
-use trama_app::{ToggleProjectPanel, TramaWindow};
+use trama_app::{SplitPaneRight, ToggleProjectPanel, TramaWindow};
 use trama_core::{ThreadId, Timestamp};
 
 use crate::common::{Env, answer, open_thread, shows, until};
@@ -210,6 +210,61 @@ fn after_a_new_turn_the_open_recorded_version_is_a_historical_revision(cx: &mut 
     until(cx, |cx| tabs(&window, cx).len() == 3);
     let second = active(&window, cx).unwrap();
     until(cx, |cx| text(&second, cx).as_deref() == Some("second\n"));
+}
+
+#[gpui::test]
+fn returning_to_a_thread_updates_the_versions_in_its_open_tabs(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let other = env.without_project();
+    write(&env.project(), "notes.txt", "first\n");
+    let (window, thread, cx) = open_after_a_turn(&env, cx);
+    open_in_tree(&window, cx, "notes.txt");
+    let latest = active(&window, cx).unwrap();
+    until(cx, |cx| {
+        latest.read_with(cx, |tab, _| tab.recorded().is_some())
+    });
+    let first = latest.read_with(cx, |tab, _| tab.recorded().unwrap().state);
+
+    open_thread(&window, other, cx);
+    fs::write(env.project().join("notes.txt"), "second\n").unwrap();
+    env.server.reply(answer("Again."));
+    env.prompt(thread, "Look again");
+    open_thread(&window, thread, cx);
+
+    until(cx, |cx| {
+        latest.read_with(cx, |tab, _| {
+            tab.recorded().is_some_and(|file| file.state != first)
+        })
+    });
+}
+
+#[gpui::test]
+fn splitting_a_recorded_tab_opens_the_same_read_only_revision(cx: &mut TestAppContext) {
+    let env = Env::new();
+    write(&env.project(), "notes.txt", "from the turn\n");
+    let (window, _, cx) = open_after_a_turn(&env, cx);
+    fs::write(env.project().join("notes.txt"), "edited later\n").unwrap();
+    open_in_tree(&window, cx, "notes.txt");
+    let latest = active(&window, cx).unwrap();
+    until(cx, |cx| {
+        latest.read_with(cx, |tab, _| tab.recorded().is_some())
+    });
+    choose_revision(&latest, 0, cx);
+    until(cx, |cx| tabs(&window, cx).len() == 2);
+    let recorded = active(&window, cx).unwrap();
+    let shown = recorded.read_with(cx, |tab, _| tab.shown_revision().unwrap());
+
+    cx.dispatch_action(SplitPaneRight);
+
+    until(cx, |cx| active(&window, cx).as_ref() != Some(&recorded));
+    let split = active(&window, cx).unwrap();
+    assert_eq!(
+        split.read_with(cx, |tab, _| tab.shown_revision()),
+        Some(shown)
+    );
+    until(cx, |cx| {
+        text(&split, cx).as_deref() == Some("from the turn\n")
+    });
 }
 
 #[test]

@@ -449,7 +449,7 @@ fn plan(
     );
     let is_root = workspace_root.as_deref() == Some(checkout.root.as_path());
     if scope.folders().is_virtual() {
-        return checked(db, virtual_plan(&scope, own, slug));
+        return checked(db, thread, virtual_plan(&scope, own, slug));
     }
     let inner_repositories: Vec<(PathBuf, PathBuf)> = scope
         .repositories
@@ -511,7 +511,7 @@ fn plan(
         slug,
         reserved,
     };
-    let verdict = checked(db, plan.clone())?;
+    let verdict = checked(db, thread, plan.clone())?;
     if verdict.is_err() {
         plan.release();
     }
@@ -606,17 +606,22 @@ struct Located {
 
 /// A cópia, se a pasta dela não cai dentro de outro checkout cadastrado (K10), menos a pasta
 /// oculta do próprio workspace.
-fn checked(db: &Db, plan: Plan) -> Result<Result<Plan, String>, DbError> {
+fn checked(db: &Db, thread: ThreadId, plan: Plan) -> Result<Result<Plan, String>, DbError> {
     let inside_managed = plan
         .managed
         .as_ref()
         .is_some_and(|managed| plan.base.starts_with(managed));
-    if !inside_managed && let Some(root) = db.enclosing_checkout(&plan.base)? {
-        return Ok(Err(format!(
-            "a pasta {} cairia dentro do checkout em {}",
-            plan.base.display(),
-            root.display()
-        )));
+    if !inside_managed {
+        // A Git tree kept for recorded versions can still own this checkout after archive.
+        let archived = db.isolation(thread)?.filter(|copy| !copy.is_live());
+        let remount = archived.as_ref().map(|copy| copy.root.as_path());
+        if let Some(root) = db.enclosing_checkout(&plan.base, remount)? {
+            return Ok(Err(format!(
+                "a pasta {} cairia dentro do checkout em {}",
+                plan.base.display(),
+                root.display()
+            )));
+        }
     }
     Ok(Ok(plan))
 }

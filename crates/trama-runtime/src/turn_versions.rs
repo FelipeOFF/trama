@@ -2,38 +2,72 @@
 //! thread's checkout, as the end of an ACP agent's turn already did, and both record the state of
 //! the tree for the turn, so the file pane can show a file as the thread's last turn left it.
 
-use trama_core::{CheckoutId, Turn};
-use trama_db::{IsolationKind, SyncWarning};
+use tokio::sync::mpsc::UnboundedSender;
+use trama_core::Turn;
+use trama_db::SyncWarning;
 
-use crate::RuntimeError;
 use crate::runtime::Inner;
+use crate::{RuntimeError, TurnEvent};
 
-/// Brings what the turn wrote in the thread's checkout to its timeline and records for the turn
-/// the state of its tree. A thread working in an isolated copy records instead the state of each
-/// piece of the copy without git, which [`crate::isolation::sync_copies`] synced; the pieces with
-/// git keep the work in their branch, and the copy gets no tree of its own.
-pub async fn sync_provider_turn(
-    inner: &Inner,
-    turn: &Turn,
-) -> Result<Vec<SyncWarning>, RuntimeError> {
+/// Takes the same edit reservation as the editor and tools before recording the disk state.
+pub async fn sync_provider_turn(inner: &Inner, turn: &Turn, events: &UnboundedSender<TurnEvent>) {
+    match snapshot(inner, turn).await {
+        Ok(warnings) if !warnings.is_empty() => {
+            let _ = events.send(TurnEvent::Synced { warnings });
+        }
+        Ok(_) => {}
+        Err(error) => {
+            let message = inner.redactions().text(&error).into_owned();
+            tracing::warn!(%message, "the thread's checkout did not sync at the end of the turn");
+            let _ = events.send(TurnEvent::SyncFailed { message });
+        }
+    }
+}
+
+async fn snapshot(inner: &Inner, turn: &Turn) -> Result<Vec<SyncWarning>, String> {
     let (thread, id) = (turn.thread_id, turn.id);
+    let (workspace, root) = inner
+        .db
+        .run(move |db| {
+            let record = db.thread(thread)?;
+            let root = crate::virtual_workspace::thread_scope(db, thread)?.root;
+            let workspace = db.workspace_root(record.workspace_id)?;
+            Ok((workspace, root))
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+    // Wait outside the database worker. A cancelled turn can still have finished disk edits.
+    let _reservation = tokio::task::spawn_blocking(move || {
+        trama_tools::reserve(
+            workspace.as_deref().unwrap_or(&root),
+            &root,
+            &trama_tools::CancellationToken::new(),
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())??;
     inner
         .db
         .run(move |db| {
-            if let Some(isolation) = db.working_isolation(thread)? {
-                let copies: Vec<CheckoutId> = isolation
-                    .pieces
-                    .iter()
-                    .filter(|piece| piece.kind == IsolationKind::Timeline)
-                    .filter_map(|piece| piece.checkout)
-                    .collect();
-                db.record_turn_versions(id, &copies)?;
-                return Ok(Vec::new());
+            let Some(isolation) = db.working_isolation(thread)? else {
+                let checkout = db.thread(thread)?.checkout_id;
+                return Ok(db.sync_turn(id, checkout)?.warnings);
+            };
+            let mut warnings = Vec::new();
+            // The pieces have their own checkouts. The directory grouping them has no tree.
+            for checkout in isolation.pieces.iter().filter_map(|piece| piece.checkout) {
+                match db.sync_turn_only(id, checkout) {
+                    Ok(synced) => warnings.extend(synced.warnings),
+                    Err(error) => warnings.push(SyncWarning::RepositorySkipped {
+                        checkout,
+                        reason: error.to_string(),
+                    }),
+                }
             }
-            let checkout = db.thread(thread)?.checkout_id;
-            Ok(db.sync_turn(id, checkout)?.warnings)
+            Ok(warnings)
         })
         .await
+        .map_err(|error| error.to_string())
 }
 
 impl crate::Runtime {
