@@ -1287,6 +1287,11 @@
           "x-default": "https://api.github.com ou derivado do endereço web",
           "description": "O endereço do GraphQL que descobre o endpoint do Copilot. O login lê o arquivo da instância, com TRAMA_GITHUB_API_URL na frente. Sem valor explícito, usa `api.github.com` para `github.com`, `api.<host>` para o GitHub Enterprise em `ghe.com` e o endereço web para outros hosts. Vale no próximo login ou na descoberta com um token de API."
         },
+        "api_url": {
+          "$ref": "#/$defs/url",
+          "x-default": "https://api.x.ai/v1",
+          "description": "O endereço da API pública da xAI, para onde a fonte grok manda os turnos e a listagem de modelos com a chave da xAI (`XAI_API_KEY` no ambiente, ou `trama auth login xai`) quando não há login na assinatura. Vale só no grok, no próximo request."
+        },
         "prompt_cache": {
           "type": ["object", "null"],
           "additionalProperties": false,

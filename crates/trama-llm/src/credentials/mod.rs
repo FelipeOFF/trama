@@ -126,6 +126,8 @@ pub enum ProviderId {
     ChatGpt,
     /// O login por assinatura do Grok.
     Grok,
+    /// The xAI API key, which the Grok source uses without a login on the subscription (L181).
+    XAi,
     /// O GitHub Copilot.
     Copilot,
     /// A `TypeSafe`, dona do Jev, que pode compactar a thread no lugar do método da referência.
@@ -148,6 +150,7 @@ impl ProviderId {
             Self::OpenCodeGo => "opencode-go",
             Self::ChatGpt => "chatgpt",
             Self::Grok => "grok",
+            Self::XAi => "xai",
             Self::Copilot => "copilot",
             Self::TypeSafe => "typesafe",
             Self::Custom(id) => return Cow::Owned(format!("custom:{id}")),
@@ -165,6 +168,7 @@ impl ProviderId {
             Self::OpenRouter => &["OPENROUTER_API_KEY"],
             Self::OpenCodeGo => &["OPENCODE_GO_API_KEY"],
             Self::Copilot => &["GH_COPILOT_TOKEN", "GITHUB_COPILOT_TOKEN"],
+            Self::XAi => &["XAI_API_KEY"],
             Self::TypeSafe => &["TYPESAFE_API_KEY"],
             // A variável de um custom vem do preset dele, não do id.
             Self::OpenCodeZen | Self::ChatGpt | Self::Grok | Self::Custom(_) => &[],
@@ -173,7 +177,7 @@ impl ProviderId {
 }
 
 /// Os providers que não são custom.
-const BUILTIN: [ProviderId; 10] = [
+const BUILTIN: [ProviderId; 11] = [
     ProviderId::Anthropic,
     ProviderId::OpenAi,
     ProviderId::Google,
@@ -182,6 +186,7 @@ const BUILTIN: [ProviderId; 10] = [
     ProviderId::OpenCodeGo,
     ProviderId::ChatGpt,
     ProviderId::Grok,
+    ProviderId::XAi,
     ProviderId::Copilot,
     ProviderId::TypeSafe,
 ];
@@ -207,7 +212,13 @@ pub fn credential_env_vars() -> impl Iterator<Item = &'static str> {
         .chain(
             crate::custom::Preset::ALL
                 .iter()
-                .map(|preset| preset.env_var()),
+                .map(|preset| preset.env_var())
+                // The xAI preset's variable is also the Grok source's (L181): listed once.
+                .filter(|variable| {
+                    !BUILTIN
+                        .iter()
+                        .any(|provider| provider.env_vars().contains(variable))
+                }),
         )
 }
 
@@ -222,6 +233,7 @@ impl fmt::Display for ProviderId {
             Self::OpenCodeGo => "OpenCode Go",
             Self::ChatGpt => "ChatGPT",
             Self::Grok => "Grok",
+            Self::XAi => "xAI",
             Self::Copilot => "GitHub Copilot",
             Self::TypeSafe => "TypeSafe",
             Self::Custom(id) => id,

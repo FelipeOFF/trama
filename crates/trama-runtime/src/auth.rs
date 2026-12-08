@@ -27,7 +27,7 @@ use crate::{Instance, Options, RuntimeError, credentials};
 
 /// Os providers com credencial, na ordem em que o status os mostra. A `TypeSafe` não é provider de
 /// modelo: a chave dela é a do Jev, que compacta a thread (H25).
-pub const PROVIDERS: [ProviderId; 10] = [
+pub const PROVIDERS: [ProviderId; 11] = [
     ProviderId::Anthropic,
     ProviderId::OpenAi,
     ProviderId::Google,
@@ -36,6 +36,7 @@ pub const PROVIDERS: [ProviderId; 10] = [
     ProviderId::OpenCodeGo,
     ProviderId::ChatGpt,
     ProviderId::Grok,
+    ProviderId::XAi,
     ProviderId::Copilot,
     ProviderId::TypeSafe,
 ];

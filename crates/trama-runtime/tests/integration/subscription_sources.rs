@@ -369,3 +369,104 @@ async fn subscription_refresh_uses_the_login_issuer_or_the_environment_for_legac
             .all(|request| !request.path.contains("oauth"))
     );
 }
+
+/// A runtime whose `grok` provider talks to the fake proxy and to the fake xAI public API, with
+/// `XAI_API_KEY` in the environment when given (L181).
+async fn env_with_key(servers: &Servers, xai: &TestServer, key: Option<&'static str>) -> Env {
+    let anthropic = servers.anthropic.base_url();
+    let env = Env::with(&servers.anthropic, |options| {
+        options.with_env(common::without_agent(move |name| match name {
+            "ANTHROPIC_API_KEY" => Some("sk-ant-test".to_owned()),
+            "ANTHROPIC_BASE_URL" => Some(anthropic.clone()),
+            "XAI_API_KEY" => key.map(str::to_owned),
+            _ => None,
+        }))
+    })
+    .await;
+    let settings = json!({ "providers": { "grok": {
+        "base_url": servers.grok.base_url(),
+        "api_url": xai.base_url(),
+        "issuer": servers.anthropic.base_url(),
+    } } });
+    fs::write(env.runtime.instance().settings(), settings.to_string()).unwrap();
+    env
+}
+
+/// The models the xAI public API lists (`GET /v1/models`).
+fn xai_listing(xai: &TestServer) {
+    xai.always(
+        "GET",
+        "/models",
+        Reply::json(
+            200,
+            json!({ "object": "list", "data": [{
+                "id": "grok-4.7", "object": "model", "context_length": 2_000_000,
+                "completion_text_token_price": 80_000,
+                "capabilities": { "reasoning_effort": ["low", "high"], "default_reasoning_effort": "high" },
+            }] }),
+        ),
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_login_the_xai_key_makes_grok_a_source_on_the_public_api() {
+    let servers = Servers::start().await;
+    let xai = TestServer::start().await;
+    let env = env_with_key(&servers, &xai, Some("xai-test-key")).await;
+    xai_listing(&xai);
+    let thread = thread(&env, &servers).await;
+
+    let catalog = env.runtime.model_catalog(thread).await.unwrap();
+
+    let grok = source(&catalog, "grok");
+    assert_eq!(grok.name, "Grok");
+    assert_eq!(
+        models(grok),
+        [("grok/grok-4.7".to_owned(), "grok-4.7".to_owned())]
+    );
+    xai.reply(responses_answer("Answer of the key."));
+    let (events, outcome) = finish(
+        env.runtime
+            .prompt_thread(
+                thread,
+                Prompt::text("Go on").with_model(grok.models[0].spec.clone()),
+            )
+            .await
+            .unwrap()
+            .started()
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        outcome.turn.state,
+        TurnState::Completed {
+            stop: StopReason::EndTurn
+        },
+        "{outcome:?}"
+    );
+    assert_eq!(streamed_text(&events), "Answer of the key.");
+    let turn = xai
+        .requests()
+        .into_iter()
+        .find(|request| request.method == "POST" && request.path == "/responses")
+        .unwrap();
+    assert_eq!(turn.header("authorization"), Some("Bearer xai-test-key"));
+    assert!(servers.grok.requests().is_empty(), "nothing on the proxy");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn with_the_login_and_the_xai_key_grok_lists_and_runs_on_the_subscription() {
+    let servers = Servers::start().await;
+    let xai = TestServer::start().await;
+    let env = env_with_key(&servers, &xai, Some("xai-test-key")).await;
+    signed_in(&env, &ProviderId::Grok, "at-grok");
+    listings(&servers);
+    xai_listing(&xai);
+    let thread = thread(&env, &servers).await;
+
+    let catalog = env.runtime.model_catalog(thread).await.unwrap();
+
+    let grok = source(&catalog, "grok");
+    assert_eq!(grok.models[0].name, "Grok 4.7", "the proxy's listing");
+    assert!(xai.requests().is_empty(), "the key is not used");
+}

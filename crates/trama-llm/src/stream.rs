@@ -45,6 +45,25 @@ impl futures_core::Stream for EventStream {
     }
 }
 
+/// The stream that `open` gives, read in a task of its own: for a provider that only knows how to
+/// answer once it reads the credentials, outside the runtime. Dropping the stream drops the one
+/// it forwards, and with it the connection.
+pub fn deferred(open: impl Future<Output = EventStream> + Send + 'static) -> EventStream {
+    let (sender, events) = mpsc::channel(BUFFER);
+    tokio::spawn(async move {
+        let mut forwarded = tokio::select! {
+            () = sender.closed() => return,
+            stream = open => stream,
+        };
+        while let Some(event) = forwarded.next().await {
+            if sender.send(event).await.is_err() {
+                return;
+            }
+        }
+    });
+    EventStream { events }
+}
+
 /// Um passo de uma tentativa.
 #[derive(Debug)]
 pub enum Step {

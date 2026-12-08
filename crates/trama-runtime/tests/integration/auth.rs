@@ -216,6 +216,7 @@ fn providers_are_named_as_the_person_types_them() {
             "opencode-go",
             "chatgpt",
             "grok",
+            "xai",
             "copilot",
             "typesafe"
         ]

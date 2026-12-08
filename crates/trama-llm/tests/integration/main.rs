@@ -31,6 +31,7 @@ mod gemini_credentials;
 mod gemini_failures;
 mod gemini_real;
 mod grok;
+mod grok_api_key;
 mod grok_login;
 mod images;
 mod keychain_real;

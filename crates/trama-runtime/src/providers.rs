@@ -18,7 +18,9 @@ use serde_json::{Map, Value};
 use trama_core::CacheTtl;
 use trama_llm::chatgpt::ChatGptLogin;
 use trama_llm::copilot::{GitHub, Login};
-use trama_llm::credentials::{Credentials, ProviderId, credential_env_vars};
+use trama_llm::credentials::{
+    CredentialError, Credentials, ProviderId, Resolved, credential_env_vars,
+};
 use trama_llm::custom::{CustomApi, CustomProvider, Preset};
 use trama_llm::grok::GrokLogin;
 use trama_llm::opencode::Plan;
@@ -145,6 +147,16 @@ impl Builtin {
             Self::OpenRouter => ProviderId::OpenRouter,
             Self::OpenCodeGo => ProviderId::OpenCodeGo,
             Self::OpenCodeZen => ProviderId::OpenCodeZen,
+        }
+    }
+
+    /// The credential the provider uses: the subscription's login of the Grok source, else the
+    /// xAI key (L181); the one of the provider for the others.
+    fn resolve(self, credentials: &Credentials) -> Result<Option<Resolved>, CredentialError> {
+        let found = credentials.resolve(&self.credential())?;
+        match self {
+            Self::Grok if found.is_none() => credentials.resolve(&ProviderId::XAi),
+            _ => Ok(found),
         }
     }
 
@@ -333,6 +345,7 @@ struct Section {
     callback_port: Option<u16>,
     github_url: Option<String>,
     github_api_url: Option<String>,
+    api_url: Option<String>,
     #[serde(default)]
     headers: BTreeMap<String, String>,
     prompt_cache: Option<PromptCacheSection>,
@@ -770,7 +783,7 @@ impl Providers {
             Builtin::ALL
                 .into_iter()
                 .filter(|builtin| accepted(*builtin))
-                .find(|builtin| matches!(credentials.resolve(&builtin.credential()), Ok(Some(_))))
+                .find(|builtin| matches!(builtin.resolve(&credentials), Ok(Some(_))))
         })
         .await
         .ok()
@@ -797,7 +810,7 @@ impl Providers {
         let mut ids: Vec<String> = tokio::task::spawn_blocking(move || {
             Builtin::ALL
                 .into_iter()
-                .filter(|builtin| matches!(credentials.resolve(&builtin.credential()), Ok(Some(_))))
+                .filter(|builtin| matches!(builtin.resolve(&credentials), Ok(Some(_))))
                 .map(|builtin| builtin.id().to_owned())
                 .collect()
         })
@@ -867,7 +880,7 @@ impl Providers {
         let hash = self.catalog_hash.clone();
         tokio::task::spawn_blocking(move || {
             let resolved = match (builtin, preset) {
-                (Some(builtin), _) => credentials.resolve(&builtin.credential()),
+                (Some(builtin), _) => builtin.resolve(&credentials),
                 (None, Some(preset)) => {
                     credentials.resolve_with(&ProviderId::Custom(id), &[preset.preset().env_var()])
                 }
@@ -1024,8 +1037,11 @@ impl Providers {
             nonempty_var(&self.env, GROK_ISSUER_VAR).or(section.issuer),
             GrokLogin::with_issuer,
         );
-        Arc::new(with(login.provider(), section.base_url, |grok, url| {
+        let grok = with(login.provider(), section.base_url, |grok, url| {
             grok.with_base_url(url)
+        });
+        Arc::new(with(grok, section.api_url, |grok, url| {
+            grok.with_api_url(url)
         }))
     }
 

@@ -153,6 +153,7 @@ async fn status_says_where_each_credential_comes_from() {
              opencode-go   sem credencial\n\
              chatgpt       sem credencial\n\
              grok          sem credencial\n\
+             xai           sem credencial\n\
              copilot       sem credencial\n\
              typesafe      sem credencial\n\
              claude-agent  não instalado\n",

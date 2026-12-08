@@ -28,6 +28,64 @@ impl Listing {
     }
 }
 
+/// The listing of the xAI public API (`GET /v1/models`), with the key (L181).
+#[derive(Debug, Deserialize)]
+pub(super) struct ApiListing {
+    data: Vec<Value>,
+}
+
+impl ApiListing {
+    /// The text models, in the listing's order.
+    pub(super) fn models(&self) -> Vec<Model> {
+        self.data.iter().filter_map(api_model).collect()
+    }
+}
+
+/// The model of an item of the xAI public API, or `None` when it is left out: an image model,
+/// with a price per image and no text price, or one without a context window.
+fn api_model(item: &Value) -> Option<Model> {
+    let id = item.get("id")?.as_str()?;
+    let text = item
+        .get("completion_text_token_price")
+        .is_some_and(|price| !price.is_null());
+    let image = ["image_price", "pricing"]
+        .iter()
+        .any(|name| item.get(*name).is_some_and(|value| !value.is_null()));
+    let context = item
+        .get("context_length")
+        .and_then(Value::as_u64)
+        .filter(|&tokens| tokens > 0)?;
+    if !text || image {
+        return None;
+    }
+    let capabilities = item.get("capabilities");
+    let listed: Vec<Effort> = capabilities
+        .and_then(|capabilities| capabilities.get("reasoning_effort"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(effort)
+        .collect();
+    let mut model = Model::new(id);
+    model.context_window = Some(context);
+    if let Some(&first) = listed.first() {
+        let default = capabilities
+            .and_then(|capabilities| capabilities.get("default_reasoning_effort"))
+            .and_then(Value::as_str)
+            .and_then(effort)
+            .filter(|level| listed.contains(level))
+            .unwrap_or(first);
+        let mut efforts = listed;
+        efforts.sort_unstable();
+        efforts.dedup();
+        model.thinking = ThinkingMode::Adaptive;
+        model.efforts = efforts;
+        model.default_effort = Some(default);
+    }
+    Some(model)
+}
+
 /// O modelo de um item da listagem, ou `None` quando ele fica de fora: fora da lista que a
 /// referência aceita, fora da Responses, escondido ou sem janela de contexto.
 fn model(item: &Value) -> Option<Model> {
