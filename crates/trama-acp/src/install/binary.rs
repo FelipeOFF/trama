@@ -16,24 +16,27 @@ const DOWNLOAD: &str = ".download";
 
 /// Instala o binário em `dir` e devolve o caminho do comando.
 pub async fn install(
+    agent: &'static str,
     http: &reqwest::Client,
     release: &BinaryRelease,
     dir: &Path,
 ) -> Result<PathBuf, InstallError> {
     let download = dir.join(DOWNLOAD);
-    let got = fetch(http, &release.archive, &download).await?;
+    let got = fetch(agent, http, &release.archive, &download).await?;
     if got != release.sha256 {
         let _ = std::fs::remove_file(&download);
         return Err(InstallError::HashMismatch {
+            agent,
             expected: release.sha256.clone(),
             got,
         });
     }
     let format = release.format;
     let target = dir.to_path_buf();
-    tokio::task::spawn_blocking(move || unpack(&download, &target, format))
+    tokio::task::spawn_blocking(move || unpack(agent, &download, &target, format))
         .await
         .map_err(|error| InstallError::Archive {
+            agent,
             reason: error.to_string(),
         })??;
     let program = dir.join(
@@ -44,6 +47,7 @@ pub async fn install(
     );
     if !program.is_file() {
         return Err(InstallError::MissingCommand {
+            agent,
             cmd: release.cmd.clone(),
         });
     }
@@ -51,8 +55,14 @@ pub async fn install(
 }
 
 /// Baixa `url` para `path` e devolve o SHA-256 do que chegou, em hex minúsculo.
-async fn fetch(http: &reqwest::Client, url: &str, path: &Path) -> Result<String, InstallError> {
+async fn fetch(
+    agent: &'static str,
+    http: &reqwest::Client,
+    url: &str,
+    path: &Path,
+) -> Result<String, InstallError> {
     let failed = |reason: String| InstallError::Download {
+        agent,
         url: url.to_owned(),
         reason,
     };
@@ -89,8 +99,13 @@ async fn fetch(http: &reqwest::Client, url: &str, path: &Path) -> Result<String,
 }
 
 /// Abre o `.zip` ou o `.tar.gz` em `dir`, com as permissões de cada arquivo, e apaga o baixado.
-fn unpack(download: &Path, dir: &Path, format: ArchiveFormat) -> Result<(), InstallError> {
-    let archive = |reason: String| InstallError::Archive { reason };
+fn unpack(
+    agent: &'static str,
+    download: &Path,
+    dir: &Path,
+    format: ArchiveFormat,
+) -> Result<(), InstallError> {
+    let archive = |reason: String| InstallError::Archive { agent, reason };
     let file = File::open(download).map_err(InstallError::io(download))?;
     match format {
         ArchiveFormat::Zip => zip::ZipArchive::new(file)

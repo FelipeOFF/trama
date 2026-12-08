@@ -171,6 +171,7 @@ mod instruction_hooks;
 mod instructions;
 pub mod ipc;
 mod isolation;
+mod known_agents;
 mod land;
 mod lease;
 mod machine;
@@ -273,6 +274,7 @@ pub use isolation::{
     PERMISSIONS_ALLOW_SETTING, PieceLabel, PieceLeft, PieceMerge, PieceOutcome, Pruned,
     STARTING_BRANCH_SETTING, Unmerged, UnmergedSeal,
 };
+pub use known_agents::{AdapterState, AgentState, KNOWN_AGENTS, KnownAgent, LoginState};
 pub use land::{BUILTIN_LAND_SKILL, CREATE_MERGE_SKILL_PROMPT, LandFork, MergeSkill};
 pub use machine_sampler::{
     FileSampler, MACHINE_SAMPLE_FILE_VAR, MachineSample, MachineSampler, SystemSampler,

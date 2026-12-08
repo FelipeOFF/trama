@@ -84,6 +84,8 @@ pub struct Options {
     pub(crate) resume_check: Duration,
     /// O ambiente do Claude Agent no lugar do login shell.
     pub(crate) agent_environment: Option<BTreeMap<OsString, OsString>>,
+    /// O registry do ACP e o prefixo das releases dos adaptadores no lugar dos públicos (#212).
+    pub(crate) agent_registry: Option<(String, String)>,
     /// A pasta temporária dos comandos do terminal.
     pub(crate) temp_dir: PathBuf,
     /// A raiz de onde saem os arquivos de administrador do Claude Code.
@@ -127,6 +129,7 @@ impl Default for Options {
             lease: LEASE,
             resume_check: RESUME_CHECK,
             agent_environment: None,
+            agent_registry: None,
             temp_dir: std::env::temp_dir(),
             system_root: PathBuf::from("/"),
             settings: Vec::new(),
@@ -415,6 +418,18 @@ impl Options {
                 .map(|(key, value)| (key.into(), value.into()))
                 .collect(),
         );
+        self
+    }
+
+    /// Instala os adaptadores dos agentes conhecidos por este registry do ACP, com os binários
+    /// vindos deste prefixo, no lugar dos públicos (#212), como nos testes.
+    #[must_use]
+    pub fn with_agent_registry(
+        mut self,
+        registry: impl Into<String>,
+        releases: impl Into<String>,
+    ) -> Self {
+        self.agent_registry = Some((registry.into(), releases.into()));
         self
     }
 }

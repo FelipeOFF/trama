@@ -74,7 +74,10 @@ async fn the_catalog_lists_the_models_of_the_providers_and_of_the_agents() {
     let fake = FakeAgent::new([Script::handshake_with(json!({"session": {"options": {}}}))
         .expect("session/options")
         .reply(json!({"configOptions": [model_option("default")]}))]);
-    let env = Env::with_agent(&server, &fake).await;
+    let env = Env::with_agent_and(&server, &fake, |options| {
+        options.with_setting("agents.claude-agent.enabled", json!(true))
+    })
+    .await;
     let thread = answered(&env, &server, 12, 3).await;
 
     let catalog = env.runtime.model_catalog(thread).await.unwrap();
@@ -117,7 +120,11 @@ async fn an_agent_that_does_not_start_is_listed_with_why_and_a_failed_catalog_to
     let thread = answered(&env, &server, 12, 3).await;
     fs::write(
         env.runtime.instance().settings(),
-        json!({ "agents": { "other": { "command": "/no/such/agent" } } }).to_string(),
+        json!({ "agents": {
+            "claude-agent": { "enabled": true },
+            "other": { "command": "/no/such/agent" },
+        } })
+        .to_string(),
     )
     .unwrap();
     server.always(
@@ -445,7 +452,10 @@ async fn compact_now_leaves_a_thread_of_an_external_agent_to_the_agent() {
         .accept_prompt()
         .chunk("sess-1", "msg-1", "Olá")
         .idle("sess-1", "end_turn")]);
-    let env = Env::with_agent(&server, &fake).await;
+    let env = Env::with_agent_and(&server, &fake, |options| {
+        options.with_setting("agents.claude-agent.enabled", json!(true))
+    })
+    .await;
     let opened = env.runtime.open_workspace(env.project()).await.unwrap();
     let handle = env
         .runtime
@@ -479,7 +489,10 @@ async fn the_configured_agent_model_uses_the_session_choice_and_reports_its_cont
             json!({"sessionUpdate": "usage_update", "used": 2_500, "size": 100_000}),
         )
         .idle("sess-1", "end_turn")]);
-    let env = Env::with_agent(&server, &fake).await;
+    let env = Env::with_agent_and(&server, &fake, |options| {
+        options.with_setting("agents.claude-agent.enabled", json!(true))
+    })
+    .await;
     let thread = answered(&env, &server, 12, 3).await;
     let catalog = env.runtime.model_catalog(thread).await.unwrap();
     let configured = catalog.sources[1].models[0].spec.clone();

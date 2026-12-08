@@ -96,6 +96,19 @@ impl Host {
         }
     }
 
+    /// In the background, so the window does not wait (L142): turns on, once, the known agents
+    /// that already have threads (L143), then installs or updates the adapter of each agent that
+    /// is on and asks its login, and loads the catalogs of the providers with a credential.
+    pub fn detect_agents(&self) {
+        let runtime = self.runtime.clone();
+        drop(self.spawn(async move {
+            if let Err(error) = runtime.enable_agents_with_threads().await {
+                tracing::warn!(%error, "the agents with threads were not turned on");
+            }
+            runtime.detect_agents().await;
+        }));
+    }
+
     /// Runs the future on the tokio runtime; GPUI awaits the handle.
     pub fn spawn<F>(&self, future: F) -> JoinHandle<F::Output>
     where

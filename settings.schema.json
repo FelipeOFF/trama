@@ -327,7 +327,7 @@
       "x-scope": "instance_and_workspace",
       "x-key": "id",
       "additionalProperties": { "$ref": "#/$defs/agent" },
-      "description": "Os agentes ACP declarados, pelo id; `<id>/<modelo>` roda o turno no agente. O id não pode ser de um provider, do `claude-agent` nem de uma credencial do Trama, como `typesafe`. O Trama não instala o agente."
+      "description": "Os agentes ACP, pelo id; `<id>/<modelo>` roda o turno no agente. O Trama conhece sozinho o `claude-agent` (Claude Agent), o `codex` (Codex), o `gemini` (Gemini CLI), o `antigravity` (Google Antigravity) e o `kimi-code` (Kimi Code), instala o adaptador de cada um pelo registry do ACP e só precisa do interruptor `enabled` deles. Outro id declara um agente com `command`, que o Trama não instala; o id não pode ser de um provider nem de uma credencial do Trama, como `typesafe`."
     },
     "hooks": {
       "type": ["object", "null"],
@@ -1316,25 +1316,30 @@
     "agent": {
       "type": ["object", "null"],
       "additionalProperties": false,
-      "description": "Um agente ACP: o comando que o sobe, os argumentos e o ambiente extra.",
+      "description": "Um agente ACP: o interruptor e, num agente declarado, o comando que o sobe, os argumentos e o ambiente extra.",
       "properties": {
+        "enabled": {
+          "type": ["boolean", "null"],
+          "x-default": "`false` num agente conhecido; `true` num declarado com `command`",
+          "description": "Liga o agente: ele aparece no seletor de modelo, que relê a setting cada vez que abre, e, no app, o Trama atualiza o adaptador dele e consulta o login dele (`auth/status`) em segundo plano na abertura. Desligado, ele sai do seletor; uma thread que já está nele continua rodando nele. Na primeira abertura do app com esta setting, o Trama liga os agentes conhecidos que já têm thread no banco."
+        },
         "command": {
           "type": ["string", "null"],
-          "x-default": "nenhum; obrigatório",
-          "description": "O executável do agente: um caminho com `/`, usado como está, ou um nome procurado no PATH com que o agente sobe, o de `env` quando ele o troca, senão o do login shell."
+          "x-default": "nenhum; obrigatório num agente que o Trama não conhece",
+          "description": "O executável do agente: um caminho com `/`, usado como está, ou um nome procurado no PATH com que o agente sobe, o de `env` quando ele o troca, senão o do login shell. Num agente conhecido, troca o adaptador instalado pelo registry por este comando, menos no `claude-agent`, que recusa a declaração."
         },
         "args": {
           "type": ["array", "null"],
           "items": { "type": "string" },
           "default": [],
-          "description": "Os argumentos do comando, sem o byte NUL."
+          "description": "Os argumentos do comando, sem o byte NUL. Num agente conhecido, só valem com `command`."
         },
         "env": {
           "type": ["object", "null"],
           "x-key": "nome",
           "additionalProperties": { "type": ["string", "null"] },
           "default": {},
-          "description": "As variáveis que entram por cima do ambiente do login shell, que sobe sem a ANTHROPIC_API_KEY. O nome não tem `=` nem o byte NUL, e o valor não tem o byte NUL."
+          "description": "As variáveis que entram por cima do ambiente do login shell, que sobe sem a ANTHROPIC_API_KEY. O nome não tem `=` nem o byte NUL, e o valor não tem o byte NUL. Num agente conhecido, só valem com `command`."
         }
       }
     },

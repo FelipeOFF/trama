@@ -1,5 +1,5 @@
 //! A instalação pelo npm, para quando não há binário da plataforma: Node.js do sistema, 22 ou
-//! mais, e cache próprio do npm (G05).
+//! mais, e cache próprio do npm (G05). O `agent` é o nome do agente nas mensagens.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -8,7 +8,7 @@ use std::process::Stdio;
 use serde_json::Value;
 use tokio::process::Command;
 
-use super::{InstallError, MINIMUM_NODE_MAJOR, NPM_PACKAGE};
+use super::{InstallError, MINIMUM_NODE_MAJOR};
 
 /// Quanto do fim do stderr do npm vai na mensagem de erro.
 const STDERR_TAIL: usize = 2000;
@@ -16,12 +16,13 @@ const STDERR_TAIL: usize = 2000;
 /// O Node.js a usar: o configurado, ou o primeiro `node` do PATH do login shell. A versão é
 /// conferida.
 pub async fn node(
+    agent: &'static str,
     configured: Option<&Path>,
     environment: &[(OsString, OsString)],
 ) -> Result<PathBuf, InstallError> {
     let node = match configured {
         Some(path) => path.to_owned(),
-        None => search_path("node", environment).ok_or(InstallError::NodeNotFound)?,
+        None => search_path("node", environment).ok_or(InstallError::NodeNotFound { agent })?,
     };
     let output = command(&node, &node, environment)
         .arg("--version")
@@ -48,6 +49,7 @@ pub async fn node(
         })?;
     if major < MINIMUM_NODE_MAJOR {
         return Err(InstallError::NodeTooOld {
+            agent,
             path: node,
             version,
         });
@@ -55,15 +57,25 @@ pub async fn node(
     Ok(node)
 }
 
-/// Instala `package` (`nome@versão`) em `dir` com o npm ao lado de `node`, ou o do PATH, e o
-/// cache em `cache`. Devolve o script que `node` roda para subir o agente.
+/// O pacote npm de um agente: o nome do agente nas mensagens, o pacote com a versão
+/// (`nome@versão`), o nome sem ela e o `bin` que sobe o agente, se a política diz um.
+pub struct Package<'a> {
+    pub agent: &'static str,
+    pub spec: &'a str,
+    pub name: &'a str,
+    pub bin: Option<&'a str>,
+}
+
+/// Instala o pacote em `dir` com o npm ao lado de `node`, ou o do PATH, e o cache em `cache`.
+/// Devolve o script que `node` roda para subir o agente.
 pub async fn install(
     node: &Path,
-    package: &str,
+    package: &Package<'_>,
     dir: &Path,
     cache: &Path,
     environment: &[(OsString, OsString)],
 ) -> Result<PathBuf, InstallError> {
+    let agent = package.agent;
     let npm = node
         .parent()
         .map(|bin| bin.join("npm"))
@@ -79,11 +91,12 @@ pub async fn install(
         .arg("--cache")
         .arg(cache)
         .args(["--no-audit", "--no-fund", "--no-update-notifier"])
-        .arg(package)
+        .arg(package.spec)
         .stdin(Stdio::null())
         .output()
         .await
         .map_err(|error| InstallError::Npm {
+            agent,
             termination: format!("não rodou `{}`", npm.display()),
             stderr: error.to_string(),
         })?;
@@ -94,25 +107,35 @@ pub async fn install(
             .find(|&at| stderr.is_char_boundary(at))
             .unwrap_or(stderr.len());
         return Err(InstallError::Npm {
+            agent,
             termination: output.status.to_string(),
             stderr: stderr[start..].trim().to_owned(),
         });
     }
-    executable(&dir.join("node_modules").join(NPM_PACKAGE))
+    executable(
+        agent,
+        &dir.join("node_modules").join(package.name),
+        package.bin,
+    )
 }
 
-/// O executável que o `package.json` do pacote declara em `bin`.
-fn executable(package: &Path) -> Result<PathBuf, InstallError> {
+/// O executável que o `package.json` do pacote declara em `bin`: o `wanted`, se ele o declara,
+/// senão o primeiro.
+fn executable(
+    agent: &'static str,
+    package: &Path,
+    wanted: Option<&str>,
+) -> Result<PathBuf, InstallError> {
     let manifest = package.join("package.json");
-    let failed = |reason: String| InstallError::NpmPackage { reason };
+    let failed = |reason: String| InstallError::NpmPackage { agent, reason };
     let bytes = std::fs::read(&manifest)
         .map_err(|error| failed(format!("{}: {error}", manifest.display())))?;
     let manifest: Value =
         serde_json::from_slice(&bytes).map_err(|error| failed(error.to_string()))?;
     let bin = match &manifest["bin"] {
         Value::String(bin) => Some(bin.as_str()),
-        Value::Object(bins) => bins
-            .get("claude-agent-acp")
+        Value::Object(bins) => wanted
+            .and_then(|wanted| bins.get(wanted))
             .or_else(|| bins.values().next())
             .and_then(Value::as_str),
         _ => None,

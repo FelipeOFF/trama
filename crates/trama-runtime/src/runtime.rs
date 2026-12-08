@@ -68,8 +68,10 @@ pub struct Inner {
     pub instance: Instance,
     pub db: Bridge,
     pub providers: Providers,
-    /// O Claude Agent e os agentes declarados nas settings, com as sessões das threads.
+    /// Os agentes conhecidos e os declarados nas settings, com as sessões das threads.
     pub agents: Agents,
+    /// O estado do adaptador e do login de cada agente (#212).
+    pub agent_states: crate::known_agents::AgentStates,
     /// A pasta home das instruções pessoais e das chaves do CLI do `OpenCode`, se há uma.
     pub home: Option<PathBuf>,
     /// A raiz de onde saem os arquivos de administrador do Claude Code (I60).
@@ -286,6 +288,7 @@ impl Runtime {
                 db,
                 providers,
                 agents,
+                agent_states: crate::known_agents::AgentStates::default(),
                 home: options.home,
                 system_root: options.system_root,
                 flush_interval: options.flush_interval,

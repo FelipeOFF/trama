@@ -212,6 +212,10 @@ Por que o modelo encerrou a resposta de um turno concluído: fim natural, limite
 Um agente que roda o turno inteiro fora do Trama, com modelo, tools e permissões próprias, e conversa com o Trama por um protocolo, como o Claude Agent pelo ACP.
 _Avoid_: Harness, backend
 
+**Agente conhecido**:
+Um agente externo que o Trama conhece sem declaração: o Claude Agent, o Codex, o Gemini CLI, o Antigravity e o Kimi Code. O adaptador dele vem do registry do ACP, e ele começa desligado até a pessoa ligar o interruptor `agents.<id>.enabled`.
+_Avoid_: Agente do registry, agente embutido
+
 **Mensagem**:
 Um item do transcript dentro de um turno, com papel `system`, `user` ou `assistant`.
 

@@ -3,7 +3,7 @@
 //! types, as the reference's `ModelPicker` ("Select a model or agent", "No matching models").
 
 use gpui::{AnyElement, Entity, WeakEntity};
-use trama_runtime::{CLAUDE_AGENT, ModelCatalog, ModelSpec};
+use trama_runtime::{CLAUDE_AGENT, KNOWN_AGENTS, ModelCatalog, ModelSpec};
 use ui::prelude::*;
 
 use crate::search_menu::{SearchMenu, SearchMenuDelegate, search_rank};
@@ -212,11 +212,15 @@ pub(super) fn build_model_menu(
     menu
 }
 
-/// The header of a source: the provider's id, or the agent's name as the reference groups it.
+/// The header of a source: the provider's id, or the agent's name as the reference groups it,
+/// as "Codex (ACP)".
 fn source_title(id: &str, agent: bool) -> String {
     match (id, agent) {
         (CLAUDE_AGENT, _) => "Claude Agent (ACP)".to_owned(),
-        (id, true) => format!("{id} (ACP)"),
+        (id, true) => {
+            let known = KNOWN_AGENTS.iter().find(|known| known.id == id);
+            format!("{} (ACP)", known.map_or(id, |known| known.policy.name))
+        }
         (id, false) => id.to_owned(),
     }
 }

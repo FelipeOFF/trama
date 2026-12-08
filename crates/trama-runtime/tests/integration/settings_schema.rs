@@ -90,7 +90,7 @@ async fn a_key_the_schema_does_not_describe_refuses_the_file_with_the_key_and_th
         (
             json!({ "agents": { "agy": { "command": "agy", "argv": [] } } }),
             "agents.agy",
-            "a chave `argv` não existe; as que valem são `args`, `command`, `env`",
+            "a chave `argv` não existe; as que valem são `args`, `command`, `enabled`, `env`",
         ),
     ] {
         write(&instance, &settings);

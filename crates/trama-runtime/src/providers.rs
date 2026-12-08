@@ -6,7 +6,7 @@
 //! de um provider da M3a declara um provider custom, com um `preset` ou com a `api` e o
 //! `base_url`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
@@ -447,6 +447,9 @@ pub fn accepts_auxiliary(id: &str) -> bool {
 pub struct Providers {
     credentials: Arc<Credentials>,
     env: EnvLookup,
+    /// The last conversing models each provider listed in this run (L142), which the selector
+    /// shows at once while it asks the provider again.
+    catalogs: Arc<std::sync::Mutex<HashMap<String, Vec<Model>>>>,
 }
 
 impl fmt::Debug for Providers {
@@ -465,6 +468,7 @@ impl Providers {
         Self {
             credentials: Arc::new(credentials::for_instance(instance, &env, keys, home)),
             env,
+            catalogs: Arc::default(),
         }
     }
 
@@ -562,21 +566,45 @@ impl Providers {
         ids
     }
 
-    /// The models of the provider's catalog that converse, for the model selector (#151).
+    /// The models of the provider's catalog that converse, for the model selector (#151). The
+    /// last listing of this run comes at once, and the provider is asked again in the background
+    /// for the next time (L142); without one, the provider is asked now.
     pub async fn chat_models(&self, id: &str, settings: &Settings) -> Result<Vec<Model>, String> {
         let provider = self
             .build(id, settings)
             .map_err(|error| error.to_string())?;
-        provider
-            .models()
-            .await
-            .map_err(|failure| failure.message)
-            .map(|models| {
-                models
-                    .into_iter()
-                    .filter(|model| chats(&model.id))
-                    .collect()
-            })
+        let cached = self.catalogs().get(id).cloned();
+        match cached {
+            Some(models) => {
+                let catalogs = Arc::clone(&self.catalogs);
+                let id = id.to_owned();
+                tokio::spawn(async move { list(&catalogs, &id, provider.as_ref()).await });
+                Ok(models)
+            }
+            None => list(&self.catalogs, id, provider.as_ref()).await,
+        }
+    }
+
+    /// Asks each provider with a credential for its catalog, so the selector's first opening
+    /// shows it at once (L142). A provider that fails is asked again when the selector opens.
+    pub async fn load_catalogs(&self, settings: &Settings) {
+        for id in self.listed(settings).await {
+            if let Ok(provider) = self.build(&id, settings)
+                && let Err(failure) = list(&self.catalogs, &id, provider.as_ref()).await
+            {
+                tracing::warn!(
+                    provider = id,
+                    failure,
+                    "the provider's catalog did not load"
+                );
+            }
+        }
+    }
+
+    fn catalogs(&self) -> std::sync::MutexGuard<'_, HashMap<String, Vec<Model>>> {
+        self.catalogs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// O provider com este id, pronto para o turno.
@@ -853,3 +881,23 @@ fn with<P>(provider: P, value: Option<String>, apply: impl FnOnce(P, String) -> 
 #[cfg(test)]
 #[path = "providers_tests.rs"]
 mod tests;
+
+/// The conversing models of the provider's catalog, kept as its last listing when it answers.
+async fn list(
+    catalogs: &std::sync::Mutex<HashMap<String, Vec<Model>>>,
+    id: &str,
+    provider: &dyn Provider,
+) -> Result<Vec<Model>, String> {
+    let models: Vec<Model> = provider
+        .models()
+        .await
+        .map_err(|failure| failure.message)?
+        .into_iter()
+        .filter(|model| chats(&model.id))
+        .collect();
+    catalogs
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(id.to_owned(), models.clone());
+    Ok(models)
+}

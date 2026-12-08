@@ -66,6 +66,7 @@ mod instance_events;
 mod isolation;
 mod jev_compaction;
 mod key_file;
+mod known_agents;
 mod land;
 mod lease;
 mod machine_load;

@@ -146,9 +146,7 @@ impl Runtime {
             Choice::Parent(spec) | Choice::Requested(spec) => (spec, false),
             Choice::Configured(spec) => (spec, true),
         };
-        if spec.provider == crate::claude_agent::PROVIDER
-            || crate::agents::declared(settings, &spec.provider)?.is_some()
-        {
+        if crate::agents::external(settings, &spec.provider)? {
             return Err(refused(
                 "a native subthread requires a provider model".to_owned(),
             ));

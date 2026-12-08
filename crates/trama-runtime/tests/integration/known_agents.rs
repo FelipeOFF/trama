@@ -1,0 +1,590 @@
+//! The agents the Trama knows by itself (#212, L141 to L143): the Claude Agent, Codex, the Gemini
+//! CLI, Antigravity and Kimi Code, each off until its switch `agents.<id>.enabled` turns it on,
+//! with its adapter from the ACP registry. The registry and the agent are fakes on the local test
+//! server: nothing goes to the network.
+
+// Assertions and fixture setup fail the test right away.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
+use crate::common;
+
+use std::fmt::Write as _;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+
+use common::agent::{FakeAgent, Script};
+use common::anthropic::{listed, listing, message_end, message_start, text_block};
+use common::server::{Ending, Piece};
+use common::{Env, Reply, TestServer, finish};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use trama_core::ThreadId;
+use trama_runtime::{AdapterState, AgentState, LoginState, ModelCatalog, ModelSpec, Prompt};
+
+/// A thread with one turn on Anthropic, for the catalog of its selector.
+async fn thread(env: &Env, server: &TestServer) -> ThreadId {
+    server.always(
+        "GET",
+        "/v1/models",
+        listing(vec![listed("claude-opus-5-5", 32_000)]),
+    );
+    server.reply(Reply::sse(
+        message_start("msg_1", 10) + &text_block(0, &["Done."]) + &message_end("end_turn", 5),
+    ));
+    let opened = env.runtime.open_workspace(env.project()).await.unwrap();
+    let prompt = Prompt::text("Oi").with_model(ModelSpec::new("anthropic", "claude-opus-5-5"));
+    let handle = env
+        .runtime
+        .start_thread(opened.opened.checkout.id, prompt)
+        .await
+        .unwrap();
+    let thread = handle.thread();
+    finish(handle).await;
+    thread
+}
+
+/// The agents the catalog lists, in its order.
+fn agents(catalog: &ModelCatalog) -> Vec<&str> {
+    catalog
+        .sources
+        .iter()
+        .filter(|source| source.agent)
+        .map(|source| source.id.as_str())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_known_agent_starts_off_and_its_switch_counts_at_once_without_a_declaration() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let thread = thread(&env, &server).await;
+
+    let before = env.runtime.model_catalog(thread).await.unwrap();
+
+    assert_eq!(agents(&before), Vec::<&str>::new(), "the Claude Agent too");
+    fs::write(
+        env.runtime.instance().settings(),
+        json!({"agents": {
+            "kimi-code": {"enabled": true},
+            "codex": {"enabled": true},
+            "claude-agent": {"enabled": true},
+            "antigravity": {"enabled": true},
+            "gemini": {"enabled": true},
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    let on = env.runtime.model_catalog(thread).await.unwrap();
+    assert_eq!(
+        agents(&on),
+        [
+            "claude-agent",
+            "codex",
+            "gemini",
+            "antigravity",
+            "kimi-code"
+        ]
+    );
+    let codex = on
+        .sources
+        .iter()
+        .find(|source| source.id == "codex")
+        .unwrap();
+    let models: Vec<String> = codex
+        .models
+        .iter()
+        .map(|model| model.spec.to_string())
+        .collect();
+    assert_eq!(
+        models,
+        ["codex/default"],
+        "not installed yet: the agent's own model"
+    );
+    assert_eq!(codex.failure, None);
+    fs::write(
+        env.runtime.instance().settings(),
+        json!({"agents": {"codex": {"enabled": true}, "gemini": {"enabled": false}}}).to_string(),
+    )
+    .unwrap();
+    let off = env.runtime.model_catalog(thread).await.unwrap();
+    assert_eq!(agents(&off), ["codex"]);
+}
+
+fn settings(env: &Env) -> Value {
+    serde_json::from_slice(&fs::read(env.runtime.instance().settings()).unwrap()).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_migration_turns_on_once_the_known_agents_that_already_have_threads() {
+    let server = TestServer::start().await;
+    let fake = FakeAgent::new([Script::handshake()
+        .new_session("sess-1", &[])
+        .accept_prompt()
+        .chunk("sess-1", "msg-1", "Olá")
+        .idle("sess-1", "end_turn")]);
+    let env = Env::with_agent(&server, &fake).await;
+    thread(&env, &server).await;
+    let opened = env.runtime.open_workspace(env.project()).await.unwrap();
+    let handle = env
+        .runtime
+        .start_thread(
+            opened.opened.checkout.id,
+            Prompt::text("Oi").with_model(ModelSpec::new("claude-agent", "default")),
+        )
+        .await
+        .unwrap();
+    finish(handle).await;
+    fs::write(
+        env.runtime.instance().settings(),
+        json!({"agents": {"codex": {"enabled": false}}}).to_string(),
+    )
+    .unwrap();
+
+    env.runtime.enable_agents_with_threads().await.unwrap();
+
+    assert_eq!(
+        settings(&env)["agents"],
+        json!({"codex": {"enabled": false}, "claude-agent": {"enabled": true}}),
+        "only the known agents with threads, and Anthropic is a provider"
+    );
+    fs::write(
+        env.runtime.instance().settings(),
+        json!({"agents": {"claude-agent": {"enabled": false}}}).to_string(),
+    )
+    .unwrap();
+    env.runtime.enable_agents_with_threads().await.unwrap();
+    assert_eq!(
+        settings(&env)["agents"],
+        json!({"claude-agent": {"enabled": false}}),
+        "the migration runs once"
+    );
+}
+
+/// Where the test server serves the registry and the adapters' archives.
+const REGISTRY: &str = "/registry/v1/latest/registry.json";
+const RELEASES: &str = "/releases/";
+
+/// A `.tar.gz` with the executable `name`, which starts the fake agent.
+fn archive(fake: &FakeAgent, name: &str) -> Vec<u8> {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join(name);
+    fs::write(
+        &script,
+        format!("#!/bin/sh\nexec '{}' \"$@\"\n", fake.executable().display()),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let packed = dir.path().join("adapter.tar.gz");
+    let status = std::process::Command::new("tar")
+        .arg("-czf")
+        .arg(&packed)
+        .arg("-C")
+        .arg(dir.path())
+        .arg(name)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    fs::read(packed).unwrap()
+}
+
+/// Serves the registry with Codex in `version`, as a binary of this platform in `archive`.
+fn serve_codex(server: &TestServer, version: &str, archive: Vec<u8>) {
+    let path = format!("{RELEASES}codex-acp-{version}.tar.gz");
+    let sha256 = Sha256::digest(&archive)
+        .iter()
+        .fold(String::new(), |mut hex, byte| {
+            let _ = write!(hex, "{byte:02x}");
+            hex
+        });
+    let platform = trama_acp::install::platform().unwrap();
+    let registry = json!({"version": "1.0.0", "agents": [{
+        "id": "codex-acp",
+        "name": "Codex",
+        "version": version,
+        "distribution": {"binary": {platform: {
+            "archive": format!("{}{path}", server.base_url()),
+            "cmd": "./codex-acp",
+            "sha256": sha256,
+        }}},
+    }]});
+    server.always("GET", REGISTRY, Reply::json(200, registry));
+    server.always(
+        "GET",
+        &path,
+        Reply {
+            status: 200,
+            headers: Vec::new(),
+            body: vec![Piece::Bytes(archive)],
+            ending: Ending::Finish,
+        },
+    );
+}
+
+/// The runtime with the registry on the test server.
+async fn env_with_registry(server: &TestServer) -> Env {
+    let base = server.base_url();
+    Env::with(server, move |options| {
+        options.with_agent_registry(format!("{base}{REGISTRY}"), format!("{base}{RELEASES}"))
+    })
+    .await
+}
+
+fn state<'a>(states: &'a [AgentState], id: &str) -> &'a AgentState {
+    states.iter().find(|state| state.id == id).unwrap()
+}
+
+/// The fake agent's process that only answers its login.
+fn signed_in() -> Script {
+    Script::handshake_with(json!({"session": {}, "auth": {"status": {}}}))
+        .expect("auth/status")
+        .reply(json!({"state": "authenticated"}))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn at_startup_each_known_agent_that_is_on_gets_its_adapter_and_is_asked_its_login() {
+    let server = TestServer::start().await;
+    let fake = FakeAgent::new([
+        signed_in(),
+        Script::handshake_with(json!({"session": {}, "auth": {"status": {}}}))
+            .expect("auth/status")
+            .reply(json!({"state": "unauthenticated"})),
+    ]);
+    serve_codex(&server, "2.13.0", archive(&fake, "codex-acp"));
+    let env = env_with_registry(&server).await;
+    fs::write(
+        env.runtime.instance().settings(),
+        json!({"agents": {"codex": {"enabled": true}}}).to_string(),
+    )
+    .unwrap();
+    let before = env.runtime.agent_states().unwrap();
+    assert_eq!(
+        before
+            .iter()
+            .map(|state| state.id.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "claude-agent",
+            "codex",
+            "gemini",
+            "antigravity",
+            "kimi-code"
+        ]
+    );
+    assert_eq!(state(&before, "codex").adapter, AdapterState::Unchecked);
+
+    env.runtime.detect_agents().await;
+
+    let after = env.runtime.agent_states().unwrap();
+    let codex = state(&after, "codex");
+    assert_eq!(codex.name, "Codex");
+    assert!(codex.enabled);
+    assert_eq!(
+        codex.adapter,
+        AdapterState::Installed {
+            version: Some("2.13.0".to_owned())
+        }
+    );
+    assert_eq!(codex.login, LoginState::SignedIn);
+    let gemini = state(&after, "gemini");
+    assert!(!gemini.enabled);
+    assert_eq!(
+        (&gemini.adapter, &gemini.login),
+        (&AdapterState::Unchecked, &LoginState::Unchecked),
+        "an agent that is off is left alone"
+    );
+    assert_eq!(fake.params("auth/status").len(), 1);
+
+    // The next opening checks the registry again, after the hour between checks.
+    serve_codex(&server, "2.14.0", archive(&fake, "codex-acp"));
+    fs::remove_file(env.instance().join("agents/codex-acp/update-check.json")).unwrap();
+    env.runtime.detect_agents().await;
+
+    let updated = env.runtime.agent_states().unwrap();
+    let codex = state(&updated, "codex");
+    assert_eq!(
+        codex.adapter,
+        AdapterState::Installed {
+            version: Some("2.14.0".to_owned())
+        }
+    );
+    assert_eq!(codex.login, LoginState::SignedOut);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_the_registry_the_failure_goes_to_the_agent_state() {
+    let server = TestServer::start().await;
+    server.always("GET", REGISTRY, Reply::json(503, json!({"error": "down"})));
+    let env = env_with_registry(&server).await;
+    fs::write(
+        env.runtime.instance().settings(),
+        json!({"agents": {"kimi-code": {"enabled": true}}}).to_string(),
+    )
+    .unwrap();
+    let mut events = env.runtime.subscribe();
+
+    env.runtime.detect_agents().await;
+
+    let states = env.runtime.agent_states().unwrap();
+    let kimi = state(&states, "kimi-code");
+    let AdapterState::Failed { reason, installed } = &kimi.adapter else {
+        panic!("not a failure: {:?}", kimi.adapter);
+    };
+    assert!(reason.contains("HTTP 503"), "{reason}");
+    assert_eq!(installed, &None);
+    assert_eq!(kimi.login, LoginState::Unchecked);
+    let thread = thread(&env, &server).await;
+    let catalog = env.runtime.model_catalog(thread).await.unwrap();
+    let source = catalog
+        .sources
+        .iter()
+        .find(|source| source.id == "kimi-code")
+        .unwrap();
+    assert!(source.models.is_empty());
+    assert_eq!(source.failure.as_deref(), Some(reason.as_str()));
+    assert_eq!(
+        events.try_recv().unwrap(),
+        trama_runtime::InstanceEvent::AgentsChanged
+    );
+}
+
+const fn completed() -> trama_core::TurnState {
+    trama_core::TurnState::Completed {
+        stop: trama_core::StopReason::EndTurn,
+    }
+}
+
+/// A turn on the model `spec` in a new thread of the project.
+async fn turn_on(env: &Env, spec: ModelSpec) -> trama_runtime::TurnOutcome {
+    let opened = env.runtime.open_workspace(env.project()).await.unwrap();
+    let handle = env
+        .runtime
+        .start_thread(
+            opened.opened.checkout.id,
+            Prompt::text("Oi").with_model(spec),
+        )
+        .await
+        .unwrap();
+    finish(handle).await.1
+}
+
+/// One turn of the fake agent that says hello.
+fn hello() -> Script {
+    Script::handshake()
+        .new_session("sess-1", &[])
+        .accept_prompt()
+        .chunk("sess-1", "msg-1", "Olá")
+        .idle("sess-1", "end_turn")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_known_agent_runs_the_turn_on_the_adapter_installed_from_the_registry() {
+    let server = TestServer::start().await;
+    let fake = FakeAgent::new([hello()]);
+    serve_codex(&server, "2.13.0", archive(&fake, "codex-acp"));
+    let env = env_with_registry(&server).await;
+    fs::write(
+        env.runtime.instance().settings(),
+        json!({"agents": {"codex": {"enabled": true}}}).to_string(),
+    )
+    .unwrap();
+
+    let outcome = turn_on(&env, ModelSpec::new("codex", "default")).await;
+
+    assert_eq!(outcome.turn.state, completed());
+    assert_eq!(fake.launched(), 1);
+    let catalog = env
+        .runtime
+        .model_catalog(outcome.turn.thread_id)
+        .await
+        .unwrap();
+    let codex = catalog
+        .sources
+        .iter()
+        .find(|source| source.id == "codex")
+        .unwrap();
+    assert_eq!(codex.models[0].spec, ModelSpec::new("codex", "default"));
+    assert_eq!(
+        fake.launched(),
+        1,
+        "the selector uses the agent that is running"
+    );
+    let states = env.runtime.agent_states().unwrap();
+    assert_eq!(
+        state(&states, "codex").adapter,
+        AdapterState::Unchecked,
+        "the turn does not report the startup check"
+    );
+}
+
+/// A Node.js and an npm that install `package` with the `bin` `name` at `script`, which starts
+/// the fake agent, in `bin`.
+fn node_and_npm(bin: &std::path::Path, fake: &FakeAgent, package: &str, name: &str, script: &str) {
+    common::xprotect::known_executable(
+        &bin.join("node"),
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo v22.11.0; exit 0; fi\nexec /bin/sh \"$@\"\n",
+    );
+    let manifest = json!({"name": package, "bin": {name: script}});
+    let launcher = format!("exec '{}' \"$@\"", fake.executable().display());
+    common::xprotect::known_executable(
+        &bin.join("npm"),
+        &format!(
+            r#"#!/bin/sh
+prefix=''
+while [ $# -gt 0 ]; do
+  if [ "$1" = --prefix ]; then prefix="$2"; fi
+  shift
+done
+package="$prefix/node_modules/{package}"
+mkdir -p "$(dirname "$package/{script}")"
+printf '%s' '{manifest}' > "$package/package.json"
+printf '%s\n' '{launcher}' > "$package/{script}"
+"#
+        ),
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_gemini_cli_comes_from_npm_with_the_registry_arguments_and_the_trama_settings() {
+    let server = TestServer::start().await;
+    let fake = FakeAgent::new([hello()]);
+    let tools = tempfile::tempdir().unwrap();
+    let bin = tools.path().join("bin");
+    node_and_npm(
+        &bin,
+        &fake,
+        "@google/gemini-cli",
+        "gemini",
+        "bundle/gemini.js",
+    );
+    server.always(
+        "GET",
+        REGISTRY,
+        Reply::json(
+            200,
+            json!({"version": "1.0.0", "agents": [{
+                "id": "gemini",
+                "name": "Gemini CLI",
+                "version": "0.72.1",
+                "distribution": {"npx": {"package": "@google/gemini-cli@0.72.1", "args": ["--acp"]}},
+            }]}),
+        ),
+    );
+    let base = server.base_url();
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    let env = Env::with(&server, move |options| {
+        options
+            .with_agent_registry(format!("{base}{REGISTRY}"), format!("{base}{RELEASES}"))
+            .with_agent_environment([("PATH", path.as_str()), ("HOME", "/trama-test/home")])
+    })
+    .await;
+
+    let outcome = turn_on(&env, ModelSpec::new("gemini", "default")).await;
+
+    assert_eq!(outcome.turn.state, completed());
+    let launch = fake.launch(0);
+    let args: Vec<&str> = launch["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(args.contains(&"--acp"), "{args:?}");
+    assert!(args.contains(&"--skip-trust"), "{args:?}");
+    let settings = launch["env"]["GEMINI_CLI_SYSTEM_SETTINGS_PATH"]
+        .as_str()
+        .unwrap();
+    assert!(
+        settings.starts_with(&env.instance().join("agents").display().to_string()),
+        "{settings}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_claude_agent_of_the_override_is_asked_its_login_and_one_that_does_not_start_fails() {
+    let server = TestServer::start().await;
+    let fake = FakeAgent::new([signed_in()]);
+    let env = Env::with_agent_and(&server, &fake, |options| {
+        options.with_setting("agents.claude-agent.enabled", json!(true))
+    })
+    .await;
+
+    env.runtime.detect_agents().await;
+
+    let states = env.runtime.agent_states().unwrap();
+    let claude = state(&states, "claude-agent");
+    assert_eq!(claude.name, "Claude Agent");
+    assert_eq!(claude.adapter, AdapterState::Installed { version: None });
+    assert_eq!(claude.login, LoginState::SignedIn);
+
+    fake.script([Script::default().exit(3)]);
+    env.runtime.detect_agents().await;
+
+    let states = env.runtime.agent_states().unwrap();
+    let LoginState::Failed { reason } = &state(&states, "claude-agent").login else {
+        panic!("not a failure: {states:?}");
+    };
+    assert!(!reason.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_known_agent_declared_with_a_command_is_listed_once_as_declared() {
+    let server = TestServer::start().await;
+    let fake = FakeAgent::new([hello()]);
+    let command = fake.executable().display().to_string();
+    let env = Env::with(&server, move |options| {
+        options.with_setting("agents.gemini", json!({"command": command}))
+    })
+    .await;
+
+    let states = env.runtime.agent_states().unwrap();
+    let ids: Vec<&str> = states.iter().map(|state| state.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        [
+            "claude-agent",
+            "codex",
+            "antigravity",
+            "kimi-code",
+            "gemini"
+        ]
+    );
+    let gemini = state(&states, "gemini");
+    assert!(gemini.enabled, "a declaration is on by default");
+    assert_eq!(gemini.adapter, AdapterState::Declared);
+    let outcome = turn_on(&env, ModelSpec::new("gemini", "default")).await;
+    assert_eq!(outcome.turn.state, completed());
+    let catalog = env
+        .runtime
+        .model_catalog(outcome.turn.thread_id)
+        .await
+        .unwrap();
+    assert_eq!(agents(&catalog), ["gemini"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_known_agent_takes_arguments_only_with_a_command() {
+    let server = TestServer::start().await;
+    let env = Env::with(&server, |options| {
+        options.with_setting("agents.codex", json!({"enabled": true, "args": ["--x"]}))
+    })
+    .await;
+
+    let refused = turn_on_refused(&env, ModelSpec::new("codex", "default")).await;
+
+    assert!(
+        refused.contains("`codex` é um agente conhecido do Trama"),
+        "{refused}"
+    );
+}
+
+async fn turn_on_refused(env: &Env, spec: ModelSpec) -> String {
+    let opened = env.runtime.open_workspace(env.project()).await.unwrap();
+    env.runtime
+        .start_thread(
+            opened.opened.checkout.id,
+            Prompt::text("Oi").with_model(spec),
+        )
+        .await
+        .unwrap_err()
+        .to_string()
+}

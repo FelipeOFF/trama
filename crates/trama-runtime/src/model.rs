@@ -184,9 +184,8 @@ pub async fn choose(
             }
         }
     };
-    if spec.provider != crate::claude_agent::PROVIDER
-        && !providers::exists(&spec.provider, settings)
-        && crate::agents::declared(settings, &spec.provider)?.is_none()
+    if !providers::exists(&spec.provider, settings)
+        && !crate::agents::external(settings, &spec.provider)?
     {
         return Err(RuntimeError::UnknownProvider {
             provider: spec.provider,

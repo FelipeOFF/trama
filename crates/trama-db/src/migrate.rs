@@ -351,6 +351,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "turn_version_moments",
         sql: include_str!("../migrations/0066_turn_version_moments.sql"),
     },
+    Migration {
+        version: 67,
+        name: "settings_migrations",
+        sql: include_str!("../migrations/0067_settings_migrations.sql"),
+    },
 ];
 
 /// A versão de schema mais nova que este binário conhece.

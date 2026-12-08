@@ -101,6 +101,11 @@ fn the_selector_lists_models_and_agents_and_the_next_turn_runs_on_the_chosen_one
 ) {
     let env = Env::new();
     two_models(&env);
+    std::fs::write(
+        env.runtime().instance().settings(),
+        json!({"agents": {"claude-agent": {"enabled": true}}}).to_string(),
+    )
+    .unwrap();
     env.server.reply(answer("Done."));
     let thread = env.answered("Check the build");
     let other = env.without_project();
@@ -118,7 +123,8 @@ fn the_selector_lists_models_and_agents_and_the_next_turn_runs_on_the_chosen_one
     });
     assert!(!view.read_with(cx, |view, _| view.model_menu_open()));
     click(cx, "model-selector");
-    // The test has no Claude Agent: the selector lists it with why it did not start.
+    // The Claude Agent is on, and the test has none: the selector lists it with why it did not
+    // start.
     until(cx, |cx| {
         shows(cx, "model-source-failure-claude-agent".to_owned())
     });

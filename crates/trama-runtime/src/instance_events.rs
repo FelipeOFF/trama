@@ -82,6 +82,8 @@ pub enum InstanceEvent {
     /// A project was attached to the thread or taken out of it (#150), in
     /// [`crate::Runtime::thread_attachments`].
     AttachmentsChanged { thread: ThreadId },
+    /// The adapter or the login of an agent changed (#212), in [`crate::Runtime::agent_states`].
+    AgentsChanged,
 }
 
 /// The sending side of the channel, shared by everything the runtime runs.

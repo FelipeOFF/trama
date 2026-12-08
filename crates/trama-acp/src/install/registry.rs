@@ -1,4 +1,4 @@
-//! O registry público do ACP: de onde vem a versão do Claude Agent e como instalá-la (G05).
+//! O registry público do ACP: de onde vem a versão de cada agente e como instalá-la (G05, L141).
 
 use std::collections::HashMap;
 use std::path::{Component, Path};
@@ -8,7 +8,8 @@ use reqwest::header::{ETAG, IF_NONE_MATCH};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{AGENT_ID, InstallError, NPM_PACKAGE, minimum_version};
+use super::InstallError;
+use super::allowlist::Policy;
 
 /// A cópia guardada do registry, com o `ETag` da resposta que a trouxe.
 #[derive(Debug, Serialize, Deserialize)]
@@ -79,11 +80,13 @@ fn save(path: &Path, cached: &Cached) {
     }
 }
 
-/// A versão do Claude Agent que o registry lista e como instalá-la nesta plataforma.
+/// A versão do agente que o registry lista e como instalá-la nesta plataforma.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Release {
     pub(crate) version: semver::Version,
     pub(crate) source: Source,
+    /// Os argumentos com que o registry manda subir o agente, como o `--acp` do Gemini CLI.
+    pub(crate) args: Vec<String>,
 }
 
 /// De onde vem a versão: o binário de release da plataforma ou o pacote npm.
@@ -131,67 +134,94 @@ struct Binary {
     archive: String,
     cmd: String,
     sha256: String,
+    #[serde(default)]
+    args: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
 struct Npx {
     package: String,
+    #[serde(default)]
+    args: Vec<String>,
 }
 
-/// A versão do Claude Agent no registry, conferida pela política: versão mínima, nome exato do
-/// pacote npm e, para o binário, as releases do `claude-agent-acp`, `.tar.gz` ou `.zip`, SHA-256
-/// em hex e comando relativo. O binário da plataforma vem antes do npm.
+/// A versão do agente da política no registry, conferida por ela: versão mínima, nome exato do
+/// pacote npm e, para o binário, as releases do agente em `releases`, `.tar.gz` ou `.zip`,
+/// SHA-256 em hex e comando relativo. O binário da plataforma vem antes do npm; uma distribuição
+/// que a política não aceita, como o npm de um agente que só vem em binário, fica de fora.
 pub fn release(
     registry: &Value,
+    policy: &Policy,
     platform: Option<&str>,
-    releases: &str,
+    releases: Option<&str>,
 ) -> Result<Release, InstallError> {
+    let (id, agent) = (policy.id, policy.name);
     let entry = registry["agents"]
         .as_array()
-        .and_then(|agents| agents.iter().find(|agent| agent["id"] == AGENT_ID))
-        .ok_or(InstallError::NotInRegistry)?;
+        .and_then(|agents| agents.iter().find(|entry| entry["id"] == id))
+        .ok_or(InstallError::NotInRegistry { id })?;
     let entry: Entry =
         serde_json::from_value(entry.clone()).map_err(|error| InstallError::MalformedEntry {
+            id,
             reason: error.to_string(),
         })?;
     let version =
         semver::Version::parse(&entry.version).map_err(|error| InstallError::MalformedEntry {
+            id,
             reason: format!("a versão `{}` não é semver: {error}", entry.version),
         })?;
-    if version < minimum_version() {
+    if version < policy.minimum_version() {
         return Err(InstallError::BelowMinimum {
+            agent,
             listed: entry.version,
+            minimum: policy.minimum_version().to_string(),
         });
     }
-    if let Some(npx) = &entry.distribution.npx {
+    let npm = policy.npm_package.zip(entry.distribution.npx);
+    if let Some((expected, npx)) = &npm {
         let (name, _) = split_package(&npx.package);
-        if name != NPM_PACKAGE {
+        if name != *expected {
             return Err(InstallError::WrongPackage {
+                agent,
+                expected,
                 package: name.to_owned(),
             });
         }
     }
-    let source = match (
-        platform.and_then(|key| entry.distribution.binary.get(key)),
-        entry.distribution.npx,
-    ) {
-        (Some(binary), _) => check_binary(binary, releases)?,
-        (None, Some(_)) => Source::Npm {
-            package: format!("{NPM_PACKAGE}@{version}"),
-        },
+    let binary = releases.zip(platform.and_then(|key| entry.distribution.binary.get(key)));
+    let (source, args) = match (binary, npm) {
+        (Some((releases, binary)), _) => {
+            (check_binary(agent, binary, releases)?, binary.args.clone())
+        }
+        (None, Some((expected, npx))) => (
+            Source::Npm {
+                package: format!("{expected}@{version}"),
+            },
+            npx.args,
+        ),
         (None, None) => {
             return Err(InstallError::NoDistribution {
+                agent,
                 version: entry.version,
                 platform: platform.map(str::to_owned),
             });
         }
     };
-    Ok(Release { version, source })
+    Ok(Release {
+        version,
+        source,
+        args,
+    })
 }
 
-fn check_binary(binary: &Binary, releases: &str) -> Result<Source, InstallError> {
+fn check_binary(
+    agent: &'static str,
+    binary: &Binary,
+    releases: &str,
+) -> Result<Source, InstallError> {
     if !binary.archive.starts_with(releases) {
         return Err(InstallError::ForeignArchive {
+            agent,
             url: binary.archive.clone(),
             releases: releases.to_owned(),
         });
@@ -205,12 +235,14 @@ fn check_binary(binary: &Binary, releases: &str) -> Result<Source, InstallError>
         ArchiveFormat::Zip
     } else {
         return Err(InstallError::UnsupportedArchive {
+            agent,
             url: binary.archive.clone(),
         });
     };
     let is_hex = |c: char| c.is_ascii_digit() || ('a'..='f').contains(&c);
     if binary.sha256.len() != 64 || !binary.sha256.chars().all(is_hex) {
         return Err(InstallError::InvalidHash {
+            agent,
             sha256: binary.sha256.clone(),
         });
     }
@@ -220,6 +252,7 @@ fn check_binary(binary: &Binary, releases: &str) -> Result<Source, InstallError>
             .all(|part| matches!(part, Component::Normal(_) | Component::CurDir));
     if !relative {
         return Err(InstallError::NonRelativeCommand {
+            agent,
             cmd: binary.cmd.clone(),
         });
     }

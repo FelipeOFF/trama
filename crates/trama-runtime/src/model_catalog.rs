@@ -4,7 +4,8 @@
 
 use trama_core::ThreadId;
 
-use crate::{CLAUDE_AGENT, ModelSpec, Runtime, RuntimeError, agents};
+use crate::known_agents::KNOWN_AGENTS;
+use crate::{ModelSpec, Runtime, RuntimeError, agents};
 
 /// The reference's name of an agent's own model, when the agent offers no choice.
 pub const AGENT_CONFIGURED_MODEL: &str = "Agent-configured model";
@@ -13,7 +14,8 @@ pub const AGENT_CONFIGURED_MODEL: &str = "Agent-configured model";
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ModelCatalog {
-    /// The providers, then the Claude Agent, then the declared agents.
+    /// The providers, then the known agents that are on, in their order, then the declared agents
+    /// that are on.
     pub sources: Vec<CatalogSource>,
 }
 
@@ -54,7 +56,8 @@ pub struct CatalogModel {
 
 impl Runtime {
     /// The models the thread can switch to (#151): the conversing models of the providers with a
-    /// credential and of the custom providers, and the models each external agent offers.
+    /// credential and of the custom providers, and the models each external agent that is on
+    /// offers (L143). A known agent the person also declared is listed once, as declared.
     pub async fn model_catalog(&self, thread: ThreadId) -> Result<ModelCatalog, RuntimeError> {
         let (root, workspace_root) = self
             .inner
@@ -92,11 +95,19 @@ impl Runtime {
             };
             sources.push(source);
         }
+        let known = KNOWN_AGENTS
+            .iter()
+            .filter(|agent| !matches!(agents::declared(&settings, agent.id), Ok(Some(_))))
+            .map(|agent| agent.id.to_owned());
         let declared = settings
             .keys(agents::SECTION)
             .into_iter()
             .filter(|id| matches!(agents::declared(&settings, id), Ok(Some(_))));
-        for id in std::iter::once(CLAUDE_AGENT.to_owned()).chain(declared) {
+        let enabled: Vec<String> = known
+            .chain(declared)
+            .filter(|id| crate::known_agents::enabled(&settings, id))
+            .collect();
+        for id in enabled {
             let offered = self
                 .inner
                 .agents
@@ -114,6 +125,9 @@ impl Runtime {
                         .collect(),
                     None,
                 ),
+                Ok(None) if let Some(reason) = self.adapter_failure(&id) => {
+                    (Vec::new(), Some(reason))
+                }
                 Ok(None) => (
                     vec![CatalogModel {
                         spec: ModelSpec::new(&id, agents::CONFIGURED_MODEL),
