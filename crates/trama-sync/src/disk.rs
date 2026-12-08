@@ -1,10 +1,13 @@
 //! A leitura do disco: o walk que segue o `.gitignore` e o conteúdo de cada entrada.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use ignore::gitignore::Gitignore;
 use ignore::{DirEntry, WalkBuilder};
 
 use crate::content::Loaded;
@@ -63,20 +66,22 @@ pub fn walk(root: &Path, excluded: &[PathBuf]) -> Result<Vec<Entry>, SyncError> 
     let mut builder = WalkBuilder::new(root);
     builder
         .standard_filters(false)
-        .git_ignore(true)
-        .require_git(false)
         .hidden(false)
         .parents(false)
         .follow_links(false)
         .sort_by_file_name(std::cmp::Ord::cmp);
     let excluded = excluded.to_vec();
     let base = root.to_path_buf();
+    let ignores = Ignores::new(root);
     builder.filter_entry(move |entry: &DirEntry| {
         // Um nome fora de UTF-8 não decide aqui: a leitura dele dá o erro tipado.
         let Ok(path) = relative(&base, entry.path()) else {
             return true;
         };
-        !paths::through_git(&path) && paths::excluded_by(&path, &excluded).is_none()
+        let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
+        !paths::through_git(&path)
+            && paths::excluded_by(&path, &excluded).is_none()
+            && !ignores.ignored(entry.path(), is_dir)
     });
     let settled_before = settled_before();
     let mut entries = Vec::new();
@@ -91,6 +96,68 @@ pub fn walk(root: &Path, excluded: &[PathBuf]) -> Result<Vec<Entry>, SyncError> 
         entries.push(entry(root, found.path(), settled_before)?);
     }
     Ok(entries)
+}
+
+/// The rules of the checkout's `.gitignore` files, read once per folder, as the walk of the
+/// `ignore` crate reads them: the rule of the deepest file that matches decides. Only a regular
+/// file is read: a FIFO or a device named `.gitignore` would hold the walk open.
+struct Ignores {
+    root: PathBuf,
+    folders: Mutex<HashMap<PathBuf, Arc<Gitignore>>>,
+}
+
+impl Ignores {
+    fn new(root: &Path) -> Self {
+        Self {
+            root: root.to_path_buf(),
+            folders: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Whether the `.gitignore` files of the folders from the root to the entry's ignore it.
+    fn ignored(&self, path: &Path, is_dir: bool) -> bool {
+        let Some(parent) = path.parent() else {
+            return false;
+        };
+        let Ok(inside) = parent.strip_prefix(&self.root) else {
+            return false;
+        };
+        let mut folders = vec![self.root.clone()];
+        for part in inside.components() {
+            let next = folders[folders.len() - 1].join(part);
+            folders.push(next);
+        }
+        for folder in folders.iter().rev() {
+            let rules = self.rules(folder);
+            let matched = rules.matched(path, is_dir);
+            if matched.is_ignore() {
+                return true;
+            }
+            if matched.is_whitelist() {
+                return false;
+            }
+        }
+        false
+    }
+
+    fn rules(&self, folder: &Path) -> Arc<Gitignore> {
+        let mut folders = self.folders.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(
+            folders
+                .entry(folder.to_path_buf())
+                .or_insert_with(|| Arc::new(gitignore(folder))),
+        )
+    }
+}
+
+/// The rules of the folder's `.gitignore`; none when it is not a regular file. A line that is not
+/// a valid rule is left out, and the others stay.
+fn gitignore(folder: &Path) -> Gitignore {
+    let path = folder.join(".gitignore");
+    if !fs::metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
+        return Gitignore::empty();
+    }
+    Gitignore::new(&path).0
 }
 
 /// A entrada no caminho `relative`, como o walk a veria agora.

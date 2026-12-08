@@ -501,30 +501,39 @@ impl Db {
             let timeline = timeline(tx, id)?;
             let tree = load(tx, timeline.tree_id, actor(tx)?)?;
             let files = tree.files(&heads(tx, id)?)?;
-            let blobs = blobs_of(tx, timeline.tree_id, &files)?;
-            files
-                .into_iter()
-                .map(|file| {
-                    let content = match file.content {
-                        Content::Text(text) => FileContent::Text(text),
-                        Content::Link(target) => FileContent::Link(PathBuf::from(target)),
-                        Content::Binary(hash) => {
-                            FileContent::Binary(blobs.get(&hash).cloned().ok_or_else(|| {
-                                DbError::NotFound {
-                                    entity: "blob",
-                                    id: hash.to_string(),
-                                }
-                            })?)
-                        }
-                    };
-                    Ok(TimelineFile {
-                        id: file.id,
-                        path: PathBuf::from(file.path),
-                        executable: file.executable,
-                        content,
-                    })
-                })
-                .collect()
+            timeline_files(tx, timeline.tree_id, files)
         })
     }
+}
+
+/// The files of the tree with their contents, the binary ones read from its blobs.
+pub fn timeline_files(
+    conn: &Connection,
+    tree: TreeId,
+    files: Vec<File>,
+) -> Result<Vec<TimelineFile>, DbError> {
+    let blobs = blobs_of(conn, tree, &files)?;
+    files
+        .into_iter()
+        .map(|file| {
+            let content = match file.content {
+                Content::Text(text) => FileContent::Text(text),
+                Content::Link(target) => FileContent::Link(PathBuf::from(target)),
+                Content::Binary(hash) => {
+                    FileContent::Binary(blobs.get(&hash).cloned().ok_or_else(|| {
+                        DbError::NotFound {
+                            entity: "blob",
+                            id: hash.to_string(),
+                        }
+                    })?)
+                }
+            };
+            Ok(TimelineFile {
+                id: file.id,
+                path: PathBuf::from(file.path),
+                executable: file.executable,
+                content,
+            })
+        })
+        .collect()
 }

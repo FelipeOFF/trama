@@ -61,6 +61,7 @@ mod trees;
 mod turn_checkout_threads;
 mod turn_environments;
 mod turn_summaries;
+mod turn_versions;
 mod turns;
 mod usage;
 mod workspaces;
@@ -118,6 +119,7 @@ pub use trama_sync::{Heads, PackError, PostponeReason};
 pub use trees::{FileContent, TimelineFile};
 pub use turn_checkout_threads::TurnCheckoutThreads;
 pub use turn_environments::TurnEnvironments;
+pub use turn_versions::{TurnFile, TurnVersion};
 pub use turns::{
     MentionedConversation, Submitted, ThreadModelContext, Transcript, TurnRecord, TurnReply,
 };

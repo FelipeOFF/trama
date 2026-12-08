@@ -675,12 +675,14 @@ impl AcpTurn {
             .watch_title(&self.inner, self.turn.thread_id, session);
     }
 
-    /// Leva as mudanças que o agente fez no disco à linha do tempo montada (G04).
+    /// Leva as mudanças que o agente fez no disco à linha do tempo montada (G04) e grava o estado
+    /// da árvore para o turno (#205).
     async fn sync(&self, checkout: CheckoutId) {
+        let turn = self.turn.id;
         let event = match self
             .inner
             .db
-            .run(move |db| db.sync_checkout(checkout))
+            .run(move |db| db.sync_turn(turn, checkout))
             .await
         {
             Ok(synced) => TurnEvent::Synced {

@@ -539,10 +539,21 @@ impl Db {
     /// indisponível, ou cujo disco não pôde ser lido, fica de fora com
     /// [`SyncWarning::RepositorySkipped`], sem parar os outros.
     pub fn sync_checkout(&mut self, checkout: CheckoutId) -> Result<Synced, DbError> {
+        Ok(self.sync_inner(checkout)?.0)
+    }
+
+    /// As [`Db::sync_checkout`], with the checkouts it synced: the one asked for first, then the
+    /// repositories inside it that did not fall out.
+    pub(crate) fn sync_inner(
+        &mut self,
+        checkout: CheckoutId,
+    ) -> Result<(Synced, Vec<CheckoutId>), DbError> {
         let (mut synced, inner) = self.sync_alone(checkout)?;
+        let mut checkouts = vec![checkout];
         for repository in inner {
             match self.sync_alone(repository) {
                 Ok((repository_synced, _)) => {
+                    checkouts.push(repository);
                     let warnings = repository_synced.warnings.into_iter();
                     synced
                         .warnings
@@ -557,7 +568,7 @@ impl Db {
                 Err(error) => return Err(error),
             }
         }
-        Ok(synced)
+        Ok((synced, checkouts))
     }
 
     /// Como [`Db::sync_checkout`], sem o sync dos checkouts que ficam dentro dele, como os

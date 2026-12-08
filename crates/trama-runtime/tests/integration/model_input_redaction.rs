@@ -202,6 +202,9 @@ async fn the_value_is_nowhere_in_the_database_the_log_the_requests_or_the_hooks(
         format!("token={VALUE}\noutro={token}\n"),
     )
     .unwrap();
+    // The end of the turn syncs the checkout to its tree (#205), which keeps the files' contents
+    // as they are: the file with the value stays out of it, as a file ignored by git.
+    fs::write(env.project().join(".gitignore"), "token.txt\n").unwrap();
     let hooks = tempfile::tempdir().unwrap();
     let record = |file: &str| json!({ "type": "command", "command": format!("cat >> '{}'", hooks.path().join(file).display()) });
     settings(

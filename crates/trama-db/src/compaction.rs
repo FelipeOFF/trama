@@ -176,6 +176,20 @@ fn compact(tx: &Transaction<'_>, tree: TreeId, ready: Ready) -> Result<(), DbErr
     let owner = tree.as_bytes();
     tx.execute("DELETE FROM tree_changes WHERE tree_id = ?1", [owner])?;
     trees::insert_changes(tx, tree, std::slice::from_ref(&commit.change))?;
+    // The states the turns recorded (#205) that the new epoch no longer has go; the live one
+    // takes its heads.
+    tx.execute(
+        "DELETE FROM tree_versions
+         WHERE timeline_id IN (SELECT id FROM timelines WHERE tree_id = ?1)
+           AND NOT (heads = ?2 AND timeline_id IN
+                    (SELECT id FROM timelines WHERE tree_id = ?1 AND archived = 0))",
+        params![owner, ready.state.to_bytes()],
+    )?;
+    tx.execute(
+        "UPDATE tree_versions SET heads = ?2
+         WHERE timeline_id IN (SELECT id FROM timelines WHERE tree_id = ?1)",
+        params![owner, commit.heads.to_bytes()],
+    )?;
     tx.execute(
         "UPDATE timelines SET heads = ?2 WHERE tree_id = ?1 AND archived = 0",
         params![owner, commit.heads.to_bytes()],

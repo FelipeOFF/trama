@@ -133,6 +133,12 @@ pub async fn run(
     );
     transcript::sync(&inner, turn.thread_id).await;
     if closed_here {
+        match crate::turn_versions::sync_provider_turn(&inner, &outcome.turn).await {
+            Ok(warnings) => notify_synced(&events, warnings),
+            Err(error) => {
+                tracing::warn!(%error, "the thread's checkout did not sync at the end of the turn");
+            }
+        }
         turn_end::closed(&inner, &outcome.turn, events, &cancel).await;
     }
     Ok(outcome)

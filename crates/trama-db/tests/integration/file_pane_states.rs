@@ -17,7 +17,7 @@ fn the_migration_leaves_existing_threads_intact_and_their_panes_independent() {
         .unwrap()
         .execute_batch(
             "DROP TABLE file_pane_states;
-             DELETE FROM schema_migrations WHERE version = 64;
+             DELETE FROM schema_migrations WHERE version >= 64;
              PRAGMA user_version = 63;",
         )
         .unwrap();

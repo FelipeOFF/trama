@@ -354,6 +354,8 @@ fn a_turn_that_ends_with_the_thread_closed_marks_it_unread_and_opening_it_clears
     env.prompt(second, "Once more");
     until(cx, |_| !env.is_unread(second));
     open_thread(&window, first, cx);
-    until(cx, |cx| !shows(cx, unread(first)));
-    assert!(!shows(cx, unread(second)));
+    // The sidebar follows the end of the turn on its own events, after the turn's handle ends.
+    until(cx, |cx| {
+        !shows(cx, unread(first)) && !shows(cx, unread(second))
+    });
 }

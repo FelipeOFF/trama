@@ -232,6 +232,7 @@ mod transcript;
 mod turn;
 mod turn_end;
 mod turn_summary;
+mod turn_versions;
 mod usage;
 mod usage_report;
 mod virtual_workspace;
@@ -341,6 +342,7 @@ pub use trama_db::{
     CheckoutThread, ChildKind, DbError, ForkKind, Member, MemberRefusal, MemberWarning,
     OpenWarning, Opened, SyncWarning, Transcript, TurnRecord,
 };
+pub use trama_db::{FileContent, TurnFile};
 pub use trama_db::{TagNameRefusal, ThreadTags};
 pub use trama_extensions::{Catalog as SkillCatalog, Skill, SkillProblem, SkillSource};
 pub use trama_extensions::{

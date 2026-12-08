@@ -467,3 +467,31 @@ fn a_link_whose_target_is_not_utf8_stops_the_sync_with_a_typed_error_and_records
     );
     assert_eq!(env.db.mounted_timeline(checkout).unwrap(), None);
 }
+
+#[test]
+fn a_gitignore_that_is_not_a_regular_file_neither_holds_the_sync_nor_ignores_anything() {
+    let mut env = common::env();
+    let checkout = env.opened.checkout.id;
+    let root = env.opened.checkout.root.clone();
+    fs::remove_dir_all(root.join(".trama")).unwrap();
+    write(&root, "src/.gitignore", "*.log\n");
+    write(&root, "src/erro.log", "erro\n");
+    write(&root, "src/main.rs", "fn main() {}\n");
+    write(&root, "notes.log", "fica\n");
+    let fifo = root.join(".gitignore");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let synced = env.db.sync_checkout(checkout).unwrap();
+
+    let files = env.db.timeline_files(synced.timeline.id).unwrap();
+    assert_eq!(
+        paths(&files),
+        ["notes.log", "src/.gitignore", "src/main.rs"]
+    );
+}
