@@ -25,8 +25,9 @@ pub type AccountOf = fn(&TokenResponse) -> Option<String>;
 pub struct Subscription {
     provider: ProviderId,
     credentials: Arc<Credentials>,
-    /// O endpoint de token do emissor.
-    token_url: String,
+    /// O emissor configurado e o caminho do endpoint de token.
+    issuer: String,
+    token_path: &'static str,
     client_id: String,
     /// Os headers de identidade nos pedidos ao emissor.
     identity: HeaderMap,
@@ -43,14 +44,16 @@ impl Subscription {
     pub(crate) fn new(
         provider: ProviderId,
         credentials: Arc<Credentials>,
-        token_url: String,
+        issuer: String,
+        token_path: &'static str,
         client_id: String,
         identity: HeaderMap,
     ) -> Self {
         Self {
             provider,
             credentials,
-            token_url,
+            issuer,
+            token_path,
             client_id,
             identity,
             account_header: None,
@@ -71,7 +74,7 @@ impl Subscription {
     pub(crate) async fn bearer(&self) -> Result<Bearer, Failure> {
         let _renewing = self.renewing.lock().await;
         let provider = &self.provider;
-        let tokens = match self.stored().await? {
+        let mut tokens = match self.stored().await? {
             Some(Credential::OAuth(tokens)) => tokens,
             Some(Credential::ApiKey { .. }) => {
                 return Err(authentication(format!(
@@ -84,11 +87,13 @@ impl Subscription {
                 )));
             }
         };
+        let issuer = tokens.issuer_url.get_or_insert_with(|| self.issuer.clone());
+        let token_url = format!("{issuer}{}", self.token_path);
         let renewal = Renewal {
             provider,
             credentials: &self.credentials,
             client: &self.client,
-            token_url: &self.token_url,
+            token_url: &token_url,
             client_id: &self.client_id,
             identity: &self.identity,
             account_of: self.account_of,

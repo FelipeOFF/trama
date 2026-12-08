@@ -36,6 +36,7 @@ const LISTING_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// O que o login pede à conta.
 const SCOPE: &str = "openid profile email offline_access grok-cli:access api:access";
+const TOKEN_PATH: &str = "/oauth2/token";
 
 const PROVIDER: ProviderId = ProviderId::Grok;
 
@@ -151,7 +152,7 @@ impl GrokLogin {
         let deadline = Instant::now() + code.expires_in;
         show_code(&code);
 
-        let token_url = format!("{}/oauth2/token", self.issuer);
+        let token_url = format!("{}{TOKEN_PATH}", self.issuer);
         let tokens = match issuer
             .poll(&token_url, &authorization, self.polling, deadline, &cancel)
             .await?
@@ -159,7 +160,7 @@ impl GrokLogin {
             Step::Done(tokens) => tokens,
             Step::Refused(refused) => return Ok(refused),
         };
-        let kept = login::kept(PROVIDER, &tokens, None, None)?;
+        let kept = login::kept(PROVIDER, &tokens, None, None)?.with_issuer(self.issuer.as_str());
         login::keep(&self.credentials, PROVIDER, kept).await?;
         Ok(SignIn::SignedIn { account_id: None })
     }
@@ -288,7 +289,8 @@ fn subscription(
     Arc::new(Subscription::new(
         PROVIDER,
         credentials.clone(),
-        format!("{issuer}/oauth2/token"),
+        issuer.to_owned(),
+        TOKEN_PATH,
         client_id.to_owned(),
         identity(),
     ))

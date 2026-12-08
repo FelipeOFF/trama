@@ -1267,24 +1267,25 @@
         "issuer": {
           "$ref": "#/$defs/url",
           "x-default": "o do provider",
-          "description": "O emissor do login por assinatura. Vale no chatgpt e no grok, no login e na renovação do token. A variável TRAMA_CHATGPT_ISSUER ou TRAMA_GROK_ISSUER passa na frente. Vale no próximo login."
+          "description": "O emissor do chatgpt ou do grok. O login lê o arquivo da instância, com TRAMA_CHATGPT_ISSUER ou TRAMA_GROK_ISSUER na frente. A renovação usa o emissor guardado com o login. Para logins anteriores sem emissor guardado, usa a variável ou as settings da instância e do workspace."
         },
         "callback_port": {
           "type": ["integer", "null"],
           "minimum": 1,
           "maximum": 65535,
+          "x-scope": "instance",
           "x-default": "1455, e 1457 se a 1455 estiver ocupada",
-          "description": "A porta em `localhost` onde o login do chatgpt espera o retorno do navegador. Com ela, o login usa só essa porta. A variável TRAMA_CHATGPT_CALLBACK_PORT passa na frente. Vale só no chatgpt, no próximo login."
+          "description": "A porta em `localhost` onde o login do chatgpt espera o retorno do navegador. Com ela, o login usa só essa porta. Um valor de 1 a 65535 em TRAMA_CHATGPT_CALLBACK_PORT passa na frente. Vale só no chatgpt, no próximo login."
         },
         "github_url": {
           "$ref": "#/$defs/url",
           "x-default": "https://github.com",
-          "description": "O endereço web do GitHub do login do copilot."
+          "description": "O endereço web do GitHub do copilot. O login lê o arquivo da instância. TRAMA_GITHUB_URL passa na frente. Vale no próximo login."
         },
         "github_api_url": {
           "$ref": "#/$defs/url",
-          "x-default": "https://api.github.com",
-          "description": "O endereço da API do GitHub do login do copilot."
+          "x-default": "https://api.github.com ou derivado do endereço web",
+          "description": "O endereço do GraphQL que descobre o endpoint do Copilot. O login lê o arquivo da instância, com TRAMA_GITHUB_API_URL na frente. Sem valor explícito, usa `api.github.com` para `github.com`, `api.<host>` para o GitHub Enterprise em `ghe.com` e o endereço web para outros hosts. Vale no próximo login ou na descoberta com um token de API."
         },
         "prompt_cache": {
           "type": ["object", "null"],

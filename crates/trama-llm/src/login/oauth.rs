@@ -18,7 +18,7 @@ pub enum Answer {
 }
 
 /// Um erro OAuth: o código e a descrição.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct OAuthError {
     /// O status da resposta do emissor; `None` no erro que volta pelo navegador.
     #[serde(skip)]
@@ -26,11 +26,16 @@ pub struct OAuthError {
     pub(crate) error: String,
     #[serde(default)]
     pub(crate) error_description: Option<String>,
+    #[serde(skip)]
+    pub(crate) display_reason: Option<String>,
 }
 
 impl OAuthError {
     /// O motivo para a pessoa: a descrição do emissor, senão o código.
     pub(crate) fn reason(&self) -> String {
+        if let Some(reason) = &self.display_reason {
+            return reason.clone();
+        }
         match &self.error_description {
             Some(description) if !description.is_empty() => {
                 format!("{description} ({})", self.error)
@@ -109,10 +114,30 @@ pub async fn post_form(
     Ok(match error {
         Ok(mut error) => {
             error.status = Some(status);
+            error.display_reason = Some(redact_form_secrets(error.reason(), fields));
+            error.error_description = None;
             Answer::Error(error)
         }
-        Err(_) => Answer::Other { status, body },
+        Err(_) => Answer::Other {
+            status,
+            body: redact_form_secrets(body, fields),
+        },
     })
+}
+
+/// Oculta credenciais que um emissor ou proxy repetir no diagnóstico do formulário.
+fn redact_form_secrets(mut message: String, fields: &[(&str, &str)]) -> String {
+    for &(name, value) in fields {
+        if !value.is_empty()
+            && matches!(
+                name,
+                "code" | "code_verifier" | "device_code" | "refresh_token"
+            )
+        {
+            message = message.replace(value, "[redacted]");
+        }
+    }
+    message
 }
 
 /// As claims de um JWT, sem conferir a assinatura: o Trama só lê a conta e a expiração do token

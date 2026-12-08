@@ -27,6 +27,9 @@ use trama_llm::{
     Provider, anthropic,
 };
 
+use crate::auth::{
+    CHATGPT_ISSUER_VAR, GITHUB_API_URL_VAR, GITHUB_URL_VAR, GROK_ISSUER_VAR, nonempty_var,
+};
 use crate::local_servers::{self, LocalServer};
 use crate::model::{DEFAULT_MODEL, DEFAULT_PROVIDER, ModelSpec};
 use crate::options::{EnvLookup, SharedKeys};
@@ -379,14 +382,14 @@ pub fn source_name(id: &str) -> String {
     Builtin::from_id(id).map_or_else(|| id.to_owned(), |builtin| builtin.name().to_owned())
 }
 
-/// What the login of a built-in subscription provider reads from the settings (#226): the issuer
-/// of `providers.<id>.issuer` and, in `chatgpt`, the port of the browser's return of
-/// `providers.chatgpt.callback_port`. A key that is not set keeps the provider's own.
+/// What the login of a built-in subscription provider reads from `providers.<id>`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct LoginSettings {
     pub issuer: Option<String>,
     pub callback_port: Option<u16>,
+    pub github_url: Option<String>,
+    pub github_api_url: Option<String>,
 }
 
 /// The login settings of the provider `id`.
@@ -395,7 +398,36 @@ pub fn login_settings(id: &str, settings: &Settings) -> Result<LoginSettings, Se
     Ok(LoginSettings {
         issuer: section.issuer,
         callback_port: section.callback_port,
+        github_url: section.github_url,
+        github_api_url: section.github_api_url,
     })
+}
+
+/// Endereços usados pelo login e pela descoberta do endpoint do Copilot.
+pub fn copilot_github(env: &EnvLookup, web: Option<String>, api: Option<String>) -> GitHub {
+    let dotcom = GitHub::dotcom();
+    let web = nonempty_var(env, GITHUB_URL_VAR)
+        .or(web)
+        .unwrap_or_else(|| dotcom.web_url().to_owned());
+    let api = nonempty_var(env, GITHUB_API_URL_VAR)
+        .or(api)
+        .unwrap_or_else(|| copilot_default_api(&web, &dotcom));
+    GitHub::at(web, api)
+}
+
+fn copilot_default_api(web: &str, dotcom: &GitHub) -> String {
+    if web.trim_end_matches('/') == dotcom.web_url() {
+        return dotcom.api_url().to_owned();
+    }
+    if let Ok(address) = url::Url::parse(web)
+        && address.scheme() == "https"
+        && address.port().is_none()
+        && address.path() == "/"
+        && let Some(host) = address.host_str().filter(|host| host.ends_with(".ghe.com"))
+    {
+        return GitHub::enterprise(host).api_url().to_owned();
+    }
+    web.to_owned()
 }
 
 /// Se o provider `id` é um embutido de acesso por assinatura (J22).
@@ -973,7 +1005,7 @@ impl Providers {
     fn chatgpt(&self, section: Section) -> Arc<dyn Provider> {
         let login = with(
             ChatGptLogin::new(self.credentials()),
-            section.issuer,
+            nonempty_var(&self.env, CHATGPT_ISSUER_VAR).or(section.issuer),
             ChatGptLogin::with_issuer,
         );
         let env = Arc::clone(&self.env);
@@ -989,7 +1021,7 @@ impl Providers {
     fn grok(&self, section: Section) -> Arc<dyn Provider> {
         let login = with(
             GrokLogin::new(self.credentials()),
-            section.issuer,
+            nonempty_var(&self.env, GROK_ISSUER_VAR).or(section.issuer),
             GrokLogin::with_issuer,
         );
         Arc::new(with(login.provider(), section.base_url, |grok, url| {
@@ -998,19 +1030,8 @@ impl Providers {
     }
 
     fn copilot(&self, section: Section) -> Arc<dyn Provider> {
-        let login = Login::new(self.credentials());
-        let login = if section.github_url.is_some() || section.github_api_url.is_some() {
-            let dotcom = GitHub::dotcom();
-            let web = section
-                .github_url
-                .unwrap_or_else(|| dotcom.web_url().to_owned());
-            let api = section
-                .github_api_url
-                .unwrap_or_else(|| dotcom.api_url().to_owned());
-            login.with_github(GitHub::at(web, api))
-        } else {
-            login
-        };
+        let github = copilot_github(&self.env, section.github_url, section.github_api_url);
+        let login = Login::new(self.credentials()).with_github(github);
         Arc::new(Copilot::new(login))
     }
 

@@ -55,8 +55,7 @@ pub const CHATGPT_CALLBACK_PORT_VAR: &str = "TRAMA_CHATGPT_CALLBACK_PORT";
 pub const GROK_ISSUER_VAR: &str = "TRAMA_GROK_ISSUER";
 /// A variável que troca o site do GitHub do login do Copilot.
 pub const GITHUB_URL_VAR: &str = "TRAMA_GITHUB_URL";
-/// A variável que troca a API do GitHub do login do Copilot; sem ela, a API fica no endereço do
-/// site.
+/// A variável que troca a API do GitHub do login do Copilot.
 pub const GITHUB_API_URL_VAR: &str = "TRAMA_GITHUB_API_URL";
 
 /// O que um comando de login trata: a credencial de um provider, o Claude Agent ou a senha ou a
@@ -231,6 +230,7 @@ impl Auth {
         let port = self
             .var(CHATGPT_CALLBACK_PORT_VAR)
             .and_then(|port| port.trim().parse::<u16>().ok())
+            .filter(|&port| port != 0)
             .or(settings.callback_port);
         match port {
             Some(port) => login.with_callback_ports([port]),
@@ -260,17 +260,15 @@ impl Auth {
             })
     }
 
-    /// O login do GitHub Copilot com código de dispositivo, guardado nas credenciais da instância,
-    /// com o GitHub de [`GITHUB_URL_VAR`] e [`GITHUB_API_URL_VAR`].
+    /// O login do GitHub Copilot com código de dispositivo, guardado nas credenciais da instância.
+    /// O site e a API vêm do ambiente ou das settings `providers.copilot`.
     pub fn copilot(&self) -> CopilotLogin {
-        let login = CopilotLogin::new(Arc::clone(&self.credentials));
-        match self.var(GITHUB_URL_VAR) {
-            Some(web) => {
-                let api = self.var(GITHUB_API_URL_VAR).unwrap_or_else(|| web.clone());
-                login.with_github(GitHub::at(web, api))
-            }
-            None => login,
-        }
+        let settings = self.login_settings(ProviderId::Copilot);
+        CopilotLogin::new(Arc::clone(&self.credentials)).with_github(providers::copilot_github(
+            &self.env,
+            settings.github_url,
+            settings.github_api_url,
+        ))
     }
 
     /// O Claude Agent da instância, aceso com o ambiente do login shell da pessoa (G06): o
@@ -300,7 +298,7 @@ impl Auth {
 
     /// A variável de ambiente, se definida e não vazia.
     fn var(&self, name: &str) -> Option<String> {
-        (self.env)(name).filter(|value| !value.trim().is_empty())
+        nonempty_var(&self.env, name)
     }
 
     /// Roda `operation` com as credenciais fora do runtime: o keychain pode esperar a pessoa.
@@ -314,6 +312,10 @@ impl Auth {
             Err(error) => std::panic::resume_unwind(error.into_panic()),
         }
     }
+}
+
+pub(crate) fn nonempty_var(env: &EnvLookup, name: &str) -> Option<String> {
+    env(name).filter(|value| !value.trim().is_empty())
 }
 
 fn found(resolved: Resolved) -> Found {

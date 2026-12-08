@@ -10,6 +10,7 @@ use crate::common;
 use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use common::login::tokens;
 use common::{Env, Reply, TestServer, finish, openai, streamed_text};
 use serde_json::json;
 use trama_core::{StopReason, ThreadId, Timestamp, TurnState};
@@ -35,20 +36,22 @@ impl Servers {
 }
 
 /// A runtime whose `chatgpt` and `grok` providers talk to the fake servers, over SSE.
-async fn env(servers: &Servers) -> Env {
+async fn env(servers: &Servers, issuer_overrides: Option<[String; 2]>) -> Env {
     let anthropic = servers.anthropic.base_url();
     let env = Env::with(&servers.anthropic, |options| {
         options.with_env(common::without_agent(move |name| match name {
             "ANTHROPIC_API_KEY" => Some("sk-ant-test".to_owned()),
             "ANTHROPIC_BASE_URL" => Some(anthropic.clone()),
             "TRAMA_DISABLE_OPENAI_WEBSOCKET" => Some("1".to_owned()),
+            "TRAMA_CHATGPT_ISSUER" => issuer_overrides.as_ref().map(|urls| urls[0].clone()),
+            "TRAMA_GROK_ISSUER" => issuer_overrides.as_ref().map(|urls| urls[1].clone()),
             _ => None,
         }))
     })
     .await;
     let settings = json!({ "providers": {
-        "chatgpt": { "base_url": servers.chatgpt.base_url() },
-        "grok": { "base_url": servers.grok.base_url() },
+        "chatgpt": { "base_url": servers.chatgpt.base_url(), "issuer": servers.anthropic.base_url() },
+        "grok": { "base_url": servers.grok.base_url(), "issuer": servers.anthropic.base_url() },
     } });
     fs::write(env.runtime.instance().settings(), settings.to_string()).unwrap();
     env
@@ -167,7 +170,7 @@ fn models(source: &CatalogSource) -> Vec<(String, String)> {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_subscriptions_are_sources_named_as_the_reference_with_the_models_of_the_account() {
     let servers = Servers::start().await;
-    let env = env(&servers).await;
+    let env = env(&servers, None).await;
     signed_in(&env, &ProviderId::ChatGpt, "at-chatgpt");
     signed_in(&env, &ProviderId::Grok, "at-grok");
     listings(&servers);
@@ -214,7 +217,7 @@ async fn the_subscriptions_are_sources_named_as_the_reference_with_the_models_of
 #[tokio::test(flavor = "multi_thread")]
 async fn without_a_login_neither_subscription_is_a_source() {
     let servers = Servers::start().await;
-    let env = env(&servers).await;
+    let env = env(&servers, None).await;
     listings(&servers);
     let thread = thread(&env, &servers).await;
 
@@ -231,9 +234,51 @@ async fn without_a_login_neither_subscription_is_a_source() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_other_builtin_sources_keep_their_ids_and_show_the_reference_names() {
+    let servers = Servers::start().await;
+    let env = env(&servers, None).await;
+    let thread = thread(&env, &servers).await;
+    let url = servers.chatgpt.base_url();
+    let settings = json!({ "providers": {
+        "openai": { "base_url": url, "catalog_url": url },
+        "google": { "base_url": url },
+        "copilot": { "github_url": url, "github_api_url": url },
+        "openrouter": { "base_url": url },
+        "opencode-go": { "base_url": url, "catalog_url": url, "usage_url": url },
+        "opencode": { "base_url": url, "catalog_url": url },
+    } });
+    fs::write(env.runtime.instance().settings(), settings.to_string()).unwrap();
+    servers
+        .chatgpt
+        .always("POST", "/graphql", common::copilot::endpoint(&url));
+    let providers = [
+        (ProviderId::OpenAi, "openai", "OpenAI"),
+        (ProviderId::Google, "google", "Google AI"),
+        (ProviderId::Copilot, "copilot", "GitHub Copilot Chat"),
+        (ProviderId::OpenRouter, "openrouter", "OpenRouter"),
+        (ProviderId::OpenCodeGo, "opencode-go", "OpenCode Go"),
+        (ProviderId::OpenCodeZen, "opencode", "OpenCode Zen"),
+    ];
+    let credentials = Credentials::new(env.runtime.instance().dir(), env.keys.clone());
+    for (provider, ..) in &providers {
+        credentials
+            .set(provider, Credential::api_key("sk-local"))
+            .unwrap();
+    }
+
+    let catalog = env.runtime.model_catalog(thread).await.unwrap();
+
+    for (_, id, name) in providers {
+        let source = source(&catalog, id);
+        assert_eq!(source.name, name, "{id}");
+        assert!(!source.agent, "{id}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_model_chosen_from_each_subscription_runs_the_next_turn_with_the_account() {
     let servers = Servers::start().await;
-    let env = env(&servers).await;
+    let env = env(&servers, None).await;
     signed_in(&env, &ProviderId::ChatGpt, "at-chatgpt");
     signed_in(&env, &ProviderId::Grok, "at-grok");
     listings(&servers);
@@ -273,4 +318,54 @@ async fn a_model_chosen_from_each_subscription_runs_the_next_turn_with_the_accou
         assert_eq!(stream.header("authorization"), Some(token));
         assert_eq!(stream.json()["model"], chosen.model);
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn subscription_refresh_uses_the_login_issuer_or_the_environment_for_legacy_tokens() {
+    let servers = Servers::start().await;
+    let original_issuer = TestServer::start().await;
+    let grok_issuer = servers.grok.base_url();
+    let chatgpt_override = servers.chatgpt.base_url();
+    let env = env(&servers, Some([chatgpt_override, grok_issuer])).await;
+    let credentials = Credentials::new(env.runtime.instance().dir(), env.keys.clone());
+    let chatgpt = OAuthTokens::new("rt-chatgpt").with_issuer(original_issuer.base_url());
+    credentials
+        .set(&ProviderId::ChatGpt, Credential::OAuth(chatgpt))
+        .unwrap();
+    let grok = OAuthTokens::new("rt-grok");
+    credentials
+        .set(&ProviderId::Grok, Credential::OAuth(grok))
+        .unwrap();
+    original_issuer.always(
+        "POST",
+        "/oauth/token",
+        tokens("at-chatgpt", None, Some(3600)),
+    );
+    servers
+        .grok
+        .always("POST", "/oauth2/token", tokens("at-grok", None, Some(3600)));
+    listings(&servers);
+    let thread = thread(&env, &servers).await;
+
+    let catalog = env.runtime.model_catalog(thread).await.unwrap();
+
+    assert!(!source(&catalog, "chatgpt").models.is_empty());
+    assert!(!source(&catalog, "grok").models.is_empty());
+    assert_eq!(
+        original_issuer.fixed_requests()[0].form()["refresh_token"],
+        "rt-chatgpt"
+    );
+    let requests = servers.grok.fixed_requests();
+    let renewal = requests
+        .iter()
+        .find(|request| request.path == "/oauth2/token")
+        .unwrap();
+    assert_eq!(renewal.form()["refresh_token"], "rt-grok");
+    assert!(
+        servers
+            .anthropic
+            .requests()
+            .iter()
+            .all(|request| !request.path.contains("oauth"))
+    );
 }
