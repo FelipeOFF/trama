@@ -17,11 +17,11 @@ use ui::prelude::*;
 use ui::{ButtonLike, PopoverMenu, PopoverMenuHandle, Tooltip};
 
 use super::ThreadView;
-use super::model_menu::{ModelMenuDelegate, SELECT_MODEL, build_model_menu};
-use crate::ToggleModelSelector;
-use crate::search_menu::SearchMenu;
+use super::model_picker::{ModelPicker, SELECT_MODEL};
+use crate::model_picker_settings::ModelPickerSettings;
 use crate::style::{self, color};
 use crate::thread_store::ThreadStore;
+use crate::{CycleFavoriteModels, ToggleModelSelector};
 
 /// The reference's texts of the ring's menu.
 pub const CONTEXT_WINDOW: &str = "Context Window";
@@ -431,14 +431,20 @@ fn usage_header(usage: Option<&ContextUsage>, rows: Option<&[BreakdownRow]>) -> 
 pub struct BarMenus {
     /// `Some` while the ring's menu is open, with whether it shows the breakdown.
     context: Option<bool>,
-    model: PopoverMenuHandle<SearchMenu<ModelMenuDelegate>>,
+    model: PopoverMenuHandle<ModelPicker>,
+    /// The model picker the selector opened last, for the tests and the screenshots.
+    picker: std::rc::Rc<std::cell::RefCell<Option<gpui::WeakEntity<ModelPicker>>>>,
 }
 
 impl ThreadView {
     pub(super) fn with_selector_actions(element: Div, cx: &Context<Self>) -> Div {
-        element.on_action(cx.listener(|this, _: &ToggleModelSelector, window, cx| {
-            this.toggle_model_menu(window, cx);
-        }))
+        element
+            .on_action(cx.listener(|this, _: &ToggleModelSelector, window, cx| {
+                this.toggle_model_menu(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CycleFavoriteModels, _, cx| {
+                this.cycle_favorite_models(cx);
+            }))
     }
 
     /// Whether the ring's menu is open.
@@ -508,6 +514,34 @@ impl ThreadView {
     /// Whether the model selector is open.
     pub fn model_menu_open(&self) -> bool {
         self.bar.model.is_deployed()
+    }
+
+    /// ⌥⇥: the next turn runs on the favorite after the current model, in the order of
+    /// `model_picker.favorites`, back to the first after the last; without the current model among
+    /// them, on the first.
+    pub fn cycle_favorite_models(&mut self, cx: &mut Context<Self>) {
+        let favorites = ModelPickerSettings::load(&self.settings_file).favorites;
+        let current = self.store.read(cx).next_model().cloned();
+        let at = current
+            .and_then(|spec| favorites.iter().position(|favorite| favorite.is(&spec)))
+            .map_or(0, |at| (at + 1) % favorites.len());
+        if let Some(favorite) = favorites.get(at) {
+            let spec = favorite.spec();
+            self.store
+                .update(cx, |store, cx| store.choose_model(spec, cx));
+        }
+    }
+
+    /// The open model picker.
+    pub fn model_picker(&self) -> Option<gpui::Entity<ModelPicker>> {
+        if !self.model_menu_open() {
+            return None;
+        }
+        self.bar
+            .picker
+            .borrow()
+            .as_ref()
+            .and_then(gpui::WeakEntity::upgrade)
     }
 
     /// Opens or closes the model selector (⌘⌥/ in the reference).
@@ -651,7 +685,10 @@ impl ThreadView {
         let store = self.store.read(cx);
         let label = store.model_label();
         let icon = provider_icon(store.next_model().map(|spec| spec.provider.as_str()));
-        let selector = label.clone();
+        let selector = store
+            .next_model()
+            .map(|spec| spec.model.clone())
+            .unwrap_or_default();
         let trigger = ButtonLike::new("model-selector-button").child(
             h_flex()
                 .debug_selector(move || format!("model-selector-{selector}"))
@@ -660,6 +697,8 @@ impl ThreadView {
                 .child(Label::new(label).size(LabelSize::Small)),
         );
         let store = self.store.downgrade();
+        let settings_file = self.settings_file.clone();
+        let opened = self.bar.picker.clone();
         div()
             .debug_selector(|| "model-selector".to_owned())
             .child(
@@ -667,7 +706,11 @@ impl ThreadView {
                     .anchor(gpui::Anchor::BottomRight)
                     .attach(gpui::Anchor::TopRight)
                     .with_handle(self.bar.model.clone())
-                    .menu(move |window, cx| Some(build_model_menu(&store, window, cx)))
+                    .menu(move |window, cx| {
+                        let picker = ModelPicker::build(&store, settings_file.clone(), window, cx);
+                        *opened.borrow_mut() = Some(picker.downgrade());
+                        Some(picker)
+                    })
                     .trigger_with_tooltip(trigger, Tooltip::text(SELECT_MODEL)),
             )
             .into_any_element()

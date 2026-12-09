@@ -13,7 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use common::login::tokens;
 use common::{Env, Reply, TestServer, finish, openai, streamed_text};
 use serde_json::json;
-use trama_core::{StopReason, ThreadId, Timestamp, TurnState};
+use trama_core::{Effort, StopReason, ThreadId, Timestamp, TurnState};
 use trama_llm::credentials::{Credential, Credentials, OAuthTokens, ProviderId};
 use trama_runtime::{
     CatalogSource, CostQuality, ModelCatalog, Prompt, Settings, SettingsError, SettingsScope,
@@ -181,8 +181,28 @@ async fn the_subscriptions_are_sources_named_as_the_reference_with_the_models_of
 
     let catalog = env.runtime.model_catalog(thread).await.unwrap();
 
+    // The subscriptions come before the keys, as the reference's source pane (L183).
+    let ids: Vec<&str> = catalog
+        .sources
+        .iter()
+        .map(|source| source.id.as_str())
+        .collect();
+    assert_eq!(ids, ["chatgpt", "grok", "anthropic"]);
     let chatgpt = source(&catalog, "chatgpt");
     assert_eq!(chatgpt.name, "ChatGPT Subscription");
+    // The effort menu lists the levels of the fixed table (F30).
+    let sol = &chatgpt.models[1];
+    assert_eq!(
+        sol.efforts,
+        [
+            Effort::Low,
+            Effort::Medium,
+            Effort::High,
+            Effort::XHigh,
+            Effort::Max
+        ]
+    );
+    assert_eq!(sol.default_effort, Some(Effort::Low));
     assert!(!chatgpt.agent);
     assert_eq!(
         models(chatgpt),
@@ -271,6 +291,23 @@ async fn the_other_builtin_sources_keep_their_ids_and_show_the_reference_names()
 
     let catalog = env.runtime.model_catalog(thread).await.unwrap();
 
+    let ids: Vec<&str> = catalog
+        .sources
+        .iter()
+        .map(|source| source.id.as_str())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "copilot",
+            "opencode-go",
+            "anthropic",
+            "openai",
+            "google",
+            "openrouter",
+            "opencode"
+        ]
+    );
     for (_, id, name) in providers {
         let source = source(&catalog, id);
         assert_eq!(source.name, name, "{id}");

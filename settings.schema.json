@@ -1095,6 +1095,33 @@
         }
       }
     },
+    "model_picker": {
+      "type": ["object", "null"],
+      "x-scope": "instance",
+      "additionalProperties": false,
+      "description": "O seletor de fonte e modelo do rodapé do compositor do app desktop (#183), como a setting `portable.model_picker` da referência: os modelos favoritos e se o painel de fontes fica recolhido.",
+      "properties": {
+        "favorites": {
+          "type": ["array", "null"],
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["provider_id", "model_id"],
+            "properties": {
+              "provider_id": { "type": "string" },
+              "model_id": { "type": "string" }
+            }
+          },
+          "default": [],
+          "description": "Os modelos favoritos, na ordem em que a pessoa marcou a estrela, cada um com o id do provider ou do agente (`provider_id`) e o do modelo (`model_id`), como no `provider/modelo` de `model`. O próprio app grava a lista quando a pessoa clica na estrela de um modelo no seletor. A seção \"Favorites\" do seletor lista os favoritos que o catálogo tem, e ⌥⇥ passa o próximo turno para o favorito seguinte ao modelo atual, voltando ao primeiro depois do último. Vale na próxima abertura do seletor e no próximo ⌥⇥."
+        },
+        "sources_collapsed": {
+          "type": ["boolean", "null"],
+          "default": false,
+          "description": "Se o painel de fontes do seletor fica recolhido. O próprio app grava a chave quando a pessoa usa ⌘B (\"Toggle Model Picker Sources\") ou o botão do rodapé do painel. Recolhido, o seletor mostra só os modelos, de todas as fontes, cada uma sob o nome dela. Vale na próxima abertura do seletor."
+        }
+      }
+    },
     "vim_mode": {
       "type": ["boolean", "null"],
       "x-scope": "instance",

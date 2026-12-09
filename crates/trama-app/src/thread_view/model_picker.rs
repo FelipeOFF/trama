@@ -1,0 +1,871 @@
+//! The model picker of the composer's footer (#183), as the reference's `ModelPicker`: two panes,
+//! the sources on the left and the models of the chosen source on the right, each with its own
+//! search.
+//!
+//! - The sources: "Favorites", then the providers of the Trama agent, the subscriptions before
+//!   the keys (L183), then "Other Agents", the external agents.
+//! - The models: the source's favorites, with their star, then all its models, with the check on
+//!   the one of the next turn. "Favorites" lists every favorite.
+//! - ⇥ and ⇧⇥ move between the two searches (`ToggleModelPickerPane`), and ⌘B collapses the
+//!   sources pane and remembers it (`ToggleModelPickerSources`). Collapsed, the models pane lists
+//!   every source's models under its name, as the picker did before (#151, #160).
+//! - The star keeps the model in `model_picker.favorites`, which ⌥⇥ cycles from the composer.
+
+use std::path::PathBuf;
+
+use editor::{Editor, EditorEvent};
+use gpui::{
+    AnyElement, App, ClickEvent, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
+    Focusable, ScrollHandle, Subscription, WeakEntity, Window,
+};
+use trama_runtime::{CatalogSource, ModelCatalog, ModelSpec};
+use ui::prelude::*;
+
+use super::composer_bar::provider_icon;
+use crate::model_picker_settings::{self, ModelPickerSettings};
+use crate::search_menu::search_rank;
+use crate::style::{self, color};
+use crate::thread_store::ThreadStore;
+use crate::{ToggleModelPickerPane, ToggleModelPickerSources};
+
+/// The reference's texts of the model picker.
+pub const SELECT_MODEL: &str = "Select Model";
+pub const SELECT_A_SOURCE: &str = "Select a source...";
+pub const SELECT_A_MODEL: &str = "Select a model...";
+pub const FAVORITES: &str = "Favorites";
+pub const MODELS: &str = "Models";
+pub const OTHER_AGENTS: &str = "Other Agents";
+/// The group of the native agent's sources, which the reference names after itself ("Delta
+/// Agent").
+pub const TRAMA_AGENT: &str = "Trama Agent";
+pub const NO_MODELS: &str = "No models available.";
+pub const NO_MATCHING_MODELS: &str = "No matching models";
+pub const NO_FAVORITES: &str = "No favorite models available. Star a model to add it here.";
+pub const MODELS_LOADING: &str = "Models are still loading. Try again in a moment.";
+
+/// The key context of the picker.
+pub const MODEL_PICKER_CONTEXT: &str = "ModelPicker";
+
+/// The width of each pane, as print 36.
+const PANE_WIDTH: f32 = 232.;
+const PANE_HEIGHT: f32 = 360.;
+
+/// A source of the left pane: "Favorites" or a source of the catalog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SourceKey {
+    Favorites,
+    Source(String),
+}
+
+impl SourceKey {
+    fn selector(&self) -> String {
+        match self {
+            Self::Favorites => "model-source-favorites".to_owned(),
+            Self::Source(id) => format!("model-source-{id}"),
+        }
+    }
+}
+
+enum SourceRow {
+    Group(&'static str, &'static str),
+    Source {
+        key: SourceKey,
+        name: String,
+        icon: IconName,
+    },
+}
+
+enum ModelRow {
+    Header(String, String),
+    Note(String, String),
+    Model {
+        spec: ModelSpec,
+        name: String,
+        /// Whether it lists under "Favorites", with its own selector.
+        favorite_section: bool,
+    },
+}
+
+/// Which pane has the focus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pane {
+    Sources,
+    Models,
+}
+
+/// The picker.
+pub struct ModelPicker {
+    store: WeakEntity<ThreadStore>,
+    settings_file: PathBuf,
+    settings: ModelPickerSettings,
+    sources_editor: Entity<Editor>,
+    models_editor: Entity<Editor>,
+    pane: Pane,
+    source: Option<SourceKey>,
+    source_rows: Vec<SourceRow>,
+    source_selected: Option<usize>,
+    model_rows: Vec<ModelRow>,
+    model_selected: Option<usize>,
+    current: Option<ModelSpec>,
+    /// The catalog read the rows list.
+    loads: u64,
+    sources_scroll: ScrollHandle,
+    models_scroll: ScrollHandle,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl std::fmt::Debug for ModelPicker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ModelPicker")
+            .field("pane", &self.pane)
+            .field("source", &self.source)
+            .finish_non_exhaustive()
+    }
+}
+
+impl EventEmitter<DismissEvent> for ModelPicker {}
+
+impl Focusable for ModelPicker {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        match self.pane {
+            Pane::Sources => self.sources_editor.focus_handle(cx),
+            Pane::Models => self.models_editor.focus_handle(cx),
+        }
+    }
+}
+
+impl ModelPicker {
+    /// The picker, which asks for the catalog as it opens and lists it again when it arrives, with
+    /// the focus in the models' search.
+    pub fn build(
+        store: &WeakEntity<ThreadStore>,
+        settings_file: PathBuf,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<Self> {
+        store.update(cx, ThreadStore::open_catalog).ok();
+        let store = store.clone();
+        cx.new(|cx| Self::new(store, settings_file, window, cx))
+    }
+
+    fn new(
+        store: WeakEntity<ThreadStore>,
+        settings_file: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let editor = |placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>| {
+            cx.new(|cx| {
+                let mut editor = Editor::single_line(window, cx);
+                editor.set_placeholder_text(placeholder, window, cx);
+                editor
+            })
+        };
+        let sources_editor = editor(SELECT_A_SOURCE, window, cx);
+        let models_editor = editor(SELECT_A_MODEL, window, cx);
+        window.focus(&models_editor.focus_handle(cx), cx);
+        let mut subscriptions = vec![
+            cx.subscribe(&sources_editor, |this, _, event: &EditorEvent, cx| {
+                if matches!(event, EditorEvent::BufferEdited) {
+                    this.list_sources(cx);
+                    this.select_first_source(cx);
+                    cx.notify();
+                }
+            }),
+            cx.subscribe(&models_editor, |this, _, event: &EditorEvent, cx| {
+                if matches!(event, EditorEvent::BufferEdited) {
+                    this.list_models(cx);
+                    this.select_first_model();
+                    cx.notify();
+                }
+            }),
+        ];
+        if let Some(store) = store.upgrade() {
+            subscriptions.push(cx.observe(&store, |this: &mut Self, store, cx| {
+                if store.read(cx).catalog_loads() != this.loads {
+                    this.reload(cx);
+                }
+            }));
+        }
+        let settings = ModelPickerSettings::load(&settings_file);
+        let mut this = Self {
+            store,
+            settings_file,
+            settings,
+            sources_editor,
+            models_editor,
+            pane: Pane::Models,
+            source: None,
+            source_rows: Vec::new(),
+            source_selected: None,
+            model_rows: Vec::new(),
+            model_selected: None,
+            current: None,
+            loads: 0,
+            sources_scroll: ScrollHandle::new(),
+            models_scroll: ScrollHandle::new(),
+            _subscriptions: subscriptions,
+        };
+        this.reload(cx);
+        this
+    }
+
+    /// The pane with the focus.
+    pub const fn pane(&self) -> Pane {
+        self.pane
+    }
+
+    /// The source whose models the right pane lists.
+    pub const fn source(&self) -> Option<&SourceKey> {
+        self.source.as_ref()
+    }
+
+    /// Whether the sources pane is collapsed.
+    pub const fn sources_collapsed(&self) -> bool {
+        self.settings.sources_collapsed
+    }
+
+    /// Lists both panes again from the catalog the store holds, keeping the chosen source.
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        let Some(store) = self.store.upgrade() else {
+            return;
+        };
+        let (current, loads, catalog) = {
+            let store = store.read(cx);
+            (
+                store.next_model().cloned(),
+                store.catalog_loads(),
+                store.catalog().is_some(),
+            )
+        };
+        self.current = current;
+        self.loads = loads;
+        if self.source.is_none() && catalog {
+            self.source = Some(self.initial_source(cx));
+        }
+        self.list_sources(cx);
+        self.source_selected = self.source_position();
+        self.list_models(cx);
+        self.select_first_model();
+        cx.notify();
+    }
+
+    /// The source of the model of the next turn, or the first source.
+    fn initial_source(&self, cx: &App) -> SourceKey {
+        let catalog = self.catalog(cx);
+        let sources = catalog
+            .map(|catalog| catalog.sources.as_slice())
+            .unwrap_or_default();
+        self.current
+            .as_ref()
+            .and_then(|spec| sources.iter().find(|source| source.id == spec.provider))
+            .or_else(|| sources.first())
+            .map_or(SourceKey::Favorites, |source| {
+                SourceKey::Source(source.id.clone())
+            })
+    }
+
+    fn catalog<'a>(&self, cx: &'a App) -> Option<&'a ModelCatalog> {
+        self.store
+            .upgrade()
+            .and_then(|store| store.read(cx).catalog())
+    }
+
+    fn query(editor: &Entity<Editor>, cx: &App) -> String {
+        editor
+            .read(cx)
+            .text(cx)
+            .split_whitespace()
+            .collect::<String>()
+    }
+
+    fn list_sources(&mut self, cx: &App) {
+        let query = Self::query(&self.sources_editor, cx);
+        let Some(catalog) = self.catalog(cx) else {
+            self.source_rows = Vec::new();
+            return;
+        };
+        let matches = |name: &str| search_rank(&query, name).is_some();
+        let source_row = |source: &CatalogSource| SourceRow::Source {
+            key: SourceKey::Source(source.id.clone()),
+            name: source.name.clone(),
+            icon: provider_icon(Some(&source.id)),
+        };
+        let mut rows = vec![SourceRow::Group("model-group-native", TRAMA_AGENT)];
+        if matches(FAVORITES) {
+            rows.push(SourceRow::Source {
+                key: SourceKey::Favorites,
+                name: FAVORITES.to_owned(),
+                icon: IconName::Star,
+            });
+        }
+        rows.extend(
+            catalog
+                .sources
+                .iter()
+                .filter(|source| !source.agent && matches(&source.name))
+                .map(source_row),
+        );
+        let agents: Vec<_> = catalog
+            .sources
+            .iter()
+            .filter(|source| source.agent && matches(&source.name))
+            .map(source_row)
+            .collect();
+        if !agents.is_empty() {
+            rows.push(SourceRow::Group("model-group-agents", OTHER_AGENTS));
+            rows.extend(agents);
+        }
+        self.source_rows = rows;
+    }
+
+    fn source_position(&self) -> Option<usize> {
+        self.source_rows.iter().position(
+            |row| matches!(row, SourceRow::Source { key, .. } if Some(key) == self.source.as_ref()),
+        )
+    }
+
+    fn select_first_source(&mut self, cx: &Context<Self>) {
+        self.source_selected = self.source_position().or_else(|| {
+            self.source_rows
+                .iter()
+                .position(|row| matches!(row, SourceRow::Source { .. }))
+        });
+        self.show_selected_source(cx);
+    }
+
+    /// The right pane lists the models of the source selected on the left.
+    fn show_selected_source(&mut self, cx: &Context<Self>) {
+        if let Some(SourceRow::Source { key, .. }) = self
+            .source_selected
+            .and_then(|row| self.source_rows.get(row))
+            && Some(key) != self.source.as_ref()
+        {
+            self.source = Some(key.clone());
+            self.list_models(cx);
+            self.select_first_model();
+        }
+    }
+
+    fn list_models(&mut self, cx: &App) {
+        let query = Self::query(&self.models_editor, cx);
+        let Some(catalog) = self.catalog(cx) else {
+            self.model_rows = vec![ModelRow::Note(
+                "model-catalog-loading".to_owned(),
+                MODELS_LOADING.to_owned(),
+            )];
+            return;
+        };
+        let favorites = self.favorite_rows(catalog, &query);
+        let rows = if self.settings.sources_collapsed {
+            let mut rows = favorites;
+            for source in &catalog.sources {
+                rows.extend(source_rows(source, &query, true));
+            }
+            rows
+        } else {
+            match &self.source {
+                Some(SourceKey::Source(id)) => {
+                    let source = catalog.sources.iter().find(|source| &source.id == id);
+                    let mut rows: Vec<ModelRow> = favorites
+                        .into_iter()
+                        .filter(|row| {
+                            !matches!(row, ModelRow::Model { spec, .. } if &spec.provider != id)
+                        })
+                        .collect();
+                    if rows.len() == 1 {
+                        rows.clear();
+                    }
+                    rows.extend(
+                        source
+                            .into_iter()
+                            .flat_map(|source| source_rows(source, &query, false)),
+                    );
+                    rows
+                }
+                Some(SourceKey::Favorites) | None if favorites.len() > 1 => favorites,
+                Some(SourceKey::Favorites) | None if query.is_empty() => vec![ModelRow::Note(
+                    "model-no-favorites".to_owned(),
+                    NO_FAVORITES.to_owned(),
+                )],
+                Some(SourceKey::Favorites) | None => Vec::new(),
+            }
+        };
+        let models = rows
+            .iter()
+            .filter(|row| matches!(row, ModelRow::Model { .. }))
+            .count();
+        self.model_rows = if models == 0 && !query.is_empty() {
+            vec![ModelRow::Note(
+                "model-no-matches".to_owned(),
+                NO_MATCHING_MODELS.to_owned(),
+            )]
+        } else if rows.is_empty() {
+            vec![ModelRow::Note(
+                "model-catalog-empty".to_owned(),
+                NO_MODELS.to_owned(),
+            )]
+        } else {
+            rows
+        };
+    }
+
+    /// "Favorites" with the favorites the catalog lists that match the query, or nothing.
+    fn favorite_rows(&self, catalog: &ModelCatalog, query: &str) -> Vec<ModelRow> {
+        let mut matches: Vec<_> = self
+            .settings
+            .favorites
+            .iter()
+            .filter_map(|favorite| catalog.find(&favorite.spec()))
+            .filter_map(|model| rank(query, model).map(|rank| (rank, model)))
+            .collect();
+        if matches.is_empty() {
+            return Vec::new();
+        }
+        matches.sort_by_key(|(rank, _)| *rank);
+        std::iter::once(ModelRow::Header(
+            "model-section-favorites".to_owned(),
+            FAVORITES.to_owned(),
+        ))
+        .chain(matches.into_iter().map(|(_, model)| ModelRow::Model {
+            spec: model.spec.clone(),
+            name: model.name.clone(),
+            favorite_section: true,
+        }))
+        .collect()
+    }
+
+    fn select_first_model(&mut self) {
+        let models = || {
+            self.model_rows
+                .iter()
+                .enumerate()
+                .filter_map(|(at, row)| match row {
+                    ModelRow::Model { spec, .. } => Some((at, spec)),
+                    _ => None,
+                })
+        };
+        self.model_selected = models()
+            .find(|(_, spec)| Some(*spec) == self.current.as_ref())
+            .or_else(|| models().next())
+            .map(|(at, _)| at);
+        self.models_scroll
+            .scroll_to_item(self.model_selected.unwrap_or(0));
+    }
+
+    /// ⇥ and ⇧⇥: the focus goes to the other search; with the sources collapsed, it stays.
+    pub fn toggle_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.sources_collapsed {
+            return;
+        }
+        self.pane = match self.pane {
+            Pane::Sources => Pane::Models,
+            Pane::Models => Pane::Sources,
+        };
+        window.focus(&self.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    /// ⌘B: collapses the sources pane or shows it, and remembers the layout in the settings.
+    pub fn toggle_sources(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let collapsed = !self.settings.sources_collapsed;
+        self.settings.sources_collapsed = collapsed;
+        model_picker_settings::set_sources_collapsed(&self.settings_file, collapsed);
+        if collapsed && self.pane == Pane::Sources {
+            self.pane = Pane::Models;
+            window.focus(&self.focus_handle(cx), cx);
+        }
+        self.list_models(cx);
+        self.select_first_model();
+        cx.notify();
+    }
+
+    /// Stars the model or takes its star away.
+    pub fn toggle_favorite(&mut self, spec: &ModelSpec, cx: &mut Context<Self>) {
+        model_picker_settings::toggle_favorite(&self.settings_file, spec);
+        self.settings = ModelPickerSettings::load(&self.settings_file);
+        self.list_models(cx);
+        cx.notify();
+    }
+
+    fn move_selection(&mut self, forward: bool, cx: &mut Context<Self>) {
+        match self.pane {
+            Pane::Sources => {
+                let selectable = |row: &SourceRow| matches!(row, SourceRow::Source { .. });
+                if let Some(next) = step(
+                    self.source_selected,
+                    self.source_rows.len(),
+                    forward,
+                    |at| selectable(&self.source_rows[at]),
+                ) {
+                    self.source_selected = Some(next);
+                    self.sources_scroll.scroll_to_item(next);
+                    self.show_selected_source(cx);
+                }
+            }
+            Pane::Models => {
+                let selectable = |row: &ModelRow| matches!(row, ModelRow::Model { .. });
+                if let Some(next) =
+                    step(self.model_selected, self.model_rows.len(), forward, |at| {
+                        selectable(&self.model_rows[at])
+                    })
+                {
+                    self.model_selected = Some(next);
+                    self.models_scroll.scroll_to_item(next);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.pane {
+            Pane::Sources => {
+                self.pane = Pane::Models;
+                window.focus(&self.focus_handle(cx), cx);
+                cx.notify();
+            }
+            Pane::Models => {
+                if let Some(at) = self.model_selected {
+                    self.choose(at, cx);
+                }
+            }
+        }
+    }
+
+    fn choose(&self, row: usize, cx: &mut Context<Self>) {
+        let Some(ModelRow::Model { spec, .. }) = self.model_rows.get(row) else {
+            return;
+        };
+        let spec = spec.clone();
+        self.store
+            .update(cx, |store, cx| store.choose_model(spec, cx))
+            .ok();
+        cx.emit(DismissEvent);
+    }
+
+    fn choose_source(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.source_selected = Some(row);
+        self.show_selected_source(cx);
+        self.pane = Pane::Models;
+        window.focus(&self.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    fn render_source_row(&self, at: usize, cx: &Context<Self>) -> AnyElement {
+        match &self.source_rows[at] {
+            SourceRow::Group(selector, title) => {
+                let selector = *selector;
+                div()
+                    .debug_selector(move || selector.to_owned())
+                    .px_2()
+                    .pt_1p5()
+                    .pb_0p5()
+                    .child(
+                        Label::new(*title)
+                            .size(LabelSize::XSmall)
+                            .color(Color::Muted),
+                    )
+                    .into_any_element()
+            }
+            SourceRow::Source { key, name, icon } => {
+                let selector = key.selector();
+                let selected = self.source_selected == Some(at);
+                h_flex()
+                    .id(("model-source-row", at))
+                    .debug_selector(move || selector)
+                    .px_2()
+                    .py_1()
+                    .gap_1p5()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .when(selected, |this| this.bg(color(style::ROW_SELECTED)))
+                    .hover(|this| this.bg(color(style::ROW_HOVER)))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.choose_source(at, window, cx);
+                    }))
+                    .child(Icon::new(*icon).size(IconSize::Small).color(Color::Muted))
+                    .child(Label::new(name.clone()).size(LabelSize::Small))
+                    .into_any_element()
+            }
+        }
+    }
+
+    fn render_model_row(&self, at: usize, cx: &Context<Self>) -> AnyElement {
+        match &self.model_rows[at] {
+            ModelRow::Header(selector, title) => {
+                let selector = selector.clone();
+                div()
+                    .debug_selector(move || selector)
+                    .px_2()
+                    .pt_1p5()
+                    .pb_0p5()
+                    .child(
+                        Label::new(title.clone())
+                            .size(LabelSize::XSmall)
+                            .color(Color::Muted),
+                    )
+                    .into_any_element()
+            }
+            ModelRow::Note(selector, text) => {
+                let selector = selector.clone();
+                div()
+                    .debug_selector(move || selector)
+                    .px_2()
+                    .py_1()
+                    .max_w(px(PANE_WIDTH))
+                    .child(
+                        Label::new(text.clone())
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    )
+                    .into_any_element()
+            }
+            ModelRow::Model {
+                spec,
+                name,
+                favorite_section,
+            } => {
+                let selector = if *favorite_section {
+                    format!("model-favorite-{spec}")
+                } else {
+                    format!("model-{spec}")
+                };
+                let selected = self.model_selected == Some(at);
+                let current = self.current.as_ref() == Some(spec);
+                let favorite = self.settings.is_favorite(spec);
+                let star = spec.clone();
+                let star_selector = format!("{selector}-star");
+                h_flex()
+                    .id(("model-row", at))
+                    .debug_selector(move || selector)
+                    .px_2()
+                    .py_1()
+                    .gap_1p5()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .when(selected, |this| this.bg(color(style::ROW_SELECTED)))
+                    .hover(|this| this.bg(color(style::ROW_HOVER)))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.choose(at, cx);
+                    }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(Label::new(name.clone()).size(LabelSize::Small)),
+                    )
+                    .when(current, |this| {
+                        this.child(
+                            Icon::new(IconName::Check)
+                                .size(IconSize::XSmall)
+                                .color(Color::Accent),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id(("model-star", at))
+                            .debug_selector(move || star_selector)
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.toggle_favorite(&star, cx);
+                            }))
+                            .child(
+                                Icon::new(if favorite {
+                                    IconName::StarFilled
+                                } else {
+                                    IconName::Star
+                                })
+                                .size(IconSize::XSmall)
+                                .color(if favorite {
+                                    Color::Accent
+                                } else {
+                                    Color::Disabled
+                                }),
+                            ),
+                    )
+                    .into_any_element()
+            }
+        }
+    }
+
+    fn search(editor: &Entity<Editor>, hint: Option<&'static str>) -> impl IntoElement {
+        h_flex()
+            .px_2()
+            .py_1p5()
+            .gap_1()
+            .border_b_1()
+            .border_color(color(style::BORDER_VARIANT))
+            .child(div().flex_1().child(editor.clone()))
+            .when_some(hint, |this, hint| {
+                this.child(
+                    div()
+                        .px_1()
+                        .rounded_sm()
+                        .bg(color(style::ROW_SELECTED))
+                        .child(Label::new(hint).size(LabelSize::XSmall).color(Color::Muted)),
+                )
+            })
+    }
+
+    fn render_sources(&self, cx: &Context<Self>) -> impl IntoElement {
+        v_flex()
+            .debug_selector(|| "model-picker-sources".to_owned())
+            .w(px(PANE_WIDTH))
+            .h_full()
+            .border_r_1()
+            .border_color(color(style::BORDER_VARIANT))
+            .child(Self::search(&self.sources_editor, Some("tab")))
+            .child(
+                v_flex()
+                    .id("model-picker-source-rows")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.sources_scroll)
+                    .p_1()
+                    .children((0..self.source_rows.len()).map(|at| self.render_source_row(at, cx))),
+            )
+            .child(
+                h_flex()
+                    .justify_end()
+                    .p_1()
+                    .border_t_1()
+                    .border_color(color(style::BORDER_VARIANT))
+                    .child(
+                        IconButton::new(
+                            "model-picker-collapse-sources",
+                            IconName::ThreadsSidebarLeftOpen,
+                        )
+                        .icon_size(IconSize::Small)
+                        .icon_color(Color::Muted)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_sources(window, cx);
+                        })),
+                    ),
+            )
+    }
+
+    fn render_models(&self, cx: &Context<Self>) -> impl IntoElement {
+        v_flex()
+            .debug_selector(|| "model-picker-models".to_owned())
+            .w(px(PANE_WIDTH))
+            .h_full()
+            .child(Self::search(&self.models_editor, None))
+            .child(
+                v_flex()
+                    .id("model-picker-model-rows")
+                    .debug_selector(|| "search-menu-rows".to_owned())
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.models_scroll)
+                    .p_1()
+                    .children((0..self.model_rows.len()).map(|at| self.render_model_row(at, cx))),
+            )
+    }
+}
+
+/// The rows of a source's models that match the query, under "Models", or, with `titled`, under
+/// the source's name; its failure, if any, comes first.
+fn source_rows(source: &CatalogSource, query: &str, titled: bool) -> Vec<ModelRow> {
+    let mut matches: Vec<_> = source
+        .models
+        .iter()
+        .filter_map(|model| rank(query, model).map(|rank| (rank, model)))
+        .collect();
+    if matches.is_empty() && (!query.is_empty() || (titled && source.failure.is_none())) {
+        return Vec::new();
+    }
+    matches.sort_by_key(|(rank, _)| *rank);
+    let mut rows = vec![if titled {
+        ModelRow::Header(
+            format!("model-header-{}", source.id),
+            source_title(&source.name, source.agent),
+        )
+    } else {
+        ModelRow::Header("model-section-models".to_owned(), MODELS.to_owned())
+    }];
+    if let Some(failure) = &source.failure {
+        rows.push(ModelRow::Note(
+            format!("model-source-failure-{}", source.id),
+            failure.clone(),
+        ));
+    }
+    rows.extend(matches.into_iter().map(|(_, model)| ModelRow::Model {
+        spec: model.spec.clone(),
+        name: model.name.clone(),
+        favorite_section: false,
+    }));
+    rows
+}
+
+/// The header of a source: the provider's name, as "`ChatGPT` Subscription" (#226), or the agent's
+/// name as the reference groups it, as "Codex (ACP)".
+fn source_title(name: &str, agent: bool) -> String {
+    if agent {
+        format!("{name} (ACP)")
+    } else {
+        name.to_owned()
+    }
+}
+
+fn rank(
+    query: &str,
+    model: &trama_runtime::CatalogModel,
+) -> Option<(std::cmp::Reverse<i32>, usize)> {
+    search_rank(query, &model.name)
+        .into_iter()
+        .chain(search_rank(query, &model.spec.to_string()))
+        .min()
+}
+
+/// The next row from `from` that `selectable` takes, forward or back.
+fn step(
+    from: Option<usize>,
+    count: usize,
+    forward: bool,
+    selectable: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    match (from, forward) {
+        (Some(row), true) => (row + 1..count).find(|row| selectable(*row)),
+        (Some(row), false) => (0..row).rev().find(|row| selectable(*row)),
+        (None, _) => (0..count).find(|row| selectable(*row)),
+    }
+}
+
+impl Render for ModelPicker {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        h_flex()
+            .key_context(MODEL_PICKER_CONTEXT)
+            .debug_selector(|| "model-picker".to_owned())
+            .on_action(cx.listener(|this, _: &menu::SelectNext, _, cx| {
+                this.move_selection(true, cx);
+            }))
+            .on_action(cx.listener(|this, _: &menu::SelectPrevious, _, cx| {
+                this.move_selection(false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &menu::Confirm, window, cx| {
+                this.confirm(window, cx);
+            }))
+            .on_action(cx.listener(|_, _: &menu::Cancel, _, cx| cx.emit(DismissEvent)))
+            .on_action(cx.listener(|this, _: &ToggleModelPickerPane, window, cx| {
+                this.toggle_pane(window, cx);
+            }))
+            .on_action(
+                cx.listener(|this, _: &ToggleModelPickerSources, window, cx| {
+                    this.toggle_sources(window, cx);
+                }),
+            )
+            .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))
+            .h(px(PANE_HEIGHT))
+            .occlude()
+            .rounded_md()
+            .bg(color(style::ELEMENT_BACKGROUND))
+            .border_1()
+            .border_color(color(style::BORDER_VARIANT))
+            .text_color(color(style::TEXT))
+            .when(!self.settings.sources_collapsed, |this| {
+                this.child(self.render_sources(cx))
+            })
+            .child(self.render_models(cx))
+    }
+}

@@ -113,14 +113,25 @@ fn the_selector_lists_both_subscriptions_and_a_grok_model_runs_the_next_turn(
 
     cx.simulate_keystrokes("cmd-alt-/");
     until(cx, |cx| {
-        shows(cx, "model-chatgpt/gpt-6-luna".to_owned())
-            && shows(cx, "model-grok/grok-4.7".to_owned())
+        shows(cx, "model-source-chatgpt".to_owned()) && shows(cx, "model-source-grok".to_owned())
     });
-    assert!(shows(cx, "model-source-chatgpt".to_owned()));
-    assert!(shows(cx, "model-source-grok".to_owned()));
-    assert!(shows(cx, "model-source-anthropic".to_owned()));
-    cx.simulate_input("grok");
-    until(cx, |cx| !shows(cx, "model-chatgpt/gpt-6-luna".to_owned()));
+    // The subscriptions come before the keys (L183).
+    let top = |cx: &mut VisualTestContext, source: &str| {
+        bounds(cx, format!("model-source-{source}")).origin.y
+    };
+    assert!(top(cx, "chatgpt") < top(cx, "grok"));
+    assert!(top(cx, "grok") < top(cx, "anthropic"));
+    let at = bounds(cx, "model-source-chatgpt".to_owned()).center();
+    cx.simulate_click(at, Modifiers::none());
+    until(cx, |cx| shows(cx, "model-chatgpt/gpt-6-luna".to_owned()));
+    let at = bounds(cx, "model-source-grok".to_owned()).center();
+    cx.simulate_click(at, Modifiers::none());
+    until(cx, |cx| {
+        shows(cx, "model-grok/grok-4.7".to_owned())
+            && !shows(cx, "model-chatgpt/gpt-6-luna".to_owned())
+    });
+    cx.simulate_input("4.7");
+    until(cx, |cx| !shows(cx, "model-grok/grok-4.6".to_owned()));
     cx.simulate_keystrokes("enter");
     until(cx, |cx| shows(cx, "model-selector-grok-4.7".to_owned()));
 

@@ -58,7 +58,7 @@ mod fork_introduction;
 mod images;
 mod land_menu;
 mod links;
-mod model_menu;
+mod model_picker;
 mod parts;
 mod pending_comments;
 mod prefixes;
@@ -103,8 +103,10 @@ pub use land_menu::{
     MERGE_DESCRIPTION, RETRY_FINDING_MERGE_SKILLS, RUNS_MERGE_SKILL, SKILL_DISCOVERY_FAILED,
     SUBMIT_DRAFT_FIRST, WAIT_FOR_RESPONSE, merge_button,
 };
-pub use model_menu::{
-    MODELS_LOADING, NO_MATCHING_MODELS, NO_MODELS, SELECT_MODEL, SELECT_MODEL_OR_AGENT,
+pub use model_picker::{
+    FAVORITES, MODELS, MODELS_LOADING, ModelPicker, NO_FAVORITES, NO_MATCHING_MODELS, NO_MODELS,
+    OTHER_AGENTS, Pane as PickerPane, SELECT_A_MODEL, SELECT_A_SOURCE, SELECT_MODEL, SourceKey,
+    TRAMA_AGENT,
 };
 use parts::Parts;
 pub use pending_comments::PENDING_ITEM_CONTEXT;

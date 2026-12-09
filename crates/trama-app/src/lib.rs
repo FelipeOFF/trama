@@ -25,6 +25,7 @@ pub mod line_merge;
 pub mod login_environment;
 pub mod markdown;
 pub mod mention_picker;
+pub mod model_picker_settings;
 pub mod pane_layout;
 pub mod project_entry;
 pub mod project_panel;
@@ -129,6 +130,16 @@ mod app_actions {
             TogglePaletteAskMode,
         ]
     );
+    // In the reference's `model_picker` namespace (#183).
+    gpui::actions!(
+        model_picker,
+        [
+            /// Moves focus between the source and model searches.
+            ToggleModelPickerPane,
+            /// Toggles the source pane and remembers the chosen layout.
+            ToggleModelPickerSources,
+        ]
+    );
     gpui::actions!(
         inbox,
         [
@@ -205,7 +216,10 @@ mod app_actions {
             OpenInteractiveShell,
             /// Opens the picker for adding a project to the current thread.
             AddProject,
+            /// Opens or closes the language model selector.
             ToggleModelSelector,
+            /// Switches to the next favorite model.
+            CycleFavoriteModels,
             /// Keeps the selected text of the conversation as a highlight of the thread.
             HighlightSelection,
             /// Keeps the selected text of the conversation as a highlight, with a note.
@@ -356,6 +370,7 @@ use app_actions::{
     FocusNextControl, FocusNextRequestField, FocusPreviousControl, FocusPreviousRequestField,
     MentionPickerDismissOnNav, SubmitRequestForm, ToggleModelSelector,
 };
+pub use app_actions::{CycleFavoriteModels, ToggleModelPickerPane, ToggleModelPickerSources};
 pub use app_actions::{
     Open as OpenHighlight, SelectFirst as SelectFirstHighlight, SelectLast as SelectLastHighlight,
     SelectNext as SelectNextHighlight, SelectPrevious as SelectPreviousHighlight,
@@ -892,13 +907,26 @@ fn user_menu_bindings() -> [KeyBinding; 2] {
     ]
 }
 
-fn composer_selector_bindings() -> [KeyBinding; 2] {
+fn composer_selector_bindings() -> [KeyBinding; 10] {
+    let picker = Some("ModelPicker > Editor");
     [
         KeyBinding::new(
             secondary("cmd-alt-/", "ctrl-alt-/"),
             ToggleModelSelector,
             Some("ThreadView"),
         ),
+        KeyBinding::new("alt-tab", CycleFavoriteModels, Some("ThreadView")),
+        KeyBinding::new("tab", ToggleModelPickerPane, picker),
+        KeyBinding::new("shift-tab", ToggleModelPickerPane, picker),
+        KeyBinding::new(
+            secondary("cmd-b", "ctrl-b"),
+            ToggleModelPickerSources,
+            Some("ModelPicker"),
+        ),
+        KeyBinding::new("up", menu::SelectPrevious, picker),
+        KeyBinding::new("down", menu::SelectNext, picker),
+        KeyBinding::new("enter", menu::Confirm, picker),
+        KeyBinding::new("escape", menu::Cancel, picker),
         // ⌥↩ follows the comment or subagent at the caret.
         KeyBinding::new("alt-enter", ViewComment, Some("ThreadView > Editor")),
     ]

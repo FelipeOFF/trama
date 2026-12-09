@@ -4,11 +4,49 @@
 // Assertions and fixture setup fail the test right away.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use gpui::VisualTestContext;
+use gpui::{Entity, Focusable as _, Modifiers, VisualTestContext};
 use serde_json::json;
 use trama_app::ThreadView;
+use trama_app::thread_view::SourceKey;
 
-use crate::common::{Env, Reply, answer, open_thread, shows, until};
+use crate::common::{Env, Reply, answer, anthropic, bounds, open_thread, shows, until};
+
+fn click(cx: &mut VisualTestContext, selector: &str) {
+    until(cx, |cx| shows(cx, selector.to_owned()));
+    let at = bounds(cx, selector.to_owned()).center();
+    cx.simulate_click(at, Modifiers::none());
+}
+
+/// The catalog with two models of Anthropic.
+fn two_models(env: &Env) {
+    env.server.always(
+        "GET",
+        "/v1/models",
+        anthropic::listing(vec![
+            anthropic::listed("claude-opus-5-5", 32_000),
+            anthropic::listed("claude-haiku-4-5", 32_000),
+        ]),
+    );
+}
+
+/// A thread answered on Anthropic, open, with its selector showing the model.
+fn opened<'a>(
+    env: &Env,
+    cx: &'a mut gpui::TestAppContext,
+) -> (Entity<ThreadView>, &'a mut VisualTestContext) {
+    let thread = env.answered("Check the build");
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, thread, cx);
+    until(cx, |cx| {
+        shows(cx, "model-selector-claude-opus-5-5".to_owned())
+    });
+    (view, cx)
+}
+
+fn settings(env: &Env) -> serde_json::Value {
+    serde_json::from_str(&std::fs::read_to_string(env.settings_file()).unwrap_or_default())
+        .unwrap_or_default()
+}
 
 /// The port of the fake server, where a fake Ollama answers too.
 fn port(env: &Env) -> u16 {
@@ -90,4 +128,157 @@ fn each_opening_of_the_selector_probes_the_local_servers_again(cx: &mut gpui::Te
     cx.simulate_keystrokes("cmd-alt-/");
     until(cx, |cx| !shows(cx, "model-source-ollama".to_owned()));
     assert!(shows(cx, "model-source-anthropic".to_owned()));
+}
+
+#[gpui::test]
+fn the_picker_has_the_sources_on_the_left_and_the_models_of_the_chosen_one_on_the_right(
+    cx: &mut gpui::TestAppContext,
+) {
+    let env = Env::new();
+    two_models(&env);
+    env.server.reply(answer("Done."));
+    let (view, cx) = opened(&env, cx);
+
+    cx.simulate_keystrokes("cmd-alt-/");
+    until(cx, |cx| {
+        shows(cx, "model-anthropic/claude-haiku-4-5".to_owned())
+    });
+    // The bar names the model as the catalog does.
+    let label = view.read_with(cx, |view, cx| view.store().read(cx).model_label());
+    assert_eq!(label, "Nome de claude-opus-5-5");
+    for selector in [
+        "model-picker-sources",
+        "model-group-native",
+        "model-source-favorites",
+        "model-source-anthropic",
+        "model-section-models",
+        "model-anthropic/claude-opus-5-5-star",
+    ] {
+        assert!(shows(cx, selector.to_owned()), "{selector}");
+    }
+    let picker = |view: &Entity<ThreadView>, cx: &VisualTestContext| {
+        view.read_with(cx, |view, _| view.model_picker()).unwrap()
+    };
+    assert_eq!(
+        picker(&view, cx).read_with(cx, |picker, _| picker.source().cloned()),
+        Some(SourceKey::Source("anthropic".to_owned()))
+    );
+
+    // "Favorites" lists no model yet.
+    click(cx, "model-source-favorites");
+    until(cx, |cx| shows(cx, "model-no-favorites".to_owned()));
+    assert!(!shows(cx, "model-anthropic/claude-haiku-4-5".to_owned()));
+
+    // ⇥ moves the focus to the sources' search, which filters the sources.
+    cx.simulate_keystrokes("tab");
+    assert_eq!(
+        picker(&view, cx).read_with(cx, |picker, _| picker.pane()),
+        trama_app::thread_view::PickerPane::Sources
+    );
+    cx.simulate_input("anthr");
+    until(cx, |cx| !shows(cx, "model-source-favorites".to_owned()));
+    assert!(shows(cx, "model-source-anthropic".to_owned()));
+    cx.simulate_keystrokes("enter");
+    until(cx, |cx| {
+        shows(cx, "model-anthropic/claude-haiku-4-5".to_owned())
+    });
+    cx.simulate_keystrokes("down enter");
+    until(cx, |cx| {
+        shows(cx, "model-selector-claude-haiku-4-5".to_owned())
+    });
+    assert!(!view.read_with(cx, |view, _| view.model_menu_open()));
+}
+
+#[gpui::test]
+fn the_star_keeps_a_favorite_and_alt_tab_cycles_the_favorites(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    two_models(&env);
+    env.server.reply(answer("Done."));
+    let (view, cx) = opened(&env, cx);
+
+    cx.simulate_keystrokes("cmd-alt-/");
+    click(cx, "model-anthropic/claude-haiku-4-5-star");
+    until(cx, |cx| {
+        shows(cx, "model-favorite-anthropic/claude-haiku-4-5".to_owned())
+    });
+    click(cx, "model-anthropic/claude-opus-5-5-star");
+    until(cx, |cx| {
+        shows(cx, "model-favorite-anthropic/claude-opus-5-5".to_owned())
+    });
+    assert_eq!(
+        settings(&env)["model_picker"]["favorites"],
+        json!([
+            {"provider_id": "anthropic", "model_id": "claude-haiku-4-5"},
+            {"provider_id": "anthropic", "model_id": "claude-opus-5-5"},
+        ])
+    );
+    // Starring does not choose the model, and the picker stays open.
+    assert!(view.read_with(cx, |view, _| view.model_menu_open()));
+    click(cx, "model-source-favorites");
+    until(cx, |cx| shows(cx, "model-section-favorites".to_owned()));
+    assert!(!shows(cx, "model-section-models".to_owned()));
+    cx.simulate_keystrokes("escape");
+    until(cx, |cx| {
+        !view.read_with(cx, |view, _| view.model_menu_open())
+    });
+
+    // ⌥⇥ goes from the current model to the next favorite, and back to the first after the last.
+    let editor = view.read_with(cx, |view, _| view.editor().clone());
+    view.update_in(cx, |_, window, cx| {
+        window.focus(&editor.focus_handle(cx), cx);
+    });
+    cx.simulate_keystrokes("alt-tab");
+    until(cx, |cx| {
+        shows(cx, "model-selector-claude-haiku-4-5".to_owned())
+    });
+    cx.simulate_keystrokes("alt-tab");
+    until(cx, |cx| {
+        shows(cx, "model-selector-claude-opus-5-5".to_owned())
+    });
+
+    // Taking the star away takes the model out of the favorites.
+    cx.simulate_keystrokes("cmd-alt-/");
+    click(cx, "model-source-anthropic");
+    click(cx, "model-anthropic/claude-haiku-4-5-star");
+    until(cx, |cx| {
+        !shows(cx, "model-favorite-anthropic/claude-haiku-4-5".to_owned())
+    });
+    assert_eq!(
+        settings(&env)["model_picker"]["favorites"],
+        json!([{"provider_id": "anthropic", "model_id": "claude-opus-5-5"}])
+    );
+}
+
+#[gpui::test]
+fn cmd_b_collapses_the_sources_and_the_layout_is_remembered(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    two_models(&env);
+    env.server.reply(answer("Done."));
+    let (view, cx) = opened(&env, cx);
+
+    cx.simulate_keystrokes("cmd-alt-/");
+    until(cx, |cx| shows(cx, "model-picker-sources".to_owned()));
+    cx.simulate_keystrokes("cmd-b");
+    until(cx, |cx| !shows(cx, "model-picker-sources".to_owned()));
+    // Collapsed, the models list under the name of their source.
+    until(cx, |cx| shows(cx, "model-header-anthropic".to_owned()));
+    assert!(shows(cx, "model-anthropic/claude-opus-5-5".to_owned()));
+    assert_eq!(
+        settings(&env)["model_picker"]["sources_collapsed"],
+        json!(true)
+    );
+    cx.simulate_keystrokes("escape");
+    until(cx, |cx| {
+        !view.read_with(cx, |view, _| view.model_menu_open())
+    });
+
+    cx.simulate_keystrokes("cmd-alt-/");
+    until(cx, |cx| shows(cx, "model-header-anthropic".to_owned()));
+    assert!(!shows(cx, "model-picker-sources".to_owned()));
+    cx.simulate_keystrokes("cmd-b");
+    until(cx, |cx| shows(cx, "model-picker-sources".to_owned()));
+    assert_eq!(
+        settings(&env)["model_picker"]["sources_collapsed"],
+        json!(false)
+    );
 }

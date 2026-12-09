@@ -636,10 +636,15 @@ impl ThreadStore {
         self.chosen_model.as_ref().or(self.thread_model.as_ref())
     }
 
-    /// The model's name in the bar, as the reference's "kimi-for-coding": its id.
+    /// The model's name in the bar, as the reference's "Opus 5.5": the name the catalog gives it
+    /// once read, or its id.
     pub fn model_label(&self) -> String {
         self.next_model()
-            .map(|spec| spec.model.clone())
+            .map(|spec| {
+                self.catalog()
+                    .and_then(|catalog| catalog.find(spec))
+                    .map_or_else(|| spec.model.clone(), |model| model.name.clone())
+            })
             .unwrap_or_default()
     }
 

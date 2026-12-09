@@ -2,7 +2,7 @@
 //! providers and of the external agents, as the reference's picker groups them ("Models",
 //! "Claude Agent (ACP)", "Other Agents"). Choosing one is asking for it in the next prompt.
 
-use trama_core::ThreadId;
+use trama_core::{Effort, ThreadId};
 
 use crate::known_agents::KNOWN_AGENTS;
 use crate::{ModelSpec, Runtime, RuntimeError, agents, providers};
@@ -55,6 +55,23 @@ pub struct CatalogModel {
     pub name: String,
     /// The context window, when the catalog tells it.
     pub context_window: Option<u64>,
+    /// The levels of thinking effort the model takes, from the lowest, which the effort menu
+    /// lists (#183); empty in a model without levels, whose menu hides.
+    pub efforts: Vec<Effort>,
+    /// The effort the turn asks for when the person chooses none.
+    pub default_effort: Option<Effort>,
+}
+
+impl CatalogModel {
+    const fn new(spec: ModelSpec, name: String, context_window: Option<u64>) -> Self {
+        Self {
+            spec,
+            name,
+            context_window,
+            efforts: Vec::new(),
+            default_effort: None,
+        }
+    }
 }
 
 impl Runtime {
@@ -103,10 +120,17 @@ impl Runtime {
                 Ok(models) => CatalogSource {
                     models: models
                         .into_iter()
-                        .map(|model| CatalogModel {
-                            spec: ModelSpec::new(&id, &model.id),
-                            name: model.display_name,
-                            context_window: model.context_window,
+                        .map(|model| {
+                            let adaptive = model.thinking == trama_llm::ThinkingMode::Adaptive;
+                            CatalogModel {
+                                efforts: if adaptive { model.efforts } else { Vec::new() },
+                                default_effort: model.default_effort.filter(|_| adaptive),
+                                ..CatalogModel::new(
+                                    ModelSpec::new(&id, &model.id),
+                                    model.display_name,
+                                    model.context_window,
+                                )
+                            }
                         })
                         .collect(),
                     id,
@@ -124,6 +148,10 @@ impl Runtime {
             };
             sources.push(source);
         }
+        // The reference's order of the sources (L183): the subscriptions before the keys, each in
+        // the order of the built-in providers, then the custom ones and the local servers. The
+        // default model keeps its own order (H17).
+        sources.sort_by_key(|source| !providers::is_subscription(&source.id));
         let known = KNOWN_AGENTS.iter().map(|agent| agent.id.to_owned());
         let declared = agents::ids(&settings)
             .into_iter()
@@ -142,10 +170,8 @@ impl Runtime {
                 Ok(Some(choices)) => (
                     choices
                         .into_iter()
-                        .map(|choice| CatalogModel {
-                            spec: ModelSpec::new(&id, &choice.value),
-                            name: choice.name,
-                            context_window: None,
+                        .map(|choice| {
+                            CatalogModel::new(ModelSpec::new(&id, &choice.value), choice.name, None)
                         })
                         .collect(),
                     None,
@@ -154,11 +180,11 @@ impl Runtime {
                     (Vec::new(), Some(reason))
                 }
                 Ok(None) => (
-                    vec![CatalogModel {
-                        spec: ModelSpec::new(&id, agents::CONFIGURED_MODEL),
-                        name: AGENT_CONFIGURED_MODEL.to_owned(),
-                        context_window: None,
-                    }],
+                    vec![CatalogModel::new(
+                        ModelSpec::new(&id, agents::CONFIGURED_MODEL),
+                        AGENT_CONFIGURED_MODEL.to_owned(),
+                        None,
+                    )],
                     None,
                 ),
                 Err(failure) => (Vec::new(), Some(failure.message)),

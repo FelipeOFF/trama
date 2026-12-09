@@ -123,12 +123,15 @@ fn the_selector_lists_models_and_agents_and_the_next_turn_runs_on_the_chosen_one
     });
     assert!(!view.read_with(cx, |view, _| view.model_menu_open()));
     click(cx, "model-selector");
-    // The Claude Agent is on, and the test has none: the selector lists it with why it did not
-    // start.
+    assert!(shows(cx, "model-anthropic/claude-opus-5-5".to_owned()));
+    // The Claude Agent is on, and the test has none: its source, under "Other Agents", tells why
+    // it did not start.
+    assert!(shows(cx, "model-group-agents".to_owned()));
+    click(cx, "model-source-claude-agent");
     until(cx, |cx| {
         shows(cx, "model-source-failure-claude-agent".to_owned())
     });
-    assert!(shows(cx, "model-anthropic/claude-opus-5-5".to_owned()));
+    assert!(!shows(cx, "model-anthropic/claude-opus-5-5".to_owned()));
     click(cx, "model-selector");
     open_thread(&window, other, cx);
     let view = open_thread(&window, thread, cx);
@@ -343,7 +346,7 @@ fn typing_in_the_selector_filters_the_models_and_enter_chooses_the_first(
     });
     assert!(shows(cx, "model-anthropic/claude-haiku-4-5".to_owned()));
     assert!(shows(cx, "model-source-anthropic".to_owned()));
-    // A source without a match has no header.
+    // The Claude Agent is off: it is not a source.
     assert!(!shows(cx, "model-source-claude-agent".to_owned()));
 
     cx.simulate_keystrokes("enter");
@@ -362,7 +365,7 @@ fn typing_in_the_selector_filters_the_models_and_enter_chooses_the_first(
     });
     cx.simulate_input("nothing like it");
     until(cx, |cx| shows(cx, "model-no-matches".to_owned()));
-    assert!(!shows(cx, "model-source-anthropic".to_owned()));
+    assert!(!shows(cx, "model-section-models".to_owned()));
 }
 
 /// A call of the model to the tool.
