@@ -79,7 +79,7 @@ use trama_llm::credentials::{Credential, Credentials, OAuthTokens, ProviderId};
 use trama_runtime::{Instance, Options, Prompt, SpawnRequest};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 125] = [
+const SCREENS: [&str; 126] = [
     "empty-state",
     "user-menu",
     "thread",
@@ -174,6 +174,7 @@ const SCREENS: [&str; 125] = [
     "context-menu",
     "model-selector",
     "model-selector-search",
+    "model-selector-default",
     "effort-menu",
     "agent-mode-menu",
     "agent-options-menu",
@@ -2590,6 +2591,7 @@ fn composer_bar_screens(
     cx.simulate_input(window.into(), "opus");
     wait(cx, window, |_, _| true)?;
     save(cx, window, &out.join("model-selector-search.png"))?;
+    model_selector_default_screen(cx, window, out)?;
     window.update(cx, |window, native, cx| {
         if let Some(view) = view(window) {
             view.update(cx, |view, cx| view.toggle_model_menu(native, cx));
@@ -3876,6 +3878,42 @@ fn wait(
 
 /// The ring's menu with "Soft Compaction" on in the thread, with its check, and "Automatic
 /// Compaction" off (#180).
+/// The thread on the default model, with "Default (<model>)" checked atop "Models" (L187).
+fn model_selector_default_screen(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    out: &Path,
+) -> Result<()> {
+    let view = |window: &TramaWindow| window.thread_view().cloned();
+    window.update(cx, |window, native, cx| {
+        if let Some(view) = view(window) {
+            view.update(cx, |view, cx| {
+                view.toggle_model_menu(native, cx);
+                view.store()
+                    .update(cx, trama_app::ThreadStore::choose_default_model);
+            });
+        }
+    })?;
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            let store = view.read(cx).store().read(cx);
+            store.uses_default_model() && store.default_model().is_some()
+        })
+    })?;
+    window.update(cx, |window, native, cx| {
+        if let Some(view) = view(window) {
+            view.update(cx, |view, cx| view.toggle_model_menu(native, cx));
+        }
+    })?;
+    wait(cx, window, |window, cx| {
+        window
+            .thread_view()
+            .is_some_and(|view| view.read(cx).store().read(cx).catalog().is_some())
+    })?;
+    save(cx, window, &out.join("model-selector-default.png"))?;
+    Ok(())
+}
+
 fn compaction_modes_screen(
     cx: &mut VisualTestAppContext,
     window: WindowHandle<TramaWindow>,
