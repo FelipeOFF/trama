@@ -62,6 +62,8 @@ pub struct CatalogModel {
     pub efforts: Vec<Effort>,
     /// The effort the turn asks for when the person chooses none.
     pub default_effort: Option<Effort>,
+    /// What the agent says of its choice, as the model its `default` choice runs on (L187).
+    pub description: Option<String>,
 }
 
 impl CatalogModel {
@@ -72,6 +74,15 @@ impl CatalogModel {
             context_window,
             efforts: Vec::new(),
             default_effort: None,
+            description: None,
+        }
+    }
+
+    /// A choice of model the external agent `agent` offers, with what it says of it.
+    fn offered(agent: &str, choice: trama_core::external::ConfigChoice) -> Self {
+        Self {
+            description: choice.description,
+            ..Self::new(ModelSpec::new(agent, &choice.value), choice.name, None)
         }
     }
 }
@@ -84,6 +95,17 @@ pub struct ModelEfforts {
     pub levels: Vec<Effort>,
     /// The level the turn asks for when the person chooses none.
     pub default: Option<Effort>,
+}
+
+/// The default model of a thread (L187), for the "Default" row of the model selector.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ThreadDefaultModel {
+    /// The model the default resolves to now: the `model` setting, or the H17 order; none when
+    /// the setting is not a model.
+    pub model: Option<ModelSpec>,
+    /// Whether the thread is on the default, so each turn without a model asked runs on it.
+    pub follows: bool,
 }
 
 impl Runtime {
@@ -156,6 +178,44 @@ impl Runtime {
             crate::acp_turn::apply_option(&session, config_id, &value).await;
         }
         Ok(())
+    }
+
+    /// Puts the thread on the default model (L187): each turn without a model asked runs on the
+    /// `model` setting, or on the H17 order, as it stands then, until a prompt asks for a model.
+    pub async fn use_default_model(&self, thread: ThreadId) -> Result<(), RuntimeError> {
+        self.inner
+            .db
+            .run(move |db| db.set_model_follows_default(thread, true))
+            .await?;
+        Ok(())
+    }
+
+    /// The model the default resolves to now with the thread's settings, and whether the thread
+    /// is on it (L187).
+    pub async fn thread_default_model(
+        &self,
+        thread: ThreadId,
+    ) -> Result<ThreadDefaultModel, RuntimeError> {
+        let (workspace_root, follows) = self
+            .inner
+            .db
+            .run(move |db| {
+                let record = db.thread(thread)?;
+                Ok((
+                    db.workspace_root(record.workspace_id)?,
+                    db.model_follows_default(thread)?,
+                ))
+            })
+            .await?;
+        let settings = self.inner.live_settings(workspace_root.as_deref())?;
+        let model = match crate::model::choose(&self.inner.providers, &settings, None, None).await {
+            Ok(chosen) => Some(chosen.spec),
+            Err(error) => {
+                tracing::warn!(%thread, %error, "the default model could not be resolved");
+                None
+            }
+        };
+        Ok(ThreadDefaultModel { model, follows })
     }
 
     /// The levels of thinking effort of a provider's model, as its catalog tells them (#183): the
@@ -287,9 +347,7 @@ impl Runtime {
                 Ok(Some(choices)) => (
                     choices
                         .into_iter()
-                        .map(|choice| {
-                            CatalogModel::new(ModelSpec::new(&id, &choice.value), choice.name, None)
-                        })
+                        .map(|choice| CatalogModel::offered(&id, choice))
                         .collect(),
                     None,
                 ),

@@ -36,6 +36,7 @@ mod marker;
 mod members;
 mod merge;
 pub mod migrate;
+mod model_defaults;
 mod mounts;
 mod native_subagents;
 mod no_project;

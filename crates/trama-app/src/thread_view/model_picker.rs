@@ -10,6 +10,10 @@
 //!   sources pane and remembers it (`ToggleModelPickerSources`). Collapsed, the models pane lists
 //!   every source's models under its name, as the picker did before (#151, #160).
 //! - The star keeps the model in `model_picker.favorites`, which ⌥⇥ cycles from the composer.
+//! - "Default (<model>)" heads the models of the native source the default model is of (L187):
+//!   it puts the thread on the default model, the `model` setting or the H17 order, and names the
+//!   model the default resolves to now. An external agent's own `default` choice, when it announces
+//!   one, heads its models the same way, with the model the agent says it runs on.
 
 use std::path::PathBuf;
 
@@ -34,6 +38,10 @@ pub const SELECT_A_SOURCE: &str = "Select a source...";
 pub const SELECT_A_MODEL: &str = "Select a model...";
 pub const FAVORITES: &str = "Favorites";
 pub const MODELS: &str = "Models";
+/// The row of the default model (L187).
+pub const DEFAULT: &str = "Default";
+/// The value of an external agent's own default choice of model.
+const AGENT_DEFAULT: &str = "default";
 pub const OTHER_AGENTS: &str = "Other Agents";
 /// The group of the native agent's sources, which the reference names after itself ("Delta
 /// Agent").
@@ -81,9 +89,24 @@ enum ModelRow {
     Model {
         spec: ModelSpec,
         name: String,
+        /// What the agent says of the choice, shown muted in parentheses, as the model its
+        /// `default` choice runs on.
+        detail: Option<String>,
         /// Whether it lists under "Favorites", with its own selector.
         favorite_section: bool,
     },
+    /// "Default (<model>)" of the native agent (L187), with the model the default resolves to.
+    Default {
+        spec: ModelSpec,
+        name: String,
+    },
+}
+
+impl ModelRow {
+    /// Whether choosing the row chooses the model of the next turn.
+    const fn choosable(&self) -> bool {
+        matches!(self, Self::Model { .. } | Self::Default { .. })
+    }
 }
 
 /// Which pane has the focus.
@@ -107,6 +130,10 @@ pub struct ModelPicker {
     model_rows: Vec<ModelRow>,
     model_selected: Option<usize>,
     current: Option<ModelSpec>,
+    /// Whether the next turn runs on the default model, and the model the default resolves to,
+    /// with its name.
+    on_default: bool,
+    default: Option<(ModelSpec, String)>,
     /// The catalog read the rows list.
     loads: u64,
     sources_scroll: ScrollHandle,
@@ -185,7 +212,12 @@ impl ModelPicker {
         ];
         if let Some(store) = store.upgrade() {
             subscriptions.push(cx.observe(&store, |this: &mut Self, store, cx| {
-                if store.read(cx).catalog_loads() != this.loads {
+                let store = store.read(cx);
+                let default = store.default_model();
+                if store.catalog_loads() != this.loads
+                    || store.uses_default_model() != this.on_default
+                    || default != this.default.as_ref().map(|(spec, _)| spec)
+                {
                     this.reload(cx);
                 }
             }));
@@ -205,6 +237,8 @@ impl ModelPicker {
             model_rows: Vec::new(),
             model_selected: None,
             current: None,
+            on_default: false,
+            default: None,
             loads: 0,
             sources_scroll: ScrollHandle::new(),
             models_scroll: ScrollHandle::new(),
@@ -235,15 +269,26 @@ impl ModelPicker {
         let Some(store) = self.store.upgrade() else {
             return;
         };
-        let (current, loads, catalog) = {
+        let (current, on_default, default, loads, catalog) = {
             let store = store.read(cx);
+            let default = store.default_model().map(|spec| {
+                let name = store
+                    .catalog()
+                    .and_then(|catalog| catalog.find(spec))
+                    .map_or_else(|| spec.model.clone(), |model| model.name.clone());
+                (spec.clone(), name)
+            });
             (
                 store.next_model().cloned(),
+                store.uses_default_model(),
+                default,
                 store.catalog_loads(),
                 store.catalog().is_some(),
             )
         };
         self.current = current;
+        self.on_default = on_default;
+        self.default = default;
         self.loads = loads;
         if self.source.is_none() && catalog {
             self.source = Some(self.initial_source(cx));
@@ -365,7 +410,7 @@ impl ModelPicker {
         let rows = if self.settings.sources_collapsed {
             let mut rows = favorites;
             for source in &catalog.sources {
-                rows.extend(source_rows(source, &query, true));
+                rows.extend(source_rows(source, &query, true, self.default.as_ref()));
             }
             rows
         } else {
@@ -381,11 +426,9 @@ impl ModelPicker {
                     if rows.len() == 1 {
                         rows.clear();
                     }
-                    rows.extend(
-                        source
-                            .into_iter()
-                            .flat_map(|source| source_rows(source, &query, false)),
-                    );
+                    rows.extend(source.into_iter().flat_map(|source| {
+                        source_rows(source, &query, false, self.default.as_ref())
+                    }));
                     rows
                 }
                 Some(SourceKey::Favorites) | None if favorites.len() > 1 => favorites,
@@ -396,10 +439,7 @@ impl ModelPicker {
                 Some(SourceKey::Favorites) | None => Vec::new(),
             }
         };
-        let models = rows
-            .iter()
-            .filter(|row| matches!(row, ModelRow::Model { .. }))
-            .count();
+        let models = rows.iter().filter(|row| row.choosable()).count();
         self.model_rows = if models == 0 && !query.is_empty() {
             vec![ModelRow::Note(
                 "model-no-matches".to_owned(),
@@ -435,6 +475,7 @@ impl ModelPicker {
         .chain(matches.into_iter().map(|(_, model)| ModelRow::Model {
             spec: model.spec.clone(),
             name: model.name.clone(),
+            detail: None,
             favorite_section: true,
         }))
         .collect()
@@ -445,23 +486,31 @@ impl ModelPicker {
             self.model_rows
                 .iter()
                 .enumerate()
-                .filter_map(|(at, row)| match row {
-                    ModelRow::Model { spec, .. } => Some((at, spec)),
-                    _ => None,
-                })
+                .filter(|(_, row)| row.choosable())
         };
         self.model_selected = models()
-            .find(|(_, spec)| self.is_current_model(spec))
+            .find(|(_, row)| self.is_current_row(row))
             .or_else(|| models().next())
             .map(|(at, _)| at);
         self.models_scroll
             .scroll_to_item(self.model_selected.unwrap_or(0));
     }
 
+    /// Whether the next turn runs on this model of its own choice; on the default model, only
+    /// the "Default" row is current.
     fn is_current_model(&self, spec: &ModelSpec) -> bool {
-        self.current
-            .as_ref()
-            .is_some_and(|current| current.provider == spec.provider && current.model == spec.model)
+        !self.on_default
+            && self.current.as_ref().is_some_and(|current| {
+                current.provider == spec.provider && current.model == spec.model
+            })
+    }
+
+    fn is_current_row(&self, row: &ModelRow) -> bool {
+        match row {
+            ModelRow::Model { spec, .. } => self.is_current_model(spec),
+            ModelRow::Default { .. } => self.on_default,
+            _ => false,
+        }
     }
 
     /// ⇥ and ⇧⇥: the focus goes to the other search; with the sources collapsed, it stays.
@@ -515,10 +564,9 @@ impl ModelPicker {
                 }
             }
             Pane::Models => {
-                let selectable = |row: &ModelRow| matches!(row, ModelRow::Model { .. });
                 if let Some(next) =
                     step(self.model_selected, self.model_rows.len(), forward, |at| {
-                        selectable(&self.model_rows[at])
+                        self.model_rows[at].choosable()
                     })
                 {
                     self.model_selected = Some(next);
@@ -545,14 +593,23 @@ impl ModelPicker {
     }
 
     fn choose(&self, row: usize, cx: &mut Context<Self>) {
-        let Some(ModelRow::Model { spec, .. }) = self.model_rows.get(row) else {
-            return;
-        };
-        if !self.is_current_model(spec) {
-            let spec = spec.clone();
-            self.store
-                .update(cx, |store, cx| store.choose_model(spec, cx))
-                .ok();
+        match self.model_rows.get(row) {
+            Some(ModelRow::Model { spec, .. }) => {
+                if !self.is_current_model(spec) {
+                    let spec = spec.clone();
+                    self.store
+                        .update(cx, |store, cx| store.choose_model(spec, cx))
+                        .ok();
+                }
+            }
+            Some(ModelRow::Default { .. }) => {
+                if !self.on_default {
+                    self.store
+                        .update(cx, ThreadStore::choose_default_model)
+                        .ok();
+                }
+            }
+            _ => return,
         }
         cx.emit(DismissEvent);
     }
@@ -637,6 +694,7 @@ impl ModelPicker {
             ModelRow::Model {
                 spec,
                 name,
+                detail,
                 favorite_section,
             } => {
                 let selector = if *favorite_section {
@@ -644,36 +702,13 @@ impl ModelPicker {
                 } else {
                     format!("model-{spec}")
                 };
-                let selected = self.model_selected == Some(at);
-                let current = self.is_current_model(spec);
                 let favorite = self.settings.is_favorite(spec);
                 let star = spec.clone();
                 let star_selector = format!("{selector}-star");
-                h_flex()
-                    .id(("model-row", at))
-                    .debug_selector(move || selector)
-                    .px_2()
-                    .py_1()
-                    .gap_1p5()
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .when(selected, |this| this.bg(color(style::ROW_SELECTED)))
-                    .hover(|this| this.bg(color(style::ROW_HOVER)))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.choose(at, cx);
-                    }))
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(Label::new(name.clone()).size(LabelSize::Small)),
-                    )
-                    .when(current, |this| {
-                        this.child(
-                            Icon::new(IconName::Check)
-                                .size(IconSize::XSmall)
-                                .color(Color::Accent),
-                        )
-                    })
+                let detail = detail
+                    .clone()
+                    .map(|detail| (detail, format!("{selector}-detail")));
+                self.render_choice(at, selector, name, detail, cx)
                     .child(
                         div()
                             .id(("model-star", at))
@@ -699,7 +734,64 @@ impl ModelPicker {
                     )
                     .into_any_element()
             }
+            ModelRow::Default { spec, name } => {
+                let detail = Some((name.clone(), format!("model-default-detail-{spec}")));
+                self.render_choice(at, "model-default".to_owned(), DEFAULT, detail, cx)
+                    .into_any_element()
+            }
         }
+    }
+
+    /// A row the person can choose: the name, the detail muted in parentheses, as "Default (Opus
+    /// 5.5)" of print 36, and the check on the model of the next turn.
+    fn render_choice(
+        &self,
+        at: usize,
+        selector: String,
+        name: &str,
+        detail: Option<(String, String)>,
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let selected = self.model_selected == Some(at);
+        let current = self.is_current_row(&self.model_rows[at]);
+        let check_selector = format!("{selector}-check");
+        h_flex()
+            .id(("model-row", at))
+            .debug_selector(move || selector)
+            .px_2()
+            .py_1()
+            .gap_1p5()
+            .rounded_sm()
+            .cursor_pointer()
+            .when(selected, |this| this.bg(color(style::ROW_SELECTED)))
+            .hover(|this| this.bg(color(style::ROW_HOVER)))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.choose(at, cx);
+            }))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .gap_1()
+                    .child(Label::new(name.to_owned()).size(LabelSize::Small))
+                    .when_some(detail, |this, (detail, selector)| {
+                        this.child(
+                            div().debug_selector(move || selector).child(
+                                Label::new(format!("({detail})"))
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted),
+                            ),
+                        )
+                    }),
+            )
+            .when(current, |this| {
+                this.child(
+                    div().debug_selector(move || check_selector).child(
+                        Icon::new(IconName::Check)
+                            .size(IconSize::XSmall)
+                            .color(Color::Accent),
+                    ),
+                )
+            })
     }
 
     fn search(editor: &Entity<Editor>, hint: Option<&'static str>) -> impl IntoElement {
@@ -778,17 +870,29 @@ impl ModelPicker {
 }
 
 /// The rows of a source's models that match the query, under "Models", or, with `titled`, under
-/// the source's name; its failure, if any, comes first.
-fn source_rows(source: &CatalogSource, query: &str, titled: bool) -> Vec<ModelRow> {
+/// the source's name; its failure, if any, comes first. "Default" heads the models: the native
+/// default, in the source its model is of, or the agent's own `default` choice.
+fn source_rows(
+    source: &CatalogSource,
+    query: &str,
+    titled: bool,
+    default: Option<&(ModelSpec, String)>,
+) -> Vec<ModelRow> {
     let mut matches: Vec<_> = source
         .models
         .iter()
         .filter_map(|model| rank(query, model).map(|rank| (rank, model)))
         .collect();
-    if matches.is_empty() && (!query.is_empty() || (titled && source.failure.is_none())) {
+    let default = default
+        .filter(|(spec, _)| !source.agent && spec.provider == source.id)
+        .filter(|(_, name)| search_rank(query, &format!("{DEFAULT} ({name})")).is_some());
+    if matches.is_empty()
+        && default.is_none()
+        && (!query.is_empty() || (titled && source.failure.is_none()))
+    {
         return Vec::new();
     }
-    matches.sort_by_key(|(rank, _)| *rank);
+    matches.sort_by_key(|(rank, model)| (!is_agent_default(source, model), *rank));
     let mut rows = vec![if titled {
         ModelRow::Header(
             format!("model-header-{}", source.id),
@@ -803,12 +907,26 @@ fn source_rows(source: &CatalogSource, query: &str, titled: bool) -> Vec<ModelRo
             failure.clone(),
         ));
     }
-    rows.extend(matches.into_iter().map(|(_, model)| ModelRow::Model {
-        spec: model.spec.clone(),
-        name: model.name.clone(),
-        favorite_section: false,
+    rows.extend(default.map(|(spec, name)| ModelRow::Default {
+        spec: spec.clone(),
+        name: name.clone(),
+    }));
+    rows.extend(matches.into_iter().map(|(_, model)| {
+        ModelRow::Model {
+            spec: model.spec.clone(),
+            name: model.name.clone(),
+            detail: is_agent_default(source, model)
+                .then(|| model.description.clone())
+                .flatten(),
+            favorite_section: false,
+        }
     }));
     rows
+}
+
+/// Whether the model is the `default` choice an external agent announces (L187).
+fn is_agent_default(source: &CatalogSource, model: &trama_runtime::CatalogModel) -> bool {
+    source.agent && model.spec.model == AGENT_DEFAULT
 }
 
 /// The header of a source: the provider's name, as "`ChatGPT` Subscription" (#226), or the agent's

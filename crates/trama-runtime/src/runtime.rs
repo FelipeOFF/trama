@@ -464,7 +464,7 @@ impl Runtime {
     }
 
     /// O modelo que um turno no workspace usaria (H17): o pedido, senão o do último turno da
-    /// thread, senão o das settings do workspace, senão o padrão do catálogo do primeiro provider
+    /// thread que não está no modelo padrão (L187), senão o das settings do workspace, senão o padrão do catálogo do primeiro provider
     /// com credencial (H51).
     pub async fn choose_model(
         &self,
@@ -474,8 +474,16 @@ impl Runtime {
     ) -> Result<ChosenModel, RuntimeError> {
         let settings = self.settings(workspace).await?;
         let thread_model = match thread {
-            Some(thread) => self.inner.thread_model(thread).await?,
-            None => None,
+            Some(thread)
+                if !self
+                    .inner
+                    .db
+                    .run(move |db| db.model_follows_default(thread))
+                    .await? =>
+            {
+                self.inner.thread_model(thread).await?
+            }
+            _ => None,
         };
         model::choose(&self.inner.providers, &settings, thread_model, requested).await
     }
@@ -723,7 +731,7 @@ impl Runtime {
             )
             .await?;
         let (model, prepared) = self
-            .prepare(found.place.clone(), thread_model, switch.requested)
+            .prepare_on_thread(thread, found.place.clone(), thread_model, switch.requested)
             .await?;
         Ok((model, Some(prepared), switch.notices))
     }
@@ -865,6 +873,33 @@ impl Runtime {
 
     pub(crate) async fn wait_title(&self, thread: ThreadId) {
         self.titles.wait(Some(thread)).await;
+    }
+
+    /// Prepares the model of a prompt to the thread, as [`Runtime::prepare`]: a thread on the
+    /// default model (L187) leaves the model of its last turn out of the choice, and a prompt that
+    /// asks for a model takes the thread off the default once the model is ready.
+    async fn prepare_on_thread(
+        &self,
+        thread: ThreadId,
+        place: (PathBuf, Option<PathBuf>),
+        thread_model: Option<ModelRef>,
+        requested: Option<ModelSpec>,
+    ) -> Result<(ModelRef, Prepared), RuntimeError> {
+        let follows = self
+            .inner
+            .db
+            .run(move |db| db.model_follows_default(thread))
+            .await?;
+        let asked = requested.is_some();
+        let thread_model = thread_model.filter(|_| asked || !follows);
+        let prepared = self.prepare(place, thread_model, requested).await?;
+        if follows && asked {
+            self.inner
+                .db
+                .run(move |db| db.set_model_follows_default(thread, false))
+                .await?;
+        }
+        Ok(prepared)
     }
 
     /// Escolhe o modelo do turno e o prepara: o provider com o modelo do catálogo, ou o agente
@@ -1370,7 +1405,7 @@ impl Runtime {
             )
             .await?;
         let (model, prepared) = self
-            .prepare(found.place.clone(), thread_model, switch.requested)
+            .prepare_on_thread(thread, found.place.clone(), thread_model, switch.requested)
             .await?;
         let provider = matches!(prepared, Prepared::Provider(..));
         let target = Target {
@@ -1561,7 +1596,7 @@ impl Runtime {
             )
             .await?;
         let (model, prepared) = self
-            .prepare(found.place.clone(), thread_model, switch.requested)
+            .prepare_on_thread(thread, found.place.clone(), thread_model, switch.requested)
             .await?;
         let provider = matches!(prepared, Prepared::Provider(..));
         let target = Target {

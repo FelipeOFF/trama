@@ -383,3 +383,104 @@ fn a_model_is_read_and_written_as_provider_slash_model_with_the_optional_effort(
         Err(ModelSpecError::Option("speed=fast".to_owned()))
     );
 }
+
+/// The next turn of the thread, without a model asked, to the end; the model it ran on.
+async fn next_turn(env: &Env, thread: trama_core::ThreadId, prompt: Prompt) -> ModelRef {
+    let handle = env
+        .runtime
+        .prompt_thread(thread, prompt)
+        .await
+        .unwrap()
+        .started()
+        .unwrap();
+    finish(handle).await.1.turn.model
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_on_the_default_model_follows_the_model_setting_until_it_asks_for_a_model() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    server.always(
+        "GET",
+        "/v1/models",
+        listing(vec![
+            listed("claude-opus-5-5", 32_000),
+            listed("claude-haiku-4-5", 32_000),
+            listed("claude-sonnet-5", 32_000),
+        ]),
+    );
+    server.side(
+        |request| is_title_request(request) || is_turn_summary_request(request),
+        hello(),
+    );
+    for _ in 0..5 {
+        server.reply(hello());
+    }
+    let settings = env.runtime.instance().settings();
+    let handle = start_with(&env, "anthropic/claude-opus-5-5").await.unwrap();
+    let thread = handle.thread();
+    finish(handle).await;
+    write_settings(&settings, &json!({ "model": "anthropic/claude-haiku-4-5" }));
+
+    let before = env.runtime.thread_default_model(thread).await.unwrap();
+    env.runtime.use_default_model(thread).await.unwrap();
+    let after = env.runtime.thread_default_model(thread).await.unwrap();
+    let chosen = env
+        .runtime
+        .choose_model(workspace(&env).await, Some(thread), None)
+        .await
+        .unwrap();
+    let on_default = next_turn(&env, thread, Prompt::text("De novo")).await;
+    write_settings(&settings, &json!({ "model": "anthropic/claude-sonnet-5" }));
+    let followed = next_turn(&env, thread, Prompt::text("E agora")).await;
+    let asked = next_turn(
+        &env,
+        thread,
+        Prompt::text("No Opus").with_model("anthropic/claude-opus-5-5".parse().unwrap()),
+    )
+    .await;
+    let kept = next_turn(&env, thread, Prompt::text("Continua")).await;
+
+    assert!(!before.follows);
+    assert!(after.follows);
+    assert_eq!(chosen.source, ModelSource::Settings);
+    assert_eq!(
+        after.model.map(|spec| spec.to_string()).as_deref(),
+        Some("anthropic/claude-haiku-4-5")
+    );
+    let models: Vec<_> = [on_default, followed, asked, kept]
+        .into_iter()
+        .map(|model| model.model_id)
+        .collect();
+    assert_eq!(
+        models,
+        [
+            "claude-haiku-4-5",
+            "claude-sonnet-5",
+            "claude-opus-5-5",
+            "claude-opus-5-5"
+        ]
+    );
+    assert!(
+        !env.runtime
+            .thread_default_model(thread)
+            .await
+            .unwrap()
+            .follows
+    );
+    let sent: Vec<_> = server
+        .requests()
+        .iter()
+        .map(|request| request.json()["model"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            "claude-opus-5-5",
+            "claude-haiku-4-5",
+            "claude-sonnet-5",
+            "claude-opus-5-5",
+            "claude-opus-5-5"
+        ]
+    );
+}

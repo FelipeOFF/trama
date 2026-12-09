@@ -16,7 +16,7 @@
       "type": ["string", "null"],
       "x-scope": "instance_and_workspace",
       "x-default": "o padrão do catálogo do primeiro provider com credencial, ou o da tabela local quando o catálogo falha ou vem vazio; sem nenhum provider com credencial, `anthropic/claude-opus-5-5`",
-      "description": "O modelo das threads novas, `provider/model-id` ou `provider/model-id[effort=LEVEL]`, com LEVEL entre minimal, low, medium, high, xhigh e max. O `--model` do `trama run` passa na frente, e o modelo de uma thread vale para os turnos seguintes dela."
+      "description": "O modelo das threads novas, `provider/model-id` ou `provider/model-id[effort=LEVEL]`, com LEVEL entre minimal, low, medium, high, xhigh e max. O `--model` do `trama run` passa na frente, e o modelo de uma thread vale para os turnos seguintes dela. Uma thread posta em \"Default\" no seletor de modelo usa o modelo padrão em cada turno sem modelo pedido e acompanha esta setting quando ela muda (L187)."
     },
     "auto_resume": {
       "type": ["boolean", "null"],

@@ -499,3 +499,92 @@ fn the_agent_has_its_mode_thinking_level_and_options_in_the_footer(cx: &mut gpui
         db.agent_options(thread, "claude-agent").unwrap().len() == 4
     });
 }
+
+/// How many requests of a turn ran on `model`.
+fn turns_on(env: &Env, model: &str) -> usize {
+    env.server
+        .requests()
+        .iter()
+        .filter(|request| {
+            request.path.starts_with("/v1/messages")
+                && !crate::common::server::is_title_request(request)
+                && !crate::common::server::is_turn_summary_request(request)
+                && request.json()["model"] == model
+        })
+        .count()
+}
+
+fn send(view: &Entity<ThreadView>, cx: &mut VisualTestContext, text: &str) {
+    view.update_in(cx, |view, window, cx| {
+        view.set_draft(text, window, cx);
+        view.send(window, cx);
+    });
+}
+
+#[gpui::test]
+fn the_default_row_puts_the_thread_on_the_default_model_which_follows_the_setting(
+    cx: &mut gpui::TestAppContext,
+) {
+    let env = Env::new();
+    two_models(&env);
+    for _ in 0..3 {
+        env.server.reply(answer("Done."));
+    }
+    let (view, cx) = opened(&env, cx);
+    std::fs::write(
+        env.settings_file(),
+        json!({"model": "anthropic/claude-haiku-4-5"}).to_string(),
+    )
+    .unwrap();
+
+    // The row names the model the default resolves to now; the thread has its own model.
+    cx.simulate_keystrokes("cmd-alt-/");
+    until(cx, |cx| {
+        shows(
+            cx,
+            "model-default-detail-anthropic/claude-haiku-4-5".to_owned(),
+        )
+    });
+    assert!(shows(
+        cx,
+        "model-anthropic/claude-opus-5-5-check".to_owned()
+    ));
+    assert!(!shows(cx, "model-default-check".to_owned()));
+    click(cx, "model-default");
+    until(cx, |cx| {
+        shows(cx, "model-selector-claude-haiku-4-5".to_owned())
+    });
+    assert!(!model_menu_open(&view, cx));
+    cx.simulate_keystrokes("cmd-alt-/");
+    until(cx, |cx| shows(cx, "model-default-check".to_owned()));
+    assert!(!shows(
+        cx,
+        "model-anthropic/claude-haiku-4-5-check".to_owned()
+    ));
+    cx.simulate_keystrokes("escape");
+    until(cx, |cx| !model_menu_open(&view, cx));
+
+    // The next turn runs on the default.
+    send(&view, cx, "On the default");
+    until(cx, |_| turns_on(&env, "claude-haiku-4-5") > 0);
+
+    // The thread follows the setting when it changes.
+    std::fs::write(
+        env.settings_file(),
+        json!({"model": "anthropic/claude-opus-5-5"}).to_string(),
+    )
+    .unwrap();
+    cx.simulate_keystrokes("cmd-alt-/");
+    until(cx, |cx| {
+        shows(
+            cx,
+            "model-default-detail-anthropic/claude-opus-5-5".to_owned(),
+        ) && shows(cx, "model-selector-claude-opus-5-5".to_owned())
+    });
+    assert!(shows(cx, "model-default-check".to_owned()));
+    cx.simulate_keystrokes("escape");
+    until(cx, |cx| !model_menu_open(&view, cx));
+    let before = turns_on(&env, "claude-opus-5-5");
+    send(&view, cx, "Still on the default");
+    until(cx, |_| turns_on(&env, "claude-opus-5-5") > before);
+}

@@ -74,7 +74,14 @@ async fn the_catalog_lists_the_models_of_the_providers_and_of_the_agents() {
     let server = TestServer::start().await;
     let fake = FakeAgent::new([Script::handshake_with(json!({"session": {"options": {}}}))
         .expect("session/options")
-        .reply(json!({"configOptions": [model_option("default")]}))]);
+        .reply(json!({"configOptions": [{
+            "configId": "model", "name": "Model", "category": "model",
+            "type": "select", "currentValue": "default",
+            "options": [
+                {"value": "default", "name": "Default", "description": "Opus 5.5"},
+                {"value": "opus", "name": "Opus"},
+            ],
+        }]}))]);
     let env = Env::with_agent_and(&server, &fake, |options| {
         options.with_setting("agents.claude-agent.enabled", json!(true))
     })
@@ -107,6 +114,13 @@ async fn the_catalog_lists_the_models_of_the_providers_and_of_the_agents() {
         .map(|model| model.spec.to_string())
         .collect();
     assert_eq!(agent, ["claude-agent/default", "claude-agent/opus"]);
+    // The agent's own default says the model it runs on, which the "Default" row shows (L187).
+    let descriptions: Vec<_> = catalog.sources[1]
+        .models
+        .iter()
+        .map(|model| model.description.as_deref())
+        .collect();
+    assert_eq!(descriptions, [Some("Opus 5.5"), None]);
     assert!(
         catalog
             .find(&ModelSpec::new("claude-agent", "opus"))

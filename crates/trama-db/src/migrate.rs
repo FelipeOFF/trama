@@ -376,6 +376,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "thread_agent_options",
         sql: include_str!("../migrations/0071_thread_agent_options.sql"),
     },
+    Migration {
+        version: 72,
+        name: "thread_model_defaults",
+        sql: include_str!("../migrations/0072_thread_model_defaults.sql"),
+    },
 ];
 
 /// A versão de schema mais nova que este binário conhece.

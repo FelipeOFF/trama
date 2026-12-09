@@ -42,6 +42,8 @@ use crate::transcript::{
 
 #[path = "thread_store_comment_draft.rs"]
 mod comment_draft;
+#[path = "thread_store_default_model.rs"]
+mod default_model;
 #[path = "thread_store_land.rs"]
 mod land;
 pub use land::MergeSkills;
@@ -438,6 +440,7 @@ pub struct ThreadStore {
     catalog: Catalog,
     efforts: Efforts,
     agent_options: AgentOptions,
+    default_model: default_model::DefaultModel,
     /// The use of the context window the ring shows, and "Compact Now" under way.
     context: Option<ContextUsage>,
     loading_context: Option<ContextRead>,
@@ -557,6 +560,7 @@ impl ThreadStore {
             catalog: Catalog::default(),
             efforts: Efforts::default(),
             agent_options: AgentOptions::default(),
+            default_model: default_model::DefaultModel::default(),
             context: None,
             loading_context: None,
             changing_compaction_mode: None,
@@ -648,9 +652,12 @@ impl ThreadStore {
         self.thread_model.as_ref().map(|spec| spec.model.as_str())
     }
 
-    /// The model the next turn runs on, when the person chose one in the selector (#151) or the
-    /// last turn tells it.
+    /// The model the next turn runs on: the one the person chose in the selector (#151), the
+    /// default model when the thread is on it (L187), or the one the last turn tells.
     pub fn next_model(&self) -> Option<&ModelSpec> {
+        if self.uses_default_model() {
+            return self.default_model().or(self.thread_model.as_ref());
+        }
         self.chosen_model.as_ref().or(self.thread_model.as_ref())
     }
 
@@ -860,6 +867,7 @@ impl ThreadStore {
 
     /// Reads the catalog of the model selector again: the providers' models and the agents'.
     pub fn load_catalog(&mut self, cx: &mut Context<Self>) {
+        self.load_default_model(cx);
         let runtime = self.host.runtime().clone();
         let thread = self.thread;
         let read = self
@@ -1828,7 +1836,10 @@ impl ThreadStore {
                 let Ok((roots, options)) = this.read_with(cx, |this, _| {
                     (
                         this.checkout_roots(),
-                        this.agent_options.pending_choice.clone(),
+                        [
+                            this.agent_options.pending_choice.clone(),
+                            this.default_model.pending.clone(),
+                        ],
                     )
                 }) else {
                     break;
@@ -1854,8 +1865,8 @@ impl ThreadStore {
                 };
                 let sent = host
                     .spawn(async move {
-                        if let Some(mut options) = options {
-                            options.changed().await.ok();
+                        for mut pending in options.into_iter().flatten() {
+                            pending.changed().await.ok();
                         }
                         if let Some(flush) = flush
                             && flush.await != Ok(true)
@@ -2253,6 +2264,7 @@ impl ThreadStore {
                         Ok(((transcript, queue), lands)) => {
                             this.refresh_first_checkout(&transcript.turns, cx);
                             this.install(transcript.turns, queue);
+                            this.load_default_model(cx);
                             this.load_efforts(cx);
                             this.lands = lands;
                         }

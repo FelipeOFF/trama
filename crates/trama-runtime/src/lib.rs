@@ -292,6 +292,7 @@ pub use model::{
 };
 pub use model_catalog::{
     AGENT_CONFIGURED_MODEL, CatalogModel, CatalogSource, ModelCatalog, ModelEfforts,
+    ThreadDefaultModel,
 };
 pub use open_requests::{OpenRequest, PersonRequest, RequestKey};
 pub use options::Options;
