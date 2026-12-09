@@ -358,6 +358,13 @@ Duas dúvidas que surgiram na implementação do #199. A referência não tem um
 | L187 `model-picker-default-row` | **Decisão do Felipe (09/12), no #183:** a linha "Default (<modelo>)" no topo da seção "Models" (print 36) limpa a escolha de modelo da thread. A thread passa a usar o modelo padrão (setting `model` ou ordem H17) e acompanha quando o padrão muda. O nome entre parênteses é o modelo que o padrão resolve agora. **Na referência:** o texto não aparece no binário analisado; a semântica é do Trama. |
 | L188 `thinking-and-fast-split` | **Decisão do Felipe (09/12), no #183:** ToggleThinking ⌘⌥K, ToggleFastMode ⌘⌥F e `/toggle-fast` (B14 do #164) saem do #183 para o #231, depois do #228, porque pedem um campo novo no turno. |
 
+## Rodada 30: a linha Default depois do #183
+
+| Id | Decisão |
+|---|---|
+| L189 `new-thread-follows-default` | **Decisão do Felipe (09/12), complementa a L187 e muda a H17 para threads novas:** uma thread nova criada sem modelo pedido fica em Default até alguém escolher outro modelo (no seletor, por `--model` ou por `/model`), e acompanha a setting `model` e a ordem H17 a cada turno. Threads que já existem mantêm o modelo gravado. Um prompt ou uma edição recusados não tiram a thread de Default: a saída acontece na mesma transação que aceita a escolha e abre o turno. **Na referência:** não achei esse caso. |
+| L190 `effort-per-model` | **Decisão do Felipe (09/12), segue a referência (`store_model_thinking_settings`):** o nível de esforço fica guardado por modelo, separado da escolha do modelo. Escolher um nível com a thread em Default não a tira do padrão: o nível vale para o modelo que o padrão resolver e, se esse modelo não tiver o nível, vale o esforço padrão dele. |
+
 ## Apêndice: as sete telas, descritas em detalhe
 
 Cópia de `docs/research/m6-screenshots.md`, incluída aqui a pedido do Felipe.
