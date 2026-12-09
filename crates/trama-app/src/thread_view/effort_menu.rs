@@ -11,8 +11,10 @@ use trama_core::Effort;
 use ui::prelude::*;
 
 use super::ThreadView;
+use super::agent_menus::{chip, selected_label};
 use crate::style::{self, color};
 use crate::{CycleThinkingEffort, ToggleThinkingSelector};
+use trama_core::external::ConfigCategory;
 
 /// The reference's texts of the menu.
 pub const THINKING_EFFORT: &str = "Thinking Effort";
@@ -60,7 +62,11 @@ impl ThreadView {
     /// Opens or closes the menu ("/set-thinking-level" and ⌘⌥' in the reference); a model without
     /// levels has no menu.
     pub fn toggle_effort_menu(&mut self, cx: &mut Context<Self>) {
-        self.bar.effort = !self.bar.effort && self.effort_levels(cx).is_some();
+        self.bar.effort = !self.bar.effort
+            && (self.effort_levels(cx).is_some()
+                || self
+                    .agent_option(ConfigCategory::ThoughtLevel, cx)
+                    .is_some());
         cx.notify();
     }
 
@@ -94,7 +100,9 @@ impl ThreadView {
 
     /// The chip: the lamp and the level of the next turn, or the model's default level.
     pub(super) fn render_effort_selector(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        self.effort_levels(cx)?;
+        if self.effort_levels(cx).is_none() {
+            return self.render_agent_effort(cx);
+        }
         let store = self.store.read(cx);
         let effort = store
             .next_model()
@@ -131,6 +139,45 @@ impl ThreadView {
                         anchored()
                             .anchor(gpui::Anchor::BottomRight)
                             .child(self.render_effort_menu(cx)),
+                    ))
+                })
+                .into_any_element(),
+        )
+    }
+
+    /// The chip of an external agent's thinking level, its `thought_level` option, if it has one.
+    fn render_agent_effort(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let option = self.agent_option(ConfigCategory::ThoughtLevel, cx)?;
+        let label = selected_label(&option).unwrap_or_else(|| DEFAULT_EFFORT.to_owned());
+        let selector = format!("effort-selector-{label}");
+        Some(
+            div()
+                .debug_selector(|| "effort-selector".to_owned())
+                .relative()
+                .child(
+                    chip("thinking-effort-chip", selector, self.bar.effort)
+                        .tooltip(ui::Tooltip::text(THINKING_EFFORT))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.bar.effort = !this.bar.effort;
+                            cx.notify();
+                        }))
+                        .child(
+                            Icon::new(IconName::ThinkingMode)
+                                .size(IconSize::Small)
+                                .color(Color::Muted),
+                        )
+                        .child(Label::new(label).size(LabelSize::Small)),
+                )
+                .when(self.bar.effort, |this| {
+                    this.child(deferred(
+                        anchored().anchor(gpui::Anchor::BottomRight).child(
+                            Self::render_select_menu(
+                                "thinking-effort-menu",
+                                THINKING_EFFORT,
+                                &option,
+                                cx,
+                            ),
+                        ),
                     ))
                 })
                 .into_any_element(),

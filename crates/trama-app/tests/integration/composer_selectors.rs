@@ -352,3 +352,102 @@ fn the_effort_menu_lists_the_levels_of_the_model_and_the_choice_runs_the_next_tu
     click(cx, "model-anthropic/claude-haiku-4-5");
     until(cx, |cx| !shows(cx, "effort-selector".to_owned()));
 }
+
+/// The Claude Agent's steps up to the end of one turn, with its mode, thinking level and other
+/// options, as prints 37 to 39; the process then waits, with the session open.
+fn agent_with_options() -> crate::common::agent::FakeAgent {
+    let options = json!([
+        {"configId": "model", "name": "Model", "category": "model", "type": "select",
+         "currentValue": "default", "options": [{"value": "default", "name": "Default"}]},
+        {"configId": "mode", "name": "Mode", "category": "mode", "type": "select",
+         "currentValue": "default", "options": [
+            {"value": "default", "name": "Manual", "description": "Always ask before making changes"},
+            {"value": "plan", "name": "Plan", "description": "Create a plan before making changes"},
+        ]},
+        {"configId": "effort", "name": "Effort", "category": "thought_level", "type": "select",
+         "currentValue": "default", "options": [
+            {"value": "default", "name": "Default"},
+            {"value": "high", "name": "High"},
+        ]},
+        {"configId": "ultracode", "name": "Ultracode", "type": "boolean", "currentValue": false,
+         "description": "Dynamic workflows on every task, at any effort level"},
+        {"configId": "persona", "name": "Main-thread agent persona", "type": "select",
+         "currentValue": "default", "options": [{"groupId": "agent", "name": "Agent", "options": [
+            {"value": "default", "name": "Default", "description": "Standard Claude Code agent"},
+            {"value": "reviewer", "name": "reviewer", "description": "Reviews the changes"},
+         ]}]},
+    ]);
+    crate::common::agent::FakeAgent::new(vec![
+        json!({"expect": "initialize"}),
+        json!({"reply": {
+            "protocolVersion": 2,
+            "info": {"name": "@agentclientprotocol/claude-agent-acp", "version": "0.107.0"},
+            "capabilities": {"session": {}},
+        }}),
+        json!({"expect": "session/new"}),
+        json!({"reply": {"sessionId": "sess-1", "configOptions": options}}),
+        json!({"expect": "session/prompt"}),
+        json!({"reply": {"messageId": "person-1"}}),
+        json!({"notify": {"method": "session/update", "params": {"sessionId": "sess-1",
+            "update": {"sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn"}}}}),
+        json!({"expect": "session/close"}),
+    ])
+}
+
+#[gpui::test]
+fn the_agent_has_its_mode_thinking_level_and_options_in_the_footer(cx: &mut gpui::TestAppContext) {
+    let agent = agent_with_options();
+    let env = Env::with_agent(&agent);
+    let handle = env.start_prompt(
+        env.project(),
+        trama_runtime::Prompt::text("Plan it")
+            .with_model(trama_runtime::ModelSpec::new("claude-agent", "default")),
+    );
+    let thread = handle.thread();
+    env.finish(handle);
+    let (window, cx) = env.open(cx);
+    open_thread(&window, thread, cx);
+    until(cx, |cx| shows(cx, "agent-mode-trigger-Manual".to_owned()));
+    assert!(shows(cx, "effort-selector-Default".to_owned()));
+    assert!(shows(cx, "agent-options-chip".to_owned()));
+    // The footer's order: the options, the mode, the effort and the model.
+    let left =
+        |cx: &mut VisualTestContext, selector: &str| bounds(cx, selector.to_owned()).origin.x;
+    assert!(left(cx, "agent-options-trigger") < left(cx, "agent-mode-trigger"));
+    assert!(left(cx, "agent-mode-trigger") < left(cx, "effort-selector"));
+    assert!(left(cx, "effort-selector") < left(cx, "model-selector"));
+
+    click(cx, "agent-mode-trigger");
+    until(cx, |cx| shows(cx, "agent-mode-selector".to_owned()));
+    assert!(shows(cx, "agent-mode-selector-default-check".to_owned()));
+    click(cx, "agent-mode-selector-plan");
+    until(cx, |cx| shows(cx, "agent-mode-trigger-Plan".to_owned()));
+
+    click(cx, "effort-selector");
+    until(cx, |cx| shows(cx, "thinking-effort-menu-high".to_owned()));
+    click(cx, "thinking-effort-menu-high");
+    until(cx, |cx| shows(cx, "effort-selector-High".to_owned()));
+
+    click(cx, "agent-options-trigger");
+    until(cx, |cx| shows(cx, "agent-options-menu".to_owned()));
+    assert!(shows(cx, "agent-option-persona-group-agent".to_owned()));
+    assert!(shows(cx, "agent-option-persona-default-check".to_owned()));
+    assert!(shows(cx, "agent-option-persona-reviewer".to_owned()));
+    assert!(!shows(cx, "agent-option-ultracode-check".to_owned()));
+    click(cx, "agent-option-ultracode");
+    until(cx, |cx| !shows(cx, "agent-options-menu".to_owned()));
+    click(cx, "agent-options-trigger");
+    until(cx, |cx| {
+        shows(cx, "agent-option-ultracode-check".to_owned())
+    });
+
+    // The choices are the thread's, for the agent's next prompt.
+    until(cx, |_| {
+        let db = trama_db::Db::open(
+            &env.runtime().instance().database(),
+            trama_core::SystemClock,
+        )
+        .unwrap();
+        db.agent_options(thread, "claude-agent").unwrap().len() == 3
+    });
+}

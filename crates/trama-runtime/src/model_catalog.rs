@@ -2,7 +2,9 @@
 //! providers and of the external agents, as the reference's picker groups them ("Models",
 //! "Claude Agent (ACP)", "Other Agents"). Choosing one is asking for it in the next prompt.
 
+use trama_core::external::{ConfigCategory, ConfigOption, ConfigValue};
 use trama_core::{Effort, ThreadId};
+use trama_db::AgentOptionValue;
 
 use crate::known_agents::KNOWN_AGENTS;
 use crate::{ModelSpec, Runtime, RuntimeError, agents, providers};
@@ -85,6 +87,73 @@ pub struct ModelEfforts {
 }
 
 impl Runtime {
+    /// The config options of the external agent `provider` for the thread (#183): the mode, the
+    /// thinking level and the others it announces, without its model, which the model selector
+    /// lists; each with the value the thread chose, if any, as the current one. A provider of the
+    /// native agent, or an agent that did not start, has none.
+    pub async fn agent_options(
+        &self,
+        thread: ThreadId,
+        provider: &str,
+    ) -> Result<Vec<ConfigOption>, RuntimeError> {
+        let owned = provider.to_owned();
+        let (root, workspace_root, chosen) = self
+            .inner
+            .db
+            .run(move |db| {
+                let record = db.thread(thread)?;
+                let root = db.checkout(record.checkout_id)?.root;
+                Ok((
+                    root,
+                    db.workspace_root(record.workspace_id)?,
+                    db.agent_options(thread, &owned)?,
+                ))
+            })
+            .await?;
+        let settings = self.inner.live_settings(workspace_root.as_deref())?;
+        let offered = self
+            .inner
+            .agents
+            .offered_options(thread, provider, (&settings, &root), true)
+            .await;
+        let Ok(Some(mut options)) = offered else {
+            return Ok(Vec::new());
+        };
+        options.retain(|option| option.category != Some(ConfigCategory::Model));
+        for option in &mut options {
+            let Some((_, value)) = chosen.iter().find(|(id, _)| *id == option.config_id) else {
+                continue;
+            };
+            match (&mut option.value, value) {
+                (ConfigValue::Select { current_value, .. }, AgentOptionValue::Select(value)) => {
+                    current_value.clone_from(value);
+                }
+                (ConfigValue::Boolean { current_value }, AgentOptionValue::Boolean(value)) => {
+                    *current_value = *value;
+                }
+                _ => {}
+            }
+        }
+        Ok(options)
+    }
+
+    /// Keeps the value the thread chose for an option of the external agent `provider` (#183),
+    /// which goes to the agent before the thread's next prompt on it.
+    pub async fn set_agent_option(
+        &self,
+        thread: ThreadId,
+        provider: &str,
+        config_id: &str,
+        value: AgentOptionValue,
+    ) -> Result<(), RuntimeError> {
+        let (provider, config_id) = (provider.to_owned(), config_id.to_owned());
+        self.inner
+            .db
+            .run(move |db| db.set_agent_option(thread, &provider, &config_id, &value))
+            .await?;
+        Ok(())
+    }
+
     /// The levels of thinking effort of a provider's model, as its catalog tells them (#183): the
     /// last listing of the provider, which this asks again when there is none. An agent's model,
     /// a model the catalog does not list or a catalog that fails has no levels.

@@ -23,7 +23,7 @@ use trama_core::{
     AgentUsage, CheckoutId, ContentBlock, FailureCategory, Message, ModelRef, Role, ThreadId, Turn,
     TurnId, TurnState,
 };
-use trama_db::{Db, DbError, Transcript};
+use trama_db::{AgentOptionValue, Db, DbError, Transcript};
 use trama_llm::CancellationToken;
 
 use crate::agents::{self, Kind};
@@ -279,9 +279,14 @@ impl AcpTurn {
         session: Session,
     ) -> Result<Result<Session, TurnOutcome>, RuntimeError> {
         let thread = self.turn.thread_id;
+        let chosen = self.chosen_options().await?;
         let configured = self
             .cancel
-            .run_until_cancelled(apply_model(&session, &self.turn.model))
+            .run_until_cancelled(async {
+                apply_model(&session, &self.turn.model).await?;
+                apply_options(&session, &chosen).await;
+                Ok(())
+            })
             .await;
         crate::agent_title::sync(&self.inner, thread, &session).await?;
         Ok(match configured {
@@ -545,7 +550,15 @@ impl AcpTurn {
             Ok(session) => session,
             Err(error) => return (session, Err(agents::failure(self.provider(), &error))),
         };
-        let stream = match apply_model(&resumed, &self.turn.model).await {
+        let chosen = self.chosen_options().await.unwrap_or_default();
+        let configured = match apply_model(&resumed, &self.turn.model).await {
+            Ok(()) => {
+                apply_options(&resumed, &chosen).await;
+                Ok(())
+            }
+            Err(failure) => Err(failure),
+        };
+        let stream = match configured {
             Ok(()) => resumed
                 .prompt(prompt(), self.cancel.clone())
                 .map_err(refused),
@@ -752,6 +765,37 @@ fn place(db: &Db, thread: ThreadId, home: Option<&Path>) -> Result<Place, DbErro
     })
 }
 
+/// Sends the agent each option the thread chose that differs from the session's (#183), as the
+/// reference applies the thread's desired `agent_config`. An option the session no longer has
+/// stays out, and a refusal only goes to the log: the turn goes on with the agent's value.
+async fn apply_options(session: &Session, chosen: &[(String, AgentOptionValue)]) {
+    let options = session.config_options();
+    for (config_id, value) in chosen {
+        let Some(option) = options.iter().find(|option| &option.config_id == config_id) else {
+            continue;
+        };
+        let setting = match value {
+            AgentOptionValue::Select(value) => ConfigSetting::Select(value.clone()),
+            AgentOptionValue::Boolean(value) => ConfigSetting::Boolean(*value),
+        };
+        let same = match (&option.value, &setting) {
+            (ConfigValue::Select { current_value, .. }, ConfigSetting::Select(value)) => {
+                current_value == value
+            }
+            (ConfigValue::Boolean { current_value }, ConfigSetting::Boolean(value)) => {
+                current_value == value
+            }
+            _ => false,
+        };
+        if same {
+            continue;
+        }
+        if let Err(error) = session.set_config(config_id, setting).await {
+            tracing::warn!(%error, config_id, "the agent refused the option the thread chose");
+        }
+    }
+}
+
 /// Aplica o modelo da thread na config option de modelo da sessão, quando ele não é o atual
 /// (G10). Uma sessão sem opção de modelo fica no modelo do agente.
 async fn apply_model(session: &Session, model: &ModelRef) -> Result<(), Failure> {
@@ -780,6 +824,16 @@ async fn apply_model(session: &Session, model: &ModelRef) -> Result<(), Failure>
 }
 
 impl AcpTurn {
+    /// The options the thread chose for the turn's agent (#183).
+    async fn chosen_options(&self) -> Result<Vec<(String, AgentOptionValue)>, RuntimeError> {
+        let thread = self.turn.thread_id;
+        let provider = self.provider().to_owned();
+        self.inner
+            .db
+            .run(move |db| db.agent_options(thread, &provider))
+            .await
+    }
+
     /// The images the person sent in the turn, as `resource_link`s to their assets: the agent
     /// reads them with its own tools (L40).
     fn image_links(&self, transcript: &Transcript) -> Vec<trama_acp::ResourceLink> {

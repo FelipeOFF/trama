@@ -45,6 +45,7 @@ pub(crate) struct CheckoutFileOpened {
 
 impl EventEmitter<CheckoutFileOpened> for ThreadView {}
 
+mod agent_menus;
 mod attached_projects;
 mod block_render;
 mod blocks;
@@ -72,6 +73,7 @@ mod terminals;
 mod thread_menu;
 mod vim_search;
 mod work_in;
+pub use agent_menus::{AGENT_OPTIONS, AgentMenu, MODE};
 pub use attached_projects::{
     ADD_PROJECT_TO_THREAD, NO_PROJECTS_FOUND, OPEN_GIT_PROJECT, REMOVE_PROJECT, SEARCH_PROJECTS,
 };

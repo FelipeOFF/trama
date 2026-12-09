@@ -10,8 +10,11 @@ pub const SUBAGENT_ICON: &str = "icons/trama/subagent.svg";
 /// The robot of a subagent that waits to start (#169), as the reference's `subagent_queued.svg`.
 pub const SUBAGENT_QUEUED_ICON: &str = "icons/trama/subagent_queued.svg";
 
+/// The sliders of the agent's options in the composer's footer (#183), as print 39.
+pub const SLIDERS_ICON: &str = "icons/trama/sliders.svg";
+
 /// The Trama's own assets, by path.
-const OWN: [(&str, &[u8]); 2] = [
+const OWN: [(&str, &[u8]); 3] = [
     (
         SUBAGENT_ICON,
         include_bytes!("../assets/icons/subagent.svg"),
@@ -20,6 +23,7 @@ const OWN: [(&str, &[u8]); 2] = [
         SUBAGENT_QUEUED_ICON,
         include_bytes!("../assets/icons/subagent_queued.svg"),
     ),
+    (SLIDERS_ICON, include_bytes!("../assets/icons/sliders.svg")),
 ];
 
 /// The app's asset source: the Trama's own assets, then Zed's.

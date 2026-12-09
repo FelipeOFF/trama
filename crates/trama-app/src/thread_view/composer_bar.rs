@@ -434,6 +434,8 @@ pub struct BarMenus {
     model: PopoverMenuHandle<ModelPicker>,
     /// Whether the menu of the thinking effort is open (#183).
     pub(super) effort: bool,
+    /// The agent's menu that is open (#183).
+    pub(super) agent: Option<super::agent_menus::AgentMenu>,
     /// The model picker the selector opened last, for the tests and the screenshots.
     picker: std::rc::Rc<std::cell::RefCell<Option<gpui::WeakEntity<ModelPicker>>>>,
 }
@@ -795,6 +797,8 @@ impl ThreadView {
                     .child(self.render_terminals_button(cx))
                     .child(self.render_context_ring(cx))
                     .child(muted(IconName::Chat))
+                    .children(self.render_options_menu(cx))
+                    .children(self.render_mode_selector(cx))
                     .children(self.render_effort_selector(cx))
                     .child(self.render_model_selector(cx))
                     .when(running && can_send, |this| {

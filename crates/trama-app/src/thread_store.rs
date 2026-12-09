@@ -18,15 +18,16 @@ use std::sync::Arc;
 use gpui::{AppContext as _, Context, Entity, Task};
 use serde_json::{Map, Value};
 use tokio::sync::{broadcast::error::RecvError, mpsc};
+use trama_core::external::{ConfigOption, ConfigValue};
 use trama_core::{
     Attachment, CommentGroup, CommentThread, Comments, ContentBlock, Highlight, HighlightId,
     ImageBlock, MessageId, QueuedMessage, Role, ThreadId, Timestamp, TurnId, TurnState, external,
 };
 use trama_runtime::ipc::{AnswerReceipt, Watch};
 use trama_runtime::{
-    ContextUsage, DbError, ElicitationAnswer, ElicitationMode, InstanceEvent, ModelCatalog,
-    ModelEfforts, ModelSpec, NewHighlight, OpenRequest, PermissionAnswer, PersonRequest, Prompt,
-    RuntimeError, Sent, TurnCancellation, TurnEvent, TurnHandle, TurnRecord,
+    AgentOptionValue, ContextUsage, DbError, ElicitationAnswer, ElicitationMode, InstanceEvent,
+    ModelCatalog, ModelEfforts, ModelSpec, NewHighlight, OpenRequest, PermissionAnswer,
+    PersonRequest, Prompt, RuntimeError, Sent, TurnCancellation, TurnEvent, TurnHandle, TurnRecord,
 };
 
 use crate::attention::web_page;
@@ -330,6 +331,13 @@ struct Catalog {
     probing: Option<Task<()>>,
 }
 
+/// The config options of the external agent of the next turn (#183), and the agent they are of.
+#[derive(Default)]
+struct AgentOptions {
+    read: Option<(String, Vec<ConfigOption>)>,
+    loading: Option<Task<()>>,
+}
+
 /// The levels of thinking effort of the model of the next turn (#183), and the model they are of.
 #[derive(Default)]
 struct Efforts {
@@ -430,6 +438,7 @@ pub struct ThreadStore {
     checkout_choice: Option<trama_runtime::CheckoutMode>,
     catalog: Catalog,
     efforts: Efforts,
+    agent_options: AgentOptions,
     /// The use of the context window the ring shows, and "Compact Now" under way.
     context: Option<ContextUsage>,
     loading_context: Option<ContextRead>,
@@ -548,6 +557,7 @@ impl ThreadStore {
             checkout_choice: None,
             catalog: Catalog::default(),
             efforts: Efforts::default(),
+            agent_options: AgentOptions::default(),
             context: None,
             loading_context: None,
             changing_compaction_mode: None,
@@ -686,11 +696,92 @@ impl ThreadStore {
             .map(|(_, efforts)| efforts)
     }
 
-    /// Reads the levels of the model of the next turn, unless they are of it already.
+    /// The config options of the external agent of the next turn, once read; none for the native
+    /// agent.
+    pub fn agent_options(&self) -> Option<&[ConfigOption]> {
+        let spec = self.next_model()?;
+        self.agent_options
+            .read
+            .as_ref()
+            .filter(|(provider, _)| *provider == spec.provider)
+            .map(|(_, options)| options.as_slice())
+    }
+
+    /// Keeps the value of one of the agent's options for the thread (#183), and reads the options
+    /// again after.
+    pub fn choose_agent_option(
+        &mut self,
+        config_id: String,
+        value: AgentOptionValue,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(provider) = self.next_model().map(|spec| spec.provider.clone()) else {
+            return;
+        };
+        if let Some((_, options)) = &mut self.agent_options.read
+            && let Some(option) = options
+                .iter_mut()
+                .find(|option| option.config_id == config_id)
+        {
+            match (&mut option.value, &value) {
+                (ConfigValue::Select { current_value, .. }, AgentOptionValue::Select(value)) => {
+                    current_value.clone_from(value);
+                }
+                (ConfigValue::Boolean { current_value }, AgentOptionValue::Boolean(value)) => {
+                    *current_value = *value;
+                }
+                _ => {}
+            }
+        }
+        cx.notify();
+        let runtime = self.host.runtime().clone();
+        let thread = self.thread;
+        let asked = provider.clone();
+        let kept = self.host.spawn(async move {
+            runtime
+                .set_agent_option(thread, &asked, &config_id, value)
+                .await
+        });
+        self.agent_options.loading = Some(cx.spawn(async move |this, cx| {
+            if let Err(error) = flatten(kept.await) {
+                tracing::warn!(%thread, %error, "the agent's option could not be kept");
+            }
+            this.update(cx, |this, cx| this.read_agent_options(provider, cx))
+                .ok();
+        }));
+    }
+
+    /// Reads the options of the external agent `provider` for the thread; the ones read before
+    /// stay until the new ones come.
+    fn read_agent_options(&mut self, provider: String, cx: &Context<Self>) {
+        let runtime = self.host.runtime().clone();
+        let thread = self.thread;
+        let asked = provider.clone();
+        let read = self
+            .host
+            .spawn(async move { runtime.agent_options(thread, &asked).await });
+        self.agent_options.loading = Some(cx.spawn(async move |this, cx| {
+            let options = flatten(read.await).unwrap_or_else(|error| {
+                tracing::warn!(%thread, %error, "the agent's options could not be read");
+                Vec::new()
+            });
+            this.update(cx, |this, cx| {
+                this.agent_options.read = Some((provider, options));
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// Reads the levels of the model of the next turn, unless they are of it already, and the
+    /// options of its agent.
     fn load_efforts(&mut self, cx: &Context<Self>) {
         let Some(spec) = self.next_model().cloned() else {
             return;
         };
+        if self.agent_options().is_none() {
+            self.read_agent_options(spec.provider.clone(), cx);
+        }
         if self.model_efforts().is_some() {
             return;
         }

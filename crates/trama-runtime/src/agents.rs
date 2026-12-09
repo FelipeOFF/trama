@@ -400,29 +400,9 @@ impl Agents {
         checkout: &Path,
         settings: &Settings,
     ) -> Result<Option<Vec<trama_core::external::ConfigChoice>>, Failure> {
-        let started = match (declared(settings, provider), known(provider)) {
-            (Ok(Some(declaration)), _) => {
-                self.declared(provider, declaration, (settings, checkout))
-                    .await
-            }
-            (Ok(None), Some(agent)) => {
-                if !self.installed(agent) && !self.started(agent).await {
-                    return Ok(None);
-                }
-                Box::pin(self.known(agent, (settings, checkout))).await
-            }
-            _ => return Ok(None),
-        }?;
-        let options = started
-            .session_options(checkout)
-            .await
-            .map_err(|error| failure(provider, &error))?;
-        let options = options.or_else(|| {
-            self.sessions()
-                .get(&thread)
-                .filter(|open| open.provider == provider && open.agent.same_instance(&started))
-                .map(|open| open.session.config_options())
-        });
+        let options = self
+            .offered_options(thread, provider, (settings, checkout), false)
+            .await?;
         let Some(option) = options.as_deref().and_then(model_option) else {
             return Ok(None);
         };
@@ -436,6 +416,47 @@ impl Agents {
                 .flat_map(|group| group.choices.iter().cloned())
                 .collect(),
         }))
+    }
+
+    /// The config options of the external agent `provider` for the thread (#183): those of the
+    /// thread's open session on it, when `open_first` and there is one, as they stand now; else
+    /// those the agent offers a new session in the checkout. It starts the agent as
+    /// [`Agents::offered_models`] does; `None` when `provider` is no agent or its adapter is not
+    /// installed.
+    pub async fn offered_options(
+        &self,
+        thread: ThreadId,
+        provider: &str,
+        (settings, checkout): Place<'_>,
+        open_first: bool,
+    ) -> Result<Option<Vec<trama_core::external::ConfigOption>>, Failure> {
+        let started = match (declared(settings, provider), known(provider)) {
+            (Ok(Some(declaration)), _) => {
+                self.declared(provider, declaration, (settings, checkout))
+                    .await
+            }
+            (Ok(None), Some(agent)) => {
+                if !self.installed(agent) && !self.started(agent).await {
+                    return Ok(None);
+                }
+                Box::pin(self.known(agent, (settings, checkout))).await
+            }
+            _ => return Ok(None),
+        }?;
+        let open = || {
+            self.sessions()
+                .get(&thread)
+                .filter(|open| open.provider == provider && open.agent.same_instance(&started))
+                .map(|open| open.session.config_options())
+        };
+        if open_first && let Some(options) = open() {
+            return Ok(Some(options));
+        }
+        let options = started
+            .session_options(checkout)
+            .await
+            .map_err(|error| failure(provider, &error))?;
+        Ok(options.or_else(open))
     }
 
     /// O agente do turno que a fila abre depois de um turno do `provider` (H53): o declarado sobe

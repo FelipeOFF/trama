@@ -343,6 +343,7 @@ pub use trama_acp::{
     elicitation_form, login_shell_environment, login_shell_environment_within, user_shell,
 };
 pub use trama_core::{CompactionMethod, ThreadMetadata};
+pub use trama_db::AgentOptionValue;
 pub use trama_db::NotificationId;
 pub use trama_db::ThreadOrder;
 pub use trama_db::{
