@@ -11,10 +11,11 @@ use trama_core::Effort;
 use ui::prelude::*;
 
 use super::ThreadView;
-use super::agent_menus::{chip, selected_label};
+use super::agent_menus::{chip, flat_choices, selected_label};
 use crate::style::{self, color};
 use crate::{CycleThinkingEffort, ToggleThinkingSelector};
-use trama_core::external::ConfigCategory;
+use trama_core::external::{ConfigCategory, ConfigValue};
+use trama_runtime::AgentOptionValue;
 
 /// The reference's texts of the menu.
 pub const THINKING_EFFORT: &str = "Thinking Effort";
@@ -81,6 +82,7 @@ impl ThreadView {
     /// ⌃': the next choice of the menu, back to "Default" after the last level.
     pub fn cycle_effort(&mut self, cx: &mut Context<Self>) {
         let Some(levels) = self.effort_levels(cx) else {
+            self.cycle_agent_effort(cx);
             return;
         };
         let current = self
@@ -96,6 +98,32 @@ impl ThreadView {
         let next = all[(at + 1) % all.len()];
         self.store
             .update(cx, |store, cx| store.choose_effort(next, cx));
+    }
+
+    fn cycle_agent_effort(&mut self, cx: &mut Context<Self>) {
+        let Some(option) = self.agent_option(ConfigCategory::ThoughtLevel, cx) else {
+            return;
+        };
+        let ConfigValue::Select {
+            current_value,
+            choices,
+        } = &option.value
+        else {
+            return;
+        };
+        let levels = flat_choices(choices);
+        let next = levels
+            .iter()
+            .position(|choice| choice.value == *current_value)
+            .and_then(|at| levels.get(at + 1))
+            .or_else(|| levels.first());
+        if let Some(choice) = next {
+            self.choose_agent_option(
+                option.config_id,
+                AgentOptionValue::Select(choice.value.clone()),
+                cx,
+            );
+        }
     }
 
     /// The chip: the lamp and the level of the next turn, or the model's default level.

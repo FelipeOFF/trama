@@ -751,6 +751,13 @@ impl Agents {
         (open.provider == provider).then_some((open.agent, open.session))
     }
 
+    pub fn open_session(&self, thread: ThreadId, provider: &str) -> Option<Session> {
+        self.sessions()
+            .get(&thread)
+            .filter(|open| open.provider == provider && !open.session.has_ended())
+            .map(|open| open.session.clone())
+    }
+
     /// Drops the open session of the thread, whatever its agent: the thread's messages it saw
     /// changed, and the next turn opens a new one.
     pub fn forget_session(&self, thread: ThreadId) {

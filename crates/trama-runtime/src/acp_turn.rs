@@ -248,6 +248,14 @@ impl AcpTurn {
         let Some((session, stream)) = prompted else {
             return self.finish(Outcome::Cancelled).await;
         };
+        if stream.is_ok() {
+            self.inner.agents.keep_session(
+                self.turn.thread_id,
+                self.provider(),
+                agent,
+                session.clone(),
+            );
+        }
         let outcome = self.follow_session(agent, session, stream).await;
         drop(reached);
         outcome
@@ -315,7 +323,10 @@ impl AcpTurn {
                 self.follow(stream, &session, &mut stops).await
             }
             Err(failure) => Ok(failed_end(failure, Vec::new())),
-        };
+        }
+        .inspect_err(|_| {
+            self.inner.agents.forget_session(self.turn.thread_id);
+        });
         let closed = async {
             let end = end?;
             let aborted =
@@ -769,30 +780,34 @@ fn place(db: &Db, thread: ThreadId, home: Option<&Path>) -> Result<Place, DbErro
 /// reference applies the thread's desired `agent_config`. An option the session no longer has
 /// stays out, and a refusal only goes to the log: the turn goes on with the agent's value.
 async fn apply_options(session: &Session, chosen: &[(String, AgentOptionValue)]) {
-    let options = session.config_options();
     for (config_id, value) in chosen {
-        let Some(option) = options.iter().find(|option| &option.config_id == config_id) else {
-            continue;
-        };
-        let setting = match value {
-            AgentOptionValue::Select(value) => ConfigSetting::Select(value.clone()),
-            AgentOptionValue::Boolean(value) => ConfigSetting::Boolean(*value),
-        };
-        let same = match (&option.value, &setting) {
-            (ConfigValue::Select { current_value, .. }, ConfigSetting::Select(value)) => {
-                current_value == value
-            }
-            (ConfigValue::Boolean { current_value }, ConfigSetting::Boolean(value)) => {
-                current_value == value
-            }
-            _ => false,
-        };
-        if same {
-            continue;
+        apply_option(session, config_id, value).await;
+    }
+}
+
+pub async fn apply_option(session: &Session, config_id: &str, value: &AgentOptionValue) {
+    let Some(option) = session
+        .config_options()
+        .into_iter()
+        .find(|option| option.config_id == config_id)
+    else {
+        return;
+    };
+    let setting = match value {
+        AgentOptionValue::Select(value) => ConfigSetting::Select(value.clone()),
+        AgentOptionValue::Boolean(value) => ConfigSetting::Boolean(*value),
+    };
+    let same = match (&option.value, &setting) {
+        (ConfigValue::Select { current_value, .. }, ConfigSetting::Select(value)) => {
+            current_value == value
         }
-        if let Err(error) = session.set_config(config_id, setting).await {
-            tracing::warn!(%error, config_id, "the agent refused the option the thread chose");
+        (ConfigValue::Boolean { current_value }, ConfigSetting::Boolean(value)) => {
+            current_value == value
         }
+        _ => false,
+    };
+    if !same && let Err(error) = session.set_config(config_id, setting).await {
+        tracing::warn!(%error, config_id, "the agent refused the option the thread chose");
     }
 }
 

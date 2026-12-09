@@ -1,7 +1,6 @@
 //! The options of an external agent in the composer's footer (#183): the mode, the thinking
 //! level and the other config options the agent announces (G10). The thread keeps what the person
-//! chose, and the next prompt on the agent sends each value that differs with
-//! `session/set_config_option`, as the reference's desired `agent_config`.
+//! chose and applies it to an open session with `session/set_config_option`.
 
 // Assertions and fixture setup fail the test right away.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -45,7 +44,7 @@ fn current(options: &[ConfigOption], id: &str) -> Option<ConfigValue> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_options_chosen_for_the_agent_go_to_it_before_the_next_prompt() {
+async fn the_options_chosen_for_the_agent_reach_an_open_session_without_a_prompt() {
     let server = TestServer::start().await;
     let options = [
         model_option("default"),
@@ -129,10 +128,13 @@ async fn the_options_chosen_for_the_agent_go_to_it_before_the_next_prompt() {
             current_value: true
         })
     );
-    assert!(
-        fake.params("session/set_config_option").is_empty(),
-        "nothing goes before the prompt"
-    );
+    let sent = fake.params("session/set_config_option");
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0]["configId"], "mode");
+    assert_eq!(sent[0]["value"], "plan");
+    assert_eq!(sent[1]["configId"], "ultracode");
+    assert_eq!(sent[1]["value"], true);
+    assert_eq!(fake.params("session/prompt").len(), 1);
 
     let (_, outcome) = finish(
         env.runtime
@@ -145,11 +147,6 @@ async fn the_options_chosen_for_the_agent_go_to_it_before_the_next_prompt() {
     .await;
 
     assert!(matches!(outcome.turn.state, TurnState::Completed { .. }));
-    let sent = fake.params("session/set_config_option");
-    assert_eq!(sent.len(), 2);
-    assert_eq!(sent[0]["configId"], "mode");
-    assert_eq!(sent[0]["value"], "plan");
-    assert_eq!(sent[1]["configId"], "ultracode");
-    assert_eq!(sent[1]["value"], true);
+    assert_eq!(fake.params("session/set_config_option").len(), 2);
     assert_eq!(fake.params("session/prompt").len(), 2);
 }

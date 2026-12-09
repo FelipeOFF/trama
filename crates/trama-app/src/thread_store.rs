@@ -327,8 +327,6 @@ struct Catalog {
     read: Option<ModelCatalog>,
     loads: u64,
     loading: Option<Task<()>>,
-    /// The probe of the local model servers the opening of the selector started (L185).
-    probing: Option<Task<()>>,
 }
 
 /// The config options of the external agent of the next turn (#183), and the agent they are of.
@@ -336,6 +334,7 @@ struct Catalog {
 struct AgentOptions {
     read: Option<(String, Vec<ConfigOption>)>,
     loading: Option<Task<()>>,
+    pending_choice: Option<tokio::sync::watch::Receiver<()>>,
 }
 
 /// The levels of thinking effort of the model of the next turn (#183), and the model they are of.
@@ -731,7 +730,8 @@ impl ThreadStore {
         let Some(provider) = self.next_model().map(|spec| spec.provider.clone()) else {
             return;
         };
-        if let Some((_, options)) = &mut self.agent_options.read
+        if let Some((loaded, options)) = &mut self.agent_options.read
+            && *loaded == provider
             && let Some(option) = options
                 .iter_mut()
                 .find(|option| option.config_id == config_id)
@@ -750,10 +750,17 @@ impl ThreadStore {
         let runtime = self.host.runtime().clone();
         let thread = self.thread;
         let asked = provider.clone();
+        let (done, pending) = tokio::sync::watch::channel(());
+        let previous = self.agent_options.pending_choice.replace(pending);
         let kept = self.host.spawn(async move {
-            runtime
+            if let Some(mut previous) = previous {
+                previous.changed().await.ok();
+            }
+            let result = runtime
                 .set_agent_option(thread, &asked, &config_id, value)
-                .await
+                .await;
+            drop(done);
+            result
         });
         self.agent_options.loading = Some(cx.spawn(async move |this, cx| {
             if let Err(error) = flatten(kept.await) {
@@ -833,21 +840,22 @@ impl ThreadStore {
     ///
     /// It also looks for the local model servers again in the background (L185): the catalog just
     /// read stays until the probe ends, and the catalog is read again after it.
-    pub fn open_catalog(&mut self, cx: &mut Context<Self>) {
+    pub fn open_catalog(&mut self, cx: &mut Context<Self>) -> Task<()> {
         self.load_catalog(cx);
         let runtime = self.host.runtime().clone();
         let thread = self.thread;
-        let probe = self
-            .host
-            .spawn(async move { runtime.reprobe_local_servers(thread).await });
-        self.catalog.probing = Some(cx.spawn(async move |this, cx| {
+        let cancel = trama_runtime::CancellationToken::new();
+        let guard = cancel.clone().drop_guard();
+        let probe = self.host.spawn(async move {
+            cancel
+                .run_until_cancelled(runtime.reprobe_local_servers(thread))
+                .await;
+        });
+        cx.spawn(async move |this, cx| {
+            let _guard = guard;
             probe.await.ok();
-            this.update(cx, |this, cx| {
-                this.catalog.probing = None;
-                this.load_catalog(cx);
-            })
-            .ok();
-        }));
+            this.update(cx, Self::load_catalog).ok();
+        })
     }
 
     /// Reads the catalog of the model selector again: the providers' models and the agents'.
@@ -1817,7 +1825,12 @@ impl ThreadStore {
         let thread = self.thread;
         cx.spawn(async move |this, cx| {
             loop {
-                let Ok(roots) = this.read_with(cx, |this, _| this.checkout_roots()) else {
+                let Ok((roots, options)) = this.read_with(cx, |this, _| {
+                    (
+                        this.checkout_roots(),
+                        this.agent_options.pending_choice.clone(),
+                    )
+                }) else {
                     break;
                 };
                 crate::file_document::flush_saves(&roots, cx).await;
@@ -1841,6 +1854,9 @@ impl ThreadStore {
                 };
                 let sent = host
                     .spawn(async move {
+                        if let Some(mut options) = options {
+                            options.changed().await.ok();
+                        }
                         if let Some(flush) = flush
                             && flush.await != Ok(true)
                         {

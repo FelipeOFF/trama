@@ -9,6 +9,7 @@ use serde_json::json;
 use trama_app::ThreadView;
 use trama_app::thread_view::SourceKey;
 
+use crate::common::server::Ending;
 use crate::common::{Env, Reply, answer, anthropic, bounds, open_thread, shows, until};
 
 fn click(cx: &mut VisualTestContext, selector: &str) {
@@ -106,7 +107,7 @@ fn each_opening_of_the_selector_probes_the_local_servers_again(cx: &mut gpui::Te
         json!({"local_models": {
             "ollama_port": port(&env),
             "lm_studio_port": closed_port(),
-            "probe_timeout_ms": 10_000,
+            "probe_timeout_ms": 60_000,
         }})
         .to_string(),
     )
@@ -123,6 +124,25 @@ fn each_opening_of_the_selector_probes_the_local_servers_again(cx: &mut gpui::Te
 
     cx.simulate_keystrokes("cmd-alt-/");
     until(cx, |cx| !model_menu_open(&view, cx));
+    let probes = || {
+        env.server
+            .fixed_requests()
+            .iter()
+            .filter(|request| request.path == "/api/version")
+            .count()
+    };
+    let previous = probes();
+    env.server.always(
+        "GET",
+        "/api/version",
+        Reply::text(200, "").ending(Ending::Hang),
+    );
+    cx.simulate_keystrokes("cmd-alt-/");
+    until(cx, |_| probes() > previous);
+    assert!(shows(cx, "model-source-ollama".to_owned()));
+    cx.simulate_keystrokes("cmd-alt-/");
+    until(cx, |cx| !model_menu_open(&view, cx));
+    ollama(&env);
     env.server
         .always("GET", "/api/tags", Reply::text(503, "stopping"));
     cx.simulate_keystrokes("cmd-alt-/");
@@ -175,6 +195,12 @@ fn the_picker_has_the_sources_on_the_left_and_the_models_of_the_chosen_one_on_th
         picker(&view, cx).read_with(cx, |picker, _| picker.pane()),
         trama_app::thread_view::PickerPane::Sources
     );
+    cx.simulate_keystrokes("shift-tab");
+    assert_eq!(
+        picker(&view, cx).read_with(cx, |picker, _| picker.pane()),
+        trama_app::thread_view::PickerPane::Models
+    );
+    cx.simulate_keystrokes("shift-tab");
     cx.simulate_input("anthr");
     until(cx, |cx| !shows(cx, "model-source-favorites".to_owned()));
     assert!(shows(cx, "model-source-anthropic".to_owned()));
@@ -335,6 +361,10 @@ fn the_effort_menu_lists_the_levels_of_the_model_and_the_choice_runs_the_next_tu
     click(cx, "effort-max");
     until(cx, |cx| shows(cx, "effort-selector-Max".to_owned()));
 
+    cx.simulate_keystrokes("cmd-alt-/");
+    click(cx, "model-anthropic/claude-opus-5-5");
+    assert!(shows(cx, "effort-selector-Max".to_owned()));
+
     env.server.reply(answer("Done again."));
     view.update_in(cx, |view, window, cx| {
         view.set_draft("Think hard", window, cx);
@@ -356,7 +386,7 @@ fn the_effort_menu_lists_the_levels_of_the_model_and_the_choice_runs_the_next_tu
 /// The Claude Agent's steps up to the end of one turn, with its mode, thinking level and other
 /// options, as prints 37 to 39; the process then waits, with the session open.
 fn agent_with_options() -> crate::common::agent::FakeAgent {
-    let options = json!([
+    let mut options = json!([
         {"configId": "model", "name": "Model", "category": "model", "type": "select",
          "currentValue": "default", "options": [{"value": "default", "name": "Default"}]},
         {"configId": "mode", "name": "Mode", "category": "mode", "type": "select",
@@ -377,7 +407,7 @@ fn agent_with_options() -> crate::common::agent::FakeAgent {
             {"value": "reviewer", "name": "reviewer", "description": "Reviews the changes"},
          ]}]},
     ]);
-    crate::common::agent::FakeAgent::new(vec![
+    let mut steps = vec![
         json!({"expect": "initialize"}),
         json!({"reply": {
             "protocolVersion": 2,
@@ -390,8 +420,19 @@ fn agent_with_options() -> crate::common::agent::FakeAgent {
         json!({"reply": {"messageId": "person-1"}}),
         json!({"notify": {"method": "session/update", "params": {"sessionId": "sess-1",
             "update": {"sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn"}}}}),
-        json!({"expect": "session/close"}),
-    ])
+    ];
+    for (index, value) in [
+        (1, json!("plan")),
+        (2, json!("high")),
+        (3, json!(true)),
+        (4, json!("reviewer")),
+    ] {
+        options[index]["currentValue"] = value;
+        steps.push(json!({"expect": "session/set_config_option"}));
+        steps.push(json!({"reply": {"configOptions": options}}));
+    }
+    steps.push(json!({"expect": "session/close"}));
+    crate::common::agent::FakeAgent::new(steps)
 }
 
 #[gpui::test]
@@ -406,7 +447,7 @@ fn the_agent_has_its_mode_thinking_level_and_options_in_the_footer(cx: &mut gpui
     let thread = handle.thread();
     env.finish(handle);
     let (window, cx) = env.open(cx);
-    open_thread(&window, thread, cx);
+    let view = open_thread(&window, thread, cx);
     until(cx, |cx| shows(cx, "agent-mode-trigger-Manual".to_owned()));
     assert!(shows(cx, "effort-selector-Default".to_owned()));
     assert!(shows(cx, "agent-options-chip".to_owned()));
@@ -425,7 +466,11 @@ fn the_agent_has_its_mode_thinking_level_and_options_in_the_footer(cx: &mut gpui
 
     click(cx, "effort-selector");
     until(cx, |cx| shows(cx, "thinking-effort-menu-high".to_owned()));
-    click(cx, "thinking-effort-menu-high");
+    let editor = view.read_with(cx, |view, _| view.editor().clone());
+    view.update_in(cx, |_, window, cx| {
+        window.focus(&editor.focus_handle(cx), cx);
+    });
+    cx.simulate_keystrokes("ctrl-'");
     until(cx, |cx| shows(cx, "effort-selector-High".to_owned()));
 
     click(cx, "agent-options-trigger");
@@ -440,14 +485,17 @@ fn the_agent_has_its_mode_thinking_level_and_options_in_the_footer(cx: &mut gpui
     until(cx, |cx| {
         shows(cx, "agent-option-ultracode-check".to_owned())
     });
-
-    // The choices are the thread's, for the agent's next prompt.
+    click(cx, "agent-option-persona-reviewer");
+    click(cx, "agent-options-trigger");
+    until(cx, |cx| {
+        shows(cx, "agent-option-persona-reviewer-check".to_owned())
+    });
     until(cx, |_| {
         let db = trama_db::Db::open(
             &env.runtime().instance().database(),
             trama_core::SystemClock,
         )
         .unwrap();
-        db.agent_options(thread, "claude-agent").unwrap().len() == 3
+        db.agent_options(thread, "claude-agent").unwrap().len() == 4
     });
 }

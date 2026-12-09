@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use editor::{Editor, EditorEvent};
 use gpui::{
     AnyElement, App, ClickEvent, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
-    Focusable, ScrollHandle, Subscription, WeakEntity, Window,
+    Focusable, ScrollHandle, Subscription, Task, WeakEntity, Window,
 };
 use trama_runtime::{CatalogSource, ModelCatalog, ModelSpec};
 use ui::prelude::*;
@@ -111,6 +111,7 @@ pub struct ModelPicker {
     loads: u64,
     sources_scroll: ScrollHandle,
     models_scroll: ScrollHandle,
+    probe: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -143,7 +144,6 @@ impl ModelPicker {
         window: &mut Window,
         cx: &mut App,
     ) -> Entity<Self> {
-        store.update(cx, ThreadStore::open_catalog).ok();
         let store = store.clone();
         cx.new(|cx| Self::new(store, settings_file, window, cx))
     }
@@ -179,6 +179,9 @@ impl ModelPicker {
                     cx.notify();
                 }
             }),
+            cx.subscribe(&cx.entity(), |this, _, _: &DismissEvent, _| {
+                this.probe = None;
+            }),
         ];
         if let Some(store) = store.upgrade() {
             subscriptions.push(cx.observe(&store, |this: &mut Self, store, cx| {
@@ -187,6 +190,7 @@ impl ModelPicker {
                 }
             }));
         }
+        let probe = store.update(cx, ThreadStore::open_catalog).ok();
         let settings = ModelPickerSettings::load(&settings_file);
         let mut this = Self {
             store,
@@ -204,6 +208,7 @@ impl ModelPicker {
             loads: 0,
             sources_scroll: ScrollHandle::new(),
             models_scroll: ScrollHandle::new(),
+            probe,
             _subscriptions: subscriptions,
         };
         this.reload(cx);
@@ -446,11 +451,17 @@ impl ModelPicker {
                 })
         };
         self.model_selected = models()
-            .find(|(_, spec)| Some(*spec) == self.current.as_ref())
+            .find(|(_, spec)| self.is_current_model(spec))
             .or_else(|| models().next())
             .map(|(at, _)| at);
         self.models_scroll
             .scroll_to_item(self.model_selected.unwrap_or(0));
+    }
+
+    fn is_current_model(&self, spec: &ModelSpec) -> bool {
+        self.current
+            .as_ref()
+            .is_some_and(|current| current.provider == spec.provider && current.model == spec.model)
     }
 
     /// ⇥ and ⇧⇥: the focus goes to the other search; with the sources collapsed, it stays.
@@ -537,10 +548,12 @@ impl ModelPicker {
         let Some(ModelRow::Model { spec, .. }) = self.model_rows.get(row) else {
             return;
         };
-        let spec = spec.clone();
-        self.store
-            .update(cx, |store, cx| store.choose_model(spec, cx))
-            .ok();
+        if !self.is_current_model(spec) {
+            let spec = spec.clone();
+            self.store
+                .update(cx, |store, cx| store.choose_model(spec, cx))
+                .ok();
+        }
         cx.emit(DismissEvent);
     }
 
@@ -632,7 +645,7 @@ impl ModelPicker {
                     format!("model-{spec}")
                 };
                 let selected = self.model_selected == Some(at);
-                let current = self.current.as_ref() == Some(spec);
+                let current = self.is_current_model(spec);
                 let favorite = self.settings.is_favorite(spec);
                 let star = spec.clone();
                 let star_selector = format!("{selector}-star");

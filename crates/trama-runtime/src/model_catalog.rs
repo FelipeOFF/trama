@@ -138,7 +138,7 @@ impl Runtime {
     }
 
     /// Keeps the value the thread chose for an option of the external agent `provider` (#183),
-    /// which goes to the agent before the thread's next prompt on it.
+    /// which goes to an open session now, or is applied before the next prompt when it opens.
     pub async fn set_agent_option(
         &self,
         thread: ThreadId,
@@ -146,11 +146,15 @@ impl Runtime {
         config_id: &str,
         value: AgentOptionValue,
     ) -> Result<(), RuntimeError> {
-        let (provider, config_id) = (provider.to_owned(), config_id.to_owned());
+        let (provider_id, config_key, chosen) =
+            (provider.to_owned(), config_id.to_owned(), value.clone());
         self.inner
             .db
-            .run(move |db| db.set_agent_option(thread, &provider, &config_id, &value))
+            .run(move |db| db.set_agent_option(thread, &provider_id, &config_key, &chosen))
             .await?;
+        if let Some(session) = self.inner.agents.open_session(thread, provider) {
+            crate::acp_turn::apply_option(&session, config_id, &value).await;
+        }
         Ok(())
     }
 
