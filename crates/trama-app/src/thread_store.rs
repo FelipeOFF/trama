@@ -707,6 +707,19 @@ impl ThreadStore {
             .map(|(_, options)| options.as_slice())
     }
 
+    /// Shows these options of the external agent `provider` without asking it, as the screenshots
+    /// of the footer do (#183).
+    pub fn preview_agent_options(
+        &mut self,
+        provider: &str,
+        options: Vec<ConfigOption>,
+        cx: &mut Context<Self>,
+    ) {
+        self.agent_options.loading = None;
+        self.agent_options.read = Some((provider.to_owned(), options));
+        cx.notify();
+    }
+
     /// Keeps the value of one of the agent's options for the thread (#183), and reads the options
     /// again after.
     pub fn choose_agent_option(

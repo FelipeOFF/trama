@@ -79,7 +79,7 @@ use trama_llm::credentials::{Credential, Credentials, OAuthTokens, ProviderId};
 use trama_runtime::{Instance, Options, Prompt, SpawnRequest};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 122] = [
+const SCREENS: [&str; 125] = [
     "empty-state",
     "user-menu",
     "thread",
@@ -174,6 +174,9 @@ const SCREENS: [&str; 122] = [
     "context-menu",
     "model-selector",
     "model-selector-search",
+    "effort-menu",
+    "agent-mode-menu",
+    "agent-options-menu",
     "land-menu",
     "land-thread",
     "land-result",
@@ -2592,7 +2595,133 @@ fn composer_bar_screens(
             view.update(cx, |view, cx| view.toggle_model_menu(native, cx));
         }
     })?;
+    footer_menus_screen(cx, window, out)
+}
+
+/// The menus of the composer's footer (#183): the thinking effort of the native agent's model, as
+/// print 37, and the mode and the options of an external agent, as prints 38 and 39, from the
+/// options the Claude Agent announces.
+fn footer_menus_screen(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    out: &Path,
+) -> Result<()> {
+    let view = |window: &TramaWindow| window.thread_view().cloned();
+    wait(cx, window, |window, cx| {
+        window
+            .thread_view()
+            .is_some_and(|view| view.read(cx).effort_levels(cx).is_some())
+    })?;
+    window.update(cx, |window, _, cx| {
+        if let Some(view) = view(window) {
+            view.update(cx, |view, cx| {
+                view.choose_effort(Some(trama_core::Effort::High), cx);
+                view.toggle_effort_menu(cx);
+            });
+        }
+    })?;
+    wait(cx, window, |_, _| true)?;
+    save(cx, window, &out.join("effort-menu.png"))?;
+    window.update(cx, |window, _, cx| {
+        if let Some(view) = view(window) {
+            view.update(cx, |view, cx| {
+                view.toggle_effort_menu(cx);
+                view.store().update(cx, |store, cx| {
+                    store
+                        .choose_model(trama_runtime::ModelSpec::new("claude-agent", "default"), cx);
+                    store.preview_agent_options("claude-agent", agent_options(), cx);
+                });
+                view.toggle_agent_menu(trama_app::thread_view::AgentMenu::Mode, cx);
+            });
+        }
+    })?;
+    wait(cx, window, |_, _| true)?;
+    save(cx, window, &out.join("agent-mode-menu.png"))?;
+    window.update(cx, |window, _, cx| {
+        if let Some(view) = view(window) {
+            view.update(cx, |view, cx| {
+                view.toggle_agent_menu(trama_app::thread_view::AgentMenu::Options, cx);
+            });
+        }
+    })?;
+    wait(cx, window, |_, _| true)?;
+    save(cx, window, &out.join("agent-options-menu.png"))?;
+    window.update(cx, |window, _, cx| {
+        if let Some(view) = view(window) {
+            view.update(cx, |view, cx| {
+                view.toggle_agent_menu(trama_app::thread_view::AgentMenu::Options, cx);
+            });
+        }
+    })?;
     Ok(())
+}
+
+/// The options the Claude Agent announces, as prints 38 and 39.
+fn agent_options() -> Vec<trama_core::external::ConfigOption> {
+    use trama_core::external::{
+        ConfigCategory, ConfigChoice, ConfigChoices, ConfigGroup, ConfigOption, ConfigValue,
+    };
+    let choice = |value: &str, name: &str, description: &str| ConfigChoice {
+        value: value.to_owned(),
+        name: name.to_owned(),
+        description: Some(description.to_owned()),
+    };
+    vec![
+        ConfigOption {
+            config_id: "mode".to_owned(),
+            name: "Mode".to_owned(),
+            description: None,
+            category: Some(ConfigCategory::Mode),
+            value: ConfigValue::Select {
+                current_value: "auto".to_owned(),
+                choices: ConfigChoices::Ungrouped(vec![
+                    choice("default", "Manual", "Always ask before making changes"),
+                    choice(
+                        "acceptEdits",
+                        "Accept edits",
+                        "Automatically accept all file edits",
+                    ),
+                    choice("plan", "Plan", "Create a plan before making changes"),
+                    choice("auto", "Auto", "Claude handles permission decisions"),
+                    choice(
+                        "bypassPermissions",
+                        "Bypass permissions",
+                        "Accepts all permissions",
+                    ),
+                ]),
+            },
+        },
+        ConfigOption {
+            config_id: "ultracode".to_owned(),
+            name: "Ultracode".to_owned(),
+            description: Some("Dynamic workflows on every task, at any effort level".to_owned()),
+            category: None,
+            value: ConfigValue::Boolean {
+                current_value: false,
+            },
+        },
+        ConfigOption {
+            config_id: "agent".to_owned(),
+            name: "Main-thread agent persona".to_owned(),
+            description: None,
+            category: None,
+            value: ConfigValue::Select {
+                current_value: "default".to_owned(),
+                choices: ConfigChoices::Grouped(vec![ConfigGroup {
+                    group_id: "agent".to_owned(),
+                    name: "Agent".to_owned(),
+                    choices: vec![
+                        choice("default", "Default", "Standard Claude Code agent"),
+                        choice(
+                            "brand-voice:content-generation",
+                            "brand-voice:content-generation",
+                            "Generates brand-aligned sales and marketing content.",
+                        ),
+                    ],
+                }]),
+            },
+        },
+    ]
 }
 
 /// The answer the comment screens comment on, as in the print of 28/11 (#177).
@@ -4418,6 +4547,16 @@ fn model() -> Value {
     json!({
         "type": "model", "id": "claude-opus-5-5", "display_name": "Claude Opus 5.5",
         "created_at": "2026-10-01T00:00:00Z", "max_input_tokens": 1_000_000, "max_tokens": 32_000,
+        "capabilities": {
+            "thinking": {"supported": true, "types": {
+                "enabled": {"supported": false}, "adaptive": {"supported": true},
+            }},
+            "effort": {
+                "supported": true, "low": {"supported": true}, "medium": {"supported": true},
+                "high": {"supported": true}, "xhigh": {"supported": true},
+                "max": {"supported": true},
+            },
+        },
     })
 }
 
