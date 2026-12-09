@@ -14,6 +14,7 @@ mod command_palette;
 mod comments;
 mod composer_bar;
 mod composer_draft;
+mod composer_selectors;
 mod drawing;
 mod edit_message;
 mod file_editor;

@@ -326,6 +326,8 @@ struct Catalog {
     read: Option<ModelCatalog>,
     loads: u64,
     loading: Option<Task<()>>,
+    /// The probe of the local model servers the opening of the selector started (L185).
+    probing: Option<Task<()>>,
 }
 
 struct ContextRead {
@@ -660,8 +662,24 @@ impl ThreadStore {
 
     /// The selector opens: it reads the catalog again, and the open selector lists the new one
     /// when it arrives.
+    ///
+    /// It also looks for the local model servers again in the background (L185): the catalog just
+    /// read stays until the probe ends, and the catalog is read again after it.
     pub fn open_catalog(&mut self, cx: &mut Context<Self>) {
         self.load_catalog(cx);
+        let runtime = self.host.runtime().clone();
+        let thread = self.thread;
+        let probe = self
+            .host
+            .spawn(async move { runtime.reprobe_local_servers(thread).await });
+        self.catalog.probing = Some(cx.spawn(async move |this, cx| {
+            probe.await.ok();
+            this.update(cx, |this, cx| {
+                this.catalog.probing = None;
+                this.load_catalog(cx);
+            })
+            .ok();
+        }));
     }
 
     /// Reads the catalog of the model selector again: the providers' models and the agents'.

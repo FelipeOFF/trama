@@ -58,6 +58,29 @@ pub struct CatalogModel {
 }
 
 impl Runtime {
+    /// Looks for the local model servers again, with the thread's settings, as each opening of
+    /// the model selector does (L185). The catalog keeps the last models of a server until the
+    /// probe ends, a server that stopped leaves it, and a probe under way is shared.
+    pub async fn reprobe_local_servers(&self, thread: ThreadId) {
+        let settings = async {
+            let workspace_root = self
+                .inner
+                .db
+                .run(move |db| {
+                    let record = db.thread(thread)?;
+                    db.workspace_root(record.workspace_id)
+                })
+                .await?;
+            self.inner.live_settings(workspace_root.as_deref())
+        };
+        match settings.await {
+            Ok(settings) => self.inner.providers.probe_local_servers(&settings).await,
+            Err(error) => {
+                tracing::warn!(%thread, %error, "the local model servers were not probed again");
+            }
+        }
+    }
+
     /// The models the thread can switch to (#151): the conversing models of the providers with a
     /// credential and of the custom providers, and the models each external agent that is on
     /// offers (L143). A known agent the person also declared is listed once, as declared.

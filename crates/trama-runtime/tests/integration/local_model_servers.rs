@@ -924,3 +924,80 @@ async fn a_provider_declared_with_the_servers_id_is_the_one_that_counts() {
             .all(|request| !request.path.starts_with("/api/"))
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn opening_the_selector_probes_again_and_a_server_comes_and_goes() {
+    let server = TestServer::start().await;
+    let ollama_server = TestServer::start().await;
+    ollama(&ollama_server, &["llama3.2:latest"]);
+    let env = env(
+        &server,
+        &json!({"local_models": {"ollama_port": port(&ollama_server), "lm_studio_port": closed_port()}}),
+    )
+    .await;
+    let thread = thread(&env, &server).await;
+
+    env.runtime.reprobe_local_servers(thread).await;
+    assert!(models(&env.runtime.model_catalog(thread).await.unwrap(), "ollama").is_some());
+
+    ollama_server.always("GET", "/api/tags", Reply::text(503, "stopping"));
+    env.runtime.reprobe_local_servers(thread).await;
+    assert_eq!(
+        models(&env.runtime.model_catalog(thread).await.unwrap(), "ollama"),
+        None
+    );
+
+    ollama(&ollama_server, &["qwen3:8b"]);
+    env.runtime.reprobe_local_servers(thread).await;
+    let catalog = env.runtime.model_catalog(thread).await.unwrap();
+    assert_eq!(
+        models(&catalog, "ollama")
+            .map(|models| models.into_iter().map(|model| model.0).collect::<Vec<_>>()),
+        Some(vec!["ollama/qwen3:8b".to_owned()])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_last_catalog_stays_while_the_selector_probes_again() {
+    let server = TestServer::start().await;
+    let lm = TestServer::start().await;
+    lm_studio(&lm);
+    let env = env(
+        &server,
+        &json!({"local_models": {
+            "ollama_port": closed_port(),
+            "lm_studio_port": port(&lm),
+            "probe_timeout_ms": 60_000,
+        }}),
+    )
+    .await;
+    let thread = thread(&env, &server).await;
+    env.runtime.reprobe_local_servers(thread).await;
+    assert!(
+        models(
+            &env.runtime.model_catalog(thread).await.unwrap(),
+            "lm-studio"
+        )
+        .is_some()
+    );
+    silent_lm_studio(&lm);
+    let asked = lm.fixed_requests().len();
+
+    let runtime = env.runtime.clone();
+    let probe = tokio::spawn(async move { runtime.reprobe_local_servers(thread).await });
+    wait_until("the probe asks LM Studio again", async || {
+        (lm.fixed_requests().len() > asked).then_some(())
+    })
+    .await;
+
+    let catalog = tokio::time::timeout(PATIENCE, env.runtime.model_catalog(thread))
+        .await
+        .expect("the catalog does not wait for the probe")
+        .unwrap();
+    assert!(!probe.is_finished(), "the probe is still waiting");
+    assert!(
+        models(&catalog, "lm-studio").is_some(),
+        "the last catalog stays"
+    );
+    probe.abort();
+}
