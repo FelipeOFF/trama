@@ -341,6 +341,15 @@ Duas dúvidas que surgiram na implementação do #199. A referência não tem um
 | L180 `grok-build-known-agent` | **Decisão do Felipe (08/12), no #226, complementa a L141 e a L175:** o Grok Build entra como sexto agente conhecido, com o id do registry `grok-build` (distribuição npx no registry do ACP), em "Other Agents", com o mesmo interruptor `agents.grok-build.enabled`, desligado por padrão, a mesma migração das threads e a mesma detecção na abertura dos outros. O login é o do próprio Grok Build. **Na referência:** a 0.30 só conhece o `claude-acp` e o `codex-acp` entre os agentes do registry; o Trama diverge, como já faz com o Gemini, o Antigravity e o Kimi Code. |
 | L181 `grok-source-key-fallback` | **Decisão do Felipe (08/12), no #226, diverge da referência:** a fonte "Grok" do agente nativo aceita a assinatura da conta xAI (SuperGrok, login por código de dispositivo), como a referência, e também a `XAI_API_KEY` (ambiente, arquivo ou Keychain, F19), contra a API pública da xAI. Com login na conta feito, vale a assinatura; sem login, vale a chave, cobrada pela API. Assim a variável no `.zshrc` não troca a assinatura pela cobrança por uso. Na referência, a chave da xAI só serve ao provider custom com o preset `xai`, que continua existindo. |
 
+## Rodada 28: seletores do composer e pendências do #213 e do #226 (#183)
+
+| Id | Decisão |
+|---|---|
+| L182 `gpt6-capabilities-table` | **Decisão do Felipe (08/12), no #183:** a tabela fixa de capacidades dos modelos GPT (F30) ganha os 6.x que a referência 0.30 conhece: `gpt-6.2-sol`, `gpt-6.1-sol`, `gpt-6-sol`, `gpt-6-luna`, `gpt-6.1-terra`, `gpt-6.2-astra` e `gpt-6-astra`, com janela de contexto, limite de saída, níveis de esforço e esforço padrão lidos no binário da referência. O menu de esforço do #183 lista esses níveis. |
+| L183 `model-picker-source-order` | **Decisão do Felipe (08/12), no #183, segue a referência:** o painel de fontes do seletor segue a ordem do print da referência: Favorites, depois os providers configurados do agente nativo (Hosted by Zed, ChatGPT Subscription, Grok, OpenAI…, assinaturas antes das chaves) e, no fim, "Other Agents". |
+| L184 `grok-key-like-other-keys` | **Decisão do Felipe (08/12), no #226, complementa a L181:** a fonte "Grok" só com a `XAI_API_KEY` segue a regra dos outros providers por chave: aparece no seletor, entra na ordem H17 do modelo padrão e lista todos os modelos de texto que a API da xAI devolve, não só os três da assinatura. |
+| L185 `local-servers-reprobe-on-picker` | **Decisão do Felipe (08/12), no #183, amplia a divergência da L145:** além da abertura do app, o Trama ressonda o Ollama e o LM Studio em segundo plano a cada abertura do seletor de modelo. O catálogo anterior fica visível até o resultado, e um servidor que parou sai da lista. **Na referência:** não há sondagem (só presets por URL, `KnownProvider::from_url`). |
+
 ## Apêndice: as sete telas, descritas em detalhe
 
 Cópia de `docs/research/m6-screenshots.md`, incluída aqui a pedido do Felipe.
