@@ -53,6 +53,7 @@ mod comments;
 mod composer_bar;
 mod drawings;
 mod edit_prompt;
+mod effort_menu;
 mod file_markdown;
 mod fork_introduction;
 mod images;
@@ -93,6 +94,7 @@ pub use composer_bar::{
 use drawings::{DiagramKeyContext, Drawings, ShownDrawing, drawing_keys, render_drawing};
 pub use edit_prompt::{EDIT_WARNING, EDIT_WARNING_TITLE};
 use edit_prompt::{Editing, after};
+pub use effort_menu::{DEFAULT_EFFORT, THINKING_EFFORT, effort_label};
 pub use file_markdown::{LiveMarkdown, prose_style};
 use fork_introduction::remember_fork_introduction;
 pub use fork_introduction::{FORK_INTRODUCTION, FORK_INTRODUCTION_TITLE, set_fork_introduction};

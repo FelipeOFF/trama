@@ -220,6 +220,10 @@ mod app_actions {
             ToggleModelSelector,
             /// Switches to the next favorite model.
             CycleFavoriteModels,
+            /// Opens or closes the thinking effort selector.
+            ToggleThinkingSelector,
+            /// Switches to the next thinking effort level.
+            CycleThinkingEffort,
             /// Keeps the selected text of the conversation as a highlight of the thread.
             HighlightSelection,
             /// Keeps the selected text of the conversation as a highlight, with a note.
@@ -370,7 +374,10 @@ use app_actions::{
     FocusNextControl, FocusNextRequestField, FocusPreviousControl, FocusPreviousRequestField,
     MentionPickerDismissOnNav, SubmitRequestForm, ToggleModelSelector,
 };
-pub use app_actions::{CycleFavoriteModels, ToggleModelPickerPane, ToggleModelPickerSources};
+pub use app_actions::{
+    CycleFavoriteModels, CycleThinkingEffort, ToggleModelPickerPane, ToggleModelPickerSources,
+    ToggleThinkingSelector,
+};
 pub use app_actions::{
     Open as OpenHighlight, SelectFirst as SelectFirstHighlight, SelectLast as SelectLastHighlight,
     SelectNext as SelectNextHighlight, SelectPrevious as SelectPreviousHighlight,
@@ -907,7 +914,7 @@ fn user_menu_bindings() -> [KeyBinding; 2] {
     ]
 }
 
-fn composer_selector_bindings() -> [KeyBinding; 10] {
+fn composer_selector_bindings() -> [KeyBinding; 12] {
     let picker = Some("ModelPicker > Editor");
     [
         KeyBinding::new(
@@ -916,6 +923,12 @@ fn composer_selector_bindings() -> [KeyBinding; 10] {
             Some("ThreadView"),
         ),
         KeyBinding::new("alt-tab", CycleFavoriteModels, Some("ThreadView")),
+        KeyBinding::new(
+            secondary("cmd-alt-'", "ctrl-alt-'"),
+            ToggleThinkingSelector,
+            Some("ThreadView"),
+        ),
+        KeyBinding::new("ctrl-'", CycleThinkingEffort, Some("ThreadView")),
         KeyBinding::new("tab", ToggleModelPickerPane, picker),
         KeyBinding::new("shift-tab", ToggleModelPickerPane, picker),
         KeyBinding::new(

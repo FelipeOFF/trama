@@ -432,13 +432,15 @@ pub struct BarMenus {
     /// `Some` while the ring's menu is open, with whether it shows the breakdown.
     context: Option<bool>,
     model: PopoverMenuHandle<ModelPicker>,
+    /// Whether the menu of the thinking effort is open (#183).
+    pub(super) effort: bool,
     /// The model picker the selector opened last, for the tests and the screenshots.
     picker: std::rc::Rc<std::cell::RefCell<Option<gpui::WeakEntity<ModelPicker>>>>,
 }
 
 impl ThreadView {
     pub(super) fn with_selector_actions(element: Div, cx: &Context<Self>) -> Div {
-        element
+        Self::with_effort_actions(element, cx)
             .on_action(cx.listener(|this, _: &ToggleModelSelector, window, cx| {
                 this.toggle_model_menu(window, cx);
             }))
@@ -793,6 +795,7 @@ impl ThreadView {
                     .child(self.render_terminals_button(cx))
                     .child(self.render_context_ring(cx))
                     .child(muted(IconName::Chat))
+                    .children(self.render_effort_selector(cx))
                     .child(self.render_model_selector(cx))
                     .when(running && can_send, |this| {
                         this.child(

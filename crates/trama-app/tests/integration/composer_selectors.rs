@@ -282,3 +282,73 @@ fn cmd_b_collapses_the_sources_and_the_layout_is_remembered(cx: &mut gpui::TestA
         json!(false)
     );
 }
+
+/// Opus with the five levels of effort, and Haiku without levels.
+fn thinking_models(env: &Env) {
+    env.server.always(
+        "GET",
+        "/v1/models",
+        anthropic::listing(vec![
+            anthropic::listed_thinking(
+                "claude-opus-5-5",
+                32_000,
+                &["low", "medium", "high", "xhigh", "max"],
+            ),
+            anthropic::listed("claude-haiku-4-5", 32_000),
+        ]),
+    );
+}
+
+#[gpui::test]
+fn the_effort_menu_lists_the_levels_of_the_model_and_the_choice_runs_the_next_turn(
+    cx: &mut gpui::TestAppContext,
+) {
+    let env = Env::new();
+    thinking_models(&env);
+    env.server.reply(answer("Done."));
+    let (view, cx) = opened(&env, cx);
+    until(cx, |cx| shows(cx, "effort-selector-Default".to_owned()));
+
+    click(cx, "effort-selector");
+    until(cx, |cx| shows(cx, "thinking-effort-menu".to_owned()));
+    for level in ["default", "low", "medium", "high", "xhigh", "max"] {
+        assert!(shows(cx, format!("effort-{level}")), "{level}");
+    }
+    assert!(!shows(cx, "effort-minimal".to_owned()));
+    assert!(shows(cx, "effort-default-check".to_owned()));
+    click(cx, "effort-high");
+    until(cx, |cx| shows(cx, "effort-selector-High".to_owned()));
+    assert!(!view.read_with(cx, |view, _| view.effort_menu_open()));
+
+    // ⌃' goes to the next level, and back to "Default" after the last.
+    let editor = view.read_with(cx, |view, _| view.editor().clone());
+    view.update_in(cx, |_, window, cx| {
+        window.focus(&editor.focus_handle(cx), cx);
+    });
+    cx.simulate_keystrokes("ctrl-'");
+    until(cx, |cx| shows(cx, "effort-selector-Xhigh".to_owned()));
+    cx.simulate_keystrokes("ctrl-' ctrl-'");
+    until(cx, |cx| shows(cx, "effort-selector-Default".to_owned()));
+    // ⌘⌥' opens the menu.
+    cx.simulate_keystrokes("cmd-alt-'");
+    until(cx, |cx| shows(cx, "thinking-effort-menu".to_owned()));
+    click(cx, "effort-max");
+    until(cx, |cx| shows(cx, "effort-selector-Max".to_owned()));
+
+    env.server.reply(answer("Done again."));
+    view.update_in(cx, |view, window, cx| {
+        view.set_draft("Think hard", window, cx);
+        view.send(window, cx);
+    });
+    until(cx, |_| {
+        env.server.requests().iter().any(|request| {
+            request.path.starts_with("/v1/messages")
+                && request.json()["output_config"]["effort"] == "max"
+        })
+    });
+
+    // A model without levels has no chip.
+    cx.simulate_keystrokes("cmd-alt-/");
+    click(cx, "model-anthropic/claude-haiku-4-5");
+    until(cx, |cx| !shows(cx, "effort-selector".to_owned()));
+}

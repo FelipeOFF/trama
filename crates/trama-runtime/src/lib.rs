@@ -290,7 +290,9 @@ pub use model::{
     ChosenModel, DEFAULT_MODEL, DEFAULT_PROVIDER, MODEL_SETTING, ModelSource, ModelSpec,
     ModelSpecError,
 };
-pub use model_catalog::{AGENT_CONFIGURED_MODEL, CatalogModel, CatalogSource, ModelCatalog};
+pub use model_catalog::{
+    AGENT_CONFIGURED_MODEL, CatalogModel, CatalogSource, ModelCatalog, ModelEfforts,
+};
 pub use open_requests::{OpenRequest, PersonRequest, RequestKey};
 pub use options::Options;
 pub use palette_ask::{PaletteAnswer, PaletteCommand};

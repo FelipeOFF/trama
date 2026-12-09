@@ -25,8 +25,8 @@ use trama_core::{
 use trama_runtime::ipc::{AnswerReceipt, Watch};
 use trama_runtime::{
     ContextUsage, DbError, ElicitationAnswer, ElicitationMode, InstanceEvent, ModelCatalog,
-    ModelSpec, NewHighlight, OpenRequest, PermissionAnswer, PersonRequest, Prompt, RuntimeError,
-    Sent, TurnCancellation, TurnEvent, TurnHandle, TurnRecord,
+    ModelEfforts, ModelSpec, NewHighlight, OpenRequest, PermissionAnswer, PersonRequest, Prompt,
+    RuntimeError, Sent, TurnCancellation, TurnEvent, TurnHandle, TurnRecord,
 };
 
 use crate::attention::web_page;
@@ -330,6 +330,13 @@ struct Catalog {
     probing: Option<Task<()>>,
 }
 
+/// The levels of thinking effort of the model of the next turn (#183), and the model they are of.
+#[derive(Default)]
+struct Efforts {
+    read: Option<((String, String), ModelEfforts)>,
+    loading: Option<Task<()>>,
+}
+
 struct ContextRead {
     _task: Task<()>,
     dirty: bool,
@@ -422,6 +429,7 @@ pub struct ThreadStore {
     /// Where the empty thread's first turn works, as the person chose in "Work In" (#160).
     checkout_choice: Option<trama_runtime::CheckoutMode>,
     catalog: Catalog,
+    efforts: Efforts,
     /// The use of the context window the ring shows, and "Compact Now" under way.
     context: Option<ContextUsage>,
     loading_context: Option<ContextRead>,
@@ -539,6 +547,7 @@ impl ThreadStore {
             chosen_model: None,
             checkout_choice: None,
             catalog: Catalog::default(),
+            efforts: Efforts::default(),
             context: None,
             loading_context: None,
             changing_compaction_mode: None,
@@ -652,7 +661,57 @@ impl ThreadStore {
     pub fn choose_model(&mut self, spec: ModelSpec, cx: &mut Context<Self>) {
         self.chosen_model = Some(spec);
         self.load_context(cx);
+        self.load_efforts(cx);
         cx.notify();
+    }
+
+    /// Chooses the thinking effort of the next turn (#183), on the model of the next turn; `None`
+    /// is the model's default.
+    pub fn choose_effort(&mut self, effort: Option<trama_core::Effort>, cx: &mut Context<Self>) {
+        let Some(mut spec) = self.next_model().cloned() else {
+            return;
+        };
+        spec.effort = effort;
+        self.chosen_model = Some(spec);
+        cx.notify();
+    }
+
+    /// The levels of thinking effort of the model of the next turn, once read.
+    pub fn model_efforts(&self) -> Option<&ModelEfforts> {
+        let spec = self.next_model()?;
+        self.efforts
+            .read
+            .as_ref()
+            .filter(|((provider, model), _)| *provider == spec.provider && *model == spec.model)
+            .map(|(_, efforts)| efforts)
+    }
+
+    /// Reads the levels of the model of the next turn, unless they are of it already.
+    fn load_efforts(&mut self, cx: &Context<Self>) {
+        let Some(spec) = self.next_model().cloned() else {
+            return;
+        };
+        if self.model_efforts().is_some() {
+            return;
+        }
+        let runtime = self.host.runtime().clone();
+        let thread = self.thread;
+        let key = (spec.provider.clone(), spec.model.clone());
+        let read = self
+            .host
+            .spawn(async move { runtime.model_efforts(thread, &spec).await });
+        self.efforts.loading = Some(cx.spawn(async move |this, cx| {
+            let read = flatten(read.await);
+            this.update(cx, |this, cx| {
+                let efforts = read.unwrap_or_else(|error| {
+                    tracing::warn!(%thread, %error, "the model's effort levels could not be read");
+                    ModelEfforts::default()
+                });
+                this.efforts.read = Some((key, efforts));
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     /// The catalog of the model selector, once read.
@@ -2074,6 +2133,7 @@ impl ThreadStore {
                         Ok(((transcript, queue), lands)) => {
                             this.refresh_first_checkout(&transcript.turns, cx);
                             this.install(transcript.turns, queue);
+                            this.load_efforts(cx);
                             this.lands = lands;
                         }
                         Err(error) => {

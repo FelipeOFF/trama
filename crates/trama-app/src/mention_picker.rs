@@ -134,18 +134,21 @@ pub enum Command {
     AddProject,
     /// The model selector (#151).
     ChangeModel,
+    /// The thinking effort selector (#183).
+    SetThinkingLevel,
     /// Shows the introduction that was dismissed for forks (#142).
     ResetForkIntroduction,
 }
 
 impl Command {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Fork,
         Self::Review,
         Self::Archive,
         Self::Compact,
         Self::AddProject,
         Self::ChangeModel,
+        Self::SetThinkingLevel,
         Self::ResetForkIntroduction,
     ];
 
@@ -157,6 +160,7 @@ impl Command {
             Self::Compact => "compact",
             Self::AddProject => "add-project",
             Self::ChangeModel => "change-model",
+            Self::SetThinkingLevel => "set-thinking-level",
             Self::ResetForkIntroduction => "reset-fork-introduction",
         }
     }
@@ -169,6 +173,7 @@ impl Command {
             Self::Compact => "Compact the thread using soft compaction",
             Self::AddProject => "Add a project to this thread",
             Self::ChangeModel => "Open the model picker",
+            Self::SetThinkingLevel => "Change the thinking level",
             Self::ResetForkIntroduction => "Reset Fork Introduction",
         }
     }

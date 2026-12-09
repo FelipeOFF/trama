@@ -74,7 +74,51 @@ impl CatalogModel {
     }
 }
 
+/// The levels of thinking effort of a model, for the effort menu (#183).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ModelEfforts {
+    /// The levels the model takes, from the lowest; empty in a model without levels.
+    pub levels: Vec<Effort>,
+    /// The level the turn asks for when the person chooses none.
+    pub default: Option<Effort>,
+}
+
 impl Runtime {
+    /// The levels of thinking effort of a provider's model, as its catalog tells them (#183): the
+    /// last listing of the provider, which this asks again when there is none. An agent's model,
+    /// a model the catalog does not list or a catalog that fails has no levels.
+    pub async fn model_efforts(
+        &self,
+        thread: ThreadId,
+        spec: &ModelSpec,
+    ) -> Result<ModelEfforts, RuntimeError> {
+        let workspace_root = self
+            .inner
+            .db
+            .run(move |db| {
+                let record = db.thread(thread)?;
+                db.workspace_root(record.workspace_id)
+            })
+            .await?;
+        let settings = self.inner.live_settings(workspace_root.as_deref())?;
+        let models = self
+            .inner
+            .providers
+            .chat_models(&spec.provider, &settings)
+            .await
+            .unwrap_or_default();
+        Ok(models
+            .into_iter()
+            .find(|model| model.id == spec.model)
+            .filter(|model| model.thinking == trama_llm::ThinkingMode::Adaptive)
+            .map(|model| ModelEfforts {
+                levels: model.efforts,
+                default: model.default_effort,
+            })
+            .unwrap_or_default())
+    }
+
     /// Looks for the local model servers again, with the thread's settings, as each opening of
     /// the model selector does (L185). The catalog keeps the last models of a server until the
     /// probe ends, a server that stopped leaves it, and a probe under way is shared.
