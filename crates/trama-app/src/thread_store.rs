@@ -682,8 +682,13 @@ impl ThreadStore {
     }
 
     /// Chooses the thinking effort of the next turn (#183), on the model of the next turn; `None`
-    /// is the model's default.
+    /// is the model's default. On the default model the level is kept apart and the thread stays
+    /// on the default (L190).
     pub fn choose_effort(&mut self, effort: Option<trama_core::Effort>, cx: &mut Context<Self>) {
+        if self.uses_default_model() {
+            self.choose_default_effort(effort, cx);
+            return;
+        }
         let Some(mut spec) = self.next_model().cloned() else {
             return;
         };

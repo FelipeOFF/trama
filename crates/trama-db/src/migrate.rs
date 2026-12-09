@@ -381,6 +381,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "thread_model_defaults",
         sql: include_str!("../migrations/0072_thread_model_defaults.sql"),
     },
+    Migration {
+        version: 73,
+        name: "thread_model_default_effort",
+        sql: include_str!("../migrations/0073_thread_model_default_effort.sql"),
+    },
 ];
 
 /// A versão de schema mais nova que este binário conhece.

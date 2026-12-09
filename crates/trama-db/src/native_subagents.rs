@@ -455,16 +455,20 @@ impl Db {
         )
     }
 
-    /// Submits the native child's prompt and consumes the drafts attached to it.
+    /// Submits the native child's prompt and consumes the drafts attached to it. A model the
+    /// prompt asked for takes the child off the default model in the same write, when the prompt
+    /// opens its turn (L189).
     pub fn submit_subagent_prompt_with_drafts(
         &mut self,
         (thread, parent): (ThreadId, ThreadId),
         content: Vec<ContentBlock>,
-        model: &ModelRef,
+        model: impl Into<crate::ModelChoice>,
         (expected, owner): (MutationVersion, LeaseOwnerId),
         (limits, sender): (SubagentLimits, Option<ThreadId>),
         delivery: Option<&crate::PendingDelivery>,
     ) -> Result<NativePrompt, DbError> {
+        let choice = model.into();
+        let model = &choice.model;
         let content = self.redacted(content);
         let delivery = delivery.map(|delivery| self.redact_delivery(delivery));
         self.write(|tx, clock| {
@@ -481,7 +485,11 @@ impl Db {
             if let Some(deferred) = input.defer(tx, parent, (limits, model), owner)? {
                 return Ok(deferred);
             }
-            input.submit(tx, model, owner).map(NativePrompt::Submitted)
+            let submitted = input.submit(tx, model, owner)?;
+            if matches!(submitted, Submitted::Started { .. }) {
+                choice.apply(tx, thread)?;
+            }
+            Ok(NativePrompt::Submitted(submitted))
         })
     }
 

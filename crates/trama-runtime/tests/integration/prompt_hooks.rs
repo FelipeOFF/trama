@@ -382,6 +382,62 @@ echo 'veio da fila'"#,
     assert_eq!(delivered.content, queued.content);
 }
 
+/// Whether the thread is on the default model now.
+async fn on_default(scene: &Scene, thread: ThreadId) -> bool {
+    scene
+        .env
+        .runtime
+        .thread_default_model(thread)
+        .await
+        .unwrap()
+        .follows
+}
+
+/// A prompt that asks for Opus.
+fn asking(text: &str) -> Prompt {
+    Prompt::text(text).with_model("anthropic/claude-opus-5-5".parse().unwrap())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_prompt_or_edit_that_asks_for_a_model_leaves_the_thread_on_the_default() {
+    let scene = Scene::new().await;
+    scene.server.reply(said("msg_1", "Olá."));
+    let handle = scene.env.start("Oi").await;
+    let thread = handle.thread();
+    finish(handle).await;
+    let born = on_default(&scene, thread).await;
+    let block = scene.hook("block.sh", "echo 'agora não' >&2; exit 2");
+    scene.prompt_hooks(&[block]);
+    let runtime = &scene.env.runtime;
+
+    let prompt = runtime
+        .prompt_thread(thread, asking("No Opus"))
+        .await
+        .unwrap_err();
+    let now = runtime
+        .send_now(thread, asking("Já no Opus"))
+        .await
+        .unwrap_err();
+    scene.prompt_hooks(&[]);
+    let edit = runtime
+        .edit_message(thread, trama_core::MessageId::new(), asking("Editado"))
+        .await
+        .unwrap_err();
+
+    assert!(born);
+    for refused in [&prompt, &now] {
+        assert!(
+            matches!(refused, RuntimeError::PromptBlocked { .. }),
+            "{refused:?}"
+        );
+    }
+    assert!(
+        matches!(edit, RuntimeError::Db(trama_db::DbError::NotFound { .. })),
+        "{edit:?}"
+    );
+    assert!(on_default(&scene, thread).await);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn send_now_runs_the_hook_before_cancelling_the_open_turn() {
     let scene = Scene::new().await;

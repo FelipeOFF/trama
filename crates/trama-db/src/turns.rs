@@ -920,23 +920,38 @@ impl Db {
         self.submit_prompt_with_drafts(thread, content, model, expected, owner, None)
     }
 
-    /// Starts or enqueues the prompt and consumes its drafts in the same transaction.
+    /// Starts or enqueues the prompt and consumes its drafts in the same transaction. A model the
+    /// prompt asked for takes the thread off the default model in it, when the prompt opens the
+    /// turn (L189).
     pub fn submit_prompt_with_drafts(
         &mut self,
         thread: ThreadId,
         content: Vec<ContentBlock>,
-        model: ModelRef,
+        model: impl Into<crate::ModelChoice>,
         expected: MutationVersion,
         owner: Option<LeaseOwnerId>,
         delivery: Option<&crate::PendingDelivery>,
     ) -> Result<Submitted, DbError> {
+        let choice = model.into();
         let content = self.redacted(content);
         let delivery = delivery.map(|delivery| self.redact_delivery(delivery));
         self.write(|tx, clock| {
             if let Some(delivery) = delivery {
                 delivery.consume(tx)?;
             }
-            submit_in(tx, thread, content, &model, expected, owner, clock.now())
+            let submitted = submit_in(
+                tx,
+                thread,
+                content,
+                &choice.model,
+                expected,
+                owner,
+                clock.now(),
+            )?;
+            if matches!(submitted, Submitted::Started { .. }) {
+                choice.apply(tx, thread)?;
+            }
+            Ok(submitted)
         })
     }
 

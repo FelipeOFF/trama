@@ -484,3 +484,158 @@ async fn a_thread_on_the_default_model_follows_the_model_setting_until_it_asks_f
         ]
     );
 }
+
+/// Whether the thread is on the default model now.
+async fn follows(env: &Env, thread: trama_core::ThreadId) -> bool {
+    env.runtime
+        .thread_default_model(thread)
+        .await
+        .unwrap()
+        .follows
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_thread_without_a_model_asked_follows_the_default_until_a_model_is_asked() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    server.always(
+        "GET",
+        "/v1/models",
+        listing(vec![
+            listed("claude-opus-5-5", 32_000),
+            listed("claude-haiku-4-5", 32_000),
+            listed("claude-sonnet-5", 32_000),
+        ]),
+    );
+    server.side(
+        |request| is_title_request(request) || is_turn_summary_request(request),
+        hello(),
+    );
+    for _ in 0..6 {
+        server.reply(hello());
+    }
+    let settings = env.runtime.instance().settings();
+    write_settings(&settings, &json!({ "model": "anthropic/claude-haiku-4-5" }));
+    let workspace = workspace(&env).await;
+
+    let (_, born) = finish(env.start("Oi").await).await;
+    let thread = born.turn.thread_id;
+    let asked = finish(start_with(&env, "anthropic/claude-opus-5-5").await.unwrap())
+        .await
+        .1
+        .turn
+        .thread_id;
+    let empty = env.runtime.create_thread(workspace).await.unwrap().id;
+    let without_project = env
+        .runtime
+        .create_thread_without_project()
+        .await
+        .unwrap()
+        .id;
+    write_settings(&settings, &json!({ "model": "anthropic/claude-sonnet-5" }));
+    let followed = next_turn(&env, thread, Prompt::text("De novo")).await;
+    let kept = next_turn(&env, asked, Prompt::text("De novo")).await;
+    let left = next_turn(
+        &env,
+        thread,
+        Prompt::text("No Opus").with_model("anthropic/claude-opus-5-5".parse().unwrap()),
+    )
+    .await;
+    write_settings(&settings, &json!({ "model": "anthropic/claude-haiku-4-5" }));
+    let after = next_turn(&env, thread, Prompt::text("Continua")).await;
+
+    assert_eq!(born.turn.model.model_id, "claude-haiku-4-5");
+    assert!(follows(&env, empty).await);
+    assert!(follows(&env, without_project).await);
+    assert!(!follows(&env, asked).await);
+    assert!(!follows(&env, thread).await);
+    let models: Vec<_> = [followed, kept, left, after]
+        .into_iter()
+        .map(|model| model.model_id)
+        .collect();
+    assert_eq!(
+        models,
+        [
+            "claude-sonnet-5",
+            "claude-opus-5-5",
+            "claude-opus-5-5",
+            "claude-opus-5-5"
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_effort_chosen_on_the_default_holds_for_the_model_the_default_resolves_to() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    server.always(
+        "GET",
+        "/v1/models",
+        listing(vec![
+            listed_thinking("claude-opus-5-5", 32_000, &["low", "medium", "high", "max"]),
+            listed_thinking("claude-haiku-4-5", 32_000, &["low", "medium", "high"]),
+            listed_thinking("claude-sonnet-5", 32_000, &["low", "high", "max"]),
+        ]),
+    );
+    server.side(
+        |request| is_title_request(request) || is_turn_summary_request(request),
+        hello(),
+    );
+    for _ in 0..4 {
+        server.reply(hello());
+    }
+    let settings = env.runtime.instance().settings();
+    write_settings(&settings, &json!({ "model": "anthropic/claude-opus-5-5" }));
+    let thread = finish(env.start("Oi").await).await.1.turn.thread_id;
+
+    env.runtime
+        .set_default_model_effort(thread, Some(Effort::Max))
+        .await
+        .unwrap();
+    let shown = env.runtime.thread_default_model(thread).await.unwrap();
+    let on_opus = next_turn(&env, thread, Prompt::text("No padrão")).await;
+    write_settings(&settings, &json!({ "model": "anthropic/claude-haiku-4-5" }));
+    let without_level = env.runtime.thread_default_model(thread).await.unwrap();
+    let on_haiku = next_turn(&env, thread, Prompt::text("Sem o nível")).await;
+    write_settings(&settings, &json!({ "model": "anthropic/claude-sonnet-5" }));
+    let on_sonnet = next_turn(&env, thread, Prompt::text("Com o nível")).await;
+
+    assert!(shown.follows);
+    assert_eq!(
+        shown.model.map(|spec| spec.to_string()).as_deref(),
+        Some("anthropic/claude-opus-5-5[effort=max]")
+    );
+    assert_eq!(
+        without_level.model.map(|spec| spec.to_string()).as_deref(),
+        Some("anthropic/claude-haiku-4-5")
+    );
+    assert_eq!(on_opus.effort, Some(Effort::Max));
+    assert_eq!(on_haiku.effort, None);
+    assert_eq!(on_sonnet.effort, Some(Effort::Max));
+    assert!(follows(&env, thread).await);
+    let requests = server.requests();
+    let sent: Vec<_> = requests[1..]
+        .iter()
+        .map(|request| {
+            let body = request.json();
+            (
+                body["model"].as_str().unwrap().to_owned(),
+                body.get("output_config").cloned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            (
+                "claude-opus-5-5".to_owned(),
+                Some(json!({ "effort": "max" }))
+            ),
+            ("claude-haiku-4-5".to_owned(), None),
+            (
+                "claude-sonnet-5".to_owned(),
+                Some(json!({ "effort": "max" }))
+            ),
+        ]
+    );
+}

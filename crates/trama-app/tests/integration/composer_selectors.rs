@@ -13,9 +13,13 @@ use crate::common::server::Ending;
 use crate::common::{Env, Reply, answer, anthropic, bounds, open_thread, shows, until};
 
 fn click(cx: &mut VisualTestContext, selector: &str) {
-    until(cx, |cx| shows(cx, selector.to_owned()));
-    let at = bounds(cx, selector.to_owned()).center();
-    cx.simulate_click(at, Modifiers::none());
+    let selector = Box::leak(selector.to_owned().into_boxed_str());
+    let mut target = None;
+    until(cx, |cx| {
+        target = cx.debug_bounds(selector);
+        target.is_some()
+    });
+    cx.simulate_click(target.unwrap().center(), Modifiers::none());
 }
 
 /// The catalog with two models of Anthropic.
@@ -30,12 +34,29 @@ fn two_models(env: &Env) {
     );
 }
 
-/// A thread answered on Anthropic, open, with its selector showing the model.
+/// A thread answered on Anthropic's Opus, asked for, open, with its selector showing the model.
 fn opened<'a>(
     env: &Env,
     cx: &'a mut gpui::TestAppContext,
 ) -> (Entity<ThreadView>, &'a mut VisualTestContext) {
-    let thread = env.answered("Check the build");
+    let handle = env.start_prompt(
+        env.project(),
+        trama_runtime::Prompt::text("Check the build").with_model(trama_runtime::ModelSpec::new(
+            "anthropic",
+            "claude-opus-5-5",
+        )),
+    );
+    let thread = handle.thread();
+    env.finish(handle);
+    open_answered(env, cx, thread)
+}
+
+/// The thread open, with its selector showing Opus.
+fn open_answered<'a>(
+    env: &Env,
+    cx: &'a mut gpui::TestAppContext,
+    thread: trama_core::ThreadId,
+) -> (Entity<ThreadView>, &'a mut VisualTestContext) {
     let (window, cx) = env.open(cx);
     let view = open_thread(&window, thread, cx);
     until(cx, |cx| {
@@ -99,6 +120,18 @@ fn model_menu_open(view: &gpui::Entity<ThreadView>, cx: &VisualTestContext) -> b
     view.read_with(cx, |view, _| view.model_menu_open())
 }
 
+fn open_native_picker(view: &Entity<ThreadView>, cx: &mut VisualTestContext) {
+    let loads = |cx: &VisualTestContext| {
+        view.read_with(cx, |view, cx| view.store().read(cx).catalog_loads())
+    };
+    let previous = loads(cx);
+    cx.simulate_keystrokes("cmd-alt-/");
+    // Default can arrive after the catalog and move rows that already had bounds.
+    until(cx, |cx| {
+        loads(cx) > previous && shows(cx, "model-default".to_owned())
+    });
+}
+
 #[gpui::test]
 fn each_opening_of_the_selector_probes_the_local_servers_again(cx: &mut gpui::TestAppContext) {
     let env = Env::with(|options| options.with_local_model_servers(true));
@@ -159,7 +192,7 @@ fn the_picker_has_the_sources_on_the_left_and_the_models_of_the_chosen_one_on_th
     env.server.reply(answer("Done."));
     let (view, cx) = opened(&env, cx);
 
-    cx.simulate_keystrokes("cmd-alt-/");
+    open_native_picker(&view, cx);
     until(cx, |cx| {
         shows(cx, "model-anthropic/claude-haiku-4-5".to_owned())
     });
@@ -222,7 +255,7 @@ fn the_star_keeps_a_favorite_and_alt_tab_cycles_the_favorites(cx: &mut gpui::Tes
     env.server.reply(answer("Done."));
     let (view, cx) = opened(&env, cx);
 
-    cx.simulate_keystrokes("cmd-alt-/");
+    open_native_picker(&view, cx);
     click(cx, "model-anthropic/claude-haiku-4-5-star");
     until(cx, |cx| {
         shows(cx, "model-favorite-anthropic/claude-haiku-4-5".to_owned())
@@ -263,7 +296,7 @@ fn the_star_keeps_a_favorite_and_alt_tab_cycles_the_favorites(cx: &mut gpui::Tes
     });
 
     // Taking the star away takes the model out of the favorites.
-    cx.simulate_keystrokes("cmd-alt-/");
+    open_native_picker(&view, cx);
     click(cx, "model-source-anthropic");
     click(cx, "model-anthropic/claude-haiku-4-5-star");
     until(cx, |cx| {
@@ -361,7 +394,7 @@ fn the_effort_menu_lists_the_levels_of_the_model_and_the_choice_runs_the_next_tu
     click(cx, "effort-max");
     until(cx, |cx| shows(cx, "effort-selector-Max".to_owned()));
 
-    cx.simulate_keystrokes("cmd-alt-/");
+    open_native_picker(&view, cx);
     click(cx, "model-anthropic/claude-opus-5-5");
     assert!(shows(cx, "effort-selector-Max".to_owned()));
 
@@ -378,9 +411,12 @@ fn the_effort_menu_lists_the_levels_of_the_model_and_the_choice_runs_the_next_tu
     });
 
     // A model without levels has no chip.
-    cx.simulate_keystrokes("cmd-alt-/");
+    open_native_picker(&view, cx);
     click(cx, "model-anthropic/claude-haiku-4-5");
-    until(cx, |cx| !shows(cx, "effort-selector".to_owned()));
+    until(cx, |cx| {
+        shows(cx, "model-selector-claude-haiku-4-5".to_owned())
+            && !shows(cx, "effort-selector".to_owned())
+    });
 }
 
 /// The Claude Agent's steps up to the end of one turn, with its mode, thinking level and other
@@ -486,6 +522,7 @@ fn the_agent_has_its_mode_thinking_level_and_options_in_the_footer(cx: &mut gpui
         shows(cx, "agent-option-ultracode-check".to_owned())
     });
     click(cx, "agent-option-persona-reviewer");
+    until(cx, |cx| !shows(cx, "agent-options-menu".to_owned()));
     click(cx, "agent-options-trigger");
     until(cx, |cx| {
         shows(cx, "agent-option-persona-reviewer-check".to_owned())
@@ -587,4 +624,65 @@ fn the_default_row_puts_the_thread_on_the_default_model_which_follows_the_settin
     let before = turns_on(&env, "claude-opus-5-5");
     send(&view, cx, "Still on the default");
     until(cx, |_| turns_on(&env, "claude-opus-5-5") > before);
+}
+
+#[gpui::test]
+fn an_effort_chosen_on_the_default_keeps_the_thread_on_it_for_the_model_it_resolves_to(
+    cx: &mut gpui::TestAppContext,
+) {
+    let env = Env::new();
+    thinking_models(&env);
+    for _ in 0..3 {
+        env.server.reply(answer("Done."));
+    }
+    let thread = env.answered("Check the build");
+    let (view, cx) = open_answered(&env, cx, thread);
+
+    // A new thread is on the default, and a level keeps it there.
+    click(cx, "effort-selector");
+    until(cx, |cx| shows(cx, "thinking-effort-menu".to_owned()));
+    click(cx, "effort-max");
+    until(cx, |cx| shows(cx, "effort-selector-Max".to_owned()));
+    let editor = view.read_with(cx, |view, _| view.editor().clone());
+    view.update_in(cx, |_, window, cx| {
+        window.focus(&editor.focus_handle(cx), cx);
+    });
+    cx.simulate_keystrokes("cmd-alt-/");
+    until(cx, |cx| shows(cx, "model-default-check".to_owned()));
+    cx.simulate_keystrokes("escape");
+    until(cx, |cx| !model_menu_open(&view, cx));
+    send(&view, cx, "Think hard");
+    until(cx, |_| {
+        env.server.requests().iter().any(|request| {
+            request.path.starts_with("/v1/messages")
+                && request.json()["model"] == "claude-opus-5-5"
+                && request.json()["output_config"]["effort"] == "max"
+        })
+    });
+
+    // A default without the level runs on its own effort, still on the default.
+    std::fs::write(
+        env.settings_file(),
+        json!({"model": "anthropic/claude-haiku-4-5"}).to_string(),
+    )
+    .unwrap();
+    cx.simulate_keystrokes("cmd-alt-/");
+    until(cx, |cx| {
+        shows(cx, "model-selector-claude-haiku-4-5".to_owned())
+            && shows(cx, "model-default-check".to_owned())
+    });
+    cx.simulate_keystrokes("escape");
+    until(cx, |cx| !model_menu_open(&view, cx));
+    send(&view, cx, "Now on Haiku");
+    until(cx, |_| turns_on(&env, "claude-haiku-4-5") > 0);
+    let haiku = env
+        .server
+        .requests()
+        .into_iter()
+        .find(|request| {
+            request.path.starts_with("/v1/messages")
+                && request.json()["model"] == "claude-haiku-4-5"
+        })
+        .unwrap();
+    assert!(haiku.json().get("output_config").is_none());
 }

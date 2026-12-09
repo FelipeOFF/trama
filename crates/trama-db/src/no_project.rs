@@ -21,7 +21,8 @@ pub const WITHOUT_PROJECT: &str =
 
 impl Db {
     /// Creates a thread without a project, with no title and no turn: its folder is
-    /// `<managed>/<thread>`, created now, without git.
+    /// `<managed>/<thread>`, created now, without git. No prompt asked for a model yet, so the
+    /// thread is born on the default model (L189).
     pub fn create_thread_without_project(&mut self, managed: &Path) -> Result<Thread, DbError> {
         self.create_thread_without_project_with_default(managed, None)
     }
@@ -54,7 +55,9 @@ impl Db {
         self.write(|tx, clock| {
             let now = clock.now();
             let checkout = insert_place(tx, &seen, now)?;
-            insert_thread(tx, thread, checkout, None, None, now, automatic)
+            let created = insert_thread(tx, thread, checkout, None, None, now, automatic)?;
+            crate::model_defaults::follow_default(tx, thread)?;
+            Ok(created)
         })
     }
 

@@ -12,8 +12,8 @@ use trama_core::{
     QueuedMessage, ThreadId, Turn, TurnId, WorkspaceId, WorkspaceKind,
 };
 use trama_db::{
-    Db, DbError, Edited, NativePrompt, NativeResume, Opened, PendingDelivery, QueuePriority,
-    SendNow, SendNowRequest, Submitted, WorkspaceAvailability,
+    Db, DbError, Edited, ModelChoice, NativePrompt, NativeResume, Opened, PendingDelivery,
+    QueuePriority, SendNow, SendNowRequest, Submitted, WorkspaceAvailability,
 };
 
 use crate::TurnCancellation;
@@ -560,6 +560,8 @@ impl Runtime {
         ))
         .await?;
         let checked = Box::pin(self.preflight(checkout, &place.0, &attached.environments)).await?;
+        // A thread born without a model asked stays on the default model (L189).
+        let on_default = requested.is_none();
         let (model, prepared) = self.prepare(place.clone(), None, requested).await?;
         let thread = ThreadId::new();
         let events = mpsc::unbounded_channel();
@@ -580,7 +582,8 @@ impl Runtime {
             .run(move |db| {
                 let automatic =
                     crate::compaction::automatic_default(&instance, workspace_root.as_deref());
-                let thread = db.create_thread_in(thread, checkout, primary, None, automatic)?;
+                let thread =
+                    db.create_thread_in(thread, checkout, primary, None, (automatic, on_default))?;
                 instance.events.send(crate::InstanceEvent::ThreadCreated {
                     thread: thread.id,
                     workspace: thread.workspace_id,
@@ -718,7 +721,7 @@ impl Runtime {
         events: &mpsc::UnboundedSender<crate::TurnEvent>,
     ) -> Result<PromptModel, RuntimeError> {
         if let Some(open) = &found.open {
-            return Ok((open.model.clone(), None, Vec::new()));
+            return Ok((open.model.clone().into(), None, Vec::new()));
         }
         let thread_model = self.inner.thread_model(thread).await?;
         let switch = self
@@ -876,30 +879,44 @@ impl Runtime {
     }
 
     /// Prepares the model of a prompt to the thread, as [`Runtime::prepare`]: a thread on the
-    /// default model (L187) leaves the model of its last turn out of the choice, and a prompt that
-    /// asks for a model takes the thread off the default once the model is ready.
+    /// default model (L187) leaves the model of its last turn out of the choice and runs on the
+    /// default with the effort it chose there (L190). A prompt that asks for a model takes the
+    /// thread off the default only in the write that accepts the prompt (L189): the choice says so.
     async fn prepare_on_thread(
         &self,
         thread: ThreadId,
         place: (PathBuf, Option<PathBuf>),
         thread_model: Option<ModelRef>,
         requested: Option<ModelSpec>,
-    ) -> Result<(ModelRef, Prepared), RuntimeError> {
-        let follows = self
+    ) -> Result<(ModelChoice, Prepared), RuntimeError> {
+        let default = self
             .inner
             .db
-            .run(move |db| db.model_follows_default(thread))
+            .run(move |db| db.model_default(thread))
             .await?;
-        let asked = requested.is_some();
-        let thread_model = thread_model.filter(|_| asked || !follows);
-        let prepared = self.prepare(place, thread_model, requested).await?;
-        if follows && asked {
-            self.inner
-                .db
-                .run(move |db| db.set_model_follows_default(thread, false))
-                .await?;
+        let Some(default) = default else {
+            let (model, prepared) = self.prepare(place, thread_model, requested).await?;
+            return Ok((model.into(), prepared));
+        };
+        if requested.is_none() {
+            let (model, prepared) = self.prepare_default(place, default.effort).await?;
+            return Ok((model.into(), prepared));
         }
-        Ok(prepared)
+        let (model, prepared) = self.prepare(place, None, requested).await?;
+        Ok((ModelChoice::asked(model), prepared))
+    }
+
+    /// Prepares the default model (L187) with the thinking effort the thread chose on it (L190):
+    /// the level holds only on a model that takes it; on another, the default's own effort does.
+    async fn prepare_default(
+        &self,
+        (checkout_root, workspace_root): (PathBuf, Option<PathBuf>),
+        effort: Option<trama_core::Effort>,
+    ) -> Result<(ModelRef, Prepared), RuntimeError> {
+        let settings = self.inner.live_settings(workspace_root.as_deref())?;
+        let chosen = model::choose(&self.inner.providers, &settings, None, None).await?;
+        self.prepare_chosen(&checkout_root, &settings, chosen, effort)
+            .await
     }
 
     /// Escolhe o modelo do turno e o prepara: o provider com o modelo do catálogo, ou o agente
@@ -914,27 +931,42 @@ impl Runtime {
         let settings = self.inner.live_settings(workspace_root.as_deref())?;
         let chosen =
             model::choose(&self.inner.providers, &settings, thread_model, requested).await?;
+        self.prepare_chosen(&checkout_root, &settings, chosen, None)
+            .await
+    }
+
+    /// Prepares the chosen model: the external agent that offers it, or the provider's model,
+    /// with `effort` in place of the chosen one when the model takes that level.
+    async fn prepare_chosen(
+        &self,
+        checkout_root: &Path,
+        settings: &settings::Settings,
+        mut chosen: model::ChosenModel,
+        effort: Option<trama_core::Effort>,
+    ) -> Result<(ModelRef, Prepared), RuntimeError> {
         let agent = self
             .inner
             .agents
-            .prepare(&chosen.spec, &checkout_root, &settings)
+            .prepare(&chosen.spec, checkout_root, settings)
             .await?;
         let prepared = if let Some(agent) = agent {
             Prepared::Agent(agent)
         } else {
-            let turn_settings = TurnSettings::read(&settings)?;
-            Prepared::Provider(
-                Box::new(
-                    model::prepare(
-                        &self.inner.providers,
-                        &settings,
-                        &chosen.spec,
-                        chosen.listed.clone(),
-                    )
-                    .await?,
-                ),
-                turn_settings,
+            let turn_settings = TurnSettings::read(settings)?;
+            let mut ready = model::prepare(
+                &self.inner.providers,
+                settings,
+                &chosen.spec,
+                chosen.listed.clone(),
             )
+            .await?;
+            if let (Some(effort), Ok(model)) = (effort, &mut ready)
+                && model.model.efforts.contains(&effort)
+            {
+                model.effort = Some(effort);
+                chosen.spec.effort = Some(effort);
+            }
+            Prepared::Provider(Box::new(ready), turn_settings)
         };
         Ok((chosen.spec.model_ref(), prepared))
     }
@@ -1044,7 +1076,7 @@ impl Runtime {
                 .await?;
         notify(&events.0, &checked);
         let (model, prepared, switched) = if let Some((model, prepared)) = native_model {
-            (model, Some(prepared), Vec::new())
+            (model.into(), Some(prepared), Vec::new())
         } else {
             self.prompt_model(&found, thread, requested, &events.0)
                 .await?
@@ -1054,7 +1086,7 @@ impl Runtime {
             thread,
             checkout: found.checkout,
         };
-        let hook_model = self.hook_model(thread, &found.place, &model, prepared.as_ref());
+        let hook_model = self.hook_model(thread, &found.place, &model.model, prepared.as_ref());
         let cited = attached.environments.clone();
         let expanded = self
             .incoming(
@@ -1144,7 +1176,7 @@ impl Runtime {
             (Submitted::Queued(queued), None) => {
                 // A mensagem na fila também é um envio. O modelo só está pronto quando o turno
                 // aberto apareceu enquanto este runtime preparava o seu.
-                self.sent(thread, model, prepared.as_ref());
+                self.sent(thread, model.model, prepared.as_ref());
                 return Ok(Sent::Queued(queued));
             }
         };
@@ -1247,7 +1279,7 @@ impl Runtime {
                 .submit_waking_report(
                     (thread, child_turn),
                     content,
-                    model,
+                    model.model,
                     found.place.1.as_deref(),
                 )
                 .await?;
@@ -1412,7 +1444,7 @@ impl Runtime {
             thread,
             checkout: found.checkout,
         };
-        let hook_model = self.hook_model(thread, &found.place, &model, Some(&prepared));
+        let hook_model = self.hook_model(thread, &found.place, &model.model, Some(&prepared));
         let cited = attached.environments.clone();
         let expanded = self
             .incoming(
@@ -1424,10 +1456,11 @@ impl Runtime {
                 &hook_model,
             )
             .await?;
+        let leaves_default = model.leaves_default;
         let request = Arc::new(SendNowRequest {
             turn: TurnId::new(),
             owner: self.inner.owner,
-            model,
+            model: model.model,
             content: with_notices(expanded.content, switch.notices),
             environments: Some(environments::prompt_environments(
                 &cited,
@@ -1438,7 +1471,12 @@ impl Runtime {
         let request_id = request.turn;
         let delivers_drafts = delivery.is_some();
         let sent = self
-            .await_send_now(thread, request, found.place.1.clone(), delivery)
+            .await_send_now(
+                thread,
+                request,
+                found.place.1.clone(),
+                (delivery, leaves_default),
+            )
             .await?;
         let turn = match sent {
             SendNow::Started(turn) => *turn,
@@ -1469,7 +1507,7 @@ impl Runtime {
         thread: ThreadId,
         request: Arc<SendNowRequest>,
         root: Option<PathBuf>,
-        delivery: Option<PendingDelivery>,
+        (delivery, leaves_default): (Option<PendingDelivery>, bool),
     ) -> Result<SendNow, RuntimeError> {
         loop {
             let request = Arc::clone(&request);
@@ -1489,7 +1527,7 @@ impl Runtime {
                         &request,
                         version,
                         limits,
-                        delivery.as_ref(),
+                        (delivery.as_ref(), leaves_default),
                     ) {
                         Err(error @ DbError::TurnClosed { .. }) if delivery.is_some() => {
                             Ok(Err(after_submission(error.into(), true)))
@@ -1603,7 +1641,7 @@ impl Runtime {
             thread,
             checkout: found.checkout,
         };
-        let hook_model = self.hook_model(thread, &found.place, &model, Some(&prepared));
+        let hook_model = self.hook_model(thread, &found.place, &model.model, Some(&prepared));
         let cited = attached.environments.clone();
         let expanded = self
             .incoming(
@@ -1725,7 +1763,7 @@ impl Runtime {
         &self,
         thread: ThreadId,
         content: Vec<ContentBlock>,
-        model: ModelRef,
+        model: ModelChoice,
         (cited, divergences): (Vec<environments::TurnEnvironment>, Vec<String>),
         (first, priority, settings_root): (bool, Option<QueuePriority>, Option<PathBuf>),
         (sender, delivery): (Option<ThreadId>, Option<PendingDelivery>),
@@ -1859,7 +1897,8 @@ impl Runtime {
     }
 
     /// A fila reserva o sucessor com o modelo anterior. Em Default, resolve o modelo na hora
-    /// de executá-lo e grava a escolha enquanto o turno ainda está pendente (L187).
+    /// de executá-lo, com o esforço da thread no padrão (L190), e grava a escolha enquanto o
+    /// turno ainda está pendente (L187).
     pub(crate) async fn prepare_queued_default(
         &self,
         turn: &mut Turn,
@@ -1869,16 +1908,18 @@ impl Runtime {
             .inner
             .db
             .run(move |db| {
-                if !db.model_follows_default(thread)? {
+                let Some(default) = db.model_default(thread)? else {
                     return Ok(None);
-                }
+                };
                 let (checkout, root, _) = place_of(db, thread)?;
-                Ok(Some((checkout.root, root)))
+                Ok(Some(((checkout.root, root), default.effort)))
             })
             .await?;
-        let Some(place) = place else { return Ok(None) };
+        let Some((place, effort)) = place else {
+            return Ok(None);
+        };
         let _lease = Lease::hold(&self.inner, id, CancellationToken::new()).await?;
-        let (model, prepared) = match self.prepare(place, None, None).await {
+        let (model, prepared) = match self.prepare_default(place, effort).await {
             Ok(prepared) => prepared,
             Err(error) => {
                 let category = if error.is_usage() {
@@ -1927,7 +1968,9 @@ fn after_submission(error: RuntimeError, delivered_drafts: bool) -> RuntimeError
 struct PromptWrite {
     thread: ThreadId,
     content: Vec<ContentBlock>,
-    model: ModelRef,
+    /// The model, and whether the prompt asked for it, which takes the thread off the default in
+    /// the write that opens the turn (L189).
+    model: ModelChoice,
     first: bool,
     sender: Option<ThreadId>,
     root: Option<PathBuf>,
@@ -1950,7 +1993,7 @@ impl PromptWrite {
         let task = db.submit_native_task_in_order(
             self.thread,
             self.content.clone(),
-            &self.model,
+            &self.model.model,
             (version, inner.owner),
             (limits, Some(priority)),
         )?;
@@ -1985,7 +2028,7 @@ impl PromptWrite {
         let prompt = db.submit_subagent_prompt_with_drafts(
             (self.thread, parent),
             self.content.clone(),
-            &self.model,
+            self.model.clone(),
             (version, inner.owner),
             (limits, self.sender),
             self.delivery.as_ref(),
@@ -2000,7 +2043,7 @@ impl PromptWrite {
 
 /// O modelo do prompt a uma thread que já existe, o que o runtime preparou para ele e os avisos do
 /// `PreModelSwitch`.
-type PromptModel = (ModelRef, Option<Prepared>, Vec<ContentBlock>);
+type PromptModel = (ModelChoice, Option<Prepared>, Vec<ContentBlock>);
 
 /// O que o envio sabe do modelo que preparou, para os pedidos auxiliares (H19, I16); `None` no
 /// agente externo, que dá o título e roda os hooks dele.
@@ -2051,7 +2094,7 @@ pub struct PreparedPrompt {
     found: Found,
     events: Channel,
     content: Vec<ContentBlock>,
-    model: ModelRef,
+    model: ModelChoice,
     prepared: Option<Prepared>,
     cited: Vec<environments::TurnEnvironment>,
     divergences: Vec<String>,

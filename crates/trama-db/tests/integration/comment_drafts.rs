@@ -278,7 +278,13 @@ fn a_send_now_request_takes_its_drafts_once_before_the_handoff() {
     let version = env.version(&thread);
     assert_eq!(
         env.db
-            .request_send_now_with_drafts(thread.id, &request, version, None, Some(&delivery))
+            .request_send_now_with_drafts(
+                thread.id,
+                &request,
+                version,
+                None,
+                (Some(&delivery), false)
+            )
             .unwrap(),
         None
     );
@@ -287,7 +293,13 @@ fn a_send_now_request_takes_its_drafts_once_before_the_handoff() {
     let version = env.version(&thread);
     assert_eq!(
         env.db
-            .request_send_now_with_drafts(thread.id, &request, version, None, Some(&delivery))
+            .request_send_now_with_drafts(
+                thread.id,
+                &request,
+                version,
+                None,
+                (Some(&delivery), false)
+            )
             .unwrap(),
         None
     );
@@ -295,7 +307,7 @@ fn a_send_now_request_takes_its_drafts_once_before_the_handoff() {
     let version = env.version(&thread);
     let sent = env
         .db
-        .request_send_now_with_drafts(thread.id, &request, version, None, Some(&delivery))
+        .request_send_now_with_drafts(thread.id, &request, version, None, (Some(&delivery), false))
         .unwrap();
     assert!(matches!(sent, Some(SendNow::Started(turn)) if turn.id == request.turn));
     let transcript = env.db.load_transcript(thread.id).unwrap();

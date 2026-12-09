@@ -337,17 +337,19 @@ impl Db {
         expected: MutationVersion,
         limits: Option<SubagentLimits>,
     ) -> Result<Option<SendNow>, DbError> {
-        self.request_send_now_with_drafts(thread, request, expected, limits, None)
+        self.request_send_now_with_drafts(thread, request, expected, limits, (None, false))
     }
 
-    /// Consumes pending comments when the replacement request first becomes durable.
+    /// Consumes pending comments when the replacement request first becomes durable. With
+    /// `leaves_default`, the request asked for its model, and the write that records it takes the
+    /// thread off the default model (L189).
     pub fn request_send_now_with_drafts(
         &mut self,
         thread: ThreadId,
         request: &SendNowRequest,
         expected: MutationVersion,
         limits: Option<SubagentLimits>,
-        delivery: Option<&crate::PendingDelivery>,
+        (delivery, leaves_default): (Option<&crate::PendingDelivery>, bool),
     ) -> Result<Option<SendNow>, DbError> {
         let delivery = delivery.map(|delivery| self.redact_delivery(delivery));
         let request = &SendNowRequest {
@@ -376,6 +378,9 @@ impl Db {
                 });
             }
             let now = clock.now();
+            if leaves_default {
+                crate::model_defaults::leave_default(tx, thread)?;
+            }
             if let Some(open) = open_turn_id(tx, thread)? {
                 cancel_for_request(
                     tx,
