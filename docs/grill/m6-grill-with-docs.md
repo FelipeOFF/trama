@@ -350,6 +350,14 @@ Duas dúvidas que surgiram na implementação do #199. A referência não tem um
 | L184 `grok-key-like-other-keys` | **Decisão do Felipe (08/12), no #226, complementa a L181:** a fonte "Grok" só com a `XAI_API_KEY` segue a regra dos outros providers por chave: aparece no seletor, entra na ordem H17 do modelo padrão e lista todos os modelos de texto que a API da xAI devolve, não só os três da assinatura. |
 | L185 `local-servers-reprobe-on-picker` | **Decisão do Felipe (08/12), no #183, amplia a divergência da L145:** além da abertura do app, o Trama ressonda o Ollama e o LM Studio em segundo plano a cada abertura do seletor de modelo. O catálogo anterior fica visível até o resultado, e um servidor que parou sai da lista. **Na referência:** não há sondagem (só presets por URL, `KnownProvider::from_url`). |
 
+## Rodada 29: o que sobrou do #183
+
+| Id | Decisão |
+|---|---|
+| L186 `gpt6-from-catalog` | **Decisão do Felipe (09/12), no #183, revoga a L182 e segue a referência:** a tabela fixa dos GPT (F30) fica só com os 5.x. Os GPT 6.x vêm do catálogo do backend do ChatGPT, com janela e níveis de esforço, como a referência faz (a `catalog_language_model` estática dela tem só os 5.x). |
+| L187 `model-picker-default-row` | **Decisão do Felipe (09/12), no #183:** a linha "Default (<modelo>)" no topo da seção "Models" (print 36) limpa a escolha de modelo da thread. A thread passa a usar o modelo padrão (setting `model` ou ordem H17) e acompanha quando o padrão muda. O nome entre parênteses é o modelo que o padrão resolve agora. **Na referência:** o texto não aparece no binário analisado; a semântica é do Trama. |
+| L188 `thinking-and-fast-split` | **Decisão do Felipe (09/12), no #183:** ToggleThinking ⌘⌥K, ToggleFastMode ⌘⌥F e `/toggle-fast` (B14 do #164) saem do #183 para o #231, depois do #228, porque pedem um campo novo no turno. |
+
 ## Apêndice: as sete telas, descritas em detalhe
 
 Cópia de `docs/research/m6-screenshots.md`, incluída aqui a pedido do Felipe.
