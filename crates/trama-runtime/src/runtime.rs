@@ -1134,7 +1134,7 @@ impl Runtime {
             ..
         } = prompt;
         invocation.record(&self.inner, thread).await?;
-        let turn = match (submitted, found.adopted) {
+        let mut turn = match (submitted, found.adopted) {
             (Submitted::Started { turn, .. }, _) => *turn,
             (Submitted::Queued(_), Some(adopted)) => {
                 // Only the turn this prompt opens is the thread's first.
@@ -1156,7 +1156,7 @@ impl Runtime {
             &events.0,
         )
         .await?;
-        let prepared = self.ready(&turn, prepared, found.place).await?;
+        let prepared = self.ready(&mut turn, prepared, found.place).await?;
         self.sent(thread, turn.model.clone(), Some(&prepared));
         Ok(Sent::Started(self.spawn_with(turn, prepared, events)))
     }
@@ -1272,12 +1272,12 @@ impl Runtime {
             )
             .await?
         };
-        let turn = match (submitted, found.adopted) {
+        let mut turn = match (submitted, found.adopted) {
             (Submitted::Started { turn, .. }, _) => *turn,
             (Submitted::Queued(_), Some(adopted)) => adopted,
             (Submitted::Queued(_), None) => return Ok(()),
         };
-        match self.ready(&turn, prepared, found.place).await {
+        match self.ready(&mut turn, prepared, found.place).await {
             Ok(prepared) => self.inner.woken.start(thread, || {
                 if !matches!(reason, WakeReason::Background) {
                     self.inner.native_started.add_wake(thread, turn.id);
@@ -1333,7 +1333,7 @@ impl Runtime {
     /// The model of the turn a prompt opened, prepared already, or of the turn it adopted.
     async fn ready(
         &self,
-        turn: &Turn,
+        turn: &mut Turn,
         prepared: Option<Prepared>,
         place: (PathBuf, Option<PathBuf>),
     ) -> Result<Prepared, RuntimeError> {
@@ -1811,9 +1811,9 @@ impl Runtime {
             .and_then(|resumed| resumed)
             .map_err(|error| (error, None))?;
         match resumed {
-            NativeResume::Started(turn) => {
+            NativeResume::Started(mut turn) => {
                 let prepared = self
-                    .prepare_adopted(&turn, found.place)
+                    .prepare_adopted(&mut turn, found.place)
                     .await
                     .map_err(|error| (error, Some(turn.id)))?;
                 Ok(Some(self.spawn(*turn, prepared)))
@@ -1838,22 +1838,72 @@ impl Runtime {
     /// processo o encerraria antes de ele começar (H10).
     async fn prepare_adopted(
         &self,
-        turn: &Turn,
+        turn: &mut Turn,
         place: (PathBuf, Option<PathBuf>),
     ) -> Result<Prepared, RuntimeError> {
-        let hold = Lease::hold(&self.inner, turn.id, CancellationToken::new()).await?;
-        let prepared = self.prepare_turn(turn, place).await;
-        drop(hold);
-        prepared
+        if let Some(prepared) = self.prepare_queued_default(turn).await? {
+            return Ok(prepared);
+        }
+        let _lease = Lease::hold(&self.inner, turn.id, CancellationToken::new()).await?;
+        Ok(self.prepare(place, Some(turn.model.clone()), None).await?.1)
     }
 
-    /// Prepara o modelo de um turno que já está aberto.
-    pub(crate) async fn prepare_turn(
+    /// Prepares a queue successor when its predecessor has no prepared model to reuse.
+    pub(crate) async fn prepare_queued_successor(
         &self,
-        turn: &Turn,
-        place: (PathBuf, Option<PathBuf>),
+        turn: &mut Turn,
     ) -> Result<Prepared, RuntimeError> {
-        Ok(self.prepare(place, Some(turn.model.clone()), None).await?.1)
+        let thread = turn.thread_id;
+        let (checkout, root, _) = self.inner.db.run(move |db| place_of(db, thread)).await?;
+        self.prepare_adopted(turn, (checkout.root, root)).await
+    }
+
+    /// A fila reserva o sucessor com o modelo anterior. Em Default, resolve o modelo na hora
+    /// de executá-lo e grava a escolha enquanto o turno ainda está pendente (L187).
+    pub(crate) async fn prepare_queued_default(
+        &self,
+        turn: &mut Turn,
+    ) -> Result<Option<Prepared>, RuntimeError> {
+        let (thread, id, owner) = (turn.thread_id, turn.id, self.inner.owner);
+        let place = self
+            .inner
+            .db
+            .run(move |db| {
+                if !db.model_follows_default(thread)? {
+                    return Ok(None);
+                }
+                let (checkout, root, _) = place_of(db, thread)?;
+                Ok(Some((checkout.root, root)))
+            })
+            .await?;
+        let Some(place) = place else { return Ok(None) };
+        let _lease = Lease::hold(&self.inner, id, CancellationToken::new()).await?;
+        let (model, prepared) = match self.prepare(place, None, None).await {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                let category = if error.is_usage() {
+                    trama_core::FailureCategory::InvalidRequest
+                } else {
+                    trama_core::FailureCategory::Internal
+                };
+                return Ok(Some(Prepared::Unavailable(trama_llm::Failure::new(
+                    category,
+                    None,
+                    error.to_string(),
+                ))));
+            }
+        };
+        if model != turn.model {
+            let resolved = model.clone();
+            self.inner
+                .db
+                .write(thread, move |db, version| {
+                    db.set_pending_turn_model((thread, id), owner, version, &resolved)
+                })
+                .await?;
+            turn.model = model;
+        }
+        Ok(Some(prepared))
     }
 }
 
@@ -1957,6 +2007,7 @@ type PromptModel = (ModelRef, Option<Prepared>, Vec<ContentBlock>);
 fn sent_model(prepared: Option<&Prepared>) -> Option<SentModel> {
     match prepared {
         Some(Prepared::Agent(_)) => None,
+        Some(Prepared::Unavailable(_)) => Some(SentModel::Unusable),
         Some(Prepared::Provider(model, _)) => Some(match model.as_ref() {
             Ok(ready) => SentModel::Ready(ready.clone()),
             Err(_) => SentModel::Unusable,

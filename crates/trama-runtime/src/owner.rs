@@ -14,7 +14,7 @@ use tokio::sync::mpsc;
 use trama_acp::Agent;
 use trama_core::Turn;
 use trama_db::TurnRecord;
-use trama_llm::Failure;
+use trama_llm::{CancellationToken, Failure};
 
 use crate::model::TurnModel;
 use crate::provider_turn::TurnSettings;
@@ -23,21 +23,24 @@ use crate::{
     RuntimeError, TurnCancellation, TurnEvent, TurnOutcome, acp_turn, provider_turn, transcript,
 };
 
-/// O que os turnos precisam para começar, ou a falha com que eles terminam. Os turnos que a fila
-/// abre usam o modelo do turno anterior, então servem os mesmos.
+/// O que os turnos precisam para começar, ou a falha com que eles terminam.
 #[derive(Debug, Clone)]
 pub enum Prepared {
     Provider(Box<Result<TurnModel, Failure>>, TurnSettings),
     Agent(Result<Agent, trama_acp::Failure>),
+    Unavailable(Failure),
 }
 
 impl Prepared {
-    /// O que o turno que a fila abre usa (H53): o mesmo, salvo o agente declarado cuja declaração
-    /// mudou nas settings, que sobe de novo. O turno de provider relê as settings em cada rodada.
-    async fn reload(self, inner: &Inner, turn: &Turn) -> Result<Self, RuntimeError> {
-        let Self::Agent(agent) = self else {
-            return Ok(self);
+    /// O que o turno fora de Default reaproveita do anterior (H53). O agente declarado sobe de
+    /// novo se sua declaração mudou e o turno de provider relê as settings a cada rodada.
+    async fn reload(self, runtime: &Runtime, turn: &mut Turn) -> Result<Self, RuntimeError> {
+        let agent = match self {
+            Self::Provider(..) => return Ok(self),
+            Self::Agent(agent) => agent,
+            Self::Unavailable(_) => return runtime.prepare_queued_successor(turn).await,
         };
+        let inner = &runtime.inner;
         let thread = turn.thread_id;
         let (root, checkout) = inner
             .db
@@ -116,48 +119,18 @@ async fn turns(
         let outcome = crate::redaction::CURRENT
             .scope(
                 redactions,
-                Box::pin(async {
-                    Ok::<_, RuntimeError>(match &prepared {
-                        Prepared::Provider(model, settings) => {
-                            let model = model.as_ref().clone();
-                            let environments = runtime.turn_environments(&turn).await?;
-                            Box::pin(provider_turn::run(
-                                Arc::clone(&inner),
-                                turn,
-                                model,
-                                provider_turn::TurnStart {
-                                    settings: settings.clone(),
-                                    environments,
-                                    runtime: Some(runtime.downgrade()),
-                                },
-                                stop,
-                                events.clone(),
-                            ))
-                            .await?
-                        }
-                        Prepared::Agent(agent) => {
-                            let thread = turn.thread_id;
-                            let outcome = acp_turn::run(
-                                runtime.clone(),
-                                turn,
-                                agent.clone(),
-                                stop,
-                                events.clone(),
-                            )
-                            .await?;
-                            transcript::sync(&inner, thread).await;
-                            outcome
-                        }
-                    })
-                }),
+                Box::pin(run_turn(&runtime, turn, &prepared, stop, events.clone())),
             )
             .await?;
         crate::subagents::turn_ended(&runtime, &outcome.turn).await;
-        let Some(next) = queued_turn(&inner, &outcome.turn).await? else {
+        let Some(mut next) = queued_turn(&inner, &outcome.turn).await? else {
             return Ok(outcome);
         };
+        prepared = match runtime.prepare_queued_default(&mut next.turn).await? {
+            Some(prepared) => prepared,
+            None => prepared.reload(&runtime, &mut next.turn).await?,
+        };
         turn = next.turn.clone();
-        prepared = prepared.reload(&inner, &turn).await?;
         crate::instance_events::turn_ended(&inner, outcome.turn.thread_id, outcome.turn.id).await;
         runtime.summarize_turn(&outcome.turn);
         stop = cancel.renew(turn.id);
@@ -165,6 +138,50 @@ async fn turns(
             ended: outcome.turn,
             next: Box::new(next),
         });
+    }
+}
+
+async fn run_turn(
+    runtime: &Runtime,
+    turn: Turn,
+    prepared: &Prepared,
+    stop: CancellationToken,
+    events: mpsc::UnboundedSender<TurnEvent>,
+) -> Result<TurnOutcome, RuntimeError> {
+    let inner = &runtime.inner;
+    match prepared {
+        Prepared::Provider(model, settings) => {
+            let environments = runtime.turn_environments(&turn).await?;
+            Box::pin(provider_turn::run(
+                Arc::clone(inner),
+                turn,
+                model.as_ref().clone(),
+                provider_turn::TurnStart {
+                    settings: settings.clone(),
+                    environments,
+                    runtime: Some(runtime.downgrade()),
+                },
+                stop,
+                events,
+            ))
+            .await
+        }
+        Prepared::Agent(agent) => {
+            let thread = turn.thread_id;
+            let outcome = acp_turn::run(runtime.clone(), turn, agent.clone(), stop, events).await?;
+            transcript::sync(inner, thread).await;
+            Ok(outcome)
+        }
+        Prepared::Unavailable(failure) => {
+            Box::pin(provider_turn::fail_before_start(
+                inner,
+                &turn,
+                failure.clone(),
+                stop,
+                events,
+            ))
+            .await
+        }
     }
 }
 

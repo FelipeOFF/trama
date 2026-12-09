@@ -10,8 +10,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::anthropic::{
-    block_start, compaction_block, delta, message_end, message_start, text_block,
+    block_start, compaction_block, delta, listed, listing, message_end, message_start, text_block,
 };
+use common::server::{is_title_request, is_turn_summary_request};
 use common::{
     Ending, Env, Piece, Reply, TestServer, eventually, finish, next, reply, text_blocks,
     tool_use_block,
@@ -19,8 +20,8 @@ use common::{
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 use trama_core::{
-    Clock, ContentBlock, LeaseOwnerId, Message, ModelRef, Role, StopReason, ThreadId, TurnId,
-    TurnState,
+    Clock, ContentBlock, FailureCategory, LeaseOwnerId, Message, ModelRef, Role, StopReason,
+    ThreadId, TurnId, TurnState,
 };
 use trama_db::{Db, INTERRUPTED};
 use trama_runtime::{Prompt, Sent, TurnEvent, TurnHandle};
@@ -348,6 +349,108 @@ async fn what_is_left_in_the_queue_opens_the_next_turn_and_the_owner_runs_it() {
             (Role::Assistant, "Segunda".to_owned())
         ]
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_queued_turn_on_default_resolves_the_model_when_it_starts() {
+    let server = TestServer::start().await;
+    let release = Arc::new(Notify::new());
+    let env = Env::new(&server).await;
+    server.always(
+        "GET",
+        "/v1/models",
+        listing(vec![
+            listed("claude-opus-5-5", 32_000),
+            listed("claude-haiku-4-5", 32_000),
+        ]),
+    );
+    server.side(
+        |request| is_title_request(request) || is_turn_summary_request(request),
+        answer("Auxiliar"),
+    );
+    server.reply(answer_after("Primeira", &release));
+    server.reply(answer("Segunda"));
+    let mut first = env.start("Oi").await;
+    let thread = first.thread();
+    next(&mut first).await;
+    env.runtime.use_default_model(thread).await.unwrap();
+    env.runtime
+        .prompt_thread(thread, Prompt::text("Na fila"))
+        .await
+        .unwrap()
+        .queued()
+        .unwrap();
+    std::fs::write(
+        env.runtime.instance().settings(),
+        r#"{"model":"anthropic/claude-haiku-4-5"}"#,
+    )
+    .unwrap();
+
+    release.notify_one();
+    let (events, outcome) = finish(first).await;
+
+    let (ended, next) = events
+        .iter()
+        .find_map(|event| match event {
+            TurnEvent::NextTurn { ended, next } => Some((ended, next)),
+            _ => None,
+        })
+        .expect("a fila abre o próximo turno");
+    assert_eq!(ended.model.model_id, "claude-opus-5-5");
+    assert_eq!(next.turn.model.model_id, "claude-haiku-4-5");
+    assert_eq!(outcome.turn.model, next.turn.model);
+    let recorded = env.other_connection().turn(next.turn.id).unwrap();
+    assert_eq!(recorded.model, next.turn.model);
+    assert_eq!(server.requests()[1].json()["model"], "claude-haiku-4-5");
+    assert!(
+        env.runtime
+            .thread_default_model(thread)
+            .await
+            .unwrap()
+            .follows
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_invalid_default_fails_the_queued_turn_without_leaving_it_pending() {
+    let server = TestServer::start().await;
+    let release = Arc::new(Notify::new());
+    let env = Env::new(&server).await;
+    server.side(
+        |request| is_title_request(request) || is_turn_summary_request(request),
+        answer("Auxiliar"),
+    );
+    server.reply(answer_after("Primeira", &release));
+    let mut first = env.start("Oi").await;
+    let thread = first.thread();
+    next(&mut first).await;
+    env.runtime.use_default_model(thread).await.unwrap();
+    env.runtime
+        .prompt_thread(thread, Prompt::text("Na fila"))
+        .await
+        .unwrap()
+        .queued()
+        .unwrap();
+    std::fs::write(
+        env.runtime.instance().settings(),
+        r#"{"model":"inexistente/modelo"}"#,
+    )
+    .unwrap();
+
+    release.notify_one();
+    let (_, outcome) = finish(first).await;
+
+    assert!(matches!(outcome.turn.state, TurnState::Failed {
+        category: FailureCategory::InvalidRequest, ref message, ..
+    } if message.contains("inexistente")));
+    let db = env.other_connection();
+    assert_eq!(db.open_turn(thread).unwrap(), None);
+    let transcript = db.load_transcript(thread).unwrap();
+    assert_eq!(
+        shape(&transcript.turns[1].messages),
+        [(Role::User, "Na fila".to_owned())]
+    );
+    assert_eq!(server.requests().len(), 1);
 }
 
 /// Um ambiente cujo runtime grava o parcial e renova a reserva a cada 20 ms.
@@ -694,6 +797,12 @@ async fn the_adopted_turn_stays_reserved_while_its_model_is_prepared() {
     server.reply(answer("De volta"));
     let env = Env::new(&server).await;
     let (mut db, thread, _dead) = orphan(&env).await;
+    env.runtime.use_default_model(thread).await.unwrap();
+    std::fs::write(
+        env.runtime.instance().settings(),
+        r#"{"model":"anthropic/claude-haiku-4-5"}"#,
+    )
+    .unwrap();
     // Uma mensagem na fila do turno órfão: encerrá-lo abre o sucessor, que quem encerra assume.
     let version = db.thread(thread).unwrap().mutation_version;
     let model = ModelRef {
@@ -707,7 +816,7 @@ async fn the_adopted_turn_stays_reserved_while_its_model_is_prepared() {
         .unwrap();
     // O catálogo fica suspenso: preparar o modelo do sucessor leva mais que o prazo da reserva.
     let release = Arc::new(Notify::new());
-    let mut catalog = common::default_catalog();
+    let mut catalog = listing(vec![listed("claude-haiku-4-5", 32_000)]);
     catalog.body.insert(0, Piece::Wait(Arc::clone(&release)));
     server.always("GET", "/v1/models", catalog);
     env.clock.advance(30_001);
@@ -760,6 +869,8 @@ async fn the_adopted_turn_stays_reserved_while_its_model_is_prepared() {
     let (_, outcome) = finish(sent.started().unwrap()).await;
 
     assert_eq!(outcome.turn.id, successor.id);
+    assert_eq!(outcome.turn.model.model_id, "claude-haiku-4-5");
+    assert_eq!(server.requests()[0].json()["model"], "claude-haiku-4-5");
     assert_eq!(
         outcome.turn.state,
         TurnState::Completed {
