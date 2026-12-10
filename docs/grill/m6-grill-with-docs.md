@@ -381,6 +381,13 @@ Duas dúvidas que surgiram na implementação do #199. A referência não tem um
 | L195 `fast-model-per-provider` | **Decisão do Felipe (10/12), segue a referência e muda a H19:** cada provider tem um Fast model em Model Preferences (`model_preferences.provider_roles`), com as opções da referência (Parent Model, Global, Unavailable). Os pedidos auxiliares, como o título da H19, usam o Fast model do provider da thread; com Parent Model, o modelo da thread; com Unavailable, o caminho atual da H19. |
 | L196 `providers-leftovers-ticket` | **Decisão do Felipe (10/12):** os workspaces da chave da Anthropic e as opções por modelo dos Custom Providers (Prompt Caching, Interleaved Reasoning, Parallel Tool Calls, Add Model/Fetch Models, a confirmação "rejected this API key") entram num ticket próprio do M6b. |
 
+## Rodada 33: painel Changes (#206)
+
+| Id | Decisão |
+|---|---|
+| L197 `changes-menu-like-reference` | **Decisão do Felipe (10/12), segue a referência:** o menu de um arquivo no painel Changes tem "Open File" (no lugar do "Open in Zed" da referência, abre o arquivo numa aba do Trama), "Open in Default App", "Reveal in Finder" e "Copy Path". Sem "Copy Relative Path". |
+| L198 `changes-without-git` | **Decisão do Felipe (10/12):** um checkout sem git aparece no painel Changes com "Comparison unavailable with this checkout". **Na referência:** não há esse caso; o texto vem do aviso de clone raso. |
+
 ## Apêndice: as sete telas, descritas em detalhe
 
 Cópia de `docs/research/m6-screenshots.md`, incluída aqui a pedido do Felipe.
