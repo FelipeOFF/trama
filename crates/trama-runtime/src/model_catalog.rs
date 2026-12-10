@@ -7,7 +7,70 @@ use trama_core::{Effort, ThreadId};
 use trama_db::{AgentOptionValue, ModelPreferences};
 
 use crate::known_agents::KNOWN_AGENTS;
-use crate::{ModelSpec, Runtime, RuntimeError, agents, providers};
+use crate::{ModelSpec, Runtime, RuntimeError, Settings, agents, providers};
+
+/// The models of a provider that the settings of the model picker name, as the reference's
+/// `portable.model_picker`: `{ "provider_id", "model_id" }`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+struct PickerModel {
+    provider_id: String,
+    model_id: String,
+}
+
+/// The models Settings › LLM Providers adds to the picker and hides from it (#228).
+#[derive(Debug, Default)]
+struct PickerModels {
+    added: Vec<PickerModel>,
+    hidden: Vec<PickerModel>,
+}
+
+impl PickerModels {
+    /// The two lists; a list that cannot be read counts as empty, with a warning in the log.
+    fn read(settings: &Settings) -> Self {
+        let list = |key: &str| {
+            settings
+                .get::<Vec<PickerModel>>(key)
+                .unwrap_or_else(|error| {
+                    tracing::warn!(%error, key, "a model picker list could not be read");
+                    None
+                })
+                .unwrap_or_default()
+        };
+        Self {
+            added: list("model_picker.custom_models"),
+            hidden: list("model_picker.hidden_models"),
+        }
+    }
+
+    /// Adds the source's additional models after its catalog's, once, and takes the hidden ones
+    /// out when `hide` asks.
+    fn apply(&self, source: &mut CatalogSource, hide: bool) {
+        for added in self
+            .added
+            .iter()
+            .filter(|added| added.provider_id == source.id)
+        {
+            if !source
+                .models
+                .iter()
+                .any(|model| model.spec.model == added.model_id)
+            {
+                source.models.push(CatalogModel::new(
+                    ModelSpec::new(&source.id, &added.model_id),
+                    added.model_id.clone(),
+                    None,
+                ));
+            }
+        }
+        if hide {
+            source.models.retain(|model| {
+                !self.hidden.iter().any(|hidden| {
+                    hidden.provider_id == model.spec.provider && hidden.model_id == model.spec.model
+                })
+            });
+        }
+    }
+}
 
 /// The reference's name of an agent's own model, when the agent offers no choice.
 pub const AGENT_CONFIGURED_MODEL: &str = "Agent-configured model";
@@ -330,29 +393,25 @@ impl Runtime {
         self.read_model_catalog(thread, Some(source)).await
     }
 
-    async fn read_model_catalog(
-        &self,
-        thread: ThreadId,
-        retry: Option<&str>,
-    ) -> Result<ModelCatalog, RuntimeError> {
-        let (root, workspace_root) = self
-            .inner
-            .db
-            .run(move |db| {
-                let record = db.thread(thread)?;
-                let root = db.checkout(record.checkout_id)?.root;
-                Ok((root, db.workspace_root(record.workspace_id)?))
-            })
-            .await?;
-        let settings = self.inner.live_settings(workspace_root.as_deref())?;
-        if let Some(source) = retry {
-            self.refresh_agent_in(source, &settings).await;
-        }
+    /// The providers' sources of the instance's settings with every model, the hidden ones too,
+    /// and no agent: what Settings › LLM Providers lists in "Models Shown in Picker" (#228).
+    pub async fn provider_catalog(&self) -> Result<ModelCatalog, RuntimeError> {
+        let settings = self.inner.live_settings(None)?;
+        Ok(ModelCatalog {
+            sources: self.provider_sources(&settings, false).await,
+        })
+    }
+
+    /// The sources of the providers, with their "Additional Models" (`model_picker.custom_models`)
+    /// after the catalog's and, when `hide` asks, without the models "Models Shown in Picker"
+    /// hides (`model_picker.hidden_models`).
+    async fn provider_sources(&self, settings: &Settings, hide: bool) -> Vec<CatalogSource> {
+        let preferences = PickerModels::read(settings);
         let mut sources = Vec::new();
-        for id in self.inner.providers.listed(&settings).await {
-            let models = self.inner.providers.chat_models(&id, &settings).await;
+        for id in self.inner.providers.listed(settings).await {
+            let models = self.inner.providers.chat_models(&id, settings).await;
             let name = providers::source_name(&id);
-            let source = match models {
+            let mut source = match models {
                 Ok(models) => CatalogSource {
                     models: models
                         .into_iter()
@@ -382,12 +441,35 @@ impl Runtime {
                     failure: Some(failure),
                 },
             };
+            preferences.apply(&mut source, hide);
             sources.push(source);
         }
         // The reference's order of the sources (L183): the subscriptions before the keys, each in
         // the order of the built-in providers, then the custom ones and the local servers. The
         // default model keeps its own order (H17).
         sources.sort_by_key(|source| !providers::is_subscription(&source.id));
+        sources
+    }
+
+    async fn read_model_catalog(
+        &self,
+        thread: ThreadId,
+        retry: Option<&str>,
+    ) -> Result<ModelCatalog, RuntimeError> {
+        let (root, workspace_root) = self
+            .inner
+            .db
+            .run(move |db| {
+                let record = db.thread(thread)?;
+                let root = db.checkout(record.checkout_id)?.root;
+                Ok((root, db.workspace_root(record.workspace_id)?))
+            })
+            .await?;
+        let settings = self.inner.live_settings(workspace_root.as_deref())?;
+        if let Some(source) = retry {
+            self.refresh_agent_in(source, &settings).await;
+        }
+        let mut sources = self.provider_sources(&settings, true).await;
         let known = KNOWN_AGENTS.iter().map(|agent| agent.id.to_owned());
         let declared = agents::ids(&settings)
             .into_iter()

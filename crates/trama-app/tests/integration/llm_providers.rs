@@ -308,3 +308,115 @@ fn the_key_of_the_environment_variable_is_pasted(cx: &mut gpui::TestAppContext) 
             .contains("sk-or")
     );
 }
+
+/// The two Anthropic models of the test's catalog.
+fn two_models(env: &Env) {
+    env.server.always(
+        "GET",
+        "/v1/models",
+        crate::common::anthropic::listing(vec![
+            crate::common::anthropic::listed("claude-opus-5-5", 32_000),
+            crate::common::anthropic::listed("claude-haiku-4-5", 32_000),
+        ]),
+    );
+}
+
+fn models_of(view: &Entity<ThreadView>, cx: &VisualTestContext, source: &str) -> Vec<String> {
+    view.read_with(cx, |view, cx| {
+        view.store()
+            .read(cx)
+            .catalog()
+            .and_then(|catalog| catalog.sources.iter().find(|listed| listed.id == source))
+            .map(|listed| {
+                listed
+                    .models
+                    .iter()
+                    .map(|model| model.spec.model.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
+}
+
+#[gpui::test]
+fn an_additional_model_joins_the_selector_and_leaves_it(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    two_models(&env);
+    let (_window, view, cx) = opened(&env, cx);
+    let (_, mut settings) = open_settings(cx);
+
+    click(&mut settings, "additional-model-add-anthropic");
+    until(&mut settings, |cx| {
+        shows(cx, "additional-model-error-anthropic".to_owned())
+    });
+
+    click(&mut settings, "additional-model-field-anthropic");
+    settings.simulate_input("claude-opus-5-5-preview");
+    settings.simulate_keystrokes("enter");
+
+    until(cx, |cx| {
+        models_of(&view, cx, "anthropic").contains(&"claude-opus-5-5-preview".to_owned())
+    });
+    assert!(!shows(
+        &mut settings,
+        "additional-model-error-anthropic".to_owned()
+    ));
+    let file: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(env.settings_file()).unwrap()).unwrap();
+    assert_eq!(
+        file["model_picker"]["custom_models"],
+        json!([{ "provider_id": "anthropic", "model_id": "claude-opus-5-5-preview" }])
+    );
+
+    click(
+        &mut settings,
+        "additional-model-remove-anthropic-claude-opus-5-5-preview",
+    );
+    until(cx, |cx| {
+        !models_of(&view, cx, "anthropic").contains(&"claude-opus-5-5-preview".to_owned())
+    });
+}
+
+#[gpui::test]
+fn models_shown_in_picker_hides_a_model_and_shows_all_again(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    two_models(&env);
+    let (_window, view, cx) = opened(&env, cx);
+    until(cx, |cx| models_of(&view, cx, "anthropic").len() == 2);
+    let (handle, mut settings) = open_settings(cx);
+    until(&mut settings, |cx| {
+        page(handle, cx).read_with(cx, |page, _| page.catalog_loaded())
+    });
+    let status = |cx: &mut VisualTestContext| {
+        page(handle, cx).read_with(cx, |page, _| page.shown_status("anthropic"))
+    };
+    assert_eq!(status(&mut settings), Some("All Shown"));
+    assert!(!shows(
+        &mut settings,
+        "model-shown-anthropic-claude-haiku-4-5".to_owned()
+    ));
+
+    click(&mut settings, "model-preferences-anthropic");
+    click(&mut settings, "model-shown-anthropic-claude-haiku-4-5");
+
+    until(cx, |cx| {
+        models_of(&view, cx, "anthropic") == ["claude-opus-5-5"]
+    });
+    until(&mut settings, |cx| status(cx) == Some("Some Hidden"));
+    assert!(
+        shows(
+            &mut settings,
+            "model-shown-anthropic-claude-haiku-4-5".to_owned()
+        ),
+        "the page still lists the hidden model"
+    );
+
+    // With a model hidden, "All Models" is off: on, it shows them all; off again, it hides
+    // them all.
+    click(&mut settings, "model-preferences-all-anthropic");
+    until(&mut settings, |cx| status(cx) == Some("All Shown"));
+    until(cx, |cx| models_of(&view, cx, "anthropic").len() == 2);
+    click(&mut settings, "model-preferences-all-anthropic");
+    until(&mut settings, |cx| status(cx) == Some("All Hidden"));
+    until(cx, |cx| models_of(&view, cx, "anthropic").is_empty());
+}

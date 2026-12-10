@@ -1,7 +1,10 @@
 //! The page Settings › LLM Providers (#228, L146, L173), as the reference's
 //! `llm_providers_settings_page`.
 //!
-//! Its sections, from the top: the built-in providers with their API keys ([`keys`]).
+//! Its sections, from the top, as the reference's: a subsection per built-in provider, with its
+//! API key ([`keys`]), its "Additional Models" and its "Models Shown in Picker" ([`models`]),
+//! then the other sources of the model selector, as the subscriptions and the local servers,
+//! with their "Models Shown in Picker".
 //!
 //! The keys go to the instance's encrypted credentials through the runtime; everything else the
 //! page changes goes to the instance's settings file, so the agent can read and change it too.
@@ -9,28 +12,38 @@
 //! open thread reads its catalog again at once.
 
 pub mod keys;
+pub mod models;
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use gpui::{Context, Task, Window, px};
 use tokio::sync::broadcast::error::RecvError;
-use trama_runtime::InstanceEvent;
-use ui::prelude::*;
+use trama_runtime::{InstanceEvent, ModelCatalog};
+use ui::{Divider, prelude::*};
 
 use crate::Host;
 use crate::settings_window::LLM_PROVIDERS;
 use crate::style::{self, color};
 
 pub use keys::{KEY_PROVIDERS, KeyRow};
+pub use models::AdditionalField;
 
-/// The section of the built-in providers.
-pub const PROVIDERS: &str = "Providers";
+use crate::model_picker_settings::ModelPickerSettings;
 
 /// The page.
 pub struct LlmProvidersPage {
     host: Arc<Host>,
     keys: Vec<KeyRow>,
     keys_loaded: bool,
+    /// Every model of the providers, the hidden ones too, once read.
+    catalog: Option<ModelCatalog>,
+    picker: ModelPickerSettings,
+    additional: Vec<AdditionalField>,
+    /// The providers whose "Models Shown in Picker" is open.
+    expanded: HashSet<String>,
+    /// Why the last change of the settings file failed.
+    settings_error: Option<SharedString>,
     _events: Task<()>,
 }
 
@@ -40,14 +53,24 @@ impl LlmProvidersPage {
             .into_iter()
             .map(|provider| KeyRow::new(provider, window, cx))
             .collect();
+        let additional = KEY_PROVIDERS
+            .into_iter()
+            .map(|provider| AdditionalField::new(provider.id, window, cx))
+            .collect();
         let events = Self::follow_instance(&host, cx);
+        let picker = ModelPickerSettings::load(&host.runtime().instance().settings());
         let page = Self {
             host,
             keys,
             keys_loaded: false,
+            catalog: None,
+            picker,
+            additional,
+            expanded: HashSet::new(),
+            settings_error: None,
             _events: events,
         };
-        page.reload_keys(cx);
+        page.reload(cx);
         page
     }
 
@@ -62,11 +85,22 @@ impl LlmProvidersPage {
                     Ok(_) => false,
                     Err(RecvError::Closed) => break,
                 };
-                if reload && this.update(cx, |this, cx| this.reload_keys(cx)).is_err() {
+                if reload && this.update(cx, |this, cx| this.reload(cx)).is_err() {
                     break;
                 }
             }
         })
+    }
+
+    /// Reads the keys and the providers' models again.
+    fn reload(&self, cx: &Context<Self>) {
+        self.reload_keys(cx);
+        self.reload_catalog(cx);
+    }
+
+    /// Whether the providers' models were read once.
+    pub const fn catalog_loaded(&self) -> bool {
+        self.catalog.is_some()
     }
 
     /// The host of the page's runtime.
@@ -109,12 +143,66 @@ pub(crate) fn muted(text: impl Into<SharedString>) -> impl IntoElement {
     Label::new(text).size(LabelSize::Small).color(Color::Muted)
 }
 
+impl LlmProvidersPage {
+    /// A built-in provider's subsection: its key, its additional models and its models in the
+    /// picker, with a line between them.
+    fn render_key_provider(&self, row: &KeyRow, cx: &Context<Self>) -> impl IntoElement {
+        let id = row.provider.id;
+        v_flex()
+            .debug_selector(move || format!("llm-provider-{id}"))
+            .child(section_header(row.provider.name))
+            .child(Self::render_key_row(row, cx))
+            .child(Divider::horizontal())
+            .child(div().py_3().child(self.render_additional(id, cx)))
+            .when(self.has_source(id), |this| {
+                this.child(Divider::horizontal()).child(
+                    div()
+                        .py_3()
+                        .child(self.render_preferences(id, row.provider.name, cx)),
+                )
+            })
+    }
+
+    /// The subsection of a source that is not a built-in provider with a key, as a
+    /// subscription or a local server: its models in the picker.
+    fn render_other_source(&self, id: &str, name: &str, cx: &Context<Self>) -> impl IntoElement {
+        let selector = format!("llm-provider-{id}");
+        v_flex()
+            .debug_selector(move || selector)
+            .child(div().pb_1().child(section_title(name)))
+            .child(div().py_3().child(self.render_preferences(id, name, cx)))
+    }
+}
+
+/// The title of a source's subsection, with a name that is not static.
+fn section_title(name: &str) -> impl IntoElement {
+    div()
+        .w_full()
+        .pb_1()
+        .border_b_1()
+        .border_color(color(style::BORDER_VARIANT))
+        .font_family(".ZedMono")
+        .text_size(px(13.))
+        .text_color(color(style::TEXT_MUTED))
+        .child(name.to_owned())
+}
+
 impl Render for LlmProvidersPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let rows = self
+        let providers = self
             .keys
             .iter()
-            .map(|row| Self::render_key_row(row, cx).into_any_element())
+            .map(|row| self.render_key_provider(row, cx).into_any_element())
+            .collect::<Vec<_>>();
+        let others = self
+            .catalog
+            .iter()
+            .flat_map(|catalog| &catalog.sources)
+            .filter(|source| !KEY_PROVIDERS.iter().any(|key| key.id == source.id))
+            .map(|source| {
+                self.render_other_source(&source.id, &source.name, cx)
+                    .into_any_element()
+            })
             .collect::<Vec<_>>();
         v_flex()
             .id("settings-page-llm-providers")
@@ -128,11 +216,14 @@ impl Render for LlmProvidersPage {
             .pb_8()
             .gap_6()
             .child(Headline::new(LLM_PROVIDERS).size(HeadlineSize::Large))
-            .child(
-                v_flex()
-                    .debug_selector(|| "llm-providers-section-providers".to_owned())
-                    .child(section_header(PROVIDERS))
-                    .children(rows),
-            )
+            .when_some(self.settings_error.clone(), |this, error| {
+                this.child(
+                    div()
+                        .debug_selector(|| "llm-providers-settings-error".to_owned())
+                        .child(Label::new(error).size(LabelSize::Small).color(Color::Error)),
+                )
+            })
+            .children(providers)
+            .children(others)
     }
 }

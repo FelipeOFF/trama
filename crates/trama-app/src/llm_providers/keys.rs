@@ -31,6 +31,7 @@ pub const IMPORT_EXISTING_KEY: &str = "Import Existing Key";
 pub const IMPORT_DESCRIPTION: &str =
     "Use a key from your existing OpenCode login on this computer.";
 pub const SAVE_KEY: &str = "Save";
+pub const API_KEY: &str = "API Key";
 
 /// The key context of a key's field, where ↩ keeps the key.
 pub const KEY_FIELD_CONTEXT: &str = "ProviderKeyField";
@@ -319,7 +320,7 @@ impl LlmProvidersPage {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(Label::new(row.provider.name))
+                    .child(Label::new(API_KEY))
                     .when_some(status, |this, status| {
                         this.child(
                             div()

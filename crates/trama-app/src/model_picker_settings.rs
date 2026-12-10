@@ -14,6 +14,10 @@ use trama_runtime::{ModelSpec, Settings, SettingsScope, edit_settings_file};
 pub const FAVORITES_KEY: &str = "model_picker.favorites";
 /// The key of whether the sources pane is collapsed.
 pub const SOURCES_COLLAPSED_KEY: &str = "model_picker.sources_collapsed";
+/// The key of the "Additional Models" (#228).
+pub const CUSTOM_MODELS_KEY: &str = "model_picker.custom_models";
+/// The key of the models hidden from the picker (#228).
+pub const HIDDEN_MODELS_KEY: &str = "model_picker.hidden_models";
 
 /// A favorite model, as the reference keeps it: the provider's or agent's id and the model's.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,6 +49,10 @@ pub struct ModelPickerSettings {
     /// The favorite models, in the order the person starred them.
     pub favorites: Vec<Favorite>,
     pub sources_collapsed: bool,
+    /// The "Additional Models" of Settings › LLM Providers (#228).
+    pub custom_models: Vec<Favorite>,
+    /// The models "Models Shown in Picker" hides (#228).
+    pub hidden_models: Vec<Favorite>,
 }
 
 impl ModelPickerSettings {
@@ -62,6 +70,8 @@ impl ModelPickerSettings {
         Self {
             favorites: value(&settings, FAVORITES_KEY).unwrap_or_default(),
             sources_collapsed: value(&settings, SOURCES_COLLAPSED_KEY).unwrap_or_default(),
+            custom_models: value(&settings, CUSTOM_MODELS_KEY).unwrap_or_default(),
+            hidden_models: value(&settings, HIDDEN_MODELS_KEY).unwrap_or_default(),
         }
     }
 
@@ -97,7 +107,14 @@ pub fn set_sources_collapsed(file: &Path, collapsed: bool) {
 }
 
 fn set(file: &Path, key: &str, value: Value) {
-    if let Err(error) = edit_settings_file(file, |root| {
+    if let Err(error) = set_in(file, key, &value) {
+        tracing::warn!(%error, key, "the model picker setting could not be saved");
+    }
+}
+
+/// Sets `model_picker.<key>` in the settings file.
+pub fn set_in(file: &Path, key: &str, value: &Value) -> Result<(), String> {
+    edit_settings_file(file, |root| {
         let picker = root
             .entry("model_picker")
             .or_insert_with(|| Value::Object(Map::new()));
@@ -107,7 +124,6 @@ fn set(file: &Path, key: &str, value: Value) {
         if let Value::Object(picker) = picker {
             picker.insert(key.to_owned(), value.clone());
         }
-    }) {
-        tracing::warn!(%error, key, "the model picker setting could not be saved");
-    }
+    })
+    .map(drop)
 }

@@ -1112,8 +1112,22 @@
       "type": ["object", "null"],
       "x-scope": "instance",
       "additionalProperties": false,
-      "description": "O seletor de fonte e modelo do rodapé do compositor do app desktop (#183), como a setting `portable.model_picker` da referência: os modelos favoritos e se o painel de fontes fica recolhido.",
+      "description": "O seletor de fonte e modelo do rodapé do compositor do app desktop (#183), como a setting `portable.model_picker` da referência: os modelos favoritos, se o painel de fontes fica recolhido e, por Settings › LLM Providers (#228), os modelos adicionados e os escondidos.",
       "properties": {
+        "custom_models": {
+          "type": ["array", "null"],
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["provider_id", "model_id"],
+            "properties": {
+              "provider_id": { "type": "string" },
+              "model_id": { "type": "string" }
+            }
+          },
+          "default": [],
+          "description": "Os \"Additional Models\" de cada provider (#228), como a setting `portable.model_picker.custom_models` da referência: cada um com o id do provider (`provider_id`) e o do modelo (`model_id`). O seletor de modelo lista cada um na fonte do provider, depois dos modelos do catálogo dele e sem repetir um que o catálogo já lista; um provider sem credencial continua fora do seletor. O próprio app grava a lista quando a pessoa adiciona ou remove um modelo em Settings › LLM Providers. O turno usa o modelo se o catálogo completo do provider o tem. Vale na próxima leitura do catálogo do seletor."
+        },
         "favorites": {
           "type": ["array", "null"],
           "items": {
@@ -1127,6 +1141,20 @@
           },
           "default": [],
           "description": "Os modelos favoritos, na ordem em que a pessoa marcou a estrela, cada um com o id do provider ou do agente (`provider_id`) e o do modelo (`model_id`), como no `provider/modelo` de `model`. O próprio app grava a lista quando a pessoa clica na estrela de um modelo no seletor. A seção \"Favorites\" do seletor lista os favoritos que o catálogo tem, e ⌥⇥ passa o próximo turno para o favorito seguinte ao modelo atual, voltando ao primeiro depois do último. Vale na próxima abertura do seletor e no próximo ⌥⇥."
+        },
+        "hidden_models": {
+          "type": ["array", "null"],
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["provider_id", "model_id"],
+            "properties": {
+              "provider_id": { "type": "string" },
+              "model_id": { "type": "string" }
+            }
+          },
+          "default": [],
+          "description": "Os modelos que \"Models Shown in Picker\" esconde do seletor (#228), como a setting `portable.model_picker.hidden_models` da referência: cada um com o id do provider (`provider_id`) e o do modelo (`model_id`). O modelo sai do seletor e do ⌥⇥ e continua na lista de Settings › LLM Providers, que grava a lista quando a pessoa desliga ou religa o modelo ou usa \"Show all <provider> models in the model picker\". Uma thread que já usa o modelo continua nele. Vale na próxima leitura do catálogo do seletor."
         },
         "sources_collapsed": {
           "type": ["boolean", "null"],
