@@ -357,42 +357,60 @@ fn models_of(view: &Entity<ThreadView>, cx: &VisualTestContext, source: &str) ->
 }
 
 #[gpui::test]
-fn an_additional_model_joins_the_selector_and_leaves_it(cx: &mut gpui::TestAppContext) {
+fn additional_models_require_an_exact_openrouter_catalog_id(cx: &mut gpui::TestAppContext) {
     let env = Env::new();
-    two_models(&env);
-    let (_window, view, cx) = opened(&env, cx);
+    openrouter(&env);
+    env.tokio
+        .block_on(env.runtime().set_provider_key(
+            &trama_runtime::auth::ProviderId::OpenRouter,
+            "sk-openrouter-fixture",
+        ))
+        .unwrap();
+    let (_window, cx) = env.open(cx);
     let (_, mut settings) = open_settings(cx);
 
-    click(&mut settings, "additional-model-add-anthropic");
-    until(&mut settings, |cx| {
-        shows(cx, "additional-model-error-anthropic".to_owned())
-    });
-
-    click(&mut settings, "additional-model-field-anthropic");
-    settings.simulate_input("claude-opus-5-5-preview");
-    settings.simulate_keystrokes("enter");
-
-    until(cx, |cx| {
-        models_of(&view, cx, "anthropic").contains(&"claude-opus-5-5-preview".to_owned())
-    });
     assert!(!shows(
         &mut settings,
-        "additional-model-error-anthropic".to_owned()
+        "additional-models-anthropic".to_owned()
+    ));
+    for model in ["", "MoonshotAI/kimi-k3"] {
+        click(&mut settings, "additional-model-field-openrouter");
+        settings.simulate_keystrokes("cmd-a");
+        settings.simulate_input(model);
+        settings.simulate_keystrokes("enter");
+        assert!(
+            shows(
+                &mut settings,
+                "additional-model-error-openrouter".to_owned()
+            ),
+            "{model}"
+        );
+        assert!(
+            !fs::read_to_string(env.settings_file())
+                .unwrap()
+                .contains("custom_models")
+        );
+    }
+
+    click(&mut settings, "additional-model-field-openrouter");
+    settings.simulate_keystrokes("cmd-a");
+    settings.simulate_input("moonshotai/kimi-k3");
+    settings.simulate_keystrokes("enter");
+    let added = "additional-model-remove-openrouter-moonshotai/kimi-k3";
+    until(&mut settings, |cx| shows(cx, added.to_owned()));
+    assert!(!shows(
+        &mut settings,
+        "additional-model-error-openrouter".to_owned()
     ));
     let file: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(env.settings_file()).unwrap()).unwrap();
     assert_eq!(
         file["model_picker"]["custom_models"],
-        json!([{ "provider_id": "anthropic", "model_id": "claude-opus-5-5-preview" }])
+        json!([{ "provider_id": "openrouter", "model_id": "moonshotai/kimi-k3" }])
     );
 
-    click(
-        &mut settings,
-        "additional-model-remove-anthropic-claude-opus-5-5-preview",
-    );
-    until(cx, |cx| {
-        !models_of(&view, cx, "anthropic").contains(&"claude-opus-5-5-preview".to_owned())
-    });
+    click(&mut settings, added);
+    until(&mut settings, |cx| !shows(cx, added.to_owned()));
 }
 
 #[gpui::test]
@@ -558,6 +576,85 @@ fn a_custom_provider_from_a_preset_is_created_edited_and_removed(cx: &mut gpui::
 }
 
 #[gpui::test]
+fn changing_a_custom_url_without_a_key_requires_a_new_key(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    let id = trama_runtime::auth::ProviderId::Custom("gateway".to_owned());
+    env.tokio
+        .block_on(env.runtime().set_provider_key(&id, "sk-old-endpoint"))
+        .unwrap();
+    let old_url = format!("{}/old", env.server.base_url());
+    let new_url = format!("{}/new", env.server.base_url());
+    fs::write(
+        env.settings_file(),
+        json!({ "providers": { "gateway": {
+            "api": "chat_completions", "base_url": old_url
+        } } })
+        .to_string(),
+    )
+    .unwrap();
+    let (_window, cx) = env.open(cx);
+    let (handle, mut settings) = open_settings(cx);
+    let page = page(handle, &settings);
+    click(&mut settings, "edit-custom-provider-gateway");
+    type_in(&page, &mut settings, |form| form.url.clone(), &new_url);
+    click(&mut settings, "save-custom-provider");
+    until(&mut settings, |cx| {
+        !shows(cx, "custom-provider-form".to_owned())
+    });
+
+    assert!(!env.tokio.block_on(env.runtime().provider_key(&id)).stored);
+    until(&mut settings, |cx| {
+        shows(cx, "custom-provider-key-required-gateway".to_owned())
+    });
+    let _ = env
+        .tokio
+        .block_on(env.runtime().provider_catalog())
+        .unwrap();
+    assert!(
+        env.server
+            .requests()
+            .iter()
+            .all(|request| !request.path.starts_with("/new/"))
+    );
+}
+
+#[gpui::test]
+fn the_custom_provider_form_displays_a_failed_key_write(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    let (_window, cx) = env.open(cx);
+    let (handle, mut settings) = open_settings(cx);
+    let page = page(handle, &settings);
+    page.update_in(&mut settings, |page, window, cx| {
+        page.open_custom_form(None, window, cx);
+    });
+    type_in(&page, &mut settings, |form| form.name.clone(), "gateway");
+    type_in(
+        &page,
+        &mut settings,
+        |form| form.url.clone(),
+        &env.server.base_url(),
+    );
+    type_in(
+        &page,
+        &mut settings,
+        |form| form.key.clone(),
+        "sk-fixture-only",
+    );
+    env.keys.fail_with("fixture refused to write the key");
+    click(&mut settings, "save-custom-provider");
+    until(&mut settings, |cx| {
+        shows(cx, "custom-provider-error".to_owned())
+    });
+    let message = page.read_with(&settings, |page, _| {
+        page.custom_form().unwrap().error.clone().unwrap()
+    });
+    assert!(message.contains("fixture refused to write the key"));
+    let written = fs::read_to_string(env.settings_file()).unwrap();
+    assert!(written.contains("gateway"));
+    assert!(!written.contains("sk-fixture-only"));
+}
+
+#[gpui::test]
 fn the_custom_provider_form_checks_what_it_saves(cx: &mut gpui::TestAppContext) {
     let env = Env::new();
     let (_window, cx) = env.open(cx);
@@ -691,6 +788,77 @@ fn agent_connections_turn_an_agent_on_and_refresh_its_account(cx: &mut gpui::Tes
     let written: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(env.settings_file()).unwrap()).unwrap();
     assert_eq!(written["agents"]["claude-agent"]["enabled"], json!(false));
+}
+
+#[gpui::test]
+fn agent_connections_shows_a_declared_agent_without_account_controls(
+    cx: &mut gpui::TestAppContext,
+) {
+    let env = Env::new();
+    fs::write(
+        env.settings_file(),
+        json!({
+            "agents": { "declared": { "command": "/not-run-by-the-test", "enabled": false } }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (_window, cx) = env.open(cx);
+    let (_, mut settings) = open_settings(cx);
+    assert!(shows(&mut settings, "agent-status-declared".to_owned()));
+    assert!(!shows(&mut settings, "agent-refresh-declared".to_owned()));
+    assert!(!shows(&mut settings, "agent-sign-in-declared".to_owned()));
+}
+
+#[gpui::test]
+fn agent_connections_shows_and_updates_the_last_local_probe(cx: &mut gpui::TestAppContext) {
+    let env = Env::with(|options| options.with_local_model_servers(true));
+    let port = url::Url::parse(&env.server.base_url())
+        .unwrap()
+        .port()
+        .unwrap();
+    fs::write(
+        env.settings_file(),
+        json!({
+            "local_models": { "ollama_port": port, "lm_studio_port": port }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    env.server.always(
+        "GET",
+        "/api/version",
+        Reply::json(200, json!({"version":"0.7.0"})),
+    );
+    env.server
+        .always("GET", "/api/tags", Reply::json(200, json!({"models":[]})));
+    env.server
+        .always("GET", "/api/v1/models", Reply::json(503, json!({})));
+    let (_window, cx) = env.open(cx);
+    let (_, mut settings) = open_settings(cx);
+
+    env.tokio.block_on(env.runtime().detect_agents());
+    settings.run_until_parked();
+    assert!(shows(
+        &mut settings,
+        "agent-local-responding-ollama".to_owned()
+    ));
+    assert!(shows(
+        &mut settings,
+        "agent-local-no-response-lm-studio".to_owned()
+    ));
+
+    env.server
+        .always("GET", "/api/version", Reply::json(503, json!({})));
+    let thread = env
+        .tokio
+        .block_on(env.runtime().create_thread_without_project())
+        .unwrap();
+    env.tokio
+        .block_on(env.runtime().reprobe_local_servers(thread.id));
+    until(&mut settings, |cx| {
+        shows(cx, "agent-local-no-response-ollama".to_owned())
+    });
 }
 
 #[gpui::test]

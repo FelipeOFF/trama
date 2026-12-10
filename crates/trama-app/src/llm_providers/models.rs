@@ -1,8 +1,7 @@
 //! What each provider of the page keeps of the model selector (#228).
 //!
-//! Its "Additional Models", which the selector lists beside the provider's catalog, and "Models
-//! Shown in Picker", which hides some of its models from the selector, as the reference's
-//! `ModelPreferencesView`.
+//! `OpenRouter`'s "Additional Models" accepts exact IDs from its catalog. "Models Shown in Picker"
+//! hides models from the selector, as the reference's `ModelPreferencesView`.
 //!
 //! Both live in the instance's settings file, `model_picker.custom_models` and
 //! `model_picker.hidden_models`, as the reference's `portable.model_picker`.
@@ -20,7 +19,9 @@ use crate::model_picker_settings::{Favorite, ModelPickerSettings};
 
 /// The reference's texts.
 pub const ADDITIONAL_MODELS: &str = "Additional Models";
-pub const ENTER_A_MODEL_ID_FROM_CATALOG: &str = "Enter a model ID from this provider's catalog.";
+pub const ENTER_A_MODEL_ID_FROM_CATALOG: &str =
+    "Enter an exact model ID from this provider's catalog.";
+pub(super) const OPENROUTER: &str = "openrouter";
 pub const ENTER_A_MODEL_ID: &str = "Enter a model ID.";
 pub const ADD: &str = "Add";
 pub const REMOVE: &str = "Remove";
@@ -94,35 +95,24 @@ fn edit_list(file: &Path, key: &str, change: impl Fn(&mut Vec<Favorite>)) -> Res
 
 /// The field of a provider's additional model.
 pub struct AdditionalField {
-    pub provider: String,
     pub field: Entity<Editor>,
     pub error: Option<SharedString>,
 }
 
 impl std::fmt::Debug for AdditionalField {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AdditionalField")
-            .field("provider", &self.provider)
-            .finish_non_exhaustive()
+        f.debug_struct("AdditionalField").finish_non_exhaustive()
     }
 }
 
 impl AdditionalField {
-    pub(super) fn new(
-        provider: &str,
-        window: &mut Window,
-        cx: &mut Context<LlmProvidersPage>,
-    ) -> Self {
+    pub(super) fn new(window: &mut Window, cx: &mut Context<LlmProvidersPage>) -> Self {
         let field = cx.new(|cx| {
             let mut editor = Editor::single_line(window, cx);
             editor.set_placeholder_text(ENTER_A_MODEL_ID_FROM_CATALOG, window, cx);
             editor
         });
-        Self {
-            provider: provider.to_owned(),
-            field,
-            error: None,
-        }
+        Self { field, error: None }
     }
 }
 
@@ -169,30 +159,18 @@ impl LlmProvidersPage {
     }
 
     /// Adds what the provider's field holds as an additional model.
-    pub fn add_model(&mut self, provider: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(at) = self
-            .additional
-            .iter()
-            .position(|field| field.provider == provider)
-        else {
-            return;
-        };
-        let model = self.additional[at]
-            .field
-            .read(cx)
-            .text(cx)
-            .trim()
-            .to_owned();
-        if model.is_empty() {
-            self.additional[at].error = Some(ENTER_A_MODEL_ID.into());
+    pub fn add_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let model = self.additional.field.read(cx).text(cx).trim().to_owned();
+        if let Err(error) = self.validate_additional_model(&model) {
+            self.additional.error = Some(error.into());
             cx.notify();
             return;
         }
-        self.additional[at].error = None;
-        self.additional[at]
+        self.additional.error = None;
+        self.additional
             .field
             .update(cx, |field, cx| field.set_text("", window, cx));
-        let spec = ModelSpec::new(provider, &model);
+        let spec = ModelSpec::new(OPENROUTER, &model);
         let file = self.host.runtime().instance().settings();
         let result = edit_list(&file, "custom_models", |list| {
             if !list.iter().any(|known| known.is(&spec)) {
@@ -200,6 +178,24 @@ impl LlmProvidersPage {
             }
         });
         self.settings_changed(result, cx);
+    }
+
+    fn validate_additional_model(&self, id: &str) -> Result<(), String> {
+        if id.is_empty() {
+            return Err(ENTER_A_MODEL_ID.to_owned());
+        }
+        let Some(source) = self
+            .source(OPENROUTER)
+            .filter(|source| source.failure.is_none())
+        else {
+            return Err("OpenRouter's model catalog is unavailable.".to_owned());
+        };
+        if source.models.iter().any(|model| model.spec.model == id) {
+            return Ok(());
+        }
+        Err(format!(
+            "OpenRouter does not list an agent model with the ID {id}."
+        ))
     }
 
     /// Removes an additional model.
@@ -280,28 +276,16 @@ impl LlmProvidersPage {
         self.picker.hidden_models.iter().any(|known| known.is(spec))
     }
 
-    pub(super) fn render_additional(&self, provider: &str, cx: &Context<Self>) -> AnyElement {
-        let Some(field) = self
-            .additional
-            .iter()
-            .find(|field| field.provider == provider)
-        else {
-            return div().into_any_element();
-        };
-        let id: SharedString = provider.to_owned().into();
+    pub(super) fn render_additional(&self, cx: &Context<Self>) -> AnyElement {
+        let field = &self.additional;
         let added = self
             .picker
             .custom_models
             .iter()
-            .filter(|known| known.provider_id == provider)
+            .filter(|known| known.provider_id == OPENROUTER)
             .map(Favorite::spec);
-        let add_id = id.clone();
-        let confirm_id = id.clone();
         v_flex()
-            .debug_selector({
-                let id = id.clone();
-                move || format!("additional-models-{id}")
-            })
+            .debug_selector(|| "additional-models-openrouter".to_owned())
             .gap_2()
             .child(Label::new(ADDITIONAL_MODELS))
             .children(added.map(|spec| {
@@ -331,12 +315,9 @@ impl LlmProvidersPage {
                     .child(
                         div()
                             .key_context(super::keys::KEY_FIELD_CONTEXT)
-                            .debug_selector({
-                                let id = id.clone();
-                                move || format!("additional-model-field-{id}")
-                            })
+                            .debug_selector(|| "additional-model-field-openrouter".to_owned())
                             .on_action(cx.listener(move |this, _: &menu::Confirm, window, cx| {
-                                this.add_model(&confirm_id, window, cx);
+                                this.add_model(window, cx);
                             }))
                             .flex_1()
                             .px_2()
@@ -349,16 +330,13 @@ impl LlmProvidersPage {
                     )
                     .child(
                         div()
-                            .debug_selector({
-                                let id = id.clone();
-                                move || format!("additional-model-add-{id}")
-                            })
+                            .debug_selector(|| "additional-model-add-openrouter".to_owned())
                             .child(
-                                Button::new(SharedString::from(format!("add-model-{id}")), ADD)
+                                Button::new("add-model-openrouter", ADD)
                                     .style(ButtonStyle::Outlined)
                                     .on_click(cx.listener(
                                         move |this, _: &ClickEvent, window, cx| {
-                                            this.add_model(&add_id, window, cx);
+                                            this.add_model(window, cx);
                                         },
                                     )),
                             ),
@@ -367,7 +345,7 @@ impl LlmProvidersPage {
             .when_some(field.error.clone(), |this, error| {
                 this.child(
                     div()
-                        .debug_selector(move || format!("additional-model-error-{id}"))
+                        .debug_selector(|| "additional-model-error-openrouter".to_owned())
                         .child(Label::new(error).size(LabelSize::Small).color(Color::Error)),
                 )
             })

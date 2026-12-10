@@ -9,9 +9,12 @@
 
 use std::sync::Arc;
 
+use serde_json::{Map, Value};
 use trama_llm::credentials::{Credential, Credentials, ProviderId};
 
 use crate::auth::{self, Found};
+use crate::providers::{self, custom_endpoint};
+use crate::tools::settings_file;
 use crate::{InstanceEvent, Runtime, RuntimeError};
 
 /// The key of a built-in provider, as the page shows it, without the key itself.
@@ -34,6 +37,80 @@ pub struct ProviderKey {
 }
 
 impl Runtime {
+    /// Saves the fields owned by the Custom Provider form and keeps its key tied to the URL.
+    pub async fn save_custom_provider(
+        &self,
+        id: String,
+        section: Map<String, Value>,
+        key: Option<String>,
+    ) -> Result<(), String> {
+        let section = Value::Object(section);
+        let file = self.instance().settings();
+        let result = self
+            .with_credentials(move |credentials| {
+                let endpoint =
+                    custom_endpoint(&section).ok_or("Enter a valid HTTP or HTTPS base URL.")?;
+                settings_file::edit_with_credentials(
+                    &file,
+                    |root| {
+                        let providers = provider_sections(root);
+                        if providers
+                            .get(&id)
+                            .and_then(custom_endpoint)
+                            .is_some_and(|old| {
+                                old.trim_end_matches('/') != endpoint.trim_end_matches('/')
+                            })
+                        {
+                            credentials
+                                .set_custom_key(&id, endpoint, None)
+                                .map_err(|error| error.to_string())?;
+                        }
+                        replace_custom_fields(providers, &id, &section);
+                        Ok(())
+                    },
+                    || {
+                        if let Some(key) = key {
+                            credentials
+                                .set_custom_key(&id, endpoint, Some(key))
+                                .map_err(|error| error.to_string())?;
+                        }
+                        Ok(())
+                    },
+                )
+            })
+            .await;
+        self.notify_providers_changed();
+        result
+    }
+
+    /// Removes the stored key before taking the provider out of settings.
+    pub async fn remove_custom_provider(&self, id: String) -> Result<(), String> {
+        let file = self.instance().settings();
+        let result = self
+            .with_credentials(move |credentials| {
+                settings_file::edit_with_credentials(
+                    &file,
+                    |root| {
+                        credentials
+                            .remove(&ProviderId::Custom(id.clone()))
+                            .map_err(|error| error.to_string())?;
+                        provider_sections(root).remove(&id);
+                        Ok(())
+                    },
+                    || Ok(()),
+                )
+            })
+            .await;
+        self.notify_providers_changed();
+        result
+    }
+
+    /// The custom providers waiting for a key after changing their URL.
+    pub async fn missing_custom_keys(&self) -> Vec<String> {
+        self.with_credentials(|credentials| credentials.missing_custom_keys().unwrap_or_default())
+            .await
+    }
+
     /// The key of the provider: where its credential comes from, and what the page can import.
     pub async fn provider_key(&self, provider: &ProviderId) -> ProviderKey {
         let provider = provider.clone();
@@ -144,4 +221,31 @@ impl Runtime {
             Err(error) => std::panic::resume_unwind(error.into_panic()),
         }
     }
+}
+
+fn provider_sections(root: &mut Map<String, Value>) -> &mut Map<String, Value> {
+    let providers = root
+        .entry(providers::SECTION)
+        .or_insert_with(|| Value::Object(Map::new()));
+    if !providers.is_object() {
+        *providers = Value::Object(Map::new());
+    }
+    match providers {
+        Value::Object(providers) => providers,
+        _ => unreachable!("provider sections are an object"),
+    }
+}
+
+fn replace_custom_fields(providers: &mut Map<String, Value>, id: &str, section: &Value) {
+    let mut values = providers
+        .remove(id)
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default();
+    for field in ["preset", "api", "base_url", "headers"] {
+        values.remove(field);
+    }
+    if let Some(fields) = section.as_object() {
+        values.extend(fields.clone());
+    }
+    providers.insert(id.to_owned(), Value::Object(values));
 }

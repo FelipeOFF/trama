@@ -518,6 +518,15 @@ fn opened_file(window: &Entity<TramaWindow>, cx: &VisualTestContext) -> Option<s
 
 #[gpui::test]
 fn no_model_available_leads_to_the_llm_providers_settings(cx: &mut TestAppContext) {
+    assert_missing_model_opens_settings(cx, false);
+}
+
+#[gpui::test]
+fn the_missing_model_warning_opens_settings_with_tab_and_enter(cx: &mut TestAppContext) {
+    assert_missing_model_opens_settings(cx, true);
+}
+
+fn assert_missing_model_opens_settings(cx: &mut TestAppContext, keyboard: bool) {
     // No provider has a key, so no model can answer.
     let env = Env::with(|options| {
         options.with_env(|name| {
@@ -541,8 +550,14 @@ fn no_model_available_leads_to_the_llm_providers_settings(cx: &mut TestAppContex
         reason.contains(trama_runtime::NO_MODEL_AVAILABLE),
         "{reason}"
     );
-    let link = bounds(cx, "command-palette-open-llm-providers".to_owned()).center();
-    cx.simulate_click(link, gpui::Modifiers::none());
+    if keyboard {
+        cx.simulate_keystrokes("tab");
+        assert!(matches!(ask(cx), Some(Ask::Failed(_))));
+        cx.simulate_keystrokes("enter");
+    } else {
+        let link = bounds(cx, "command-palette-open-llm-providers".to_owned()).center();
+        cx.simulate_click(link, gpui::Modifiers::none());
+    }
 
     until(cx, |cx| {
         cx.update(|_, cx| trama_app::settings_window::current(cx))

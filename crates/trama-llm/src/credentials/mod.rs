@@ -431,12 +431,17 @@ pub enum CredentialError {
     /// O keychain não leu ou não guardou a chave de cifra.
     #[error("o keychain recusou a chave de cifra das credenciais: {0}")]
     Keychain(#[from] KeyError),
+    #[error("nenhuma chave de API para este endereço de {provider}")]
+    MissingCustomKey { provider: ProviderId },
 }
 
 /// O que o arquivo guarda.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Document {
     credentials: BTreeMap<String, Credential>,
+    /// Even without a key, a rotated endpoint must never fall back to another key.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    custom_endpoints: BTreeMap<String, String>,
 }
 
 /// Lê uma variável de ambiente.
@@ -513,16 +518,8 @@ impl Credentials {
         provider: &ProviderId,
         variables: &[&'static str],
     ) -> Result<Option<Resolved>, CredentialError> {
-        for &variable in variables {
-            if let Some(value) = (self.env)(variable) {
-                let value = value.trim();
-                if !value.is_empty() {
-                    return Ok(Some(Resolved {
-                        credential: Credential::api_key(value),
-                        source: Source::Environment(variable),
-                    }));
-                }
-            }
+        if let Some(key) = self.resolve_env(variables) {
+            return Ok(Some(key));
         }
         if let Some(credential) = self.get(provider)? {
             return Ok(Some(Resolved {
@@ -541,6 +538,83 @@ impl Credentials {
                 source: Source::OpenCodeCli(file),
             }),
         )
+    }
+
+    fn resolve_env(&self, variables: &[&'static str]) -> Option<Resolved> {
+        variables.iter().find_map(|&variable| {
+            let value = (self.env)(variable)?;
+            let value = value.trim();
+            (!value.is_empty()).then(|| Resolved {
+                credential: Credential::api_key(value),
+                source: Source::Environment(variable),
+            })
+        })
+    }
+
+    /// Resolves an endpoint and its key from the same encrypted snapshot.
+    pub fn resolve_custom(
+        &self,
+        id: &str,
+        endpoint: &str,
+        variables: &[&'static str],
+        allow_legacy: bool,
+    ) -> Result<Option<Resolved>, CredentialError> {
+        let provider = ProviderId::Custom(id.to_owned());
+        let slot = provider.name();
+        let mut document: Document = self.store.read()?;
+        let stored = document
+            .credentials
+            .remove(slot.as_ref())
+            .map(|credential| Resolved {
+                credential,
+                source: Source::Stored,
+            });
+        let missing = || CredentialError::MissingCustomKey {
+            provider: provider.clone(),
+        };
+        if let Some(bound) = document.custom_endpoints.get(slot.as_ref()) {
+            return stored
+                .filter(|_| bound == endpoint.trim_end_matches('/'))
+                .map(Some)
+                .ok_or_else(missing);
+        }
+        let legacy = self.resolve_env(variables).or(stored);
+        if !allow_legacy && legacy.is_some() {
+            return Err(missing());
+        }
+        Ok(legacy)
+    }
+
+    /// Binds the slot to one endpoint and atomically replaces or removes its credential.
+    pub fn set_custom_key(
+        &self,
+        id: &str,
+        endpoint: &str,
+        key: Option<String>,
+    ) -> Result<(), CredentialError> {
+        let slot = ProviderId::Custom(id.to_owned()).name().into_owned();
+        self.store.update(true, |document: &mut Document| {
+            document
+                .custom_endpoints
+                .insert(slot.clone(), endpoint.trim_end_matches('/').to_owned());
+            if let Some(key) = key {
+                document.credentials.insert(slot, Credential::api_key(key));
+            } else {
+                document.credentials.remove(&slot);
+            }
+            true
+        })
+    }
+
+    /// The bound slots for which the person needs to supply a key.
+    pub fn missing_custom_keys(&self) -> Result<Vec<String>, CredentialError> {
+        let document: Document = self.store.read()?;
+        Ok(document
+            .custom_endpoints
+            .keys()
+            .filter(|slot| !document.credentials.contains_key(*slot))
+            .filter_map(|slot| slot.strip_prefix("custom:").map(str::to_owned))
+            .collect())
     }
 
     /// The first of the provider's environment variables with a value, and the value, as
@@ -668,9 +742,19 @@ pub(crate) async fn optional_api_key(
     provider: ProviderId,
     variables: &'static [&'static str],
 ) -> Result<Option<String>, Failure> {
+    request_api_key(provider, move |provider| {
+        credentials.resolve_with(provider, variables)
+    })
+    .await
+}
+
+pub(crate) async fn request_api_key(
+    provider: ProviderId,
+    resolve: impl FnOnce(&ProviderId) -> Result<Option<Resolved>, CredentialError> + Send + 'static,
+) -> Result<Option<String>, Failure> {
     let resolved = {
         let provider = provider.clone();
-        tokio::task::spawn_blocking(move || credentials.resolve_with(&provider, variables))
+        tokio::task::spawn_blocking(move || resolve(&provider))
             .await
             .map_err(|error| {
                 Failure::new(
@@ -692,6 +776,7 @@ pub(crate) async fn optional_api_key(
         })) => format!(
             "a credencial guardada para {provider} é um login por assinatura, não uma chave de API"
         ),
+        Err(error @ CredentialError::MissingCustomKey { .. }) => error.to_string(),
         Err(error) => format!("não foi possível ler a chave de {provider}: {error}"),
     };
     Err(Failure::new(FailureCategory::Authentication, None, message))

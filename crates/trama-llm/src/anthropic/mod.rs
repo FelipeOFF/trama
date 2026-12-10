@@ -150,9 +150,8 @@ impl Anthropic {
 
     /// Os workspaces que a chave alcança, para a chave que exige um (ver [`needs_workspace`]).
     pub async fn workspaces(&self) -> Result<Vec<Workspace>, Failure> {
-        let api_key = self.service.credential.key().await?;
-        self.list("/v1/organizations/workspaces", 100, |url| {
-            self.request(reqwest::Method::GET, url, None, api_key.as_deref())
+        self.list("/v1/organizations/workspaces", 100, |url, api_key| {
+            self.request(reqwest::Method::GET, url, None, api_key)
         })
         .await
     }
@@ -167,7 +166,7 @@ impl Anthropic {
                 fields.remove(field);
             }
         }
-        let api_key = self.service.credential.key().await?;
+        let api_key = self.service.credential.key(&self.service.base_url).await?;
         let http = self
             .model_request(
                 "/v1/messages/count_tokens",
@@ -258,7 +257,7 @@ impl Anthropic {
         &self,
         path: &str,
         limit: u32,
-        request: impl Fn(reqwest::Url) -> Result<reqwest::RequestBuilder, Failure>,
+        request: impl Fn(reqwest::Url, Option<&str>) -> Result<reqwest::RequestBuilder, Failure>,
     ) -> Result<Vec<T>, Failure> {
         let mut items = Vec::new();
         let mut after: Option<String> = None;
@@ -275,7 +274,8 @@ impl Anthropic {
             if let Some(after) = &after {
                 url.query_pairs_mut().append_pair("after_id", after);
             }
-            let page: Page<T> = json(request(url)?).await?;
+            let api_key = self.service.credential.key(&self.service.base_url).await?;
+            let page: Page<T> = json(request(url, api_key.as_deref())?).await?;
             items.extend(page.data);
             match page.last_id {
                 Some(last) if page.has_more => after = Some(last),
@@ -286,10 +286,9 @@ impl Anthropic {
 
     /// Todos os modelos da listagem.
     async fn list_models(&self) -> Result<Vec<Model>, Failure> {
-        let api_key = self.service.credential.key().await?;
         let listed: Vec<models::Listed> = self
-            .list("/v1/models", 1000, |url| {
-                self.scoped(reqwest::Method::GET, url, None, api_key.as_deref())
+            .list("/v1/models", 1000, |url, api_key| {
+                self.scoped(reqwest::Method::GET, url, None, api_key)
             })
             .await?;
         Ok(listed.into_iter().map(models::Listed::into_model).collect())
@@ -340,7 +339,11 @@ impl Provider for Anthropic {
             let model = model.clone();
             let body = body.clone();
             async move {
-                let api_key = provider.service.credential.key().await?;
+                let api_key = provider
+                    .service
+                    .credential
+                    .key(&provider.service.base_url)
+                    .await?;
                 open(
                     provider
                         .model_request("/v1/messages", &model, thread, api_key.as_deref())?

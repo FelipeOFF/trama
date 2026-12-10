@@ -13,10 +13,28 @@ use futures_util::{StreamExt, stream};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use trama_llm::Model;
-use trama_llm::credentials::{Credential, Credentials, ProviderId};
+use trama_llm::credentials::{Credential, Credentials};
 use trama_llm::custom::Preset;
 
 use crate::Settings;
+
+/// What the latest completed probe of a local model server found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalServerStatus {
+    NotProbed,
+    Responding,
+    NoResponse,
+    DiscoverySkipped,
+}
+
+/// A server row in Agent Connections (#213, L191).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LocalServerState {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub status: LocalServerStatus,
+}
 
 /// The section of the settings with the probe's deadline and the servers' ports.
 pub const SECTION: &str = "local_models";
@@ -113,15 +131,15 @@ impl LocalServer {
             confirmed = models.is_some(),
             "probed a local model server"
         );
-        models.filter(|models| !models.is_empty()).map(Arc::from)
+        models.map(Arc::from)
     }
 }
 
-async fn lm_studio_token(credentials: Arc<Credentials>) -> Option<String> {
+async fn lm_studio_token(credentials: Arc<Credentials>, origin: &str) -> Option<String> {
+    let endpoint = format!("{origin}/v1");
     tokio::task::spawn_blocking(move || {
-        let id = ProviderId::Custom("lm-studio".to_owned());
         let resolved = credentials
-            .resolve_with(&id, &[Preset::LmStudio.env_var()])
+            .resolve_custom("lm-studio", &endpoint, Preset::LmStudio.variables(), true)
             .ok()??;
         let Credential::ApiKey { key } = resolved.credential else {
             return None;
@@ -285,8 +303,7 @@ impl LmStudioModel {
     }
 }
 
-/// LM Studio's LLMs, when its own listing has at least one model, each with its type and
-/// publisher. An empty listing does not tell LM Studio from another service.
+/// LM Studio's response from its own listing, with a type and publisher for each model.
 async fn lm_studio(
     client: &reqwest::Client,
     origin: &str,
@@ -295,7 +312,7 @@ async fn lm_studio(
     let request = || client.get(format!("{origin}/api/v1/models"));
     let mut response = request().send().await.ok()?;
     if response.status() == reqwest::StatusCode::UNAUTHORIZED {
-        let token = lm_studio_token(credentials).await?;
+        let token = lm_studio_token(credentials, origin).await?;
         response = request().bearer_auth(token).send().await.ok()?;
     }
     let models = if response.status() == reqwest::StatusCode::NOT_FOUND {

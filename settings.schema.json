@@ -1146,12 +1146,12 @@
             "additionalProperties": false,
             "required": ["provider_id", "model_id"],
             "properties": {
-              "provider_id": { "type": "string" },
-              "model_id": { "type": "string" }
+              "provider_id": { "type": "string", "description": "Use openrouter. IDs antigos de outros providers são aceitos como dados legados e ignorados." },
+              "model_id": { "type": "string", "description": "O ID exato do modelo no catálogo do OpenRouter." }
             }
           },
           "default": [],
-          "description": "Os \"Additional Models\" de cada provider (#228), como a setting `portable.model_picker.custom_models` da referência: cada um com o id do provider (`provider_id`) e o do modelo (`model_id`). O seletor de modelo lista cada um na fonte do provider, depois dos modelos do catálogo dele e sem repetir um que o catálogo já lista; um provider sem credencial continua fora do seletor. O próprio app grava a lista quando a pessoa adiciona ou remove um modelo em Settings › LLM Providers. O turno usa o modelo se o catálogo completo do provider o tem. Vale na próxima leitura do catálogo do seletor."
+          "description": "Os “Additional Models” do OpenRouter (#228). Cada entrada tem `provider_id` igual a `openrouter` e um `model_id` idêntico ao ID do catálogo de modelos do OpenRouter. Settings › LLM Providers valida esse ID antes de gravar. Entradas antigas de outros providers e IDs ausentes do catálogo são ignorados pelo seletor. O seletor mantém uma entrada por modelo, com os metadados do catálogo."
         },
         "favorites": {
           "type": ["array", "null"],

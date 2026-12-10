@@ -84,6 +84,8 @@ pub enum InstanceEvent {
     AttachmentsChanged { thread: ThreadId },
     /// The adapter or the login of an agent changed (#212), in [`crate::Runtime::agent_states`].
     AgentsChanged,
+    /// A local model server's probe finished (#213).
+    LocalModelServersChanged,
     /// A provider's key or login, or a provider of the settings, changed (#228): the model
     /// selector reads its catalog again.
     ProvidersChanged,

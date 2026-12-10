@@ -20,7 +20,6 @@ struct PickerModel {
 /// The models Settings › LLM Providers adds to the picker and hides from it (#228).
 #[derive(Debug, Default)]
 struct PickerModels {
-    added: Vec<PickerModel>,
     hidden: Vec<PickerModel>,
 }
 
@@ -35,34 +34,15 @@ impl PickerModels {
             .unwrap_or_default()
     }
 
-    /// The two lists; a list that cannot be read counts as empty, with a warning in the log.
+    /// A list that cannot be read counts as empty, with a warning in the log.
     fn read(settings: &Settings) -> Self {
         Self {
-            added: Self::list(settings, "model_picker.custom_models"),
             hidden: Self::list(settings, "model_picker.hidden_models"),
         }
     }
 
-    /// Adds the source's additional models after its catalog's, once, and takes the hidden ones
-    /// out when `hide` asks.
+    /// Leaves out the explicitly hidden models when building the picker.
     fn apply(&self, source: &mut CatalogSource, hide: bool) {
-        for added in self
-            .added
-            .iter()
-            .filter(|added| added.provider_id == source.id)
-        {
-            if !source
-                .models
-                .iter()
-                .any(|model| model.spec.model == added.model_id)
-            {
-                source.models.push(CatalogModel::new(
-                    ModelSpec::new(&source.id, &added.model_id),
-                    added.model_id.clone(),
-                    None,
-                ));
-            }
-        }
         if hide {
             source.models.retain(|model| {
                 !self.hidden.iter().any(|hidden| {
@@ -71,14 +51,6 @@ impl PickerModels {
             });
         }
     }
-}
-
-/// The minimal metadata for an additional model that its provider did not list.
-pub fn additional_model(settings: &Settings, spec: &ModelSpec) -> Option<trama_llm::Model> {
-    PickerModels::list(settings, "model_picker.custom_models")
-        .iter()
-        .any(|entry| entry.provider_id == spec.provider && entry.model_id == spec.model)
-        .then(|| trama_llm::Model::new(&spec.model))
 }
 
 /// The reference's name of an agent's own model, when the agent offers no choice.
@@ -411,9 +383,8 @@ impl Runtime {
         })
     }
 
-    /// The sources of the providers, with their "Additional Models" (`model_picker.custom_models`)
-    /// after the catalog's and, when `hide` asks, without the models "Models Shown in Picker"
-    /// hides (`model_picker.hidden_models`).
+    /// The provider catalogs, excluding the models "Models Shown in Picker" hides
+    /// (`model_picker.hidden_models`) when building the picker.
     async fn provider_sources(&self, settings: &Settings, hide: bool) -> Vec<CatalogSource> {
         let preferences = PickerModels::read(settings);
         let mut sources = Vec::new();

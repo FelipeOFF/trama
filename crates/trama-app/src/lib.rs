@@ -500,6 +500,19 @@ pub(crate) fn bind_keys(vim: bool, cx: &mut App) {
         KeyBinding::new("enter", menu::Confirm, Some("CommandPalette > Editor")),
         KeyBinding::new("escape", menu::Cancel, Some("CommandPalette > Editor")),
         KeyBinding::new("tab", TogglePaletteAskMode, Some("CommandPalette > Editor")),
+        KeyBinding::new(
+            "tab",
+            FocusNextControl,
+            Some("PaletteMissingModel > Editor"),
+        ),
+        KeyBinding::new("tab", FocusPreviousControl, Some("PaletteProviderWarning")),
+        KeyBinding::new(
+            "shift-tab",
+            FocusPreviousControl,
+            Some("PaletteProviderWarning"),
+        ),
+        KeyBinding::new("enter", menu::Confirm, Some("PaletteProviderWarning")),
+        KeyBinding::new("escape", menu::Cancel, Some("PaletteProviderWarning")),
         // The diagram at the caret (#176), as the reference's `MermaidDiagram` and `MermaidNode`
         // contexts: after the send keys and ⎋'s cancel, so they win on a diagram.
         KeyBinding::new(

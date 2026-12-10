@@ -269,16 +269,17 @@ impl Runtime {
                     options.environment_server,
                     (options.env)(crate::credentials::KEY_FILE_VAR),
                 );
+        let events = crate::instance_events::InstanceEvents::default();
         let providers = Providers::new(
             &instance,
             options.env,
             options.keys,
             options.home.as_deref(),
+            events.clone(),
         )
         .with_local_servers(
             options.local_model_servers == crate::options::LocalModelServers::Probe,
         );
-        let events = crate::instance_events::InstanceEvents::default();
         let terminals = crate::terminals::Terminals::new(options.pty_host, events.clone());
         let published = options
             .requests_to_app

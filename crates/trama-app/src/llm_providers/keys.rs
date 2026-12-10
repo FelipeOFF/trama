@@ -179,14 +179,17 @@ impl LlmProvidersPage {
             for provider in KEY_PROVIDERS {
                 keys.push(runtime.provider_key(&provider.credential()).await);
             }
-            keys
+            (keys, runtime.missing_custom_keys().await)
         });
         self.key_read = Some(cx.spawn(async move |this, cx| {
-            let Ok(keys) = read.await else { return };
+            let Ok((keys, missing_custom_keys)) = read.await else {
+                return;
+            };
             this.update(cx, |this, cx| {
                 for (row, key) in this.keys.iter_mut().zip(keys) {
                     row.key = Some(key);
                 }
+                this.missing_custom_keys = missing_custom_keys;
                 this.keys_loaded = true;
                 cx.notify();
             })

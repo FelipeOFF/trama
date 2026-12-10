@@ -32,7 +32,8 @@ use trama_llm::{
 use crate::auth::{
     CHATGPT_ISSUER_VAR, GITHUB_API_URL_VAR, GITHUB_URL_VAR, GROK_ISSUER_VAR, nonempty_var,
 };
-use crate::local_servers::{self, LocalServer};
+use crate::instance_events::{InstanceEvent, InstanceEvents};
+use crate::local_servers::{self, LocalServer, LocalServerState, LocalServerStatus};
 use crate::model::{DEFAULT_MODEL, DEFAULT_PROVIDER, ModelSpec};
 use crate::options::{EnvLookup, SharedKeys};
 use crate::{Instance, RuntimeError, Settings, SettingsError, credentials};
@@ -355,6 +356,32 @@ struct Section {
     prompt_cache: Option<PromptCacheSection>,
 }
 
+/// The effective URL includes the default when a preset omits its `base_url`.
+pub fn custom_endpoint(section: &Value) -> Option<&str> {
+    section
+        .get("base_url")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            section
+                .get("preset")
+                .and_then(Value::as_str)
+                .and_then(preset_from_setting)
+                .map(Preset::base_url)
+        })
+        .filter(|url| !url.is_empty())
+}
+
+fn instance_endpoint<'a>(id: &str, settings: &'a Settings) -> Option<&'a str> {
+    let (_, _, values) = settings
+        .files()
+        .find(|(scope, _, _)| *scope == crate::SettingsScope::Instance)?;
+    custom_endpoint(values.get(SECTION)?.get(id)?)
+}
+
+fn same_endpoint(left: &str, right: &str) -> bool {
+    left.trim_end_matches('/') == right.trim_end_matches('/')
+}
+
 /// How the `OpenRouter` orders the providers that can serve a request (#228).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -630,21 +657,41 @@ pub struct Providers {
     /// Whether it looks for the local model servers (#213).
     local_servers: bool,
     local_catalogs: Mutex<HashMap<&'static str, LocalCatalog>>,
+    events: InstanceEvents,
 }
 
 type LocalModels = Arc<[Model]>;
-type ProbeResult = Arc<tokio::sync::OnceCell<Option<LocalModels>>>;
+type ProbeResult = Arc<tokio::sync::OnceCell<LocalProbe>>;
+
+#[derive(Clone)]
+enum LocalProbe {
+    Responding(LocalModels),
+    NoResponse,
+}
+
+impl LocalProbe {
+    fn models(&self) -> Option<LocalModels> {
+        match self {
+            Self::Responding(models) if !models.is_empty() => Some(Arc::clone(models)),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Default)]
 struct LocalCatalog {
     port: u16,
     latest: ProbeResult,
-    previous: Option<LocalModels>,
+    previous: Option<LocalProbe>,
 }
 
 impl LocalCatalog {
     fn models(&self) -> Option<LocalModels> {
-        self.latest.get().unwrap_or(&self.previous).clone()
+        self.observed().and_then(LocalProbe::models)
+    }
+
+    fn observed(&self) -> Option<&LocalProbe> {
+        self.latest.get().or(self.previous.as_ref())
     }
 
     fn probe(&mut self, port: u16, refresh: bool) -> ProbeResult {
@@ -656,9 +703,9 @@ impl LocalCatalog {
         } else if self
             .latest
             .get()
-            .is_some_and(|result| refresh || result.is_none())
+            .is_some_and(|result| refresh || result.models().is_none())
         {
-            self.previous = self.models();
+            self.previous = self.observed().cloned();
             self.latest = Arc::default();
         }
         Arc::clone(&self.latest)
@@ -684,7 +731,13 @@ impl Providers {
     /// Os providers com as credenciais guardadas no diretório da instância, cifradas com a chave
     /// de `keys`, as variáveis de `env` na frente delas e as chaves que o CLI do `OpenCode` guarda
     /// em `home`.
-    pub fn new(instance: &Instance, env: EnvLookup, keys: SharedKeys, home: Option<&Path>) -> Self {
+    pub fn new(
+        instance: &Instance,
+        env: EnvLookup,
+        keys: SharedKeys,
+        home: Option<&Path>,
+        events: InstanceEvents,
+    ) -> Self {
         Self {
             credentials: Arc::new(credentials::for_instance(instance, &env, keys, home)),
             env,
@@ -692,6 +745,7 @@ impl Providers {
             catalog_hash: RandomState::new(),
             local_servers: true,
             local_catalogs: Mutex::default(),
+            events,
         }
     }
 
@@ -736,10 +790,16 @@ impl Providers {
             .entry(server.id)
             .or_default()
             .probe(port, refresh);
-        result
-            .get_or_init(|| server.probe(port, settings, self.credentials()))
-            .await
-            .is_some()
+        let observed = result
+            .get_or_init(|| async {
+                match server.probe(port, settings, self.credentials()).await {
+                    Some(models) => LocalProbe::Responding(models),
+                    None => LocalProbe::NoResponse,
+                }
+            })
+            .await;
+        self.events.send(InstanceEvent::LocalModelServersChanged);
+        observed.models().is_some()
     }
 
     fn local_endpoint(&self, id: &str, settings: &Settings) -> Option<(&'static LocalServer, u16)> {
@@ -766,6 +826,32 @@ impl Providers {
             .filter(|catalog| catalog.port == port)
             .and_then(LocalCatalog::models)?;
         Some((server, port, models))
+    }
+
+    pub fn local_server_states(&self, settings: &Settings) -> [LocalServerState; 2] {
+        let catalogs = self
+            .local_catalogs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        local_servers::SERVERS.each_ref().map(|server| {
+            let status = match self.local_endpoint(server.id, settings) {
+                None => LocalServerStatus::DiscoverySkipped,
+                Some((_, port)) => match catalogs
+                    .get(server.id)
+                    .filter(|catalog| catalog.port == port)
+                    .and_then(LocalCatalog::observed)
+                {
+                    Some(LocalProbe::Responding(_)) => LocalServerStatus::Responding,
+                    Some(LocalProbe::NoResponse) => LocalServerStatus::NoResponse,
+                    None => LocalServerStatus::NotProbed,
+                },
+            };
+            LocalServerState {
+                id: server.id,
+                name: server.preset.name(),
+                status,
+            }
+        })
     }
 
     /// O modelo padrão do primeiro provider da M3a com credencial (H17), pelo catálogo dele
@@ -947,17 +1033,24 @@ impl Providers {
         let preset = settings
             .get_at::<PresetName>(&[SECTION, id, "preset"])
             .ok()?;
+        let legacy_endpoint = instance_endpoint(id, settings).map(str::to_owned);
         let id = id.to_owned();
         let credentials = self.credentials();
         let env = Arc::clone(&self.env);
         let hash = self.catalog_hash.clone();
         tokio::task::spawn_blocking(move || {
-            let resolved = match (builtin, preset) {
-                (Some(builtin), _) => builtin.resolve(&credentials),
-                (None, Some(preset)) => {
-                    credentials.resolve_with(&ProviderId::Custom(id), &[preset.preset().env_var()])
-                }
-                (None, None) => credentials.resolve(&ProviderId::Custom(id)),
+            let resolved = if let Some(builtin) = builtin {
+                builtin.resolve(&credentials)
+            } else {
+                let endpoint = custom_endpoint(config.as_ref()?)?;
+                let variables: &[_] = preset
+                    .map(PresetName::preset)
+                    .or_else(|| Preset::from_url(endpoint))
+                    .map_or(&[], Preset::variables);
+                let allow_legacy = legacy_endpoint
+                    .as_deref()
+                    .is_none_or(|legacy| same_endpoint(endpoint, legacy));
+                credentials.resolve_custom(&id, endpoint, variables, allow_legacy)
             }
             .ok()?;
             let credential = resolved.map(|resolved| resolved.credential);
@@ -1026,7 +1119,7 @@ impl Providers {
             .unwrap_or_default();
         let provider = match builtin {
             Some(builtin) => self.builtin(builtin, section),
-            None => self.custom(id, &key, section)?,
+            None => self.custom(id, &key, section, instance_endpoint(id, settings))?,
         };
         Ok((provider, None))
     }
@@ -1145,7 +1238,14 @@ impl Providers {
         id: &str,
         key: &str,
         section: Section,
+        legacy_endpoint: Option<&str>,
     ) -> Result<Arc<dyn Provider>, RuntimeError> {
+        let endpoint = section
+            .base_url
+            .as_deref()
+            .or_else(|| section.preset.map(|preset| preset.preset().base_url()));
+        let allow_legacy = legacy_endpoint
+            .is_none_or(|legacy| endpoint.is_some_and(|url| same_endpoint(url, legacy)));
         let custom = match (section.preset, section.api, section.base_url) {
             (Some(preset), _, base_url) => with(
                 CustomProvider::from_preset(id, preset.preset()),
@@ -1162,7 +1262,7 @@ impl Providers {
                 .into());
             }
         };
-        let mut custom = custom.with_credentials(self.credentials());
+        let mut custom = custom.with_scoped_credentials(self.credentials(), allow_legacy);
         for (name, value) in &section.headers {
             custom = custom
                 .with_header(name, value)

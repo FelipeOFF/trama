@@ -207,7 +207,11 @@ impl OpenAi {
         path: &str,
         name: &str,
     ) -> Result<T, Failure> {
-        let bearer = self.service.credential.bearer().await?;
+        let bearer = self
+            .service
+            .credential
+            .bearer(&self.service.base_url)
+            .await?;
         let key = bearer.as_ref().map(|bearer| bearer.key.as_str());
         let mut http = self
             .service
@@ -224,7 +228,7 @@ impl OpenAi {
     /// Os modelos da listagem `/models`, com as capacidades da tabela fixa e do catálogo do
     /// `ChatGPT`, porque a listagem só traz o id. Um modelo fora dos dois fica sem raciocínio.
     async fn list_models(&self) -> Result<Vec<Model>, Failure> {
-        let api_key = self.service.credential.key().await?;
+        let api_key = self.service.credential.key(&self.service.base_url).await?;
         let http =
             self.service
                 .bearer_request(reqwest::Method::GET, "/models", None, api_key.as_deref());
@@ -333,7 +337,11 @@ impl Provider for OpenAi {
                 let body = body.clone();
                 let websocket = websocket.clone();
                 async move {
-                    let bearer = provider.service.credential.bearer().await?;
+                    let bearer = provider
+                        .service
+                        .credential
+                        .bearer(&provider.service.base_url)
+                        .await?;
                     // O WebSocket só existe na OpenAI e no ChatGPT, que sempre têm chave.
                     if let (Some((websocket, thread, message)), Some(bearer)) = (websocket, &bearer)
                     {

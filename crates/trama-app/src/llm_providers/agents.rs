@@ -12,7 +12,10 @@
 use gpui::{ClickEvent, Context, Entity, px};
 use serde_json::{Map, Value};
 use trama_core::ThreadId;
-use trama_runtime::{AdapterState, AgentState, LoginState, TerminalSize, edit_settings_file};
+use trama_runtime::{
+    AdapterState, AgentState, KNOWN_AGENTS, LocalServerState, LocalServerStatus, LoginState,
+    TerminalSize, edit_settings_file,
+};
 use ui::{Switch, ToggleState, prelude::*};
 
 use super::{LlmProvidersPage, muted, section_header};
@@ -28,6 +31,22 @@ pub const CLAUDE_AGENT_DESCRIPTION: &str = "Use your Claude subscription directl
 pub const SIGN_IN: &str = "Sign In";
 pub const CANCEL_SIGN_IN: &str = "Cancel";
 pub const CLOSE_SIGN_IN: &str = "Close";
+
+fn render_local_server(state: &LocalServerState) -> impl IntoElement {
+    let (status, label) = match state.status {
+        LocalServerStatus::NotProbed => ("not-probed", "Waiting for first probe"),
+        LocalServerStatus::Responding => ("responding", "Responding"),
+        LocalServerStatus::NoResponse => ("no-response", "No response"),
+        LocalServerStatus::DiscoverySkipped => ("skipped", "Automatic discovery skipped"),
+    };
+    let id = state.id;
+    v_flex()
+        .py_3()
+        .gap_0p5()
+        .debug_selector(move || format!("agent-local-{status}-{id}"))
+        .child(Label::new(state.name))
+        .child(muted(label))
+}
 
 /// The title over the sign-in's terminal, as the reference's.
 pub fn signing_in(agent: &str, method: &str) -> String {
@@ -97,7 +116,12 @@ pub fn integration_description(name: &str) -> String {
 pub fn status(state: &AgentState) -> String {
     let name = &state.name;
     if !state.enabled {
-        return INTEGRATION_OFF.to_owned();
+        return if state.adapter == AdapterState::Declared {
+            "Integration is off."
+        } else {
+            INTEGRATION_OFF
+        }
+        .to_owned();
     }
     match (&state.adapter, &state.login) {
         (AdapterState::Installing, _) => {
@@ -147,6 +171,10 @@ impl LlmProvidersPage {
             Ok(states) => self.agents = states,
             Err(error) => tracing::warn!(%error, "the agents' states could not be read"),
         }
+        match self.host.runtime().local_server_states() {
+            Ok(states) => self.local_servers = states.to_vec(),
+            Err(error) => tracing::warn!(%error, "the local servers' states could not be read"),
+        }
         cx.notify();
     }
 
@@ -161,7 +189,7 @@ impl LlmProvidersPage {
         self.agent_error = None;
         self.host.runtime().notify_providers_changed();
         self.reload_agents(cx);
-        if on {
+        if on && KNOWN_AGENTS.iter().any(|agent| agent.id == id) {
             self.refresh_agent(id, cx);
         }
     }
@@ -276,9 +304,11 @@ impl LlmProvidersPage {
             .debug_selector(|| "llm-providers-section-agents".to_owned())
             .child(section_header(AGENT_CONNECTIONS))
             .children(self.agents.iter().map(|state| self.render_agent(state, cx)))
+            .children(self.local_servers.iter().map(render_local_server))
     }
 
     fn render_agent(&self, state: &AgentState, cx: &Context<Self>) -> impl IntoElement {
+        let declared = state.adapter == AdapterState::Declared;
         let id: SharedString = state.id.clone().into();
         let on = state.enabled;
         let checking = matches!(state.login, LoginState::Checking)
@@ -310,7 +340,11 @@ impl LlmProvidersPage {
                         v_flex()
                             .gap_0p5()
                             .child(Label::new(integration_title(&state.name)))
-                            .child(muted(integration_description(&state.name))),
+                            .child(muted(if declared {
+                                "Allow Trama to run the command defined in Settings.".to_owned()
+                            } else {
+                                integration_description(&state.name)
+                            })),
                     )
                     .child(
                         div()
@@ -347,7 +381,9 @@ impl LlmProvidersPage {
                     })
                     .child(muted(status(state))),
             )
-            .child(self.render_account(state, checking, refresh_id, cx))
+            .when(!declared, |this| {
+                this.child(self.render_account(state, checking, refresh_id, cx))
+            })
             .when_some(error, |this, error| {
                 this.child(Label::new(error).size(LabelSize::Small).color(Color::Error))
             })

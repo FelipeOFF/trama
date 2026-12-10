@@ -118,7 +118,7 @@ impl ChatCompletions {
 
     /// Lê a resposta JSON de um GET, com a classificação de falhas da `OpenAI`.
     pub(crate) async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, Failure> {
-        let api_key = self.service.credential.key().await?;
+        let api_key = self.service.credential.key(&self.service.base_url).await?;
         let http =
             self.service
                 .bearer_request(reqwest::Method::GET, path, None, api_key.as_deref());
@@ -140,7 +140,11 @@ impl ChatCompletions {
             let provider = provider.clone();
             let body = body.clone();
             async move {
-                let api_key = provider.service.credential.key().await?;
+                let api_key = provider
+                    .service
+                    .credential
+                    .key(&provider.service.base_url)
+                    .await?;
                 let http = provider
                     .service
                     .bearer_request(

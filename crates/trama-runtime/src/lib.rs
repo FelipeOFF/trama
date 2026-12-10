@@ -285,6 +285,7 @@ pub use isolation::{
 };
 pub use known_agents::{AdapterState, AgentState, KNOWN_AGENTS, KnownAgent, LoginState};
 pub use land::{BUILTIN_LAND_SKILL, CREATE_MERGE_SKILL_PROMPT, LandFork, MergeSkill};
+pub use local_servers::{LocalServerState, LocalServerStatus};
 pub use login_shell::{DEFAULT_LOGIN_SHELL_TIMEOUT, login_shell_timeout};
 pub use machine_sampler::{
     FileSampler, MACHINE_SAMPLE_FILE_VAR, MachineSample, MachineSampler, SystemSampler,

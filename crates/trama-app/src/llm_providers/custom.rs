@@ -11,10 +11,8 @@
 use editor::Editor;
 use gpui::{ClickEvent, Context, Entity, Window};
 use serde_json::{Map, Value};
-use trama_runtime::auth::ProviderId;
 use trama_runtime::{
-    CustomPreset, KNOWN_AGENTS, edit_settings_file, preset_from_setting, preset_provider_id,
-    preset_setting,
+    CustomPreset, KNOWN_AGENTS, preset_from_setting, preset_provider_id, preset_setting,
 };
 use ui::{ContextMenu, DropdownMenu, prelude::*};
 
@@ -37,7 +35,8 @@ pub const DUPLICATE_URL: &str = "A custom provider with this API URL already exi
 pub const CREDENTIAL_HEADER: &str = "Use the API Key field to save credentials.";
 pub const API_KEY: &str = "API Key";
 pub const API_KEY_DESCRIPTION: &str = "Stored in the Trama's encrypted credentials.";
-pub const KEEP_KEY: &str = "Leave blank to keep the current API key";
+pub const KEEP_KEY: &str = "Leave blank to keep the key for the same URL";
+const CUSTOM_KEY_REQUIRED: &str = "Enter an API key for this URL.";
 pub const API_MODE: &str = "API Mode";
 pub const CUSTOM_HEADERS: &str = "Custom Headers";
 pub const HEADER_NAME: &str = "Header Name";
@@ -341,41 +340,6 @@ fn valid_id(id: &str) -> bool {
         && !KNOWN_AGENTS.iter().any(|agent| agent.id == id)
 }
 
-/// Writes or removes `providers.<id>` in the instance's settings file.
-fn write_provider(
-    file: &std::path::Path,
-    id: &str,
-    section: Option<&Map<String, Value>>,
-) -> Result<(), String> {
-    edit_settings_file(file, |root| {
-        let providers = root
-            .entry("providers")
-            .or_insert_with(|| Value::Object(Map::new()));
-        if !providers.is_object() {
-            *providers = Value::Object(Map::new());
-        }
-        if let Value::Object(providers) = providers {
-            match section {
-                Some(section) => {
-                    let mut values = providers
-                        .remove(id)
-                        .and_then(|value| value.as_object().cloned())
-                        .unwrap_or_default();
-                    for field in ["preset", "api", "base_url", "headers"] {
-                        values.remove(field);
-                    }
-                    values.extend(section.clone());
-                    providers.insert(id.to_owned(), Value::Object(values));
-                }
-                None => {
-                    providers.remove(id);
-                }
-            }
-        }
-    })
-    .map(drop)
-}
-
 impl LlmProvidersPage {
     pub(super) fn reload_custom(&mut self) {
         self.custom = custom_entries(&self.host.runtime().instance().settings());
@@ -467,43 +431,22 @@ impl LlmProvidersPage {
             cx.notify();
             return;
         }
-        let file = self.host.runtime().instance().settings();
-        if let Err(error) = write_provider(&file, &draft.id, Some(&draft.section())) {
-            form.error = Some(error.into());
-            cx.notify();
-            return;
-        }
         form.saving = true;
         form.error = None;
         cx.notify();
         let runtime = self.host.runtime().clone();
-        let (id, key) = (draft.id, draft.key);
-        let stored = self.host.spawn(async move {
-            if !key.is_empty() {
-                runtime
-                    .set_provider_key(&ProviderId::Custom(id), &key)
-                    .await?;
-            }
-            runtime.notify_providers_changed();
-            Ok::<_, trama_runtime::RuntimeError>(())
-        });
+        let section = draft.section();
+        let key = (!draft.key.is_empty()).then_some(draft.key);
+        let stored = self
+            .host
+            .spawn(async move { runtime.save_custom_provider(draft.id, section, key).await });
         cx.spawn(async move |this, cx| {
             let result = stored.await;
             this.update(cx, |this, cx| {
                 match result {
                     Ok(Ok(())) => this.form = None,
-                    Ok(Err(error)) => {
-                        if let Some(form) = &mut this.form {
-                            form.saving = false;
-                            form.error = Some(error.to_string().into());
-                        }
-                    }
-                    Err(error) => {
-                        if let Some(form) = &mut this.form {
-                            form.saving = false;
-                            form.error = Some(error.to_string().into());
-                        }
-                    }
+                    Ok(Err(error)) => this.custom_save_error(error),
+                    Err(error) => this.custom_save_error(error.to_string()),
                 }
                 this.reload_custom();
                 cx.notify();
@@ -513,27 +456,24 @@ impl LlmProvidersPage {
         .detach();
     }
 
+    fn custom_save_error(&mut self, error: String) {
+        if let Some(form) = &mut self.form {
+            form.saving = false;
+            form.error = Some(error.into());
+        }
+    }
+
     /// Removes the provider `id` and its key ("Remove Provider").
     pub fn remove_custom(&mut self, id: &str, cx: &mut Context<Self>) {
         if !self.custom_removals.insert(id.to_owned()) {
             return;
         }
-        let file = self.host.runtime().instance().settings();
         let id = id.to_owned();
-        let removed = self.host.spawn({
-            let id = id.clone();
-            let runtime = self.host.runtime().clone();
-            async move {
-                runtime
-                    .logins()
-                    .remove(&ProviderId::Custom(id.clone()))
-                    .await
-                    .map_err(|error| error.to_string())?;
-                let saved = write_provider(&file, &id, None);
-                runtime.notify_providers_changed();
-                saved
-            }
-        });
+        let runtime = self.host.runtime().clone();
+        let removing = id.clone();
+        let removed = self
+            .host
+            .spawn(async move { runtime.remove_custom_provider(removing).await });
         cx.spawn(async move |this, cx| {
             let result = removed
                 .await
@@ -687,6 +627,17 @@ impl LlmProvidersPage {
                         }),
                     )),
             )
+            .when(self.missing_custom_keys.contains(&entry.id), |this| {
+                this.child(
+                    div()
+                        .debug_selector(move || format!("custom-provider-key-required-{id}"))
+                        .child(
+                            Label::new(CUSTOM_KEY_REQUIRED)
+                                .size(LabelSize::Small)
+                                .color(Color::Error),
+                        ),
+                )
+            })
             .child(self.render_preferences(&entry.id, &entry.id, cx))
     }
 

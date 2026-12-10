@@ -219,6 +219,12 @@ impl AgentStates {
 }
 
 impl Runtime {
+    /// The latest completed probes of the local servers in the instance's settings.
+    pub fn local_server_states(&self) -> Result<[crate::LocalServerState; 2], RuntimeError> {
+        let settings = self.inner.live_settings(None)?;
+        Ok(self.inner.providers.local_server_states(&settings))
+    }
+
     /// The state of every agent (#212): the known ones, in the selector's order, then the
     /// declared ones, each with its switch from the instance's settings and its adapter and login
     /// as the runtime last saw them. [`InstanceEvent::AgentsChanged`] tells when they change.

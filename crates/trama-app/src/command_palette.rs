@@ -26,10 +26,11 @@ use ui::prelude::*;
 use crate::host::Host;
 use crate::style::{self, color};
 use crate::{
-    AddProject, ArchiveThread, NewEmptyThread, NewThread, OpenInteractiveShell, OpenKeymap,
-    OpenProject, OpenSettings, Quit, ResetForkIntroduction, SearchAllPaletteItems,
-    SearchPaletteCommands, SearchPaletteFiles, SearchPaletteThreads, SendMessageToFork,
-    ToggleHighlightsPanel, ToggleInbox, TogglePaletteAskMode, ToggleRightSidebar, ToggleSidebar,
+    AddProject, ArchiveThread, FocusNextControl, FocusPreviousControl, NewEmptyThread, NewThread,
+    OpenInteractiveShell, OpenKeymap, OpenProject, OpenSettings, Quit, ResetForkIntroduction,
+    SearchAllPaletteItems, SearchPaletteCommands, SearchPaletteFiles, SearchPaletteThreads,
+    SendMessageToFork, ToggleHighlightsPanel, ToggleInbox, TogglePaletteAskMode,
+    ToggleRightSidebar, ToggleSidebar,
 };
 
 pub use rows::{Row, Sources, day_label, rows};
@@ -289,6 +290,7 @@ pub struct CommandPalette {
     now: jiff::Zoned,
     search: Option<Task<()>>,
     asking: Option<(String, Task<()>)>,
+    provider_warning_focus: FocusHandle,
     _query: Subscription,
 }
 
@@ -346,6 +348,7 @@ impl CommandPalette {
             now,
             search: None,
             asking: None,
+            provider_warning_focus: cx.focus_handle(),
             _query: query,
         };
         this.refresh(cx);
@@ -621,7 +624,15 @@ impl CommandPalette {
             .px_2()
             .py_1p5()
             .gap_2()
-            .child(div().flex_1().min_w_0().child(self.editor.clone()))
+            .child(div().flex_1().min_w_0().child(self.editor.clone()).when(
+                self.missing_model(),
+                |this| {
+                    this.key_context("PaletteMissingModel")
+                        .on_action(cx.listener(|this, _: &FocusNextControl, window, cx| {
+                            window.focus(&this.provider_warning_focus, cx);
+                        }))
+                },
+            ))
             .child(
                 h_flex()
                     .id("command-palette-ask")
@@ -685,8 +696,6 @@ impl CommandPalette {
             Ask::Failed(reason) => (reason.clone(), Color::Error),
         };
         let answered = matches!(ask, Ask::Answered(_) | Ask::Failed(_));
-        // "No model is available. Go to the settings…" leads to Settings › LLM Providers (#228).
-        let no_model = matches!(ask, Ask::Failed(reason) if reason.contains(NO_MODEL_AVAILABLE));
         Some(
             v_flex()
                 .px_3()
@@ -698,11 +707,25 @@ impl CommandPalette {
                         .child(
                             div()
                                 .id("command-palette-answer-text")
-                                .when(no_model, |this| {
+                                .when(self.missing_model(), |this| {
                                     this.cursor_pointer()
+                                        .key_context("PaletteProviderWarning")
+                                        .track_focus(&self.provider_warning_focus)
+                                        .tab_stop(true)
+                                        .role(gpui::Role::Button)
+                                        .aria_label(NO_MODEL_AVAILABLE)
+                                        .focus(|style| style.bg(color(style::ROW_SELECTED)))
                                         .debug_selector(|| {
                                             "command-palette-open-llm-providers".to_owned()
                                         })
+                                        .on_action(cx.listener(|_, _: &menu::Confirm, _, cx| {
+                                            cx.emit(PaletteEvent::Run(Box::new(OpenSettings)));
+                                        }))
+                                        .on_action(cx.listener(
+                                            |this, _: &FocusPreviousControl, window, cx| {
+                                                window.focus(&this.editor.focus_handle(cx), cx);
+                                            },
+                                        ))
                                         .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
                                             cx.emit(PaletteEvent::Run(Box::new(OpenSettings)));
                                         }))
@@ -728,6 +751,10 @@ impl CommandPalette {
                 })
                 .into_any_element(),
         )
+    }
+
+    fn missing_model(&self) -> bool {
+        matches!(self.ask.as_ref(), Some(Ask::Failed(reason)) if reason.contains(NO_MODEL_AVAILABLE))
     }
 
     fn render_row(&self, index: usize, cx: &Context<Self>) -> AnyElement {

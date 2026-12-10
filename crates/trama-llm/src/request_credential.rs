@@ -17,12 +17,12 @@ pub enum RequestCredential {
     /// A chave resolvida nas credenciais a cada request: a variável de ambiente do provider,
     /// senão a guardada. Sem nenhuma, o request falha como `Authentication`.
     Credentials(Arc<Credentials>, ProviderId),
-    /// A chave resolvida nas credenciais a cada request, lendo `variables` no lugar das variáveis
-    /// do provider. Sem nenhuma, o request vai sem chave.
-    Optional {
+    /// A chave de um provider custom, quando ela é válida para o endereço do request.
+    Custom {
         credentials: Arc<Credentials>,
-        provider: ProviderId,
+        id: String,
         variables: &'static [&'static str],
+        allow_legacy: bool,
     },
     /// O access token de um login por assinatura, renovado no emissor quando está para expirar.
     Subscription(Arc<Subscription>),
@@ -38,24 +38,30 @@ pub struct Bearer {
 
 impl RequestCredential {
     /// A chave do request, ou `None` quando ele vai sem.
-    pub(crate) async fn key(&self) -> Result<Option<String>, Failure> {
-        Ok(self.bearer().await?.map(|bearer| bearer.key))
+    pub(crate) async fn key(&self, endpoint: &str) -> Result<Option<String>, Failure> {
+        Ok(self.bearer(endpoint).await?.map(|bearer| bearer.key))
     }
 
     /// A chave do request com os headers dela, ou `None` quando ele vai sem.
-    pub(crate) async fn bearer(&self) -> Result<Option<Bearer>, Failure> {
+    pub(crate) async fn bearer(&self, endpoint: &str) -> Result<Option<Bearer>, Failure> {
         let key = match self {
             Self::Key(key) => Some(key.clone()),
             Self::Credentials(credentials, provider) => {
                 Some(credentials::api_key(credentials.clone(), provider.clone()).await?)
             }
-            Self::Optional {
+            Self::Custom {
                 credentials,
-                provider,
+                id,
                 variables,
+                allow_legacy,
             } => {
-                credentials::optional_api_key(credentials.clone(), provider.clone(), variables)
-                    .await?
+                let credentials = credentials.clone();
+                let (id, endpoint, variables, allow_legacy) =
+                    (id.clone(), endpoint.to_owned(), *variables, *allow_legacy);
+                credentials::request_api_key(ProviderId::Custom(id.clone()), move |_| {
+                    credentials.resolve_custom(&id, &endpoint, variables, allow_legacy)
+                })
+                .await?
             }
             Self::Subscription(subscription) => {
                 return subscription.bearer().await.map(Some);

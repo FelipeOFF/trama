@@ -2,9 +2,8 @@
 //! `llm_providers_settings_page`.
 //!
 //! Its sections, from the top, as the reference's: a subsection per built-in provider, with its
-//! API key ([`keys`]), its "Additional Models" and its "Models Shown in Picker" ([`models`]),
-//! then the other sources of the model selector, as the subscriptions and the local servers,
-//! with their "Models Shown in Picker".
+//! API key ([`keys`]) and its "Models Shown in Picker" ([`models`]). `OpenRouter` also has
+//! "Additional Models". Subscriptions and local servers have "Models Shown in Picker".
 //!
 //! The keys go to the instance's encrypted credentials through the runtime; everything else the
 //! page changes goes to the instance's settings file, so the agent can read and change it too.
@@ -22,7 +21,7 @@ use std::sync::Arc;
 
 use gpui::{Context, Entity, Task, Window, px};
 use tokio::sync::broadcast::error::RecvError;
-use trama_runtime::{AgentState, InstanceEvent, ModelCatalog};
+use trama_runtime::{AgentState, InstanceEvent, LocalServerState, ModelCatalog};
 use ui::{ContextMenu, Divider, prelude::*};
 
 use crate::Host;
@@ -44,15 +43,17 @@ pub struct LlmProvidersPage {
     catalog: Option<ModelCatalog>,
     catalog_read: Option<Task<()>>,
     picker: ModelPickerSettings,
-    additional: Vec<AdditionalField>,
+    additional: AdditionalField,
     /// The providers whose "Models Shown in Picker" is open.
     expanded: HashSet<String>,
     /// Why the last change of the settings file failed.
     settings_error: Option<SharedString>,
     custom: Vec<custom::CustomEntry>,
+    missing_custom_keys: Vec<String>,
     custom_removals: HashSet<String>,
     /// The agents of Agent Connections, as the runtime last told them.
     agents: Vec<AgentState>,
+    local_servers: Vec<LocalServerState>,
     /// The agent whose switch or sign-in failed, and why.
     agent_error: Option<(String, SharedString)>,
     /// The sign-in of an agent while its terminal runs (L194).
@@ -75,10 +76,7 @@ impl LlmProvidersPage {
             .into_iter()
             .map(|provider| KeyRow::new(provider, window, cx))
             .collect();
-        let additional = KEY_PROVIDERS
-            .into_iter()
-            .map(|provider| AdditionalField::new(provider.catalog_id(), window, cx))
-            .collect();
+        let additional = AdditionalField::new(window, cx);
         let events = Self::follow_instance(&host, cx);
         let picker = ModelPickerSettings::load(&host.runtime().instance().settings());
         let menus = Self::custom_menus(window, cx);
@@ -96,8 +94,10 @@ impl LlmProvidersPage {
             expanded: HashSet::new(),
             settings_error: None,
             custom,
+            missing_custom_keys: Vec::new(),
             custom_removals: HashSet::new(),
             agents: Vec::new(),
+            local_servers: Vec::new(),
             agent_error: None,
             sign_in: None,
             sign_in_start: None,
@@ -121,7 +121,9 @@ impl LlmProvidersPage {
                 let mut terminal = None;
                 let (providers, agents) = match events.recv().await {
                     Ok(InstanceEvent::ProvidersChanged) => (true, false),
-                    Ok(InstanceEvent::AgentsChanged) => (false, true),
+                    Ok(InstanceEvent::AgentsChanged | InstanceEvent::LocalModelServersChanged) => {
+                        (false, true)
+                    }
                     Ok(InstanceEvent::TerminalsChanged { thread }) => {
                         terminal = Some(thread);
                         (false, false)
@@ -140,7 +142,7 @@ impl LlmProvidersPage {
                         this.reload_custom();
                         this.reload(cx);
                     }
-                    if agents {
+                    if agents || providers {
                         this.reload_agents(cx);
                     }
                 });
@@ -235,9 +237,9 @@ impl LlmProvidersPage {
             .when(id == "openrouter", |this| {
                 this.child(Divider::horizontal())
                     .child(div().py_3().child(self.render_openrouter_fields(cx)))
+                    .child(Divider::horizontal())
+                    .child(div().py_3().child(self.render_additional(cx)))
             })
-            .child(Divider::horizontal())
-            .child(div().py_3().child(self.render_additional(source_id, cx)))
             .when(self.has_source(source_id), |this| {
                 this.child(Divider::horizontal()).child(
                     div()

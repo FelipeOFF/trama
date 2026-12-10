@@ -136,7 +136,7 @@ impl Gemini {
 impl Gemini {
     /// Todos os modelos da listagem, página por página.
     async fn list_models(&self) -> Result<Vec<Model>, Failure> {
-        let api_key = self.service.credential.key().await?;
+        let api_key = self.service.credential.key(&self.service.base_url).await?;
         let mut models = Vec::new();
         let mut token: Option<String> = None;
         loop {
@@ -200,7 +200,11 @@ impl Provider for Gemini {
             let model = model.clone();
             let body = body.clone();
             async move {
-                let api_key = provider.service.credential.key().await?;
+                let api_key = provider
+                    .service
+                    .credential
+                    .key(&provider.service.base_url)
+                    .await?;
                 let http = provider.stream_request(&model, thread, api_key.as_deref());
                 open(http?.body(body)).await
             }
