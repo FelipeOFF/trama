@@ -542,15 +542,17 @@ fn soft_and_automatic_compaction_are_modes_of_the_open_thread(cx: &mut gpui::Tes
 #[gpui::test]
 fn a_source_that_failed_tells_why_and_retry_checks_the_agent_again(cx: &mut gpui::TestAppContext) {
     let env = Env::new();
+    let directory = env.project().join(".trama");
+    std::fs::create_dir(&directory).unwrap();
     std::fs::write(
-        env.runtime().instance().settings(),
+        directory.join("settings.json"),
         json!({"agents": {"claude-agent": {"enabled": true}}}).to_string(),
     )
     .unwrap();
     env.server.reply(answer("Done."));
     let thread = env.answered("Check the build");
     let (window, cx) = env.open(cx);
-    open_thread(&window, thread, cx);
+    let view = open_thread(&window, thread, cx);
     until(cx, |cx| {
         shows(cx, "model-selector-claude-opus-5-5".to_owned())
     });
@@ -569,13 +571,20 @@ fn a_source_that_failed_tells_why_and_retry_checks_the_agent_again(cx: &mut gpui
     until(cx, |cx| {
         shows(cx, "model-source-failure-claude-agent".to_owned())
     });
-    click(cx, "model-source-retry-claude-agent");
+    let loads = |cx: &VisualTestContext| {
+        view.read_with(cx, |view, cx| view.store().read(cx).catalog_loads())
+    };
+    let before = loads(cx);
+    let retry = bounds(cx, "model-source-retry-claude-agent".to_owned()).center();
+    cx.simulate_click(retry, Modifiers::none());
+    cx.simulate_click(retry, Modifiers::none());
+    assert!(shows(cx, "model-source-retrying-claude-agent".to_owned()));
 
     // Only "Retry" checks the agent: the test runs no detection.
     until(cx, |_| {
         matches!(claude(&env).login, trama_runtime::LoginState::Failed { .. })
     });
     until(cx, |cx| {
-        shows(cx, "model-source-failure-claude-agent".to_owned())
+        loads(cx) > before && shows(cx, "model-source-retry-claude-agent".to_owned())
     });
 }

@@ -329,6 +329,8 @@ struct Catalog {
     read: Option<ModelCatalog>,
     loads: u64,
     loading: Option<Task<()>>,
+    retry: Option<String>,
+    dirty: bool,
 }
 
 /// The config options of the external agent of the next turn (#183), and the agent they are of.
@@ -850,40 +852,55 @@ impl ThreadStore {
         cx.spawn(async move |this, cx| {
             let _guard = guard;
             probe.await.ok();
-            this.update(cx, Self::load_catalog).ok();
+            this.update(cx, |this, cx| this.load_catalog(cx)).ok();
         })
     }
 
     /// "Retry" of a source whose models failed to load: an external agent is checked again, as
     /// the detection of the opening does, then the catalog is read again.
-    pub fn retry_source(&mut self, source: &str, agent: bool, cx: &mut Context<Self>) {
-        if !agent {
-            self.load_catalog(cx);
+    pub fn retry_source(&mut self, source: &str, cx: &Context<Self>) {
+        if self.catalog.retry.is_some() {
             return;
         }
-        let runtime = self.host.runtime().clone();
-        let id = source.to_owned();
-        let checked = self
-            .host
-            .spawn(async move { runtime.refresh_agent(&id).await });
-        cx.spawn(async move |this, cx| {
-            checked.await.ok();
-            this.update(cx, Self::load_catalog).ok();
-        })
-        .detach();
+        self.catalog.retry = Some(source.to_owned());
+        if self.catalog.loading.is_none() {
+            self.read_catalog(cx);
+        }
+    }
+
+    pub fn retrying_source(&self) -> Option<&str> {
+        self.catalog.retry.as_deref()
     }
 
     /// Reads the catalog of the model selector again: the providers' models and the agents'.
-    pub fn load_catalog(&mut self, cx: &mut Context<Self>) {
+    pub fn load_catalog(&mut self, cx: &Context<Self>) {
         self.load_default_model(cx);
+        if self.catalog.loading.is_some() {
+            self.catalog.dirty = true;
+        } else {
+            self.read_catalog(cx);
+        }
+    }
+
+    fn read_catalog(&mut self, cx: &Context<Self>) {
         let runtime = self.host.runtime().clone();
         let thread = self.thread;
-        let read = self
-            .host
-            .spawn(async move { runtime.model_catalog(thread).await });
+        let retry = self.catalog.retry.clone();
+        let retried = retry.is_some();
+        let read = self.host.spawn(async move {
+            match retry {
+                Some(source) => runtime.retry_model_catalog(thread, &source).await,
+                None => runtime.model_catalog(thread).await,
+            }
+        });
         self.catalog.loading = Some(cx.spawn(async move |this, cx| {
             let read = flatten(read.await);
             this.update(cx, |this, cx| {
+                this.catalog.loading = None;
+                if retried {
+                    this.catalog.retry = None;
+                    this.load_default_model(cx);
+                }
                 match read {
                     Ok(catalog) => this.catalog.read = Some(catalog),
                     Err(error) => {
@@ -892,6 +909,9 @@ impl ThreadStore {
                     }
                 }
                 this.catalog.loads += 1;
+                if std::mem::take(&mut this.catalog.dirty) || this.catalog.retry.is_some() {
+                    this.read_catalog(cx);
+                }
                 cx.notify();
             })
             .ok();

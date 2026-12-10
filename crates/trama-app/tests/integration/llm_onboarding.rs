@@ -75,8 +75,37 @@ fn the_app_opens_on_the_onboarding_the_first_time(cx: &TestAppContext) {
 }
 
 #[gpui::test]
+fn only_one_window_of_the_instance_shows_the_onboarding(cx: &TestAppContext) {
+    let env = Env::new();
+    cx.executor().allow_parking();
+    let (first, second) = cx.update(|cx| {
+        trama_app::init(cx).unwrap();
+        let account = Arc::new(LocalAccount::named(PERSON));
+        let first = trama_app::open_window(Arc::clone(&env.host), account.clone(), cx).unwrap();
+        let second = trama_app::open_window(Arc::clone(&env.host), account, cx).unwrap();
+        (first, second)
+    });
+
+    assert!(
+        first
+            .read_with(cx, |window, _| window.onboarding_open())
+            .unwrap()
+    );
+    assert!(
+        !second
+            .read_with(cx, |window, _| window.onboarding_open())
+            .unwrap()
+    );
+}
+
+#[gpui::test]
 fn set_up_later_closes_the_onboarding_for_good_without_a_model(cx: &mut TestAppContext) {
     let env = Env::new();
+    fs::write(
+        env.settings_file(),
+        r#"{"model":"anthropic/claude-opus-5-5"}"#,
+    )
+    .unwrap();
     let (window, cx) = opened(&env, cx);
 
     until(cx, |cx| shows(cx, "llm-onboarding".to_owned()));
@@ -92,7 +121,7 @@ fn set_up_later_closes_the_onboarding_for_good_without_a_model(cx: &mut TestAppC
     assert!(!shows(cx, "llm-onboarding".to_owned()));
     let kept = settings(&env);
     assert_eq!(kept["onboarding"]["llm_provider_completed"], json!(true));
-    assert_eq!(kept.get("model"), None, "the default model stays as it was");
+    assert_eq!(kept["model"], json!("anthropic/claude-opus-5-5"));
     window.update_in(cx, |window, w, cx| {
         window.show_onboarding_on_first_open(w, cx);
     });
@@ -101,6 +130,45 @@ fn set_up_later_closes_the_onboarding_for_good_without_a_model(cx: &mut TestAppC
         !onboarding_open(&window, cx),
         "it does not come back by itself"
     );
+}
+
+#[gpui::test]
+fn the_onboarding_can_retry_when_saving_settings_fails(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let (window, cx) = opened(&env, cx);
+    fs::write(env.settings_file(), "{").unwrap();
+
+    click(cx, "llm-onboarding-choice-later");
+    assert!(onboarding_open(&window, cx));
+
+    fs::write(
+        env.settings_file(),
+        r#"{"model":"anthropic/claude-opus-5-5"}"#,
+    )
+    .unwrap();
+    click(cx, "llm-onboarding-finish");
+    until(cx, |cx| !onboarding_open(&window, cx));
+    let kept = settings(&env);
+    assert_eq!(kept["model"], json!("anthropic/claude-opus-5-5"));
+    assert_eq!(kept["onboarding"]["llm_provider_completed"], json!(true));
+}
+
+#[gpui::test]
+fn window_shortcuts_do_not_take_focus_from_the_onboarding(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let (window, cx) = opened(&env, cx);
+    until(cx, |cx| shows(cx, "llm-onboarding".to_owned()));
+
+    let modifier = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    cx.simulate_keystrokes(&format!("{modifier}-k tab tab enter"));
+    cx.run_until_parked();
+
+    assert!(!onboarding_open(&window, cx));
+    assert!(window.read_with(cx, |window, _| window.command_palette().is_none()));
 }
 
 /// A JWT whose claims the login reads, without a real signature.
@@ -191,7 +259,16 @@ fn the_chatgpt_signed_in_from_the_onboarding_is_the_model_of_the_first_thread(
         authorize = cx.opened_url();
         authorize.is_some()
     });
-    assert!(shows(cx, "llm-onboarding-cancel-chatgpt".to_owned()));
+    until(cx, |cx| {
+        shows(cx, "llm-onboarding-cancel-chatgpt".to_owned())
+    });
+    trama_runtime::edit_settings_file(&env.settings_file(), |values| {
+        values.insert(
+            "composer".to_owned(),
+            json!({"paste_attachment_chars": 123}),
+        );
+    })
+    .unwrap();
     let page = env.tokio.block_on(redirect(&authorize.unwrap(), "code-1"));
     assert!(page.starts_with("HTTP/1.1 200"), "{page}");
 
@@ -199,19 +276,39 @@ fn the_chatgpt_signed_in_from_the_onboarding_is_the_model_of_the_first_thread(
     let kept = settings(&env);
     assert_eq!(kept["model"], json!("chatgpt/gpt-6-luna"));
     assert_eq!(kept["onboarding"]["llm_provider_completed"], json!(true));
+    assert_eq!(kept["composer"]["paste_attachment_chars"], json!(123));
+    assert_eq!(kept["providers"]["chatgpt"]["issuer"], issuer.base_url());
     window.update(cx, |window, cx| {
         window
             .sidebar()
             .update(cx, trama_app::Sidebar::new_thread_without_project);
     });
     until(cx, |cx| {
+        window.read_with(cx, |window, _| window.thread_view().is_some())
+    });
+    let thread = window.read_with(cx, |window, cx| {
+        window
+            .thread_view()
+            .unwrap()
+            .read(cx)
+            .store()
+            .read(cx)
+            .thread()
+    });
+    let default = env
+        .tokio
+        .block_on(env.runtime().thread_default_model(thread))
+        .unwrap();
+    assert!(default.follows());
+    assert_eq!(default.model.unwrap().to_string(), "chatgpt/gpt-6-luna");
+    until(cx, |cx| {
         window.read_with(cx, |window, cx| {
             window.thread_view().is_some_and(|view| {
-                view.read(cx)
-                    .store()
-                    .read(cx)
-                    .next_model()
-                    .is_some_and(|model| model.to_string() == "chatgpt/gpt-6-luna")
+                let store = view.read(cx).store().read(cx);
+                store.uses_default_model()
+                    && store
+                        .next_model()
+                        .is_some_and(|model| model.to_string() == "chatgpt/gpt-6-luna")
             })
         })
     });
@@ -271,6 +368,33 @@ fn a_claude_agent_that_does_not_start_shows_the_failure_and_back_returns_to_the_
 }
 
 #[gpui::test]
+fn back_discards_the_claude_agent_result_while_the_login_is_checked(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let finish = dir.path().join("allow-login");
+    let mut steps = login("authenticated");
+    steps.insert(3, json!({"wait_for_file": finish}));
+    let agent = FakeAgent::launches(vec![steps]);
+    let env = Env::with_agent_off(&agent);
+    let (window, cx) = opened(&env, cx);
+
+    click(cx, "llm-onboarding-choice-claude-code");
+    click(cx, "claude-code-onboarding-continue");
+    until(cx, |cx| {
+        shows(cx, "claude-code-onboarding-checking".to_owned())
+    });
+    click(cx, "llm-onboarding-claude-code-back");
+    fs::write(&finish, b"ready").unwrap();
+    until(cx, |_| {
+        env.runtime().agent_states().unwrap().iter().any(|agent| {
+            agent.id == "claude-agent" && agent.login == trama_runtime::LoginState::SignedIn
+        })
+    });
+    assert!(onboarding_open(&window, cx));
+    assert!(shows(cx, "llm-onboarding-choice-later".to_owned()));
+    assert_eq!(settings(&env).get("model"), None);
+}
+
+#[gpui::test]
 fn tab_and_shift_tab_move_between_the_choices_and_enter_goes_on(cx: &mut TestAppContext) {
     let env = Env::new();
     let (window, cx) = opened(&env, cx);
@@ -284,6 +408,27 @@ fn tab_and_shift_tab_move_between_the_choices_and_enter_goes_on(cx: &mut TestApp
         settings(&env)["onboarding"]["llm_provider_completed"],
         json!(true)
     );
+}
+
+#[gpui::test]
+fn the_claude_agent_setup_can_be_completed_with_the_keyboard(cx: &mut TestAppContext) {
+    let agent = FakeAgent::launches(vec![login("unauthenticated"), login("authenticated")]);
+    let env = Env::with_agent_off(&agent);
+    let (window, cx) = opened(&env, cx);
+    until(cx, |cx| shows(cx, "llm-onboarding".to_owned()));
+
+    cx.simulate_keystrokes("tab enter");
+    until(cx, |cx| {
+        shows(cx, "claude-code-onboarding-continue".to_owned())
+    });
+    cx.simulate_keystrokes("enter");
+    assert!(!shows(cx, "claude-code-onboarding-continue".to_owned()));
+    until(cx, |cx| {
+        shows(cx, "claude-code-onboarding-check-sign-in".to_owned())
+    });
+    cx.simulate_keystrokes("tab shift-tab enter");
+    until(cx, |cx| !onboarding_open(&window, cx));
+    assert_eq!(settings(&env)["model"], json!("claude-agent/default"));
 }
 
 /// The `ChatGPT` login on the fake issuer, at a free port of its own.
@@ -334,10 +479,39 @@ fn cancel_stops_the_chatgpt_sign_in_and_returns_to_the_choices(cx: &mut TestAppC
 
     click(cx, "llm-onboarding-choice-chatgpt");
     until(cx, |cx| cx.opened_url().is_some());
+    let first = cx.opened_url().unwrap();
     click(cx, "llm-onboarding-cancel-chatgpt");
 
     until(cx, |cx| shows(cx, "llm-onboarding-choice-later".to_owned()));
     assert!(!shows(cx, "llm-onboarding-error".to_owned()));
     assert!(onboarding_open(&window, cx));
     assert!(issuer.requests().is_empty(), "nothing went to the issuer");
+
+    click(cx, "llm-onboarding-choice-chatgpt");
+    until(cx, |cx| {
+        cx.opened_url().as_ref().is_some_and(|page| page != &first)
+    });
+    click(cx, "llm-onboarding-cancel-chatgpt");
+}
+
+#[gpui::test]
+fn closing_the_window_releases_the_chatgpt_callback(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let issuer = env.tokio.block_on(TestServer::start());
+    chatgpt_login(&env, &issuer);
+    let (window, cx) = opened(&env, cx);
+    click(cx, "llm-onboarding-choice-chatgpt");
+    until(cx, |cx| cx.opened_url().is_some());
+    let port = settings(&env)["providers"]["chatgpt"]["callback_port"]
+        .as_u64()
+        .unwrap();
+    let port = u16::try_from(port).unwrap();
+
+    drop(window);
+    cx.update(|window, _| window.remove_window());
+    until(cx, |_| {
+        std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
+    });
+    assert_eq!(settings(&env).get("onboarding"), None);
+    assert!(issuer.requests().is_empty());
 }

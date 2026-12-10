@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::PoisonError;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use tokio::time::Instant;
@@ -177,10 +177,21 @@ pub struct AgentState {
 /// The adapter and login states of the agents, as the runtime last saw them.
 #[derive(Debug, Default)]
 pub struct AgentStates {
-    states: std::sync::Mutex<HashMap<String, (AdapterState, LoginState)>>,
+    states: Mutex<HashMap<String, (AdapterState, LoginState)>>,
+    checks: Mutex<HashMap<&'static str, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl AgentStates {
+    fn check(&self, id: &'static str) -> Arc<tokio::sync::Mutex<()>> {
+        Arc::clone(
+            self.checks
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(id)
+                .or_default(),
+        )
+    }
+
     fn get(&self, id: &str) -> (AdapterState, LoginState) {
         self.lock()
             .get(id)
@@ -285,19 +296,21 @@ impl Runtime {
     /// onboarding's "Check Sign-in" (#214) and the "Refresh Account" ask this way. An agent that is
     /// off keeps its state; an id that is not of a known agent gives none.
     pub async fn refresh_agent(&self, id: &str) -> Option<AgentState> {
-        let agent = known(id)?;
+        known(id)?;
         match self.inner.live_settings(None) {
-            Ok(instance) if enabled(&instance, id) => {
-                self.check_agent(agent, login_check_timeout(&instance))
-                    .await;
-            }
-            Ok(_) => {}
+            Ok(instance) => self.refresh_agent_in(id, &instance).await,
             Err(error) => tracing::warn!(%error, agent = id, "the agent was not checked again"),
         }
         self.agent_states()
             .ok()?
             .into_iter()
             .find(|state| state.id == id)
+    }
+
+    pub(crate) async fn refresh_agent_in(&self, id: &str, settings: &Settings) {
+        if let Some(agent) = known(id).filter(|_| enabled(settings, id)) {
+            self.check_agent(agent, login_check_timeout(settings)).await;
+        }
     }
 
     /// The instance's settings and, for known agents' switches, the effective settings of each
@@ -331,6 +344,12 @@ impl Runtime {
     /// Installs or updates the adapter of the known agent and asks its login, in a process of its
     /// own that ends right after.
     async fn check_agent(&self, agent: &KnownAgent, patience: Duration) {
+        let check = self.inner.agent_states.check(agent.id);
+        let Ok(_active) = check.try_lock() else {
+            // Startup, onboarding and catalog retry share a probe already checking this agent.
+            drop(check.lock().await);
+            return;
+        };
         let Some((started, deadline)) = self.start_adapter(agent, patience).await else {
             return;
         };

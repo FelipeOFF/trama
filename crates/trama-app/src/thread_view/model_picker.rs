@@ -93,7 +93,6 @@ enum ModelRow {
     /// `render_catalog_status`.
     Failure {
         source: String,
-        agent: bool,
         reason: String,
     },
     Model {
@@ -711,11 +710,7 @@ impl ModelPicker {
                     )
                     .into_any_element()
             }
-            ModelRow::Failure {
-                source,
-                agent,
-                reason,
-            } => Self::render_failure(source, *agent, reason, cx),
+            ModelRow::Failure { source, reason } => self.render_failure(source, reason, cx),
             ModelRow::Model {
                 spec,
                 name,
@@ -769,7 +764,24 @@ impl ModelPicker {
 
     /// The failure of a source's models: the reason after "Failed to load models:", and "Retry",
     /// which checks an agent again and reads the catalog again.
-    fn render_failure(source: &str, agent: bool, reason: &str, cx: &Context<Self>) -> AnyElement {
+    fn render_failure(&self, source: &str, reason: &str, cx: &Context<Self>) -> AnyElement {
+        if self
+            .store
+            .upgrade()
+            .is_some_and(|store| store.read(cx).retrying_source() == Some(source))
+        {
+            let selector = format!("model-source-retrying-{source}");
+            return div()
+                .debug_selector(move || selector)
+                .px_2()
+                .py_1()
+                .child(
+                    Label::new("Loading models…")
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
+                )
+                .into_any_element();
+        }
         let selector = format!("model-source-failure-{source}");
         let retry_selector = format!("model-source-retry-{source}");
         let id = source.to_owned();
@@ -799,16 +811,17 @@ impl ModelPicker {
                     Button::new(SharedString::from(format!("retry-{id}")), RETRY)
                         .size(ButtonSize::Compact)
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.retry(&id, agent, cx);
+                            this.retry(&id, cx);
                         })),
                 ),
             )
             .into_any_element()
     }
 
-    fn retry(&self, source: &str, agent: bool, cx: &mut Context<Self>) {
+    fn retry(&self, source: &str, cx: &mut Context<Self>) {
         if let Some(store) = self.store.upgrade() {
-            store.update(cx, |store, cx| store.retry_source(source, agent, cx));
+            store.update(cx, |store, cx| store.retry_source(source, cx));
+            cx.notify();
         }
     }
 
@@ -990,7 +1003,6 @@ fn source_rows(
     if let Some(failure) = &source.failure {
         rows.push(ModelRow::Failure {
             source: source.id.clone(),
-            agent: source.agent,
             reason: failure.clone(),
         });
     }

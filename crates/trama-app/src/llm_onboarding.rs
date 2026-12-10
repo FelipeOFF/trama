@@ -17,16 +17,20 @@
 //!
 //! The reference's third choice, "Zed", the models hosted by Zed, has no counterpart in the Trama.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use gpui::{App, ClickEvent, Context, EventEmitter, FocusHandle, Focusable, Task, Window, px};
+use gpui::{
+    App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, Global, Task,
+    WeakEntity, Window, px,
+};
 use serde_json::{Map, Value};
 use trama_runtime::auth::SignIn;
 use trama_runtime::{
     AdapterState, AgentState, CancellationToken, LoginState, ModelSpec, edit_settings_file,
 };
-use ui::prelude::*;
+use ui::{TintColor, prelude::*};
 
 use crate::Host;
 use crate::style::{self, color};
@@ -67,6 +71,24 @@ const CLAUDE_AGENT_MODEL: &str = "default";
 const CHATGPT_ID: &str = "chatgpt";
 
 const CARD_WIDTH: f32 = 440.;
+
+#[derive(Default)]
+struct OpenOnboardings(HashMap<PathBuf, WeakEntity<LlmOnboarding>>);
+
+impl Global for OpenOnboardings {}
+
+pub(crate) fn open(host: Arc<Host>, cx: &mut App) -> Option<Entity<LlmOnboarding>> {
+    let file = host.runtime().instance().settings();
+    let open = &mut cx.default_global::<OpenOnboardings>().0;
+    if open.get(&file).and_then(WeakEntity::upgrade).is_some() || completed(&file) {
+        return None;
+    }
+    let view = cx.new(|cx| LlmOnboarding::new(host, cx));
+    cx.default_global::<OpenOnboardings>()
+        .0
+        .insert(file, view.downgrade());
+    Some(view)
+}
 
 /// Whether the onboarding ended, from the instance's settings file. A file that cannot be read
 /// counts as ended, so a broken file does not put the card over the window at every opening.
@@ -196,6 +218,9 @@ pub enum Step {
     FinishFailed {
         provider: String,
     },
+    SaveFailed {
+        model: Option<ModelSpec>,
+    },
 }
 
 /// The onboarding ended: the window takes the card away.
@@ -208,6 +233,7 @@ pub struct LlmOnboarding {
     settings_file: PathBuf,
     step: Step,
     selected: usize,
+    selected_control: usize,
     /// The failure of the last login, over the choices.
     error: Option<&'static str>,
     cancel: Option<CancellationToken>,
@@ -231,6 +257,14 @@ impl Focusable for LlmOnboarding {
     }
 }
 
+impl Drop for LlmOnboarding {
+    fn drop(&mut self) {
+        if let Some(cancel) = self.cancel.take() {
+            cancel.cancel();
+        }
+    }
+}
+
 impl LlmOnboarding {
     pub fn new(host: Arc<Host>, cx: &mut Context<Self>) -> Self {
         let settings_file = host.runtime().instance().settings();
@@ -239,6 +273,7 @@ impl LlmOnboarding {
             settings_file,
             step: Step::Choices,
             selected: 0,
+            selected_control: 0,
             error: None,
             cancel: None,
             task: None,
@@ -253,6 +288,7 @@ impl LlmOnboarding {
 
     fn set_step(&mut self, step: Step, cx: &mut Context<Self>) {
         self.step = step;
+        self.selected_control = 0;
         cx.notify();
     }
 
@@ -281,29 +317,24 @@ impl LlmOnboarding {
     }
 
     /// Ends the onboarding, with the default model of the provider signed in, if any.
-    fn complete(&self, model: Option<ModelSpec>, cx: &mut Context<Self>) {
-        if let Err(error) = complete_in(&self.settings_file, model.as_ref()) {
-            tracing::warn!(%error, "the end of the onboarding could not be saved");
+    fn complete(&mut self, model: Option<ModelSpec>, cx: &mut Context<Self>) {
+        match complete_in(&self.settings_file, model.as_ref()) {
+            Ok(()) => cx.emit(Completed),
+            Err(error) => {
+                tracing::warn!(%error, "the end of the onboarding could not be saved");
+                self.set_step(Step::SaveFailed { model }, cx);
+            }
         }
-        cx.emit(Completed);
     }
 
     /// Signs in to the `ChatGPT` subscription: the login opens its page in the browser and waits
     /// for the browser to come back to it.
     fn sign_in_to_chatgpt(&mut self, cx: &mut Context<Self>) {
-        let login = self.host.runtime().logins().chatgpt();
         let cancel = CancellationToken::new();
         self.cancel = Some(cancel.clone());
         let (opened, page) = tokio::sync::oneshot::channel::<String>();
-        let signing = self.host.spawn(async move {
-            login
-                .sign_in(
-                    move |url: &str| {
-                        let _ = opened.send(url.to_owned());
-                    },
-                    cancel,
-                )
-                .await
+        let signing = self.host.sign_in_to_chatgpt(cancel, move |url| {
+            let _ = opened.send(url.to_owned());
         });
         self.set_step(Step::ChatGpt { page: None }, cx);
         self.task = Some(cx.spawn(async move |this, cx| {
@@ -314,7 +345,7 @@ impl LlmOnboarding {
                 })
                 .ok();
             }
-            let signed_in = matches!(signing.await, Ok(Ok(SignIn::SignedIn { .. })));
+            let signed_in = matches!(signing.await, Ok(Some(Ok(SignIn::SignedIn { .. }))));
             this.update(cx, |this, cx| {
                 this.cancel = None;
                 if signed_in {
@@ -326,6 +357,20 @@ impl LlmOnboarding {
             })
             .ok();
         }));
+    }
+
+    fn open_browser(&mut self, cx: &mut Context<Self>) {
+        if let Step::ChatGpt { page: Some(page) } = &self.step {
+            cx.open_url(page);
+        }
+    }
+
+    fn retry_finish(&mut self, cx: &mut Context<Self>) {
+        match &self.step {
+            Step::FinishFailed { provider } => self.finish(provider.clone(), cx),
+            Step::SaveFailed { model } => self.complete(model.clone(), cx),
+            _ => {}
+        }
     }
 
     /// Reads the default model of the provider signed in, and ends the onboarding with it.
@@ -391,17 +436,20 @@ impl LlmOnboarding {
     fn confirm(&mut self, cx: &mut Context<Self>) {
         if self.step == Step::Choices {
             self.choose(Choice::ALL[self.selected], cx);
+        } else if let Some(control) = self.step.controls().get(self.selected_control) {
+            (control.run)(self, cx);
         }
     }
 
     fn move_selection(&mut self, forward: bool, cx: &mut Context<Self>) {
-        if self.step == Step::Choices {
-            let count = Choice::ALL.len();
-            self.selected = if forward {
-                (self.selected + 1) % count
-            } else {
-                (self.selected + count - 1) % count
-            };
+        let (selected, count) = if self.step == Step::Choices {
+            (&mut self.selected, Choice::ALL.len())
+        } else {
+            (&mut self.selected_control, self.step.controls().len())
+        };
+        if count > 0 {
+            let offset = if forward { 1 } else { count - 1 };
+            *selected = (*selected + offset) % count;
             cx.notify();
         }
     }
@@ -436,24 +484,83 @@ pub fn key_bindings() -> [gpui::KeyBinding; 3] {
     ]
 }
 
-/// A button of the card, with the reference's id as its selector.
-fn button(
+struct Control {
     id: &'static str,
     label: &'static str,
-    cx: &Context<LlmOnboarding>,
-    on_click: impl Fn(&mut LlmOnboarding, &mut Context<LlmOnboarding>) + 'static,
-) -> impl IntoElement {
-    div().debug_selector(move || id.to_owned()).child(
-        Button::new(id, label)
-            .size(ButtonSize::Medium)
-            // The action goes on filled; "Back" and "Cancel" stay quiet.
-            .style(if id.ends_with("-back") || id.contains("-cancel-") {
-                ButtonStyle::Subtle
-            } else {
-                ButtonStyle::Filled
-            })
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| on_click(this, cx))),
-    )
+    run: fn(&mut LlmOnboarding, &mut Context<LlmOnboarding>),
+}
+
+impl Control {
+    const BACK: Self = Self::new(
+        "llm-onboarding-claude-code-back",
+        "Back",
+        LlmOnboarding::back,
+    );
+    const CANCEL: Self = Self::new("llm-onboarding-cancel-chatgpt", CANCEL, LlmOnboarding::back);
+    const OPEN_BROWSER: Self = Self::new(
+        "llm-onboarding-open-browser",
+        OPEN_BROWSER,
+        LlmOnboarding::open_browser,
+    );
+    const CONNECT: Self = Self::new(
+        "claude-code-onboarding-continue",
+        CONNECT_CLAUDE_AGENT,
+        LlmOnboarding::connect_claude_agent,
+    );
+    const CHECK_SIGN_IN: Self = Self::new(
+        "claude-code-onboarding-check-sign-in",
+        CHECK_SIGN_IN,
+        LlmOnboarding::connect_claude_agent,
+    );
+    const RETRY_CLAUDE: Self = Self::new(
+        "claude-code-onboarding-retry",
+        RETRY,
+        LlmOnboarding::connect_claude_agent,
+    );
+    const RETRY_FINISH: Self =
+        Self::new("llm-onboarding-finish", RETRY, LlmOnboarding::retry_finish);
+    const FINISH_BACK: Self = Self::new("llm-onboarding-finish-back", "Back", LlmOnboarding::back);
+
+    const fn new(
+        id: &'static str,
+        label: &'static str,
+        run: fn(&mut LlmOnboarding, &mut Context<LlmOnboarding>),
+    ) -> Self {
+        Self { id, label, run }
+    }
+
+    fn render(&self, selected: bool, cx: &Context<LlmOnboarding>) -> impl IntoElement {
+        let Self { id, label, run } = *self;
+        div().debug_selector(move || id.to_owned()).child(
+            Button::new(id, label)
+                .size(ButtonSize::Medium)
+                .style(if selected {
+                    ButtonStyle::Tinted(TintColor::Accent)
+                } else if label == "Back" || label == CANCEL {
+                    ButtonStyle::Subtle
+                } else {
+                    ButtonStyle::Filled
+                })
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| run(this, cx))),
+        )
+    }
+}
+
+impl Step {
+    const fn controls(&self) -> &'static [Control] {
+        match self {
+            Self::Choices => &[],
+            Self::ChatGpt { page: Some(_) } => &[Control::OPEN_BROWSER, Control::CANCEL],
+            Self::ChatGpt { page: None } | Self::Finishing { .. } => &[Control::CANCEL],
+            Self::ClaudeAgent(ClaudeStep::Introduction) => &[Control::CONNECT, Control::BACK],
+            Self::ClaudeAgent(ClaudeStep::Checking) => &[Control::BACK],
+            Self::ClaudeAgent(ClaudeStep::SignIn) => &[Control::CHECK_SIGN_IN, Control::BACK],
+            Self::ClaudeAgent(ClaudeStep::Failed) => &[Control::RETRY_CLAUDE, Control::BACK],
+            Self::FinishFailed { .. } | Self::SaveFailed { .. } => {
+                &[Control::RETRY_FINISH, Control::FINISH_BACK]
+            }
+        }
+    }
 }
 
 fn muted(text: &'static str) -> impl IntoElement {
@@ -517,44 +624,9 @@ impl LlmOnboarding {
             .into_any_element()
     }
 
-    fn render_chatgpt(page: Option<&String>, cx: &Context<Self>) -> AnyElement {
-        let page = page.cloned();
-        v_flex()
-            .gap_3()
-            .child(Label::new(CHATGPT))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .when_some(page, |this, page| {
-                        this.child(button(
-                            "llm-onboarding-open-browser",
-                            OPEN_BROWSER,
-                            cx,
-                            move |_, cx| cx.open_url(&page),
-                        ))
-                    })
-                    .child(button(
-                        "llm-onboarding-cancel-chatgpt",
-                        CANCEL,
-                        cx,
-                        Self::back,
-                    )),
-            )
-            .into_any_element()
-    }
-
-    fn render_claude_agent(step: ClaudeStep, cx: &Context<Self>) -> AnyElement {
-        let back = button("llm-onboarding-claude-code-back", "Back", cx, Self::back);
+    fn render_claude_agent(step: ClaudeStep) -> AnyElement {
         let body = match step {
-            ClaudeStep::Introduction => v_flex()
-                .gap_3()
-                .child(muted(CLAUDE_AGENT_INTRODUCTION))
-                .child(button(
-                    "claude-code-onboarding-continue",
-                    CONNECT_CLAUDE_AGENT,
-                    cx,
-                    Self::connect_claude_agent,
-                )),
+            ClaudeStep::Introduction => v_flex().child(muted(CLAUDE_AGENT_INTRODUCTION)),
             ClaudeStep::Checking => v_flex().gap_3().child(
                 div()
                     .debug_selector(|| "claude-code-onboarding-checking".to_owned())
@@ -563,73 +635,58 @@ impl LlmOnboarding {
             ClaudeStep::SignIn => v_flex()
                 .gap_3()
                 .child(Label::new(CLAUDE_AGENT_READY).size(LabelSize::Small))
-                .child(muted(SIGN_IN_OUTSIDE))
-                .child(button(
-                    "claude-code-onboarding-check-sign-in",
-                    CHECK_SIGN_IN,
-                    cx,
-                    Self::connect_claude_agent,
-                )),
-            ClaudeStep::Failed => v_flex()
-                .gap_3()
-                .child(
-                    Label::new(CLAUDE_AGENT_FAILED)
-                        .size(LabelSize::Small)
-                        .color(Color::Error),
-                )
-                .child(button(
-                    "claude-code-onboarding-retry",
-                    RETRY,
-                    cx,
-                    Self::connect_claude_agent,
-                )),
+                .child(muted(SIGN_IN_OUTSIDE)),
+            ClaudeStep::Failed => v_flex().child(
+                Label::new(CLAUDE_AGENT_FAILED)
+                    .size(LabelSize::Small)
+                    .color(Color::Error),
+            ),
         };
         v_flex()
             .gap_3()
             .child(Label::new(CLAUDE_AGENT))
             .child(body)
-            .child(back)
             .into_any_element()
     }
 
-    fn render_finish(failed: Option<&String>, cx: &Context<Self>) -> AnyElement {
-        match failed {
-            None => v_flex()
+    fn render_body(&self, cx: &Context<Self>) -> AnyElement {
+        match self.step {
+            Step::Choices => self.render_choices(cx),
+            Step::ChatGpt { .. } => Label::new(CHATGPT).into_any_element(),
+            Step::ClaudeAgent(step) => Self::render_claude_agent(step),
+            Step::Finishing { .. } => v_flex()
                 .debug_selector(|| "llm-onboarding-getting-ready".to_owned())
                 .child(muted(GETTING_READY))
                 .into_any_element(),
-            Some(provider) => {
-                let provider = provider.clone();
-                v_flex()
-                    .gap_3()
-                    .child(
-                        Label::new(COULD_NOT_FINISH)
-                            .size(LabelSize::Small)
-                            .color(Color::Error),
-                    )
-                    .child(button(
-                        "llm-onboarding-finish",
-                        RETRY,
-                        cx,
-                        move |this, cx| {
-                            this.finish(provider.clone(), cx);
-                        },
-                    ))
-                    .into_any_element()
-            }
+            Step::FinishFailed { .. } | Step::SaveFailed { .. } => Label::new(COULD_NOT_FINISH)
+                .size(LabelSize::Small)
+                .color(Color::Error)
+                .into_any_element(),
         }
     }
 }
 
 impl Render for LlmOnboarding {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let body = match &self.step {
-            Step::Choices => self.render_choices(cx),
-            Step::ChatGpt { page } => Self::render_chatgpt(page.as_ref(), cx),
-            Step::ClaudeAgent(step) => Self::render_claude_agent(*step, cx),
-            Step::Finishing { .. } => Self::render_finish(None, cx),
-            Step::FinishFailed { provider } => Self::render_finish(Some(provider), cx),
-        };
+        let controls = self
+            .step
+            .controls()
+            .iter()
+            .enumerate()
+            .map(|(index, control)| control.render(index == self.selected_control, cx));
+        let body = v_flex().gap_3().child(self.render_body(cx)).when(
+            !self.step.controls().is_empty(),
+            |body| {
+                body.child(
+                    v_flex()
+                        .gap_3()
+                        .when(matches!(self.step, Step::ChatGpt { .. }), |buttons| {
+                            buttons.flex_row()
+                        })
+                        .children(controls),
+                )
+            },
+        );
         div()
             .id("llm-onboarding")
             .debug_selector(|| "llm-onboarding".to_owned())

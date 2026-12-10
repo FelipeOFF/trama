@@ -242,12 +242,12 @@ impl TramaWindow {
     /// Shows the onboarding "Choose your LLM provider" over the window (#214), unless it ended
     /// before, with a provider or "Set Up Later" (`onboarding.llm_provider_completed`).
     pub fn show_onboarding_on_first_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let file = self.host.runtime().instance().settings();
-        if self.onboarding.is_some() || llm_onboarding::completed(&file) {
+        if self.onboarding.is_some() {
             return;
         }
-        let host = Arc::clone(&self.host);
-        let onboarding = cx.new(|cx| LlmOnboarding::new(host, cx));
+        let Some(onboarding) = llm_onboarding::open(Arc::clone(&self.host), cx) else {
+            return;
+        };
         let ended = cx.subscribe_in(&onboarding, window, |this, _, _: &Completed, window, cx| {
             this.onboarding = None;
             window.focus(&this.focus, cx);
@@ -1750,6 +1750,13 @@ impl TramaWindow {
 
 impl Render for TramaWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some((onboarding, _)) = &self.onboarding {
+            return h_flex()
+                .size_full()
+                .text_color(color(style::TEXT))
+                .font_family(style::PROSE_FONT)
+                .child(onboarding.clone());
+        }
         let width = self.sidebar.read(cx).width();
         let side = self.right_side(window, cx);
         let file_pane = self
@@ -1842,7 +1849,6 @@ impl Render for TramaWindow {
                 this.child(self.render_drawer(width, cx))
             })
             .children(palette)
-            .children(self.onboarding.as_ref().map(|(view, _)| view.clone()))
     }
 }
 

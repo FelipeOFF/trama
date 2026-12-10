@@ -318,6 +318,23 @@ impl Runtime {
     /// credential and of the custom providers, and the models each external agent that is on
     /// offers (L143). A known agent the person also declared is listed once, as declared.
     pub async fn model_catalog(&self, thread: ThreadId) -> Result<ModelCatalog, RuntimeError> {
+        self.read_model_catalog(thread, None).await
+    }
+
+    /// Retries a source in the settings of the thread that lists it.
+    pub async fn retry_model_catalog(
+        &self,
+        thread: ThreadId,
+        source: &str,
+    ) -> Result<ModelCatalog, RuntimeError> {
+        self.read_model_catalog(thread, Some(source)).await
+    }
+
+    async fn read_model_catalog(
+        &self,
+        thread: ThreadId,
+        retry: Option<&str>,
+    ) -> Result<ModelCatalog, RuntimeError> {
         let (root, workspace_root) = self
             .inner
             .db
@@ -328,6 +345,9 @@ impl Runtime {
             })
             .await?;
         let settings = self.inner.live_settings(workspace_root.as_deref())?;
+        if let Some(source) = retry {
+            self.refresh_agent_in(source, &settings).await;
+        }
         let mut sources = Vec::new();
         for id in self.inner.providers.listed(&settings).await {
             let models = self.inner.providers.chat_models(&id, &settings).await;

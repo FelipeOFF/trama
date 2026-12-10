@@ -1293,3 +1293,23 @@ async fn refreshing_one_agent_asks_its_login_and_tells_its_state() {
     );
     assert!(env.runtime.refresh_agent("not-an-agent").await.is_none());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn simultaneous_refreshes_share_a_single_agent_probe() {
+    let server = TestServer::start().await;
+    let fake = FakeAgent::new([signed_in()]);
+    let env = Env::with_agent_switch_in_files(&server, &fake).await;
+    write_settings(
+        &env,
+        &json!({"agents": {"claude-agent": {"enabled": true}}}),
+    );
+
+    let (first, second) = tokio::join!(
+        env.runtime.refresh_agent("claude-agent"),
+        env.runtime.refresh_agent("claude-agent"),
+    );
+
+    assert_eq!(first.unwrap().login, LoginState::SignedIn);
+    assert_eq!(second.unwrap().login, LoginState::SignedIn);
+    assert_eq!(fake.launched(), 1);
+}
