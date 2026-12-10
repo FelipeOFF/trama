@@ -446,6 +446,12 @@ fn button(
     div().debug_selector(move || id.to_owned()).child(
         Button::new(id, label)
             .size(ButtonSize::Medium)
+            // The action goes on filled; "Back" and "Cancel" stay quiet.
+            .style(if id.ends_with("-back") || id.contains("-cancel-") {
+                ButtonStyle::Subtle
+            } else {
+                ButtonStyle::Filled
+            })
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| on_click(this, cx))),
     )
 }

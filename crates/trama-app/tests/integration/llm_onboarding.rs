@@ -269,3 +269,75 @@ fn a_claude_agent_that_does_not_start_shows_the_failure_and_back_returns_to_the_
     assert!(onboarding_open(&window, cx));
     assert_eq!(settings(&env).get("model"), None);
 }
+
+#[gpui::test]
+fn tab_and_shift_tab_move_between_the_choices_and_enter_goes_on(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let (window, cx) = opened(&env, cx);
+    until(cx, |cx| shows(cx, "llm-onboarding".to_owned()));
+
+    // ChatGPT, Claude Agent, Set Up Later, Claude Agent, Set Up Later.
+    cx.simulate_keystrokes("tab tab shift-tab tab enter");
+
+    until(cx, |cx| !onboarding_open(&window, cx));
+    assert_eq!(
+        settings(&env)["onboarding"]["llm_provider_completed"],
+        json!(true)
+    );
+}
+
+/// The `ChatGPT` login on the fake issuer, at a free port of its own.
+fn chatgpt_login(env: &Env, issuer: &TestServer) {
+    fs::write(
+        env.settings_file(),
+        json!({ "providers": { "chatgpt": {
+            "issuer": issuer.base_url(),
+            "callback_port": free_port(),
+        } } })
+        .to_string(),
+    )
+    .unwrap();
+}
+
+#[gpui::test]
+fn a_chatgpt_sign_in_that_fails_comes_back_to_the_choices_saying_so(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let issuer = env.tokio.block_on(TestServer::start());
+    issuer.reply(Reply::json(
+        400,
+        json!({"error": "invalid_grant", "error_description": "The code expired."}),
+    ));
+    chatgpt_login(&env, &issuer);
+    let (window, cx) = opened(&env, cx);
+
+    click(cx, "llm-onboarding-choice-chatgpt");
+    let mut authorize = None;
+    until(cx, |cx| {
+        authorize = cx.opened_url();
+        authorize.is_some()
+    });
+    until(cx, |cx| shows(cx, "llm-onboarding-open-browser".to_owned()));
+    env.tokio.block_on(redirect(&authorize.unwrap(), "code-1"));
+
+    until(cx, |cx| shows(cx, "llm-onboarding-error".to_owned()));
+    assert!(shows(cx, "llm-onboarding-choice-chatgpt".to_owned()));
+    assert!(onboarding_open(&window, cx));
+    assert_eq!(settings(&env).get("onboarding"), None);
+}
+
+#[gpui::test]
+fn cancel_stops_the_chatgpt_sign_in_and_returns_to_the_choices(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let issuer = env.tokio.block_on(TestServer::start());
+    chatgpt_login(&env, &issuer);
+    let (window, cx) = opened(&env, cx);
+
+    click(cx, "llm-onboarding-choice-chatgpt");
+    until(cx, |cx| cx.opened_url().is_some());
+    click(cx, "llm-onboarding-cancel-chatgpt");
+
+    until(cx, |cx| shows(cx, "llm-onboarding-choice-later".to_owned()));
+    assert!(!shows(cx, "llm-onboarding-error".to_owned()));
+    assert!(onboarding_open(&window, cx));
+    assert!(issuer.requests().is_empty(), "nothing went to the issuer");
+}
