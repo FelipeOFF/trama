@@ -58,6 +58,8 @@ pub struct LlmProvidersPage {
     form: Option<custom::CustomForm>,
     /// The fields of the `OpenRouter` and of the Copilot.
     fields: fields::ProviderFields,
+    /// The page itself, for the menus that change it.
+    weak: gpui::WeakEntity<Self>,
     /// The menus of "Add Provider" and of the API mode.
     menus: (Entity<ContextMenu>, Entity<ContextMenu>),
     _events: Task<()>,
@@ -93,6 +95,7 @@ impl LlmProvidersPage {
             sign_in: None,
             form: None,
             fields,
+            weak: cx.entity().downgrade(),
             menus,
             _events: events,
         };

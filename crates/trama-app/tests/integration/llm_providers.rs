@@ -827,3 +827,55 @@ fn a_sign_in_that_does_not_finish_tells_why_until_it_is_closed(cx: &mut gpui::Te
         "agent-sign-in-claude-agent".to_owned()
     ));
 }
+
+#[gpui::test]
+fn the_fast_model_of_a_provider_is_kept_in_its_roles(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    two_models(&env);
+    let (_window, cx) = env.open(cx);
+    let (handle, mut settings) = open_settings(cx);
+    let page = page(handle, &settings);
+    let label =
+        |cx: &VisualTestContext| page.read_with(cx, |page, _| page.fast_model_label("anthropic"));
+    let written = |env: &Env| -> serde_json::Value {
+        serde_json::from_str(&fs::read_to_string(env.settings_file()).unwrap_or_default())
+            .unwrap_or_default()
+    };
+    assert!(!shows(&mut settings, "fast-model-anthropic".to_owned()));
+    assert_eq!(label(&settings), "Unavailable");
+
+    click(&mut settings, "model-preferences-anthropic");
+    until(&mut settings, |cx| {
+        shows(cx, "fast-model-anthropic".to_owned())
+    });
+    click(&mut settings, "fast-model-anthropic");
+
+    page.update(&mut settings, |page, cx| {
+        page.set_fast_model("anthropic", Some("claude-haiku-4-5"), cx);
+    });
+    assert_eq!(
+        written(&env)["model_preferences"]["provider_roles"]["anthropic"]["fast"],
+        json!("claude-haiku-4-5")
+    );
+    assert_eq!(
+        label(&settings),
+        "Nome de claude-haiku-4-5",
+        "the catalog's name"
+    );
+    page.update(&mut settings, |page, cx| {
+        page.set_fast_model("anthropic", Some("parent_model"), cx);
+    });
+    assert_eq!(label(&settings), "Parent Model");
+    page.update(&mut settings, |page, cx| {
+        page.set_fast_model("anthropic", Some("global"), cx);
+    });
+    assert_eq!(label(&settings), "Global");
+    page.update(&mut settings, |page, cx| {
+        page.set_fast_model("anthropic", None, cx);
+    });
+    assert!(
+        written(&env)["model_preferences"]["provider_roles"]["anthropic"]
+            .get("fast")
+            .is_none()
+    );
+}

@@ -13,7 +13,7 @@ use editor::Editor;
 use gpui::{ClickEvent, Context, Entity, Window};
 use serde_json::Value;
 use trama_runtime::{CatalogSource, ModelSpec, edit_settings_file};
-use ui::{Disclosure, Divider, Switch, ToggleState, prelude::*};
+use ui::{ContextMenu, Disclosure, Divider, PopoverMenu, Switch, ToggleState, prelude::*};
 
 use super::{LlmProvidersPage, muted};
 use crate::model_picker_settings::{Favorite, ModelPickerSettings};
@@ -31,6 +31,29 @@ pub const ALL_HIDDEN: &str = "All Hidden";
 pub const CHOOSE_MODELS: &str =
     "Choose which of this provider's models appear in the model picker.";
 pub const ALL_MODELS: &str = "All Models";
+pub const FAST_MODEL: &str = "Fast Model";
+pub const FAST_MODEL_DESCRIPTION: &str =
+    "Used for generating thread titles, summaries, and Ask Trama";
+pub const PARENT_MODEL: &str = "Parent Model";
+pub const GLOBAL: &str = "Global";
+pub const UNAVAILABLE: &str = "Unavailable";
+
+/// The text of a provider's Fast model, from the value of the setting (L195).
+pub fn fast_model_label(value: Option<&str>, source: Option<&CatalogSource>) -> String {
+    match value {
+        None | Some(trama_runtime::FAST_MODEL_UNAVAILABLE) => UNAVAILABLE.to_owned(),
+        Some(trama_runtime::FAST_MODEL_PARENT) => PARENT_MODEL.to_owned(),
+        Some(trama_runtime::FAST_MODEL_GLOBAL) => GLOBAL.to_owned(),
+        Some(model) => source
+            .and_then(|source| {
+                source
+                    .models
+                    .iter()
+                    .find(|listed| listed.spec.model == model)
+            })
+            .map_or_else(|| model.to_owned(), |listed| listed.name.clone()),
+    }
+}
 
 /// The setting of the additional models.
 pub const CUSTOM_MODELS_KEY: &str = "model_picker.custom_models";
@@ -400,6 +423,8 @@ impl LlmProvidersPage {
         if expanded {
             let all_shown = hidden == 0;
             column = column
+                .child(self.render_fast_model(source, cx))
+                .child(Divider::horizontal_dashed())
                 .child(muted(CHOOSE_MODELS))
                 .child(
                     h_flex()
@@ -438,6 +463,139 @@ impl LlmProvidersPage {
                 );
         }
         column.into_any_element()
+    }
+
+    /// The provider's Fast model (L195): the dropdown of the reference's `fast-model` row, with
+    /// Parent Model, Global, Unavailable and the provider's models.
+    fn render_fast_model(&self, source: &CatalogSource, _cx: &Context<Self>) -> impl IntoElement {
+        let id = source.id.clone();
+        let label = self.fast_model_label(&id);
+        let choices: Vec<(String, String)> = [
+            (
+                PARENT_MODEL.to_owned(),
+                trama_runtime::FAST_MODEL_PARENT.to_owned(),
+            ),
+            (
+                GLOBAL.to_owned(),
+                trama_runtime::FAST_MODEL_GLOBAL.to_owned(),
+            ),
+            (
+                UNAVAILABLE.to_owned(),
+                trama_runtime::FAST_MODEL_UNAVAILABLE.to_owned(),
+            ),
+        ]
+        .into_iter()
+        .chain(
+            source
+                .models
+                .iter()
+                .map(|model| (model.name.clone(), model.spec.model.clone())),
+        )
+        .collect();
+        let page = self.weak.clone();
+        let provider = id.clone();
+        h_flex()
+            .gap_4()
+            .justify_between()
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_0p5()
+                    .child(Label::new(FAST_MODEL).size(LabelSize::Small))
+                    .child(muted(FAST_MODEL_DESCRIPTION)),
+            )
+            .child(
+                div()
+                    .debug_selector({
+                        let id = id.clone();
+                        move || format!("fast-model-{id}")
+                    })
+                    .child(
+                        PopoverMenu::new(SharedString::from(format!("fast-model-{id}")))
+                            .trigger(
+                                Button::new(
+                                    SharedString::from(format!("fast-model-trigger-{id}")),
+                                    label,
+                                )
+                                .style(ButtonStyle::Outlined),
+                            )
+                            .menu(move |window, cx| {
+                                let page = page.clone();
+                                let provider = provider.clone();
+                                let choices = choices.clone();
+                                Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
+                                    for (name, value) in choices {
+                                        let (page, provider) = (page.clone(), provider.clone());
+                                        menu = menu.entry(name, None, move |_, cx| {
+                                            page.update(cx, |page, cx| {
+                                                page.set_fast_model(&provider, Some(&value), cx);
+                                            })
+                                            .ok();
+                                        });
+                                    }
+                                    menu
+                                }))
+                            }),
+                    ),
+            )
+    }
+
+    /// Keeps the provider's Fast model, `None` to remove it (L195).
+    pub fn set_fast_model(&mut self, provider: &str, value: Option<&str>, cx: &mut Context<Self>) {
+        let file = self.host.runtime().instance().settings();
+        let value = value.map(|value| Value::String(value.to_owned()));
+        let result = edit_settings_file(&file, |root| {
+            let preferences = root
+                .entry("model_preferences")
+                .or_insert_with(|| Value::Object(serde_json::Map::new()));
+            if !preferences.is_object() {
+                *preferences = Value::Object(serde_json::Map::new());
+            }
+            let Value::Object(preferences) = preferences else {
+                return;
+            };
+            let roles = preferences
+                .entry("provider_roles")
+                .or_insert_with(|| Value::Object(serde_json::Map::new()));
+            if !roles.is_object() {
+                *roles = Value::Object(serde_json::Map::new());
+            }
+            let Value::Object(roles) = roles else {
+                return;
+            };
+            let entry = roles
+                .entry(provider.to_owned())
+                .or_insert_with(|| Value::Object(serde_json::Map::new()));
+            if !entry.is_object() {
+                *entry = Value::Object(serde_json::Map::new());
+            }
+            if let Value::Object(entry) = entry {
+                match &value {
+                    Some(value) => {
+                        entry.insert("fast".to_owned(), value.clone());
+                    }
+                    None => {
+                        entry.remove("fast");
+                    }
+                }
+            }
+        })
+        .map(drop);
+        self.settings_changed(result, cx);
+    }
+
+    /// The provider's Fast model as the page shows it.
+    pub fn fast_model_label(&self, provider: &str) -> String {
+        let file = self.host.runtime().instance().settings();
+        let value = trama_runtime::Settings::load([(trama_runtime::SettingsScope::Instance, file)])
+            .ok()
+            .and_then(|settings| {
+                trama_runtime::fast_model(&settings, provider)
+                    .ok()
+                    .flatten()
+            });
+        fast_model_label(value.as_deref(), self.source(provider))
     }
 
     /// A model of the provider, with its switch in the picker.

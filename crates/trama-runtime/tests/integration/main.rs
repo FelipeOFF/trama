@@ -53,6 +53,7 @@ mod environment_tools;
 mod environments;
 mod existing_thread;
 mod external_edits;
+mod fast_model;
 mod fetch;
 mod file_references;
 mod fork;

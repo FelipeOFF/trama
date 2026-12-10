@@ -1108,6 +1108,31 @@
         }
       }
     },
+    "model_preferences": {
+      "type": ["object", "null"],
+      "x-scope": "instance",
+      "additionalProperties": false,
+      "description": "As preferências de modelo de Settings › LLM Providers (#228), como a setting `portable.model_preferences` da referência: o Fast model de cada provider.",
+      "properties": {
+        "provider_roles": {
+          "type": ["object", "null"],
+          "x-key": "id",
+          "additionalProperties": {
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "description": "Os papéis de modelo do provider, pelo id dele, como `anthropic`.",
+            "properties": {
+              "fast": {
+                "type": ["string", "null"],
+                "x-default": "nenhum, vale a H19",
+                "description": "O Fast model do provider (L195), como a referência: `parent_model` (Parent Model), o modelo da thread; `global` (Global), o modelo padrão dos pedidos auxiliares (o da setting `model`, se o provider dele aceita pedido auxiliar, senão o do catálogo do primeiro provider com credencial que aceita); `unavailable` (Unavailable), o caminho da H19; ou o id de um modelo do provider, como `claude-haiku-4-5`. Os pedidos auxiliares de uma thread no provider, como o título, o resumo do turno, as tags, o Ask da paleta e os hooks `prompt`, rodam nele. Um modelo do provider só vale num provider que aceita pedido auxiliar; nos outros vale a H19. Sem a chave, vale a H19. O próprio app grava a chave em Settings › LLM Providers. Vale no próximo pedido auxiliar."
+              }
+            }
+          },
+          "description": "Os papéis de modelo de cada provider, pelo id dele, como a setting `portable.model_preferences.provider_roles` da referência."
+        }
+      }
+    },
     "model_picker": {
       "type": ["object", "null"],
       "x-scope": "instance",

@@ -90,7 +90,31 @@ pub fn is_external_agent(settings: &Settings, provider: &str) -> Result<bool, Se
     crate::agents::external(settings, provider)
 }
 
-/// O modelo do pedido auxiliar de uma thread no modelo `sent`: o dela, se o provider dele aceita
+/// The values of a provider's Fast model that are not one of its models (L195).
+pub const PARENT_MODEL: &str = "parent_model";
+pub const GLOBAL: &str = "global";
+pub const UNAVAILABLE: &str = "unavailable";
+
+/// The roles of a provider in the settings.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProviderRoles {
+    fast: Option<String>,
+}
+
+/// The Fast model of the provider `id` (L195): `parent_model`, `global`, `unavailable` or the id
+/// of one of its models; none without the setting.
+pub fn fast_model(settings: &Settings, id: &str) -> Result<Option<String>, SettingsError> {
+    let roles: Option<ProviderRoles> =
+        settings.get_at(&["model_preferences", "provider_roles", id])?;
+    Ok(roles
+        .and_then(|roles| roles.fast)
+        .filter(|fast| !fast.trim().is_empty()))
+}
+
+/// O modelo do pedido auxiliar de uma thread no modelo `sent`. Com o Fast model do provider dela
+/// (L195), um modelo do provider vale para o pedido; `parent_model`, o da thread; `global`, o
+/// padrão. Sem ele, ou com `unavailable`, vale a H19: o da thread, se o provider dele aceita
 /// pedido auxiliar; senão, o padrão. `None` quando nenhum modelo aceita, ou quando o modelo da
 /// thread não ficou pronto. O `Err` interno é a falha do catálogo do modelo escolhido.
 pub async fn model(
@@ -99,6 +123,9 @@ pub async fn model(
     sent: &ModelRef,
     known: SentModel,
 ) -> Result<Result<Option<TurnModel>, String>, RuntimeError> {
+    if let Some(fast) = fast_choice(inner, settings, sent).await? {
+        return Ok(fast);
+    }
     let chosen = if providers::accepts_auxiliary(&sent.provider_id) {
         match known {
             SentModel::Ready(model) => return Ok(Ok(Some(model))),
@@ -118,6 +145,32 @@ pub async fn model(
         }
     };
     prepared(inner, settings, &chosen.spec, chosen.listed).await
+}
+
+/// The model of the provider's Fast model (L195), when it names one: `global`, or a model of a
+/// provider that accepts auxiliary requests. `None` leaves the request to the H19.
+async fn fast_choice(
+    inner: &Inner,
+    settings: &Settings,
+    sent: &ModelRef,
+) -> Result<Option<Result<Option<TurnModel>, String>>, RuntimeError> {
+    let chosen = match fast_model(settings, &sent.provider_id)?.as_deref() {
+        Some(GLOBAL) => default(inner, settings).await?,
+        Some(model)
+            if providers::accepts_auxiliary(&sent.provider_id)
+                && ![PARENT_MODEL, UNAVAILABLE].contains(&model) =>
+        {
+            Some(DefaultModel {
+                spec: ModelSpec::new(&sent.provider_id, model),
+                listed: None,
+            })
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(match chosen {
+        Some(chosen) => prepared(inner, settings, &chosen.spec, chosen.listed).await?,
+        None => Ok(None),
+    }))
 }
 
 /// O modelo padrão que aceita pedido auxiliar: o das settings, senão o do catálogo do primeiro

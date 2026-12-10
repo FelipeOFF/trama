@@ -256,6 +256,10 @@ pub use agent_terminals::{MAX_RUNNING as MAX_BACKGROUND_TERMINALS, terminal_upda
 pub use agents::SECTION as AGENTS_SETTING;
 pub use assets::IMAGE_UNREADABLE;
 pub use attached_projects::AttachableProject;
+pub use auxiliary::{
+    GLOBAL as FAST_MODEL_GLOBAL, PARENT_MODEL as FAST_MODEL_PARENT,
+    UNAVAILABLE as FAST_MODEL_UNAVAILABLE, fast_model,
+};
 pub use claude_agent::PROVIDER as CLAUDE_AGENT;
 pub use compaction::{
     AUTOMATIC_SETTING as AUTOMATIC_COMPACTION_SETTING, CompactNowRefusal, ContextBreakdown,
