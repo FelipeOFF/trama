@@ -903,7 +903,7 @@
         "default_diff_base": {
           "enum": ["branch", "uncommitted", null],
           "default": "branch",
-          "description": "A base com que o diff de uma thread começa no painel Changes e na aba de diff (#206), como o `default_diff_base` da referência (\"Choose which changes comparison new threads show by default.\"): `branch` compara a árvore de trabalho com o merge base da branch padrão (a que o `origin` registra como `HEAD`, ou a `main` ou a `master` locais), e `uncommitted` (\"Last Commit\") com o último commit, só com o que não foi commitado. O seletor de base da aba de diff muda a base só da thread aberta. Vale na próxima thread aberta na janela."
+          "description": "A base com que o diff de uma thread começa no painel Changes e na aba de diff (#206), como o `default_diff_base` da referência (\"Choose which changes comparison new threads show by default.\"): `branch` compara a árvore de trabalho com o merge base da branch padrão (a que o remote padrão registra como `HEAD` ou, sem remote, a do `init.defaultBranch`), e `uncommitted` (\"Last Commit\") com o último commit, só com o que não foi commitado. O seletor de base da aba de diff muda a base só da thread aberta. Vale na próxima thread aberta na janela."
         },
         "line_numbers": {
           "type": ["boolean", "null"],

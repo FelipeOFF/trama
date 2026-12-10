@@ -226,8 +226,8 @@ mod terminals;
 mod thread_diff;
 mod trama_exclude;
 pub use thread_diff::{
-    DiffBase, DiffError, FileDiff, FileStatus, LineCounts, LineOp, ProjectDiff, Side, ThreadDiff,
-    file_diff,
+    DiffBase, DiffError, FileDiff, FileStatus, LineCounts, LineOp, NoDefaultBranch, ProjectDiff,
+    Side, ThreadDiff, file_diff,
 };
 pub use trama_exclude::IGNORE_TRAMA_DIR_SETTING;
 mod thread_settings;

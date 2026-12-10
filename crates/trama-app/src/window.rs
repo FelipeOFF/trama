@@ -156,6 +156,7 @@ pub struct TramaWindow {
     _inbox_events: Subscription,
     _project_events: Subscription,
     _changes_events: Subscription,
+    _changes_dismissed: Subscription,
 }
 
 impl std::fmt::Debug for TramaWindow {
@@ -222,6 +223,17 @@ impl TramaWindow {
                 this.review_changes(Some(event), true, window, cx);
             },
         );
+        let changes_dismissed = cx.subscribe_in(
+            &changes_panel,
+            window,
+            |this, _, _: &gpui::DismissEvent, window, cx| {
+                let focus = this.thread_view().map_or_else(
+                    || this.focus.clone(),
+                    |view| view.read(cx).editor().focus_handle(cx),
+                );
+                window.focus(&focus, cx);
+            },
+        );
         let this = Self {
             host,
             sidebar,
@@ -253,6 +265,7 @@ impl TramaWindow {
             _inbox_events: inbox_events,
             _project_events: project_events,
             _changes_events: changes_events,
+            _changes_dismissed: changes_dismissed,
         };
         this.sync_drawer(cx);
         this

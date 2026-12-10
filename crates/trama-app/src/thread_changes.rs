@@ -31,6 +31,7 @@ pub const NO_DEFAULT_BRANCH: &str = "Couldn't find the default comparison branch
 pub const NO_COMMON_ANCESTOR: &str = "HEAD and comparison branch have no common ancestor";
 pub const BASE_UNRESOLVED: &str = "Couldn't resolve comparison base";
 pub const COMPARISON_UNAVAILABLE: &str = "Comparison unavailable with this checkout";
+pub const SHALLOW_HISTORY: &str = "Comparison unavailable with this checkout's history";
 
 /// The values of `file_pane.default_diff_base`, as the reference's `default_diff_base`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,11 +69,31 @@ impl DefaultDiffBase {
 pub const fn error_text(error: &DiffError) -> &'static str {
     match error {
         DiffError::Unavailable => COMPARISON_UNAVAILABLE,
-        DiffError::NoDefaultBranch => NO_DEFAULT_BRANCH,
+        DiffError::NoDefaultBranch(_) => NO_DEFAULT_BRANCH,
         DiffError::NoCommonAncestor => NO_COMMON_ANCESTOR,
+        DiffError::ShallowHistory => SHALLOW_HISTORY,
         DiffError::Unresolved(_) => BASE_UNRESOLVED,
         DiffError::Unreadable(_) => DIFF_UNREADABLE,
     }
+}
+
+/// The detail under "Couldn't find the default comparison branch", as the reference's.
+pub fn error_detail(error: &DiffError) -> Option<String> {
+    use trama_runtime::NoDefaultBranch;
+    let DiffError::NoDefaultBranch(why) = error else {
+        return None;
+    };
+    Some(match why {
+        NoDefaultBranch::RemoteWithoutHead(remote) => format!(
+            "No default comparison branch. Run `git remote set-head {remote} --auto` to set one."
+        ),
+        NoDefaultBranch::Unset => {
+            "No default comparison branch. Add a Git remote or set `init.defaultBranch`.".to_owned()
+        }
+        NoDefaultBranch::NotInCheckout(branch) => {
+            format!("The default comparison branch {branch} is not in this checkout.")
+        }
+    })
 }
 
 /// What the changes are now.
@@ -174,6 +195,21 @@ impl ThreadChanges {
                 .filter(|project| self.filter.is_none_or(|only| only == project.checkout))
                 .collect()
         })
+    }
+
+    /// The error of the only project shown, when its diff could not be made.
+    pub fn only_error(&self) -> Option<&DiffError> {
+        match self.projects().as_slice() {
+            [only] => only.changes.as_ref().err(),
+            _ => None,
+        }
+    }
+
+    /// The branch the diff compares with, for "Since <branch>": the first shown project's.
+    pub fn branch_label(&self) -> Option<String> {
+        self.projects()
+            .iter()
+            .find_map(|project| project.branch.clone())
     }
 
     /// Whether the thread has more than one project, so the filter shows.

@@ -53,14 +53,27 @@ impl DiffBase {
 pub enum DiffError {
     /// The checkout is not a git repository, or its folder is gone.
     Unavailable,
-    /// The default branch could not be found.
-    NoDefaultBranch,
+    /// The default branch could not be found, and why.
+    NoDefaultBranch(NoDefaultBranch),
     /// `HEAD` and the branch share no commit.
     NoCommonAncestor,
+    /// The clone is shallow and lacks the commits the merge base needs.
+    ShallowHistory,
     /// The base could not be resolved, with git's reason.
     Unresolved(String),
     /// The files could not be read, with the reason.
     Unreadable(String),
+}
+
+/// Why the default branch could not be found, as the reference's details.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoDefaultBranch {
+    /// The default remote records no `HEAD`.
+    RemoteWithoutHead(String),
+    /// No remote, and no `init.defaultBranch`.
+    Unset,
+    /// The branch `init.defaultBranch` names is not in the checkout.
+    NotInCheckout(String),
 }
 
 /// What a file is on one side of the diff.
@@ -137,6 +150,9 @@ pub struct ProjectDiff {
     /// The project's name: the alias of an attachment, or the folder's name.
     pub name: String,
     pub root: PathBuf,
+    /// The branch the diff compares with, for the label "Since <branch>"; none with Last Commit
+    /// or when it could not be found.
+    pub branch: Option<String>,
     /// The changed files, sorted by path, or why they could not be listed.
     pub changes: Result<Vec<FileDiff>, DiffError>,
 }
@@ -183,11 +199,15 @@ impl Runtime {
         let projects = tokio::task::spawn_blocking(move || {
             projects
                 .into_iter()
-                .map(|(checkout, name, root)| ProjectDiff {
-                    changes: checkout_diff(&env, &root, &base),
-                    checkout,
-                    name,
-                    root,
+                .map(|(checkout, name, root)| {
+                    let (branch, changes) = checkout_diff(&env, &root, &base);
+                    ProjectDiff {
+                        checkout,
+                        name,
+                        root,
+                        branch,
+                        changes,
+                    }
                 })
                 .collect()
         })
@@ -280,19 +300,35 @@ fn folder_name(root: &Path) -> String {
 
 type Env = [(std::ffi::OsString, std::ffi::OsString)];
 
-/// The diff of the checkout at `root` against the base.
-fn checkout_diff(env: &Env, root: &Path, base: &DiffBase) -> Result<Vec<FileDiff>, DiffError> {
+/// The diff of the checkout at `root` against the base, with the branch it compares with.
+fn checkout_diff(
+    env: &Env,
+    root: &Path,
+    base: &DiffBase,
+) -> (Option<String>, Result<Vec<FileDiff>, DiffError>) {
     if !root.is_dir() {
-        return Err(DiffError::Unavailable);
+        return (None, Err(DiffError::Unavailable));
     }
     let Some(prefix) = git::run(env, root, &["rev-parse", "--show-prefix"]).text() else {
-        return Err(DiffError::Unavailable);
+        return (None, Err(DiffError::Unavailable));
     };
-    let commit = resolve_base(env, root, base)?;
-    let mut changed = changed_paths(env, root, &commit)?;
+    let (branch, commit) = match resolve_base(env, root, base) {
+        Ok(resolved) => resolved,
+        Err((branch, error)) => return (branch, Err(error)),
+    };
+    (branch, changed_files(env, root, &commit, &prefix))
+}
+
+fn changed_files(
+    env: &Env,
+    root: &Path,
+    commit: &str,
+    prefix: &str,
+) -> Result<Vec<FileDiff>, DiffError> {
+    let mut changed = changed_paths(env, root, commit)?;
     changed.sort_by(|a, b| a.0.cmp(&b.0));
     changed.dedup_by(|a, b| a.0 == b.0);
-    let olds = read_base(env, root, &commit, &prefix, &changed)?;
+    let olds = read_base(env, root, commit, prefix, &changed)?;
     changed
         .into_iter()
         .zip(olds)
@@ -301,61 +337,82 @@ fn checkout_diff(env: &Env, root: &Path, base: &DiffBase) -> Result<Vec<FileDiff
             let old = if in_base { old } else { Side::Absent };
             Ok(file_diff(path, old, new))
         })
-        .filter(|file| !matches!(file, Ok(file) if file.old == Side::Absent && file.new == Side::Absent))
+        .filter(|file| {
+            !matches!(file, Ok(file) if file.old == Side::Absent && file.new == Side::Absent)
+        })
         .collect()
 }
 
-/// The commit (or tree) the working tree is compared with.
-fn resolve_base(env: &Env, root: &Path, base: &DiffBase) -> Result<String, DiffError> {
+type Resolved = (Option<String>, String);
+
+/// The commit (or tree) the working tree is compared with, with the branch for Branch.
+fn resolve_base(
+    env: &Env,
+    root: &Path,
+    base: &DiffBase,
+) -> Result<Resolved, (Option<String>, DiffError)> {
     let head = git::run(
         env,
         root,
         &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
     )
     .text();
-    match base {
-        DiffBase::LastCommit => Ok(head.unwrap_or_else(|| EMPTY_TREE.to_owned())),
-        DiffBase::Branch { branch } => {
-            let target = match branch {
-                Some(branch) => branch.clone(),
-                None => default_branch(env, root).ok_or(DiffError::NoDefaultBranch)?,
-            };
-            let Some(head) = head else {
-                return Err(DiffError::NoCommonAncestor);
-            };
-            let found = git::run(env, root, &["merge-base", &head, &target]);
-            match found.text() {
-                Some(commit) if !commit.is_empty() => Ok(commit),
-                _ if found.stderr.trim().is_empty() => Err(DiffError::NoCommonAncestor),
-                _ => Err(DiffError::Unresolved(found.reason())),
-            }
-        }
+    let DiffBase::Branch { branch } = base else {
+        return Ok((None, head.unwrap_or_else(|| EMPTY_TREE.to_owned())));
+    };
+    let target = match branch {
+        Some(branch) => branch.clone(),
+        None => default_branch(env, root).map_err(|why| (None, DiffError::NoDefaultBranch(why)))?,
+    };
+    let label = Some(target.clone());
+    let Some(head) = head else {
+        return Err((label, DiffError::NoCommonAncestor));
+    };
+    let found = git::run(env, root, &["merge-base", &head, &target]);
+    match found.text() {
+        Some(commit) if !commit.is_empty() => Ok((label, commit)),
+        _ if is_shallow(env, root) => Err((label, DiffError::ShallowHistory)),
+        _ if found.stderr.trim().is_empty() => Err((label, DiffError::NoCommonAncestor)),
+        _ => Err((label, DiffError::Unresolved(found.reason()))),
     }
 }
 
-/// The default branch: the one `origin` records as its `HEAD`, or else a local `main` or
-/// `master`.
-fn default_branch(env: &Env, root: &Path) -> Option<String> {
-    if let Some(head) = git::run(
-        env,
-        root,
-        &[
-            "symbolic-ref",
-            "--quiet",
-            "--short",
-            "refs/remotes/origin/HEAD",
-        ],
-    )
-    .text()
-    {
-        return Some(head);
+fn is_shallow(env: &Env, root: &Path) -> bool {
+    git::run(env, root, &["rev-parse", "--is-shallow-repository"])
+        .text()
+        .is_some_and(|shallow| shallow == "true")
+}
+
+/// The default branch, as the reference's: the `HEAD` the default remote records (`origin`, or
+/// the only remote), or, without a remote, the local branch `init.defaultBranch` names. The
+/// reference also asks the remote with `ls-remote`; the Trama does not go to the network here.
+fn default_branch(env: &Env, root: &Path) -> Result<String, NoDefaultBranch> {
+    let remotes = git::run(env, root, &["remote"]).text().unwrap_or_default();
+    let remotes: Vec<&str> = remotes.lines().filter(|name| !name.is_empty()).collect();
+    let remote = remotes
+        .iter()
+        .find(|name| **name == "origin")
+        .or_else(|| remotes.first().filter(|_| remotes.len() == 1));
+    if let Some(remote) = remote {
+        let reference = format!("refs/remotes/{remote}/HEAD");
+        return git::run(
+            env,
+            root,
+            &["symbolic-ref", "--quiet", "--short", &reference],
+        )
+        .text()
+        .ok_or_else(|| NoDefaultBranch::RemoteWithoutHead((*remote).to_owned()));
     }
-    ["main", "master"].into_iter().find_map(|name| {
-        let reference = format!("refs/heads/{name}");
-        git::run(env, root, &["rev-parse", "--verify", "--quiet", &reference])
-            .success
-            .then(|| name.to_owned())
-    })
+    let name = git::run(env, root, &["config", "--get", "init.defaultBranch"])
+        .text()
+        .filter(|name| !name.is_empty())
+        .ok_or(NoDefaultBranch::Unset)?;
+    let reference = format!("refs/heads/{name}");
+    if git::run(env, root, &["rev-parse", "--verify", "--quiet", &reference]).success {
+        Ok(name)
+    } else {
+        Err(NoDefaultBranch::NotInCheckout(name))
+    }
 }
 
 /// The paths that differ from the base, relative to the root, each with whether the base has it:

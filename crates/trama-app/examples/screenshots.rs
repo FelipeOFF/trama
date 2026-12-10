@@ -80,7 +80,7 @@ use trama_llm::credentials::{Credential, Credentials, OAuthTokens, ProviderId};
 use trama_runtime::{Instance, Options, Prompt, SpawnRequest};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 130] = [
+const SCREENS: [&str; 132] = [
     "llm-onboarding",
     "llm-onboarding-claude-agent",
     "llm-providers",
@@ -164,6 +164,8 @@ const SCREENS: [&str; 130] = [
     "file-editor-deleted",
     "file-revision-menu",
     "file-revision-recorded",
+    "changes-panel",
+    "diff-folded",
     "file-editor-vim-search",
     "file-editor-vim-command",
     "file-pane-split",
@@ -2319,6 +2321,132 @@ fn revision_screens(
         }
     })?;
     std::fs::write(root.join("src/main.rs"), SAMPLE_SOURCE)?;
+    changes_screens(cx, window, seeded, out)
+}
+
+/// Runs git in the checkout for a scene, with an identity of its own.
+fn scene_git(dir: &Path, args: &[&str]) -> Result<()> {
+    let status = std::process::Command::new("git")
+        .args([
+            "-c",
+            "user.name=Trama",
+            "-c",
+            "user.email=trama@example.com",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_INDEX_FILE")
+        .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("git {args:?} failed").into())
+    }
+}
+
+/// The Changes panel and the review diff (#206): the open thread's checkout against its last
+/// commit, with an edited source and a new file, the panel's tree with the counts and the
+/// unified diff beside it, then the diff with its first file folded. The checkout goes back after.
+fn changes_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    seeded: &Seeded,
+    out: &Path,
+) -> Result<()> {
+    let thread = seeded.open;
+    window.update(cx, |window, _, cx| {
+        window
+            .sidebar()
+            .update(cx, |sidebar, cx| sidebar.select(thread, cx));
+    })?;
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            let store = view.read(cx).store().read(cx);
+            store.thread() == thread && store.place().is_some()
+        })
+    })?;
+    let root = window
+        .read_with(cx, |window, cx| {
+            window
+                .project_panel()
+                .read(cx)
+                .root()
+                .map(Path::to_path_buf)
+        })?
+        .ok_or("the thread has no checkout")?;
+    // The checkout's files as the last commit, so the diff shows only the scene's edits; the
+    // checkout's own commit comes back after.
+    let made_repository = !root.join(".git").exists();
+    if made_repository {
+        scene_git(&root, &["init", "-q", "-b", "main"])?;
+    }
+    let head = std::process::Command::new("git")
+        .args(["rev-parse", "--verify", "--quiet", "HEAD"])
+        .current_dir(&root)
+        .output()?;
+    let head = String::from_utf8_lossy(&head.stdout).trim().to_owned();
+    scene_git(&root, &["add", "-A"])?;
+    scene_git(&root, &["commit", "-q", "--allow-empty", "-m", "Scene"])?;
+    let source = std::fs::read_to_string(root.join("src/main.rs"))?;
+    let edited = source.replacen("fn main", "/// Serves the routes.\nfn main", 1);
+    std::fs::write(root.join("src/main.rs"), &edited)?;
+    std::fs::write(
+        root.join("src/routes.rs"),
+        "pub fn routes() -> Vec<&'static str> {\n    vec![\"/\", \"/health\"]\n}\n",
+    )?;
+    window.update(cx, |window, native, cx| {
+        window.toggle_right_panel(trama_app::right_drawer::RightPanel::Changes, native, cx);
+    })?;
+    let diff = |window: &TramaWindow, cx: &gpui::App| {
+        window
+            .file_pane()
+            .and_then(|pane| pane.read(cx).diff_tab().cloned())
+    };
+    wait(cx, window, |window, cx| diff(window, cx).is_some())?;
+    window.update(cx, |window, _, cx| {
+        if let Some(tab) = diff(window, cx) {
+            tab.update(cx, |tab, cx| {
+                tab.set_base(trama_runtime::DiffBase::LastCommit, cx);
+            });
+        }
+    })?;
+    // The thread has the attached project of an earlier scene too, under its own name.
+    wait(cx, window, |window, cx| {
+        diff(window, cx).is_some_and(|tab| tab.read(cx).files().len() == 2)
+            && window
+                .changes_panel()
+                .read(cx)
+                .rows()
+                .iter()
+                .any(|row| row.label == "routes.rs")
+    })?;
+    save(cx, window, &out.join("changes-panel.png"))?;
+    let tab = window
+        .read_with(cx, |window, cx| diff(window, cx))?
+        .ok_or("the diff did not open")?;
+    window.update(cx, |_, _, cx| {
+        tab.update(cx, |tab, cx| tab.toggle_fold(0, cx));
+    })?;
+    cx.run_until_parked();
+    save(cx, window, &out.join("diff-folded.png"))?;
+    window.update(cx, |window, native, cx| {
+        window.toggle_right_panel(trama_app::right_drawer::RightPanel::Changes, native, cx);
+        if let Some(pane) = window.file_pane().cloned() {
+            pane.update(cx, |pane, cx| {
+                while let Some(index) = pane.active_index() {
+                    pane.close(index, native, cx);
+                }
+            });
+        }
+    })?;
+    std::fs::write(root.join("src/main.rs"), source)?;
+    std::fs::remove_file(root.join("src/routes.rs"))?;
+    if made_repository {
+        std::fs::remove_dir_all(root.join(".git"))?;
+    } else if !head.is_empty() {
+        scene_git(&root, &["reset", "-q", &head])?;
+    }
     Ok(())
 }
 

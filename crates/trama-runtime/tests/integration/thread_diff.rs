@@ -8,7 +8,9 @@ use std::fs;
 use std::path::Path;
 
 use serde_json::json;
-use trama_runtime::{DiffBase, DiffError, FileStatus, LineCounts, LineOp, Prompt, Side};
+use trama_runtime::{
+    DiffBase, DiffError, FileStatus, LineCounts, LineOp, NoDefaultBranch, Prompt, Side,
+};
 
 use crate::isolation::{Scene, done, git, repository};
 
@@ -157,6 +159,7 @@ async fn branch_compares_with_the_merge_base_of_the_default_branch() {
     fs::write(project.join("b.txt"), "novo\n").unwrap();
 
     let diff = runtime.thread_diff(thread, &branch).await.unwrap();
+    assert_eq!(diff.projects[0].branch.as_deref(), Some("origin/main"));
     let files = diff.projects[0].changes.as_ref().unwrap();
     let paths: Vec<&Path> = files.iter().map(|file| file.path.as_path()).collect();
     assert_eq!(paths, [Path::new("a.txt"), Path::new("b.txt")]);
@@ -182,6 +185,7 @@ async fn a_picked_branch_replaces_the_default_one() {
     fs::write(project.join("a.txt"), "dois\n").unwrap();
     git(&project, &["commit", "-q", "-am", "base"]);
     git(&project, &["checkout", "-q", "-b", "feature"]);
+    git(&project, &["config", "init.defaultBranch", "main"]);
     fs::write(project.join("c.txt"), "tres\n").unwrap();
     git(&project, &["add", "c.txt"]);
     git(&project, &["commit", "-q", "-m", "feature"]);
@@ -196,7 +200,7 @@ async fn a_picked_branch_replaces_the_default_one() {
     assert_eq!(
         default.projects[0].changes.as_ref().unwrap().len(),
         2,
-        "against the local main, without origin"
+        "against the local main of init.defaultBranch, without a remote"
     );
     let picked = runtime
         .thread_diff(
@@ -233,7 +237,32 @@ async fn the_base_errors_are_the_references() {
         .thread_diff(thread, &DiffBase::default_branch())
         .await
         .unwrap();
-    assert_eq!(diff.projects[0].changes, Err(DiffError::NoDefaultBranch));
+    assert_eq!(
+        diff.projects[0].changes,
+        Err(DiffError::NoDefaultBranch(NoDefaultBranch::Unset))
+    );
+    git(&project, &["config", "init.defaultBranch", "main"]);
+    let diff = runtime
+        .thread_diff(thread, &DiffBase::default_branch())
+        .await
+        .unwrap();
+    assert_eq!(
+        diff.projects[0].changes,
+        Err(DiffError::NoDefaultBranch(NoDefaultBranch::NotInCheckout(
+            "main".to_owned()
+        )))
+    );
+    git(&project, &["remote", "add", "origin", "/nowhere"]);
+    let diff = runtime
+        .thread_diff(thread, &DiffBase::default_branch())
+        .await
+        .unwrap();
+    assert_eq!(
+        diff.projects[0].changes,
+        Err(DiffError::NoDefaultBranch(
+            NoDefaultBranch::RemoteWithoutHead("origin".to_owned())
+        ))
+    );
 
     git(&project, &["checkout", "-q", "--orphan", "other"]);
     git(&project, &["commit", "-q", "-m", "solta"]);

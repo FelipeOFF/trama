@@ -1,14 +1,15 @@
-//! The review diff of the thread (#206, L149), as the reference's `DiffItem` and `DiffView`: a tab
-//! of the file pane with the thread's changes against the comparison base, always unified.
+//! The review diff of the thread (#206, L149), as the reference's `DiffItem` and `DiffView`.
 //!
-//! The bar has the base selector ("Branch" or "Last Commit"), the branch picker with Branch, the
-//! project filter when the thread has more than one project, and the lines added and deleted.
-//! Below it, each file has a header with its path, its counts, "Collapse File" / "Expand File" and
-//! "Open File"; then its excerpts, each change with its context, and between them the hidden lines,
-//! which "Expand Excerpt" reveals from either end. A cursor goes over the rows with the keys of the
-//! reference's `DiffView` context: ⌘[ and ⌘] go to the previous and the next file, ⇥ folds or
-//! unfolds the file of the cursor, ⇧⇥ every file, ↩ unfolds a folded file and ⌥↩ opens the file
-//! at the cursor's line.
+//! The tab "Changes" of the file pane shows the thread's changes against the comparison base,
+//! always unified. The bar has the base selector ("Since <branch>" or "Since Last Commit"), the
+//! branch picker with Branch, the project filter when the thread has more than one project, and
+//! the lines added and deleted. Below it, each file has a header with its path, its counts,
+//! "Collapse File" / "Expand File" and "Open File"; then its excerpts, each change with its
+//! context, and between them the hidden lines, which "Expand Excerpt" reveals six at a time from
+//! either end. A cursor goes over the rows with the keys of the reference's `DiffView` context:
+//! ⌘[ and ⌘] go to the previous and the next file, ⇥ folds or unfolds the file of the cursor (↩
+//! too, on a folded one), ⇧⇥ every file, ⇧↩ expands the excerpt of the cursor and ⌥↩ opens the
+//! file at the cursor's line.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -32,22 +33,23 @@ use crate::style::{self, color};
 use crate::thread_changes::{self, Loaded, ThreadChanges};
 use crate::{
     ExpandExcerpts, NextDiffFile, OpenDiffFile, PreviousDiffFile, ToggleDiffFileFold,
-    ToggleDiffFileFolds, UnfoldDiffFile,
+    ToggleDiffFileFolds,
 };
 
 /// The key context of the tab, as the reference's.
 pub const DIFF_VIEW_CONTEXT: &str = "DiffView";
-/// The tab's title, as the reference's "Review Changes".
-pub const REVIEW_CHANGES: &str = "Review Changes";
-/// The base selector, as the reference's.
+/// The tab's title, as the reference's `DiffItem` ("Review Changes" is the action that opens it).
+pub const CHANGES_TAB: &str = "Changes";
+/// The base selector, as the reference's: "Since <base>".
 pub const CHANGE_COMPARISON_BASE: &str = "Change comparison base";
+pub const SINCE: &str = "Since";
 pub const BRANCH: &str = "Branch";
 pub const LAST_COMMIT: &str = "Last Commit";
 /// The branch picker, as the reference's.
-pub const OPEN_BRANCH_PICKER: &str = "open branch picker";
+pub const CHANGE_COMPARISON_BRANCH: &str = "Change comparison branch";
+pub const YOUR_CHECKOUT: &str = "Your Checkout";
 pub const LOOKING_FOR_BRANCHES: &str = "Looking for local branches";
 pub const COULD_NOT_LOAD_BRANCHES: &str = "Couldn't load local branches: ";
-pub const DEFAULT_BRANCH: &str = "Default Branch";
 /// The project filter, as the reference's.
 pub const FILTER_BY_PROJECT: &str = "Filter by project";
 pub const ALL_PROJECTS: &str = "All Projects";
@@ -374,6 +376,17 @@ impl DiffTab {
         self.rows = rows;
     }
 
+    /// Lays the rows out again with the cursor on the same row, or as near as there is.
+    fn layout_keeping_cursor(&mut self) {
+        let at = self.rows.get(self.cursor).cloned();
+        let cursor = self.cursor;
+        self.layout_rows();
+        self.cursor = at
+            .and_then(|at| self.rows.iter().position(|row| *row == at))
+            .unwrap_or(cursor)
+            .min(self.rows.len().saturating_sub(1));
+    }
+
     fn relayout(&mut self, cx: &mut Context<Self>) {
         let key = self
             .rows
@@ -440,7 +453,6 @@ impl DiffTab {
         let target = match (current, forward) {
             (None, true) => Some(0),
             (Some(file), true) => Some(file + 1),
-            (Some(file), false) if self.cursor != self.header_of(file).unwrap_or(0) => Some(file),
             (Some(file), false) => file.checked_sub(1),
             (None, false) => None,
         };
@@ -479,15 +491,6 @@ impl DiffTab {
         self.relayout(cx);
     }
 
-    /// ↩ on a folded file's header unfolds it.
-    fn unfold_cursor(&mut self, cx: &mut Context<Self>) {
-        if let Some(DiffRow::Header(file)) = self.rows.get(self.cursor)
-            && self.folded.contains(&self.files[*file].key())
-        {
-            self.toggle_fold(*file, cx);
-        }
-    }
-
     /// "Expand Excerpt": reveals the hidden lines at the gap's top or bottom.
     pub fn expand(&mut self, row: usize, up: bool, cx: &mut Context<Self>) {
         let Some(DiffRow::Gap { file, hidden, .. }) = self.rows.get(row).cloned() else {
@@ -500,18 +503,39 @@ impl DiffTab {
         };
         let key = self.files[file].key();
         self.revealed.entry(key).or_default().reveal(range);
-        let cursor = self.cursor;
-        self.layout_rows();
-        self.cursor = cursor.min(self.rows.len().saturating_sub(1));
+        self.layout_keeping_cursor();
         cx.notify();
     }
 
     /// ⌥↩ on a gap expands it, as the reference's `ExpandExcerpts`.
     fn expand_cursor(&mut self, cx: &mut Context<Self>) {
-        if let Some(DiffRow::Gap { below, .. }) = self.rows.get(self.cursor) {
-            let up = *below;
-            self.expand(self.cursor, up, cx);
+        let Some(file) = self.rows.get(self.cursor).and_then(DiffRow::file) else {
+            return;
+        };
+        // The gaps that bound the excerpt of the cursor, or the gap the cursor is on.
+        let bound = |row: &DiffRow| matches!(row, DiffRow::Gap { .. } | DiffRow::Header(_));
+        let above = self.rows[..=self.cursor].iter().rposition(bound);
+        let below = self.rows[self.cursor..]
+            .iter()
+            .position(bound)
+            .map(|at| self.cursor + at);
+        let mut ranges = Vec::new();
+        for (row, up) in [(above, true), (below, false)] {
+            if let Some(DiffRow::Gap { hidden, .. }) = row.and_then(|row| self.rows.get(row)) {
+                ranges.push(if up {
+                    diff_rows::expand_up(hidden)
+                } else {
+                    diff_rows::expand_down(hidden)
+                });
+            }
         }
+        let key = self.files[file].key();
+        let revealed = self.revealed.entry(key).or_default();
+        for range in ranges {
+            revealed.reveal(range);
+        }
+        self.layout_keeping_cursor();
+        cx.notify();
     }
 
     /// "Open File" and ⌥↩: opens the file in a tab, at the line of the cursor on the working
@@ -782,7 +806,7 @@ impl DiffTab {
                 h_flex()
                     .gap_1()
                     .min_w_0()
-                    .child(base_selector(&base, tab.clone()))
+                    .child(base_selector(&base, changes.branch_label(), tab.clone()))
                     .when(matches!(base, DiffBase::Branch { .. }), |this| {
                         this.child(Self::branch_picker(&base, cx))
                     })
@@ -793,13 +817,7 @@ impl DiffTab {
             .child(diff_stat(self.counts(), "pane-diff-stat".to_owned()))
     }
 
-    fn branch_picker(base: &DiffBase, cx: &Context<Self>) -> impl IntoElement {
-        let label: SharedString = match base {
-            DiffBase::Branch {
-                branch: Some(branch),
-            } => branch.clone().into(),
-            _ => DEFAULT_BRANCH.into(),
-        };
+    fn branch_picker(_: &DiffBase, cx: &Context<Self>) -> impl IntoElement {
         let tab = cx.entity().downgrade();
         div()
             .debug_selector(|| "branch-base-picker".to_owned())
@@ -824,14 +842,13 @@ impl DiffTab {
                                         .size(IconSize::XSmall)
                                         .color(Color::Muted),
                                 )
-                                .child(Label::new(label).size(LabelSize::Small).color(Color::Muted))
                                 .child(
                                     Icon::new(IconName::ChevronDown)
                                         .size(IconSize::XSmall)
                                         .color(Color::Muted),
                                 ),
                         ),
-                        Tooltip::text(OPEN_BRANCH_PICKER),
+                        Tooltip::text(CHANGE_COMPARISON_BRANCH),
                     ),
             )
     }
@@ -903,10 +920,14 @@ fn split(side: &Side) -> Arc<[String]> {
 }
 
 /// The base selector, as the reference's `diff-base-selector-trigger`.
-fn base_selector(base: &DiffBase, tab: WeakEntity<DiffTab>) -> impl IntoElement {
+fn base_selector(
+    base: &DiffBase,
+    branch: Option<String>,
+    tab: WeakEntity<DiffTab>,
+) -> impl IntoElement {
     let label = match base {
-        DiffBase::Branch { .. } => BRANCH,
-        DiffBase::LastCommit => LAST_COMMIT,
+        DiffBase::Branch { .. } => format!("{SINCE} {}", branch.as_deref().unwrap_or(BRANCH)),
+        DiffBase::LastCommit => format!("{SINCE} {LAST_COMMIT}"),
     };
     div()
         .debug_selector(|| "diff-base-selector-trigger".to_owned())
@@ -992,17 +1013,11 @@ pub fn branch_menu(
                     .ok();
             }
         };
-        let menu = menu.toggleable_entry(
-            DEFAULT_BRANCH,
-            picked.is_none(),
-            ui::IconPosition::End,
-            None,
-            choose(None),
-        );
+        let menu = menu.header(YOUR_CHECKOUT);
         match branches {
             Branches::Looking => menu.label(LOOKING_FOR_BRANCHES),
             Branches::Failed(error) => menu.label(format!("{COULD_NOT_LOAD_BRANCHES}{error}")),
-            Branches::Found(found) => found.into_iter().fold(menu.separator(), |menu, name| {
+            Branches::Found(found) => found.into_iter().fold(menu, |menu, name| {
                 let on = picked.as_deref() == Some(name.as_str());
                 menu.toggleable_entry(
                     name.clone(),
@@ -1018,60 +1033,30 @@ pub fn branch_menu(
 
 /// The project filter, as the reference's `diff-worktree-selector-trigger`.
 fn project_filter(changes: &ThreadChanges, tab: WeakEntity<DiffTab>) -> impl IntoElement {
-    let projects: Vec<(CheckoutId, String, bool)> = changes
-        .diff()
-        .map(|diff| {
-            diff.projects
-                .iter()
-                .map(|project| {
-                    let available = project.root.is_dir();
-                    (project.checkout, project.name.clone(), available)
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let filter = changes.filter();
-    let label: SharedString = filter
-        .and_then(|only| projects.iter().find(|(id, ..)| *id == only))
-        .map_or_else(|| ALL_PROJECTS.into(), |(_, name, _)| name.clone().into());
+    // A filter on a project the thread no longer has, or whose folder is gone, shows as the
+    // reference's "Unavailable Project".
+    let label: SharedString = match changes.filter() {
+        None => ALL_PROJECTS.into(),
+        Some(only) => changes
+            .diff()
+            .and_then(|diff| {
+                diff.projects
+                    .iter()
+                    .find(|project| project.checkout == only)
+            })
+            .filter(|project| project.root.is_dir())
+            .map_or_else(
+                || UNAVAILABLE_PROJECT.into(),
+                |project| project.name.clone().into(),
+            ),
+    };
     div()
         .debug_selector(|| "diff-worktree-selector-trigger".to_owned())
         .child(
             PopoverMenu::new("diff-worktree-selector")
                 .menu(move |window, cx| {
                     let changes = tab.upgrade()?.read(cx).changes.clone();
-                    let projects = projects.clone();
-                    Some(ContextMenu::build(window, cx, move |menu, _, _| {
-                        let choose = |only: Option<CheckoutId>| {
-                            let changes = changes.clone();
-                            move |_: &mut Window, cx: &mut App| {
-                                changes.update(cx, |changes, cx| changes.set_filter(only, cx));
-                            }
-                        };
-                        let menu = menu.toggleable_entry(
-                            ALL_PROJECTS,
-                            filter.is_none(),
-                            ui::IconPosition::End,
-                            None,
-                            choose(None),
-                        );
-                        projects
-                            .into_iter()
-                            .fold(menu, |menu, (checkout, name, available)| {
-                                let label = if available {
-                                    name
-                                } else {
-                                    UNAVAILABLE_PROJECT.to_owned()
-                                };
-                                menu.toggleable_entry(
-                                    label,
-                                    filter == Some(checkout),
-                                    ui::IconPosition::End,
-                                    None,
-                                    choose(Some(checkout)),
-                                )
-                            })
-                    }))
+                    Some(project_menu(&changes, window, cx))
                 })
                 .trigger_with_tooltip(
                     ButtonLike::new("diff-worktree-selector-trigger").child(
@@ -1089,12 +1074,63 @@ fn project_filter(changes: &ThreadChanges, tab: WeakEntity<DiffTab>) -> impl Int
         )
 }
 
+/// The project filter's menu: "All Projects", then each project, the current one checked.
+pub fn project_menu(
+    changes: &Entity<ThreadChanges>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<ContextMenu> {
+    let (projects, filter) = {
+        let read = changes.read(cx);
+        let projects: Vec<(CheckoutId, String)> = read
+            .diff()
+            .map(|diff| {
+                diff.projects
+                    .iter()
+                    .map(|project| (project.checkout, project.name.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        (projects, read.filter())
+    };
+    let changes = changes.clone();
+    ContextMenu::build(window, cx, move |menu, _, _| {
+        let choose = |only: Option<CheckoutId>| {
+            let changes = changes.clone();
+            move |_: &mut Window, cx: &mut App| {
+                changes.update(cx, |changes, cx| changes.set_filter(only, cx));
+            }
+        };
+        let menu = menu.toggleable_entry(
+            ALL_PROJECTS,
+            filter.is_none(),
+            ui::IconPosition::End,
+            None,
+            choose(None),
+        );
+        projects.into_iter().fold(menu, |menu, (checkout, name)| {
+            menu.toggleable_entry(
+                name,
+                filter == Some(checkout),
+                ui::IconPosition::End,
+                None,
+                choose(Some(checkout)),
+            )
+        })
+    })
+}
+
 impl Render for DiffTab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self
             .project_error(cx)
             .filter(|_| self.rows.is_empty())
             .or_else(|| self.state_text(cx));
+        let detail = self
+            .changes
+            .read(cx)
+            .only_error()
+            .and_then(thread_changes::error_detail);
         let count = self.rows.len();
         let mut context = KeyContext::default();
         context.add(DIFF_VIEW_CONTEXT);
@@ -1124,7 +1160,6 @@ impl Render for DiffTab {
             .on_action(cx.listener(|this, _: &ToggleDiffFileFolds, _, cx| {
                 this.toggle_all_folds(cx);
             }))
-            .on_action(cx.listener(|this, _: &UnfoldDiffFile, _, cx| this.unfold_cursor(cx)))
             .on_action(cx.listener(|this, _: &ExpandExcerpts, _, cx| this.expand_cursor(cx)))
             .on_action(cx.listener(|this, _: &OpenDiffFile, window, cx| {
                 this.open_file_at_cursor(window, cx);
@@ -1138,11 +1173,21 @@ impl Render for DiffTab {
                     .track_focus(&self.focus)
                     .map(|this| match state {
                         Some(text) => this.child(
-                            div()
+                            v_flex()
                                 .debug_selector(move || format!("diff-state-{text}"))
                                 .px_3()
                                 .py_2()
-                                .child(Label::new(text).size(LabelSize::Small).color(Color::Muted)),
+                                .gap_1()
+                                .child(Label::new(text).size(LabelSize::Small).color(Color::Muted))
+                                .children(detail.map(|detail| {
+                                    div()
+                                        .debug_selector(|| "diff-state-detail".to_owned())
+                                        .child(
+                                            Label::new(detail)
+                                                .size(LabelSize::XSmall)
+                                                .color(Color::Muted),
+                                        )
+                                })),
                         ),
                         None => this.child(
                             uniform_list("diff-rows", count, cx.processor(Self::render_rows))

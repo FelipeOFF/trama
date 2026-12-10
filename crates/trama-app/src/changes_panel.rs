@@ -62,6 +62,9 @@ pub struct ChangesPanel {
 
 impl gpui::EventEmitter<OpenChangeEvent> for ChangesPanel {}
 
+/// ⎋ in the panel, as the reference's `menu::Cancel`: the focus goes back to the thread.
+impl gpui::EventEmitter<gpui::DismissEvent> for ChangesPanel {}
+
 impl Focusable for ChangesPanel {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -181,7 +184,7 @@ impl ChangesPanel {
                 checkout: row.checkout,
                 path: row.path,
             }),
-            RowKind::Dir { expanded } => self.set_collapsed(&row, expanded, cx),
+            RowKind::Dir { expanded, .. } => self.set_collapsed(&row, expanded, cx),
             RowKind::Project => {}
         }
     }
@@ -225,8 +228,10 @@ impl ChangesPanel {
         };
         let row = self.rows[index].clone();
         match row.kind {
-            RowKind::Dir { expanded: false } => self.set_collapsed(&row, false, cx),
-            RowKind::Dir { expanded: true } | RowKind::Project
+            RowKind::Dir {
+                expanded: false, ..
+            } => self.set_collapsed(&row, false, cx),
+            RowKind::Dir { expanded: true, .. } | RowKind::Project
                 if self
                     .rows
                     .get(index + 1)
@@ -245,7 +250,7 @@ impl ChangesPanel {
             return;
         };
         let row = self.rows[index].clone();
-        if row.kind == (RowKind::Dir { expanded: true }) {
+        if matches!(row.kind, RowKind::Dir { expanded: true, .. }) {
             self.set_collapsed(&row, true, cx);
             return;
         }
@@ -306,16 +311,17 @@ impl ChangesPanel {
         match changes.loaded() {
             Loaded::Resolving => None,
             Loaded::Failed(_) => Some(thread_changes::DIFF_UNREADABLE),
-            Loaded::Ready(_) => {
-                let projects = changes.projects();
-                if projects.len() == 1
-                    && let Err(error) = &projects[0].changes
-                {
-                    return Some(thread_changes::error_text(error));
-                }
-                self.rows.is_empty().then_some(thread_changes::NO_CHANGES)
-            }
+            Loaded::Ready(_) => match changes.only_error() {
+                Some(error) => Some(thread_changes::error_text(error)),
+                None => self.rows.is_empty().then_some(thread_changes::NO_CHANGES),
+            },
         }
+    }
+
+    /// The detail under the state's text, as the reason the default branch is missing.
+    fn state_detail(&self, cx: &App) -> Option<String> {
+        let changes = self.changes.as_ref()?.read(cx);
+        changes.only_error().and_then(thread_changes::error_detail)
     }
 
     fn render_rows(
@@ -342,7 +348,7 @@ fn indent(depth: usize) -> f32 {
 fn row_icon(row: &Row, cx: &App) -> Option<SharedString> {
     match row.kind {
         RowKind::Project => FileIcons::get_folder_icon(true, &row.path, cx),
-        RowKind::Dir { expanded } => FileIcons::get_folder_icon(expanded, &row.path, cx),
+        RowKind::Dir { expanded, .. } => FileIcons::get_folder_icon(expanded, &row.path, cx),
         RowKind::File { .. } => FileIcons::get_icon(&row.path, cx),
     }
 }
@@ -380,8 +386,10 @@ fn render_row(
     let icon = row_icon(row, cx);
     let selector = format!("changes-entry-{}", row.path.display());
     let stat = match row.kind {
-        RowKind::File { counts, .. } => Some(diff_stat(counts, format!("{selector}-stat"))),
-        _ => None,
+        RowKind::File { counts, .. } | RowKind::Dir { counts, .. } => {
+            Some(diff_stat(counts, format!("{selector}-stat")))
+        }
+        RowKind::Project => None,
     };
     h_flex()
         .id(("changes-entry", index))
@@ -437,6 +445,7 @@ fn render_row(
 impl Render for ChangesPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.state_text(cx);
+        let detail = self.state_detail(cx);
         let count = self.rows.len();
         v_flex()
             .id("changes-panel")
@@ -456,6 +465,7 @@ impl Render for ChangesPanel {
                 this.collapse_selected(cx);
             }))
             .on_action(cx.listener(|this, _: &OpenChange, _, cx| this.open_selected(cx)))
+            .on_action(cx.listener(|_, _: &menu::Cancel, _, cx| cx.emit(gpui::DismissEvent)))
             .on_action(cx.listener(|this, _: &CopyRelativePath, _, cx| {
                 this.copy_relative_path(cx);
             }))
@@ -464,11 +474,17 @@ impl Render for ChangesPanel {
             .py_1()
             .map(|this| match state {
                 Some(text) => this.child(
-                    div()
+                    v_flex()
                         .debug_selector(move || format!("changes-panel-state-{text}"))
                         .px_3()
                         .py_2()
-                        .child(Label::new(text).size(LabelSize::Small).color(Color::Muted)),
+                        .gap_1()
+                        .child(Label::new(text).size(LabelSize::Small).color(Color::Muted))
+                        .children(detail.map(|detail| {
+                            Label::new(detail)
+                                .size(LabelSize::XSmall)
+                                .color(Color::Muted)
+                        })),
                 ),
                 None if count > 0 => this.child(
                     uniform_list(

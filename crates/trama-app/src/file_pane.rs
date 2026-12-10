@@ -116,17 +116,14 @@ impl PaneItem {
         }
     }
 
-    /// The tab's title, and the selector's name: the file's path, or "Review Changes".
+    /// The tab's title, and the selector's name: the file's path, or "Changes".
     fn title(&self, cx: &App) -> (SharedString, String) {
         match self {
             Self::File(tab) => {
                 let tab = tab.read(cx);
                 (tab.title().into(), tab.file().path.display().to_string())
             }
-            Self::Diff(_) => (
-                crate::diff_tab::REVIEW_CHANGES.into(),
-                "review-changes".to_owned(),
-            ),
+            Self::Diff(_) => (crate::diff_tab::CHANGES_TAB.into(), "changes".to_owned()),
         }
     }
 

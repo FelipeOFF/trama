@@ -18,9 +18,8 @@ use trama_runtime::{FileStatus, LineCounts, ProjectDiff};
 pub enum RowKind {
     /// A project's name, when the thread has more than one.
     Project,
-    Dir {
-        expanded: bool,
-    },
+    /// A folder, with the lines added and deleted in the files under it.
+    Dir { expanded: bool, counts: LineCounts },
     File {
         counts: LineCounts,
         status: FileStatus,
@@ -83,6 +82,21 @@ pub fn rows(projects: &[&ProjectDiff], collapsed: &HashSet<(CheckoutId, PathBuf)
     rows
 }
 
+impl Dir {
+    /// The lines added and deleted in every file under the folder, as the reference's
+    /// `subtree_line_counts`.
+    fn counts(&self) -> LineCounts {
+        let mut total = LineCounts::default();
+        for (_, counts, _) in &self.files {
+            total += *counts;
+        }
+        for dir in self.dirs.values() {
+            total += dir.counts();
+        }
+        total
+    }
+}
+
 fn insert(root: &mut Dir, path: &Path, counts: LineCounts, status: FileStatus) {
     let mut names: Vec<String> = path
         .components()
@@ -133,7 +147,10 @@ impl Walk<'_> {
                 path: child_path.clone(),
                 label,
                 depth,
-                kind: RowKind::Dir { expanded },
+                kind: RowKind::Dir {
+                    expanded,
+                    counts: child.counts(),
+                },
             });
             if expanded {
                 self.visit(child, &child_path, depth + 1, rows);
@@ -167,6 +184,7 @@ mod tests {
             checkout: CheckoutId::new(),
             name: name.to_owned(),
             root: PathBuf::from("/tmp").join(name),
+            branch: None,
             changes: Ok(paths
                 .iter()
                 .map(|path| {
@@ -221,7 +239,16 @@ mod tests {
         let collapsed = HashSet::from([(only.checkout, PathBuf::from("src"))]);
         let rows = rows(&[&only], &collapsed);
         assert_eq!(labels(&rows), [(0, "src"), (0, "x.rs")]);
-        assert_eq!(rows[0].kind, RowKind::Dir { expanded: false });
+        assert_eq!(
+            rows[0].kind,
+            RowKind::Dir {
+                expanded: false,
+                counts: LineCounts {
+                    added: 2,
+                    deleted: 0
+                }
+            }
+        );
     }
 
     #[test]

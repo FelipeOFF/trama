@@ -109,7 +109,9 @@ fn the_drawer_toggle_opens_the_changes_panel_on_a_thread_with_changes(cx: &mut T
     let env = Env::new();
     let project = env.project();
     std::fs::write(project.join("README.md"), "# Parser\n").unwrap();
-    git(&project, &["init", "-q"]);
+    git(&project, &["init", "-q", "-b", "main"]);
+    // The diff against the default branch (L155): without a remote, `init.defaultBranch`.
+    git(&project, &["config", "init.defaultBranch", "main"]);
     git(&project, &["add", "."]);
     git(&project, &["commit", "-q", "-m", "First"]);
     env.server.reply(answer(ANSWER));

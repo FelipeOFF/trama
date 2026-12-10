@@ -401,19 +401,17 @@ mod diff_view_actions {
         diff_view,
         [
             /// Moves the cursor to the first visible line of the next file.
-            NextFile,
+            MoveToNextFile,
             /// Moves the cursor to the first visible line of the previous file.
-            PreviousFile,
+            MoveToPreviousFile,
             /// Folds or unfolds the file containing the cursor.
             ToggleFold,
             /// Folds every file, or unfolds them all when every one is folded.
-            ToggleAllFolds,
-            /// Unfolds the folded file under the cursor.
-            Unfold,
+            ToggleFoldAll,
             /// Opens the file at the cursor in a file tab, at the corresponding live-buffer
             /// position.
             OpenFile,
-            /// Expands the excerpt under the cursor.
+            /// Expands the hidden runs above and below the excerpt that contains the cursor.
             ExpandExcerpts,
         ]
     );
@@ -452,9 +450,9 @@ pub use app_actions::{
     SelectNext as SelectNextHighlight, SelectPrevious as SelectPreviousHighlight,
 };
 pub use diff_view_actions::{
-    ExpandExcerpts, NextFile as NextDiffFile, OpenFile as OpenDiffFile,
-    PreviousFile as PreviousDiffFile, ToggleAllFolds as ToggleDiffFileFolds,
-    ToggleFold as ToggleDiffFileFold, Unfold as UnfoldDiffFile,
+    ExpandExcerpts, MoveToNextFile as NextDiffFile, MoveToPreviousFile as PreviousDiffFile,
+    OpenFile as OpenDiffFile, ToggleFold as ToggleDiffFileFold,
+    ToggleFoldAll as ToggleDiffFileFolds,
 };
 /// Focuses the split at a zero-based index (#201).
 ///
@@ -804,13 +802,19 @@ fn changes_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("left", CollapseSelectedChange, panel),
         KeyBinding::new("right", ExpandSelectedChange, panel),
         KeyBinding::new("enter", OpenChange, panel),
+        KeyBinding::new("escape", menu::Cancel, panel),
         KeyBinding::new("up", zed_actions::editor::MoveUp, diff),
         KeyBinding::new("down", zed_actions::editor::MoveDown, diff),
         KeyBinding::new(secondary("cmd-]", "ctrl-]"), NextDiffFile, diff),
         KeyBinding::new(secondary("cmd-[", "ctrl-["), PreviousDiffFile, diff),
         KeyBinding::new("tab", ToggleDiffFileFold, diff),
         KeyBinding::new("shift-tab", ToggleDiffFileFolds, diff),
-        KeyBinding::new("enter", UnfoldDiffFile, Some("DiffView && FoldedCursor")),
+        KeyBinding::new(
+            "enter",
+            ToggleDiffFileFold,
+            Some("DiffView && FoldedCursor"),
+        ),
+        KeyBinding::new("shift-enter", ExpandExcerpts, diff),
         KeyBinding::new("alt-enter", OpenDiffFile, diff),
     ]
 }

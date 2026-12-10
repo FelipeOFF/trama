@@ -10,8 +10,8 @@ use trama_runtime::{FileDiff, LineOp};
 
 /// The lines of context around each change.
 pub const CONTEXT_LINES: usize = 3;
-/// The lines one click on "Expand Excerpt" reveals.
-pub const EXPAND_LINES: usize = 20;
+/// The lines one click on "Expand Excerpt" reveals, as the reference's (all of a shorter run).
+pub const EXPAND_LINES: usize = 6;
 
 /// What a line of the diff is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -229,12 +229,13 @@ mod tests {
         let Some(Row::Gap { hidden, .. }) = rows(&lines, &revealed).first().cloned() else {
             panic!("the gap is smaller");
         };
-        assert_eq!(hidden, 0..26);
+        assert_eq!(hidden, 0..40);
 
         revealed.reveal(expand_down(&hidden));
         let rows = rows(&lines, &revealed);
         assert_eq!(rows[0], Row::Line(0));
-        assert!(matches!(&rows[20], Row::Gap { hidden, .. } if *hidden == (20..26)));
+        assert!(matches!(&rows[6], Row::Gap { hidden, .. } if *hidden == (6..40)));
+        assert_eq!(expand_up(&(3..7)), 3..7, "a short run shows whole");
     }
 
     #[test]

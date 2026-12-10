@@ -9,11 +9,11 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext};
+use gpui::{Entity, Focusable as _, Modifiers, MouseButton, TestAppContext, VisualTestContext};
 use trama_app::TramaWindow;
 use trama_app::changes_tree::RowKind;
 use trama_app::diff_rows::LineKind;
-use trama_app::diff_tab::{DiffRow, DiffTab, base_menu, branch_menu};
+use trama_app::diff_tab::{DiffRow, DiffTab, base_menu, branch_menu, project_menu};
 use trama_app::thread_changes::{
     COMPARISON_UNAVAILABLE, NO_CHANGES, NO_DEFAULT_BRANCH, ThreadChanges,
 };
@@ -45,6 +45,8 @@ fn repository(root: &Path, files: &[(&str, &str)]) {
         write(root, path, text);
     }
     git(root, &["init", "-q", "-b", "main"]);
+    // Without a remote, the default branch is the one `init.defaultBranch` names.
+    git(root, &["config", "init.defaultBranch", "main"]);
     git(root, &["add", "."]);
     git(root, &["commit", "-q", "-m", "First"]);
 }
@@ -155,10 +157,12 @@ fn the_panel_lists_the_changed_files_with_their_counts_and_opens_the_diff(cx: &m
         ]
     );
     assert!(shows(cx, "changes-entry-src/parser.rs-stat".to_owned()));
+    // A folder shows the counts of the files under it.
+    assert!(shows(cx, "changes-entry-src-stat".to_owned()));
 
     // Opening the panel opened the review diff too, as the reference's `ToggleChangesPanel`.
     until(cx, |cx| shows(cx, "diff-tab".to_owned()));
-    assert!(shows(cx, "file-tab-review-changes".to_owned()));
+    assert!(shows(cx, "file-tab-changes".to_owned()));
     assert_eq!(
         files(&window, cx),
         [
@@ -178,6 +182,22 @@ fn the_panel_lists_the_changed_files_with_their_counts_and_opens_the_diff(cx: &m
     until(cx, |cx| {
         matches!(cursor_row(&window, cx), DiffRow::Header(1))
     });
+
+    // ⎋ in the panel gives the focus back to the thread.
+    cx.dispatch_action(trama_app::ToggleChangesPanel);
+    until(cx, |cx| !shows(cx, "changes-panel".to_owned()));
+    cx.dispatch_action(trama_app::ToggleChangesPanel);
+    until(cx, |cx| shows(cx, "changes-panel".to_owned()));
+    press(cx, "escape");
+    let composer = window.read_with(cx, |window, cx| {
+        window
+            .thread_view()
+            .unwrap()
+            .read(cx)
+            .editor()
+            .focus_handle(cx)
+    });
+    assert!(cx.update(|window, _| composer.is_focused(window)));
 }
 
 #[gpui::test]
@@ -309,7 +329,7 @@ fn the_diff_is_unified_with_excerpts_that_expand_and_open_the_file(cx: &mut Test
     let before = tab.read_with(cx, |tab, _| tab.rows().len());
     click(cx, "expand-up-0-1");
     until(cx, |cx| {
-        tab.read_with(cx, |tab, _| tab.rows().len()) == before + 20
+        tab.read_with(cx, |tab, _| tab.rows().len()) == before + 6
     });
 
     // ⌥↩ on the added line opens the file at it.
@@ -325,6 +345,15 @@ fn the_diff_is_unified_with_excerpts_that_expand_and_open_the_file(cx: &mut Test
     assert_eq!(
         tab.read_with(cx, |tab, _| tab.cursor_line().map(|(_, line)| line.kind)),
         Some(LineKind::Added)
+    );
+    // ⇧↩ expands the hidden runs above and below the excerpt of the cursor.
+    let before = tab.read_with(cx, |tab, _| tab.rows().len());
+    press(cx, "shift-enter");
+    assert_eq!(tab.read_with(cx, |tab, _| tab.rows().len()), before + 12);
+    assert_eq!(
+        tab.read_with(cx, |tab, _| tab.cursor_line().map(|(_, line)| line.new)),
+        Some(Some(29)),
+        "the cursor stays on its line"
     );
     press(cx, "alt-enter");
     until(cx, |cx| {
@@ -361,12 +390,7 @@ fn the_diff_view_keys_go_over_the_files_and_fold_them(cx: &mut TestAppContext) {
         cursor_row(&window, cx),
         DiffRow::Line { file: 2, .. }
     ));
-    press(cx, &modifier("["));
-    assert_eq!(
-        cursor_row(&window, cx),
-        DiffRow::Header(2),
-        "first the file's own top"
-    );
+    // To the previous file, as the reference's `MoveToPreviousFile`.
     press(cx, &modifier("["));
     assert_eq!(cursor_row(&window, cx), DiffRow::Header(1));
 
@@ -421,6 +445,8 @@ fn the_base_switches_between_branch_and_last_commit_with_the_references_errors(
         cx,
         format!("changes-panel-state-{NO_DEFAULT_BRANCH}")
     ));
+    // "The default comparison branch main is not in this checkout."
+    assert!(shows(cx, "diff-state-detail".to_owned()));
 
     let tab = diff(&window, cx);
     assert!(shows(cx, "diff-base-selector-trigger".to_owned()));
@@ -445,9 +471,9 @@ fn the_base_switches_between_branch_and_last_commit_with_the_references_errors(
         tab.read_with(cx, |tab, _| tab.local_branches().map(<[String]>::to_vec))
             == Some(vec!["trunk".to_owned()])
     });
-    // "Default Branch", then "trunk".
+    // Under "Your Checkout", "trunk".
     let menu = cx.update(|window, cx| branch_menu(&tab, window, cx));
-    choose(&menu, 1, cx);
+    choose(&menu, 0, cx);
     until(cx, |cx| files(&window, cx) == [PathBuf::from("a.txt")]);
     let base = changes(&window, cx)
         .unwrap()
@@ -469,4 +495,60 @@ fn a_checkout_outside_git_cannot_be_compared(cx: &mut TestAppContext) {
     until(cx, |cx| {
         shows(cx, format!("diff-state-{COMPARISON_UNAVAILABLE}"))
     });
+}
+
+#[gpui::test]
+fn a_thread_with_an_attached_project_filters_the_diff_by_project(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let project = env.project();
+    repository(&project, &[("a.txt", "a\n")]);
+    write(&project, "a.txt", "aa\n");
+    let api = std::fs::canonicalize(env.dir.path()).unwrap().join("api");
+    repository(&api, &[("b.txt", "b\n")]);
+    write(&api, "b.txt", "bb\n");
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Change both");
+    let runtime = env.runtime().clone();
+    let dir = api;
+    env.tokio
+        .block_on(
+            env.host
+                .spawn(async move { runtime.attach_project(thread, &dir, None).await }),
+        )
+        .unwrap()
+        .unwrap();
+    let (window, cx) = env.open(cx);
+    open_thread(&window, thread, cx);
+    cx.dispatch_action(trama_app::ToggleChangesPanel);
+    until(cx, |cx| {
+        window.read_with(cx, |window, _| window.file_pane().is_some())
+            && files(&window, cx).len() == 2
+    });
+
+    // Each project under its name in the panel, and the filter in the diff's bar.
+    let project_rows = window.read_with(cx, |window, cx| {
+        window
+            .changes_panel()
+            .read(cx)
+            .rows()
+            .iter()
+            .filter(|row| row.kind == RowKind::Project)
+            .count()
+    });
+    assert_eq!(project_rows, 2);
+    assert_eq!(
+        labels(&window, cx).last().map(String::as_str),
+        Some("b.txt")
+    );
+    assert!(shows(cx, "diff-worktree-selector-trigger".to_owned()));
+    let changes = changes(&window, cx).unwrap();
+    // "All Projects", the thread's own project, then "api".
+    let menu = cx.update(|window, cx| project_menu(&changes, window, cx));
+    choose(&menu, 2, cx);
+    until(cx, |cx| files(&window, cx) == [PathBuf::from("b.txt")]);
+    assert_eq!(labels(&window, cx), ["b.txt"]);
+
+    let menu = cx.update(|window, cx| project_menu(&changes, window, cx));
+    choose(&menu, 0, cx);
+    until(cx, |cx| files(&window, cx).len() == 2);
 }
