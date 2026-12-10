@@ -223,12 +223,10 @@ pub enum Step {
     },
 }
 
-/// The onboarding ended: the window takes the card away and, after "Set Up Later", opens
-/// Settings › LLM Providers, where the other providers are set up (#228).
+/// The onboarding ended: the window takes the card away. "Set Up Later" opens nothing else
+/// (L193).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Completed {
-    pub set_up_later: bool,
-}
+pub struct Completed;
 
 /// The onboarding's card.
 pub struct LlmOnboarding {
@@ -242,8 +240,6 @@ pub struct LlmOnboarding {
     cancel: Option<CancellationToken>,
     task: Option<Task<()>>,
     focus: FocusHandle,
-    /// Whether the person chose "Set Up Later".
-    later: bool,
 }
 
 impl std::fmt::Debug for LlmOnboarding {
@@ -283,7 +279,6 @@ impl LlmOnboarding {
             cancel: None,
             task: None,
             focus: cx.focus_handle(),
-            later: false,
         }
     }
 
@@ -315,7 +310,6 @@ impl LlmOnboarding {
     /// Goes on with the choice, as clicking it.
     pub fn choose(&mut self, choice: Choice, cx: &mut Context<Self>) {
         self.error = None;
-        self.later = choice == Choice::Later;
         match choice {
             Choice::ChatGpt => self.sign_in_to_chatgpt(cx),
             Choice::ClaudeAgent => self.set_step(Step::ClaudeAgent(ClaudeStep::Introduction), cx),
@@ -326,9 +320,7 @@ impl LlmOnboarding {
     /// Ends the onboarding, with the default model of the provider signed in, if any.
     fn complete(&mut self, model: Option<ModelSpec>, cx: &mut Context<Self>) {
         match complete_in(&self.settings_file, model.as_ref()) {
-            Ok(()) => cx.emit(Completed {
-                set_up_later: self.later,
-            }),
+            Ok(()) => cx.emit(Completed),
             Err(error) => {
                 tracing::warn!(%error, "the end of the onboarding could not be saved");
                 self.set_step(Step::SaveFailed { model }, cx);

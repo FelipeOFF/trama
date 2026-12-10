@@ -263,7 +263,7 @@ fn run() -> Result<()> {
         window.sidebar().read(cx).loaded()
     })?;
 
-    onboarding_screens(&mut cx, window, &out)?;
+    onboarding_screens(&mut cx, window, &host, &out)?;
     save(&mut cx, window, &out.join("empty-state.png"))?;
     user_menu_screen(&mut cx, window, &out)?;
     window.update(&mut cx, |window, _, cx| {
@@ -345,6 +345,7 @@ fn print_screens(out: &Path) {
 fn onboarding_screens(
     cx: &mut VisualTestAppContext,
     window: WindowHandle<TramaWindow>,
+    host: &Arc<Host>,
     out: &Path,
 ) -> Result<()> {
     window.update(cx, |window, window_cx, cx| {
@@ -376,13 +377,18 @@ fn onboarding_screens(
     })?;
     choose(cx, Choice::Later)?;
     wait(cx, window, |window, _| !window.onboarding_open())?;
-    llm_providers_screens(cx, out)
+    llm_providers_screens(cx, host, out)
 }
 
-/// Settings › LLM Providers (#228), which "Set Up Later" opens: the page, then the form of a
-/// custom provider from the `LiteLLM` preset.
-fn llm_providers_screens(cx: &mut VisualTestAppContext, out: &Path) -> Result<()> {
+/// Settings › LLM Providers (#228), as ⌘, opens it: the page, then the form of a custom provider
+/// from the `LiteLLM` preset.
+fn llm_providers_screens(
+    cx: &mut VisualTestAppContext,
+    host: &Arc<Host>,
+    out: &Path,
+) -> Result<()> {
     use trama_app::settings_window;
+    cx.update(|cx| settings_window::open(host, cx));
     let started = Instant::now();
     let handle = loop {
         cx.run_until_parked();

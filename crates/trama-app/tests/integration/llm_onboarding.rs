@@ -119,11 +119,11 @@ fn set_up_later_closes_the_onboarding_for_good_without_a_model(cx: &mut TestAppC
 
     until(cx, |cx| !onboarding_open(&window, cx));
     assert!(!shows(cx, "llm-onboarding".to_owned()));
-    // The other providers are set up in Settings › LLM Providers, which opens (#228).
-    until(cx, |cx| {
+    // It only closes the card and keeps the end (L193): the settings stay closed.
+    assert!(
         cx.update(|_, cx| trama_app::settings_window::current(cx))
-            .is_some()
-    });
+            .is_none()
+    );
     let kept = settings(&env);
     assert_eq!(kept["onboarding"]["llm_provider_completed"], json!(true));
     assert_eq!(kept["model"], json!("anthropic/claude-opus-5-5"));
@@ -353,7 +353,7 @@ fn the_claude_agent_connected_from_the_onboarding_waits_for_the_sign_in_and_beco
     assert!(
         cx.update(|_, cx| trama_app::settings_window::current(cx))
             .is_none(),
-        "only Set Up Later opens the settings"
+        "choosing a provider does not open the settings"
     );
 }
 
