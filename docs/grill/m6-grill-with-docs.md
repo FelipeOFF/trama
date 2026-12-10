@@ -372,6 +372,15 @@ Duas dúvidas que surgiram na implementação do #199. A referência não tem um
 | L191 `agent-states-in-settings` | **Decisão do Felipe (10/12), segue a referência e ajusta a L146:** o seletor de modelo lista só as fontes ligadas, com ícone e nome; a fonte que falhou mostra "Failed to load models: <motivo>" com "Retry". Os estados de cada agente e servidor (ligado, desligado, "Sign In", "Refresh Account") ficam em Settings › Agents, no #228. **Na referência:** `SourcePickerDelegate::render_match` e `render_catalog_status`; os estados em `RegistryAgentsSettingsView`. |
 | L192 `onboarding-once-per-install` | **Decisão do Felipe (10/12):** o onboarding "Choose your LLM provider" aparece enquanto a setting `onboarding.llm_provider_completed` não for `true`, inclusive uma vez numa instalação que já existe. "Set Up Later" fecha e grava o fim; escolher um provider grava o modelo dele na setting `model` da instância, e as threads em Default passam a usá-lo. **Na referência:** o fim fica no estado do workspace (`llm_onboarding_completed`); não achei como ela trata quem atualiza. |
 
+## Rodada 32: Settings › LLM Providers (#228)
+
+| Id | Decisão |
+|---|---|
+| L193 `set-up-later-only-closes` | **Decisão do Felipe (10/12), segue a referência e confirma a L192:** "Set Up Later" só fecha o onboarding e grava o fim, sem abrir as settings. A página LLM Providers abre pelo ⌘, e pelo aviso "No model is available". **Na referência:** `complete_llm_onboarding` sem modelo. |
+| L194 `agent-sign-in-embedded-terminal` | **Decisão do Felipe (10/12), segue a referência:** o "Sign In" de um agente roda o login de terminal do agente num terminal embutido na janela, em Settings › Agent Connections e no passo do Claude Agent do onboarding (#214). Depois do login, o estado do agente é consultado de novo. **Na referência:** o "Sign In to Claude Agent" de `RegistryAgentsSettingsView` e o `ClaudeCodeSetup`. |
+| L195 `fast-model-per-provider` | **Decisão do Felipe (10/12), segue a referência e muda a H19:** cada provider tem um Fast model em Model Preferences (`model_preferences.provider_roles`), com as opções da referência (Parent Model, Global, Unavailable). Os pedidos auxiliares, como o título da H19, usam o Fast model do provider da thread; com Parent Model, o modelo da thread; com Unavailable, o caminho atual da H19. |
+| L196 `providers-leftovers-ticket` | **Decisão do Felipe (10/12):** os workspaces da chave da Anthropic e as opções por modelo dos Custom Providers (Prompt Caching, Interleaved Reasoning, Parallel Tool Calls, Add Model/Fetch Models, a confirmação "rejected this API key") entram num ticket próprio do M6b. |
+
 ## Apêndice: as sete telas, descritas em detalhe
 
 Cópia de `docs/research/m6-screenshots.md`, incluída aqui a pedido do Felipe.
