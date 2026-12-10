@@ -333,7 +333,7 @@ pub(crate) fn nonempty_var(env: &EnvLookup, name: &str) -> Option<String> {
     env(name).filter(|value| !value.trim().is_empty())
 }
 
-fn found(resolved: Resolved) -> Found {
+pub(crate) fn found(resolved: Resolved) -> Found {
     match (resolved.source, resolved.credential) {
         (Source::Environment(variable), _) => Found::Environment(variable),
         (Source::OpenCodeCli(path), _) => Found::OpenCodeCli(path),

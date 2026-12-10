@@ -98,6 +98,7 @@ mod prompt_cache;
 mod prompt_cache_providers;
 mod prompt_handler;
 mod prompt_hooks;
+mod provider_keys;
 mod provider_turn;
 mod providers;
 mod queue;

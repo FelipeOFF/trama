@@ -9,9 +9,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use gpui::{Entity, KeyUpEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext};
-use trama_app::TramaWindow;
 use trama_app::account::{AccountProvider, LocalAccount};
 use trama_app::user_menu::{UserMenuEntry, UserMenuItem, entries};
+use trama_app::{TramaWindow, settings_window};
 
 use crate::common::{Env, PERSON, bounds, shows, until};
 
@@ -155,7 +155,7 @@ fn settings_and_keymap_show_their_shortcuts_and_the_links_none(cx: &mut TestAppC
 }
 
 #[gpui::test]
-fn settings_opens_the_instance_settings_file_and_closes_the_menu(cx: &mut TestAppContext) {
+fn settings_opens_the_settings_window_and_closes_the_menu(cx: &mut TestAppContext) {
     let env = Env::new();
     let settings = env.settings_file();
     std::fs::write(&settings, "{ \"vim_mode\": false }\n").unwrap();
@@ -166,13 +166,29 @@ fn settings_opens_the_instance_settings_file_and_closes_the_menu(cx: &mut TestAp
 
     until(cx, |cx| !shows(cx, item("settings")));
     assert!(!menu_open(&window, cx));
-    let url = url::Url::from_file_path(&settings).unwrap().to_string();
-    assert_eq!(cx.opened_url(), Some(url));
+    until(cx, |cx| {
+        cx.update(|_, cx| settings_window::current(cx)).is_some()
+    });
+    assert_eq!(cx.opened_url(), None);
     // Opening it leaves what the person wrote.
     assert_eq!(
         std::fs::read_to_string(&settings).unwrap(),
         "{ \"vim_mode\": false }\n"
     );
+}
+
+#[gpui::test]
+fn open_settings_file_opens_the_instance_settings_file(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let settings = env.settings_file();
+    let (_window, cx) = env.open(cx);
+
+    cx.dispatch_action(trama_app::OpenSettingsFile);
+
+    until(cx, |cx| cx.opened_url().is_some());
+    let url = url::Url::from_file_path(&settings).unwrap().to_string();
+    assert_eq!(cx.opened_url(), Some(url));
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), "{}\n");
 }
 
 #[gpui::test]
@@ -238,14 +254,22 @@ fn shortcut_opens_file(keys: &str, env: &Env, path: &Path, cx: &mut TestAppConte
 }
 
 #[gpui::test]
-fn comma_shortcut_opens_settings_with_the_menu_closed(cx: &mut TestAppContext) {
+fn comma_shortcut_opens_the_settings_window_with_the_menu_closed(cx: &mut TestAppContext) {
     let env = Env::new();
     let keys = if cfg!(target_os = "macos") {
         "cmd-,"
     } else {
         "ctrl-,"
     };
-    shortcut_opens_file(keys, &env, &env.settings_file(), cx);
+    let (window, cx) = env.open(cx);
+
+    cx.simulate_keystrokes(keys);
+
+    until(cx, |cx| {
+        cx.update(|_, cx| settings_window::current(cx)).is_some()
+    });
+    assert_eq!(cx.opened_url(), None, "the settings file stays closed");
+    assert!(!menu_open(&window, cx));
 }
 
 #[gpui::test]
@@ -430,5 +454,11 @@ fn a_keymap_file_that_does_not_parse_keeps_the_default_shortcuts(cx: &mut TestAp
     } else {
         "ctrl-,"
     };
-    shortcut_opens_file(keys, &env, &env.settings_file(), cx);
+    let (_window, cx) = env.open(cx);
+
+    cx.simulate_keystrokes(keys);
+
+    until(cx, |cx| {
+        cx.update(|_, cx| settings_window::current(cx)).is_some()
+    });
 }

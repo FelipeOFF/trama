@@ -2565,6 +2565,9 @@ impl ThreadStore {
                     if matches!(change, Change::Place | Change::All) {
                         this.load_place(cx);
                     }
+                    if matches!(change, Change::Catalog | Change::All) {
+                        this.load_catalog(cx);
+                    }
                 });
                 if updated.is_err() {
                     break;
@@ -2585,6 +2588,8 @@ enum Change {
     FileRevision,
     /// The projects attached to the thread (#150).
     Place,
+    /// A provider's key or a provider of the settings (#228): the model selector's catalog.
+    Catalog,
 }
 
 /// The thread whose native subagent card may have changed.
@@ -2600,6 +2605,9 @@ const fn other_thread(event: &InstanceEvent) -> Option<ThreadId> {
 }
 
 fn concerns(event: &InstanceEvent, thread: ThreadId) -> Option<Change> {
+    if *event == InstanceEvent::ProvidersChanged {
+        return Some(Change::Catalog);
+    }
     let (changed, change) = match event {
         InstanceEvent::ThreadChanged { thread: changed }
         | InstanceEvent::TurnStarted {

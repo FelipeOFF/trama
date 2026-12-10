@@ -543,6 +543,28 @@ impl Credentials {
         )
     }
 
+    /// The first of the provider's environment variables with a value, and the value, as
+    /// "Paste API key from environment variable" takes it (#228). A blank value does not count.
+    pub fn env_key(&self, provider: &ProviderId) -> Option<(&'static str, String)> {
+        provider.env_vars().iter().find_map(|&variable| {
+            let value = (self.env)(variable)?;
+            let value = value.trim();
+            (!value.is_empty()).then(|| (variable, value.to_owned()))
+        })
+    }
+
+    /// The key the `OpenCode` CLI keeps for the provider in its `auth.json`, as "Import Existing
+    /// Key" takes it (#228): as the reference's `read_opencode_api_keys`, only the keys of
+    /// `OpenCode` Zen and `OpenCode` Go, in the first file that has one.
+    pub fn opencode_key(&self, provider: &ProviderId) -> Option<String> {
+        let cli_id = match provider {
+            ProviderId::OpenCodeZen => "opencode",
+            ProviderId::OpenCodeGo => "opencode-go",
+            _ => return None,
+        };
+        opencode::key(&self.opencode_auth, cli_id).map(|(key, _)| key)
+    }
+
     /// O arquivo cifrado.
     pub fn path(&self) -> &Path {
         self.store.path()

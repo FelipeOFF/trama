@@ -22,6 +22,7 @@ pub mod keymap;
 pub mod languages;
 pub mod line_merge;
 pub mod llm_onboarding;
+pub mod llm_providers;
 #[cfg(unix)]
 pub mod login_environment;
 pub mod markdown;
@@ -35,6 +36,7 @@ mod request_form;
 pub mod right_drawer;
 pub mod right_side_layout;
 pub mod search_menu;
+pub mod settings_window;
 pub mod sidebar;
 pub mod sidebar_data;
 pub mod sidebar_settings;
@@ -97,8 +99,10 @@ mod app_actions {
             ToggleChangesPanel,
             /// Shows the introduction of a fork again ("Reset Fork Introduction", #142).
             ResetForkIntroduction,
-            /// Opens the instance's settings, from the account menu or with ⌘, (#167).
+            /// Opens Settings › LLM Providers, from the account menu or with ⌘, (#167, #228).
             OpenSettings,
+            /// Opens the instance's settings file, which the Settings window does not show yet.
+            OpenSettingsFile,
             /// Opens the key bindings, from the account menu or with ⌘/ (#167).
             OpenKeymap,
             FocusNextControl,
@@ -360,10 +364,10 @@ pub use app_actions::{
     HighlightSelectionWithNote, MarkAllInboxNotificationsRead, MentionPickerCancel,
     MentionPickerConfirm, MentionPickerConfirmAndSend, MentionPickerInvoke, MentionPickerNext,
     MentionPickerPrev, NewEmptyThread, NextMermaidNode, OpenInboxNotification,
-    OpenInteractiveShell, OpenKeymap, OpenSettings, OpenSubagentAsPrimary, PreviousMermaidNode,
-    Quit, ResetForkIntroduction, SendMessage, SendMessageToFork, ShowAllInboxNotifications,
-    ShowUnreadInboxNotifications, ToggleChangesPanel, ToggleHighlightsPanel, ToggleInbox,
-    ToggleProjectPanel, ToggleRightSidebar, ToggleSidebar,
+    OpenInteractiveShell, OpenKeymap, OpenSettings, OpenSettingsFile, OpenSubagentAsPrimary,
+    PreviousMermaidNode, Quit, ResetForkIntroduction, SendMessage, SendMessageToFork,
+    ShowAllInboxNotifications, ShowUnreadInboxNotifications, ToggleChangesPanel,
+    ToggleHighlightsPanel, ToggleInbox, ToggleProjectPanel, ToggleRightSidebar, ToggleSidebar,
 };
 pub use app_actions::{
     ArchiveThread, NewThread, OpenProject, SearchAllPaletteItems, SearchPaletteCommands,
@@ -477,6 +481,7 @@ pub(crate) fn bind_keys(vim: bool, cx: &mut App) {
     }
     bindings.extend(app_bindings());
     bindings.extend(llm_onboarding::key_bindings());
+    bindings.extend(settings_window::key_bindings());
     bindings.extend(user_menu_bindings());
     bindings.extend(palette_bindings());
     bindings.extend(composer_selector_bindings());

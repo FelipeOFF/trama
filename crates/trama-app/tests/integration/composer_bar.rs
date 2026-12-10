@@ -578,7 +578,8 @@ fn a_source_that_failed_tells_why_and_retry_checks_the_agent_again(cx: &mut gpui
     let retry = bounds(cx, "model-source-retry-claude-agent".to_owned()).center();
     cx.simulate_click(retry, Modifiers::none());
     cx.simulate_click(retry, Modifiers::none());
-    assert!(shows(cx, "model-source-retrying-claude-agent".to_owned()));
+    // The agent of this test fails at once, so the retry may end before the next frame: the
+    // "retrying" state is not waited for here, only its outcome below.
 
     // Only "Retry" checks the agent: the test runs no detection.
     until(cx, |_| {

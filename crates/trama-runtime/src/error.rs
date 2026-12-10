@@ -128,6 +128,9 @@ pub enum RuntimeError {
     /// As credenciais guardadas não puderam ser lidas ou gravadas.
     #[error(transparent)]
     Credentials(#[from] CredentialError),
+    /// The key given to a provider is blank (#228), as the reference's "Enter an API key.".
+    #[error("Enter an API key.")]
+    EmptyApiKey,
     /// O agente externo não subiu, não instalou ou não atendeu o pedido.
     #[error(transparent)]
     Agent(#[from] trama_acp::Error),
@@ -305,6 +308,7 @@ impl RuntimeError {
             Self::UnknownProvider { .. }
                 | Self::UnknownModel { .. }
                 | Self::AgentOff { .. }
+                | Self::EmptyApiKey
                 | Self::ResourceRefused { .. }
                 | Self::AmbiguousReference { .. }
                 | Self::UnknownEnvironmentReference { .. }

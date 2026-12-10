@@ -30,6 +30,7 @@ mod images;
 mod inbox;
 mod land;
 mod llm_onboarding;
+mod llm_providers;
 mod login_environment;
 mod markdown;
 mod native_subagents;

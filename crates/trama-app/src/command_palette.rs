@@ -169,7 +169,7 @@ impl std::fmt::Debug for Command {
 /// account, L14), then the others. The commands of the open thread show only while one is open.
 /// `keys` gives a command's key binding as text, for the Ask request.
 pub fn commands(thread_open: bool, keys: impl Fn(&dyn Action) -> Option<String>) -> Vec<Command> {
-    let listed: [(&'static str, Box<dyn Action>, bool, bool); 15] = [
+    let listed: [(&'static str, Box<dyn Action>, bool, bool); 16] = [
         ("New Thread", Box::new(NewThread), true, false),
         ("Add Project", Box::new(OpenProject), true, false),
         ("Archive Thread", Box::new(ArchiveThread), true, true),
@@ -213,6 +213,12 @@ pub fn commands(thread_open: bool, keys: impl Fn(&dyn Action) -> Option<String>)
             false,
         ),
         ("Open Settings", Box::new(OpenSettings), false, false),
+        (
+            "Open Settings File",
+            Box::new(crate::OpenSettingsFile),
+            false,
+            false,
+        ),
         ("View Keymap", Box::new(OpenKeymap), false, false),
         ("Quit Trama", Box::new(Quit), false, false),
     ];

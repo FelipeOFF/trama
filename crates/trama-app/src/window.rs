@@ -1573,6 +1573,9 @@ impl TramaWindow {
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
                 user_menu::open(UserMenuItem::Settings, &this.host, cx);
             }))
+            .on_action(cx.listener(|this, _: &crate::OpenSettingsFile, _, cx| {
+                user_menu::open_settings_file(&this.host, cx);
+            }))
             .on_action(cx.listener(|this, _: &OpenKeymap, _, cx| {
                 user_menu::open(UserMenuItem::Keymap, &this.host, cx);
             }))
