@@ -602,3 +602,76 @@ fn the_custom_provider_form_checks_what_it_saves(cx: &mut gpui::TestAppContext) 
             .contains("mine")
     );
 }
+
+/// The fake Claude Agent's process that only answers its login, in `state`.
+fn login(state: &str) -> Vec<serde_json::Value> {
+    vec![
+        json!({"expect": "initialize"}),
+        json!({"reply": {
+            "protocolVersion": 2,
+            "info": {"name": "@agentclientprotocol/claude-agent-acp", "version": "0.107.0"},
+            "capabilities": {"session": {}, "auth": {"status": {}}},
+        }}),
+        json!({"expect": "auth/status"}),
+        json!({"reply": {"state": state}}),
+    ]
+}
+
+#[gpui::test]
+fn agent_connections_turn_an_agent_on_and_refresh_its_account(cx: &mut gpui::TestAppContext) {
+    use trama_app::llm_providers::agents::{INTEGRATION_OFF, status};
+    use trama_runtime::LoginState;
+
+    let agent = crate::common::agent::FakeAgent::launches(vec![
+        login("unauthenticated"),
+        login("authenticated"),
+    ]);
+    let env = Env::with_agent_off(&agent);
+    let (_window, cx) = env.open(cx);
+    let (handle, mut settings) = open_settings(cx);
+    let page = page(handle, &settings);
+    let claude = |cx: &VisualTestContext| {
+        page.read_with(cx, |page, _| {
+            page.agent_states()
+                .iter()
+                .find(|state| state.id == "claude-agent")
+                .cloned()
+                .unwrap()
+        })
+    };
+    for id in [
+        "claude-agent",
+        "codex-acp",
+        "gemini",
+        "antigravity-acp",
+        "kimi-code",
+        "grok-build",
+    ] {
+        assert!(shows(&mut settings, format!("agent-row-{id}")), "{id}");
+    }
+    assert!(!claude(&settings).enabled);
+    assert_eq!(status(&claude(&settings)), INTEGRATION_OFF);
+
+    click(&mut settings, "agent-switch-claude-agent");
+
+    until(&mut settings, |cx| {
+        claude(cx).login == LoginState::SignedOut
+    });
+    let written: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(env.settings_file()).unwrap()).unwrap();
+    assert_eq!(written["agents"]["claude-agent"]["enabled"], json!(true));
+    assert!(shows(
+        &mut settings,
+        "agent-sign-in-outside-claude-agent".to_owned()
+    ));
+
+    click(&mut settings, "agent-refresh-claude-agent");
+    until(&mut settings, |cx| claude(cx).login == LoginState::SignedIn);
+    assert_eq!(status(&claude(&settings)), "Account: signed in");
+
+    click(&mut settings, "agent-switch-claude-agent");
+    until(&mut settings, |cx| !claude(cx).enabled);
+    let written: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(env.settings_file()).unwrap()).unwrap();
+    assert_eq!(written["agents"]["claude-agent"]["enabled"], json!(false));
+}

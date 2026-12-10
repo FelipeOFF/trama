@@ -11,6 +11,7 @@
 //! Each change tells the instance that the providers changed, and the model selector of every
 //! open thread reads its catalog again at once.
 
+pub mod agents;
 pub mod custom;
 pub mod keys;
 pub mod models;
@@ -20,7 +21,7 @@ use std::sync::Arc;
 
 use gpui::{Context, Entity, Task, Window, px};
 use tokio::sync::broadcast::error::RecvError;
-use trama_runtime::{InstanceEvent, ModelCatalog};
+use trama_runtime::{AgentState, InstanceEvent, ModelCatalog};
 use ui::{ContextMenu, Divider, prelude::*};
 
 use crate::Host;
@@ -46,6 +47,10 @@ pub struct LlmProvidersPage {
     /// Why the last change of the settings file failed.
     settings_error: Option<SharedString>,
     custom: Vec<custom::CustomEntry>,
+    /// The agents of Agent Connections, as the runtime last told them.
+    agents: Vec<AgentState>,
+    /// The agent whose switch could not be saved, and why.
+    agent_error: Option<(String, SharedString)>,
     /// The form of a custom provider, in place of the page while it is open.
     form: Option<custom::CustomForm>,
     /// The menus of "Add Provider" and of the API mode.
@@ -67,7 +72,7 @@ impl LlmProvidersPage {
         let picker = ModelPickerSettings::load(&host.runtime().instance().settings());
         let menus = Self::custom_menus(window, cx);
         let custom = custom::custom_entries(&host.runtime().instance().settings());
-        let page = Self {
+        let mut page = Self {
             host,
             keys,
             keys_loaded: false,
@@ -77,11 +82,14 @@ impl LlmProvidersPage {
             expanded: HashSet::new(),
             settings_error: None,
             custom,
+            agents: Vec::new(),
+            agent_error: None,
             form: None,
             menus,
             _events: events,
         };
         page.reload(cx);
+        page.reload_agents(cx);
         page
     }
 
@@ -91,23 +99,32 @@ impl LlmProvidersPage {
         let mut events = host.runtime().subscribe();
         cx.spawn(async move |this, cx| {
             loop {
-                let reload = match events.recv().await {
-                    Ok(InstanceEvent::ProvidersChanged) | Err(RecvError::Lagged(_)) => true,
-                    Ok(_) => false,
+                let (providers, agents) = match events.recv().await {
+                    Ok(InstanceEvent::ProvidersChanged) => (true, false),
+                    Ok(InstanceEvent::AgentsChanged) => (false, true),
+                    Err(RecvError::Lagged(_)) => (true, true),
+                    Ok(_) => (false, false),
                     Err(RecvError::Closed) => break,
                 };
-                if reload
-                    && this
-                        .update(cx, |this, cx| {
-                            this.reload_custom();
-                            this.reload(cx);
-                        })
-                        .is_err()
-                {
+                let updated = this.update(cx, |this, cx| {
+                    if providers {
+                        this.reload_custom();
+                        this.reload(cx);
+                    }
+                    if agents {
+                        this.reload_agents(cx);
+                    }
+                });
+                if updated.is_err() {
                     break;
                 }
             }
         })
+    }
+
+    /// The agents of Agent Connections.
+    pub fn agent_states(&self) -> &[AgentState] {
+        &self.agents
     }
 
     /// Reads the keys and the providers' models again.
@@ -249,6 +266,7 @@ impl Render for LlmProvidersPage {
             return page.child(self.render_form(form, cx));
         }
         page.child(Headline::new(LLM_PROVIDERS).size(HeadlineSize::Large))
+            .child(self.render_agents(cx))
             .when_some(self.settings_error.clone(), |this, error| {
                 this.child(
                     div()

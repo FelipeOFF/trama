@@ -515,3 +515,37 @@ fn opened_file(window: &Entity<TramaWindow>, cx: &VisualTestContext) -> Option<s
         Some(tab.file().root()?.join(&tab.file().path))
     })
 }
+
+#[gpui::test]
+fn no_model_available_leads_to_the_llm_providers_settings(cx: &mut TestAppContext) {
+    // No provider has a key, so no model can answer.
+    let env = Env::with(|options| {
+        options.with_env(|name| {
+            (name == "TRAMA_CLAUDE_ACP_EXECUTABLE").then(|| "/nonexistent/agent".to_owned())
+        })
+    });
+    let (window, cx) = env.open(cx);
+    let palette = open(&window, cx);
+    let ask = |cx: &VisualTestContext| palette.read_with(cx, |palette, _| palette.ask().cloned());
+    cx.simulate_keystrokes("tab");
+    until(cx, |cx| ask(cx) == Some(Ask::Question));
+
+    cx.simulate_input("How do I start over?");
+    cx.simulate_keystrokes("enter");
+
+    until(cx, |cx| matches!(ask(cx), Some(Ask::Failed(_))));
+    let Some(Ask::Failed(reason)) = ask(cx) else {
+        unreachable!()
+    };
+    assert!(
+        reason.contains(trama_runtime::NO_MODEL_AVAILABLE),
+        "{reason}"
+    );
+    let link = bounds(cx, "command-palette-open-llm-providers".to_owned()).center();
+    cx.simulate_click(link, gpui::Modifiers::none());
+
+    until(cx, |cx| {
+        cx.update(|_, cx| trama_app::settings_window::current(cx))
+            .is_some()
+    });
+}

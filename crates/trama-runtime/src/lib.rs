@@ -297,6 +297,7 @@ pub use model_catalog::{
 };
 pub use open_requests::{OpenRequest, PersonRequest, RequestKey};
 pub use options::Options;
+pub use palette_ask::NO_MODEL as NO_MODEL_AVAILABLE;
 pub use palette_ask::{PaletteAnswer, PaletteCommand};
 pub use plugins::ENABLED_PLUGINS_SETTING;
 pub use pricing::{ModelPrice, PriceOrigin};

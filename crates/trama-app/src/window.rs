@@ -248,11 +248,18 @@ impl TramaWindow {
         let Some(onboarding) = llm_onboarding::open(Arc::clone(&self.host), cx) else {
             return;
         };
-        let ended = cx.subscribe_in(&onboarding, window, |this, _, _: &Completed, window, cx| {
-            this.onboarding = None;
-            window.focus(&this.focus, cx);
-            cx.notify();
-        });
+        let ended = cx.subscribe_in(
+            &onboarding,
+            window,
+            |this, _, completed: &Completed, window, cx| {
+                this.onboarding = None;
+                window.focus(&this.focus, cx);
+                if completed.set_up_later {
+                    crate::settings_window::open(&this.host, cx);
+                }
+                cx.notify();
+            },
+        );
         window.focus(&onboarding.focus_handle(cx), cx);
         self.onboarding = Some((onboarding, ended));
         cx.notify();

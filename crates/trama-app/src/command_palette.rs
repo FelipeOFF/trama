@@ -20,7 +20,7 @@ use gpui::{
     Subscription, Task, Window,
 };
 use trama_core::{ThreadId, Timestamp};
-use trama_runtime::{PaletteAnswer, PaletteCommand};
+use trama_runtime::{NO_MODEL_AVAILABLE, PaletteAnswer, PaletteCommand};
 use ui::prelude::*;
 
 use crate::host::Host;
@@ -685,6 +685,8 @@ impl CommandPalette {
             Ask::Failed(reason) => (reason.clone(), Color::Error),
         };
         let answered = matches!(ask, Ask::Answered(_) | Ask::Failed(_));
+        // "No model is available. Go to the settings…" leads to Settings › LLM Providers (#228).
+        let no_model = matches!(ask, Ask::Failed(reason) if reason.contains(NO_MODEL_AVAILABLE));
         Some(
             v_flex()
                 .px_3()
@@ -693,7 +695,20 @@ impl CommandPalette {
                 .child(
                     div()
                         .debug_selector(|| "command-palette-answer".to_owned())
-                        .child(Label::new(text).size(LabelSize::Small).color(color_of)),
+                        .child(
+                            div()
+                                .id("command-palette-answer-text")
+                                .when(no_model, |this| {
+                                    this.cursor_pointer()
+                                        .debug_selector(|| {
+                                            "command-palette-open-llm-providers".to_owned()
+                                        })
+                                        .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                                            cx.emit(PaletteEvent::Run(Box::new(OpenSettings)));
+                                        }))
+                                })
+                                .child(Label::new(text).size(LabelSize::Small).color(color_of)),
+                        ),
                 )
                 .when(answered, |this| {
                     this.child(

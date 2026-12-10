@@ -119,6 +119,11 @@ fn set_up_later_closes_the_onboarding_for_good_without_a_model(cx: &mut TestAppC
 
     until(cx, |cx| !onboarding_open(&window, cx));
     assert!(!shows(cx, "llm-onboarding".to_owned()));
+    // The other providers are set up in Settings › LLM Providers, which opens (#228).
+    until(cx, |cx| {
+        cx.update(|_, cx| trama_app::settings_window::current(cx))
+            .is_some()
+    });
     let kept = settings(&env);
     assert_eq!(kept["onboarding"]["llm_provider_completed"], json!(true));
     assert_eq!(kept["model"], json!("anthropic/claude-opus-5-5"));
@@ -345,6 +350,11 @@ fn the_claude_agent_connected_from_the_onboarding_waits_for_the_sign_in_and_beco
     assert_eq!(kept["agents"]["claude-agent"]["enabled"], json!(true));
     assert_eq!(kept["model"], json!("claude-agent/default"));
     assert_eq!(kept["onboarding"]["llm_provider_completed"], json!(true));
+    assert!(
+        cx.update(|_, cx| trama_app::settings_window::current(cx))
+            .is_none(),
+        "only Set Up Later opens the settings"
+    );
 }
 
 #[gpui::test]
