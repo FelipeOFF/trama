@@ -80,9 +80,11 @@ use trama_llm::credentials::{Credential, Credentials, OAuthTokens, ProviderId};
 use trama_runtime::{Instance, Options, Prompt, SpawnRequest};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 128] = [
+const SCREENS: [&str; 130] = [
     "llm-onboarding",
     "llm-onboarding-claude-agent",
+    "llm-providers",
+    "llm-providers-custom-provider",
     "empty-state",
     "user-menu",
     "thread",
@@ -373,7 +375,46 @@ fn onboarding_screens(
         }
     })?;
     choose(cx, Choice::Later)?;
-    wait(cx, window, |window, _| !window.onboarding_open())
+    wait(cx, window, |window, _| !window.onboarding_open())?;
+    llm_providers_screens(cx, out)
+}
+
+/// Settings › LLM Providers (#228), which "Set Up Later" opens: the page, then the form of a
+/// custom provider from the `LiteLLM` preset.
+fn llm_providers_screens(cx: &mut VisualTestAppContext, out: &Path) -> Result<()> {
+    use trama_app::settings_window;
+    let started = Instant::now();
+    let handle = loop {
+        cx.run_until_parked();
+        if let Some(handle) = cx.update(|cx| settings_window::current(cx)) {
+            let page = handle.read_with(cx, |window, _| window.page().clone())?;
+            if page.read_with(cx, |page, _| page.keys_loaded() && page.catalog_loaded()) {
+                break handle;
+            }
+        }
+        if started.elapsed() > PATIENCE {
+            return Err("the settings window did not open in time".into());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let shot = |cx: &mut VisualTestAppContext, name: &str| -> Result<()> {
+        handle.update(cx, |_, window, _| window.refresh())?;
+        cx.run_until_parked();
+        cx.capture_screenshot(handle.into())?
+            .save(out.join(format!("{name}.png")))?;
+        Ok(())
+    };
+    shot(cx, "llm-providers")?;
+    let page = handle.read_with(cx, |window, _| window.page().clone())?;
+    handle.update(cx, |_, window, cx| {
+        page.update(cx, |page, cx| {
+            page.open_custom_form(Some(trama_runtime::CustomPreset::LiteLlm), window, cx);
+        });
+    })?;
+    shot(cx, "llm-providers-custom-provider")?;
+    handle.update(cx, |_, window, _| window.remove_window())?;
+    cx.run_until_parked();
+    Ok(())
 }
 
 /// The account menu of the sidebar's footer (#167), open over the empty center.

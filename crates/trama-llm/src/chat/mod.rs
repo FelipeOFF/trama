@@ -28,6 +28,8 @@ pub struct ChatCompletions {
     service: Service,
     /// O que o corpo leva além do request.
     options: request::BodyOptions,
+    /// Fields the body carries as they are, as the `OpenRouter`'s provider routing (#228).
+    extra: serde_json::Map<String, serde_json::Value>,
 }
 
 impl ChatCompletions {
@@ -61,7 +63,13 @@ impl ChatCompletions {
             name,
             service,
             options: request::BodyOptions::default(),
+            extra: serde_json::Map::new(),
         }
+    }
+
+    /// Puts the field in the body of every request, in place of the one the body had.
+    pub(crate) fn set_body_field(&mut self, name: &str, value: serde_json::Value) {
+        self.extra.insert(name.to_owned(), value);
     }
 
     /// Manda o orçamento de raciocínio do request em `thinking_budget`.
@@ -121,7 +129,11 @@ impl ChatCompletions {
         let retries = request.retry_attempts;
         let request = crate::api_request::ApiRequest::from(request);
         let provider = self.clone();
-        let body = request::body(&request, self.options).to_string();
+        let mut body = request::body(&request, self.options);
+        if let Some(fields) = body.as_object_mut() {
+            fields.extend(self.extra.clone());
+        }
+        let body = body.to_string();
         let thread = request.thread;
         stream::spawn(cancel, self.service.retry, retries, move || {
             // Cada tentativa resolve a chave de novo e monta o request do zero.

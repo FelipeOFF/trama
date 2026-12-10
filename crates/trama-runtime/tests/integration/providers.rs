@@ -549,3 +549,53 @@ async fn a_provider_section_that_does_not_make_a_provider_is_refused_as_usage() 
     }
     assert!(server.requests().is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn openrouter_routes_to_the_allowed_providers_in_the_order_of_the_settings() {
+    let server = TestServer::start().await;
+    let settings = json!({ "providers": { "openrouter": {
+        "base_url": server.base_url(),
+        "allowed_providers": ["deepinfra", "fireworks"],
+        "provider_order": "throughput",
+    } } });
+    let env = env_with(&server, &[("OPENROUTER_API_KEY", "chave-or")], &settings).await;
+    server.always(
+        "GET",
+        "/models",
+        Reply::json(
+            200,
+            json!({ "data": [{ "id": "moonshotai/kimi-k3", "context_length": 200_000 }] }),
+        ),
+    );
+    server.reply(chat_answer("Oi"));
+
+    let (_, outcome) = turn(&env, "openrouter/moonshotai/kimi-k3").await;
+
+    assert_completed(&outcome);
+    let body = server.requests()[0].json();
+    assert_eq!(
+        body["provider"],
+        json!({ "only": ["deepinfra", "fireworks"], "sort": "throughput" })
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn openrouter_without_routing_settings_sends_no_provider_preferences() {
+    let server = TestServer::start().await;
+    let settings = json!({ "providers": { "openrouter": {
+        "base_url": server.base_url(),
+        "provider_order": "default",
+    } } });
+    let env = env_with(&server, &[("OPENROUTER_API_KEY", "chave-or")], &settings).await;
+    server.always(
+        "GET",
+        "/models",
+        Reply::json(200, json!({ "data": [{ "id": "moonshotai/kimi-k3" }] })),
+    );
+    server.reply(chat_answer("Oi"));
+
+    let (_, outcome) = turn(&env, "openrouter/moonshotai/kimi-k3").await;
+
+    assert_completed(&outcome);
+    assert!(server.requests()[0].json().get("provider").is_none());
+}

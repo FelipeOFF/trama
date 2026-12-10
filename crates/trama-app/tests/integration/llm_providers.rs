@@ -83,7 +83,8 @@ fn open_settings(cx: &mut VisualTestContext) -> (WindowHandle<SettingsWindow>, V
     // Tall enough for every section without scrolling.
     settings.simulate_resize(gpui::size(gpui::px(920.), gpui::px(2400.)));
     until(&mut settings, |cx| {
-        page(handle, cx).read_with(cx, |page, _| page.keys_loaded())
+        // The keys and the providers' models change the layout when they arrive.
+        page(handle, cx).read_with(cx, |page, _| page.keys_loaded() && page.catalog_loaded())
     });
     (handle, settings)
 }
@@ -674,4 +675,55 @@ fn agent_connections_turn_an_agent_on_and_refresh_its_account(cx: &mut gpui::Tes
     let written: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(env.settings_file()).unwrap()).unwrap();
     assert_eq!(written["agents"]["claude-agent"]["enabled"], json!(false));
+}
+
+#[gpui::test]
+fn the_openrouter_and_copilot_fields_go_to_their_provider_settings(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    let (_window, cx) = env.open(cx);
+    let (handle, mut settings) = open_settings(cx);
+    let page = page(handle, &settings);
+    let written = |env: &Env| -> serde_json::Value {
+        serde_json::from_str(&fs::read_to_string(env.settings_file()).unwrap_or_default())
+            .unwrap_or_default()
+    };
+
+    click(&mut settings, "openrouter-allowed-providers-field");
+    settings.simulate_input(" deepinfra, ,fireworks ");
+    settings.simulate_keystrokes("enter");
+    until(&mut settings, |_| {
+        written(&env)["providers"]["openrouter"]["allowed_providers"]
+            == json!(["deepinfra", "fireworks"])
+    });
+
+    page.update(&mut settings, |page, cx| {
+        page.set_provider_order(Some("throughput"), cx);
+    });
+    assert_eq!(
+        written(&env)["providers"]["openrouter"]["provider_order"],
+        json!("throughput")
+    );
+    page.update(&mut settings, |page, cx| page.set_provider_order(None, cx));
+    assert!(
+        written(&env)["providers"]["openrouter"]
+            .get("provider_order")
+            .is_none()
+    );
+
+    click(&mut settings, "copilot-github-url-field");
+    settings.simulate_input("https://github.example.com");
+    click(&mut settings, "copilot-github-url-save");
+    until(&mut settings, |_| {
+        written(&env)["providers"]["copilot"]["github_url"] == json!("https://github.example.com")
+    });
+    page.update_in(&mut settings, |page, window, cx| {
+        page.fields()
+            .github
+            .update(cx, |field, cx| field.set_text("", window, cx));
+        page.save_github_url(cx);
+    });
+    assert!(
+        written(&env)["providers"].get("copilot").is_none(),
+        "blank is github.com"
+    );
 }

@@ -530,7 +530,7 @@ fn small_button(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let id = selector.clone();
-    div().debug_selector(move || selector).child(
+    div().self_start().debug_selector(move || selector).child(
         Button::new(SharedString::from(id), label)
             .style(ButtonStyle::Outlined)
             .on_click(on_click),
@@ -706,6 +706,7 @@ impl LlmProvidersPage {
                 API_MODE,
                 None,
                 div()
+                    .self_start()
                     .debug_selector(|| "custom-provider-mode".to_owned())
                     .child(DropdownMenu::new(
                         "custom-provider-mode",

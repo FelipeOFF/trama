@@ -460,7 +460,7 @@ fn button(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let selector = id.clone();
-    div().debug_selector(move || selector).child(
+    div().self_start().debug_selector(move || selector).child(
         Button::new(SharedString::from(id), label)
             .style(ButtonStyle::Outlined)
             .size(ButtonSize::Medium)

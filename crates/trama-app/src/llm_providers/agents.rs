@@ -244,7 +244,7 @@ impl LlmProvidersPage {
                 )
             })
             .child(
-                div().debug_selector(move || selector).child(
+                div().self_start().debug_selector(move || selector).child(
                     Button::new(SharedString::from(format!("refresh-{id}")), REFRESH_ACCOUNT)
                         .style(ButtonStyle::Outlined)
                         .disabled(!state.enabled || checking)

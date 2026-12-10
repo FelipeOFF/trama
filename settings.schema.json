@@ -1361,6 +1361,17 @@
           "x-default": "https://api.x.ai/v1",
           "description": "O endereço da API pública da xAI, para onde a fonte grok manda os turnos e a listagem de modelos com a chave da xAI (`XAI_API_KEY` no ambiente, ou `trama auth login xai`) quando não há login na assinatura. Vale só no grok, no próximo request."
         },
+        "allowed_providers": {
+          "type": ["array", "null"],
+          "items": { "type": "string" },
+          "x-default": "nenhuma, valem os padrões da conta do OpenRouter",
+          "description": "Os slugs dos providers do OpenRouter que podem atender os requests do Trama (\"Allowed Providers\" de Settings › LLM Providers, #228), como `deepinfra`. O request vai com `provider.only`. Sem a lista, ou vazia, valem os padrões da conta. Vale só no openrouter, no próximo request."
+        },
+        "provider_order": {
+          "enum": ["default", "throughput", null],
+          "x-default": "`default`",
+          "description": "Como o OpenRouter ordena os providers que podem atender um request (\"Provider Order\", #228): `default`, a ordem padrão dele, ou `throughput`, o de maior vazão primeiro, que vai como `provider.sort`. Vale só no openrouter, no próximo request."
+        },
         "prompt_cache": {
           "type": ["object", "null"],
           "additionalProperties": false,

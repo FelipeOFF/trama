@@ -305,6 +305,7 @@ pub use provider_keys::ProviderKey;
 pub use provider_turn::AUTO_RESUME_SETTING;
 pub use providers::{
     is_builtin as is_builtin_provider, preset_from_setting, preset_provider_id, preset_setting,
+    source_name,
 };
 pub use references::{References, exact_file_mention};
 pub use runtime::{Runtime, WorkspaceOpened};

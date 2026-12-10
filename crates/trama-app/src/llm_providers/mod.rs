@@ -13,6 +13,7 @@
 
 pub mod agents;
 pub mod custom;
+pub mod fields;
 pub mod keys;
 pub mod models;
 
@@ -53,6 +54,8 @@ pub struct LlmProvidersPage {
     agent_error: Option<(String, SharedString)>,
     /// The form of a custom provider, in place of the page while it is open.
     form: Option<custom::CustomForm>,
+    /// The fields of the `OpenRouter` and of the Copilot.
+    fields: fields::ProviderFields,
     /// The menus of "Add Provider" and of the API mode.
     menus: (Entity<ContextMenu>, Entity<ContextMenu>),
     _events: Task<()>,
@@ -71,6 +74,7 @@ impl LlmProvidersPage {
         let events = Self::follow_instance(&host, cx);
         let picker = ModelPickerSettings::load(&host.runtime().instance().settings());
         let menus = Self::custom_menus(window, cx);
+        let fields = fields::ProviderFields::new(&host.runtime().instance().settings(), window, cx);
         let custom = custom::custom_entries(&host.runtime().instance().settings());
         let mut page = Self {
             host,
@@ -85,6 +89,7 @@ impl LlmProvidersPage {
             agents: Vec::new(),
             agent_error: None,
             form: None,
+            fields,
             menus,
             _events: events,
         };
@@ -120,6 +125,11 @@ impl LlmProvidersPage {
                 }
             }
         })
+    }
+
+    /// The fields of the `OpenRouter` and of the Copilot.
+    pub const fn fields(&self) -> &fields::ProviderFields {
+        &self.fields
     }
 
     /// The agents of Agent Connections.
@@ -197,6 +207,10 @@ impl LlmProvidersPage {
             .debug_selector(move || format!("llm-provider-{id}"))
             .child(section_header(row.provider.name))
             .child(Self::render_key_row(row, cx))
+            .when(id == "openrouter", |this| {
+                this.child(Divider::horizontal())
+                    .child(div().py_3().child(self.render_openrouter_fields(cx)))
+            })
             .child(Divider::horizontal())
             .child(div().py_3().child(self.render_additional(id, cx)))
             .when(self.has_source(id), |this| {
@@ -204,6 +218,23 @@ impl LlmProvidersPage {
                     div()
                         .py_3()
                         .child(self.render_preferences(id, row.provider.name, cx)),
+                )
+            })
+    }
+
+    /// The GitHub Copilot's subsection: its GitHub Enterprise URL, which its login reads, and its
+    /// models in the picker once it is signed in.
+    fn render_copilot(&self, cx: &Context<Self>) -> impl IntoElement {
+        let name = trama_runtime::source_name(COPILOT);
+        v_flex()
+            .debug_selector(|| format!("llm-provider-{COPILOT}"))
+            .child(section_title(&name))
+            .child(div().py_3().child(self.render_copilot_fields(cx)))
+            .when(self.has_source(COPILOT), |this| {
+                this.child(Divider::horizontal()).child(
+                    div()
+                        .py_3()
+                        .child(self.render_preferences(COPILOT, &name, cx)),
                 )
             })
     }
@@ -218,6 +249,9 @@ impl LlmProvidersPage {
             .child(div().py_3().child(self.render_preferences(id, name, cx)))
     }
 }
+
+/// The GitHub Copilot's provider id.
+const COPILOT: &str = "copilot";
 
 /// The title of a source's subsection, with a name that is not static.
 fn section_title(name: &str) -> impl IntoElement {
@@ -245,6 +279,7 @@ impl Render for LlmProvidersPage {
             .flat_map(|catalog| &catalog.sources)
             .filter(|source| !KEY_PROVIDERS.iter().any(|key| key.id == source.id))
             .filter(|source| !self.custom.iter().any(|entry| entry.id == source.id))
+            .filter(|source| source.id != COPILOT)
             .map(|source| {
                 self.render_other_source(&source.id, &source.name, cx)
                     .into_any_element()
@@ -275,6 +310,7 @@ impl Render for LlmProvidersPage {
                 )
             })
             .children(providers)
+            .child(self.render_copilot(cx))
             .children(others)
             .child(self.render_custom(cx))
     }

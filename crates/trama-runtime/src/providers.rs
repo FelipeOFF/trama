@@ -346,9 +346,21 @@ struct Section {
     github_url: Option<String>,
     github_api_url: Option<String>,
     api_url: Option<String>,
+    /// The `OpenRouter`'s providers that can serve the requests (#228).
+    allowed_providers: Option<Vec<String>>,
+    /// How the `OpenRouter` orders them: `default` or `throughput` (#228).
+    provider_order: Option<ProviderOrder>,
     #[serde(default)]
     headers: BTreeMap<String, String>,
     prompt_cache: Option<PromptCacheSection>,
+}
+
+/// How the `OpenRouter` orders the providers that can serve a request (#228).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ProviderOrder {
+    Default,
+    Throughput,
 }
 
 /// O cache do prompt de um provider ou de um modelo nas settings.
@@ -388,9 +400,10 @@ pub fn own_vendor(id: &str) -> Option<&'static str> {
     Builtin::from_id(id).and_then(Builtin::vendor)
 }
 
-/// The name the model selector shows for the provider `id`: the reference's name of a built-in
-/// provider, as "`ChatGPT` Subscription" and "Grok" (#226), and the id itself of a custom provider
-/// or a local model server.
+/// The name the model selector shows for the provider `id`.
+///
+/// The reference's name of a built-in provider, as "`ChatGPT` Subscription" and "Grok" (#226),
+/// and the id itself of a custom provider or a local model server.
 pub fn source_name(id: &str) -> String {
     Builtin::from_id(id).map_or_else(|| id.to_owned(), |builtin| builtin.name().to_owned())
 }
@@ -1030,7 +1043,10 @@ impl Providers {
             Builtin::Grok => self.grok(section),
             Builtin::Copilot => self.copilot(section),
             Builtin::OpenRouter => {
-                let openrouter = OpenRouter::from_credentials(self.credentials());
+                let sort = (section.provider_order == Some(ProviderOrder::Throughput))
+                    .then(|| "throughput".to_owned());
+                let openrouter = OpenRouter::from_credentials(self.credentials())
+                    .with_routing(section.allowed_providers.unwrap_or_default(), sort);
                 Arc::new(with(
                     openrouter,
                     section.base_url,
