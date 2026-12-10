@@ -127,6 +127,7 @@
 mod acp_turn;
 mod agent_overlay;
 mod agent_requests;
+mod agent_sign_in;
 mod agent_terminals;
 mod agent_title;
 mod agents;
@@ -250,6 +251,7 @@ mod round_tests;
 pub(crate) use trama_tools::regular_file;
 
 pub use agent_requests::{ElicitationPrompt, PermissionPrompt};
+pub use agent_sign_in::AgentSignIn;
 pub use agent_terminals::{MAX_RUNNING as MAX_BACKGROUND_TERMINALS, terminal_update};
 pub use agents::SECTION as AGENTS_SETTING;
 pub use assets::IMAGE_UNREADABLE;

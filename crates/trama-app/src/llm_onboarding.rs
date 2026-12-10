@@ -58,6 +58,8 @@ pub const CHECKING_YOUR_ACCOUNT: &str = "Checking your account";
 pub const CLAUDE_AGENT_READY: &str = "Claude Agent is ready.";
 pub const SIGN_IN_OUTSIDE: &str = "Sign in outside Trama, then check your sign-in.";
 pub const CHECK_SIGN_IN: &str = "Check Sign-in";
+pub const SIGN_IN_TO_CLAUDE_AGENT: &str = "Sign In to Claude Agent";
+pub const SIGNING_IN: &str = "Sign in in the terminal below.";
 pub const CLAUDE_AGENT_FAILED: &str = "Claude Agent couldn't start.";
 pub const RETRY: &str = "Retry";
 pub const GETTING_READY: &str = "Getting Trama ready";
@@ -195,8 +197,11 @@ pub enum ClaudeStep {
     Introduction,
     /// The agent is installed or asked its login.
     Checking,
-    /// The agent answered without a login: the person signs in outside the Trama.
+    /// The agent answered without a login: the person signs in, in a terminal of the card
+    /// (L194), or outside the Trama and checks again.
     SignIn,
+    /// The agent's terminal login runs in the card; its end checks the login again.
+    SigningIn,
     /// The agent did not install or start.
     Failed,
 }
@@ -240,6 +245,8 @@ pub struct LlmOnboarding {
     cancel: Option<CancellationToken>,
     task: Option<Task<()>>,
     focus: FocusHandle,
+    /// The terminal of the Claude Agent's sign-in, while it runs (L194).
+    terminal: Option<Entity<crate::terminal::InlineTerminal>>,
 }
 
 impl std::fmt::Debug for LlmOnboarding {
@@ -279,6 +286,7 @@ impl LlmOnboarding {
             cancel: None,
             task: None,
             focus: cx.focus_handle(),
+            terminal: None,
         }
     }
 
@@ -304,6 +312,7 @@ impl LlmOnboarding {
             cancel.cancel();
         }
         self.task = None;
+        self.stop_sign_in(cx);
         self.set_step(Step::Choices, cx);
     }
 
@@ -434,6 +443,91 @@ impl LlmOnboarding {
         }));
     }
 
+    /// Runs the Claude Agent's terminal login in a terminal of the card (L194). When it ends,
+    /// the runtime asks the login again, and the card goes on with what it says.
+    fn sign_in_to_claude_agent(&mut self, cx: &mut Context<Self>) {
+        self.set_step(Step::ClaudeAgent(ClaudeStep::SigningIn), cx);
+        let runtime = self.host.runtime().clone();
+        let mut events = runtime.subscribe();
+        let size = trama_runtime::TerminalSize {
+            columns: 60,
+            rows: crate::terminal::TERMINAL_ROWS,
+        };
+        let started = self
+            .host
+            .spawn(async move { runtime.start_agent_sign_in(CLAUDE_AGENT_ID, size).await });
+        self.task = Some(cx.spawn(async move |this, cx| {
+            let Ok(Ok(started)) = started.await else {
+                this.update(cx, |this, cx| {
+                    this.set_step(Step::ClaudeAgent(ClaudeStep::Failed), cx);
+                })
+                .ok();
+                return;
+            };
+            let info = started.terminal;
+            let (thread, id) = (info.thread, info.id);
+            let opened = this.update(cx, |this, cx| {
+                let host = Arc::clone(&this.host);
+                this.terminal = Some(
+                    cx.new(|cx| crate::terminal::InlineTerminal::for_terminal(host, info, cx)),
+                );
+                cx.notify();
+                Arc::clone(&this.host)
+            });
+            let Ok(host) = opened else { return };
+            // The terminal ends, then the runtime's new check leaves `Checking`.
+            let mut ended = false;
+            loop {
+                if !ended {
+                    ended = !host
+                        .runtime()
+                        .terminals(thread)
+                        .iter()
+                        .any(|terminal| terminal.id == id && terminal.running);
+                }
+                if ended {
+                    let state = host.runtime().agent_states().ok().and_then(|states| {
+                        states.into_iter().find(|state| state.id == CLAUDE_AGENT_ID)
+                    });
+                    if state
+                        .as_ref()
+                        .is_some_and(|state| state.login != LoginState::Checking)
+                    {
+                        this.update(cx, |this, cx| {
+                            this.terminal = None;
+                            match claude_step(state.as_ref()) {
+                                Some(step) => this.set_step(Step::ClaudeAgent(step), cx),
+                                None => this.complete(
+                                    Some(ModelSpec::new(CLAUDE_AGENT_ID, CLAUDE_AGENT_MODEL)),
+                                    cx,
+                                ),
+                            }
+                        })
+                        .ok();
+                        return;
+                    }
+                }
+                if events.recv().await.is_err_and(|error| {
+                    matches!(error, tokio::sync::broadcast::error::RecvError::Closed)
+                }) {
+                    return;
+                }
+            }
+        }));
+    }
+
+    /// Stops the sign-in's terminal, if one runs.
+    fn stop_sign_in(&mut self, cx: &Context<Self>) {
+        if let Some(terminal) = self.terminal.take() {
+            self.host.runtime().stop_terminal(terminal.read(cx).id());
+        }
+    }
+
+    /// The terminal of the Claude Agent's sign-in, while it runs.
+    pub const fn sign_in_terminal(&self) -> Option<&Entity<crate::terminal::InlineTerminal>> {
+        self.terminal.as_ref()
+    }
+
     fn confirm(&mut self, cx: &mut Context<Self>) {
         if self.step == Step::Choices {
             self.choose(Choice::ALL[self.selected], cx);
@@ -508,6 +602,11 @@ impl Control {
         CONNECT_CLAUDE_AGENT,
         LlmOnboarding::connect_claude_agent,
     );
+    const SIGN_IN: Self = Self::new(
+        "claude-code-onboarding-sign-in",
+        SIGN_IN_TO_CLAUDE_AGENT,
+        LlmOnboarding::sign_in_to_claude_agent,
+    );
     const CHECK_SIGN_IN: Self = Self::new(
         "claude-code-onboarding-check-sign-in",
         CHECK_SIGN_IN,
@@ -554,8 +653,10 @@ impl Step {
             Self::ChatGpt { page: Some(_) } => &[Control::OPEN_BROWSER, Control::CANCEL],
             Self::ChatGpt { page: None } | Self::Finishing { .. } => &[Control::CANCEL],
             Self::ClaudeAgent(ClaudeStep::Introduction) => &[Control::CONNECT, Control::BACK],
-            Self::ClaudeAgent(ClaudeStep::Checking) => &[Control::BACK],
-            Self::ClaudeAgent(ClaudeStep::SignIn) => &[Control::CHECK_SIGN_IN, Control::BACK],
+            Self::ClaudeAgent(ClaudeStep::Checking | ClaudeStep::SigningIn) => &[Control::BACK],
+            Self::ClaudeAgent(ClaudeStep::SignIn) => {
+                &[Control::SIGN_IN, Control::CHECK_SIGN_IN, Control::BACK]
+            }
             Self::ClaudeAgent(ClaudeStep::Failed) => &[Control::RETRY_CLAUDE, Control::BACK],
             Self::FinishFailed { .. } | Self::SaveFailed { .. } => {
                 &[Control::RETRY_FINISH, Control::FINISH_BACK]
@@ -625,7 +726,7 @@ impl LlmOnboarding {
             .into_any_element()
     }
 
-    fn render_claude_agent(step: ClaudeStep) -> AnyElement {
+    fn render_claude_agent(&self, step: ClaudeStep) -> AnyElement {
         let body = match step {
             ClaudeStep::Introduction => v_flex().child(muted(CLAUDE_AGENT_INTRODUCTION)),
             ClaudeStep::Checking => v_flex().gap_3().child(
@@ -637,6 +738,17 @@ impl LlmOnboarding {
                 .gap_3()
                 .child(Label::new(CLAUDE_AGENT_READY).size(LabelSize::Small))
                 .child(muted(SIGN_IN_OUTSIDE)),
+            ClaudeStep::SigningIn => v_flex().gap_3().child(muted(SIGNING_IN)).when_some(
+                self.terminal.clone(),
+                |this, terminal| {
+                    this.child(
+                        div()
+                            .debug_selector(|| "claude-code-onboarding-terminal".to_owned())
+                            .h(px(260.))
+                            .child(terminal),
+                    )
+                },
+            ),
             ClaudeStep::Failed => v_flex().child(
                 Label::new(CLAUDE_AGENT_FAILED)
                     .size(LabelSize::Small)
@@ -654,7 +766,7 @@ impl LlmOnboarding {
         match self.step {
             Step::Choices => self.render_choices(cx),
             Step::ChatGpt { .. } => Label::new(CHATGPT).into_any_element(),
-            Step::ClaudeAgent(step) => Self::render_claude_agent(step),
+            Step::ClaudeAgent(step) => self.render_claude_agent(step),
             Step::Finishing { .. } => v_flex()
                 .debug_selector(|| "llm-onboarding-getting-ready".to_owned())
                 .child(muted(GETTING_READY))

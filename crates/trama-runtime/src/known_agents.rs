@@ -379,6 +379,19 @@ impl Runtime {
         self.login_changed(id, login);
     }
 
+    /// Starts the agent as the startup check does, for its "Sign In" to read the login it
+    /// offers (L194); `None` when its adapter could not be installed.
+    pub(crate) async fn start_sign_in_probe(
+        &self,
+        agent: &KnownAgent,
+        settings: &Settings,
+    ) -> Option<Result<Agent, Error>> {
+        let (started, _) = self
+            .start_adapter(agent, login_check_timeout(settings))
+            .await?;
+        Some(started)
+    }
+
     /// Starts a fresh probe process, installing or updating the adapter when needed, with the
     /// deadline of the login check, which starts with the process.
     async fn start_adapter(&self, agent: &KnownAgent, patience: Duration) -> Option<Probe> {

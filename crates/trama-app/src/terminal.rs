@@ -472,6 +472,11 @@ impl InlineTerminal {
         }
     }
 
+    /// The view of a terminal outside a thread, as an agent's sign-in (L194).
+    pub fn for_terminal(host: Arc<Host>, info: TerminalInfo, cx: &mut Context<Self>) -> Self {
+        Self::new(host, info, cx)
+    }
+
     pub const fn info(&self) -> &TerminalInfo {
         &self.info
     }

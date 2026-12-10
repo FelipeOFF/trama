@@ -50,8 +50,10 @@ pub struct LlmProvidersPage {
     custom: Vec<custom::CustomEntry>,
     /// The agents of Agent Connections, as the runtime last told them.
     agents: Vec<AgentState>,
-    /// The agent whose switch could not be saved, and why.
+    /// The agent whose switch or sign-in failed, and why.
     agent_error: Option<(String, SharedString)>,
+    /// The sign-in of an agent while its terminal runs (L194).
+    sign_in: Option<agents::SignIn>,
     /// The form of a custom provider, in place of the page while it is open.
     form: Option<custom::CustomForm>,
     /// The fields of the `OpenRouter` and of the Copilot.
@@ -88,6 +90,7 @@ impl LlmProvidersPage {
             custom,
             agents: Vec::new(),
             agent_error: None,
+            sign_in: None,
             form: None,
             fields,
             menus,
@@ -104,14 +107,22 @@ impl LlmProvidersPage {
         let mut events = host.runtime().subscribe();
         cx.spawn(async move |this, cx| {
             loop {
+                let mut terminal = None;
                 let (providers, agents) = match events.recv().await {
                     Ok(InstanceEvent::ProvidersChanged) => (true, false),
                     Ok(InstanceEvent::AgentsChanged) => (false, true),
+                    Ok(InstanceEvent::TerminalsChanged { thread }) => {
+                        terminal = Some(thread);
+                        (false, false)
+                    }
                     Err(RecvError::Lagged(_)) => (true, true),
                     Ok(_) => (false, false),
                     Err(RecvError::Closed) => break,
                 };
                 let updated = this.update(cx, |this, cx| {
+                    if let Some(thread) = terminal {
+                        this.sign_in_changed(thread, cx);
+                    }
                     if providers {
                         this.reload_custom();
                         this.reload(cx);

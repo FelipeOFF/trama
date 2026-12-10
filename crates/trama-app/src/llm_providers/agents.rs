@@ -5,13 +5,14 @@
 //!
 //! Turning an agent on installs or updates its adapter and asks its login in the background, as
 //! the detection of the opening does; turning it off keeps its state. "Refresh Account" asks the
-//! login again. The reference's "Sign In" runs the agent's terminal login in a terminal inside
-//! its window; the Trama asks the person to sign in outside it and check again, as its onboarding
-//! (#214) does.
+//! login again. "Sign In" runs the agent's terminal login in a terminal under its row, as the
+//! reference's `sign_in_to_agent` (L194); when the terminal ends, the runtime asks the login again
+//! and the terminal goes away.
 
-use gpui::{ClickEvent, Context};
+use gpui::{ClickEvent, Context, Entity, px};
 use serde_json::{Map, Value};
-use trama_runtime::{AdapterState, AgentState, LoginState, edit_settings_file};
+use trama_core::ThreadId;
+use trama_runtime::{AdapterState, AgentState, LoginState, TerminalSize, edit_settings_file};
 use ui::{Switch, ToggleState, prelude::*};
 
 use super::{LlmProvidersPage, muted, section_header};
@@ -24,7 +25,60 @@ pub const TURN_ON_TO_SIGN_IN: &str = "Turn on the integration to sign in.";
 pub const REFRESH_ACCOUNT: &str = "Refresh Account";
 pub const SIGN_IN_TO_CLAUDE_AGENT: &str = "Sign In to Claude Agent";
 pub const CLAUDE_AGENT_DESCRIPTION: &str = "Use your Claude subscription directly in Trama.";
-pub const SIGN_IN_OUTSIDE: &str = "Sign in outside Trama, then check your sign-in.";
+pub const SIGN_IN: &str = "Sign In";
+pub const CANCEL_SIGN_IN: &str = "Cancel";
+pub const CLOSE_SIGN_IN: &str = "Close";
+
+/// The title over the sign-in's terminal, as the reference's.
+pub fn signing_in(agent: &str, method: &str) -> String {
+    format!("Signing in to {agent} with {method}")
+}
+
+/// Why the sign-in did not finish, as the reference's.
+pub fn sign_in_failed(code: Option<i32>) -> String {
+    match code {
+        Some(code) => format!("The sign-in didn't finish: the login exited with code {code}"),
+        None => "The sign-in didn't finish.".to_owned(),
+    }
+}
+
+/// The size the sign-in terminal starts with, until its view measures its width.
+const SIGN_IN_SIZE: TerminalSize = TerminalSize {
+    columns: 80,
+    rows: crate::terminal::TERMINAL_ROWS,
+};
+/// The height of the sign-in terminal's card: its rows and its header.
+const SIGN_IN_HEIGHT: f32 = 260.;
+
+/// The sign-in of an agent while its terminal runs.
+pub struct SignIn {
+    pub agent: String,
+    /// "Signing in to <agent> with <method>".
+    pub title: String,
+    /// The id that names the terminal's events.
+    pub thread: ThreadId,
+    pub terminal: Entity<crate::terminal::InlineTerminal>,
+    /// Why the login did not finish, once it ended without success: the terminal stays until
+    /// "Close".
+    pub failure: Option<String>,
+}
+
+impl std::fmt::Debug for SignIn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SignIn")
+            .field("agent", &self.agent)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The text of an agent's "Sign In", as the reference's.
+pub fn sign_in_label(state: &AgentState) -> String {
+    if state.id == CLAUDE_AGENT {
+        SIGN_IN_TO_CLAUDE_AGENT.to_owned()
+    } else {
+        format!("{SIGN_IN} to {}", state.name)
+    }
+}
 
 const CLAUDE_AGENT: &str = "claude-agent";
 
@@ -109,6 +163,96 @@ impl LlmProvidersPage {
         if on {
             self.refresh_agent(id, cx);
         }
+    }
+
+    /// Runs the agent's terminal login in a terminal under its row ("Sign In", L194).
+    pub fn sign_in_to_agent(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.sign_in.is_some() {
+            return;
+        }
+        self.agent_error = None;
+        let runtime = self.host.runtime().clone();
+        let agent = id.to_owned();
+        let started = self
+            .host
+            .spawn(async move { runtime.start_agent_sign_in(&agent, SIGN_IN_SIZE).await });
+        let id = id.to_owned();
+        cx.spawn(async move |this, cx| {
+            let started = started.await;
+            this.update(cx, |this, cx| {
+                match started {
+                    Ok(Ok(started)) => {
+                        let host = std::sync::Arc::clone(&this.host);
+                        let info = started.terminal;
+                        let thread = info.thread;
+                        let name = this
+                            .agents
+                            .iter()
+                            .find(|state| state.id == id)
+                            .map_or_else(|| id.clone(), |state| state.name.clone());
+                        let terminal = cx.new(|cx| {
+                            crate::terminal::InlineTerminal::for_terminal(host, info, cx)
+                        });
+                        this.sign_in = Some(SignIn {
+                            agent: id,
+                            title: signing_in(&name, &started.method),
+                            thread,
+                            terminal,
+                            failure: None,
+                        });
+                    }
+                    Ok(Err(error)) => this.agent_error = Some((id, error.to_string().into())),
+                    Err(error) => this.agent_error = Some((id, error.to_string().into())),
+                }
+                this.reload_agents(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Stops the sign-in's terminal ("Cancel"); the runtime then asks the login again.
+    pub fn cancel_sign_in(&self, cx: &Context<Self>) {
+        if let Some(sign_in) = &self.sign_in {
+            let terminal = sign_in.terminal.read(cx).id();
+            self.host.runtime().stop_terminal(terminal);
+        }
+    }
+
+    /// Takes away the terminal of a sign-in that did not finish ("Close").
+    pub fn close_sign_in(&mut self, cx: &mut Context<Self>) {
+        self.sign_in = None;
+        cx.notify();
+    }
+
+    /// Takes the sign-in's terminal away once it ended.
+    pub(super) fn sign_in_changed(&mut self, thread: ThreadId, cx: &mut Context<Self>) {
+        let Some(sign_in) = &self.sign_in else {
+            return;
+        };
+        if sign_in.thread != thread {
+            return;
+        }
+        let Some(ended) = self
+            .host
+            .runtime()
+            .terminals(thread)
+            .into_iter()
+            .find(|info| !info.running)
+        else {
+            return;
+        };
+        if ended.exit_code == Some(0) {
+            self.sign_in = None;
+        } else if let Some(sign_in) = &mut self.sign_in {
+            sign_in.failure = Some(sign_in_failed(ended.exit_code));
+        }
+        self.reload_agents(cx);
+    }
+
+    /// The sign-in running now, if one is.
+    pub const fn agent_sign_in(&self) -> Option<&SignIn> {
+        self.sign_in.as_ref()
     }
 
     /// Asks the agent's login again ("Refresh Account").
@@ -215,9 +359,11 @@ impl LlmProvidersPage {
         id: SharedString,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let _ = self;
         let claude = state.id == CLAUDE_AGENT;
-        let signed_out = matches!(state.login, LoginState::SignedOut | LoginState::Unknown);
+        let signed_out = matches!(
+            state.login,
+            LoginState::SignedOut | LoginState::Unknown | LoginState::Unchecked
+        );
         let (title, description): (String, String) = if claude {
             (
                 SIGN_IN_TO_CLAUDE_AGENT.to_owned(),
@@ -230,17 +376,46 @@ impl LlmProvidersPage {
             )
         };
         let selector = format!("agent-refresh-{}", state.id);
+        let signing = self
+            .sign_in
+            .as_ref()
+            .filter(|sign_in| sign_in.agent == state.id);
+        let sign_in_id = id.clone();
+        let sign_in_selector = format!("agent-sign-in-{}", state.id);
+        let terminal_selector = format!("agent-sign-in-terminal-{}", state.id);
         v_flex()
             .gap_1()
             .child(Label::new(title).size(LabelSize::Small))
             .child(muted(description))
             .when(!state.enabled, |this| this.child(muted(TURN_ON_TO_SIGN_IN)))
-            .when(state.enabled && signed_out, |this| {
-                let selector = format!("agent-sign-in-outside-{}", state.id);
+            .when_some(signing, |this, sign_in| {
+                this.child(Label::new(sign_in.title.clone()).size(LabelSize::Small))
+                    .child(
+                        div()
+                            .debug_selector(move || terminal_selector)
+                            .h(px(SIGN_IN_HEIGHT))
+                            .child(sign_in.terminal.clone()),
+                    )
+                    .child(Self::render_sign_in_end(sign_in, cx))
+            })
+            .when(signing.is_none(), |this| {
                 this.child(
                     div()
-                        .debug_selector(move || selector)
-                        .child(muted(SIGN_IN_OUTSIDE)),
+                        .self_start()
+                        .debug_selector(move || sign_in_selector)
+                        .child(
+                            Button::new(
+                                SharedString::from(format!("sign-in-{id}")),
+                                sign_in_label(state),
+                            )
+                            .style(ButtonStyle::Outlined)
+                            .disabled(!state.enabled || checking || (!signed_out && !failed(state)))
+                            .on_click(cx.listener(
+                                move |this, _: &ClickEvent, _, cx| {
+                                    this.sign_in_to_agent(&sign_in_id, cx);
+                                },
+                            )),
+                        ),
                 )
             })
             .child(
@@ -254,4 +429,53 @@ impl LlmProvidersPage {
                 ),
             )
     }
+}
+
+impl LlmProvidersPage {
+    /// Under the sign-in's terminal: "Cancel" while it runs; why it did not finish and "Close"
+    /// once it ended without success.
+    fn render_sign_in_end(sign_in: &SignIn, cx: &Context<Self>) -> AnyElement {
+        let Some(failure) = sign_in.failure.clone() else {
+            return div()
+                .self_start()
+                .debug_selector(|| "cancel-agent-sign-in".to_owned())
+                .child(
+                    Button::new("cancel-agent-sign-in", CANCEL_SIGN_IN)
+                        .style(ButtonStyle::Outlined)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.cancel_sign_in(cx);
+                        })),
+                )
+                .into_any_element();
+        };
+        v_flex()
+            .gap_1()
+            .child(
+                div()
+                    .debug_selector(|| "agent-sign-in-error".to_owned())
+                    .child(
+                        Label::new(failure)
+                            .size(LabelSize::Small)
+                            .color(Color::Error),
+                    ),
+            )
+            .child(
+                div()
+                    .self_start()
+                    .debug_selector(|| "close-agent-sign-in".to_owned())
+                    .child(
+                        Button::new("close-agent-sign-in", CLOSE_SIGN_IN)
+                            .style(ButtonStyle::Outlined)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.close_sign_in(cx);
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+/// Whether the agent's last check failed, which a sign-in may fix.
+const fn failed(state: &AgentState) -> bool {
+    matches!(state.login, LoginState::Failed { .. })
 }

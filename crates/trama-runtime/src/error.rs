@@ -128,6 +128,12 @@ pub enum RuntimeError {
     /// As credenciais guardadas não puderam ser lidas ou gravadas.
     #[error(transparent)]
     Credentials(#[from] CredentialError),
+    /// The agent offers no login in a terminal, so its "Sign In" has nothing to run (L194).
+    #[error("{name} does not offer a sign-in in a terminal.")]
+    NoTerminalSignIn { name: String },
+    /// The agent did not start to tell its sign-in (L194), with why.
+    #[error("{name} couldn't start: {reason}")]
+    SignInNotStarted { name: String, reason: String },
     /// The key given to a provider is blank (#228), as the reference's "Enter an API key.".
     #[error("Enter an API key.")]
     EmptyApiKey,

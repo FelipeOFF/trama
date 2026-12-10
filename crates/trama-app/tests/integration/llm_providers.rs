@@ -661,9 +661,10 @@ fn agent_connections_turn_an_agent_on_and_refresh_its_account(cx: &mut gpui::Tes
     let written: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(env.settings_file()).unwrap()).unwrap();
     assert_eq!(written["agents"]["claude-agent"]["enabled"], json!(true));
+    // Signed out, the agent offers its "Sign In" (L194).
     assert!(shows(
         &mut settings,
-        "agent-sign-in-outside-claude-agent".to_owned()
+        "agent-sign-in-claude-agent".to_owned()
     ));
 
     click(&mut settings, "agent-refresh-claude-agent");
@@ -726,4 +727,103 @@ fn the_openrouter_and_copilot_fields_go_to_their_provider_settings(cx: &mut gpui
         written(&env)["providers"].get("copilot").is_none(),
         "blank is github.com"
     );
+}
+
+/// The fake Claude Agent's process that offers its login in a terminal.
+fn offers_terminal_login() -> Vec<serde_json::Value> {
+    vec![
+        json!({"expect": "initialize"}),
+        json!({"reply": {
+            "protocolVersion": 2,
+            "info": {"name": "@agentclientprotocol/claude-agent-acp", "version": "0.107.0"},
+            "capabilities": {"session": {}, "auth": {"status": {}}},
+            "authMethods": [{
+                "type": "terminal", "methodId": "claude-login", "name": "Log in",
+                "args": ["--login"],
+            }],
+        }}),
+    ]
+}
+
+#[gpui::test]
+fn sign_in_runs_the_agents_login_in_a_terminal_and_checks_the_account_again(
+    cx: &mut gpui::TestAppContext,
+) {
+    use trama_runtime::LoginState;
+
+    let done = tempfile::tempdir().unwrap();
+    let signed = done.path().join("signed-in");
+    let agent = crate::common::agent::FakeAgent::launches(vec![
+        offers_terminal_login(),
+        // The login in the terminal ends when the test lets it.
+        vec![json!({"wait_for_file": signed}), json!({"exit": 0})],
+        login("authenticated"),
+    ]);
+    let env = Env::with_agent(&agent);
+    let (_window, cx) = env.open(cx);
+    let (handle, mut settings) = open_settings(cx);
+    let page = page(handle, &settings);
+    let claude = |cx: &VisualTestContext| {
+        page.read_with(cx, |page, _| {
+            page.agent_states()
+                .iter()
+                .find(|state| state.id == "claude-agent")
+                .cloned()
+                .unwrap()
+        })
+    };
+    assert!(claude(&settings).enabled);
+
+    click(&mut settings, "agent-sign-in-claude-agent");
+
+    until(&mut settings, |cx| {
+        shows(cx, "agent-sign-in-terminal-claude-agent".to_owned())
+    });
+    fs::write(&signed, "").unwrap();
+    until(&mut settings, |cx| claude(cx).login == LoginState::SignedIn);
+    until(&mut settings, |cx| {
+        !shows(cx, "agent-sign-in-terminal-claude-agent".to_owned())
+    });
+}
+
+#[gpui::test]
+fn a_sign_in_that_does_not_finish_tells_why_until_it_is_closed(cx: &mut gpui::TestAppContext) {
+    let agent = crate::common::agent::FakeAgent::launches(vec![
+        offers_terminal_login(),
+        vec![json!({"exit": 3})],
+        login("unauthenticated"),
+    ]);
+    let env = Env::with_agent(&agent);
+    let (_window, cx) = env.open(cx);
+    let (handle, mut settings) = open_settings(cx);
+    let page = page(handle, &settings);
+
+    click(&mut settings, "agent-sign-in-claude-agent");
+
+    until(&mut settings, |cx| {
+        shows(cx, "agent-sign-in-error".to_owned())
+    });
+    let failure = page.read_with(&settings, |page, _| {
+        page.agent_sign_in()
+            .and_then(|sign_in| sign_in.failure.clone())
+    });
+    assert_eq!(
+        failure.as_deref(),
+        Some("The sign-in didn't finish: the login exited with code 3")
+    );
+    let title = page.read_with(&settings, |page, _| {
+        page.agent_sign_in().map(|sign_in| sign_in.title.clone())
+    });
+    assert_eq!(
+        title.as_deref(),
+        Some("Signing in to Claude Agent with Log in")
+    );
+    click(&mut settings, "close-agent-sign-in");
+    until(&mut settings, |cx| {
+        !shows(cx, "agent-sign-in-terminal-claude-agent".to_owned())
+    });
+    assert!(shows(
+        &mut settings,
+        "agent-sign-in-claude-agent".to_owned()
+    ));
 }

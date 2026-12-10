@@ -11,6 +11,7 @@ mod acp_environments;
 mod acp_request_redaction;
 mod agent_background_terminals;
 mod agent_options;
+mod agent_sign_in;
 mod agent_usage;
 mod app_requests;
 mod app_socket;

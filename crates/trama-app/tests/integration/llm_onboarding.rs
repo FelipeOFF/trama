@@ -436,7 +436,8 @@ fn the_claude_agent_setup_can_be_completed_with_the_keyboard(cx: &mut TestAppCon
     until(cx, |cx| {
         shows(cx, "claude-code-onboarding-check-sign-in".to_owned())
     });
-    cx.simulate_keystrokes("tab shift-tab enter");
+    // Sign In, Check Sign-in, Back, Check Sign-in.
+    cx.simulate_keystrokes("tab tab shift-tab enter");
     until(cx, |cx| !onboarding_open(&window, cx));
     assert_eq!(settings(&env)["model"], json!("claude-agent/default"));
 }
@@ -524,4 +525,53 @@ fn closing_the_window_releases_the_chatgpt_callback(cx: &mut TestAppContext) {
     });
     assert_eq!(settings(&env).get("onboarding"), None);
     assert!(issuer.requests().is_empty());
+}
+
+/// The fake Claude Agent's process that answers its login, in `state`, and offers its login in a
+/// terminal.
+fn login_with_terminal(state: &str) -> Vec<Value> {
+    vec![
+        json!({"expect": "initialize"}),
+        json!({"reply": {
+            "protocolVersion": 2,
+            "info": {"name": "@agentclientprotocol/claude-agent-acp", "version": "0.107.0"},
+            "capabilities": {"session": {}, "auth": {"status": {}}},
+            "authMethods": [{
+                "type": "terminal", "methodId": "claude-login", "name": "Log in",
+                "args": ["--login"],
+            }],
+        }}),
+        json!({"expect": "auth/status"}),
+        json!({"reply": {"state": state}}),
+    ]
+}
+
+#[gpui::test]
+fn the_claude_agent_signs_in_in_a_terminal_of_the_card_and_becomes_the_default(
+    cx: &mut TestAppContext,
+) {
+    let done = tempfile::tempdir().unwrap();
+    let signed = done.path().join("signed-in");
+    let agent = FakeAgent::launches(vec![
+        login_with_terminal("unauthenticated"),
+        // The probe of the sign-in, then the login in the terminal, which ends when the test
+        // lets it, then the new check.
+        login_with_terminal("unauthenticated"),
+        vec![json!({"wait_for_file": signed}), json!({"exit": 0})],
+        login("authenticated"),
+    ]);
+    let env = Env::with_agent_off(&agent);
+    let (window, cx) = opened(&env, cx);
+
+    click(cx, "llm-onboarding-choice-claude-code");
+    click(cx, "claude-code-onboarding-continue");
+    click(cx, "claude-code-onboarding-sign-in");
+
+    until(cx, |cx| {
+        shows(cx, "claude-code-onboarding-terminal".to_owned())
+    });
+    fs::write(&signed, "").unwrap();
+    until(cx, |cx| !onboarding_open(&window, cx));
+    let kept = settings(&env);
+    assert_eq!(kept["model"], json!("claude-agent/default"));
 }

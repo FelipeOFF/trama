@@ -436,7 +436,7 @@ A janela de Settings do app desktop abre com ⌘, (ou Settings no menu da conta)
 - **GitHub Copilot Chat**: "GitHub Enterprise URL" grava `providers.copilot.github_url` no arquivo da instância; em branco, a chave sai e vale o github.com.
 - **Additional Models** e **Models Shown in Picker**: `model_picker.custom_models` e `model_picker.hidden_models`, no arquivo da instância.
 - **Custom Providers**: `providers.<id>` no arquivo da instância, com o `preset` quando o formulário mantém o endereço e a API do preset, senão com a `api` e o `base_url`, e os `headers`. A chave vai para as credenciais cifradas (`custom:<id>`). "Remove Provider" tira a seção e apaga a chave guardada.
-- **Agent Connections**: o interruptor `agents.<id>.enabled` no arquivo da instância.
+- **Agent Connections**: o interruptor `agents.<id>.enabled` no arquivo da instância. "Sign In" roda o login de terminal do agente num terminal embutido, sob a linha dele, como o passo do Claude Agent do onboarding (L194); quando o terminal termina, o login do agente é consultado de novo. Nada disso vai para as settings: o login fica com o agente.
 
 Cada mudança da página vale na hora: o seletor de modelo de cada thread aberta relê o catálogo.
 
