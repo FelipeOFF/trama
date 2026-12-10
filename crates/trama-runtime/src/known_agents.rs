@@ -280,6 +280,26 @@ impl Runtime {
         while checks.join_next().await.is_some() {}
     }
 
+    /// Checks the known agent `id` again, as the detection does at the opening, if the instance
+    /// turns it on: installs or updates its adapter and asks its login, then tells its state. The
+    /// onboarding's "Check Sign-in" (#214) and the "Refresh Account" ask this way. An agent that is
+    /// off keeps its state; an id that is not of a known agent gives none.
+    pub async fn refresh_agent(&self, id: &str) -> Option<AgentState> {
+        let agent = known(id)?;
+        match self.inner.live_settings(None) {
+            Ok(instance) if enabled(&instance, id) => {
+                self.check_agent(agent, login_check_timeout(&instance))
+                    .await;
+            }
+            Ok(_) => {}
+            Err(error) => tracing::warn!(%error, agent = id, "the agent was not checked again"),
+        }
+        self.agent_states()
+            .ok()?
+            .into_iter()
+            .find(|state| state.id == id)
+    }
+
     /// The instance's settings and, for known agents' switches, the effective settings of each
     /// registered workspace that can be read.
     async fn detection_settings(&self) -> Result<(Settings, Vec<Settings>), RuntimeError> {

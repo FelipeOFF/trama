@@ -538,3 +538,44 @@ fn soft_and_automatic_compaction_are_modes_of_the_open_thread(cx: &mut gpui::Tes
     });
     assert_eq!(usage(&view, cx), Some((false, false)));
 }
+
+#[gpui::test]
+fn a_source_that_failed_tells_why_and_retry_checks_the_agent_again(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    std::fs::write(
+        env.runtime().instance().settings(),
+        json!({"agents": {"claude-agent": {"enabled": true}}}).to_string(),
+    )
+    .unwrap();
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Check the build");
+    let (window, cx) = env.open(cx);
+    open_thread(&window, thread, cx);
+    until(cx, |cx| {
+        shows(cx, "model-selector-claude-opus-5-5".to_owned())
+    });
+    let claude = |env: &Env| {
+        env.runtime()
+            .agent_states()
+            .unwrap()
+            .into_iter()
+            .find(|agent| agent.id == "claude-agent")
+            .unwrap()
+    };
+    assert_eq!(claude(&env).login, trama_runtime::LoginState::Unchecked);
+
+    click(cx, "model-selector");
+    click(cx, "model-source-claude-agent");
+    until(cx, |cx| {
+        shows(cx, "model-source-failure-claude-agent".to_owned())
+    });
+    click(cx, "model-source-retry-claude-agent");
+
+    // Only "Retry" checks the agent: the test runs no detection.
+    until(cx, |_| {
+        matches!(claude(&env).login, trama_runtime::LoginState::Failed { .. })
+    });
+    until(cx, |cx| {
+        shows(cx, "model-source-failure-claude-agent".to_owned())
+    });
+}

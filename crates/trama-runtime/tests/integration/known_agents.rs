@@ -1260,3 +1260,36 @@ async fn grok_build_runs_the_turn_and_is_turned_on_even_after_the_first_migratio
         "it runs once"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn refreshing_one_agent_asks_its_login_and_tells_its_state() {
+    let server = TestServer::start().await;
+    let signed_out = Script::handshake_with(json!({"session": {}, "auth": {"status": {}}}))
+        .expect("auth/status")
+        .reply(json!({"state": "unauthenticated"}));
+    let fake = FakeAgent::new([signed_out, signed_in()]);
+    let env = Env::with_agent_switch_in_files(&server, &fake).await;
+
+    let off = env.runtime.refresh_agent("claude-agent").await.unwrap();
+    assert!(!off.enabled);
+    assert_eq!(
+        off.login,
+        LoginState::Unchecked,
+        "an agent that is off is not asked"
+    );
+
+    fs::write(
+        env.runtime.instance().settings(),
+        json!({"agents": {"claude-agent": {"enabled": true}}}).to_string(),
+    )
+    .unwrap();
+    let first = env.runtime.refresh_agent("claude-agent").await.unwrap();
+    assert_eq!(first.login, LoginState::SignedOut);
+    let second = env.runtime.refresh_agent("claude-agent").await.unwrap();
+    assert_eq!(second.login, LoginState::SignedIn);
+    assert_eq!(
+        state(&env.runtime.agent_states().unwrap(), "claude-agent").login,
+        LoginState::SignedIn
+    );
+    assert!(env.runtime.refresh_agent("not-an-agent").await.is_none());
+}

@@ -170,6 +170,20 @@ impl Auth {
         }
     }
 
+    /// The logins of a runtime, on its credentials and its environment, as the app signs in
+    /// from its window (#214).
+    pub(crate) const fn on(
+        instance: Instance,
+        credentials: Arc<Credentials>,
+        env: EnvLookup,
+    ) -> Self {
+        Self {
+            instance,
+            credentials,
+            env,
+        }
+    }
+
     /// De onde vem a credencial de cada provider de [`PROVIDERS`], seguido dos custom guardados
     /// em ordem de id.
     pub async fn status(&self) -> Vec<CredentialStatus> {

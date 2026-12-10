@@ -356,6 +356,16 @@ impl Runtime {
         &self.inner.secrets
     }
 
+    /// The logins of the providers on this runtime's credentials and environment, as the app's
+    /// onboarding signs in (#214), the same `trama auth login` keeps.
+    pub fn logins(&self) -> crate::auth::Auth {
+        crate::auth::Auth::on(
+            self.inner.instance.clone(),
+            self.inner.providers.credentials(),
+            self.inner.providers.env(),
+        )
+    }
+
     /// A instância do runtime.
     pub fn instance(&self) -> &Instance {
         &self.inner.instance

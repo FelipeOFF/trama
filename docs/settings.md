@@ -96,6 +96,7 @@ Uma mudança nos arquivos vale na hora no processo que está rodando, venha ela 
 - `send_message_with_modifier`: na próxima thread aberta no app desktop, que também grava a chave quando a pessoa escolhe as teclas no menu do botão direito do enviar.
 - `thread_layout.*` e `composer.*`: na próxima thread aberta no app desktop.
 - `vim_mode`: na hora no app desktop aberto, no compositor e nas abas de arquivo já abertas.
+- `onboarding.llm_provider_completed`: na próxima abertura do app desktop, que também grava a chave quando o onboarding "Choose your LLM provider" termina.
 - `model_picker.*`: na próxima abertura do seletor de modelo do rodapé do compositor, que também grava as duas chaves quando a pessoa marca a estrela de um modelo ou recolhe o painel de fontes, e no próximo ⌥⇥.
 - `project_panel.hide_trama_dir`: na próxima leitura da árvore do painel Project, que relê o disco a cada segundo enquanto o painel aparece.
 - `git.ignore_trama_dir`: na próxima abertura de uma thread no app desktop, no checkout dela.
@@ -701,6 +702,8 @@ Escopo **instância** quer dizer que a chave só vale no arquivo da instância; 
 | `models.<id>.pricing.since` | texto | sem data, vale para todo o histórico | instância | O primeiro dia local em que o preço vale; os dias anteriores ficam com o override do modelo do vendor ou com o preço embutido. |
 | `models.<id>.prompt_cache` | objeto | — | instância e workspace | O cache do prompt nos requests do modelo. |
 | `models.<id>.prompt_cache.ttl` | `5m` \| `1h` \| `off` | o de `providers.<id>.prompt_cache.ttl` | instância e workspace | O TTL do cache do prompt do modelo, que vence o do provider: `"5m"`, `"1h"` ou `"off"`. O id é o do provider de acesso, sem o fallback do modelo do vendor: `openrouter/anthropic/claude-opus-5.5` não herda de `anthropic/claude-opus-5.5`. Vale no próximo request. |
+| `onboarding` | objeto | — | instância | O onboarding da primeira abertura do app desktop. |
+| `onboarding.llm_provider_completed` | bool | `false` | instância | Se o onboarding "Choose your LLM provider" terminou, como o `llm_onboarding_completed` da referência. Com `false`, o app desktop mostra o onboarding sobre a janela quando abre. O próprio app grava `true` quando a pessoa escolhe "Set Up Later" ou entra num provider pelo onboarding; nesse caso grava também o modelo do provider em `model`. Vale na próxima abertura do app. |
 | `permissions` | objeto | — | instância e workspace | As tools do Trama que pedem confirmação à pessoa antes de rodar. Hoje só a `merge_checkout`, que mescla o checkout isolado da thread na pasta original, pede. |
 | `permissions.allow` | lista de texto | `[]` | instância e workspace | As tools que rodam sem pedir confirmação, pelo nome, como `merge_checkout`: é assim que um loop do agente mescla sem a pessoa. Sem a tool na lista, o `trama run` pergunta no terminal, e sem terminal, ou com `--json`, a chamada é recusada. Vale na próxima chamada. |
 | `project_panel` | objeto | — | instância | A árvore de arquivos do painel Project, na gaveta da direita do app desktop. |

@@ -854,6 +854,25 @@ impl ThreadStore {
         })
     }
 
+    /// "Retry" of a source whose models failed to load: an external agent is checked again, as
+    /// the detection of the opening does, then the catalog is read again.
+    pub fn retry_source(&mut self, source: &str, agent: bool, cx: &mut Context<Self>) {
+        if !agent {
+            self.load_catalog(cx);
+            return;
+        }
+        let runtime = self.host.runtime().clone();
+        let id = source.to_owned();
+        let checked = self
+            .host
+            .spawn(async move { runtime.refresh_agent(&id).await });
+        cx.spawn(async move |this, cx| {
+            checked.await.ok();
+            this.update(cx, Self::load_catalog).ok();
+        })
+        .detach();
+    }
+
     /// Reads the catalog of the model selector again: the providers' models and the agents'.
     pub fn load_catalog(&mut self, cx: &mut Context<Self>) {
         self.load_default_model(cx);

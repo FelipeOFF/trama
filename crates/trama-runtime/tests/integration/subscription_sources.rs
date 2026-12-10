@@ -599,3 +599,37 @@ fn only_instance_settings_can_choose_where_the_xai_key_goes() {
         Some("http://localhost:9999/v1"),
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_default_model_of_a_provider_comes_from_its_catalog_once_signed_in() {
+    let servers = Servers::start().await;
+    let env = env(&servers, None).await;
+    servers.chatgpt.always(
+        "GET",
+        "/models",
+        openai::catalog(vec![named(
+            openai::catalog_model("gpt-6-luna", &["low", "medium"], Some("low"), 400_000),
+            "GPT-6 Luna",
+        )]),
+    );
+
+    assert!(
+        env.runtime
+            .provider_default_model("chatgpt")
+            .await
+            .unwrap()
+            .is_none(),
+        "without the login, the provider gives no model"
+    );
+    signed_in(&env, &ProviderId::ChatGpt, "at-chatgpt");
+
+    assert_eq!(
+        env.runtime
+            .provider_default_model("chatgpt")
+            .await
+            .unwrap()
+            .unwrap()
+            .to_string(),
+        "chatgpt/gpt-6-luna"
+    );
+}

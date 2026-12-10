@@ -67,6 +67,7 @@ use serde_json::{Value, json};
 use server::{Piece, Reply, TestServer};
 use trama_app::file_pane::FilePane;
 use trama_app::file_tab::FileRef;
+use trama_app::llm_onboarding::{Choice, Step};
 use trama_app::pane_layout::Direction;
 use trama_app::{Host, LocalAccount, TramaWindow};
 use trama_core::external::SessionId;
@@ -79,7 +80,9 @@ use trama_llm::credentials::{Credential, Credentials, OAuthTokens, ProviderId};
 use trama_runtime::{Instance, Options, Prompt, SpawnRequest};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 126] = [
+const SCREENS: [&str; 128] = [
+    "llm-onboarding",
+    "llm-onboarding-claude-agent",
     "empty-state",
     "user-menu",
     "thread",
@@ -258,6 +261,7 @@ fn run() -> Result<()> {
         window.sidebar().read(cx).loaded()
     })?;
 
+    onboarding_screens(&mut cx, window, &out)?;
     save(&mut cx, window, &out.join("empty-state.png"))?;
     user_menu_screen(&mut cx, window, &out)?;
     window.update(&mut cx, |window, _, cx| {
@@ -332,6 +336,44 @@ fn print_screens(out: &Path) {
     for name in SCREENS {
         println!("{}", out.join(format!("{name}.png")).display());
     }
+}
+
+/// The onboarding "Choose your LLM provider" of the first opening (#214): the choices and the
+/// Claude Agent's setup, then closed with "Set Up Later".
+fn onboarding_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    out: &Path,
+) -> Result<()> {
+    window.update(cx, |window, window_cx, cx| {
+        window.show_onboarding_on_first_open(window_cx, cx);
+    })?;
+    wait(cx, window, |window, _| window.onboarding_open())?;
+    save(cx, window, &out.join("llm-onboarding.png"))?;
+    let choose = |cx: &mut VisualTestAppContext, choice: Choice| {
+        window.update(cx, |window, _, cx| {
+            if let Some(onboarding) = window.onboarding().cloned() {
+                onboarding.update(cx, |onboarding, cx| onboarding.choose(choice, cx));
+            }
+        })
+    };
+    choose(cx, Choice::ClaudeAgent)?;
+    wait(cx, window, |window, cx| {
+        window
+            .onboarding()
+            .is_some_and(|onboarding| matches!(onboarding.read(cx).step(), Step::ClaudeAgent(_)))
+    })?;
+    save(cx, window, &out.join("llm-onboarding-claude-agent.png"))?;
+    window.update(cx, |window, _, cx| {
+        if let Some(onboarding) = window.onboarding().cloned() {
+            onboarding.update(
+                cx,
+                trama_app::llm_onboarding::LlmOnboarding::back_to_choices,
+            );
+        }
+    })?;
+    choose(cx, Choice::Later)?;
+    wait(cx, window, |window, _| !window.onboarding_open())
 }
 
 /// The account menu of the sidebar's footer (#167), open over the empty center.

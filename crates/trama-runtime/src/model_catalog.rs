@@ -302,6 +302,18 @@ impl Runtime {
         }
     }
 
+    /// The default model of the built-in provider `id` from its catalog, once it has a
+    /// credential, with the instance's settings: the model the onboarding makes the default when
+    /// the person signs in to the provider there (#214). Another id, or a provider without a
+    /// credential, gives none.
+    pub async fn provider_default_model(
+        &self,
+        id: &str,
+    ) -> Result<Option<ModelSpec>, RuntimeError> {
+        let settings = self.inner.live_settings(None)?;
+        self.inner.providers.provider_default(id, &settings).await
+    }
+
     /// The models the thread can switch to (#151): the conversing models of the providers with a
     /// credential and of the custom providers, and the models each external agent that is on
     /// offers (L143). A known agent the person also declared is listed once, as declared.

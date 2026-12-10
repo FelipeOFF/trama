@@ -23,6 +23,7 @@ use crate::file_tab::FileRef;
 use crate::highlights_panel::{HIGHLIGHTS_DESCRIPTION, HighlightsPanel};
 use crate::host::Host;
 use crate::inbox::{Inbox, InboxEvent};
+use crate::llm_onboarding::{self, Completed, LlmOnboarding};
 use crate::project_entry::EntryKind;
 use crate::project_panel::{PROJECT_PANEL_DESCRIPTION, ProjectPanel, ProjectPanelEvent};
 use crate::right_drawer::{RightDrawer, RightPanel};
@@ -138,6 +139,8 @@ pub struct TramaWindow {
     mention_users: bool,
     /// The command palette, while it is open (#178).
     palette: Option<OpenPalette>,
+    /// The onboarding "Choose your LLM provider" (#214), while it covers the window.
+    onboarding: Option<(Entity<LlmOnboarding>, Subscription)>,
     /// The files opened from the palette, the last first: its "Recent Files".
     recent_files: Vec<command_palette::File>,
     focus: FocusHandle,
@@ -224,6 +227,7 @@ impl TramaWindow {
             person,
             mention_users,
             palette: None,
+            onboarding: None,
             recent_files: Vec::new(),
             focus,
             _subscription: subscription,
@@ -233,6 +237,35 @@ impl TramaWindow {
         };
         this.sync_drawer(cx);
         this
+    }
+
+    /// Shows the onboarding "Choose your LLM provider" over the window (#214), unless it ended
+    /// before, with a provider or "Set Up Later" (`onboarding.llm_provider_completed`).
+    pub fn show_onboarding_on_first_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let file = self.host.runtime().instance().settings();
+        if self.onboarding.is_some() || llm_onboarding::completed(&file) {
+            return;
+        }
+        let host = Arc::clone(&self.host);
+        let onboarding = cx.new(|cx| LlmOnboarding::new(host, cx));
+        let ended = cx.subscribe_in(&onboarding, window, |this, _, _: &Completed, window, cx| {
+            this.onboarding = None;
+            window.focus(&this.focus, cx);
+            cx.notify();
+        });
+        window.focus(&onboarding.focus_handle(cx), cx);
+        self.onboarding = Some((onboarding, ended));
+        cx.notify();
+    }
+
+    /// The onboarding, while it covers the window.
+    pub fn onboarding(&self) -> Option<&Entity<LlmOnboarding>> {
+        self.onboarding.as_ref().map(|(view, _)| view)
+    }
+
+    /// Whether the onboarding covers the window.
+    pub const fn onboarding_open(&self) -> bool {
+        self.onboarding.is_some()
     }
 
     /// The local Inbox (#152).
@@ -1292,7 +1325,7 @@ impl TramaWindow {
             })
             .min_w_0()
             .child(self.render_content_title_bar(cx))
-            .child(div().flex_1().min_h_0().child(self.render_content()))
+            .child(div().flex_1().min_h_0().child(self.render_content(cx)))
     }
 
     fn render_content_title_bar(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -1463,11 +1496,13 @@ impl TramaWindow {
             )
     }
 
-    fn render_content(&self) -> AnyElement {
-        match &self.thread {
-            Some(open) => open.view.clone().into_any_element(),
-            None => empty_state().into_any_element(),
+    fn render_content(&self, cx: &Context<Self>) -> AnyElement {
+        if let Some(open) = &self.thread {
+            return open.view.clone().into_any_element();
         }
+        let sidebar = self.sidebar.read(cx);
+        let no_project = sidebar.loaded() && sidebar.data().projects.is_empty();
+        empty_state(no_project, cx).into_any_element()
     }
 }
 
@@ -1656,12 +1691,15 @@ fn panel_button(
     )
 }
 
-/// The center without an open thread: only the τ, faint, in the middle.
-fn empty_state() -> impl IntoElement {
-    div()
+/// The reference's action that adds a project from a folder of the machine.
+pub const OPEN_GIT_PROJECT: &str = "Open Git Project";
+
+/// The center without an open thread: only the τ, faint, in the middle; with no project yet, as on
+/// the first opening, "Open Git Project" under it (#214, B17 of #164).
+fn empty_state(no_project: bool, cx: &Context<TramaWindow>) -> impl IntoElement {
+    v_flex()
         .id("empty-state")
         .size_full()
-        .flex()
         .items_center()
         .justify_center()
         .child(
@@ -1676,6 +1714,22 @@ fn empty_state() -> impl IntoElement {
                 .text_color(color(style::LOGO))
                 .child("τ"),
         )
+        .when(no_project, |this| {
+            this.child(
+                div()
+                    .debug_selector(|| "empty-state-open-git-project".to_owned())
+                    .mt_4()
+                    .child(
+                        Button::new("empty-state-open-git-project", OPEN_GIT_PROJECT)
+                            .start_icon(
+                                Icon::new(IconName::FolderOpen)
+                                    .size(IconSize::Small)
+                                    .color(Color::Muted),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.open_project(cx))),
+                    ),
+            )
+        })
 }
 
 impl TramaWindow {
@@ -1788,6 +1842,7 @@ impl Render for TramaWindow {
                 this.child(self.render_drawer(width, cx))
             })
             .children(palette)
+            .children(self.onboarding.as_ref().map(|(view, _)| view.clone()))
     }
 }
 

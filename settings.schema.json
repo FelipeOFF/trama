@@ -1025,6 +1025,19 @@
         }
       }
     },
+    "onboarding": {
+      "type": ["object", "null"],
+      "x-scope": "instance",
+      "additionalProperties": false,
+      "description": "O onboarding da primeira abertura do app desktop.",
+      "properties": {
+        "llm_provider_completed": {
+          "type": ["boolean", "null"],
+          "default": false,
+          "description": "Se o onboarding \"Choose your LLM provider\" terminou, como o `llm_onboarding_completed` da referência. Com `false`, o app desktop mostra o onboarding sobre a janela quando abre. O próprio app grava `true` quando a pessoa escolhe \"Set Up Later\" ou entra num provider pelo onboarding; nesse caso grava também o modelo do provider em `model`. Vale na próxima abertura do app."
+        }
+      }
+    },
     "composer": {
       "type": ["object", "null"],
       "x-scope": "instance",

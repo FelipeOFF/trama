@@ -51,10 +51,15 @@ pub struct FakeAgent {
 
 impl FakeAgent {
     pub fn new(steps: Vec<Value>) -> Self {
+        Self::launches(vec![steps])
+    }
+
+    /// The fake agent, with the steps of each process it starts, in order.
+    pub fn launches(launches: Vec<Vec<Value>>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         fs::write(
             dir.path().join("script.json"),
-            serde_json::to_vec(&json!([steps])).unwrap(),
+            serde_json::to_vec(&json!(launches)).unwrap(),
         )
         .unwrap();
         let exe = std::env::current_exe().unwrap();

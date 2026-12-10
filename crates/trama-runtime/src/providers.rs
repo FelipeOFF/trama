@@ -650,6 +650,11 @@ impl Providers {
         }
     }
 
+    /// The environment the providers read their credentials from, before the stored ones.
+    pub fn env(&self) -> EnvLookup {
+        self.env.clone()
+    }
+
     /// Whether the providers look for the local model servers (#213).
     #[must_use]
     pub const fn with_local_servers(mut self, on: bool) -> Self {
@@ -726,6 +731,29 @@ impl Providers {
             Some(builtin) => self.catalog_default(builtin, settings).await,
             None => Ok(DefaultModel::fixed(DEFAULT_PROVIDER, DEFAULT_MODEL)),
         }
+    }
+
+    /// The default model of the built-in provider `id`, from its catalog (H51), once it has a
+    /// credential, as the onboarding takes it after the person signs in (#214). Another id, or a
+    /// provider without a credential, gives none.
+    pub async fn provider_default(
+        &self,
+        id: &str,
+        settings: &Settings,
+    ) -> Result<Option<ModelSpec>, RuntimeError> {
+        let Some(builtin) = Builtin::from_id(id) else {
+            return Ok(None);
+        };
+        let credentials = Arc::clone(&self.credentials);
+        let signed_in = tokio::task::spawn_blocking(move || {
+            matches!(builtin.resolve(&credentials), Ok(Some(_)))
+        })
+        .await
+        .unwrap_or(false);
+        if !signed_in {
+            return Ok(None);
+        }
+        Ok(Some(self.catalog_default(builtin, settings).await?.spec))
     }
 
     /// O modelo padrão do primeiro provider da M3a com credencial que aceita pedido auxiliar

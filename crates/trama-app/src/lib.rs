@@ -21,6 +21,7 @@ pub mod inbox;
 pub mod keymap;
 pub mod languages;
 pub mod line_merge;
+pub mod llm_onboarding;
 #[cfg(unix)]
 pub mod login_environment;
 pub mod markdown;
@@ -475,6 +476,7 @@ pub(crate) fn bind_keys(vim: bool, cx: &mut App) {
         ));
     }
     bindings.extend(app_bindings());
+    bindings.extend(llm_onboarding::key_bindings());
     bindings.extend(user_menu_bindings());
     bindings.extend(palette_bindings());
     bindings.extend(composer_selector_bindings());
@@ -1004,7 +1006,12 @@ pub fn open_window(
     let options = window_options(cx);
     let window = cx.open_window(options, |window, cx| {
         theme_settings::setup_ui_font(window, cx);
-        cx.new(|cx| TramaWindow::new(host, account, window, cx))
+        cx.new(|cx| {
+            let mut trama = TramaWindow::new(host, account, window, cx);
+            // The first opening shows the onboarding (#214).
+            trama.show_onboarding_on_first_open(window, cx);
+            trama
+        })
     })?;
     Ok(window)
 }

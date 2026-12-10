@@ -50,6 +50,9 @@ pub const NO_MODELS: &str = "No models available.";
 pub const NO_MATCHING_MODELS: &str = "No matching models";
 pub const NO_FAVORITES: &str = "No favorite models available. Star a model to add it here.";
 pub const MODELS_LOADING: &str = "Models are still loading. Try again in a moment.";
+/// The reference's failure of a source's models, with the reason after it, and its button.
+pub const FAILED_TO_LOAD_MODELS: &str = "Failed to load models:";
+pub const RETRY: &str = "Retry";
 
 /// The key context of the picker.
 pub const MODEL_PICKER_CONTEXT: &str = "ModelPicker";
@@ -86,6 +89,13 @@ enum SourceRow {
 enum ModelRow {
     Header(String, String),
     Note(String, String),
+    /// Why the source's models could not be listed, with "Retry" (#214), as the reference's
+    /// `render_catalog_status`.
+    Failure {
+        source: String,
+        agent: bool,
+        reason: String,
+    },
     Model {
         spec: ModelSpec,
         name: String,
@@ -701,6 +711,11 @@ impl ModelPicker {
                     )
                     .into_any_element()
             }
+            ModelRow::Failure {
+                source,
+                agent,
+                reason,
+            } => Self::render_failure(source, *agent, reason, cx),
             ModelRow::Model {
                 spec,
                 name,
@@ -749,6 +764,51 @@ impl ModelPicker {
                 self.render_choice(at, "model-default".to_owned(), DEFAULT, detail, cx)
                     .into_any_element()
             }
+        }
+    }
+
+    /// The failure of a source's models: the reason after "Failed to load models:", and "Retry",
+    /// which checks an agent again and reads the catalog again.
+    fn render_failure(source: &str, agent: bool, reason: &str, cx: &Context<Self>) -> AnyElement {
+        let selector = format!("model-source-failure-{source}");
+        let retry_selector = format!("model-source-retry-{source}");
+        let id = source.to_owned();
+        v_flex()
+            .debug_selector(move || selector)
+            .px_2()
+            .py_1()
+            .gap_1()
+            .max_w(px(PANE_WIDTH))
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .items_start()
+                    .child(
+                        Icon::new(IconName::Warning)
+                            .size(IconSize::Small)
+                            .color(Color::Warning),
+                    )
+                    .child(
+                        Label::new(format!("{FAILED_TO_LOAD_MODELS} {reason}"))
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    ),
+            )
+            .child(
+                div().debug_selector(move || retry_selector).child(
+                    Button::new(SharedString::from(format!("retry-{id}")), RETRY)
+                        .size(ButtonSize::Compact)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.retry(&id, agent, cx);
+                        })),
+                ),
+            )
+            .into_any_element()
+    }
+
+    fn retry(&self, source: &str, agent: bool, cx: &mut Context<Self>) {
+        if let Some(store) = self.store.upgrade() {
+            store.update(cx, |store, cx| store.retry_source(source, agent, cx));
         }
     }
 
@@ -928,10 +988,11 @@ fn source_rows(
         ModelRow::Header("model-section-models".to_owned(), MODELS.to_owned())
     }];
     if let Some(failure) = &source.failure {
-        rows.push(ModelRow::Note(
-            format!("model-source-failure-{}", source.id),
-            failure.clone(),
-        ));
+        rows.push(ModelRow::Failure {
+            source: source.id.clone(),
+            agent: source.agent,
+            reason: failure.clone(),
+        });
     }
     rows.extend(default.map(|(spec, name)| ModelRow::Default {
         spec: spec.clone(),
