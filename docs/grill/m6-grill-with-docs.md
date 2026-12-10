@@ -365,6 +365,13 @@ Duas dúvidas que surgiram na implementação do #199. A referência não tem um
 | L189 `new-thread-follows-default` | **Decisão do Felipe (09/12), complementa a L187 e muda a H17 para threads novas:** uma thread nova criada sem modelo pedido fica em Default até alguém escolher outro modelo (no seletor, por `--model` ou por `/model`), e acompanha a setting `model` e a ordem H17 a cada turno. Threads que já existem mantêm o modelo gravado. Um prompt ou uma edição recusados não tiram a thread de Default: a saída acontece na mesma transação que aceita a escolha e abre o turno. **Na referência:** não achei esse caso. |
 | L190 `effort-per-model` | **Decisão do Felipe (09/12), segue a referência (`store_model_thinking_settings`):** o nível de esforço fica guardado por modelo, separado da escolha do modelo. Escolher um nível com a thread em Default não a tira do padrão: o nível vale para o modelo que o padrão resolver e, se esse modelo não tiver o nível, vale o esforço padrão dele. |
 
+## Rodada 31: estados do seletor e onboarding em instalações existentes (#214)
+
+| Id | Decisão |
+|---|---|
+| L191 `agent-states-in-settings` | **Decisão do Felipe (10/12), segue a referência e ajusta a L146:** o seletor de modelo lista só as fontes ligadas, com ícone e nome; a fonte que falhou mostra "Failed to load models: <motivo>" com "Retry". Os estados de cada agente e servidor (ligado, desligado, "Sign In", "Refresh Account") ficam em Settings › Agents, no #228. **Na referência:** `SourcePickerDelegate::render_match` e `render_catalog_status`; os estados em `RegistryAgentsSettingsView`. |
+| L192 `onboarding-once-per-install` | **Decisão do Felipe (10/12):** o onboarding "Choose your LLM provider" aparece enquanto a setting `onboarding.llm_provider_completed` não for `true`, inclusive uma vez numa instalação que já existe. "Set Up Later" fecha e grava o fim; escolher um provider grava o modelo dele na setting `model` da instância, e as threads em Default passam a usá-lo. **Na referência:** o fim fica no estado do workspace (`llm_onboarding_completed`); não achei como ela trata quem atualiza. |
+
 ## Apêndice: as sete telas, descritas em detalhe
 
 Cópia de `docs/research/m6-screenshots.md`, incluída aqui a pedido do Felipe.
