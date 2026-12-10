@@ -5,9 +5,13 @@
 pub mod account;
 pub mod assets;
 pub mod attention;
+pub mod changes_panel;
+pub mod changes_tree;
 pub mod command_palette;
 pub mod composer;
 pub mod composer_settings;
+pub mod diff_rows;
+pub mod diff_tab;
 pub mod drawing;
 mod file_disk;
 pub mod file_document;
@@ -42,6 +46,7 @@ pub mod sidebar_data;
 pub mod sidebar_settings;
 pub mod style;
 pub mod terminal;
+pub mod thread_changes;
 pub mod thread_details;
 pub mod thread_export;
 pub mod thread_list;
@@ -354,6 +359,65 @@ mod project_panel_actions {
         ]
     );
 }
+#[expect(
+    clippy::derive_partial_eq_without_eq,
+    reason = "GPUI's `actions!` derives `PartialEq` only"
+)]
+mod changes_panel_actions {
+    // In the reference's `changes_panel` namespace, as its keymap names them (#206).
+    gpui::actions!(
+        changes_panel,
+        [
+            /// Opens the selected file in the diff view, or toggles the selected directory's
+            /// collapse state.
+            Open,
+            /// Selects the first entry of the changes panel.
+            SelectFirst,
+            /// Selects the last entry of the changes panel.
+            SelectLast,
+            /// Selects the next entry of the changes panel.
+            SelectNext,
+            /// Selects the previous entry of the changes panel.
+            SelectPrev,
+            /// Expands the selected entry, or steps into it when already expanded.
+            ExpandSelectedEntry,
+            /// Collapses the selected entry, or steps out to its parent when already collapsed.
+            CollapseSelectedEntry,
+        ]
+    );
+}
+pub use changes_panel_actions::{
+    CollapseSelectedEntry as CollapseSelectedChange, ExpandSelectedEntry as ExpandSelectedChange,
+    Open as OpenChange, SelectFirst as SelectFirstChange, SelectLast as SelectLastChange,
+    SelectNext as SelectNextChange, SelectPrev as SelectPrevChange,
+};
+#[expect(
+    clippy::derive_partial_eq_without_eq,
+    reason = "GPUI's `actions!` derives `PartialEq` only"
+)]
+mod diff_view_actions {
+    // In the reference's `diff_view` namespace (#206).
+    gpui::actions!(
+        diff_view,
+        [
+            /// Moves the cursor to the first visible line of the next file.
+            NextFile,
+            /// Moves the cursor to the first visible line of the previous file.
+            PreviousFile,
+            /// Folds or unfolds the file containing the cursor.
+            ToggleFold,
+            /// Folds every file, or unfolds them all when every one is folded.
+            ToggleAllFolds,
+            /// Unfolds the folded file under the cursor.
+            Unfold,
+            /// Opens the file at the cursor in a file tab, at the corresponding live-buffer
+            /// position.
+            OpenFile,
+            /// Expands the excerpt under the cursor.
+            ExpandExcerpts,
+        ]
+    );
+}
 use app_actions::OpenLinkAtCursor;
 pub use app_actions::{
     AddComment, CancelComment, SendComment, SendCommentToSubthread, TurnCommentIntoNote,
@@ -386,6 +450,11 @@ pub use app_actions::{
 pub use app_actions::{
     Open as OpenHighlight, SelectFirst as SelectFirstHighlight, SelectLast as SelectLastHighlight,
     SelectNext as SelectNextHighlight, SelectPrevious as SelectPreviousHighlight,
+};
+pub use diff_view_actions::{
+    ExpandExcerpts, NextFile as NextDiffFile, OpenFile as OpenDiffFile,
+    PreviousFile as PreviousDiffFile, ToggleAllFolds as ToggleDiffFileFolds,
+    ToggleFold as ToggleDiffFileFold, Unfold as UnfoldDiffFile,
 };
 /// Focuses the split at a zero-based index (#201).
 ///
@@ -720,6 +789,32 @@ fn file_pane_bindings() -> Vec<KeyBinding> {
     bindings
 }
 
+/// The Changes panel's keys, as the reference's in its `ChangesPanel` context, and the diff tab's,
+/// as the reference's in its `DiffView` context (#206).
+fn changes_bindings() -> Vec<KeyBinding> {
+    let panel = Some(changes_panel::CHANGES_PANEL_CONTEXT);
+    let diff = Some(diff_tab::DIFF_VIEW_CONTEXT);
+    vec![
+        KeyBinding::new("up", SelectPrevChange, panel),
+        KeyBinding::new("ctrl-p", SelectPrevChange, panel),
+        KeyBinding::new("down", SelectNextChange, panel),
+        KeyBinding::new("ctrl-n", SelectNextChange, panel),
+        KeyBinding::new("home", SelectFirstChange, panel),
+        KeyBinding::new("end", SelectLastChange, panel),
+        KeyBinding::new("left", CollapseSelectedChange, panel),
+        KeyBinding::new("right", ExpandSelectedChange, panel),
+        KeyBinding::new("enter", OpenChange, panel),
+        KeyBinding::new("up", zed_actions::editor::MoveUp, diff),
+        KeyBinding::new("down", zed_actions::editor::MoveDown, diff),
+        KeyBinding::new(secondary("cmd-]", "ctrl-]"), NextDiffFile, diff),
+        KeyBinding::new(secondary("cmd-[", "ctrl-["), PreviousDiffFile, diff),
+        KeyBinding::new("tab", ToggleDiffFileFold, diff),
+        KeyBinding::new("shift-tab", ToggleDiffFileFolds, diff),
+        KeyBinding::new("enter", UnfoldDiffFile, Some("DiffView && FoldedCursor")),
+        KeyBinding::new("alt-enter", OpenDiffFile, diff),
+    ]
+}
+
 /// The context of the Project panel's keys while no entry is being named.
 const PROJECT_PANEL: &str = "ProjectPanel && !editing";
 
@@ -889,6 +984,7 @@ fn app_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("escape", menu::Cancel, Some("menu")),
     ];
     bindings.extend(project_panel_bindings());
+    bindings.extend(changes_bindings());
     // Last, so they win in the composer while the picker has items.
     bindings.extend(picker_bindings());
     bindings

@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use gpui::{App, Context, Entity, Window};
 
-use super::{FilePane, FilePaneEvent, Leaf, LeafId};
+use super::{FilePane, FilePaneEvent, Leaf, LeafId, PaneItem};
 use crate::file_pane_state::{Checkouts, StoredItem, StoredLayout, StoredNode};
 use crate::file_tab::FileTab;
 use crate::pane_layout::Node;
@@ -44,8 +44,8 @@ impl FilePane {
                 let kept: Vec<_> = entry
                     .tabs
                     .iter()
-                    .map(|tab| tab.read(cx))
                     .enumerate()
+                    .filter_map(|(index, item)| Some((index, item.file()?.read(cx))))
                     .filter(|(_, tab)| !tab.is_recorded())
                     .collect();
                 let active = kept
@@ -116,7 +116,7 @@ impl FilePane {
                     self.restoring.insert(tab.entity_id());
                     leaf.observers
                         .push(cx.observe(&tab, |this, tab, cx| this.restored(&tab, cx)));
-                    leaf.tabs.push(tab);
+                    leaf.tabs.push(PaneItem::File(tab));
                     if index < *active {
                         leaf.active = leaf.tabs.len();
                     }
@@ -145,6 +145,7 @@ impl FilePane {
             .leaves
             .values()
             .flat_map(|leaf| &leaf.tabs)
+            .filter_map(PaneItem::file)
             .filter(|tab| tab.read(cx).failed())
             .cloned()
             .collect::<Vec<_>>();
@@ -162,6 +163,7 @@ impl FilePane {
                     .leaves
                     .values()
                     .flat_map(|leaf| &leaf.tabs)
+                    .filter_map(PaneItem::file)
                     .filter(|tab| {
                         this.restoring.contains(&tab.entity_id()) && tab.read(cx).is_loading()
                     })
@@ -201,7 +203,7 @@ impl FilePane {
         let Some((leaf, index)) = self.leaves.iter().find_map(|(id, leaf)| {
             leaf.tabs
                 .iter()
-                .position(|candidate| candidate == tab)
+                .position(|candidate| candidate.file() == Some(tab))
                 .map(|index| (*id, index))
         }) else {
             return;
@@ -247,7 +249,7 @@ mod tests {
             let file = FileRef::local("/checkout".into(), "restored.txt".into());
             let tab = cx.new(|cx| FileTab::pending_for_test(file, cx));
             pane.restoring.insert(tab.entity_id());
-            pane.push(pane.active, tab, None, cx);
+            pane.push(pane.active, PaneItem::File(tab), None, cx);
             pane.watch_restoring(cx);
         });
 
@@ -257,7 +259,7 @@ mod tests {
         let opened = FileRef::local("/checkout".into(), "opened.txt".into());
         pane.update(cx, |pane, cx| {
             let tab = cx.new(|cx| FileTab::pending_for_test(opened.clone(), cx));
-            pane.push(pane.active, tab, None, cx);
+            pane.push(pane.active, PaneItem::File(tab), None, cx);
         });
         cx.executor().advance_clock(Duration::from_secs(1));
         cx.run_until_parked();

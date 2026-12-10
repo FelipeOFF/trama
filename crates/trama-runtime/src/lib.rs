@@ -223,8 +223,12 @@ mod subagent_queue;
 mod subagents;
 mod system_prompt;
 mod terminals;
-mod thread_changes;
+mod thread_diff;
 mod trama_exclude;
+pub use thread_diff::{
+    DiffBase, DiffError, FileDiff, FileStatus, LineCounts, LineOp, ProjectDiff, Side, ThreadDiff,
+    file_diff,
+};
 pub use trama_exclude::IGNORE_TRAMA_DIR_SETTING;
 mod thread_settings;
 mod thread_tags;

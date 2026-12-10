@@ -15,6 +15,7 @@ use trama_runtime::ChildKind;
 use ui::prelude::*;
 
 use crate::account::AccountProvider;
+use crate::changes_panel::{ChangesPanel, OpenChangeEvent};
 use crate::command_palette::{self, CommandPalette, PaletteEvent};
 use crate::composer::Draft;
 use crate::file_pane::{FilePane, FilePaneEvent};
@@ -30,6 +31,7 @@ use crate::right_drawer::{RightDrawer, RightPanel};
 use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::sidebar_data::ThreadRow;
 use crate::style::{self, color};
+use crate::thread_changes::{DefaultDiffBase, ThreadChanges};
 use crate::thread_store::{ThreadStore, ThreadStoreEvent, flatten};
 use crate::thread_view::{CheckoutFileOpened, ThreadView};
 use crate::user_menu::{self, UserMenuItem};
@@ -102,6 +104,8 @@ enum ReadTranscript {
 #[derive(Default)]
 struct FilePaneRestore {
     requested: Vec<(FileRef, Option<u32>)>,
+    /// "Review Changes" asked while the kept tabs load (#206): the file to show, and the focus.
+    review: Option<(Option<OpenChangeEvent>, bool)>,
     /// A rename ran during this read. Fetch the updated paths before opening its tabs.
     reload: bool,
 }
@@ -119,6 +123,9 @@ pub struct TramaWindow {
     choosing_panel: Option<gpui::Task<()>>,
     highlights: Entity<HighlightsPanel>,
     project: Entity<ProjectPanel>,
+    /// The Changes panel of the drawer (#206), and the changes of each thread opened.
+    changes_panel: Entity<ChangesPanel>,
+    thread_changes: HashMap<ThreadId, Entity<ThreadChanges>>,
     thread: Option<OpenThread>,
     /// The file pane of each thread opened, with the window's subscription to it (#200).
     file_panes: HashMap<ThreadId, (Entity<FilePane>, Subscription)>,
@@ -148,6 +155,7 @@ pub struct TramaWindow {
     _sidebar_observer: Subscription,
     _inbox_events: Subscription,
     _project_events: Subscription,
+    _changes_events: Subscription,
 }
 
 impl std::fmt::Debug for TramaWindow {
@@ -206,6 +214,14 @@ impl TramaWindow {
                     crate::project_panel::reveal_in_file_manager(path, cx);
                 }
             });
+        let changes_panel = cx.new(ChangesPanel::new);
+        let changes_events = cx.subscribe_in(
+            &changes_panel,
+            window,
+            |this, _, event: &OpenChangeEvent, window, cx| {
+                this.review_changes(Some(event), true, window, cx);
+            },
+        );
         let this = Self {
             host,
             sidebar,
@@ -216,6 +232,8 @@ impl TramaWindow {
             choosing_panel: None,
             highlights: cx.new(HighlightsPanel::new),
             project,
+            changes_panel,
+            thread_changes: HashMap::new(),
             thread: None,
             file_panes: HashMap::new(),
             file_pane_restores: HashMap::new(),
@@ -234,6 +252,7 @@ impl TramaWindow {
             _sidebar_observer: sidebar_observer,
             _inbox_events: inbox_events,
             _project_events: project_events,
+            _changes_events: changes_events,
         };
         this.sync_drawer(cx);
         this
@@ -589,11 +608,24 @@ impl TramaWindow {
                     return;
                 }
                 this.thread_checkouts.insert(thread, checkouts.clone());
-                let pending = this
-                    .file_pane_restores
-                    .remove(&thread)
-                    .unwrap_or_default()
-                    .requested;
+                let restore = this.file_pane_restores.remove(&thread).unwrap_or_default();
+                let pending = restore.requested;
+                if let Some((file, focus)) = restore.review
+                    && this
+                        .thread
+                        .as_ref()
+                        .is_some_and(|open| open.row.id == thread)
+                {
+                    let restored = state.is_some() || !pending.is_empty();
+                    if restored {
+                        cx.defer_in(window, move |this, window, cx| {
+                            this.review_changes(file.as_ref(), focus, window, cx);
+                        });
+                    } else {
+                        this.review_changes(file.as_ref(), focus, window, cx);
+                        return;
+                    }
+                }
                 if state.is_none() && pending.is_empty() {
                     return;
                 }
@@ -790,6 +822,9 @@ impl TramaWindow {
         if let Some((pane, _)) = self.file_panes.get(&thread) {
             pane.update(cx, |pane, cx| pane.refresh_recorded(cx));
         }
+        if let Some(changes) = self.thread_changes.get(&thread) {
+            changes.update(cx, ThreadChanges::reload);
+        }
     }
 
     /// Acknowledges the visible transcript, through the last finished turn it includes.
@@ -897,9 +932,12 @@ impl TramaWindow {
         };
         let runtime = self.host.runtime().clone();
         let checkout = self.drawer_checkout(cx).map(std::path::Path::to_path_buf);
+        // The diff against the thread's base, as the reference's
+        // `selected_live_set_has_changes` (L155).
+        let base = self.changes_of(thread, cx).read(cx).base().clone();
         let asked = self
             .host
-            .spawn(async move { runtime.thread_has_changes(thread).await });
+            .spawn(async move { runtime.thread_has_changes(thread, &base).await });
         self.choosing_panel = Some(cx.spawn(async move |this, cx| {
             let has_changes = match asked.await {
                 Ok(Ok(has_changes)) => has_changes,
@@ -954,7 +992,13 @@ impl TramaWindow {
         match self.drawer.visible_panel() {
             Some(RightPanel::Highlights) => window.focus(&self.highlights.focus_handle(cx), cx),
             Some(RightPanel::Project) => window.focus(&self.project.focus_handle(cx), cx),
-            Some(RightPanel::Changes) | None => window.focus(&self.focus, cx),
+            Some(RightPanel::Changes) => {
+                // As the reference's `ToggleChangesPanel`, opening the panel shows the review
+                // diff too.
+                self.review_changes(None, false, window, cx);
+                window.focus(&self.changes_panel.focus_handle(cx), cx);
+            }
+            None => window.focus(&self.focus, cx),
         }
     }
 
@@ -993,17 +1037,79 @@ impl TramaWindow {
         let visible = self.drawer.visible_panel() == Some(RightPanel::Project);
         self.project
             .update(cx, |panel, cx| panel.set_visible(visible, cx));
+        let changes = self.drawer.visible_panel() == Some(RightPanel::Changes);
+        self.changes_panel
+            .update(cx, |panel, cx| panel.set_visible(changes, cx));
+        cx.notify();
+    }
+
+    /// The changes of the thread (#206), made on first use with the base of
+    /// `file_pane.default_diff_base`.
+    fn changes_of(&mut self, thread: ThreadId, cx: &mut Context<Self>) -> Entity<ThreadChanges> {
+        if let Some(changes) = self.thread_changes.get(&thread) {
+            return changes.clone();
+        }
+        let settings = self.host.runtime().instance().settings();
+        let base = DefaultDiffBase::load(&settings).base();
+        let host = Arc::clone(&self.host);
+        let changes = cx.new(|_| ThreadChanges::new(thread, host, base));
+        self.thread_changes.insert(thread, changes.clone());
+        changes
+    }
+
+    /// The Changes panel of the drawer.
+    pub const fn changes_panel(&self) -> &Entity<ChangesPanel> {
+        &self.changes_panel
+    }
+
+    /// The changes of the open thread, once the window made them.
+    pub fn open_thread_changes(&self) -> Option<&Entity<ThreadChanges>> {
+        let thread = self.thread.as_ref()?.row.id;
+        self.thread_changes.get(&thread)
+    }
+
+    /// "Review Changes": opens or activates the open thread's diff tab in its file pane, at the
+    /// file when one is given, as the reference's `ReviewChanges`.
+    pub fn review_changes(
+        &mut self,
+        file: Option<&OpenChangeEvent>,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(thread) = self.thread.as_ref().map(|open| open.row.id) else {
+            return;
+        };
+        if let Some(pending) = self.file_pane_restores.get_mut(&thread) {
+            // The kept tabs come first; the diff opens over them.
+            pending.review = Some((file.cloned(), focus));
+            return;
+        }
+        let changes = self.changes_of(thread, cx);
+        let pane = self.open_file_pane(thread, window, cx);
+        let diff = pane.update(cx, |pane, cx| {
+            pane.reveal();
+            pane.open_diff(&changes, focus, window, cx)
+        });
+        if let Some(file) = file {
+            diff.update(cx, |diff, cx| diff.reveal(file.checkout, &file.path, cx));
+        }
+        self.reveal_file_pane(window, cx);
         cx.notify();
     }
 
     /// Points the Highlights and the Project panels at the open thread.
-    fn sync_highlights(&self, cx: &mut Context<Self>) {
+    fn sync_highlights(&mut self, cx: &mut Context<Self>) {
         let view = self.thread_view().cloned();
         let store = view.as_ref().map(|view| view.read(cx).store().clone());
         self.highlights
             .update(cx, |panel, cx| panel.set_view(view, cx));
         self.project
             .update(cx, |panel, cx| panel.set_store(store, cx));
+        let thread = self.thread.as_ref().map(|open| open.row.id);
+        let changes = thread.map(|thread| self.changes_of(thread, cx));
+        self.changes_panel
+            .update(cx, |panel, cx| panel.set_changes(changes, cx));
     }
 
     /// The sidebar.
@@ -1459,13 +1565,7 @@ impl TramaWindow {
         let panel = match self.drawer.visible_panel() {
             Some(RightPanel::Highlights) => Some(self.highlights.clone().into_any_element()),
             Some(RightPanel::Project) => Some(self.project.clone().into_any_element()),
-            // The Changes panel comes with #206.
-            Some(RightPanel::Changes) => Some(
-                div()
-                    .debug_selector(|| "changes-panel".to_owned())
-                    .size_full()
-                    .into_any_element(),
-            ),
+            Some(RightPanel::Changes) => Some(self.changes_panel.clone().into_any_element()),
             None => None,
         };
         v_flex()

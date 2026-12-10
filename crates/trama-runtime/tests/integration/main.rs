@@ -127,7 +127,7 @@ mod tags;
 mod terminal;
 mod terminals;
 mod thread_attention;
-mod thread_changes;
+mod thread_diff;
 mod thread_menu;
 mod thread_order;
 mod thread_title;

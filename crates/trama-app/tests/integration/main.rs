@@ -10,6 +10,7 @@ mod agent_background_terminals;
 mod agent_detection;
 mod attached_projects;
 mod attention;
+mod changes_panel;
 mod command_palette;
 mod comments;
 mod composer_bar;
