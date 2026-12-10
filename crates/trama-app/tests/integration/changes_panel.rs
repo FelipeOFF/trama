@@ -13,14 +13,14 @@ use gpui::{Entity, Focusable as _, Modifiers, MouseButton, TestAppContext, Visua
 use trama_app::TramaWindow;
 use trama_app::changes_tree::RowKind;
 use trama_app::diff_rows::LineKind;
-use trama_app::diff_tab::{DiffRow, DiffTab, base_menu, branch_menu, project_menu};
+use trama_app::diff_tab::{DiffRow, DiffTab, base_menu, project_menu};
 use trama_app::thread_changes::{
     COMPARISON_UNAVAILABLE, NO_CHANGES, NO_DEFAULT_BRANCH, ThreadChanges,
 };
 use trama_runtime::{DiffBase, LineCounts};
 
 use crate::common::{Env, answer, bounds, open_thread, shows, until};
-use crate::file_pane::{active_path, choose, click, write};
+use crate::file_pane::{active_path, choose, write};
 
 fn git(dir: &Path, args: &[&str]) {
     let status = Command::new("git")
@@ -62,6 +62,11 @@ fn press(cx: &mut VisualTestContext, keys: &str) {
     cx.run_until_parked();
 }
 
+fn click(cx: &mut VisualTestContext, selector: &str) {
+    until(cx, |cx| shows(cx, selector.to_owned()));
+    crate::file_pane::click(cx, selector);
+}
+
 fn modifier(key: &str) -> String {
     crate::file_pane::modifier(key)
 }
@@ -79,12 +84,30 @@ fn open_changes<'a>(
     until(cx, |cx| {
         changes(&window, cx)
             .is_some_and(|changes| changes.read_with(cx, |changes, _| changes.diff().is_some()))
+            && shows(cx, "diff-tab".to_owned())
     });
     (window, cx)
 }
 
 fn changes(window: &Entity<TramaWindow>, cx: &VisualTestContext) -> Option<Entity<ThreadChanges>> {
     window.read_with(cx, |window, _| window.open_thread_changes().cloned())
+}
+
+fn file_menu(
+    window: &Entity<TramaWindow>,
+    cx: &mut VisualTestContext,
+    selector: &str,
+) -> Entity<ui::ContextMenu> {
+    until(cx, |cx| shows(cx, selector.to_owned()));
+    let at = bounds(cx, selector.to_owned()).center();
+    cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+    window
+        .read_with(cx, |window, cx| {
+            window.changes_panel().read(cx).context_menu().cloned()
+        })
+        .expect("the right click opens the menu")
 }
 
 fn diff(window: &Entity<TramaWindow>, cx: &VisualTestContext) -> Entity<DiffTab> {
@@ -213,9 +236,8 @@ fn a_thread_without_changes_says_so_and_the_panel_keys_move_over_the_rows(cx: &m
 
     write(&project, "docs/b.md", "b\n");
     write(&project, "a.txt", "aa\n");
-    changes(&window, cx)
-        .unwrap()
-        .update(cx, ThreadChanges::reload);
+    cx.executor()
+        .advance_clock(trama_app::thread_changes::REFRESH_INTERVAL);
     until(cx, |cx| labels(&window, cx) == ["docs", "b.md", "a.txt"]);
 
     click(cx, "changes-entry-docs");
@@ -264,23 +286,98 @@ fn a_thread_without_changes_says_so_and_the_panel_keys_move_over_the_rows(cx: &m
     press(cx, "home");
     assert_eq!(selected(cx), Some(PathBuf::from("docs")));
 
-    // "Copy Relative Path" in the row's menu.
-    let at = bounds(cx, "changes-entry-a.txt".to_owned()).center();
-    cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
-    cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
-    cx.run_until_parked();
-    let menu = window
-        .read_with(cx, |window, cx| {
-            window.changes_panel().read(cx).context_menu().cloned()
-        })
-        .expect("the right click opens the menu");
-    choose(&menu, 0, cx);
+    let open = file_menu(&window, cx, "changes-entry-a.txt");
+    choose(&open, 0, cx);
+    until(cx, |cx| {
+        active_path(&window, cx) == Some(PathBuf::from("a.txt"))
+    });
+    let copy = file_menu(&window, cx, "changes-entry-a.txt");
+    choose(&copy, 3, cx);
     assert_eq!(
         cx.read_from_clipboard()
             .and_then(|item| item.text())
             .as_deref(),
-        Some("a.txt")
+        project.canonicalize().unwrap().join("a.txt").to_str()
     );
+    let revealed = std::rc::Rc::new(std::cell::RefCell::new(None));
+    cx.update(|_, cx| {
+        let revealed = revealed.clone();
+        cx.set_global(trama_app::project_panel::FileManager(std::rc::Rc::new(
+            move |path| {
+                revealed.replace(Some(path.to_path_buf()));
+            },
+        )));
+    });
+    let reveal = file_menu(&window, cx, "changes-entry-a.txt");
+    choose(&reveal, 2, cx);
+    assert_eq!(
+        *revealed.borrow(),
+        Some(project.canonicalize().unwrap().join("a.txt"))
+    );
+
+    let changes = changes(&window, cx).unwrap();
+    click(cx, "toggle-changes-panel");
+    until(cx, |cx| !shows(cx, "changes-panel".to_owned()));
+    assert!(!changes.read_with(cx, |changes, _| changes.is_showing()));
+    until(cx, |cx| shows(cx, "file-tab-changes".to_owned()));
+    click(cx, "file-tab-changes");
+    until(cx, |cx| shows(cx, "diff-tab".to_owned()));
+    assert!(changes.read_with(cx, |changes, _| changes.is_showing()));
+}
+
+#[gpui::test]
+fn changes_refreshes_the_visible_base_after_overlapping_requests(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let project = env.project();
+    repository(&project, &[("a.txt", "base\n")]);
+    let benchmark = std::env::var_os("TRAMA_DIFF_BENCHMARK");
+    if benchmark.is_some() {
+        for folder in 0..100 {
+            let dir = project.join(format!("fixture/{folder:03}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            for index in 0..300 {
+                std::fs::write(dir.join(format!("{index:03}.txt")), "fixture\n").unwrap();
+            }
+        }
+    }
+    git(&project, &["add", "."]);
+    git(
+        &project,
+        &["commit", "-q", "--allow-empty", "-m", "Fixture"],
+    );
+    git(&project, &["checkout", "-q", "-b", "topic"]);
+    write(&project, "committed.txt", "already committed\n");
+    git(&project, &["add", "."]);
+    git(&project, &["commit", "-q", "-m", "Topic"]);
+    let (window, cx) = open_changes(&env, cx);
+    assert!(files(&window, cx).contains(&PathBuf::from("committed.txt")));
+    write(&project, "a.txt", "fresh on disk\n");
+    let poll = std::time::Instant::now();
+    cx.executor()
+        .advance_clock(trama_app::thread_changes::REFRESH_INTERVAL);
+    until(cx, |cx| {
+        files(&window, cx).contains(&PathBuf::from("a.txt"))
+    });
+    let poll_time = poll.elapsed();
+
+    let model = changes(&window, cx).unwrap();
+    let started = std::time::Instant::now();
+    model.update(cx, |model, cx| {
+        model.reload(cx);
+        model.set_base(DiffBase::LastCommit, cx);
+        model.set_base(DiffBase::default_branch(), cx);
+        model.set_base(DiffBase::LastCommit, cx);
+    });
+    until(cx, |cx| files(&window, cx) == [PathBuf::from("a.txt")]);
+    if let Some(output) = benchmark {
+        let switch_time = started.elapsed();
+        std::fs::write(
+            output,
+            format!("poll={poll_time:?}\nbase_switch={switch_time:?}\n"),
+        )
+        .unwrap();
+    }
+    assert_eq!(labels(&window, cx), ["a.txt"]);
 }
 
 #[gpui::test]
@@ -339,8 +436,7 @@ fn the_diff_is_unified_with_excerpts_that_expand_and_open_the_file(cx: &mut Test
             .position(|row| matches!(row, DiffRow::Line { line, .. } if *line == 30))
             .unwrap()
     });
-    let at = bounds(cx, "diff-line-0-30-added".to_owned()).center();
-    cx.simulate_click(at, Modifiers::none());
+    click(cx, "diff-line-0-30-added");
     assert_eq!(tab.read_with(cx, |tab, _| tab.cursor()), added);
     assert_eq!(
         tab.read_with(cx, |tab, _| tab.cursor_line().map(|(_, line)| line.kind)),
@@ -472,18 +568,14 @@ fn the_base_switches_between_branch_and_last_commit_with_the_references_errors(
             == Some(vec!["trunk".to_owned()])
     });
     // Under "Your Checkout", "trunk".
-    let menu = cx.update(|window, cx| branch_menu(&tab, window, cx));
+    let menu = tab.read_with(cx, |tab, _| tab.open_branch_menu()).unwrap();
     choose(&menu, 0, cx);
     until(cx, |cx| files(&window, cx) == [PathBuf::from("a.txt")]);
     let base = changes(&window, cx)
         .unwrap()
         .read_with(cx, |changes, _| changes.base().clone());
-    assert_eq!(
-        base,
-        DiffBase::Branch {
-            branch: Some("trunk".to_owned())
-        }
-    );
+    let checkout = tab.read_with(cx, |tab, _| tab.files()[0].0);
+    assert_eq!(base.branch_for(checkout), Some("trunk"));
     assert!(shows(cx, "branch-base-picker".to_owned()));
 }
 
@@ -495,6 +587,10 @@ fn a_checkout_outside_git_cannot_be_compared(cx: &mut TestAppContext) {
     until(cx, |cx| {
         shows(cx, format!("diff-state-{COMPARISON_UNAVAILABLE}"))
     });
+    assert!(shows(
+        cx,
+        format!("changes-panel-state-{COMPARISON_UNAVAILABLE}")
+    ));
 }
 
 #[gpui::test]
@@ -510,19 +606,20 @@ fn a_thread_with_an_attached_project_filters_the_diff_by_project(cx: &mut TestAp
     let thread = env.answered("Change both");
     let runtime = env.runtime().clone();
     let dir = api;
+    let notes = env.dir.path().join("notes");
+    std::fs::create_dir(&notes).unwrap();
     env.tokio
-        .block_on(
-            env.host
-                .spawn(async move { runtime.attach_project(thread, &dir, None).await }),
-        )
+        .block_on(env.host.spawn(async move {
+            runtime.attach_project(thread, &dir, None).await?;
+            runtime.attach_project(thread, &notes, None).await
+        }))
         .unwrap()
         .unwrap();
     let (window, cx) = env.open(cx);
     open_thread(&window, thread, cx);
     cx.dispatch_action(trama_app::ToggleChangesPanel);
     until(cx, |cx| {
-        window.read_with(cx, |window, _| window.file_pane().is_some())
-            && files(&window, cx).len() == 2
+        shows(cx, "diff-tab".to_owned()) && files(&window, cx).len() == 2
     });
 
     // Each project under its name in the panel, and the filter in the diff's bar.
@@ -535,11 +632,13 @@ fn a_thread_with_an_attached_project_filters_the_diff_by_project(cx: &mut TestAp
             .filter(|row| row.kind == RowKind::Project)
             .count()
     });
-    assert_eq!(project_rows, 2);
-    assert_eq!(
-        labels(&window, cx).last().map(String::as_str),
-        Some("b.txt")
-    );
+    assert_eq!(project_rows, 3);
+    assert!(labels(&window, cx).contains(&"b.txt".to_owned()));
+    assert!(shows(
+        cx,
+        format!("changes-panel-state-{COMPARISON_UNAVAILABLE}")
+    ));
+    assert!(shows(cx, "changes-unavailable-detail".to_owned()));
     assert!(shows(cx, "diff-worktree-selector-trigger".to_owned()));
     let changes = changes(&window, cx).unwrap();
     // "All Projects", the thread's own project, then "api".

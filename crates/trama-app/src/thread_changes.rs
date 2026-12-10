@@ -59,7 +59,7 @@ impl DefaultDiffBase {
 
     pub const fn base(self) -> DiffBase {
         match self {
-            Self::Branch => DiffBase::Branch { branch: None },
+            Self::Branch => DiffBase::default_branch(),
             Self::Uncommitted => DiffBase::LastCommit,
         }
     }
@@ -118,6 +118,7 @@ pub struct ThreadChanges {
     thread: ThreadId,
     host: Arc<Host>,
     base: DiffBase,
+    base_version: u64,
     /// The project the diff shows; none for "All Projects".
     filter: Option<CheckoutId>,
     loaded: Loaded,
@@ -148,6 +149,7 @@ impl ThreadChanges {
             thread,
             host,
             base,
+            base_version: 0,
             filter: None,
             loaded: Loaded::Resolving,
             reading: None,
@@ -233,9 +235,8 @@ impl ThreadChanges {
             return;
         }
         self.base = base;
+        self.base_version = self.base_version.wrapping_add(1);
         self.loaded = Loaded::Resolving;
-        self.reading = None;
-        self.stale = false;
         cx.emit(ThreadChangesEvent::Changed);
         cx.notify();
         self.reload(cx);
@@ -263,12 +264,20 @@ impl ThreadChanges {
             self.showing = self.showing.saturating_sub(1);
             if self.showing == 0 {
                 self.refresh = None;
+                self.stale = false;
             }
         }
     }
 
+    pub const fn is_showing(&self) -> bool {
+        self.showing > 0
+    }
+
     /// Reads the diff again, after the read under way if there is one.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
+        if !self.is_showing() {
+            return;
+        }
         if self.reading.is_some() {
             self.stale = true;
             return;
@@ -278,16 +287,23 @@ impl ThreadChanges {
         let read = self
             .host
             .spawn(async move { runtime.thread_diff(thread, &base).await });
-        let asked = self.base.clone();
+        let asked = self.base_version;
+        let previous = self.loaded.clone();
         self.reading = Some(cx.spawn(async move |this, cx| {
             let loaded = match read.await {
                 Ok(Ok(diff)) => Loaded::Ready(Arc::new(diff)),
                 Ok(Err(error)) => Loaded::Failed(error.to_string()),
                 Err(error) => Loaded::Failed(error.to_string()),
             };
+            let changed = cx
+                .background_executor()
+                .spawn(async move { (previous != loaded).then_some(loaded) })
+                .await;
             this.update(cx, |this, cx| {
                 this.reading = None;
-                if this.base == asked {
+                if this.base_version == asked
+                    && let Some(loaded) = changed
+                {
                     this.apply(loaded, cx);
                 }
                 if std::mem::take(&mut this.stale) {
@@ -301,9 +317,6 @@ impl ThreadChanges {
     fn apply(&mut self, loaded: Loaded, cx: &mut Context<Self>) {
         if let Loaded::Failed(error) = &loaded {
             tracing::warn!(thread = %self.thread, %error, "the thread's changes could not be read");
-        }
-        if self.loaded == loaded {
-            return;
         }
         self.loaded = loaded;
         if let Some(only) = self.filter
@@ -321,7 +334,14 @@ impl ThreadChanges {
         self.refresh = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(REFRESH_INTERVAL).await;
-                if this.update(cx, Self::reload).is_err() {
+                if this
+                    .update(cx, |this, cx| {
+                        if this.reading.is_none() {
+                            this.reload(cx);
+                        }
+                    })
+                    .is_err()
+                {
                     return;
                 }
             }

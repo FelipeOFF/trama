@@ -2631,7 +2631,9 @@ fn highlight_screens(
         panel.selected(cx) == panel.highlights(cx).first().map(|highlight| highlight.id)
     })?;
     save(cx, window, &out.join("highlights-keys.png"))?;
-    window.update(cx, |window, _, cx| window.toggle_right_drawer(cx))?;
+    window.update(cx, |window, native, cx| {
+        window.toggle_right_drawer(native, cx);
+    })?;
     Ok(())
 }
 

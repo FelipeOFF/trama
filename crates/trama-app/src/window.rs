@@ -126,6 +126,7 @@ pub struct TramaWindow {
     /// The Changes panel of the drawer (#206), and the changes of each thread opened.
     changes_panel: Entity<ChangesPanel>,
     thread_changes: HashMap<ThreadId, Entity<ThreadChanges>>,
+    visible_diff: Option<Entity<ThreadChanges>>,
     thread: Option<OpenThread>,
     /// The file pane of each thread opened, with the window's subscription to it (#200).
     file_panes: HashMap<ThreadId, (Entity<FilePane>, Subscription)>,
@@ -156,6 +157,7 @@ pub struct TramaWindow {
     _inbox_events: Subscription,
     _project_events: Subscription,
     _changes_events: Subscription,
+    _changes_open_file: Subscription,
     _changes_dismissed: Subscription,
 }
 
@@ -234,6 +236,11 @@ impl TramaWindow {
                 window.focus(&focus, cx);
             },
         );
+        let changes_open_file = cx.subscribe_in(
+            &changes_panel,
+            window,
+            |this, _, file: &FileRef, window, cx| this.open_file(file.clone(), None, window, cx),
+        );
         let this = Self {
             host,
             sidebar,
@@ -246,6 +253,7 @@ impl TramaWindow {
             project,
             changes_panel,
             thread_changes: HashMap::new(),
+            visible_diff: None,
             thread: None,
             file_panes: HashMap::new(),
             file_pane_restores: HashMap::new(),
@@ -265,6 +273,7 @@ impl TramaWindow {
             _inbox_events: inbox_events,
             _project_events: project_events,
             _changes_events: changes_events,
+            _changes_open_file: changes_open_file,
             _changes_dismissed: changes_dismissed,
         };
         this.sync_drawer(cx);
@@ -530,7 +539,13 @@ impl TramaWindow {
                     window.focus(&focus, cx);
                     cx.notify();
                 }
-                FilePaneEvent::Changed => this.keep_file_pane(thread, pane, None, cx),
+                FilePaneEvent::Changed => {
+                    this.keep_file_pane(thread, pane, None, cx);
+                    cx.notify();
+                }
+                FilePaneEvent::OpenFile { file, row } => {
+                    this.open_file(file.clone(), *row, window, cx);
+                }
             },
         );
         self.file_panes.insert(thread, (pane.clone(), events));
@@ -930,7 +945,7 @@ impl TramaWindow {
     /// "Toggle Right Sidebar": hides the drawer, or shows it with its panel. Without a panel
     /// chosen, it first asks whether the open thread has changes, to show the Changes panel when
     /// it has and the Project panel when it has not (L152).
-    pub fn toggle_right_drawer(&mut self, cx: &mut Context<Self>) {
+    pub fn toggle_right_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.choosing_panel.take().is_some() {
             return;
         }
@@ -939,8 +954,7 @@ impl TramaWindow {
         }
         let thread = self.thread.as_ref().map(|open| open.row.id);
         let (true, Some(thread)) = (self.drawer.needs_choice(), thread) else {
-            self.drawer.toggle(false);
-            self.sync_drawer(cx);
+            self.finish_drawer_toggle(false, window, cx);
             return;
         };
         let runtime = self.host.runtime().clone();
@@ -948,10 +962,11 @@ impl TramaWindow {
         // The diff against the thread's base, as the reference's
         // `selected_live_set_has_changes` (L155).
         let base = self.changes_of(thread, cx).read(cx).base().clone();
+        let compared = base.clone();
         let asked = self
             .host
             .spawn(async move { runtime.thread_has_changes(thread, &base).await });
-        self.choosing_panel = Some(cx.spawn(async move |this, cx| {
+        self.choosing_panel = Some(cx.spawn_in(window, async move |this, cx| {
             let has_changes = match asked.await {
                 Ok(Ok(has_changes)) => has_changes,
                 Ok(Err(error)) => {
@@ -963,19 +978,35 @@ impl TramaWindow {
                     false
                 }
             };
-            this.update(cx, |this, cx| {
+            this.update_in(cx, |this, window, cx| {
                 this.choosing_panel = None;
                 if this.thread.as_ref().map(|open| open.row.id) != Some(thread)
                     || checkout.as_deref() != this.drawer_checkout(cx)
+                    || this.changes_of(thread, cx).read(cx).base() != &compared
                 {
-                    this.toggle_right_drawer(cx);
+                    this.toggle_right_drawer(window, cx);
                     return;
                 }
-                this.drawer.toggle(has_changes);
-                this.sync_drawer(cx);
+                this.finish_drawer_toggle(has_changes, window, cx);
             })
             .ok();
         }));
+    }
+
+    fn finish_drawer_toggle(
+        &mut self,
+        has_changes: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = self.drawer.visible_panel();
+        self.drawer.toggle(has_changes);
+        self.sync_drawer(cx);
+        if previous != Some(RightPanel::Changes)
+            && self.drawer.visible_panel() == Some(RightPanel::Changes)
+        {
+            self.review_changes(None, false, window, cx);
+        }
     }
 
     fn drawer_checkout<'a>(&'a self, cx: &'a App) -> Option<&'a std::path::Path> {
@@ -1050,10 +1081,47 @@ impl TramaWindow {
         let visible = self.drawer.visible_panel() == Some(RightPanel::Project);
         self.project
             .update(cx, |panel, cx| panel.set_visible(visible, cx));
-        let changes = self.drawer.visible_panel() == Some(RightPanel::Changes);
-        self.changes_panel
-            .update(cx, |panel, cx| panel.set_visible(changes, cx));
         cx.notify();
+    }
+
+    fn sync_changes_visibility(
+        &mut self,
+        drawer_shown: bool,
+        pane: Option<&Entity<FilePane>>,
+        cx: &mut Context<Self>,
+    ) {
+        let visible = drawer_shown && self.drawer.visible_panel() == Some(RightPanel::Changes);
+        self.changes_panel
+            .update(cx, |panel, cx| panel.set_visible(visible, cx));
+        let next = pane
+            .and_then(|pane| pane.read(cx).visible_diff())
+            .map(|tab| tab.read(cx).changes().clone());
+        if self.visible_diff == next {
+            return;
+        }
+        if let Some(next) = &next {
+            next.update(cx, |changes, cx| changes.set_showing(true, cx));
+        }
+        if let Some(previous) = std::mem::replace(&mut self.visible_diff, next) {
+            previous.update(cx, |changes, cx| changes.set_showing(false, cx));
+        }
+    }
+
+    fn layout_file_pane(
+        &mut self,
+        surfaces: crate::right_side_layout::Surfaces,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<FilePane>> {
+        let pane = self
+            .nonempty_file_pane(cx)
+            .cloned()
+            .filter(|_| surfaces.file_pane);
+        let drawer_shown = surfaces.drawer_width.is_some();
+        self.sync_changes_visibility(drawer_shown, pane.as_ref(), cx);
+        if let Some(pane) = &pane {
+            pane.update(cx, |pane, _| pane.set_drawer_toggle(!drawer_shown));
+        }
+        pane
     }
 
     /// The changes of the thread (#206), made on first use with the base of
@@ -1624,8 +1692,8 @@ impl TramaWindow {
     /// on the drop.
     fn drawer_handlers(element: gpui::Div, cx: &Context<Self>) -> gpui::Div {
         element
-            .on_action(cx.listener(|this, _: &ToggleRightSidebar, _, cx| {
-                this.toggle_right_drawer(cx);
+            .on_action(cx.listener(|this, _: &ToggleRightSidebar, window, cx| {
+                this.toggle_right_drawer(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleHighlightsPanel, window, cx| {
                 this.toggle_right_panel(RightPanel::Highlights, window, cx);
@@ -1763,7 +1831,7 @@ fn drawer_toggle(open: bool, cx: &Context<TramaWindow>) -> impl IntoElement {
                 .icon_size(IconSize::Small)
                 .icon_color(Color::Muted)
                 .tooltip(ui::Tooltip::text("Toggle Right Sidebar"))
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_right_drawer(cx))),
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_right_drawer(window, cx))),
         )
 }
 
@@ -1867,23 +1935,17 @@ impl TramaWindow {
 impl Render for TramaWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some((onboarding, _)) = &self.onboarding {
+            let onboarding = onboarding.clone();
+            self.sync_changes_visibility(false, None, cx);
             return h_flex()
                 .size_full()
                 .text_color(color(style::TEXT))
                 .font_family(style::PROSE_FONT)
-                .child(onboarding.clone());
+                .child(onboarding);
         }
         let width = self.sidebar.read(cx).width();
         let side = self.right_side(window, cx);
-        let file_pane = self
-            .nonempty_file_pane(cx)
-            .cloned()
-            .filter(|_| side.surfaces.file_pane);
-        if let Some(pane) = &file_pane {
-            pane.update(cx, |pane, _| {
-                pane.set_drawer_toggle(side.surfaces.drawer_width.is_none());
-            });
-        }
+        let file_pane = self.layout_file_pane(side.surfaces, cx);
         let palette = self.render_palette(window);
         h_flex()
             .key_context("TramaWindow")

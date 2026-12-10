@@ -102,6 +102,74 @@ async fn a_binary_file_has_no_line_counts() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_staged_rename_keeps_both_paths_and_large_deleted_files_stay_opaque() {
+    let scene = Scene::new(json!({})).await;
+    let project = scene.project();
+    repository(&project);
+    let old = "old\nname.txt";
+    let new = "new\nname.txt";
+    fs::write(project.join(old), "move me\n").unwrap();
+    fs::File::create(project.join("large.dat"))
+        .unwrap()
+        .set_len(32 * 1024 * 1024)
+        .unwrap();
+    git(&project, &["add", old, "large.dat"]);
+    git(&project, &["commit", "-q", "-m", "Add fixtures"]);
+    scene.server.reply(done());
+    let (thread, _) = scene.run(Prompt::text("look")).await;
+
+    git(&project, &["mv", old, new]);
+    fs::remove_file(project.join("large.dat")).unwrap();
+    let diff = scene
+        .env
+        .runtime
+        .thread_diff(thread, &DiffBase::LastCommit)
+        .await
+        .unwrap();
+    let files = diff.projects[0].changes.as_ref().unwrap();
+    assert_eq!(files.len(), 2);
+    assert_eq!(files[0].path, Path::new("large.dat"));
+    assert_eq!(files[0].status, FileStatus::Deleted);
+    assert_eq!(files[0].old, Side::Binary);
+    assert_eq!(files[0].new, Side::Absent);
+    assert_eq!(files[1].path, Path::new(new));
+    assert_eq!(files[1].status, FileStatus::Renamed);
+    assert_eq!(files[1].old_path.as_deref(), Some(Path::new(old)));
+    assert_eq!(files[1].old, Side::Text("move me\n".into()));
+    assert_eq!(files[1].new, files[1].old);
+    assert_eq!(files[1].counts, counts(0, 0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replacing_a_tracked_directory_with_a_symlink_leaves_its_files_deleted() {
+    let scene = Scene::new(json!({})).await;
+    let project = scene.project();
+    repository(&project);
+    fs::create_dir(project.join("sub")).unwrap();
+    fs::write(project.join("sub/a.txt"), "inside\n").unwrap();
+    git(&project, &["add", "sub/a.txt"]);
+    git(&project, &["commit", "-q", "-m", "Add subfolder"]);
+    scene.server.reply(done());
+    let (thread, _) = scene.run(Prompt::text("look")).await;
+
+    let external = tempfile::tempdir().unwrap();
+    fs::write(external.path().join("a.txt"), "outside\n").unwrap();
+    fs::remove_dir_all(project.join("sub")).unwrap();
+    std::os::unix::fs::symlink(external.path(), project.join("sub")).unwrap();
+    let diff = scene
+        .env
+        .runtime
+        .thread_diff(thread, &DiffBase::LastCommit)
+        .await
+        .unwrap();
+    let files = diff.projects[0].changes.as_ref().unwrap();
+    assert_eq!(files[0].path, Path::new("sub"));
+    assert_eq!(files[0].new.text(), external.path().to_str());
+    assert_eq!(files[1].path, Path::new("sub/a.txt"));
+    assert_eq!(files[1].new, Side::Absent);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_checkout_outside_git_cannot_be_compared() {
     let scene = Scene::new(json!({})).await;
     fs::write(scene.project().join("notes.md"), "texto\n").unwrap();
@@ -189,6 +257,8 @@ async fn a_picked_branch_replaces_the_default_one() {
     fs::write(project.join("c.txt"), "tres\n").unwrap();
     git(&project, &["add", "c.txt"]);
     git(&project, &["commit", "-q", "-m", "feature"]);
+    // A tag points to a different commit and shares the local branch's name.
+    git(&project, &["tag", "base"]);
     scene.server.reply(done());
     let (thread, _) = scene.run(Prompt::text("look")).await;
     let runtime = &scene.env.runtime;
@@ -202,12 +272,11 @@ async fn a_picked_branch_replaces_the_default_one() {
         2,
         "against the local main of init.defaultBranch, without a remote"
     );
+    let checkout = default.projects[0].checkout;
     let picked = runtime
         .thread_diff(
             thread,
-            &DiffBase::Branch {
-                branch: Some("base".to_owned()),
-            },
+            &DiffBase::default_branch().with_branch(checkout, "base".to_owned()),
         )
         .await
         .unwrap();
@@ -216,7 +285,6 @@ async fn a_picked_branch_replaces_the_default_one() {
     assert_eq!(files[0].path, Path::new("c.txt"));
     assert_eq!(files[0].status, FileStatus::Added);
 
-    let checkout = default.projects[0].checkout;
     assert_eq!(
         runtime.local_branches(thread, checkout).await.unwrap(),
         ["base", "feature", "main"]
@@ -241,6 +309,7 @@ async fn the_base_errors_are_the_references() {
         diff.projects[0].changes,
         Err(DiffError::NoDefaultBranch(NoDefaultBranch::Unset))
     );
+    let checkout = diff.projects[0].checkout;
     git(&project, &["config", "init.defaultBranch", "main"]);
     let diff = runtime
         .thread_diff(thread, &DiffBase::default_branch())
@@ -269,9 +338,7 @@ async fn the_base_errors_are_the_references() {
     let diff = runtime
         .thread_diff(
             thread,
-            &DiffBase::Branch {
-                branch: Some("trunk".to_owned()),
-            },
+            &DiffBase::default_branch().with_branch(checkout, "trunk".to_owned()),
         )
         .await
         .unwrap();
@@ -280,9 +347,7 @@ async fn the_base_errors_are_the_references() {
     let diff = runtime
         .thread_diff(
             thread,
-            &DiffBase::Branch {
-                branch: Some("missing".to_owned()),
-            },
+            &DiffBase::default_branch().with_branch(checkout, "missing".to_owned()),
         )
         .await
         .unwrap();
@@ -325,6 +390,15 @@ async fn an_attached_project_has_its_own_diff_under_its_alias() {
     assert_eq!(diff.projects[0].changes, Ok(Vec::new()));
     assert_eq!(diff.projects[1].root, api);
     assert_eq!(diff.projects[1].changes.as_ref().unwrap().len(), 1);
+    let api_checkout = diff.projects[1].checkout;
+    git(&project, &["branch", "-M", "main"]);
+    git(&project, &["config", "init.defaultBranch", "main"]);
+    git(&api, &["branch", "only-in-api"]);
+    let base = DiffBase::default_branch().with_branch(api_checkout, "only-in-api".to_owned());
+    let compared = runtime.thread_diff(thread, &base).await.unwrap();
+    assert_eq!(compared.projects[0].changes, Ok(Vec::new()));
+    assert_eq!(compared.projects[1].branch.as_deref(), Some("only-in-api"));
+    assert_eq!(compared.projects[1].changes.as_ref().unwrap().len(), 1);
     assert!(
         runtime
             .thread_has_changes(thread, &DiffBase::LastCommit)

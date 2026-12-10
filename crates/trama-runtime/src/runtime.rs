@@ -116,6 +116,8 @@ pub struct Inner {
     pub sessions: Sessions,
     /// O índice dos caminhos de cada checkout que os prompts do processo citaram (J30).
     pub files: FileIndexes,
+    /// Serializes diff reads, including the drawer's automatic selection.
+    pub(crate) diff_reads: Arc<tokio::sync::Mutex<()>>,
     /// As conexões do processo com os ambientes remotos e onde achar o que elas usam (J31).
     pub remotes: crate::environments::Remotes,
     /// O monitor do uso da máquina do processo (K26).
@@ -316,6 +318,7 @@ impl Runtime {
                 transcripts: Transcripts::default(),
                 sessions: Sessions::default(),
                 files: FileIndexes::new(options.file_index),
+                diff_reads: Arc::default(),
                 remotes,
                 machine: crate::machine::Machine::new(options.machine_sampler),
                 events,

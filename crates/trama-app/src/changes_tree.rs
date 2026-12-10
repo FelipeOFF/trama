@@ -11,13 +11,15 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use trama_core::CheckoutId;
-use trama_runtime::{FileStatus, LineCounts, ProjectDiff};
+use trama_runtime::{DiffError, FileStatus, LineCounts, ProjectDiff};
 
 /// What a row shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RowKind {
     /// A project's name, when the thread has more than one.
     Project,
+    /// A checkout without Git, shown alongside the other projects (L198).
+    UnavailableProject { continuation: bool },
     /// A folder, with the lines added and deleted in the files under it.
     Dir { expanded: bool, counts: LineCounts },
     File {
@@ -41,6 +43,10 @@ pub struct Row {
 impl Row {
     pub const fn is_file(&self) -> bool {
         matches!(self.kind, RowKind::File { .. })
+    }
+
+    pub const fn is_selectable(&self) -> bool {
+        !matches!(self.kind, RowKind::UnavailableProject { .. })
     }
 }
 
@@ -67,6 +73,23 @@ pub fn rows(projects: &[&ProjectDiff], collapsed: &HashSet<(CheckoutId, PathBuf)
             });
         }
         let Ok(files) = &project.changes else {
+            if headers && project.changes == Err(DiffError::Unavailable) {
+                // The full message fits even at the drawer's minimum width.
+                rows.extend(
+                    ["Comparison unavailable", "with this checkout"]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(line, label)| Row {
+                            checkout: project.checkout,
+                            path: PathBuf::new(),
+                            label: label.to_owned(),
+                            depth: 1,
+                            kind: RowKind::UnavailableProject {
+                                continuation: line > 0,
+                            },
+                        }),
+                );
+            }
             continue;
         };
         let mut root = Dir::default();

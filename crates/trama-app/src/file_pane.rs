@@ -58,12 +58,16 @@ pub const SPLIT_PANE: &str = "Split Pane";
 const DROP_EDGE: f32 = 0.25;
 
 /// What the pane tells the window.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FilePaneEvent {
     /// The last tab closed: the pane hides, and the focus goes back to the window.
     Emptied,
     /// The tabs, the active ones or the splits changed: what the thread keeps.
     Changed,
+    OpenFile {
+        file: FileRef,
+        row: Option<u32>,
+    },
 }
 
 /// A leaf of the splits.
@@ -377,6 +381,13 @@ impl FilePane {
     /// The active tab of the active leaf.
     pub fn active_item(&self) -> Option<&PaneItem> {
         self.leaves.get(&self.active)?.active_item()
+    }
+
+    pub(crate) fn visible_diff(&self) -> Option<&Entity<DiffTab>> {
+        self.leaves
+            .values()
+            .filter_map(Leaf::active_item)
+            .find_map(PaneItem::diff)
     }
 
     /// The items of the leaf's tabs, in order.

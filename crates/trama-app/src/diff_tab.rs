@@ -14,12 +14,11 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    Entity, FocusHandle, Focusable, KeyContext, ScrollStrategy, Subscription, Task,
-    UniformListScrollHandle, WeakEntity, uniform_list,
+    Entity, FocusHandle, Focusable, KeyContext, ListHorizontalSizingBehavior, ScrollStrategy,
+    Subscription, Task, UniformListScrollHandle, WeakEntity, uniform_list,
 };
 use trama_core::CheckoutId;
 use trama_runtime::{DiffBase, FileDiff, LineCounts, Side};
@@ -27,7 +26,7 @@ use ui::{ButtonLike, ContextMenu, PopoverMenu, Tooltip, prelude::*};
 
 use crate::changes_panel::diff_stat;
 use crate::diff_rows::{self, Line, LineKind, Revealed};
-use crate::file_pane::FilePane;
+use crate::file_pane::{FilePane, FilePaneEvent};
 use crate::file_tab::FileRef;
 use crate::style::{self, color};
 use crate::thread_changes::{self, Loaded, ThreadChanges};
@@ -142,10 +141,12 @@ pub struct DiffTab {
     folded: HashSet<(CheckoutId, PathBuf)>,
     revealed: HashMap<(CheckoutId, PathBuf), Revealed>,
     rows: Vec<DiffRow>,
+    widest_row: Option<usize>,
     /// The row of the cursor.
     cursor: usize,
     branches: Branches,
     loading_branches: Option<Task<()>>,
+    branch_popover: Option<WeakEntity<ContextMenu>>,
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
     _observer: Subscription,
@@ -174,12 +175,6 @@ impl DiffTab {
         cx: &mut Context<Self>,
     ) -> Self {
         let observer = cx.observe(&changes, |this, _, cx| this.rebuild(cx));
-        changes.update(cx, |changes, cx| changes.set_showing(true, cx));
-        cx.on_release(|this, cx| {
-            this.changes
-                .update(cx, |changes, cx| changes.set_showing(false, cx));
-        })
-        .detach();
         let mut tab = Self {
             changes,
             pane,
@@ -188,9 +183,11 @@ impl DiffTab {
             folded: HashSet::new(),
             revealed: HashMap::new(),
             rows: Vec::new(),
+            widest_row: None,
             cursor: 0,
             branches: Branches::Looking,
             loading_branches: None,
+            branch_popover: None,
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
             _observer: observer,
@@ -210,6 +207,10 @@ impl DiffTab {
             Branches::Found(branches) => Some(branches),
             Branches::Looking | Branches::Failed(_) => None,
         }
+    }
+
+    pub fn open_branch_menu(&self) -> Option<Entity<ContextMenu>> {
+        self.branch_popover.as_ref()?.upgrade()
     }
 
     /// The rows the tab shows.
@@ -273,38 +274,39 @@ impl DiffTab {
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         let changes = self.changes.read(cx);
         let several = changes.has_projects();
+        let previous: HashMap<_, _> = self
+            .files
+            .iter()
+            .map(|file| ((file.checkout, file.diff.path.as_path()), file))
+            .collect();
         let mut files = Vec::new();
         let mut errors = Vec::new();
         for project in changes.projects() {
             match &project.changes {
                 Ok(changed) => files.extend(changed.iter().map(|diff| {
                     // The same file keeps its split lines while it does not change.
-                    let known = self
-                        .files
-                        .iter()
-                        .find(|file| file.checkout == project.checkout && *file.diff == *diff);
-                    known.cloned().unwrap_or_else(|| DiffFile {
-                        checkout: project.checkout,
-                        root: project.root.clone(),
-                        project: None,
-                        lines: diff_rows::lines(diff).into(),
-                        old_lines: split(&diff.old),
-                        new_lines: split(&diff.new),
-                        diff: Arc::new(diff.clone()),
-                    })
+                    let known = previous
+                        .get(&(project.checkout, diff.path.as_path()))
+                        .filter(|file| file.root == project.root && *file.diff == *diff);
+                    let mut file = known.map_or_else(
+                        || DiffFile {
+                            checkout: project.checkout,
+                            root: project.root.clone(),
+                            project: None,
+                            lines: diff_rows::lines(diff).into(),
+                            old_lines: split(&diff.old),
+                            new_lines: split(&diff.new),
+                            diff: Arc::new(diff.clone()),
+                        },
+                        |file| (*file).clone(),
+                    );
+                    file.project = several.then(|| project.name.clone());
+                    file
                 })),
                 Err(error) => errors.push(DiffRow::ProjectError {
                     name: project.name.clone(),
                     text: thread_changes::error_text(error),
                 }),
-            }
-            if several {
-                for file in files
-                    .iter_mut()
-                    .filter(|file| file.checkout == project.checkout)
-                {
-                    file.project = Some(project.name.clone());
-                }
             }
         }
         // The only project's error shows instead of the rows.
@@ -374,6 +376,19 @@ impl DiffTab {
             }
         }
         self.rows = rows;
+        self.widest_row = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter_map(|(index, row)| {
+                let DiffRow::Line { file, line } = *row else {
+                    return None;
+                };
+                let file = &self.files[file];
+                Some((index, file.text(&file.lines[line]).len()))
+            })
+            .max_by_key(|&(_, len)| len)
+            .map(|(index, _)| index);
     }
 
     /// Lays the rows out again with the cursor on the same row, or as near as there is.
@@ -540,7 +555,7 @@ impl DiffTab {
 
     /// "Open File" and ⌥↩: opens the file in a tab, at the line of the cursor on the working
     /// tree's side, or at the nearest one.
-    pub fn open_file_at_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_file_at_cursor(&mut self, cx: &mut Context<Self>) {
         let Some(file) = self.rows.get(self.cursor).and_then(DiffRow::file) else {
             return;
         };
@@ -552,23 +567,17 @@ impl DiffTab {
                 .or(Some(0)),
             _ => None,
         };
-        self.open_file(file, row, window, cx);
+        self.open_file(file, row, cx);
     }
 
-    fn open_file(
-        &self,
-        file: usize,
-        row: Option<usize>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn open_file(&self, file: usize, row: Option<usize>, cx: &mut Context<Self>) {
         let Some(file) = self.files.get(file) else {
             return;
         };
-        let reference = FileRef::local(file.root.clone(), file.diff.path.clone());
+        let file = FileRef::local(file.root.clone(), file.diff.path.clone());
         let row = row.and_then(|row| u32::try_from(row).ok());
         self.pane
-            .update(cx, |pane, cx| pane.open(reference, row, window, cx))
+            .update(cx, |_, cx| cx.emit(FilePaneEvent::OpenFile { file, row }))
             .ok();
     }
 
@@ -579,28 +588,31 @@ impl DiffTab {
     }
 
     /// Reads the local branches of the first project, for the picker.
-    fn load_branches(&mut self, cx: &Context<Self>) {
+    fn load_branches(
+        &mut self,
+        checkout: CheckoutId,
+        menu: WeakEntity<ContextMenu>,
+        window: &Window,
+        cx: &Context<Self>,
+    ) {
         let changes = self.changes.read(cx);
-        let Some(checkout) = changes.projects().first().map(|project| project.checkout) else {
-            return;
-        };
         let (runtime, thread) = (changes.host().runtime().clone(), changes.thread());
         let read = changes
             .host()
             .spawn(async move { runtime.local_branches(thread, checkout).await });
-        self.branches = Branches::Looking;
-        self.loading_branches = Some(cx.spawn(async move |this, cx| {
+        self.loading_branches = Some(cx.spawn_in(window, async move |this, cx| {
             let found = match read.await {
                 Ok(Ok(branches)) => Branches::Found(branches),
                 Ok(Err(error)) => Branches::Failed(error.to_string()),
                 Err(error) => Branches::Failed(error.to_string()),
             };
-            this.update(cx, |this, cx| {
+            this.update_in(cx, |this, _, cx| {
                 this.branches = found;
                 this.loading_branches = None;
                 cx.notify();
             })
             .ok();
+            menu.update_in(cx, ContextMenu::rebuild).ok();
         }));
     }
 
@@ -655,13 +667,25 @@ impl DiffTab {
                 )
                 .into_any_element(),
         };
+        let width = if matches!(row, DiffRow::Line { .. }) {
+            None
+        } else {
+            let scroll = &self.scroll.0.borrow().base_handle;
+            let width = scroll.bounds().size.width;
+            (width > px(0.)).then(|| (width, -scroll.offset().x))
+        };
         div()
             .id(("diff-row", index))
             .h(px(ROW_HEIGHT))
             .w_full()
             .relative()
             .overflow_hidden()
-            .child(element)
+            .child(
+                div()
+                    .h_full()
+                    .when_some(width, |this, (width, left)| this.w(width).ml(left))
+                    .child(element),
+            )
             .when(cursor, |this| {
                 this.child(
                     div()
@@ -686,9 +710,14 @@ impl DiffTab {
         let file = &self.files[index];
         let path = file.diff.path.display().to_string();
         let shown = file
+            .diff
+            .old_path
+            .as_ref()
+            .map_or_else(|| path.clone(), |old| format!("{} → {path}", old.display()));
+        let shown = file
             .project
             .as_ref()
-            .map_or_else(|| path.clone(), |project| format!("{project}/{path}"));
+            .map_or_else(|| shown.clone(), |project| format!("{project}/{shown}"));
         let folded = self.folded.contains(&file.key());
         let (icon, tooltip) = if folded {
             (IconName::ChevronRight, EXPAND_FILE)
@@ -747,9 +776,9 @@ impl DiffTab {
                             .icon_size(IconSize::XSmall)
                             .icon_color(Color::Muted)
                             .tooltip(|_, cx| Tooltip::for_action(OPEN_FILE, &OpenDiffFile, cx))
-                            .on_click(cx.listener(move |this, _, window, cx| {
+                            .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.open_file(index, None, window, cx);
+                                this.open_file(index, None, cx);
                             })),
                     ),
             )
@@ -781,6 +810,7 @@ impl DiffTab {
             .child(gutter(number(info.new)))
             .child(
                 div()
+                    .flex_none()
                     .pl_2()
                     .whitespace_nowrap()
                     .text_color(color(style::TEXT))
@@ -823,15 +853,9 @@ impl DiffTab {
             .debug_selector(|| "branch-base-picker".to_owned())
             .child(
                 PopoverMenu::new("branch-base-picker")
-                    .on_open(Rc::new({
-                        let tab = tab.clone();
-                        move |_, cx| {
-                            tab.update(cx, |tab, cx| tab.load_branches(cx)).ok();
-                        }
-                    }))
                     .menu(move |window, cx| {
                         let tab = tab.upgrade()?;
-                        Some(branch_menu(&tab, window, cx))
+                        branch_menu(&tab, window, cx)
                     })
                     .trigger_with_tooltip(
                         ButtonLike::new("branch-base-picker-trigger").child(
@@ -990,45 +1014,55 @@ pub fn base_menu(
 }
 
 /// The branch picker's menu: the default branch, then the local branches.
-pub fn branch_menu(
+fn branch_menu(
     tab: &Entity<DiffTab>,
     window: &mut Window,
     cx: &mut App,
-) -> Entity<ContextMenu> {
-    let (branches, base) = {
-        let tab = tab.read(cx);
-        (tab.branches.clone(), tab.changes.read(cx).base().clone())
-    };
+) -> Option<Entity<ContextMenu>> {
+    let checkout = tab.read(cx).changes.read(cx).projects().first()?.checkout;
+    tab.update(cx, |tab, _| tab.branches = Branches::Looking);
     let weak = tab.downgrade();
-    ContextMenu::build(window, cx, move |menu, _, _| {
-        let picked = match &base {
-            DiffBase::Branch { branch } => branch.clone(),
-            DiffBase::LastCommit => None,
+    let menu = ContextMenu::build_persistent(window, cx, move |menu, _, cx| {
+        let menu = menu.keep_open_on_confirm(false).header(YOUR_CHECKOUT);
+        let Some(tab) = weak.upgrade() else {
+            return menu;
         };
-        let choose = |branch: Option<String>| {
+        let tab = tab.read(cx);
+        let base = tab.changes.read(cx).base();
+        let choose = |branch: String| {
             let weak = weak.clone();
             move |_: &mut Window, cx: &mut App| {
-                let branch = branch.clone();
-                weak.update(cx, |tab, cx| tab.set_base(DiffBase::Branch { branch }, cx))
-                    .ok();
+                weak.update(cx, |tab, cx| {
+                    let base = tab
+                        .changes
+                        .read(cx)
+                        .base()
+                        .with_branch(checkout, branch.clone());
+                    tab.set_base(base, cx);
+                })
+                .ok();
             }
         };
-        let menu = menu.header(YOUR_CHECKOUT);
-        match branches {
+        match &tab.branches {
             Branches::Looking => menu.label(LOOKING_FOR_BRANCHES),
             Branches::Failed(error) => menu.label(format!("{COULD_NOT_LOAD_BRANCHES}{error}")),
-            Branches::Found(found) => found.into_iter().fold(menu, |menu, name| {
-                let on = picked.as_deref() == Some(name.as_str());
+            Branches::Found(found) => found.iter().fold(menu, |menu, name| {
+                let on = base.branch_for(checkout) == Some(name.as_str());
                 menu.toggleable_entry(
                     name.clone(),
                     on,
                     ui::IconPosition::End,
                     None,
-                    choose(Some(name)),
+                    choose(name.clone()),
                 )
             }),
         }
-    })
+    });
+    tab.update(cx, |tab, cx| {
+        tab.branch_popover = Some(menu.downgrade());
+        tab.load_branches(checkout, menu.downgrade(), window, cx);
+    });
+    Some(menu)
 }
 
 /// The project filter, as the reference's `diff-worktree-selector-trigger`.
@@ -1161,8 +1195,8 @@ impl Render for DiffTab {
                 this.toggle_all_folds(cx);
             }))
             .on_action(cx.listener(|this, _: &ExpandExcerpts, _, cx| this.expand_cursor(cx)))
-            .on_action(cx.listener(|this, _: &OpenDiffFile, window, cx| {
-                this.open_file_at_cursor(window, cx);
+            .on_action(cx.listener(|this, _: &OpenDiffFile, _, cx| {
+                this.open_file_at_cursor(cx);
             }))
             .child(self.render_bar(cx))
             .child(
@@ -1191,6 +1225,10 @@ impl Render for DiffTab {
                         ),
                         None => this.child(
                             uniform_list("diff-rows", count, cx.processor(Self::render_rows))
+                                .with_horizontal_sizing_behavior(
+                                    ListHorizontalSizingBehavior::Unconstrained,
+                                )
+                                .with_width_from_item(self.widest_row)
                                 .track_scroll(&self.scroll)
                                 .size_full(),
                         ),

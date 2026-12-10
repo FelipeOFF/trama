@@ -2,7 +2,7 @@
 //!
 //! It shows only the files the thread changed against its comparison base, in a tree of folders that
 //! collapse, each file with the lines added and deleted. A click on a file opens it in the diff
-//! tab; on a folder, it collapses or expands. The menu of a row has "Copy Relative Path". Without a
+//! tab; on a folder, it collapses or expands. The file menu opens, reveals or copies its path. Without a
 //! changed file the panel says "No changes", and a diff that could not be read, "Diff contents
 //! could not be loaded". With the focus, the keys of the reference's `ChangesPanel` context move
 //! over the rows.
@@ -21,17 +21,16 @@ use trama_runtime::LineCounts;
 use ui::{ContextMenu, prelude::*};
 
 use crate::changes_tree::{self, Row, RowKind};
+use crate::file_tab::FileRef;
 use crate::style::{self, color};
 use crate::thread_changes::{self, Loaded, ThreadChanges};
 use crate::{
-    CollapseSelectedChange, CopyRelativePath, ExpandSelectedChange, OpenChange, SelectFirstChange,
-    SelectLastChange, SelectNextChange, SelectPrevChange,
+    CollapseSelectedChange, ExpandSelectedChange, OpenChange, SelectFirstChange, SelectLastChange,
+    SelectNextChange, SelectPrevChange,
 };
 
 /// The key context of the panel, as the reference's.
 pub const CHANGES_PANEL_CONTEXT: &str = "ChangesPanel";
-/// The entry of a row's menu, as the reference's.
-pub const COPY_RELATIVE_PATH: &str = "Copy Relative Path";
 
 const ROW_HEIGHT: f32 = 24.0;
 const INDENT: f32 = 15.0;
@@ -61,6 +60,7 @@ pub struct ChangesPanel {
 }
 
 impl gpui::EventEmitter<OpenChangeEvent> for ChangesPanel {}
+impl gpui::EventEmitter<FileRef> for ChangesPanel {}
 
 /// ⎋ in the panel, as the reference's `menu::Cancel`: the focus goes back to the thread.
 impl gpui::EventEmitter<gpui::DismissEvent> for ChangesPanel {}
@@ -159,7 +159,7 @@ impl ChangesPanel {
     }
 
     fn select_index(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(row) = self.rows.get(index) else {
+        let Some(row) = self.rows.get(index).filter(|row| row.is_selectable()) else {
             return;
         };
         self.selected = Some((row.checkout, row.path.clone()));
@@ -185,7 +185,7 @@ impl ChangesPanel {
                 path: row.path,
             }),
             RowKind::Dir { expanded, .. } => self.set_collapsed(&row, expanded, cx),
-            RowKind::Project => {}
+            RowKind::Project | RowKind::UnavailableProject { .. } => {}
         }
     }
 
@@ -201,22 +201,29 @@ impl ChangesPanel {
 
     /// ↓ and ↑: the next or the previous row, without going around.
     fn select_by(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let count = self.rows.len();
-        if count == 0 {
-            return;
-        }
+        let mut selectable = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.is_selectable());
         let next = match (self.selected_index(), forward) {
-            (Some(at), true) => (at + 1).min(count - 1),
-            (Some(at), false) => at.saturating_sub(1),
-            (None, _) => 0,
+            (Some(at), true) => selectable.find(|(index, _)| *index > at),
+            (Some(at), false) => selectable.rev().find(|(index, _)| *index < at),
+            (None, _) => selectable.next(),
         };
-        self.select_index(next, cx);
+        if let Some((index, _)) = next {
+            self.select_index(index, cx);
+        }
     }
 
     fn select_edge(&mut self, last: bool, cx: &mut Context<Self>) {
-        let count = self.rows.len();
-        if count > 0 {
-            self.select_index(if last { count - 1 } else { 0 }, cx);
+        let index = if last {
+            self.rows.iter().rposition(Row::is_selectable)
+        } else {
+            self.rows.iter().position(Row::is_selectable)
+        };
+        if let Some(index) = index {
+            self.select_index(index, cx);
         }
     }
 
@@ -262,15 +269,7 @@ impl ChangesPanel {
         }
     }
 
-    /// "Copy Relative Path": the selected row's path, relative to its project.
-    pub fn copy_relative_path(&self, cx: &mut App) {
-        if let Some(index) = self.selected_index() {
-            let path = self.rows[index].path.to_string_lossy().into_owned();
-            cx.write_to_clipboard(ClipboardItem::new_string(path));
-        }
-    }
-
-    /// The menu of a row: "Copy Relative Path".
+    /// The file's context menu (L197).
     pub fn deploy_context_menu(
         &mut self,
         index: usize,
@@ -278,24 +277,58 @@ impl ChangesPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self
-            .rows
-            .get(index)
-            .is_none_or(|row| row.kind == RowKind::Project)
-        {
+        let Some(row) = self.rows.get(index).filter(|row| row.is_file()) else {
             return;
-        }
+        };
+        let Some(project) = self.changes.as_ref().and_then(|changes| {
+            changes
+                .read(cx)
+                .diff()?
+                .projects
+                .iter()
+                .find(|project| project.checkout == row.checkout)
+        }) else {
+            return;
+        };
+        let path = project.root.join(&row.path);
+        let file = FileRef::local(project.root.clone(), row.path.clone());
         self.select_index(index, cx);
         let focus = self.focus.clone();
+        let panel = cx.weak_entity();
         let menu = ContextMenu::build(window, cx, move |menu, _, _| {
+            let open = path.clone();
+            let reveal = path.clone();
             menu.context(focus)
-                .action(COPY_RELATIVE_PATH, Box::new(CopyRelativePath))
+                .entry("Open File", None, move |_, cx| {
+                    panel.update(cx, |_, cx| cx.emit(file.clone())).ok();
+                })
+                .entry("Open in Default App", None, move |_, cx| {
+                    if let Ok(url) = url::Url::from_file_path(&open) {
+                        cx.open_url(url.as_str());
+                    }
+                })
+                .entry("Reveal in Finder", None, move |_, cx| {
+                    crate::project_panel::reveal_in_file_manager(&reveal, cx);
+                })
+                .separator()
+                .entry("Copy Path", None, move |_, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(
+                        path.to_string_lossy().into_owned(),
+                    ));
+                })
         });
         window.focus(&menu.focus_handle(cx), cx);
-        let dismissed = cx.subscribe(&menu, |this, _, _: &gpui::DismissEvent, cx| {
-            this.context_menu = None;
-            cx.notify();
-        });
+        let dismissed = cx.subscribe_in(
+            &menu,
+            window,
+            |this, menu, _: &gpui::DismissEvent, window, cx| {
+                if menu.focus_handle(cx).contains_focused(window, cx) {
+                    window.focus(&this.focus, cx);
+                }
+                this.context_menu = None;
+                cx.notify();
+            },
+        );
         self.context_menu = Some((menu, position, dismissed));
         cx.notify();
     }
@@ -334,7 +367,7 @@ impl ChangesPanel {
         range
             .filter_map(|index| {
                 let row = self.rows.get(index)?;
-                Some(render_row(row, index, selected == Some(index), cx).into_any_element())
+                Some(render_row(row, index, selected == Some(index), cx))
             })
             .collect()
     }
@@ -348,6 +381,7 @@ fn indent(depth: usize) -> f32 {
 fn row_icon(row: &Row, cx: &App) -> Option<SharedString> {
     match row.kind {
         RowKind::Project => FileIcons::get_folder_icon(true, &row.path, cx),
+        RowKind::UnavailableProject { .. } => None,
         RowKind::Dir { expanded, .. } => FileIcons::get_folder_icon(expanded, &row.path, cx),
         RowKind::File { .. } => FileIcons::get_icon(&row.path, cx),
     }
@@ -377,19 +411,36 @@ pub fn diff_stat(counts: LineCounts, selector: String) -> impl IntoElement {
         })
 }
 
-fn render_row(
-    row: &Row,
-    index: usize,
-    selected: bool,
-    cx: &Context<ChangesPanel>,
-) -> impl IntoElement {
+fn render_row(row: &Row, index: usize, selected: bool, cx: &Context<ChangesPanel>) -> AnyElement {
+    if let RowKind::UnavailableProject { continuation } = row.kind {
+        let selector = if continuation {
+            "changes-unavailable-detail".to_owned()
+        } else {
+            format!(
+                "changes-panel-state-{}",
+                thread_changes::COMPARISON_UNAVAILABLE
+            )
+        };
+        return h_flex()
+            .debug_selector(move || selector)
+            .h(px(ROW_HEIGHT))
+            .pl(px(indent(row.depth)))
+            .when(continuation, Styled::items_start)
+            .when(!continuation, Styled::items_end)
+            .child(
+                Label::new(row.label.clone())
+                    .size(LabelSize::XSmall)
+                    .color(Color::Muted),
+            )
+            .into_any_element();
+    }
     let icon = row_icon(row, cx);
     let selector = format!("changes-entry-{}", row.path.display());
     let stat = match row.kind {
         RowKind::File { counts, .. } | RowKind::Dir { counts, .. } => {
             Some(diff_stat(counts, format!("{selector}-stat")))
         }
-        RowKind::Project => None,
+        RowKind::Project | RowKind::UnavailableProject { .. } => None,
     };
     h_flex()
         .id(("changes-entry", index))
@@ -440,6 +491,7 @@ fn render_row(
                 this.deploy_context_menu(index, event.position, window, cx);
             }),
         )
+        .into_any_element()
 }
 
 impl Render for ChangesPanel {
@@ -466,9 +518,6 @@ impl Render for ChangesPanel {
             }))
             .on_action(cx.listener(|this, _: &OpenChange, _, cx| this.open_selected(cx)))
             .on_action(cx.listener(|_, _: &menu::Cancel, _, cx| cx.emit(gpui::DismissEvent)))
-            .on_action(cx.listener(|this, _: &CopyRelativePath, _, cx| {
-                this.copy_relative_path(cx);
-            }))
             .on_click(cx.listener(|this, _, window, cx| window.focus(&this.focus, cx)))
             .size_full()
             .py_1()

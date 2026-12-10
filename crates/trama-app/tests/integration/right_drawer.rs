@@ -127,6 +127,7 @@ fn the_drawer_toggle_opens_the_changes_panel_on_a_thread_with_changes(cx: &mut T
         Some(RightPanel::Changes)
     );
     assert!(!panel_shown(cx, "project-panel"));
+    until(cx, |cx| shows(cx, "diff-file-parser.rs".to_owned()));
 }
 
 #[gpui::test]
@@ -165,10 +166,10 @@ fn an_explicit_panel_choice_supersedes_a_pending_automatic_choice(cx: &mut TestA
 
     window.update_in(cx, |window, native, cx| {
         // Run the actions in one UI turn, before the disk result can be applied.
-        window.toggle_right_drawer(cx);
+        window.toggle_right_drawer(native, cx);
         window.toggle_right_panel(RightPanel::Changes, native, cx);
         assert!(window.right_drawer_open());
-        window.toggle_right_drawer(cx);
+        window.toggle_right_drawer(native, cx);
         assert!(!window.right_drawer_open());
     });
     assert_eq!(settings(&env)["right_drawer"]["panel"], json!("changes"));
@@ -195,8 +196,8 @@ fn an_automatic_open_chooses_for_the_thread_current_when_it_finishes(cx: &mut Te
     let (window, cx) = env.open(cx);
     open_thread(&window, changed, cx);
 
-    window.update_in(cx, |window, _, cx| {
-        window.toggle_right_drawer(cx);
+    window.update_in(cx, |window, native, cx| {
+        window.toggle_right_drawer(native, cx);
         window
             .sidebar()
             .update(cx, |sidebar, cx| sidebar.select(clean, cx));
