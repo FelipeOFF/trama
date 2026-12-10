@@ -9,8 +9,9 @@ use crate::common;
 
 use std::fs;
 
-use common::{Env, TestServer, anthropic};
+use common::{Env, Reply, TestServer, anthropic, finish};
 use serde_json::json;
+use trama_runtime::{ModelSpec, Prompt};
 
 fn models_of(catalog: &trama_runtime::ModelCatalog, source: &str) -> Vec<String> {
     catalog
@@ -84,4 +85,24 @@ async fn additional_models_join_the_selector_and_hidden_models_leave_it() {
         "the page lists the hidden models too"
     );
     assert!(page.sources.iter().all(|source| !source.agent));
+
+    server.reply(Reply::sse(
+        anthropic::message_start("msg_1", 12)
+            + &anthropic::text_block(0, &["Done."])
+            + &anthropic::message_end("end_turn", 3),
+    ));
+    let prompt = Prompt::text("Use the additional model")
+        .with_model(ModelSpec::new("anthropic", "claude-opus-5-5-preview"));
+    let turn = env
+        .runtime
+        .prompt_thread(thread, prompt)
+        .await
+        .unwrap()
+        .started()
+        .unwrap();
+    finish(turn).await;
+    assert_eq!(
+        server.requests()[0].json()["model"],
+        "claude-opus-5-5-preview"
+    );
 }

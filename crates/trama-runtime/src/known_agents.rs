@@ -313,6 +313,24 @@ impl Runtime {
         }
     }
 
+    /// A probe that began before the terminal closed may have seen the old account.
+    pub(crate) async fn refresh_agent_after_sign_in(
+        &self,
+        agent: &KnownAgent,
+    ) -> Option<AgentState> {
+        let check = self.inner.agent_states.check(agent.id);
+        let _active = check.lock().await;
+        let settings = self.inner.live_settings(None).ok()?;
+        if enabled(&settings, agent.id) {
+            self.probe_agent_login(agent, login_check_timeout(&settings))
+                .await;
+        }
+        self.agent_states()
+            .ok()?
+            .into_iter()
+            .find(|state| state.id == agent.id)
+    }
+
     /// The instance's settings and, for known agents' switches, the effective settings of each
     /// registered workspace that can be read.
     async fn detection_settings(&self) -> Result<(Settings, Vec<Settings>), RuntimeError> {
@@ -350,6 +368,10 @@ impl Runtime {
             drop(check.lock().await);
             return;
         };
+        self.probe_agent_login(agent, patience).await;
+    }
+
+    async fn probe_agent_login(&self, agent: &KnownAgent, patience: Duration) {
         let Some((started, deadline)) = self.start_adapter(agent, patience).await else {
             return;
         };
@@ -579,7 +601,7 @@ impl Runtime {
         self.agents_changed();
     }
 
-    fn login_changed(&self, id: &str, login: LoginState) {
+    pub(crate) fn login_changed(&self, id: &str, login: LoginState) {
         self.inner.agent_states.set_login(id, login);
         self.agents_changed();
     }

@@ -148,6 +148,36 @@ async fn a_key_put_changed_and_removed_changes_the_selector_at_once() {
 }
 
 #[tokio::test]
+async fn a_catalog_error_does_not_expose_the_key_echoed_by_the_provider() {
+    let server = TestServer::start().await;
+    let env = without_key(&server, &[]).await;
+    let key = "sk-ant-catalog-fixture";
+    server.always(
+        "GET",
+        "/v1/models",
+        common::Reply::text(401, &format!("Invalid API key: {key}")),
+    );
+    env.runtime
+        .set_provider_key(&ProviderId::Anthropic, key)
+        .await
+        .unwrap();
+
+    let catalog = env.runtime.provider_catalog().await.unwrap();
+    let source = catalog
+        .sources
+        .iter()
+        .find(|source| source.id == "anthropic")
+        .unwrap();
+    let failure = source
+        .failure
+        .as_deref()
+        .expect("the provider rejected the key");
+    assert!(!failure.contains(key));
+    assert!(failure.contains("401"));
+    assert!(!format!("{catalog:?}").contains(key));
+}
+
+#[tokio::test]
 async fn an_empty_key_is_refused_and_keeps_the_stored_one() {
     let server = TestServer::start().await;
     let env = without_key(&server, &[]).await;

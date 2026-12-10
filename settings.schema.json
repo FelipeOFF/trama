@@ -1125,7 +1125,7 @@
               "fast": {
                 "type": ["string", "null"],
                 "x-default": "nenhum, vale a H19",
-                "description": "O Fast model do provider (L195), como a referência: `parent_model` (Parent Model), o modelo da thread; `global` (Global), o modelo padrão dos pedidos auxiliares (o da setting `model`, se o provider dele aceita pedido auxiliar, senão o do catálogo do primeiro provider com credencial que aceita); `unavailable` (Unavailable), o caminho da H19; ou o id de um modelo do provider, como `claude-haiku-4-5`. Os pedidos auxiliares de uma thread no provider, como o título, o resumo do turno, as tags, o Ask da paleta e os hooks `prompt`, rodam nele. Um modelo do provider só vale num provider que aceita pedido auxiliar; nos outros vale a H19. Sem a chave, vale a H19. O próprio app grava a chave em Settings › LLM Providers. Vale no próximo pedido auxiliar."
+                "description": "O Fast model do provider (L195), como a referência: `parent_model` (Parent Model), o modelo da thread; `global` (Global), o modelo padrão dos pedidos auxiliares (o da setting `model`, se o provider dele aceita pedido auxiliar, senão o do catálogo do primeiro provider com credencial que aceita); `unavailable` (Unavailable), o caminho da H19; ou o id de um modelo do provider, como `claude-haiku-4-5`. Os pedidos auxiliares de uma thread no provider, como o título, o resumo do turno, as tags, o Ask da paleta e os hooks `prompt`, rodam nele. Sem a chave, vale a H19. A escolha explícita de modelo em `turn_summary.model` ou num hook `prompt` tem precedência. O próprio app grava a chave em Settings › LLM Providers. Vale no próximo pedido auxiliar."
               }
             }
           },

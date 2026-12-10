@@ -39,8 +39,10 @@ pub struct LlmProvidersPage {
     host: Arc<Host>,
     keys: Vec<KeyRow>,
     keys_loaded: bool,
+    key_read: Option<Task<()>>,
     /// Every model of the providers, the hidden ones too, once read.
     catalog: Option<ModelCatalog>,
+    catalog_read: Option<Task<()>>,
     picker: ModelPickerSettings,
     additional: Vec<AdditionalField>,
     /// The providers whose "Models Shown in Picker" is open.
@@ -48,12 +50,14 @@ pub struct LlmProvidersPage {
     /// Why the last change of the settings file failed.
     settings_error: Option<SharedString>,
     custom: Vec<custom::CustomEntry>,
+    custom_removals: HashSet<String>,
     /// The agents of Agent Connections, as the runtime last told them.
     agents: Vec<AgentState>,
     /// The agent whose switch or sign-in failed, and why.
     agent_error: Option<(String, SharedString)>,
     /// The sign-in of an agent while its terminal runs (L194).
     sign_in: Option<agents::SignIn>,
+    sign_in_start: Option<Task<()>>,
     /// The form of a custom provider, in place of the page while it is open.
     form: Option<custom::CustomForm>,
     /// The fields of the `OpenRouter` and of the Copilot.
@@ -73,7 +77,7 @@ impl LlmProvidersPage {
             .collect();
         let additional = KEY_PROVIDERS
             .into_iter()
-            .map(|provider| AdditionalField::new(provider.id, window, cx))
+            .map(|provider| AdditionalField::new(provider.catalog_id(), window, cx))
             .collect();
         let events = Self::follow_instance(&host, cx);
         let picker = ModelPickerSettings::load(&host.runtime().instance().settings());
@@ -84,15 +88,19 @@ impl LlmProvidersPage {
             host,
             keys,
             keys_loaded: false,
+            key_read: None,
             catalog: None,
+            catalog_read: None,
             picker,
             additional,
             expanded: HashSet::new(),
             settings_error: None,
             custom,
+            custom_removals: HashSet::new(),
             agents: Vec::new(),
             agent_error: None,
             sign_in: None,
+            sign_in_start: None,
             form: None,
             fields,
             weak: cx.entity().downgrade(),
@@ -123,7 +131,9 @@ impl LlmProvidersPage {
                     Err(RecvError::Closed) => break,
                 };
                 let updated = this.update(cx, |this, cx| {
-                    if let Some(thread) = terminal {
+                    if let Some(thread) = terminal
+                        .or_else(|| (providers && agents).then_some(this.sign_in.as_ref()?.thread))
+                    {
                         this.sign_in_changed(thread, cx);
                     }
                     if providers {
@@ -152,7 +162,7 @@ impl LlmProvidersPage {
     }
 
     /// Reads the keys and the providers' models again.
-    fn reload(&self, cx: &Context<Self>) {
+    fn reload(&mut self, cx: &Context<Self>) {
         self.reload_keys(cx);
         self.reload_catalog(cx);
     }
@@ -217,6 +227,7 @@ impl LlmProvidersPage {
     /// picker, with a line between them.
     fn render_key_provider(&self, row: &KeyRow, cx: &Context<Self>) -> impl IntoElement {
         let id = row.provider.id;
+        let source_id = row.provider.catalog_id();
         v_flex()
             .debug_selector(move || format!("llm-provider-{id}"))
             .child(section_header(row.provider.name))
@@ -226,12 +237,12 @@ impl LlmProvidersPage {
                     .child(div().py_3().child(self.render_openrouter_fields(cx)))
             })
             .child(Divider::horizontal())
-            .child(div().py_3().child(self.render_additional(id, cx)))
-            .when(self.has_source(id), |this| {
+            .child(div().py_3().child(self.render_additional(source_id, cx)))
+            .when(self.has_source(source_id), |this| {
                 this.child(Divider::horizontal()).child(
                     div()
                         .py_3()
-                        .child(self.render_preferences(id, row.provider.name, cx)),
+                        .child(self.render_preferences(source_id, row.provider.name, cx)),
                 )
             })
     }
@@ -291,7 +302,11 @@ impl Render for LlmProvidersPage {
             .catalog
             .iter()
             .flat_map(|catalog| &catalog.sources)
-            .filter(|source| !KEY_PROVIDERS.iter().any(|key| key.id == source.id))
+            .filter(|source| {
+                !KEY_PROVIDERS
+                    .iter()
+                    .any(|key| key.catalog_id() == source.id)
+            })
             .filter(|source| !self.custom.iter().any(|entry| entry.id == source.id))
             .filter(|source| source.id != COPILOT)
             .map(|source| {

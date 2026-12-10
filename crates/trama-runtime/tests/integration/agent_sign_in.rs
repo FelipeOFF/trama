@@ -74,7 +74,7 @@ async fn the_sign_in_runs_the_terminal_login_and_asks_the_login_again_when_it_en
         .await
         .unwrap();
     assert_eq!(sign_in.method, "Log in");
-    let terminal = sign_in.terminal;
+    let terminal = &sign_in.terminal;
 
     wait_until("the agent is asked its login again", async || {
         (login(&env) == LoginState::SignedIn).then_some(())
@@ -110,6 +110,7 @@ async fn an_agent_that_is_off_or_without_a_terminal_login_does_not_sign_in() {
         matches!(without, Err(RuntimeError::NoTerminalSignIn { .. })),
         "{without:?}"
     );
+    assert_ne!(login(&env), LoginState::Checking);
     assert!(
         env.runtime
             .start_agent_sign_in("not-an-agent", SIZE)

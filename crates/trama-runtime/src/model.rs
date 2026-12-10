@@ -301,6 +301,7 @@ pub async fn prepare(
             Err(failure) => return Ok(Err(failure)),
         },
     }
+    .or_else(|| crate::model_catalog::additional_model(settings, spec))
     .ok_or_else(|| RuntimeError::UnknownModel {
         provider: spec.provider.clone(),
         model: spec.model.clone(),

@@ -25,20 +25,21 @@ struct PickerModels {
 }
 
 impl PickerModels {
+    fn list(settings: &Settings, key: &str) -> Vec<PickerModel> {
+        settings
+            .get::<Vec<PickerModel>>(key)
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, key, "a model picker list could not be read");
+                None
+            })
+            .unwrap_or_default()
+    }
+
     /// The two lists; a list that cannot be read counts as empty, with a warning in the log.
     fn read(settings: &Settings) -> Self {
-        let list = |key: &str| {
-            settings
-                .get::<Vec<PickerModel>>(key)
-                .unwrap_or_else(|error| {
-                    tracing::warn!(%error, key, "a model picker list could not be read");
-                    None
-                })
-                .unwrap_or_default()
-        };
         Self {
-            added: list("model_picker.custom_models"),
-            hidden: list("model_picker.hidden_models"),
+            added: Self::list(settings, "model_picker.custom_models"),
+            hidden: Self::list(settings, "model_picker.hidden_models"),
         }
     }
 
@@ -70,6 +71,14 @@ impl PickerModels {
             });
         }
     }
+}
+
+/// The minimal metadata for an additional model that its provider did not list.
+pub fn additional_model(settings: &Settings, spec: &ModelSpec) -> Option<trama_llm::Model> {
+    PickerModels::list(settings, "model_picker.custom_models")
+        .iter()
+        .any(|entry| entry.provider_id == spec.provider && entry.model_id == spec.model)
+        .then(|| trama_llm::Model::new(&spec.model))
 }
 
 /// The reference's name of an agent's own model, when the agent offers no choice.

@@ -1292,7 +1292,14 @@ async fn list(
     let models: Vec<Model> = provider
         .models()
         .await
-        .map_err(|failure| failure.message)?
+        .map_err(|failure| {
+            // A catalog response may echo request credentials in its error body.
+            let category = failure.category.as_str().replace('_', " ");
+            failure.status.map_or_else(
+                || format!("Model catalog request failed ({category})."),
+                |status| format!("Model catalog request failed (HTTP {status}, {category})."),
+            )
+        })?
         .into_iter()
         .filter(|model| chats(&model.id))
         .collect();

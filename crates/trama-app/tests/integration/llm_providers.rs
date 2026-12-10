@@ -451,6 +451,18 @@ fn type_in(
     cx.update(|window, cx| editor.update(cx, |editor, cx| editor.set_text(text, window, cx)));
 }
 
+fn add_custom_header(
+    page: &Entity<LlmProvidersPage>,
+    cx: &mut VisualTestContext,
+    name: &str,
+    value: &str,
+) {
+    click(cx, "add-custom-header");
+    until(cx, |cx| shows(cx, "custom-header-name-0".to_owned()));
+    type_in(page, cx, |form| form.headers[0].0.clone(), name);
+    type_in(page, cx, |form| form.headers[0].1.clone(), value);
+}
+
 #[gpui::test]
 fn a_custom_provider_from_a_preset_is_created_edited_and_removed(cx: &mut gpui::TestAppContext) {
     let env = Env::new();
@@ -496,7 +508,7 @@ fn a_custom_provider_from_a_preset_is_created_edited_and_removed(cx: &mut gpui::
     let written: serde_json::Value = serde_json::from_str(&file).unwrap();
     assert_eq!(
         written["providers"]["litellm"],
-        json!({ "api": "chat_completions", "base_url": url })
+        json!({ "preset": "litellm", "base_url": url })
     );
     let listed_with = env
         .server
@@ -507,27 +519,14 @@ fn a_custom_provider_from_a_preset_is_created_edited_and_removed(cx: &mut gpui::
         .next_back();
     assert_eq!(listed_with.as_deref(), Some("Bearer sk-custom-key"));
 
+    let mut written = written;
+    written["providers"]["litellm"]["prompt_cache"] = json!({"ttl": "5m"});
+    fs::write(env.settings_file(), written.to_string()).unwrap();
     click(&mut settings, "edit-custom-provider-litellm");
     until(&mut settings, |cx| {
         shows(cx, "custom-provider-form".to_owned())
     });
-    click(&mut settings, "add-custom-header");
-    until(&mut settings, |cx| {
-        shows(cx, "custom-header-name-0".to_owned())
-    });
-    let header = |index: usize, name: bool| {
-        move |form: &trama_app::llm_providers::custom::CustomForm| {
-            let (key, value) = &form.headers[index];
-            if name { key.clone() } else { value.clone() }
-        }
-    };
-    type_in(
-        &page,
-        &mut settings,
-        header(0, true),
-        "x-litellm-session-id",
-    );
-    type_in(&page, &mut settings, header(0, false), "trama");
+    add_custom_header(&page, &mut settings, "x-litellm-session-id", "trama");
     page.update(&mut settings, |page, cx| {
         page.set_custom_mode(trama_app::llm_providers::custom::ApiMode::Responses, cx);
     });
@@ -540,6 +539,7 @@ fn a_custom_provider_from_a_preset_is_created_edited_and_removed(cx: &mut gpui::
     assert_eq!(
         written["providers"]["litellm"],
         json!({ "api": "responses", "base_url": url,
+                "prompt_cache": { "ttl": "5m" },
                 "headers": { "x-litellm-session-id": "trama" } })
     );
 
@@ -551,6 +551,10 @@ fn a_custom_provider_from_a_preset_is_created_edited_and_removed(cx: &mut gpui::
     let written: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(env.settings_file()).unwrap()).unwrap();
     assert!(written["providers"].get("litellm").is_none());
+    let stored = env.tokio.block_on(env.runtime().provider_key(
+        &trama_runtime::auth::ProviderId::Custom("litellm".to_owned()),
+    ));
+    assert!(!stored.stored);
 }
 
 #[gpui::test]
@@ -586,13 +590,24 @@ fn the_custom_provider_form_checks_what_it_saves(cx: &mut gpui::TestAppContext) 
         &page,
         &mut settings,
         |form| form.url.clone(),
-        "ftp://example.com",
+        "https://user:fake-fixture@example.com",
     );
     click(&mut settings, "save-custom-provider");
     until(&mut settings, |cx| {
         error(cx).as_deref() == Some("Enter a valid HTTP or HTTPS base URL.")
     });
 
+    type_in(
+        &page,
+        &mut settings,
+        |form| form.url.clone(),
+        &env.server.base_url(),
+    );
+    add_custom_header(&page, &mut settings, "Authorization", "Bearer fake-fixture");
+    click(&mut settings, "save-custom-provider");
+    until(&mut settings, |cx| {
+        error(cx).as_deref() == Some("Use the API Key field to save credentials.")
+    });
     click(&mut settings, "cancel-custom-provider");
     until(&mut settings, |cx| {
         !shows(cx, "custom-provider-form".to_owned())
@@ -826,6 +841,34 @@ fn a_sign_in_that_does_not_finish_tells_why_until_it_is_closed(cx: &mut gpui::Te
         &mut settings,
         "agent-sign-in-claude-agent".to_owned()
     ));
+}
+
+#[gpui::test]
+fn closing_settings_disposes_of_its_agent_sign_in(cx: &mut gpui::TestAppContext) {
+    let blocked = tempfile::tempdir().unwrap();
+    let agent = crate::common::agent::FakeAgent::launches(vec![
+        offers_terminal_login(),
+        vec![json!({"wait_for_file": blocked.path().join("never")})],
+        login("unauthenticated"),
+    ]);
+    let env = Env::with_agent(&agent);
+    let (_window, cx) = env.open(cx);
+    let (handle, mut settings) = open_settings(cx);
+    click(&mut settings, "agent-sign-in-claude-agent");
+    until(&mut settings, |cx| {
+        shows(cx, "agent-sign-in-terminal-claude-agent".to_owned())
+    });
+    let (runtime, id) = page(handle, &settings).read_with(&settings, |page, cx| {
+        let terminal = page.agent_sign_in().unwrap().terminal.read(cx);
+        (page.host().runtime().clone(), terminal.id())
+    });
+    assert!(runtime.terminal_output(id).is_some());
+
+    settings.simulate_keystrokes("escape");
+    until(cx, |cx| {
+        cx.update(|_, cx| settings_window::current(cx).is_none())
+    });
+    assert!(runtime.terminal_output(id).is_none());
 }
 
 #[gpui::test]

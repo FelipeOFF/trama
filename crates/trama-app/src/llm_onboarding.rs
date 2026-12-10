@@ -448,7 +448,6 @@ impl LlmOnboarding {
     fn sign_in_to_claude_agent(&mut self, cx: &mut Context<Self>) {
         self.set_step(Step::ClaudeAgent(ClaudeStep::SigningIn), cx);
         let runtime = self.host.runtime().clone();
-        let mut events = runtime.subscribe();
         let size = trama_runtime::TerminalSize {
             columns: 60,
             rows: crate::terminal::TERMINAL_ROWS,
@@ -457,62 +456,36 @@ impl LlmOnboarding {
             .host
             .spawn(async move { runtime.start_agent_sign_in(CLAUDE_AGENT_ID, size).await });
         self.task = Some(cx.spawn(async move |this, cx| {
-            let Ok(Ok(started)) = started.await else {
+            let Ok(Ok(mut started)) = started.await else {
                 this.update(cx, |this, cx| {
                     this.set_step(Step::ClaudeAgent(ClaudeStep::Failed), cx);
                 })
                 .ok();
                 return;
             };
-            let info = started.terminal;
-            let (thread, id) = (info.thread, info.id);
+            let info = started.terminal.clone();
             let opened = this.update(cx, |this, cx| {
                 let host = Arc::clone(&this.host);
                 this.terminal = Some(
                     cx.new(|cx| crate::terminal::InlineTerminal::for_terminal(host, info, cx)),
                 );
                 cx.notify();
-                Arc::clone(&this.host)
             });
-            let Ok(host) = opened else { return };
-            // The terminal ends, then the runtime's new check leaves `Checking`.
-            let mut ended = false;
-            loop {
-                if !ended {
-                    ended = !host
-                        .runtime()
-                        .terminals(thread)
-                        .iter()
-                        .any(|terminal| terminal.id == id && terminal.running);
-                }
-                if ended {
-                    let state = host.runtime().agent_states().ok().and_then(|states| {
-                        states.into_iter().find(|state| state.id == CLAUDE_AGENT_ID)
-                    });
-                    if state
-                        .as_ref()
-                        .is_some_and(|state| state.login != LoginState::Checking)
-                    {
-                        this.update(cx, |this, cx| {
-                            this.terminal = None;
-                            match claude_step(state.as_ref()) {
-                                Some(step) => this.set_step(Step::ClaudeAgent(step), cx),
-                                None => this.complete(
-                                    Some(ModelSpec::new(CLAUDE_AGENT_ID, CLAUDE_AGENT_MODEL)),
-                                    cx,
-                                ),
-                            }
-                        })
-                        .ok();
-                        return;
-                    }
-                }
-                if events.recv().await.is_err_and(|error| {
-                    matches!(error, tokio::sync::broadcast::error::RecvError::Closed)
-                }) {
-                    return;
-                }
+            if opened.is_err() {
+                return;
             }
+            let state = started.refreshed().await;
+            this.update(cx, |this, cx| {
+                this.terminal = None;
+                match claude_step(state.as_ref()) {
+                    Some(step) => this.set_step(Step::ClaudeAgent(step), cx),
+                    None => this.complete(
+                        Some(ModelSpec::new(CLAUDE_AGENT_ID, CLAUDE_AGENT_MODEL)),
+                        cx,
+                    ),
+                }
+            })
+            .ok();
         }));
     }
 

@@ -440,7 +440,7 @@ impl Terminals {
         login: trama_acp::LoginCommand,
         dir: PathBuf,
         size: TerminalSize,
-    ) -> io::Result<TerminalInfo> {
+    ) -> io::Result<(TerminalInfo, watch::Receiver<()>)> {
         let trama_acp::LoginCommand {
             program,
             args,
@@ -460,7 +460,14 @@ impl Terminals {
             env: variables,
             size,
         };
-        self.open(ThreadId::new(), command, None)
+        let terminal = self.open(ThreadId::new(), command, None)?;
+        let closed = self
+            .state()
+            .entries
+            .get(&terminal.id)
+            .map(|entry| entry.closed.clone())
+            .ok_or_else(|| io::Error::other("the login terminal was closed"))?;
+        Ok((terminal, closed))
     }
 
     /// Starts the command for the thread and follows it; an agent's command starts in the

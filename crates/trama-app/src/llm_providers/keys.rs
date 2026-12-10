@@ -49,6 +49,11 @@ impl KeyProvider {
     pub fn credential(&self) -> ProviderId {
         (self.credential)()
     }
+
+    /// The xAI key configures the native Grok source, apart from the custom xAI preset (L181).
+    pub fn catalog_id(&self) -> &'static str {
+        if self.id == "xai" { "grok" } else { self.id }
+    }
 }
 
 /// The built-in providers that take an API key, in the order of the reference's sources.
@@ -167,7 +172,7 @@ impl LlmProvidersPage {
     }
 
     /// Reads the key of every provider again, as after any change of the providers.
-    pub(super) fn reload_keys(&self, cx: &Context<Self>) {
+    pub(super) fn reload_keys(&mut self, cx: &Context<Self>) {
         let runtime = self.host.runtime().clone();
         let read = self.host.spawn(async move {
             let mut keys = Vec::new();
@@ -176,7 +181,7 @@ impl LlmProvidersPage {
             }
             keys
         });
-        cx.spawn(async move |this, cx| {
+        self.key_read = Some(cx.spawn(async move |this, cx| {
             let Ok(keys) = read.await else { return };
             this.update(cx, |this, cx| {
                 for (row, key) in this.keys.iter_mut().zip(keys) {
@@ -186,8 +191,7 @@ impl LlmProvidersPage {
                 cx.notify();
             })
             .ok();
-        })
-        .detach();
+        }));
     }
 
     /// Keeps what the provider's field holds as its key.

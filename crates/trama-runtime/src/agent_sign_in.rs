@@ -4,19 +4,36 @@
 //! the app, on a pty of its own, where the person signs in. When the terminal ends, the agent's
 //! login is asked again, as "Refresh Account" does, and its state goes out to the readers.
 
-use tokio::sync::broadcast::error::RecvError;
+use std::sync::Arc;
+
+use tokio::sync::oneshot;
 use trama_acp::AuthMethodKind;
 
-use crate::known_agents::{self, KnownAgent};
-use crate::{InstanceEvent, Runtime, RuntimeError, TerminalInfo, TerminalSize};
+use crate::known_agents::{self, AgentState, KnownAgent, LoginState};
+use crate::{Runtime, RuntimeError, TerminalInfo, TerminalSize};
 
 /// A sign-in under way: its terminal and the name of the agent's login method.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 #[non_exhaustive]
 pub struct AgentSignIn {
     pub terminal: TerminalInfo,
     /// The method's name, as the agent announces it, for "Signing in to <agent> with <method>".
     pub method: String,
+    terminals: Arc<crate::terminals::Terminals>,
+    refreshed: oneshot::Receiver<Option<AgentState>>,
+}
+
+impl AgentSignIn {
+    /// Waits for the account check started after this terminal closed.
+    pub async fn refreshed(&mut self) -> Option<AgentState> {
+        (&mut self.refreshed).await.ok().flatten()
+    }
+}
+
+impl Drop for AgentSignIn {
+    fn drop(&mut self) {
+        self.terminals.forget_thread(self.terminal.thread);
+    }
 }
 
 impl Runtime {
@@ -39,30 +56,44 @@ impl Runtime {
                 name,
             });
         }
-        let (login, method) = self.terminal_login(agent, &settings).await?;
+        let (login, method) = self
+            .terminal_login(agent, &settings)
+            .await
+            .inspect_err(|error| self.sign_in_failed(agent.id, error))?;
         let dir = self
             .inner
             .home
             .clone()
             .unwrap_or_else(|| self.inner.instance.dir().to_path_buf());
-        // Subscribed before the terminal starts, so its end is not missed.
-        let events = self.subscribe();
-        let terminal = self
-            .inner
-            .terminals
+        let terminals = Arc::clone(&self.inner.terminals);
+        let (terminal, mut closed) = terminals
             .open_sign_in(login, dir, size)
             .map_err(|error| RuntimeError::SignInNotStarted {
                 name,
                 reason: error.to_string(),
-            })?;
+            })
+            .inspect_err(|error| self.sign_in_failed(agent.id, error))?;
         let runtime = self.clone();
-        let terminal_id = terminal.id;
-        let thread = terminal.thread;
+        let (send, refreshed) = oneshot::channel();
         tokio::spawn(async move {
-            runtime.ended(thread, terminal_id, events).await;
-            runtime.refresh_agent(agent.id).await;
+            let _ = closed.changed().await;
+            let _ = send.send(runtime.refresh_agent_after_sign_in(agent).await);
         });
-        Ok(AgentSignIn { terminal, method })
+        Ok(AgentSignIn {
+            terminal,
+            method,
+            terminals,
+            refreshed,
+        })
+    }
+
+    fn sign_in_failed(&self, id: &str, error: &RuntimeError) {
+        self.login_changed(
+            id,
+            LoginState::Failed {
+                reason: error.to_string(),
+            },
+        );
     }
 
     /// The terminal login the agent announces, from a process started for it, as the startup
@@ -92,28 +123,5 @@ impl Runtime {
             .find(|method| method.kind == AuthMethodKind::Terminal)
             .ok_or(RuntimeError::NoTerminalSignIn { name })?;
         Ok((started.terminal_login(&method.id)?, method.name))
-    }
-
-    /// Waits until the terminal of `thread` ends, or until it leaves the registry.
-    async fn ended(
-        &self,
-        thread: trama_core::ThreadId,
-        terminal: crate::TerminalId,
-        mut events: tokio::sync::broadcast::Receiver<InstanceEvent>,
-    ) {
-        loop {
-            let running = self
-                .terminals(thread)
-                .into_iter()
-                .find(|info| info.id == terminal)
-                .is_some_and(|info| info.running);
-            if !running {
-                return;
-            }
-            match events.recv().await {
-                Ok(_) | Err(RecvError::Lagged(_)) => {}
-                Err(RecvError::Closed) => return,
-            }
-        }
     }
 }

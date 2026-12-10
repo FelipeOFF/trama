@@ -34,6 +34,7 @@ pub const API_URL: &str = "API URL";
 pub const API_URL_DESCRIPTION: &str = "The base URL of the provider.";
 pub const ENTER_A_VALID_URL: &str = "Enter a valid HTTP or HTTPS base URL.";
 pub const DUPLICATE_URL: &str = "A custom provider with this API URL already exists.";
+pub const CREDENTIAL_HEADER: &str = "Use the API Key field to save credentials.";
 pub const API_KEY: &str = "API Key";
 pub const API_KEY_DESCRIPTION: &str = "Stored in the Trama's encrypted credentials.";
 pub const KEEP_KEY: &str = "Leave blank to keep the current API key";
@@ -84,13 +85,23 @@ impl ApiMode {
 }
 
 /// A custom provider of the settings, as the page lists it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct CustomEntry {
     pub id: String,
     pub preset: Option<CustomPreset>,
     pub base_url: String,
     pub mode: ApiMode,
     pub headers: Vec<(String, String)>,
+}
+
+impl std::fmt::Debug for CustomEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CustomEntry")
+            .field("id", &self.id)
+            .field("preset", &self.preset)
+            .field("mode", &self.mode)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The custom providers of the instance's settings, in the order of their ids.
@@ -213,7 +224,7 @@ impl CustomForm {
             .map(|(header, value)| {
                 (
                     field(&header, HEADER_NAME, false, window, cx),
-                    field(&value, HEADER_VALUE, false, window, cx),
+                    field(&value, HEADER_VALUE, true, window, cx),
                 )
             })
             .collect();
@@ -254,8 +265,14 @@ impl Draft {
         {
             return Err(INVALID_NAME);
         }
-        let valid_url = url::Url::parse(&self.url)
-            .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.host().is_some());
+        let valid_url = url::Url::parse(&self.url).is_ok_and(|url| {
+            matches!(url.scheme(), "http" | "https")
+                && url.host().is_some()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none()
+        });
         if !valid_url {
             return Err(ENTER_A_VALID_URL);
         }
@@ -266,19 +283,21 @@ impl Draft {
         {
             return Err(DUPLICATE_URL);
         }
+        if self.headers.iter().any(|(name, _)| credential_header(name)) {
+            return Err(CREDENTIAL_HEADER);
+        }
         Ok(())
     }
 
-    /// The section `providers.<id>`: the preset when the draft keeps its address and API.
-    fn section(&self) -> Value {
+    /// The fields owned by the form in `providers.<id>`.
+    fn section(&self) -> Map<String, Value> {
         let mut section = Map::new();
         match self.preset {
-            Some(preset)
-                if self.mode == ApiMode::ChatCompletions
-                    && self.url.trim_end_matches('/')
-                        == preset.base_url().trim_end_matches('/') =>
-            {
+            Some(preset) if self.mode == ApiMode::ChatCompletions => {
                 section.insert("preset".to_owned(), preset_setting(preset).into());
+                if self.url.trim_end_matches('/') != preset.base_url().trim_end_matches('/') {
+                    section.insert("base_url".to_owned(), self.url.clone().into());
+                }
             }
             _ => {
                 section.insert("api".to_owned(), self.mode.setting().into());
@@ -296,8 +315,20 @@ impl Draft {
                 ),
             );
         }
-        Value::Object(section)
+        section
     }
+}
+
+fn credential_header(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "authorization"
+            | "proxy-authorization"
+            | "cookie"
+            | "api-key"
+            | "x-api-key"
+            | "x-goog-api-key"
+    )
 }
 
 /// A name that is not a provider's id: letters, digits, `-` and `_`.
@@ -311,7 +342,11 @@ fn valid_id(id: &str) -> bool {
 }
 
 /// Writes or removes `providers.<id>` in the instance's settings file.
-fn write_provider(file: &std::path::Path, id: &str, section: Option<&Value>) -> Result<(), String> {
+fn write_provider(
+    file: &std::path::Path,
+    id: &str,
+    section: Option<&Map<String, Value>>,
+) -> Result<(), String> {
     edit_settings_file(file, |root| {
         let providers = root
             .entry("providers")
@@ -322,7 +357,15 @@ fn write_provider(file: &std::path::Path, id: &str, section: Option<&Value>) -> 
         if let Value::Object(providers) = providers {
             match section {
                 Some(section) => {
-                    providers.insert(id.to_owned(), section.clone());
+                    let mut values = providers
+                        .remove(id)
+                        .and_then(|value| value.as_object().cloned())
+                        .unwrap_or_default();
+                    for field in ["preset", "api", "base_url", "headers"] {
+                        values.remove(field);
+                    }
+                    values.extend(section.clone());
+                    providers.insert(id.to_owned(), Value::Object(values));
                 }
                 None => {
                     providers.remove(id);
@@ -351,6 +394,9 @@ impl LlmProvidersPage {
 
     /// Opens the form of the provider `id` ("Edit Provider").
     pub fn edit_custom(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.custom_removals.contains(id) {
+            return;
+        }
         let Some(entry) = self.custom.iter().find(|entry| entry.id == id).cloned() else {
             return;
         };
@@ -376,7 +422,7 @@ impl LlmProvidersPage {
     pub fn add_custom_header(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let pair = (
             field("", HEADER_NAME, false, window, cx),
-            field("", HEADER_VALUE, false, window, cx),
+            field("", HEADER_VALUE, true, window, cx),
         );
         if let Some(form) = &mut self.form {
             form.headers.push(pair);
@@ -469,30 +515,39 @@ impl LlmProvidersPage {
 
     /// Removes the provider `id` and its key ("Remove Provider").
     pub fn remove_custom(&mut self, id: &str, cx: &mut Context<Self>) {
-        let file = self.host.runtime().instance().settings();
-        if let Err(error) = write_provider(&file, id, None) {
-            self.settings_error = Some(error.into());
-            cx.notify();
+        if !self.custom_removals.insert(id.to_owned()) {
             return;
         }
-        let runtime = self.host.runtime().clone();
-        let provider = ProviderId::Custom(id.to_owned());
-        let removed = self
-            .host
-            .spawn(async move { runtime.reset_provider_key(&provider).await });
-        cx.spawn(async move |this, cx| {
-            if let Ok(Err(error)) = removed.await {
-                tracing::warn!(%error, "the custom provider's key could not be removed");
+        let file = self.host.runtime().instance().settings();
+        let id = id.to_owned();
+        let removed = self.host.spawn({
+            let id = id.clone();
+            let runtime = self.host.runtime().clone();
+            async move {
+                runtime
+                    .logins()
+                    .remove(&ProviderId::Custom(id.clone()))
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let saved = write_provider(&file, &id, None);
+                runtime.notify_providers_changed();
+                saved
             }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = removed
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(|result| result);
             this.update(cx, |this, cx| {
+                this.custom_removals.remove(&id);
+                this.settings_error = result.err().map(Into::into);
                 this.reload_custom();
                 cx.notify();
             })
             .ok();
         })
         .detach();
-        self.reload_custom();
-        cx.notify();
     }
 }
 

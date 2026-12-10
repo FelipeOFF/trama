@@ -1,9 +1,8 @@
 //! O pedido auxiliar (H19): um request de uma resposta só, ao lado do turno, como o do título da
 //! thread e o dos hooks `prompt` (I16).
 //!
-//! O pedido usa o modelo da thread; num provider sem pedido auxiliar, como a assinatura do
-//! `ChatGPT` e os providers custom, usa o modelo padrão: o da setting `model`, se o provider dele
-//! aceita, senão o do catálogo do primeiro provider com credencial que aceita.
+//! O Fast model do provider da thread (L195) escolhe o modelo. Sem ele, vale a H19: o modelo da
+//! thread nos providers com pedido auxiliar e o modelo padrão nos demais.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
@@ -123,54 +122,41 @@ pub async fn model(
     sent: &ModelRef,
     known: SentModel,
 ) -> Result<Result<Option<TurnModel>, String>, RuntimeError> {
-    if let Some(fast) = fast_choice(inner, settings, sent).await? {
-        return Ok(fast);
-    }
-    let chosen = if providers::accepts_auxiliary(&sent.provider_id) {
-        match known {
-            SentModel::Ready(model) => return Ok(Ok(Some(model))),
-            SentModel::Unusable => return Ok(Ok(None)),
-            SentModel::Unprepared => DefaultModel {
-                spec: ModelSpec {
-                    effort: sent.effort,
-                    ..ModelSpec::new(&sent.provider_id, &sent.model_id)
-                },
-                listed: None,
-            },
+    let fast = fast_model(settings, &sent.provider_id)?;
+    let chosen = match fast.as_deref() {
+        Some(PARENT_MODEL) => return parent(inner, settings, sent, known).await,
+        None | Some(UNAVAILABLE) if providers::accepts_auxiliary(&sent.provider_id) => {
+            return parent(inner, settings, sent, known).await;
         }
-    } else {
-        match default(inner, settings).await? {
-            Some(chosen) => chosen,
-            None => return Ok(Ok(None)),
-        }
+        None | Some(GLOBAL | UNAVAILABLE) => default(inner, settings).await?,
+        Some(model) => Some(DefaultModel {
+            spec: ModelSpec::new(&sent.provider_id, model),
+            listed: None,
+        }),
     };
-    prepared(inner, settings, &chosen.spec, chosen.listed).await
+    match chosen {
+        Some(chosen) => prepared(inner, settings, &chosen.spec, chosen.listed).await,
+        None => Ok(Ok(None)),
+    }
 }
 
-/// The model of the provider's Fast model (L195), when it names one: `global`, or a model of a
-/// provider that accepts auxiliary requests. `None` leaves the request to the H19.
-async fn fast_choice(
+async fn parent(
     inner: &Inner,
     settings: &Settings,
     sent: &ModelRef,
-) -> Result<Option<Result<Option<TurnModel>, String>>, RuntimeError> {
-    let chosen = match fast_model(settings, &sent.provider_id)?.as_deref() {
-        Some(GLOBAL) => default(inner, settings).await?,
-        Some(model)
-            if providers::accepts_auxiliary(&sent.provider_id)
-                && ![PARENT_MODEL, UNAVAILABLE].contains(&model) =>
-        {
-            Some(DefaultModel {
-                spec: ModelSpec::new(&sent.provider_id, model),
-                listed: None,
-            })
+    known: SentModel,
+) -> Result<Result<Option<TurnModel>, String>, RuntimeError> {
+    match known {
+        SentModel::Ready(model) => Ok(Ok(Some(model))),
+        SentModel::Unusable => Ok(Ok(None)),
+        SentModel::Unprepared => {
+            let spec = ModelSpec {
+                effort: sent.effort,
+                ..ModelSpec::new(&sent.provider_id, &sent.model_id)
+            };
+            prepared(inner, settings, &spec, None).await
         }
-        _ => return Ok(None),
-    };
-    Ok(Some(match chosen {
-        Some(chosen) => prepared(inner, settings, &chosen.spec, chosen.listed).await?,
-        None => Ok(None),
-    }))
+    }
 }
 
 /// O modelo padrão que aceita pedido auxiliar: o das settings, senão o do catálogo do primeiro

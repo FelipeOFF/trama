@@ -52,6 +52,7 @@ const SIGN_IN_HEIGHT: f32 = 260.;
 
 /// The sign-in of an agent while its terminal runs.
 pub struct SignIn {
+    _session: trama_runtime::AgentSignIn,
     pub agent: String,
     /// "Signing in to <agent> with <method>".
     pub title: String,
@@ -167,7 +168,7 @@ impl LlmProvidersPage {
 
     /// Runs the agent's terminal login in a terminal under its row ("Sign In", L194).
     pub fn sign_in_to_agent(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.sign_in.is_some() {
+        if self.sign_in.is_some() || self.sign_in_start.is_some() {
             return;
         }
         self.agent_error = None;
@@ -177,13 +178,14 @@ impl LlmProvidersPage {
             .host
             .spawn(async move { runtime.start_agent_sign_in(&agent, SIGN_IN_SIZE).await });
         let id = id.to_owned();
-        cx.spawn(async move |this, cx| {
+        self.sign_in_start = Some(cx.spawn(async move |this, cx| {
             let started = started.await;
             this.update(cx, |this, cx| {
+                this.sign_in_start = None;
                 match started {
                     Ok(Ok(started)) => {
                         let host = std::sync::Arc::clone(&this.host);
-                        let info = started.terminal;
+                        let info = started.terminal.clone();
                         let thread = info.thread;
                         let name = this
                             .agents
@@ -194,12 +196,14 @@ impl LlmProvidersPage {
                             crate::terminal::InlineTerminal::for_terminal(host, info, cx)
                         });
                         this.sign_in = Some(SignIn {
-                            agent: id,
                             title: signing_in(&name, &started.method),
+                            _session: started,
+                            agent: id,
                             thread,
                             terminal,
                             failure: None,
                         });
+                        this.sign_in_changed(thread, cx);
                     }
                     Ok(Err(error)) => this.agent_error = Some((id, error.to_string().into())),
                     Err(error) => this.agent_error = Some((id, error.to_string().into())),
@@ -207,16 +211,13 @@ impl LlmProvidersPage {
                 this.reload_agents(cx);
             })
             .ok();
-        })
-        .detach();
+        }));
+        cx.notify();
     }
 
     /// Stops the sign-in's terminal ("Cancel"); the runtime then asks the login again.
-    pub fn cancel_sign_in(&self, cx: &Context<Self>) {
-        if let Some(sign_in) = &self.sign_in {
-            let terminal = sign_in.terminal.read(cx).id();
-            self.host.runtime().stop_terminal(terminal);
-        }
+    pub fn cancel_sign_in(&mut self, cx: &mut Context<Self>) {
+        self.close_sign_in(cx);
     }
 
     /// Takes away the terminal of a sign-in that did not finish ("Close").
@@ -372,7 +373,7 @@ impl LlmProvidersPage {
         } else {
             (
                 format!("{} Account", state.name),
-                format!("Sign in to {} outside Trama.", state.name),
+                format!("Manage the account the {} integration uses.", state.name),
             )
         };
         let selector = format!("agent-refresh-{}", state.id);
@@ -409,7 +410,13 @@ impl LlmProvidersPage {
                                 sign_in_label(state),
                             )
                             .style(ButtonStyle::Outlined)
-                            .disabled(!state.enabled || checking || (!signed_out && !failed(state)))
+                            .disabled(
+                                !state.enabled
+                                    || checking
+                                    || self.sign_in_start.is_some()
+                                    || self.sign_in.is_some()
+                                    || (!signed_out && !failed(state)),
+                            )
                             .on_click(cx.listener(
                                 move |this, _: &ClickEvent, _, cx| {
                                     this.sign_in_to_agent(&sign_in_id, cx);

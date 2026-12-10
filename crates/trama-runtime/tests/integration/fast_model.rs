@@ -30,14 +30,27 @@ fn title() -> Reply {
 
 /// The model of the title request of a new thread, with these settings.
 async fn title_model(env: &Env, server: &TestServer, settings: &Value) -> String {
+    title_model_for(
+        env,
+        server,
+        settings,
+        ModelSpec::new("anthropic", "claude-opus-5-5"),
+    )
+    .await
+}
+
+async fn title_model_for(
+    env: &Env,
+    server: &TestServer,
+    settings: &Value,
+    model: ModelSpec,
+) -> String {
     fs::write(env.runtime.instance().settings(), settings.to_string()).unwrap();
     let before = server.side_requests().len();
     server.reply(answer("Ok."));
     server.side_reply(title());
-    // The thread asks for Opus, whatever the default model is.
     let opened = env.runtime.open_workspace(env.project()).await.unwrap();
-    let prompt =
-        Prompt::text("Check the build").with_model(ModelSpec::new("anthropic", "claude-opus-5-5"));
+    let prompt = Prompt::text("Check the build").with_model(model);
     let handle = env
         .runtime
         .start_thread(opened.opened.checkout.id, prompt)
@@ -51,6 +64,35 @@ async fn title_model(env: &Env, server: &TestServer, settings: &Value) -> String
         .as_str()
         .unwrap()
         .to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_custom_provider_uses_its_explicit_fast_model_for_the_title() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    server.always(
+        "GET",
+        "/custom/v1/models",
+        listing(vec![listed("parent", 32_000), listed("fast", 32_000)]),
+    );
+    let settings = |fast| {
+        json!({
+            "providers": { "custom": { "api": "messages", "base_url": format!("{}/custom", server.base_url()) } },
+            "model_preferences": { "provider_roles": { "custom": { "fast": fast } } }
+        })
+    };
+    for (choice, expected) in [("parent_model", "parent"), ("fast", "fast")] {
+        assert_eq!(
+            title_model_for(
+                &env,
+                &server,
+                &settings(choice),
+                ModelSpec::new("custom", "parent")
+            )
+            .await,
+            expected
+        );
+    }
 }
 
 fn fast(value: &str) -> Value {

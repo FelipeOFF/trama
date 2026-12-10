@@ -128,12 +128,12 @@ impl AdditionalField {
 
 impl LlmProvidersPage {
     /// Reads the providers' models again, the hidden ones too, for the preferences.
-    pub(super) fn reload_catalog(&self, cx: &Context<Self>) {
+    pub(super) fn reload_catalog(&mut self, cx: &Context<Self>) {
         let runtime = self.host.runtime().clone();
         let read = self
             .host
             .spawn(async move { runtime.provider_catalog().await });
-        cx.spawn(async move |this, cx| {
+        self.catalog_read = Some(cx.spawn(async move |this, cx| {
             let catalog = match read.await {
                 Ok(Ok(catalog)) => catalog,
                 Ok(Err(error)) => {
@@ -148,8 +148,7 @@ impl LlmProvidersPage {
                 cx.notify();
             })
             .ok();
-        })
-        .detach();
+        }));
     }
 
     fn settings_changed(&mut self, result: Result<(), String>, cx: &mut Context<Self>) -> bool {
