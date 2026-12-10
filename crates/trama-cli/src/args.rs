@@ -227,7 +227,8 @@ pub struct RunArgs {
     /// O modelo do turno, `provider/model-id[effort=LEVEL]`, que fica sendo o da thread. Sem ele,
     /// uma thread nova fica em "Default": cada turno usa a setting `model` e, sem ela, o padrão do
     /// catálogo do primeiro provider com credencial; numa thread com modelo escolhido, vale o do
-    /// último turno dela. No Claude Agent, `claude-agent/<modelo>` usa
+    /// último turno dela. A thread guarda o esforço de cada modelo. No Claude Agent,
+    /// `claude-agent/<modelo>` usa
     /// um dos modelos que o agente oferece; num agente ACP declarado em `agents.<id>` nas
     /// settings, `<id>/<modelo>`.
     #[arg(long, value_name = "PROVIDER/MODEL")]

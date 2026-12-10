@@ -4,7 +4,7 @@
 
 use trama_core::external::{ConfigCategory, ConfigOption, ConfigValue};
 use trama_core::{Effort, ThreadId};
-use trama_db::AgentOptionValue;
+use trama_db::{AgentOptionValue, ModelPreferences};
 
 use crate::known_agents::KNOWN_AGENTS;
 use crate::{ModelSpec, Runtime, RuntimeError, agents, providers};
@@ -97,15 +97,27 @@ pub struct ModelEfforts {
     pub default: Option<Effort>,
 }
 
-/// The default model of a thread (L187), for the "Default" row of the model selector.
+/// The default model and the thread's preferences for the composer (L187, L190).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ThreadDefaultModel {
     /// The model the default resolves to now: the `model` setting, or the H17 order; none when
     /// the setting is not a model.
     pub model: Option<ModelSpec>,
-    /// Whether the thread is on the default, so each turn without a model asked runs on it.
-    pub follows: bool,
+    pub preferences: ModelPreferences,
+}
+
+impl ThreadDefaultModel {
+    /// Whether each turn without an explicit model follows the default.
+    pub const fn follows(&self) -> bool {
+        self.preferences.follows
+    }
+
+    /// The selected effort for this model, before the catalog's own default.
+    pub fn effort_for(&self, spec: &ModelSpec, levels: &[Effort]) -> Option<Effort> {
+        crate::model::EffortPreference::for_model(&self.preferences, spec, self.model.as_ref())
+            .resolve(spec.effort, levels)
+    }
 }
 
 impl Runtime {
@@ -190,62 +202,47 @@ impl Runtime {
         Ok(())
     }
 
-    /// Keeps the thinking effort of the thread on the default model (L190), apart from the choice
-    /// of model: the thread stays on the default, or goes to it, and each turn without a model
-    /// asked runs on the model the default resolves to with this level, when that model takes it.
-    /// `None` is the model's own default effort.
-    pub async fn set_default_model_effort(
+    /// Remembers the effort of this model without changing which model the thread uses (L190).
+    pub async fn set_model_effort(
         &self,
         thread: ThreadId,
+        spec: &ModelSpec,
         effort: Option<Effort>,
     ) -> Result<(), RuntimeError> {
+        let mut model = spec.model_ref();
+        model.effort = effort;
         self.inner
             .db
-            .run(move |db| db.set_default_model_effort(thread, effort))
+            .run(move |db| db.set_model_effort(thread, &model))
             .await?;
         Ok(())
     }
 
-    /// The model the default resolves to now with the thread's settings, with the effort the
-    /// thread chose on the default when the model takes it, and whether the thread is on it
-    /// (L187, L190).
+    /// The current default model and the thread's preferences (L187, L190).
     pub async fn thread_default_model(
         &self,
         thread: ThreadId,
     ) -> Result<ThreadDefaultModel, RuntimeError> {
-        let (workspace_root, default) = self
+        let (workspace_root, preferences) = self
             .inner
             .db
             .run(move |db| {
                 let record = db.thread(thread)?;
                 Ok((
                     db.workspace_root(record.workspace_id)?,
-                    db.model_default(thread)?,
+                    db.model_preferences(thread)?,
                 ))
             })
             .await?;
         let settings = self.inner.live_settings(workspace_root.as_deref())?;
-        let mut model =
-            match crate::model::choose(&self.inner.providers, &settings, None, None).await {
-                Ok(chosen) => Some(chosen.spec),
-                Err(error) => {
-                    tracing::warn!(%thread, %error, "the default model could not be resolved");
-                    None
-                }
-            };
-        if let (Some(spec), Some(effort)) = (&mut model, default.and_then(|on| on.effort))
-            && self
-                .model_efforts(thread, spec)
-                .await?
-                .levels
-                .contains(&effort)
-        {
-            spec.effort = Some(effort);
-        }
-        Ok(ThreadDefaultModel {
-            model,
-            follows: default.is_some(),
-        })
+        let model = match crate::model::choose(&self.inner.providers, &settings, None, None).await {
+            Ok(chosen) => Some(chosen.spec),
+            Err(error) => {
+                tracing::warn!(%thread, %error, "the default model could not be resolved");
+                None
+            }
+        };
+        Ok(ThreadDefaultModel { model, preferences })
     }
 
     /// The levels of thinking effort of a provider's model, as its catalog tells them (#183): the

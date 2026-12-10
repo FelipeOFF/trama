@@ -10,7 +10,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::anthropic::{
-    block_start, compaction_block, delta, listed, listing, message_end, message_start, text_block,
+    block_start, compaction_block, delta, listed, listed_thinking, listing, message_end,
+    message_start, text_block,
 };
 use common::server::{is_title_request, is_turn_summary_request};
 use common::{
@@ -20,11 +21,11 @@ use common::{
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 use trama_core::{
-    Clock, ContentBlock, FailureCategory, LeaseOwnerId, Message, ModelRef, Role, StopReason,
-    ThreadId, TurnId, TurnState,
+    Clock, ContentBlock, Effort, FailureCategory, LeaseOwnerId, Message, ModelRef, Role,
+    StopReason, ThreadId, TurnId, TurnState,
 };
 use trama_db::{Db, INTERRUPTED};
-use trama_runtime::{Prompt, Sent, TurnEvent, TurnHandle};
+use trama_runtime::{ModelSpec, Prompt, Sent, TurnEvent, TurnHandle};
 
 /// Uma resposta que manda `text` e para, com a conexão aberta, até o turno desistir dela.
 fn hanging(text: &str) -> Reply {
@@ -407,8 +408,63 @@ async fn a_queued_turn_on_default_resolves_the_model_when_it_starts() {
             .thread_default_model(thread)
             .await
             .unwrap()
-            .follows
+            .follows()
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_queued_turn_uses_the_new_effort_for_its_explicit_model() {
+    let server = TestServer::start().await;
+    let release = Arc::new(Notify::new());
+    let env = Env::new(&server).await;
+    server.always(
+        "GET",
+        "/v1/models",
+        listing(vec![listed_thinking(
+            "claude-opus-5-5",
+            32_000,
+            &["low", "high"],
+        )]),
+    );
+    server.side(
+        |request| is_title_request(request) || is_turn_summary_request(request),
+        answer("Auxiliar"),
+    );
+    server.reply(answer_after("Primeira", &release));
+    server.reply(answer("Segunda"));
+    let opened = env.runtime.open_workspace(env.project()).await.unwrap();
+    let model = ModelSpec::new("anthropic", "claude-opus-5-5");
+    let mut first = env
+        .runtime
+        .start_thread(
+            opened.opened.checkout.id,
+            Prompt::text("Oi")
+                .with_model("anthropic/claude-opus-5-5[effort=high]".parse().unwrap()),
+        )
+        .await
+        .unwrap();
+    let thread = first.thread();
+    next(&mut first).await;
+    env.runtime
+        .prompt_thread(thread, Prompt::text("Na fila"))
+        .await
+        .unwrap()
+        .queued()
+        .unwrap();
+    env.runtime
+        .set_model_effort(thread, &model, Some(Effort::Low))
+        .await
+        .unwrap();
+
+    release.notify_one();
+    let (_, outcome) = finish(first).await;
+
+    assert_eq!(outcome.turn.model.provider_id, "anthropic");
+    assert_eq!(outcome.turn.model.model_id, "claude-opus-5-5");
+    assert_eq!(outcome.turn.model.effort, Some(Effort::Low));
+    let requests = server.requests();
+    assert_eq!(requests[0].json()["output_config"]["effort"], "high");
+    assert_eq!(requests[1].json()["output_config"]["effort"], "low");
 }
 
 #[tokio::test(flavor = "multi_thread")]

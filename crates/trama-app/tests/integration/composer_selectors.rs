@@ -417,6 +417,14 @@ fn the_effort_menu_lists_the_levels_of_the_model_and_the_choice_runs_the_next_tu
         shows(cx, "model-selector-claude-haiku-4-5".to_owned())
             && !shows(cx, "effort-selector".to_owned())
     });
+    // Choosing Opus again brings back the level from before Haiku.
+    open_native_picker(&view, cx);
+    click(cx, "model-anthropic/claude-opus-5-5");
+    until(cx, |cx| {
+        shows(cx, "model-selector-claude-opus-5-5".to_owned())
+            && shows(cx, "effort-selector".to_owned())
+    });
+    assert!(shows(cx, "effort-selector-Max".to_owned()));
 }
 
 /// The Claude Agent's steps up to the end of one turn, with its mode, thinking level and other
@@ -688,27 +696,70 @@ fn an_effort_chosen_on_the_default_keeps_the_thread_on_it_for_the_model_it_resol
 }
 
 #[gpui::test]
-fn the_default_row_heads_the_first_native_source_when_the_default_is_not_listed(
+fn the_default_row_heads_the_first_native_source_for_an_absent_source_or_an_agent(
     cx: &mut gpui::TestAppContext,
 ) {
-    let env = Env::new();
+    let agent = agent_with_options();
+    let env = Env::with_agent(&agent);
     two_models(&env);
     env.server.reply(answer("Done."));
-    let (_, cx) = opened(&env, cx);
+    let (view, cx) = opened(&env, cx);
+    for default in ["openai/gpt-5.5", "claude-agent/default"] {
+        std::fs::write(env.settings_file(), json!({"model": default}).to_string()).unwrap();
+
+        cx.simulate_keystrokes("cmd-alt-/");
+        click(cx, "model-source-anthropic");
+        until(cx, |cx| {
+            shows(cx, format!("model-default-detail-{default}"))
+        });
+        let row = bounds(cx, format!("model-default-detail-{default}"));
+        let opus = bounds(cx, "model-anthropic/claude-opus-5-5".to_owned());
+        assert!(row.origin.y < opus.origin.y);
+        assert!(shows(
+            cx,
+            "model-anthropic/claude-opus-5-5-check".to_owned()
+        ));
+        assert!(shows(cx, "model-anthropic/claude-haiku-4-5".to_owned()));
+        cx.simulate_keystrokes("escape");
+        until(cx, |cx| !model_menu_open(&view, cx));
+    }
+}
+
+#[gpui::test]
+fn the_default_row_heads_the_first_native_source_when_only_its_provider_is_listed(
+    cx: &mut gpui::TestAppContext,
+) {
+    let env = Env::with(|options| options.with_local_model_servers(true));
+    ollama(&env);
+    env.server.reply(answer("Done."));
+    let (view, cx) = opened(&env, cx);
+    let default = "ollama/not-listed";
     std::fs::write(
         env.settings_file(),
-        json!({"model": "openai/gpt-5.5"}).to_string(),
+        json!({
+            "model": default,
+            "local_models": {
+                "ollama_port": port(&env),
+                "lm_studio_port": closed_port(),
+                "probe_timeout_ms": 60_000,
+            }
+        })
+        .to_string(),
     )
     .unwrap();
-
     cx.simulate_keystrokes("cmd-alt-/");
+    until(cx, |cx| {
+        shows(cx, "model-source-ollama".to_owned())
+            && view.read_with(cx, |view, cx| {
+                view.store()
+                    .read(cx)
+                    .default_model()
+                    .is_some_and(|spec| spec.to_string() == default)
+            })
+    });
     click(cx, "model-source-anthropic");
     until(cx, |cx| {
-        shows(cx, "model-default-detail-openai/gpt-5.5".to_owned())
+        shows(cx, "model-anthropic/claude-opus-5-5".to_owned())
     });
-    assert!(shows(
-        cx,
-        "model-anthropic/claude-opus-5-5-check".to_owned()
-    ));
-    assert!(shows(cx, "model-anthropic/claude-haiku-4-5".to_owned()));
+    assert!(shows(cx, format!("model-default-detail-{default}")));
 }

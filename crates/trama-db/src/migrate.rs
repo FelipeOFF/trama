@@ -4,7 +4,7 @@
 //! deixa uma linha em `schema_migrations`. Cada migration roda na sua própria transação
 //! `BEGIN IMMEDIATE`, que confere a versão de novo antes de aplicar.
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use trama_core::Clock;
 
 use crate::DbError;
@@ -428,7 +428,7 @@ fn apply_one(
         });
     }
     if current >= migration.version {
-        return Ok(());
+        return reopen_model_efforts(tx, current, migration);
     }
     if migration.version != 66 || !has_turn_version_moments(&tx)? {
         tx.execute_batch(migration.sql)?;
@@ -445,6 +445,19 @@ fn apply_one(
     )?;
     tx.pragma_update(None, "user_version", migration.version)?;
     tx.commit()?;
+    Ok(())
+}
+
+// Builds de desenvolvimento da 0073 guardavam um nível para Default, sem id de modelo.
+fn reopen_model_efforts(
+    tx: Transaction<'_>,
+    current: u32,
+    migration: &Migration,
+) -> Result<(), DbError> {
+    if current == 73 && migration.version == 73 {
+        tx.execute_batch(migration.sql)?;
+        tx.commit()?;
+    }
     Ok(())
 }
 

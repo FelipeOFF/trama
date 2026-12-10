@@ -12,8 +12,8 @@ use trama_core::{
     QueuedMessage, ThreadId, Turn, TurnId, WorkspaceId, WorkspaceKind,
 };
 use trama_db::{
-    Db, DbError, Edited, ModelChoice, NativePrompt, NativeResume, Opened, PendingDelivery,
-    QueuePriority, SendNow, SendNowRequest, Submitted, WorkspaceAvailability,
+    Db, DbError, Edited, ModelChoice, ModelPreferences, NativePrompt, NativeResume, Opened,
+    PendingDelivery, QueuePriority, SendNow, SendNowRequest, Submitted, WorkspaceAvailability,
 };
 
 use crate::TurnCancellation;
@@ -562,7 +562,10 @@ impl Runtime {
         let checked = Box::pin(self.preflight(checkout, &place.0, &attached.environments)).await?;
         // A thread born without a model asked stays on the default model (L189).
         let on_default = requested.is_none();
-        let (model, prepared) = self.prepare(place.clone(), None, requested).await?;
+        let effort = requested.as_ref().and_then(|spec| spec.effort);
+        let (model, prepared) = self
+            .prepare_with_preferences(place.clone(), &ModelPreferences::default(), None, requested)
+            .await?;
         let thread = ThreadId::new();
         let events = mpsc::unbounded_channel();
         notify(&events.0, &checked);
@@ -574,6 +577,11 @@ impl Runtime {
             .incoming(target, &place, provider, attached, &events.0, &hook_model)
             .await?;
         let content = expanded.content;
+        let choice = if on_default {
+            model.into()
+        } else {
+            asked_model(model, &prepared, effort)
+        };
         let workspace_root = place.1.clone();
         let instance = Arc::clone(&self.inner);
         let turn = self
@@ -588,8 +596,14 @@ impl Runtime {
                     thread: thread.id,
                     workspace: thread.workspace_id,
                 });
-                let submitted =
-                    db.submit_prompt(thread.id, content, model, thread.mutation_version)?;
+                let submitted = db.submit_prompt_with_drafts(
+                    thread.id,
+                    content,
+                    choice,
+                    thread.mutation_version,
+                    None,
+                    None,
+                )?;
                 let turn = submitted.turn();
                 if let Some((turn, _)) = &turn {
                     environments::record(db, turn.id, &cited, &checked.divergences)?;
@@ -880,7 +894,7 @@ impl Runtime {
 
     /// Prepares the model of a prompt to the thread, as [`Runtime::prepare`]: a thread on the
     /// default model (L187) leaves the model of its last turn out of the choice and runs on the
-    /// default with the effort it chose there (L190). A prompt that asks for a model takes the
+    /// default with the effort remembered for the resolved model (L190). A prompt that asks for a model takes the
     /// thread off the default only in the write that accepts the prompt (L189): the choice says so.
     async fn prepare_on_thread(
         &self,
@@ -889,33 +903,46 @@ impl Runtime {
         thread_model: Option<ModelRef>,
         requested: Option<ModelSpec>,
     ) -> Result<(ModelChoice, Prepared), RuntimeError> {
-        let default = self
+        let preferences = self
             .inner
             .db
-            .run(move |db| db.model_default(thread))
+            .run(move |db| db.model_preferences(thread))
             .await?;
-        let Some(default) = default else {
-            let (model, prepared) = self.prepare(place, thread_model, requested).await?;
-            return Ok((model.into(), prepared));
+        let asked = requested.is_some();
+        let effort = requested.as_ref().and_then(|spec| spec.effort);
+        let (model, prepared) = self
+            .prepare_with_preferences(place, &preferences, thread_model, requested)
+            .await?;
+        let choice = if asked {
+            asked_model(model, &prepared, effort)
+        } else {
+            model.into()
         };
-        if requested.is_none() {
-            let (model, prepared) = self.prepare_default(place, default.effort).await?;
-            return Ok((model.into(), prepared));
-        }
-        let (model, prepared) = self.prepare(place, None, requested).await?;
-        Ok((ModelChoice::asked(model), prepared))
+        Ok((choice, prepared))
     }
 
-    /// Prepares the default model (L187) with the thinking effort the thread chose on it (L190):
-    /// the level holds only on a model that takes it; on another, the default's own effort does.
-    async fn prepare_default(
+    /// Resolves the model first (H17, L189), then the effort for that model (L190).
+    async fn prepare_with_preferences(
         &self,
         (checkout_root, workspace_root): (PathBuf, Option<PathBuf>),
-        effort: Option<trama_core::Effort>,
+        preferences: &ModelPreferences,
+        mut thread_model: Option<ModelRef>,
+        requested: Option<ModelSpec>,
     ) -> Result<(ModelRef, Prepared), RuntimeError> {
         let settings = self.inner.live_settings(workspace_root.as_deref())?;
-        let chosen = model::choose(&self.inner.providers, &settings, None, None).await?;
-        self.prepare_chosen(&checkout_root, &settings, chosen, effort)
+        if preferences.follows {
+            thread_model = None;
+        }
+        let explicit_effort = requested.as_ref().is_some_and(|spec| spec.effort.is_some());
+        let chosen =
+            model::choose(&self.inner.providers, &settings, thread_model, requested).await?;
+        let preference = if explicit_effort {
+            model::EffortPreference::default()
+        } else {
+            let configured = settings.get(model::MODEL_SETTING).ok().flatten();
+            model::EffortPreference::for_model(preferences, &chosen.spec, configured.as_ref())
+        };
+        self.prepare_chosen(&checkout_root, &settings, chosen, preference)
             .await
     }
 
@@ -931,18 +958,23 @@ impl Runtime {
         let settings = self.inner.live_settings(workspace_root.as_deref())?;
         let chosen =
             model::choose(&self.inner.providers, &settings, thread_model, requested).await?;
-        self.prepare_chosen(&checkout_root, &settings, chosen, None)
-            .await
+        self.prepare_chosen(
+            &checkout_root,
+            &settings,
+            chosen,
+            model::EffortPreference::default(),
+        )
+        .await
     }
 
     /// Prepares the chosen model: the external agent that offers it, or the provider's model,
-    /// with `effort` in place of the chosen one when the model takes that level.
+    /// with the remembered effort when the provider's model takes that level.
     async fn prepare_chosen(
         &self,
         checkout_root: &Path,
         settings: &settings::Settings,
         mut chosen: model::ChosenModel,
-        effort: Option<trama_core::Effort>,
+        preference: model::EffortPreference,
     ) -> Result<(ModelRef, Prepared), RuntimeError> {
         let agent = self
             .inner
@@ -960,11 +992,9 @@ impl Runtime {
                 chosen.listed.clone(),
             )
             .await?;
-            if let (Some(effort), Ok(model)) = (effort, &mut ready)
-                && model.model.efforts.contains(&effort)
-            {
-                model.effort = Some(effort);
-                chosen.spec.effort = Some(effort);
+            if let Ok(model) = &mut ready {
+                model.effort = preference.resolve(chosen.spec.effort, &model.model.efforts);
+                chosen.spec.effort = model.effort;
             }
             Prepared::Provider(Box::new(ready), turn_settings)
         };
@@ -1456,11 +1486,10 @@ impl Runtime {
                 &hook_model,
             )
             .await?;
-        let leaves_default = model.leaves_default;
         let request = Arc::new(SendNowRequest {
             turn: TurnId::new(),
             owner: self.inner.owner,
-            model: model.model,
+            model: model.model.clone(),
             content: with_notices(expanded.content, switch.notices),
             environments: Some(environments::prompt_environments(
                 &cited,
@@ -1471,12 +1500,7 @@ impl Runtime {
         let request_id = request.turn;
         let delivers_drafts = delivery.is_some();
         let sent = self
-            .await_send_now(
-                thread,
-                request,
-                found.place.1.clone(),
-                (delivery, leaves_default),
-            )
+            .await_send_now(thread, request, found.place.1.clone(), (delivery, model))
             .await?;
         let turn = match sent {
             SendNow::Started(turn) => *turn,
@@ -1507,13 +1531,14 @@ impl Runtime {
         thread: ThreadId,
         request: Arc<SendNowRequest>,
         root: Option<PathBuf>,
-        (delivery, leaves_default): (Option<PendingDelivery>, bool),
+        (delivery, choice): (Option<PendingDelivery>, ModelChoice),
     ) -> Result<SendNow, RuntimeError> {
         loop {
             let request = Arc::clone(&request);
             let inner = Arc::clone(&self.inner);
             let root = root.clone();
             let delivery = delivery.clone();
+            let choice = choice.clone();
             let ready = self
                 .inner
                 .db
@@ -1527,7 +1552,7 @@ impl Runtime {
                         &request,
                         version,
                         limits,
-                        (delivery.as_ref(), leaves_default),
+                        (delivery.as_ref(), Some(&choice)),
                     ) {
                         Err(error @ DbError::TurnClosed { .. }) if delivery.is_some() => {
                             Ok(Err(after_submission(error.into(), true)))
@@ -1879,7 +1904,7 @@ impl Runtime {
         turn: &mut Turn,
         place: (PathBuf, Option<PathBuf>),
     ) -> Result<Prepared, RuntimeError> {
-        if let Some(prepared) = self.prepare_queued_default(turn).await? {
+        if let Some(prepared) = self.prepare_queued_model(turn).await? {
             return Ok(prepared);
         }
         let _lease = Lease::hold(&self.inner, turn.id, CancellationToken::new()).await?;
@@ -1896,30 +1921,37 @@ impl Runtime {
         self.prepare_adopted(turn, (checkout.root, root)).await
     }
 
-    /// A fila reserva o sucessor com o modelo anterior. Em Default, resolve o modelo na hora
-    /// de executá-lo, com o esforço da thread no padrão (L190), e grava a escolha enquanto o
-    /// turno ainda está pendente (L187).
-    pub(crate) async fn prepare_queued_default(
+    /// A fila reserva o sucessor com o modelo anterior. Resolve Default e atualiza a escolha se
+    /// a thread mudou o esforço desse modelo (L190), enquanto o turno ainda está pendente.
+    pub(crate) async fn prepare_queued_model(
         &self,
         turn: &mut Turn,
     ) -> Result<Option<Prepared>, RuntimeError> {
         let (thread, id, owner) = (turn.thread_id, turn.id, self.inner.owner);
-        let place = self
+        let inherited = turn.model.clone();
+        let queued = self
             .inner
             .db
             .run(move |db| {
-                let Some(default) = db.model_default(thread)? else {
+                let preferences = db.model_preferences(thread)?;
+                let changed = preferences
+                    .for_model(&inherited.provider_id, &inherited.model_id)
+                    .is_some_and(|saved| saved.effort != inherited.effort);
+                if !preferences.follows && !changed {
                     return Ok(None);
-                };
+                }
                 let (checkout, root, _) = place_of(db, thread)?;
-                Ok(Some(((checkout.root, root), default.effort)))
+                Ok(Some(((checkout.root, root), preferences, inherited)))
             })
             .await?;
-        let Some((place, effort)) = place else {
+        let Some((place, preferences, inherited)) = queued else {
             return Ok(None);
         };
         let _lease = Lease::hold(&self.inner, id, CancellationToken::new()).await?;
-        let (model, prepared) = match self.prepare_default(place, effort).await {
+        let (model, prepared) = match self
+            .prepare_with_preferences(place, &preferences, Some(inherited), None)
+            .await
+        {
             Ok(prepared) => prepared,
             Err(error) => {
                 let category = if error.is_usage() {
@@ -1945,6 +1977,19 @@ impl Runtime {
             turn.model = model;
         }
         Ok(Some(prepared))
+    }
+}
+
+const fn asked_model(
+    model: ModelRef,
+    prepared: &Prepared,
+    effort: Option<trama_core::Effort>,
+) -> ModelChoice {
+    let choice = ModelChoice::asked(model);
+    if matches!(prepared, Prepared::Provider(..)) {
+        choice.with_requested_effort(effort)
+    } else {
+        choice
     }
 }
 

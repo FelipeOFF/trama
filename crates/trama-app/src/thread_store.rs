@@ -681,22 +681,6 @@ impl ThreadStore {
         cx.notify();
     }
 
-    /// Chooses the thinking effort of the next turn (#183), on the model of the next turn; `None`
-    /// is the model's default. On the default model the level is kept apart and the thread stays
-    /// on the default (L190).
-    pub fn choose_effort(&mut self, effort: Option<trama_core::Effort>, cx: &mut Context<Self>) {
-        if self.uses_default_model() {
-            self.choose_default_effort(effort, cx);
-            return;
-        }
-        let Some(mut spec) = self.next_model().cloned() else {
-            return;
-        };
-        spec.effort = effort;
-        self.chosen_model = Some(spec);
-        cx.notify();
-    }
-
     /// The levels of thinking effort of the model of the next turn, once read.
     pub fn model_efforts(&self) -> Option<&ModelEfforts> {
         let spec = self.next_model()?;
@@ -1744,9 +1728,13 @@ impl ThreadStore {
             Prompt::new(self.content(&edit.text)),
             self.chosen_model.clone(),
         );
-        let sent = self
-            .host
-            .spawn(async move { runtime.edit_message(thread, edit.message, prompt).await });
+        let pending = self.default_model.pending.clone();
+        let sent = self.host.spawn(async move {
+            if let Some(mut pending) = pending {
+                pending.changed().await.ok();
+            }
+            runtime.edit_message(thread, edit.message, prompt).await
+        });
         cx.spawn(async move |this, cx| {
             let sent = sent.await;
             this.update(cx, |this, cx| {
@@ -2315,7 +2303,17 @@ impl ThreadStore {
             let model = &record.turn.model;
             let mut spec = ModelSpec::new(&model.provider_id, &model.model_id);
             spec.effort = model.effort;
-            if self.chosen_model.as_ref() == Some(&spec) {
+            let new_turn = self
+                .recorded
+                .last()
+                .is_none_or(|old| old.turn.id != record.turn.id);
+            if new_turn
+                && self.chosen_model.as_ref().is_some_and(|chosen| {
+                    chosen.provider == spec.provider
+                        && chosen.model == spec.model
+                        && (chosen.effort.is_none() || chosen.effort == spec.effort)
+                })
+            {
                 self.chosen_model = None;
             }
             self.thread_model = Some(spec);

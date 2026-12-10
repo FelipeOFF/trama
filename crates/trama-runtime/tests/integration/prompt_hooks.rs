@@ -390,7 +390,7 @@ async fn on_default(scene: &Scene, thread: ThreadId) -> bool {
         .thread_default_model(thread)
         .await
         .unwrap()
-        .follows
+        .follows()
 }
 
 /// A prompt that asks for Opus.

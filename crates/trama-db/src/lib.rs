@@ -106,7 +106,7 @@ pub use leases::{INTERRUPTED, UNCLAIMED_LEASE};
 pub use members::{Member, MemberRefusal, MemberWarning};
 pub use merge::{MergeAvailability, MergeUnavailable, MergeWarning, Merged};
 pub use migrate::{MIGRATIONS, Migration, SCHEMA_VERSION};
-pub use model_defaults::{ModelChoice, ModelDefault};
+pub use model_defaults::{ModelChoice, ModelPreferences};
 pub use mounts::{MountAvailability, MountUnavailable};
 pub use native_subagents::{NativePrompt, NativeResume, NativeTask};
 pub use open_turns::{CheckoutThread, LiveTurn};

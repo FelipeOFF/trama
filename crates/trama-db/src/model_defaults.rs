@@ -1,8 +1,8 @@
 //! The threads on the default model (L187, L189): the ones the person put there with the "Default"
-//! row of the model selector, and the ones born without a model asked. Each keeps the thinking
-//! effort it chose on the default (L190).
+//! row of the model selector, and the ones born without a model asked. Thinking effort is kept
+//! per thread and model, independently of whether the thread follows the default (L190).
 
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{Transaction, params};
 use trama_core::{Effort, LeaseOwnerId, ModelRef, MutationVersion, ThreadId, TurnId};
 
 use crate::stored::parse;
@@ -15,8 +15,9 @@ use crate::{Db, DbError};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelChoice {
     pub model: ModelRef,
-    /// Whether the write takes the thread off the default model.
-    pub leaves_default: bool,
+    leaves_default: bool,
+    remember_effort: bool,
+    requested_effort: Option<Effort>,
 }
 
 impl ModelChoice {
@@ -25,14 +26,32 @@ impl ModelChoice {
         Self {
             model,
             leaves_default: true,
+            remember_effort: false,
+            requested_effort: None,
         }
     }
 
-    /// Takes the thread off the default model, when the choice asks it, in the write's
-    /// transaction.
+    /// Keeps an explicit level or initializes an unremembered model to its default.
+    #[must_use]
+    pub const fn with_requested_effort(mut self, effort: Option<Effort>) -> Self {
+        self.remember_effort = true;
+        self.requested_effort = effort;
+        self
+    }
+
+    /// Applies the accepted choice in the same transaction as the prompt.
     pub(crate) fn apply(&self, tx: &Transaction<'_>, thread: ThreadId) -> Result<(), DbError> {
         if self.leaves_default {
             leave_default(tx, thread)?;
+        }
+        if self.remember_effort {
+            remember_effort(
+                tx,
+                thread,
+                &self.model,
+                self.requested_effort,
+                self.requested_effort.is_none(),
+            )?;
         }
         Ok(())
     }
@@ -44,6 +63,8 @@ impl From<ModelRef> for ModelChoice {
         Self {
             model,
             leaves_default: false,
+            remember_effort: false,
+            requested_effort: None,
         }
     }
 }
@@ -54,14 +75,23 @@ impl From<&ModelRef> for ModelChoice {
     }
 }
 
-/// How a thread runs on the default model (L187, L190).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct ModelDefault {
-    /// The thinking effort the thread chose on the default; `None` is the model's default.
-    pub effort: Option<Effort>,
+/// The thread's model selection mode and its remembered levels (L189, L190).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModelPreferences {
+    pub follows: bool,
+    pub efforts: Vec<ModelRef>,
 }
 
-/// Puts the thread on the default model in the transaction, keeping the effort it chose there.
+impl ModelPreferences {
+    /// The entry for this model. An entry with no level resets an older turn's effort.
+    pub fn for_model(&self, provider: &str, model: &str) -> Option<&ModelRef> {
+        self.efforts
+            .iter()
+            .find(|entry| entry.provider_id == provider && entry.model_id == model)
+    }
+}
+
+/// Puts the thread on the default model in the transaction.
 pub fn follow_default(tx: &Transaction<'_>, thread: ThreadId) -> Result<(), DbError> {
     tx.execute(
         "INSERT INTO thread_model_defaults (thread_id) VALUES (?1)
@@ -76,6 +106,37 @@ pub fn leave_default(tx: &Transaction<'_>, thread: ThreadId) -> Result<(), DbErr
     tx.execute(
         "DELETE FROM thread_model_defaults WHERE thread_id = ?1",
         params![thread.as_bytes()],
+    )?;
+    Ok(())
+}
+
+fn follows_default(tx: &Transaction<'_>, thread: ThreadId) -> Result<bool, DbError> {
+    Ok(tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM thread_model_defaults WHERE thread_id = ?1)",
+        params![thread.as_bytes()],
+        |row| row.get(0),
+    )?)
+}
+
+fn remember_effort(
+    tx: &Transaction<'_>,
+    thread: ThreadId,
+    model: &ModelRef,
+    effort: Option<Effort>,
+    initialize_only: bool,
+) -> Result<(), DbError> {
+    tx.execute(
+        "INSERT INTO thread_model_efforts (thread_id, provider_id, model_id, effort)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (thread_id, provider_id, model_id) DO UPDATE SET effort = excluded.effort
+         WHERE NOT ?5",
+        params![
+            thread.as_bytes(),
+            model.provider_id,
+            model.model_id,
+            effort.map(Effort::as_str),
+            initialize_only,
+        ],
     )?;
     Ok(())
 }
@@ -117,37 +178,33 @@ impl Db {
     pub fn model_follows_default(&self, thread: ThreadId) -> Result<bool, DbError> {
         self.read(|tx| {
             load_thread(tx, thread)?;
-            Ok(tx.query_row(
-                "SELECT EXISTS (SELECT 1 FROM thread_model_defaults WHERE thread_id = ?1)",
-                params![thread.as_bytes()],
-                |row| row.get(0),
-            )?)
+            follows_default(tx, thread)
         })
     }
 
-    /// How the thread runs on the default model, or `None` when it is not on it.
-    pub fn model_default(&self, thread: ThreadId) -> Result<Option<ModelDefault>, DbError> {
+    /// Reads the selection mode and the remembered levels in one snapshot.
+    pub fn model_preferences(&self, thread: ThreadId) -> Result<ModelPreferences, DbError> {
         self.read(|tx| {
             load_thread(tx, thread)?;
-            let effort: Option<Option<String>> = tx
-                .query_row(
-                    "SELECT efforts.effort FROM thread_model_defaults defaults
-                     LEFT JOIN thread_model_default_efforts efforts USING (thread_id)
-                     WHERE defaults.thread_id = ?1",
-                    params![thread.as_bytes()],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            effort
-                .map(|effort| {
-                    Ok(ModelDefault {
-                        effort: effort
-                            .as_deref()
-                            .map(|effort| parse("thread_model_defaults.effort", effort))
-                            .transpose()?,
-                    })
-                })
-                .transpose()
+            let follows = follows_default(tx, thread)?;
+            let mut statement = tx.prepare(
+                "SELECT provider_id, model_id, effort
+                   FROM thread_model_efforts WHERE thread_id = ?1",
+            )?;
+            let mut rows = statement.query(params![thread.as_bytes()])?;
+            let mut efforts = Vec::new();
+            while let Some(row) = rows.next()? {
+                let effort: Option<String> = row.get(2)?;
+                efforts.push(ModelRef {
+                    provider_id: row.get(0)?,
+                    model_id: row.get(1)?,
+                    effort: effort
+                        .as_deref()
+                        .map(|level| parse("thread_model_efforts.effort", level))
+                        .transpose()?,
+                });
+            }
+            Ok(ModelPreferences { follows, efforts })
         })
     }
 
@@ -167,29 +224,11 @@ impl Db {
         })
     }
 
-    /// Keeps the thinking effort of the thread on the default model (L190), putting the thread on
-    /// the default if it is not: the choice of a level does not take it off. `None` is the
-    /// default effort of the model the default resolves to.
-    pub fn set_default_model_effort(
-        &mut self,
-        thread: ThreadId,
-        effort: Option<Effort>,
-    ) -> Result<(), DbError> {
+    /// Remembers the model's level without changing which model the thread uses.
+    pub fn set_model_effort(&mut self, thread: ThreadId, model: &ModelRef) -> Result<(), DbError> {
         self.write(|tx, _| {
             load_thread(tx, thread)?;
-            follow_default(tx, thread)?;
-            match effort {
-                Some(effort) => tx.execute(
-                    "INSERT INTO thread_model_default_efforts (thread_id, effort) VALUES (?1, ?2)
-                     ON CONFLICT (thread_id) DO UPDATE SET effort = excluded.effort",
-                    params![thread.as_bytes(), effort.as_str()],
-                )?,
-                None => tx.execute(
-                    "DELETE FROM thread_model_default_efforts WHERE thread_id = ?1",
-                    params![thread.as_bytes()],
-                )?,
-            };
-            Ok(())
+            remember_effort(tx, thread, model, model.effort, false)
         })
     }
 }

@@ -1,4 +1,4 @@
-//! O modelo do turno (H17): qual modelo responde e o que o catálogo do provider diz dele.
+//! O modelo do turno (H17) e o esforço que a thread guarda por modelo (L190).
 
 use std::fmt;
 use std::str::FromStr;
@@ -48,6 +48,52 @@ impl ModelSpec {
             model_id: self.model.clone(),
             effort: self.effort,
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+enum SavedEffort {
+    #[default]
+    Unrecorded,
+    Default,
+    Level(Effort),
+}
+
+/// O esforço guardado e o da setting quando ela nomeia o mesmo modelo.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EffortPreference {
+    remembered: SavedEffort,
+    configured: Option<Effort>,
+}
+
+impl EffortPreference {
+    pub fn for_model(
+        preferences: &trama_db::ModelPreferences,
+        spec: &ModelSpec,
+        configured: Option<&ModelSpec>,
+    ) -> Self {
+        Self {
+            remembered: preferences.for_model(&spec.provider, &spec.model).map_or(
+                SavedEffort::Unrecorded,
+                |model| {
+                    model
+                        .effort
+                        .map_or(SavedEffort::Default, SavedEffort::Level)
+                },
+            ),
+            configured: configured
+                .filter(|model| model.provider == spec.provider && model.model == spec.model)
+                .and_then(|model| model.effort),
+        }
+    }
+
+    pub fn resolve(self, inherited: Option<Effort>, levels: &[Effort]) -> Option<Effort> {
+        let effort = match self.remembered {
+            SavedEffort::Unrecorded => inherited,
+            SavedEffort::Default => None,
+            SavedEffort::Level(level) => Some(level).filter(|level| levels.contains(level)),
+        };
+        effort.or(self.configured)
     }
 }
 

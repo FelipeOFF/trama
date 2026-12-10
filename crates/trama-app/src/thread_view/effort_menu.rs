@@ -4,7 +4,7 @@
 //! A model without levels hides the chip.
 //!
 //! ⌘⌥' opens the menu and ⌃' cycles the levels, as the reference's `CycleThinkingEffort`. The
-//! choice holds for the next turn, as the model's does.
+//! choice is remembered for this model in the thread (L190).
 
 use gpui::{AnyElement, Stateful, anchored, deferred};
 use trama_core::Effort;
@@ -85,11 +85,7 @@ impl ThreadView {
             self.cycle_agent_effort(cx);
             return;
         };
-        let current = self
-            .store
-            .read(cx)
-            .next_model()
-            .and_then(|spec| spec.effort);
+        let current = self.store.read(cx).next_effort();
         let all: Vec<_> = choices(&levels).collect();
         let at = all
             .iter()
@@ -133,8 +129,7 @@ impl ThreadView {
         }
         let store = self.store.read(cx);
         let effort = store
-            .next_model()
-            .and_then(|spec| spec.effort)
+            .next_effort()
             .or_else(|| store.model_efforts().and_then(|efforts| efforts.default));
         let label = effort.map_or_else(|| DEFAULT_EFFORT.to_owned(), effort_label);
         let selector = format!("effort-selector-{label}");
@@ -214,11 +209,7 @@ impl ThreadView {
 
     fn render_effort_menu(&self, cx: &Context<Self>) -> impl IntoElement {
         let levels = self.effort_levels(cx).unwrap_or_default();
-        let current = self
-            .store
-            .read(cx)
-            .next_model()
-            .and_then(|spec| spec.effort);
+        let current = self.store.read(cx).next_effort();
         footer_menu("thinking-effort-menu", THINKING_EFFORT)
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.bar.effort = false;

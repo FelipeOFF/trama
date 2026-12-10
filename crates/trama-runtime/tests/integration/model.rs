@@ -441,8 +441,8 @@ async fn a_thread_on_the_default_model_follows_the_model_setting_until_it_asks_f
     .await;
     let kept = next_turn(&env, thread, Prompt::text("Continua")).await;
 
-    assert!(!before.follows);
-    assert!(after.follows);
+    assert!(!before.follows());
+    assert!(after.follows());
     assert_eq!(chosen.source, ModelSource::Settings);
     assert_eq!(
         after.model.map(|spec| spec.to_string()).as_deref(),
@@ -466,7 +466,7 @@ async fn a_thread_on_the_default_model_follows_the_model_setting_until_it_asks_f
             .thread_default_model(thread)
             .await
             .unwrap()
-            .follows
+            .follows()
     );
     let sent: Vec<_> = server
         .requests()
@@ -491,7 +491,7 @@ async fn follows(env: &Env, thread: trama_core::ThreadId) -> bool {
         .thread_default_model(thread)
         .await
         .unwrap()
-        .follows
+        .follows()
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -581,7 +581,7 @@ async fn an_effort_chosen_on_the_default_holds_for_the_model_the_default_resolve
         |request| is_title_request(request) || is_turn_summary_request(request),
         hello(),
     );
-    for _ in 0..4 {
+    for _ in 0..5 {
         server.reply(hello());
     }
     let settings = env.runtime.instance().settings();
@@ -589,7 +589,11 @@ async fn an_effort_chosen_on_the_default_holds_for_the_model_the_default_resolve
     let thread = finish(env.start("Oi").await).await.1.turn.thread_id;
 
     env.runtime
-        .set_default_model_effort(thread, Some(Effort::Max))
+        .set_model_effort(
+            thread,
+            &ModelSpec::new("anthropic", "claude-opus-5-5"),
+            Some(Effort::Max),
+        )
         .await
         .unwrap();
     let shown = env.runtime.thread_default_model(thread).await.unwrap();
@@ -597,13 +601,19 @@ async fn an_effort_chosen_on_the_default_holds_for_the_model_the_default_resolve
     write_settings(&settings, &json!({ "model": "anthropic/claude-haiku-4-5" }));
     let without_level = env.runtime.thread_default_model(thread).await.unwrap();
     let on_haiku = next_turn(&env, thread, Prompt::text("Sem o nível")).await;
-    write_settings(&settings, &json!({ "model": "anthropic/claude-sonnet-5" }));
-    let on_sonnet = next_turn(&env, thread, Prompt::text("Com o nível")).await;
+    write_settings(
+        &settings,
+        &json!({ "model": "anthropic/claude-sonnet-5[effort=low]" }),
+    );
+    let on_sonnet = next_turn(&env, thread, Prompt::text("No padrão do Sonnet")).await;
 
-    assert!(shown.follows);
+    write_settings(&settings, &json!({ "model": "anthropic/claude-opus-5-5" }));
+    let back_on_opus = next_turn(&env, thread, Prompt::text("Volta ao Opus")).await;
+
+    assert!(shown.follows());
     assert_eq!(
-        shown.model.map(|spec| spec.to_string()).as_deref(),
-        Some("anthropic/claude-opus-5-5[effort=max]")
+        shown.effort_for(shown.model.as_ref().unwrap(), &[Effort::Max]),
+        Some(Effort::Max)
     );
     assert_eq!(
         without_level.model.map(|spec| spec.to_string()).as_deref(),
@@ -611,7 +621,8 @@ async fn an_effort_chosen_on_the_default_holds_for_the_model_the_default_resolve
     );
     assert_eq!(on_opus.effort, Some(Effort::Max));
     assert_eq!(on_haiku.effort, None);
-    assert_eq!(on_sonnet.effort, Some(Effort::Max));
+    assert_eq!(on_sonnet.effort, Some(Effort::Low));
+    assert_eq!(back_on_opus.effort, Some(Effort::Max));
     assert!(follows(&env, thread).await);
     let requests = server.requests();
     let sent: Vec<_> = requests[1..]
@@ -634,8 +645,90 @@ async fn an_effort_chosen_on_the_default_holds_for_the_model_the_default_resolve
             ("claude-haiku-4-5".to_owned(), None),
             (
                 "claude-sonnet-5".to_owned(),
+                Some(json!({ "effort": "low" }))
+            ),
+            (
+                "claude-opus-5-5".to_owned(),
                 Some(json!({ "effort": "max" }))
             ),
         ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_asked_for_without_an_effort_uses_its_saved_level_then_its_setting() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    server.always(
+        "GET",
+        "/v1/models",
+        listing(vec![
+            listed_thinking("claude-opus-5-5", 32_000, &["low", "medium", "high"]),
+            listed_thinking("claude-sonnet-5", 32_000, &["low", "medium", "high"]),
+        ]),
+    );
+    server.side(
+        |request| is_title_request(request) || is_turn_summary_request(request),
+        hello(),
+    );
+    for _ in 0..6 {
+        server.reply(hello());
+    }
+    let settings = env.runtime.instance().settings();
+    write_settings(
+        &settings,
+        &json!({ "model": "anthropic/claude-opus-5-5[effort=low]" }),
+    );
+    let handle = start_with(&env, "anthropic/claude-opus-5-5").await.unwrap();
+    let thread = handle.thread();
+    let initially = finish(handle).await.1.turn.model;
+    write_settings(
+        &settings,
+        &json!({ "model": "anthropic/claude-opus-5-5[effort=medium]" }),
+    );
+    let changed = next_turn(&env, thread, Prompt::text("Nova configuração")).await;
+    let asked = next_turn(
+        &env,
+        thread,
+        Prompt::text("Opus com esforço alto")
+            .with_model("anthropic/claude-opus-5-5[effort=high]".parse().unwrap()),
+    )
+    .await;
+    let sonnet = next_turn(
+        &env,
+        thread,
+        Prompt::text("No Sonnet").with_model(ModelSpec::new("anthropic", "claude-sonnet-5")),
+    )
+    .await;
+    let opus = ModelSpec::new("anthropic", "claude-opus-5-5");
+    let returned = next_turn(
+        &env,
+        thread,
+        Prompt::text("De volta ao Opus").with_model(opus.clone()),
+    )
+    .await;
+    env.runtime
+        .set_model_effort(thread, &opus, None)
+        .await
+        .unwrap();
+    let reset = next_turn(&env, thread, Prompt::text("Esforço do padrão")).await;
+
+    assert_eq!(initially.effort, Some(Effort::Low));
+    assert_eq!(changed.effort, Some(Effort::Medium));
+    assert_eq!(asked.effort, Some(Effort::High));
+    assert_eq!(sonnet.effort, None);
+    assert_eq!(returned.effort, Some(Effort::High));
+    assert_eq!(reset.effort, Some(Effort::Medium));
+    let efforts: Vec<_> = server
+        .requests()
+        .iter()
+        .map(|request| request.json()["output_config"]["effort"].clone())
+        .collect();
+    assert_eq!(
+        efforts,
+        json!(["low", "medium", "high", null, "high", "medium"])
+            .as_array()
+            .unwrap()
+            .as_slice()
     );
 }

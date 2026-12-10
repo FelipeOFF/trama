@@ -126,7 +126,7 @@ async fn turns(
         let Some(mut next) = queued_turn(&inner, &outcome.turn).await? else {
             return Ok(outcome);
         };
-        prepared = match runtime.prepare_queued_default(&mut next.turn).await? {
+        prepared = match runtime.prepare_queued_model(&mut next.turn).await? {
             Some(prepared) => prepared,
             None => prepared.reload(&runtime, &mut next.turn).await?,
         };

@@ -879,14 +879,19 @@ impl ModelPicker {
     }
 }
 
-/// The native source whose "Models" the "Default" row heads (L187): the one the default model is
-/// of, or, when the default resolves to an external agent or to a source the catalog does not
-/// list, the first native source, so the row is always at hand.
+/// The native source whose "Models" the "Default" row heads (L187): the one listing the default
+/// model, or the first native source when the default is absent or belongs to an external agent.
 fn default_source<'a>(catalog: &'a ModelCatalog, default: &ModelSpec) -> Option<&'a str> {
     let mut native = catalog.sources.iter().filter(|source| !source.agent);
     native
         .clone()
-        .find(|source| source.id == default.provider)
+        .find(|source| {
+            source.id == default.provider
+                && source
+                    .models
+                    .iter()
+                    .any(|model| model.spec.model == default.model)
+        })
         .or_else(|| native.next())
         .map(|source| source.id.as_str())
 }

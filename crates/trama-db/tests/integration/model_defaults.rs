@@ -1,6 +1,6 @@
 //! The default model of a thread in the database (L187, L189, L190): the threads born without a
 //! model asked are on it, a model asked takes the thread off it only in the write that opens the
-//! turn, and the thinking effort chosen on the default is kept apart from the choice of model.
+//! turn, and thinking effort is remembered separately for each model.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -8,7 +8,7 @@ use crate::common;
 
 use common::{env, model, text};
 use trama_core::{Effort, LeaseOwnerId, StopReason, ThreadId, TurnId, TurnState};
-use trama_db::{ModelChoice, ModelDefault, SendNowRequest};
+use trama_db::{ModelChoice, SendNowRequest};
 
 fn following(env: &mut common::Env) -> ThreadId {
     let thread = env.thread();
@@ -40,40 +40,49 @@ fn a_thread_is_born_on_the_default_only_when_no_model_is_asked() {
         .id;
     let without_project = env.db.create_thread_without_project(&managed).unwrap().id;
 
-    assert_eq!(env.db.model_default(asked).unwrap(), None);
+    assert!(!env.db.model_follows_default(asked).unwrap());
     for thread in [born, empty, without_project] {
-        assert_eq!(
-            env.db.model_default(thread).unwrap(),
-            Some(ModelDefault::default())
-        );
+        assert!(env.db.model_follows_default(thread).unwrap());
     }
 }
 
 #[test]
-fn the_effort_on_the_default_is_kept_apart_and_puts_the_thread_on_the_default() {
+fn each_model_keeps_its_effort_while_the_thread_switches_between_default_and_explicit() {
     let mut env = env();
-    let thread = env.thread().id;
-
-    env.db
-        .set_default_model_effort(thread, Some(Effort::Max))
-        .unwrap();
-    let chosen = env.db.model_default(thread).unwrap();
-    env.db.set_model_follows_default(thread, true).unwrap();
-    let again = env.db.model_default(thread).unwrap();
-    env.db.set_default_model_effort(thread, None).unwrap();
-    let cleared = env.db.model_default(thread).unwrap();
+    let thread = following(&mut env);
+    let other = following(&mut env);
+    let mut opus = model();
+    opus.effort = Some(Effort::Max);
+    env.db.set_model_effort(thread, &opus).unwrap();
     env.db.set_model_follows_default(thread, false).unwrap();
+    let mut routed = trama_core::ModelRef::new("openrouter", &opus.model_id);
+    routed.effort = Some(Effort::Low);
+    env.db.set_model_effort(thread, &routed).unwrap();
+    env.db.set_model_follows_default(thread, true).unwrap();
 
+    let saved = env.db.model_preferences(thread).unwrap();
+    assert!(saved.follows);
     assert_eq!(
-        chosen,
-        Some(ModelDefault {
-            effort: Some(Effort::Max)
-        })
+        saved.for_model(&opus.provider_id, &opus.model_id),
+        Some(&opus)
     );
-    assert_eq!(again, chosen);
-    assert_eq!(cleared, Some(ModelDefault { effort: None }));
-    assert_eq!(env.db.model_default(thread).unwrap(), None);
-    assert!(!env.db.model_follows_default(thread).unwrap());
+    assert_eq!(
+        saved.for_model(&routed.provider_id, &routed.model_id),
+        Some(&routed)
+    );
+    assert!(env.db.model_preferences(other).unwrap().efforts.is_empty());
+
+    opus.effort = None;
+    env.db.set_model_effort(thread, &opus).unwrap();
+    let reset = env.db.model_preferences(thread).unwrap();
+    assert_eq!(
+        reset.for_model(&opus.provider_id, &opus.model_id),
+        Some(&opus)
+    );
+    assert_eq!(
+        reset.for_model(&routed.provider_id, &routed.model_id),
+        Some(&routed)
+    );
 }
 
 #[test]
@@ -134,15 +143,20 @@ fn a_send_now_that_asks_for_a_model_leaves_the_default_when_it_is_recorded() {
         environments: None,
         skill: None,
     };
+    let choice = ModelChoice::asked(model());
     let version = env.db.thread(thread).unwrap().mutation_version;
 
-    let refused =
-        env.db
-            .request_send_now_with_drafts(ThreadId::new(), &request, version, None, (None, true));
+    let refused = env.db.request_send_now_with_drafts(
+        ThreadId::new(),
+        &request,
+        version,
+        None,
+        (None, Some(&choice)),
+    );
     let still = env.db.model_follows_default(thread).unwrap();
     let sent = env
         .db
-        .request_send_now_with_drafts(thread, &request, version, None, (None, true))
+        .request_send_now_with_drafts(thread, &request, version, None, (None, Some(&choice)))
         .unwrap();
 
     assert!(refused.is_err());
