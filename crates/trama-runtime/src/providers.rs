@@ -491,6 +491,38 @@ impl PresetName {
     }
 }
 
+/// The value of `providers.<id>.preset` for the preset, as the settings name it.
+pub const fn preset_setting(preset: Preset) -> &'static str {
+    match preset {
+        Preset::Ollama => "ollama",
+        Preset::LmStudio => "lm_studio",
+        Preset::LiteLlm => "litellm",
+        Preset::DeepSeek => "deepseek",
+        Preset::Mistral => "mistral",
+        Preset::ZAi => "zai",
+        Preset::XAi => "xai",
+        Preset::Baseten => "baseten",
+    }
+}
+
+/// The preset of a value of `providers.<id>.preset`.
+pub fn preset_from_setting(value: &str) -> Option<Preset> {
+    Preset::ALL
+        .into_iter()
+        .find(|preset| preset_setting(*preset) == value)
+}
+
+/// The id Settings › LLM Providers proposes for a custom provider made from the preset (#228):
+/// the setting's name, with `-` in place of `_`, as the Trama's other ids.
+pub fn preset_provider_id(preset: Preset) -> String {
+    preset_setting(preset).replace('_', "-")
+}
+
+/// Whether `id` is a built-in provider's, which no custom provider can take.
+pub fn is_builtin(id: &str) -> bool {
+    Builtin::from_id(id).is_some()
+}
+
 /// As chaves de `providers.<id>` que só valem num provider custom (H49).
 const CUSTOM_ONLY: [&str; 3] = ["api", "preset", "headers"];
 

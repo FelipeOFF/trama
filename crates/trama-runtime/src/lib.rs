@@ -302,6 +302,9 @@ pub use plugins::ENABLED_PLUGINS_SETTING;
 pub use pricing::{ModelPrice, PriceOrigin};
 pub use provider_keys::ProviderKey;
 pub use provider_turn::AUTO_RESUME_SETTING;
+pub use providers::{
+    is_builtin as is_builtin_provider, preset_from_setting, preset_provider_id, preset_setting,
+};
 pub use references::{References, exact_file_mention};
 pub use runtime::{Runtime, WorkspaceOpened};
 pub use settings::{
@@ -361,6 +364,7 @@ pub use trama_extensions::{
     PluginOption, PluginProblem, Plugins, SourcedHook,
 };
 pub use trama_fuzzy::{Match as FileMatch, PathIndex};
+pub use trama_llm::custom::Preset as CustomPreset;
 pub use trama_llm::pricing::Rates as PriceRates;
 pub use trama_llm::{CancellationToken, Effort};
 pub use turn::{Prompt, Sent, TurnCancellation, TurnEvent, TurnHandle, TurnOutcome};

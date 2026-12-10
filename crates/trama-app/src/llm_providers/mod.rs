@@ -11,16 +11,17 @@
 //! Each change tells the instance that the providers changed, and the model selector of every
 //! open thread reads its catalog again at once.
 
+pub mod custom;
 pub mod keys;
 pub mod models;
 
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use gpui::{Context, Task, Window, px};
+use gpui::{Context, Entity, Task, Window, px};
 use tokio::sync::broadcast::error::RecvError;
 use trama_runtime::{InstanceEvent, ModelCatalog};
-use ui::{Divider, prelude::*};
+use ui::{ContextMenu, Divider, prelude::*};
 
 use crate::Host;
 use crate::settings_window::LLM_PROVIDERS;
@@ -44,6 +45,11 @@ pub struct LlmProvidersPage {
     expanded: HashSet<String>,
     /// Why the last change of the settings file failed.
     settings_error: Option<SharedString>,
+    custom: Vec<custom::CustomEntry>,
+    /// The form of a custom provider, in place of the page while it is open.
+    form: Option<custom::CustomForm>,
+    /// The menus of "Add Provider" and of the API mode.
+    menus: (Entity<ContextMenu>, Entity<ContextMenu>),
     _events: Task<()>,
 }
 
@@ -59,6 +65,8 @@ impl LlmProvidersPage {
             .collect();
         let events = Self::follow_instance(&host, cx);
         let picker = ModelPickerSettings::load(&host.runtime().instance().settings());
+        let menus = Self::custom_menus(window, cx);
+        let custom = custom::custom_entries(&host.runtime().instance().settings());
         let page = Self {
             host,
             keys,
@@ -68,6 +76,9 @@ impl LlmProvidersPage {
             additional,
             expanded: HashSet::new(),
             settings_error: None,
+            custom,
+            form: None,
+            menus,
             _events: events,
         };
         page.reload(cx);
@@ -85,7 +96,14 @@ impl LlmProvidersPage {
                     Ok(_) => false,
                     Err(RecvError::Closed) => break,
                 };
-                if reload && this.update(cx, |this, cx| this.reload(cx)).is_err() {
+                if reload
+                    && this
+                        .update(cx, |this, cx| {
+                            this.reload_custom();
+                            this.reload(cx);
+                        })
+                        .is_err()
+                {
                     break;
                 }
             }
@@ -96,6 +114,16 @@ impl LlmProvidersPage {
     fn reload(&self, cx: &Context<Self>) {
         self.reload_keys(cx);
         self.reload_catalog(cx);
+    }
+
+    /// The custom providers of the settings.
+    pub fn custom_providers(&self) -> &[custom::CustomEntry] {
+        &self.custom
+    }
+
+    /// The form of a custom provider, while it is open.
+    pub const fn custom_form(&self) -> Option<&custom::CustomForm> {
+        self.form.as_ref()
     }
 
     /// Whether the providers' models were read once.
@@ -199,23 +227,28 @@ impl Render for LlmProvidersPage {
             .iter()
             .flat_map(|catalog| &catalog.sources)
             .filter(|source| !KEY_PROVIDERS.iter().any(|key| key.id == source.id))
+            .filter(|source| !self.custom.iter().any(|entry| entry.id == source.id))
             .map(|source| {
                 self.render_other_source(&source.id, &source.name, cx)
                     .into_any_element()
             })
             .collect::<Vec<_>>();
-        v_flex()
+        let page = v_flex()
             .id("settings-page-llm-providers")
             .debug_selector(|| "settings-page-llm-providers".to_owned())
             .key_context("LlmProvidersSettingsPage")
             .flex_1()
+            .min_w_0()
             .h_full()
             .overflow_y_scroll()
             .px_8()
             .pt_10()
             .pb_8()
-            .gap_6()
-            .child(Headline::new(LLM_PROVIDERS).size(HeadlineSize::Large))
+            .gap_6();
+        if let Some(form) = &self.form {
+            return page.child(self.render_form(form, cx));
+        }
+        page.child(Headline::new(LLM_PROVIDERS).size(HeadlineSize::Large))
             .when_some(self.settings_error.clone(), |this, error| {
                 this.child(
                     div()
@@ -225,5 +258,6 @@ impl Render for LlmProvidersPage {
             })
             .children(providers)
             .children(others)
+            .child(self.render_custom(cx))
     }
 }

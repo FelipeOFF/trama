@@ -427,6 +427,17 @@ O seletor mostra os modelos confirmados como `ollama/<modelo>` ou `lm-studio/<mo
 
 Um provider declarado com o mesmo id ou na mesma porta de loopback, ou um agente declarado com o mesmo id, tem precedência sobre o servidor descoberto. Se a API nativa do LM Studio pedir autenticação, a sondagem usa `LM_API_TOKEN` ou a chave guardada para `custom:lm-studio`.
 
+## Settings › LLM Providers
+
+A janela de Settings do app desktop abre com ⌘, (ou Settings no menu da conta) e tem por ora só a página LLM Providers (#228). O `settings.json` da instância continua a um comando da paleta, "Open Settings File". O que a página muda vai para os mesmos lugares que o CLI e o agente usam:
+
+- **Chave de um provider embutido** (Anthropic, OpenAI, Google AI, OpenRouter, OpenCode Zen, OpenCode Go e a chave da xAI da fonte Grok): vai para o arquivo cifrado de credenciais da instância, como o `trama auth login <provider>`, nunca para as settings nem para o log. "Reset Key" apaga a chave guardada; a variável de ambiente do provider, se existe, continua na frente. "Paste API key from environment variable" guarda o valor da variável do provider e, no OpenCode Zen e no OpenCode Go sem variável, a chave do login do OpenCode. "Import Existing Key" guarda a chave do `auth.json` do CLI do OpenCode, só para o OpenCode Zen e o OpenCode Go, como a referência.
+- **Additional Models** e **Models Shown in Picker**: `model_picker.custom_models` e `model_picker.hidden_models`, no arquivo da instância.
+- **Custom Providers**: `providers.<id>` no arquivo da instância, com o `preset` quando o formulário mantém o endereço e a API do preset, senão com a `api` e o `base_url`, e os `headers`. A chave vai para as credenciais cifradas (`custom:<id>`). "Remove Provider" tira a seção e apaga a chave guardada.
+- **Agent Connections**: o interruptor `agents.<id>.enabled` no arquivo da instância.
+
+Cada mudança da página vale na hora: o seletor de modelo de cada thread aberta relê o catálogo.
+
 ## Cache do prompt
 
 Os requests de conversa levam o cache do prompt: o modelo lê do cache o começo do request que já viu, a cerca de 10% do preço da entrada. O `providers.<id>.prompt_cache.ttl` diz quanto o cache gravado dura, `"5m"` ou `"1h"`, ou o desliga, com `"off"`. O `models.<id>.prompt_cache.ttl` vence o do provider para um modelo, pelo id `provider/model-id` sem o `[effort=…]`; o id é o do provider de acesso, sem o fallback do modelo do vendor, porque o cache é de cada provider. Sem nenhuma das duas, vale o padrão do provider:

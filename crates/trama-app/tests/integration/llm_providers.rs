@@ -18,6 +18,7 @@ use crate::common::{Env, Reply, answer, open_thread, shows, until};
 /// Where the fake `OpenRouter` lists its models, on the test's server.
 const OPENROUTER: &str = "/openrouter";
 
+/// Clicks the element, after scrolling the page until it is in the window.
 fn click(cx: &mut VisualTestContext, selector: &str) {
     let selector = Box::leak(selector.to_owned().into_boxed_str());
     let mut target = None;
@@ -25,7 +26,23 @@ fn click(cx: &mut VisualTestContext, selector: &str) {
         target = cx.debug_bounds(selector);
         target.is_some()
     });
-    cx.simulate_click(target.unwrap().center(), Modifiers::none());
+    let height = cx.update(|window, _| window.viewport_size().height);
+    let mut bounds = target.unwrap();
+    while bounds.bottom() > height || bounds.top() < gpui::px(0.) {
+        let delta = height / 2. - bounds.center().y;
+        cx.simulate_event(gpui::ScrollEvent {
+            position: gpui::point(gpui::px(600.), height / 2.),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), delta)),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        let moved = cx.debug_bounds(selector).unwrap();
+        if moved == bounds {
+            break;
+        }
+        bounds = moved;
+    }
+    cx.simulate_click(bounds.center(), Modifiers::none());
 }
 
 /// The `OpenRouter` of the settings on the test's server, with one model.
@@ -419,4 +436,169 @@ fn models_shown_in_picker_hides_a_model_and_shows_all_again(cx: &mut gpui::TestA
     click(&mut settings, "model-preferences-all-anthropic");
     until(&mut settings, |cx| status(cx) == Some("All Hidden"));
     until(cx, |cx| models_of(&view, cx, "anthropic").is_empty());
+}
+
+/// Sets the text of a field of the open form.
+fn type_in(
+    page: &Entity<LlmProvidersPage>,
+    cx: &mut VisualTestContext,
+    field: impl Fn(&trama_app::llm_providers::custom::CustomForm) -> Entity<editor::Editor>,
+    text: &str,
+) {
+    let editor = page.read_with(cx, |page, _| field(page.custom_form().unwrap()));
+    let text = text.to_owned();
+    cx.update(|window, cx| editor.update(cx, |editor, cx| editor.set_text(text, window, cx)));
+}
+
+#[gpui::test]
+fn a_custom_provider_from_a_preset_is_created_edited_and_removed(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    env.server.always(
+        "GET",
+        "/custom/models",
+        Reply::json(200, json!({ "data": [{ "id": "my-model" }] })),
+    );
+    let (_window, view, cx) = opened(&env, cx);
+    let (handle, mut settings) = open_settings(cx);
+    let page = page(handle, &settings);
+
+    page.update_in(&mut settings, |page, window, cx| {
+        page.open_custom_form(Some(trama_runtime::CustomPreset::LiteLlm), window, cx);
+    });
+    until(&mut settings, |cx| {
+        shows(cx, "custom-provider-form".to_owned())
+    });
+    let filled = page.read_with(&settings, |page, cx| {
+        let form = page.custom_form().unwrap();
+        (form.name.read(cx).text(cx), form.url.read(cx).text(cx))
+    });
+    assert_eq!(
+        filled,
+        ("litellm".to_owned(), "http://localhost:4000".to_owned())
+    );
+    let url = format!("{}/custom", env.server.base_url());
+    type_in(&page, &mut settings, |form| form.url.clone(), &url);
+    type_in(
+        &page,
+        &mut settings,
+        |form| form.key.clone(),
+        "sk-custom-key",
+    );
+    click(&mut settings, "save-custom-provider");
+
+    until(&mut settings, |cx| {
+        shows(cx, "custom-provider-litellm".to_owned())
+    });
+    until(cx, |cx| sources(&view, cx).contains(&"litellm".to_owned()));
+    let file = fs::read_to_string(env.settings_file()).unwrap();
+    assert!(!file.contains("sk-custom"), "{file}");
+    let written: serde_json::Value = serde_json::from_str(&file).unwrap();
+    assert_eq!(
+        written["providers"]["litellm"],
+        json!({ "api": "chat_completions", "base_url": url })
+    );
+    let listed_with = env
+        .server
+        .fixed_requests()
+        .iter()
+        .filter(|request| request.path.starts_with("/custom/models"))
+        .filter_map(|request| request.header("authorization").map(str::to_owned))
+        .next_back();
+    assert_eq!(listed_with.as_deref(), Some("Bearer sk-custom-key"));
+
+    click(&mut settings, "edit-custom-provider-litellm");
+    until(&mut settings, |cx| {
+        shows(cx, "custom-provider-form".to_owned())
+    });
+    click(&mut settings, "add-custom-header");
+    until(&mut settings, |cx| {
+        shows(cx, "custom-header-name-0".to_owned())
+    });
+    let header = |index: usize, name: bool| {
+        move |form: &trama_app::llm_providers::custom::CustomForm| {
+            let (key, value) = &form.headers[index];
+            if name { key.clone() } else { value.clone() }
+        }
+    };
+    type_in(
+        &page,
+        &mut settings,
+        header(0, true),
+        "x-litellm-session-id",
+    );
+    type_in(&page, &mut settings, header(0, false), "trama");
+    page.update(&mut settings, |page, cx| {
+        page.set_custom_mode(trama_app::llm_providers::custom::ApiMode::Responses, cx);
+    });
+    click(&mut settings, "save-custom-provider");
+    until(&mut settings, |cx| {
+        !shows(cx, "custom-provider-form".to_owned())
+    });
+    let written: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(env.settings_file()).unwrap()).unwrap();
+    assert_eq!(
+        written["providers"]["litellm"],
+        json!({ "api": "responses", "base_url": url,
+                "headers": { "x-litellm-session-id": "trama" } })
+    );
+
+    click(&mut settings, "remove-custom-provider-litellm");
+    until(&mut settings, |cx| {
+        !shows(cx, "custom-provider-litellm".to_owned())
+    });
+    until(cx, |cx| !sources(&view, cx).contains(&"litellm".to_owned()));
+    let written: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(env.settings_file()).unwrap()).unwrap();
+    assert!(written["providers"].get("litellm").is_none());
+}
+
+#[gpui::test]
+fn the_custom_provider_form_checks_what_it_saves(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    let (_window, cx) = env.open(cx);
+    let (handle, mut settings) = open_settings(cx);
+    let page = page(handle, &settings);
+    let error = |cx: &mut VisualTestContext| {
+        page.read_with(cx, |page, _| {
+            page.custom_form()
+                .and_then(|form| form.error.clone())
+                .map(|error| error.to_string())
+        })
+    };
+
+    page.update_in(&mut settings, |page, window, cx| {
+        page.open_custom_form(None, window, cx);
+    });
+    click(&mut settings, "save-custom-provider");
+    until(&mut settings, |cx| {
+        error(cx).as_deref() == Some("Enter a provider name.")
+    });
+
+    type_in(&page, &mut settings, |form| form.name.clone(), "anthropic");
+    click(&mut settings, "save-custom-provider");
+    until(&mut settings, |cx| {
+        error(cx).is_some_and(|error| error.starts_with("Use letters"))
+    });
+
+    type_in(&page, &mut settings, |form| form.name.clone(), "mine");
+    type_in(
+        &page,
+        &mut settings,
+        |form| form.url.clone(),
+        "ftp://example.com",
+    );
+    click(&mut settings, "save-custom-provider");
+    until(&mut settings, |cx| {
+        error(cx).as_deref() == Some("Enter a valid HTTP or HTTPS base URL.")
+    });
+
+    click(&mut settings, "cancel-custom-provider");
+    until(&mut settings, |cx| {
+        !shows(cx, "custom-provider-form".to_owned())
+    });
+    assert!(
+        !fs::read_to_string(env.settings_file())
+            .unwrap_or_default()
+            .contains("mine")
+    );
 }
