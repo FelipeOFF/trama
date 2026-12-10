@@ -407,38 +407,48 @@ impl ModelPicker {
             return;
         };
         let favorites = self.favorite_rows(catalog, &query);
-        let rows = if self.settings.sources_collapsed {
-            let mut rows = favorites;
-            for source in &catalog.sources {
-                rows.extend(source_rows(source, &query, true, self.default.as_ref()));
-            }
-            rows
-        } else {
-            match &self.source {
-                Some(SourceKey::Source(id)) => {
-                    let source = catalog.sources.iter().find(|source| &source.id == id);
-                    let mut rows: Vec<ModelRow> = favorites
+        let home = self
+            .default
+            .as_ref()
+            .and_then(|(spec, _)| default_source(catalog, spec));
+        let default_in = |source: &CatalogSource| {
+            self.default
+                .as_ref()
+                .filter(|_| home == Some(source.id.as_str()))
+        };
+        let rows =
+            if self.settings.sources_collapsed {
+                let mut rows = favorites;
+                for source in &catalog.sources {
+                    rows.extend(source_rows(source, &query, true, default_in(source)));
+                }
+                rows
+            } else {
+                match &self.source {
+                    Some(SourceKey::Source(id)) => {
+                        let source = catalog.sources.iter().find(|source| &source.id == id);
+                        let mut rows: Vec<ModelRow> = favorites
                         .into_iter()
                         .filter(|row| {
                             !matches!(row, ModelRow::Model { spec, .. } if &spec.provider != id)
                         })
                         .collect();
-                    if rows.len() == 1 {
-                        rows.clear();
+                        if rows.len() == 1 {
+                            rows.clear();
+                        }
+                        rows.extend(source.into_iter().flat_map(|source| {
+                            source_rows(source, &query, false, default_in(source))
+                        }));
+                        rows
                     }
-                    rows.extend(source.into_iter().flat_map(|source| {
-                        source_rows(source, &query, false, self.default.as_ref())
-                    }));
-                    rows
+                    Some(SourceKey::Favorites) | None if favorites.len() > 1 => favorites,
+                    Some(SourceKey::Favorites) | None if query.is_empty() => vec![ModelRow::Note(
+                        "model-no-favorites".to_owned(),
+                        NO_FAVORITES.to_owned(),
+                    )],
+                    Some(SourceKey::Favorites) | None => Vec::new(),
                 }
-                Some(SourceKey::Favorites) | None if favorites.len() > 1 => favorites,
-                Some(SourceKey::Favorites) | None if query.is_empty() => vec![ModelRow::Note(
-                    "model-no-favorites".to_owned(),
-                    NO_FAVORITES.to_owned(),
-                )],
-                Some(SourceKey::Favorites) | None => Vec::new(),
-            }
-        };
+            };
         let models = rows.iter().filter(|row| row.choosable()).count();
         self.model_rows = if models == 0 && !query.is_empty() {
             vec![ModelRow::Note(
@@ -869,9 +879,21 @@ impl ModelPicker {
     }
 }
 
+/// The native source whose "Models" the "Default" row heads (L187): the one the default model is
+/// of, or, when the default resolves to an external agent or to a source the catalog does not
+/// list, the first native source, so the row is always at hand.
+fn default_source<'a>(catalog: &'a ModelCatalog, default: &ModelSpec) -> Option<&'a str> {
+    let mut native = catalog.sources.iter().filter(|source| !source.agent);
+    native
+        .clone()
+        .find(|source| source.id == default.provider)
+        .or_else(|| native.next())
+        .map(|source| source.id.as_str())
+}
+
 /// The rows of a source's models that match the query, under "Models", or, with `titled`, under
-/// the source's name; its failure, if any, comes first. "Default" heads the models: the native
-/// default, in the source its model is of, or the agent's own `default` choice.
+/// the source's name; its failure, if any, comes first. "Default" heads the models when the source
+/// is the default's (`default`), and the agent's own `default` choice heads an agent's.
 fn source_rows(
     source: &CatalogSource,
     query: &str,
@@ -883,9 +905,8 @@ fn source_rows(
         .iter()
         .filter_map(|model| rank(query, model).map(|rank| (rank, model)))
         .collect();
-    let default = default
-        .filter(|(spec, _)| !source.agent && spec.provider == source.id)
-        .filter(|(_, name)| search_rank(query, &format!("{DEFAULT} ({name})")).is_some());
+    let default =
+        default.filter(|(_, name)| search_rank(query, &format!("{DEFAULT} ({name})")).is_some());
     if matches.is_empty()
         && default.is_none()
         && (!query.is_empty() || (titled && source.failure.is_none()))

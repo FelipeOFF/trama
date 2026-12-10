@@ -686,3 +686,29 @@ fn an_effort_chosen_on_the_default_keeps_the_thread_on_it_for_the_model_it_resol
         .unwrap();
     assert!(haiku.json().get("output_config").is_none());
 }
+
+#[gpui::test]
+fn the_default_row_heads_the_first_native_source_when_the_default_is_not_listed(
+    cx: &mut gpui::TestAppContext,
+) {
+    let env = Env::new();
+    two_models(&env);
+    env.server.reply(answer("Done."));
+    let (_, cx) = opened(&env, cx);
+    std::fs::write(
+        env.settings_file(),
+        json!({"model": "openai/gpt-5.5"}).to_string(),
+    )
+    .unwrap();
+
+    cx.simulate_keystrokes("cmd-alt-/");
+    click(cx, "model-source-anthropic");
+    until(cx, |cx| {
+        shows(cx, "model-default-detail-openai/gpt-5.5".to_owned())
+    });
+    assert!(shows(
+        cx,
+        "model-anthropic/claude-opus-5-5-check".to_owned()
+    ));
+    assert!(shows(cx, "model-anthropic/claude-haiku-4-5".to_owned()));
+}
