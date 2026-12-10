@@ -2348,6 +2348,41 @@ fn scene_git(dir: &Path, args: &[&str]) -> Result<()> {
 /// The Changes panel and the review diff (#206): the open thread's checkout against its last
 /// commit, with an edited source and a new file, the panel's tree with the counts and the
 /// unified diff beside it, then the diff with its first file folded. The checkout goes back after.
+/// The seen marks and the Last Turn base of the diff (#207).
+fn review_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    tab: &gpui::Entity<trama_app::diff_tab::DiffTab>,
+    out: &Path,
+) -> Result<()> {
+    // The second file marked as seen (#207): its box checked, folded, and "1 of 2 files seen".
+    window.update(cx, |_, _, cx| {
+        tab.update(cx, |tab, cx| {
+            tab.toggle_fold(0, cx);
+            tab.toggle_seen(1, cx);
+        });
+    })?;
+    cx.run_until_parked();
+    save(cx, window, &out.join("diff-seen.png"))?;
+    // Since Last Turn: the scene's edits came after the thread's last turn.
+    window.update(cx, |_, _, cx| {
+        tab.update(cx, |tab, cx| {
+            tab.toggle_seen(1, cx);
+            tab.set_base(trama_runtime::DiffBase::LastTurn, cx);
+        });
+    })?;
+    wait(cx, window, |_, cx| {
+        tab.read(cx)
+            .changes()
+            .read(cx)
+            .diff()
+            .is_some_and(|diff| !diff.projects.is_empty())
+    })?;
+    cx.run_until_parked();
+    save(cx, window, &out.join("diff-last-turn.png"))?;
+    Ok(())
+}
+
 fn changes_screens(
     cx: &mut VisualTestAppContext,
     window: WindowHandle<TramaWindow>,
@@ -2430,6 +2465,7 @@ fn changes_screens(
     })?;
     cx.run_until_parked();
     save(cx, window, &out.join("diff-folded.png"))?;
+    review_screens(cx, window, &tab, out)?;
     window.update(cx, |window, native, cx| {
         window.toggle_right_panel(trama_app::right_drawer::RightPanel::Changes, native, cx);
         if let Some(pane) = window.file_pane().cloned() {

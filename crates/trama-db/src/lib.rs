@@ -16,6 +16,7 @@ mod compaction_modes;
 mod compactions;
 mod content;
 mod db;
+mod diff_seen;
 mod edit_message;
 mod environments;
 mod error;
@@ -82,6 +83,7 @@ pub use compaction::{
 };
 pub use compaction_modes::{CompactionMode, CompactionModes};
 pub use db::{ConnectionSettings, DatabaseInfo, Db};
+pub use diff_seen::SeenFile;
 pub use edit_message::{EditLimits, Edited};
 pub use environments::EnvironmentState;
 pub use error::DbError;
@@ -125,7 +127,9 @@ pub use trama_sync::{Heads, PackError, PostponeReason};
 pub use trees::{FileContent, TimelineFile};
 pub use turn_checkout_threads::TurnCheckoutThreads;
 pub use turn_environments::TurnEnvironments;
-pub use turn_versions::{TurnFile, TurnMoment, TurnVersion};
+pub use turn_versions::{
+    BeforeTurn, LastTurnBase, LastTurnMissing, TurnChange, TurnFile, TurnMoment, TurnVersion,
+};
 pub use turns::{
     MentionedConversation, Submitted, ThreadModelContext, Transcript, TurnRecord, TurnReply,
 };

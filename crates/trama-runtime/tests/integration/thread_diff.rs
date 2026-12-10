@@ -8,11 +8,12 @@ use std::fs;
 use std::path::Path;
 
 use serde_json::json;
+use trama_db::LastTurnMissing;
 use trama_runtime::{
     DiffBase, DiffError, FileStatus, LineCounts, LineOp, NoDefaultBranch, Prompt, Side,
 };
 
-use crate::isolation::{Scene, done, git, repository};
+use crate::isolation::{Scene, done, editing, git, repository};
 
 const fn counts(added: usize, deleted: usize) -> LineCounts {
     LineCounts { added, deleted }
@@ -404,5 +405,107 @@ async fn an_attached_project_has_its_own_diff_under_its_alias() {
             .thread_has_changes(thread, &DiffBase::LastCommit)
             .await
             .unwrap()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn last_turn_shows_only_what_the_last_turn_changed_since_its_start() {
+    let scene = Scene::new(json!({})).await;
+    let project = scene.project();
+    repository(&project);
+    fs::write(project.join("notes.txt"), "the person's, before the turn\n").unwrap();
+    fs::write(project.join("old.txt"), "moved\n").unwrap();
+    scene.server.reply(editing("a.txt", "um", "dois"));
+    scene.server.reply(done());
+    let (thread, _) = scene.run(Prompt::text("edit")).await;
+    fs::write(project.join("later.txt"), "after the turn\n").unwrap();
+    fs::rename(project.join("old.txt"), project.join("new.txt")).unwrap();
+
+    let runtime = &scene.env.runtime;
+    let diff = runtime
+        .thread_diff(thread, &DiffBase::LastTurn)
+        .await
+        .unwrap();
+    assert_eq!(diff.projects.len(), 1);
+    assert_eq!(diff.projects[0].branch, None);
+    let files = diff.projects[0].changes.as_ref().unwrap();
+    let paths: Vec<&Path> = files.iter().map(|file| file.path.as_path()).collect();
+    assert_eq!(
+        paths,
+        [
+            Path::new("a.txt"),
+            Path::new("later.txt"),
+            Path::new("new.txt")
+        ],
+        "the person's edit from before the turn is not the turn's change"
+    );
+    assert_eq!(files[0].status, FileStatus::Modified);
+    assert_eq!(files[0].old, Side::Text("um\n".into()));
+    assert_eq!(files[0].new, Side::Text("dois\n".into()));
+    assert_eq!(files[0].counts, counts(1, 1));
+    assert_eq!(files[1].status, FileStatus::Added);
+    assert_eq!(files[1].old, Side::Absent);
+    assert_eq!(files[2].status, FileStatus::Renamed);
+    assert_eq!(files[2].old_path.as_deref(), Some(Path::new("old.txt")));
+    assert_eq!(files[2].counts, counts(0, 0));
+    assert!(
+        runtime
+            .thread_has_changes(thread, &DiffBase::LastTurn)
+            .await
+            .unwrap()
+    );
+
+    let since_commit = runtime
+        .thread_diff(thread, &DiffBase::LastCommit)
+        .await
+        .unwrap();
+    let since_commit = since_commit.projects[0].changes.as_ref().unwrap();
+    assert!(
+        since_commit
+            .iter()
+            .any(|file| file.path == Path::new("notes.txt")),
+        "Last Commit still shows the person's edit"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn last_turn_works_outside_git_and_without_a_recorded_turn_it_has_no_base() {
+    let scene = Scene::new(json!({})).await;
+    let project = scene.project();
+    fs::write(project.join("notes.md"), "texto\n").unwrap();
+    scene.server.reply(editing("notes.md", "texto", "novo"));
+    scene.server.reply(done());
+    let (thread, _) = scene.run(Prompt::text("edit")).await;
+    let runtime = &scene.env.runtime;
+    let api = fs::canonicalize(scene.env.dir.path()).unwrap().join("api");
+    repository(&api);
+    runtime.attach_project(thread, &api, None).await.unwrap();
+
+    let diff = runtime
+        .thread_diff(thread, &DiffBase::LastTurn)
+        .await
+        .unwrap();
+    let files = diff.projects[0].changes.as_ref().unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].path, Path::new("notes.md"));
+    assert_eq!(files[0].new, Side::Text("novo\n".into()));
+    assert_eq!(
+        diff.projects[1].changes,
+        Err(DiffError::NoLastTurn(LastTurnMissing::NotRecorded)),
+        "the last turn did not record the attached project"
+    );
+
+    let opened = runtime.open_workspace(project).await.unwrap();
+    let fresh = runtime
+        .create_thread(opened.opened.workspace.id)
+        .await
+        .unwrap();
+    let diff = runtime
+        .thread_diff(fresh.id, &DiffBase::LastTurn)
+        .await
+        .unwrap();
+    assert_eq!(
+        diff.projects[0].changes,
+        Err(DiffError::NoLastTurn(LastTurnMissing::NoTurn))
     );
 }

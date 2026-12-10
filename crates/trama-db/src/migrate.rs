@@ -386,6 +386,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "thread_model_default_effort",
         sql: include_str!("../migrations/0073_thread_model_default_effort.sql"),
     },
+    Migration {
+        version: 74,
+        name: "diff_seen_files",
+        sql: include_str!("../migrations/0074_diff_seen_files.sql"),
+    },
 ];
 
 /// A versão de schema mais nova que este binário conhece.

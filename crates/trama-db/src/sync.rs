@@ -194,6 +194,15 @@ fn excluded(tx: &Transaction<'_>, checkout: CheckoutId, root: &Path) -> Result<E
     Ok(Excluded { paths, inner: ids })
 }
 
+/// The paths, relative to the checkout's root, its sync leaves out.
+pub fn excluded_paths(
+    tx: &Transaction<'_>,
+    checkout: CheckoutId,
+    root: &Path,
+) -> Result<Vec<PathBuf>, DbError> {
+    Ok(excluded(tx, checkout, root)?.paths)
+}
+
 pub fn read_index(tx: &Transaction<'_>, checkout: CheckoutId) -> Result<Vec<IndexEntry>, DbError> {
     let mut statement = tx.prepare(
         "SELECT path, file_id, kind, executable, size, mtime_ns, hash FROM mount_files

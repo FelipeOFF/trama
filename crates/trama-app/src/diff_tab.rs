@@ -10,6 +10,12 @@
 //! ⌘[ and ⌘] go to the previous and the next file, ⇥ folds or unfolds the file of the cursor (↩
 //! too, on a folded one), ⇧⇥ every file, ⇧↩ expands the excerpt of the cursor and ⌥↩ opens the
 //! file at the cursor's line.
+//!
+//! The base can also be the thread's last turn (#207), and ⌥⇥ cycles the bases. Each file has the
+//! reference's seen box: a file marked as seen folds, and the mark holds while the file stays as it
+//! was marked; the bar shows how many files are seen, and its "…" has Collapse / Expand All Files,
+//! Mark All as Seen / Unseen and Show / Hide Comments. ⌘⌥Y and ⌘⇧Y mark the file of the cursor
+//! and every file.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -31,8 +37,8 @@ use crate::file_tab::FileRef;
 use crate::style::{self, color};
 use crate::thread_changes::{self, Loaded, ThreadChanges};
 use crate::{
-    ExpandExcerpts, NextDiffFile, OpenDiffFile, PreviousDiffFile, ToggleDiffFileFold,
-    ToggleDiffFileFolds,
+    CycleDiffBase, ExpandExcerpts, NextDiffFile, OpenDiffFile, PreviousDiffFile,
+    ToggleDiffFileFold, ToggleDiffFileFolds, ToggleDiffFileSeen, ToggleDiffFilesSeen,
 };
 
 /// The key context of the tab, as the reference's.
@@ -44,6 +50,7 @@ pub const CHANGE_COMPARISON_BASE: &str = "Change comparison base";
 pub const SINCE: &str = "Since";
 pub const BRANCH: &str = "Branch";
 pub const LAST_COMMIT: &str = "Last Commit";
+pub const LAST_TURN: &str = "Last Turn";
 /// The branch picker, as the reference's.
 pub const CHANGE_COMPARISON_BRANCH: &str = "Change comparison branch";
 pub const YOUR_CHECKOUT: &str = "Your Checkout";
@@ -59,6 +66,27 @@ pub const EXPAND_FILE: &str = "Expand File";
 pub const OPEN_FILE: &str = "Open File";
 pub const EXPAND_EXCERPT: &str = "Expand Excerpt";
 pub const BINARY: &str = "(binary)";
+/// The seen marks (#207), as the reference's `seen-checkbox` and `diff-seen-progress`.
+pub const MARK_FILE_AS_SEEN: &str = "Mark File as Seen";
+pub const MARK_FILE_AS_UNSEEN: &str = "Mark File as Unseen";
+/// "…" (Display Options) of the diff, as the reference's `diff-display-options`.
+pub const DISPLAY_OPTIONS: &str = "Display Options";
+pub const COLLAPSE_ALL_FILES: &str = "Collapse All Files";
+pub const EXPAND_ALL_FILES: &str = "Expand All Files";
+pub const MARK_ALL_AS_SEEN: &str = "Mark All as Seen";
+pub const MARK_ALL_AS_UNSEEN: &str = "Mark All as Unseen";
+pub const SHOW_COMMENTS: &str = "Show Comments";
+pub const HIDE_COMMENTS: &str = "Hide Comments";
+
+/// The progress of the review, "N/M", as the reference's `diff-seen-progress`.
+pub fn seen_progress_text(seen: usize, total: usize) -> String {
+    format!("{seen}/{total}")
+}
+
+/// The tooltip of the progress: "N of M files seen".
+pub fn seen_progress_tooltip(seen: usize, total: usize) -> String {
+    format!("{seen} of {total} files seen")
+}
 
 const ROW_HEIGHT: f32 = 22.0;
 const GUTTER_WIDTH: f32 = 44.0;
@@ -147,6 +175,8 @@ pub struct DiffTab {
     branches: Branches,
     loading_branches: Option<Task<()>>,
     branch_popover: Option<WeakEntity<ContextMenu>>,
+    /// Whether the comments on the diff show ("Show Comments" / "Hide Comments").
+    comments_shown: bool,
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
     _observer: Subscription,
@@ -188,6 +218,7 @@ impl DiffTab {
             branches: Branches::Looking,
             loading_branches: None,
             branch_popover: None,
+            comments_shown: true,
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
             _observer: observer,
@@ -506,6 +537,84 @@ impl DiffTab {
         self.relayout(cx);
     }
 
+    /// Whether every file is folded, so "…" offers "Expand All Files".
+    pub fn all_folded(&self) -> bool {
+        !self.files.is_empty()
+            && self
+                .files
+                .iter()
+                .all(|file| self.folded.contains(&file.key()))
+    }
+
+    /// Whether the file is marked as seen at its revision now.
+    pub fn is_seen(&self, checkout: CheckoutId, path: &Path, cx: &App) -> bool {
+        self.changes.read(cx).is_seen(checkout, path)
+    }
+
+    /// Whether every file is seen, so "…" offers "Mark All as Unseen".
+    pub fn all_seen(&self, cx: &App) -> bool {
+        let changes = self.changes.read(cx);
+        !self.files.is_empty()
+            && self
+                .files
+                .iter()
+                .all(|file| changes.is_seen(file.checkout, &file.diff.path))
+    }
+
+    /// "Mark File as Seen" / "Unseen" on the file at the index. A file marked as seen folds, and
+    /// one marked as unseen unfolds.
+    pub fn toggle_seen(&mut self, file: usize, cx: &mut Context<Self>) {
+        let Some(key) = self.files.get(file).map(DiffFile::key) else {
+            return;
+        };
+        let seen = !self.changes.read(cx).is_seen(key.0, &key.1);
+        self.mark_seen(vec![key], seen, cx);
+    }
+
+    fn toggle_cursor_seen(&mut self, cx: &mut Context<Self>) {
+        if let Some(file) = self.rows.get(self.cursor).and_then(DiffRow::file) {
+            self.toggle_seen(file, cx);
+        }
+    }
+
+    /// "Mark All as Seen" / "Mark All as Unseen": every file seen, or every one unseen when all
+    /// are.
+    pub fn toggle_all_seen(&mut self, cx: &mut Context<Self>) {
+        let seen = !self.all_seen(cx);
+        let keys = self.files.iter().map(DiffFile::key).collect();
+        self.mark_seen(keys, seen, cx);
+    }
+
+    fn mark_seen(&mut self, keys: Vec<(CheckoutId, PathBuf)>, seen: bool, cx: &mut Context<Self>) {
+        for key in &keys {
+            if seen {
+                self.folded.insert(key.clone());
+            } else {
+                self.folded.remove(key);
+            }
+        }
+        self.changes
+            .update(cx, |changes, cx| changes.set_seen(&keys, seen, cx));
+        self.relayout(cx);
+    }
+
+    /// Whether the comments on the diff show.
+    pub const fn comments_shown(&self) -> bool {
+        self.comments_shown
+    }
+
+    /// "Show Comments" / "Hide Comments".
+    pub fn toggle_comments(&mut self, cx: &mut Context<Self>) {
+        self.comments_shown = !self.comments_shown;
+        cx.notify();
+    }
+
+    /// "Cycle Diff Base": the next base in the selector's order.
+    pub fn cycle_base(&mut self, cx: &mut Context<Self>) {
+        let next = next_base(self.changes.read(cx).base());
+        self.set_base(next, cx);
+    }
+
     /// "Expand Excerpt": reveals the hidden lines at the gap's top or bottom.
     pub fn expand(&mut self, row: usize, up: bool, cx: &mut Context<Self>) {
         let Some(DiffRow::Gap { file, hidden, .. }) = self.rows.get(row).cloned() else {
@@ -754,6 +863,7 @@ impl DiffTab {
                             })),
                     ),
             )
+            .child(self.render_seen_checkbox(index, &selector, cx))
             .child(
                 div()
                     .flex_1()
@@ -781,6 +891,34 @@ impl DiffTab {
                                 this.open_file(index, None, cx);
                             })),
                     ),
+            )
+            .into_any_element()
+    }
+
+    /// The reference's `seen-checkbox`: "Mark File as Seen" / "Mark File as Unseen".
+    fn render_seen_checkbox(&self, index: usize, selector: &str, cx: &Context<Self>) -> AnyElement {
+        let file = &self.files[index];
+        let seen = self
+            .changes
+            .read(cx)
+            .is_seen(file.checkout, &file.diff.path);
+        let tooltip = if seen {
+            MARK_FILE_AS_UNSEEN
+        } else {
+            MARK_FILE_AS_SEEN
+        };
+        div()
+            .debug_selector({
+                let selector = format!("{selector}-seen{}", if seen { "-on" } else { "" });
+                move || selector
+            })
+            .child(
+                ui::Checkbox::new(("seen-checkbox", index), seen.into())
+                    .tooltip(move |_, cx| Tooltip::for_action(tooltip, &ToggleDiffFileSeen, cx))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.toggle_seen(index, cx);
+                    })),
             )
             .into_any_element()
     }
@@ -844,7 +982,46 @@ impl DiffTab {
                         this.child(project_filter(changes, tab))
                     }),
             )
-            .child(diff_stat(self.counts(), "pane-diff-stat".to_owned()))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .flex_none()
+                    .when(!self.files.is_empty(), |this| {
+                        let (seen, total) = changes.seen_progress();
+                        let tooltip = seen_progress_tooltip(seen, total);
+                        this.child(
+                            div()
+                                .id("diff-seen-progress")
+                                .debug_selector(|| "diff-seen-progress".to_owned())
+                                .tooltip(Tooltip::text(tooltip))
+                                .child(
+                                    Label::new(seen_progress_text(seen, total))
+                                        .size(LabelSize::Small)
+                                        .color(Color::Muted),
+                                ),
+                        )
+                    })
+                    .child(diff_stat(self.counts(), "pane-diff-stat".to_owned()))
+                    .child(Self::display_options(cx)),
+            )
+    }
+
+    /// "…", as the reference's `diff-display-options`.
+    fn display_options(cx: &Context<Self>) -> impl IntoElement {
+        let tab = cx.entity().downgrade();
+        div()
+            .debug_selector(|| "diff-display-options".to_owned())
+            .child(
+                PopoverMenu::new("diff-display-options")
+                    .anchor(gpui::Anchor::TopRight)
+                    .attach(gpui::Anchor::BottomRight)
+                    .menu(move |window, cx| Some(display_options_menu(tab.clone(), window, cx)))
+                    .trigger_with_tooltip(
+                        IconButton::new("diff-display-options", IconName::Ellipsis)
+                            .icon_size(IconSize::Small),
+                        Tooltip::text(DISPLAY_OPTIONS),
+                    ),
+            )
     }
 
     fn branch_picker(_: &DiffBase, cx: &Context<Self>) -> impl IntoElement {
@@ -952,6 +1129,7 @@ fn base_selector(
     let label = match base {
         DiffBase::Branch { .. } => format!("{SINCE} {}", branch.as_deref().unwrap_or(BRANCH)),
         DiffBase::LastCommit => format!("{SINCE} {LAST_COMMIT}"),
+        DiffBase::LastTurn => format!("{SINCE} {LAST_TURN}"),
     };
     div()
         .debug_selector(|| "diff-base-selector-trigger".to_owned())
@@ -962,7 +1140,14 @@ fn base_selector(
                     ButtonLike::new("diff-base-selector-trigger").child(
                         h_flex()
                             .gap_1()
-                            .child(Label::new(label).size(LabelSize::Small))
+                            .child(
+                                div()
+                                    .debug_selector({
+                                        let label = label.clone();
+                                        move || format!("diff-base-label-{label}")
+                                    })
+                                    .child(Label::new(label).size(LabelSize::Small)),
+                            )
                             .child(
                                 Icon::new(IconName::ChevronDown)
                                     .size(IconSize::XSmall)
@@ -974,42 +1159,60 @@ fn base_selector(
         )
 }
 
-/// The base selector's menu: "Branch" and "Last Commit", the current one checked.
+/// The bases in the order of the selector's menu, as the reference's.
+type BaseEntry = (&'static str, fn() -> DiffBase);
+
+const BASES: [BaseEntry; 3] = [
+    (BRANCH, DiffBase::default_branch),
+    (LAST_COMMIT, || DiffBase::LastCommit),
+    (LAST_TURN, || DiffBase::LastTurn),
+];
+
+/// The place of the base in [`BASES`].
+const fn base_index(base: &DiffBase) -> usize {
+    match base {
+        DiffBase::Branch { .. } => 0,
+        DiffBase::LastCommit => 1,
+        DiffBase::LastTurn => 2,
+    }
+}
+
+/// "Cycle Diff Base", as the reference's: Last Commit, then Branch, then Last Turn, then Last
+/// Commit again (another order than the menu's).
+pub const fn next_base(base: &DiffBase) -> DiffBase {
+    match base {
+        DiffBase::LastCommit => DiffBase::default_branch(),
+        DiffBase::Branch { .. } => DiffBase::LastTurn,
+        DiffBase::LastTurn => DiffBase::LastCommit,
+    }
+}
+
+/// The base selector's menu: "Branch", "Last Commit" and "Last Turn", the current one checked.
 pub fn base_menu(
     tab: WeakEntity<DiffTab>,
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<ContextMenu> {
-    let on_branch = tab.upgrade().is_none_or(|tab| {
-        matches!(
-            tab.read(cx).changes.read(cx).base(),
-            DiffBase::Branch { .. }
-        )
-    });
-    let (branch, commit) = (tab.clone(), tab);
+    let current = tab
+        .upgrade()
+        .map_or(0, |tab| base_index(tab.read(cx).changes.read(cx).base()));
     ContextMenu::build(window, cx, move |menu, _, _| {
-        menu.toggleable_entry(
-            BRANCH,
-            on_branch,
-            ui::IconPosition::End,
-            None,
-            move |_, cx| {
-                branch
-                    .update(cx, |tab, cx| tab.set_base(DiffBase::default_branch(), cx))
-                    .ok();
-            },
-        )
-        .toggleable_entry(
-            LAST_COMMIT,
-            !on_branch,
-            ui::IconPosition::End,
-            None,
-            move |_, cx| {
-                commit
-                    .update(cx, |tab, cx| tab.set_base(DiffBase::LastCommit, cx))
-                    .ok();
-            },
-        )
+        BASES
+            .iter()
+            .enumerate()
+            .fold(menu, |menu, (index, (label, base))| {
+                let tab = tab.clone();
+                let base = *base;
+                menu.toggleable_entry(
+                    *label,
+                    index == current,
+                    ui::IconPosition::End,
+                    None,
+                    move |_, cx| {
+                        tab.update(cx, |tab, cx| tab.set_base(base(), cx)).ok();
+                    },
+                )
+            })
     })
 }
 
@@ -1063,6 +1266,66 @@ fn branch_menu(
         tab.load_branches(checkout, menu.downgrade(), window, cx);
     });
     Some(menu)
+}
+
+/// The diff's "…" (Display Options): the labels say what the entry will do, as the reference's.
+pub fn display_options_menu(
+    tab: WeakEntity<DiffTab>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<ContextMenu> {
+    let (has_files, all_folded, all_seen, comments_shown) =
+        tab.upgrade().map_or((false, false, false, true), |tab| {
+            let tab = tab.read(cx);
+            (
+                !tab.files.is_empty(),
+                tab.all_folded(),
+                tab.all_seen(cx),
+                tab.comments_shown(),
+            )
+        });
+    ContextMenu::build(window, cx, move |menu, _, _| {
+        let (folds, seen, comments) = (tab.clone(), tab.clone(), tab);
+        // The file entries show only while the diff has files, as the reference's.
+        let menu = if has_files {
+            menu.entry(
+                if all_folded {
+                    EXPAND_ALL_FILES
+                } else {
+                    COLLAPSE_ALL_FILES
+                },
+                Some(Box::new(ToggleDiffFileFolds)),
+                move |_, cx| {
+                    folds.update(cx, DiffTab::toggle_all_folds).ok();
+                },
+            )
+            .entry(
+                if all_seen {
+                    MARK_ALL_AS_UNSEEN
+                } else {
+                    MARK_ALL_AS_SEEN
+                },
+                Some(Box::new(ToggleDiffFilesSeen)),
+                move |_, cx| {
+                    seen.update(cx, DiffTab::toggle_all_seen).ok();
+                },
+            )
+            .separator()
+        } else {
+            menu
+        };
+        menu.entry(
+            if comments_shown {
+                HIDE_COMMENTS
+            } else {
+                SHOW_COMMENTS
+            },
+            None,
+            move |_, cx| {
+                comments.update(cx, DiffTab::toggle_comments).ok();
+            },
+        )
+    })
 }
 
 /// The project filter, as the reference's `diff-worktree-selector-trigger`.
@@ -1198,6 +1461,13 @@ impl Render for DiffTab {
             .on_action(cx.listener(|this, _: &OpenDiffFile, _, cx| {
                 this.open_file_at_cursor(cx);
             }))
+            .on_action(cx.listener(|this, _: &ToggleDiffFileSeen, _, cx| {
+                this.toggle_cursor_seen(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleDiffFilesSeen, _, cx| {
+                this.toggle_all_seen(cx);
+            }))
+            .on_action(cx.listener(|this, _: &CycleDiffBase, _, cx| this.cycle_base(cx)))
             .child(self.render_bar(cx))
             .child(
                 div()

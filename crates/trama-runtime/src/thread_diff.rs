@@ -4,7 +4,9 @@
 //! that make the unified diff.
 //!
 //! The base is the default branch ("Branch": the merge base of `HEAD` and the branch, with the
-//! branch the person picked instead of the default one) or the last commit ("Last Commit": `HEAD`).
+//! branch the person picked instead of the default one), the last commit ("Last Commit": `HEAD`)
+//! or the tree before the thread's last turn ("Last Turn", #207: the state the turn recorded at its
+//! start, read from the database instead of git).
 //! The working tree side holds the uncommitted changes and the new files git does not ignore. The
 //! checkout's marker, `.trama/.gitignore`, is not a change. Git runs through [`crate::git`].
 //!
@@ -19,6 +21,7 @@ use std::time::Duration;
 
 use similar::{DiffOp, TextDiff};
 use trama_core::{CheckoutId, ThreadId};
+use trama_db::SeenFile;
 
 use crate::git;
 use crate::{Runtime, RuntimeError};
@@ -43,6 +46,9 @@ pub enum DiffBase {
     },
     /// `HEAD`: every change not yet committed.
     LastCommit,
+    /// The tree before the thread's last turn (#207): what that turn changed, and what changed
+    /// on disk since.
+    LastTurn,
 }
 
 impl DiffBase {
@@ -56,7 +62,7 @@ impl DiffBase {
     pub fn branch_for(&self, checkout: CheckoutId) -> Option<&str> {
         match self {
             Self::Branch { branches } => branches.get(&checkout).map(String::as_str),
-            Self::LastCommit => None,
+            Self::LastCommit | Self::LastTurn => None,
         }
     }
 
@@ -64,7 +70,7 @@ impl DiffBase {
     pub fn with_branch(&self, checkout: CheckoutId, branch: String) -> Self {
         let mut branches = match self {
             Self::Branch { branches } => branches.clone(),
-            Self::LastCommit => BTreeMap::new(),
+            Self::LastCommit | Self::LastTurn => BTreeMap::new(),
         };
         branches.insert(checkout, branch);
         Self::Branch { branches }
@@ -86,6 +92,9 @@ pub enum DiffError {
     Unresolved(String),
     /// The files could not be read, with the reason.
     Unreadable(String),
+    /// There is no Last Turn base: the thread had no turn, or its last turn did not record the
+    /// checkout's tree at its start.
+    NoLastTurn(trama_db::LastTurnMissing),
 }
 
 /// Why the default branch could not be found, as the reference's details.
@@ -169,6 +178,32 @@ pub struct FileDiff {
     pub ops: Vec<LineOp>,
 }
 
+impl FileDiff {
+    /// The revision of the file a "seen" mark holds for (#207), as the reference's
+    /// `seen_revisions`: the file as the working tree has it, so the mark lapses once it changes.
+    /// A binary side has no contents here, so a binary file keeps its mark while it stays binary.
+    pub fn revision(&self) -> String {
+        use sha2::{Digest as _, Sha256};
+        use std::fmt::Write as _;
+        let mut digest = Sha256::new();
+        match &self.new {
+            Side::Absent => digest.update(b"absent"),
+            Side::Binary => digest.update(b"binary"),
+            Side::Text(text) => {
+                digest.update(b"text:");
+                digest.update(text.as_bytes());
+            }
+        }
+        digest
+            .finalize()
+            .iter()
+            .fold(String::new(), |mut hex, byte| {
+                let _ = write!(hex, "{byte:02x}");
+                hex
+            })
+    }
+}
+
 /// The diff of one of the thread's checkouts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectDiff {
@@ -223,12 +258,27 @@ impl Runtime {
         let env = git::environment(self.inner.home.as_deref());
         let base = base.clone();
         let guard = Arc::clone(&self.inner.diff_reads).lock_owned().await;
+        let mut turn_bases = HashMap::new();
+        if base == DiffBase::LastTurn {
+            for (checkout, ..) in &projects {
+                let checkout = *checkout;
+                let found = self
+                    .inner
+                    .db
+                    .run(move |db| db.last_turn_base(thread, checkout))
+                    .await?;
+                turn_bases.insert(checkout, found);
+            }
+        }
         let projects = tokio::task::spawn_blocking(move || {
             let _guard = guard;
             projects
                 .into_iter()
                 .map(|(checkout, name, root)| {
-                    let (branch, changes) = checkout_diff(&env, &root, &base, checkout);
+                    let (branch, changes) = match turn_bases.remove(&checkout) {
+                        Some(turn) => (None, last_turn_diff(&root, turn)),
+                        None => checkout_diff(&env, &root, &base, checkout),
+                    };
                     ProjectDiff {
                         checkout,
                         name,
@@ -252,6 +302,24 @@ impl Runtime {
         base: &DiffBase,
     ) -> Result<bool, RuntimeError> {
         Ok(self.thread_diff(thread, base).await?.has_changes())
+    }
+
+    /// The files the person marked as seen in the thread's diff (#207), with the revision each
+    /// mark holds for.
+    pub async fn seen_files(&self, thread: ThreadId) -> Result<Vec<SeenFile>, RuntimeError> {
+        self.inner.db.run(move |db| db.seen_files(thread)).await
+    }
+
+    /// Marks the files of the thread's diff as seen at their revisions, or as unseen with none.
+    pub async fn set_seen_files(
+        &self,
+        thread: ThreadId,
+        files: Vec<(CheckoutId, PathBuf, Option<String>)>,
+    ) -> Result<(), RuntimeError> {
+        self.inner
+            .db
+            .run(move |db| db.set_seen_files(thread, &files))
+            .await
     }
 
     /// The local branches of the thread's checkout, for the branch picker, sorted by name.
@@ -350,6 +418,39 @@ fn checkout_diff(
         Err((branch, error)) => return (branch, Err(error)),
     };
     (branch, changed_files(env, root, &commit))
+}
+
+/// The diff of the checkout against its tree before the thread's last turn. It needs no git: the
+/// tree the turn recorded is the base.
+fn last_turn_diff(
+    root: &Path,
+    base: Result<trama_db::LastTurnBase, trama_db::LastTurnMissing>,
+) -> Result<Vec<FileDiff>, DiffError> {
+    let base = base.map_err(DiffError::NoLastTurn)?;
+    if !root.is_dir() {
+        return Err(DiffError::Unavailable);
+    }
+    let changes = base
+        .changes()
+        .map_err(|error| DiffError::Unreadable(error.to_string()))?;
+    changes
+        .into_iter()
+        .map(|change| {
+            let old = match change.before {
+                None => Side::Absent,
+                Some(trama_db::BeforeTurn::Text(text)) => side(text.as_bytes()),
+                Some(trama_db::BeforeTurn::Link(target)) => side(target.as_bytes()),
+                Some(trama_db::BeforeTurn::Binary) => Side::Binary,
+            };
+            let new = read_disk(root, &change.path)?;
+            let mut diff = file_diff(change.path, old, new);
+            if change.old_path.is_some() && diff.new != Side::Absent {
+                diff.status = FileStatus::Renamed;
+                diff.old_path = change.old_path;
+            }
+            Ok(diff)
+        })
+        .collect()
 }
 
 fn changed_files(env: &Env, root: &Path, commit: &str) -> Result<Vec<FileDiff>, DiffError> {

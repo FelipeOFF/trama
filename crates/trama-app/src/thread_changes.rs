@@ -7,14 +7,17 @@
 //! tab shows the changes, they are read again every [`REFRESH_INTERVAL`], so they follow the
 //! disk, and after each turn of the thread.
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{Context, EventEmitter, Task};
 use serde::{Deserialize, Serialize};
 use trama_core::{CheckoutId, ThreadId};
-use trama_runtime::{DiffBase, DiffError, ProjectDiff, Settings, SettingsScope, ThreadDiff};
+use trama_runtime::{
+    DiffBase, DiffError, FileDiff, ProjectDiff, Settings, SettingsScope, ThreadDiff,
+};
 
 use crate::host::Host;
 
@@ -40,6 +43,7 @@ pub enum DefaultDiffBase {
     #[default]
     Branch,
     Uncommitted,
+    LastTurn,
 }
 
 impl DefaultDiffBase {
@@ -61,6 +65,7 @@ impl DefaultDiffBase {
         match self {
             Self::Branch => DiffBase::default_branch(),
             Self::Uncommitted => DiffBase::LastCommit,
+            Self::LastTurn => DiffBase::LastTurn,
         }
     }
 }
@@ -72,16 +77,29 @@ pub const fn error_text(error: &DiffError) -> &'static str {
         DiffError::NoDefaultBranch(_) => NO_DEFAULT_BRANCH,
         DiffError::NoCommonAncestor => NO_COMMON_ANCESTOR,
         DiffError::ShallowHistory => SHALLOW_HISTORY,
-        DiffError::Unresolved(_) => BASE_UNRESOLVED,
+        DiffError::Unresolved(_) | DiffError::NoLastTurn(_) => BASE_UNRESOLVED,
         DiffError::Unreadable(_) => DIFF_UNREADABLE,
     }
 }
 
-/// The detail under "Couldn't find the default comparison branch", as the reference's.
+/// The detail under "Couldn't resolve comparison base" without a Last Turn base, as the
+/// reference's errors of `last_turn_base_version`.
+pub const NO_ASSISTANT_TURN: &str = "the thread has no assistant turn";
+pub const WORKTREE_NOT_RECORDED: &str = "the worktree was not recorded for this comparison";
+
+/// The detail under "Couldn't find the default comparison branch" and under "Couldn't resolve
+/// comparison base" for Last Turn, as the reference's.
 pub fn error_detail(error: &DiffError) -> Option<String> {
-    use trama_runtime::NoDefaultBranch;
-    let DiffError::NoDefaultBranch(why) = error else {
-        return None;
+    use trama_runtime::{LastTurnMissing, NoDefaultBranch};
+    let why = match error {
+        DiffError::NoDefaultBranch(why) => why,
+        DiffError::NoLastTurn(LastTurnMissing::NoTurn) => {
+            return Some(NO_ASSISTANT_TURN.to_owned());
+        }
+        DiffError::NoLastTurn(LastTurnMissing::NotRecorded) => {
+            return Some(WORKTREE_NOT_RECORDED.to_owned());
+        }
+        _ => return None,
     };
     Some(match why {
         NoDefaultBranch::RemoteWithoutHead(remote) => format!(
@@ -106,6 +124,23 @@ pub enum Loaded {
     Failed(String),
 }
 
+type Revisions = HashMap<(CheckoutId, PathBuf), String>;
+
+fn revisions(loaded: &Loaded) -> Revisions {
+    let Loaded::Ready(diff) = loaded else {
+        return Revisions::new();
+    };
+    diff.projects
+        .iter()
+        .filter_map(|project| Some((project.checkout, project.changes.as_ref().ok()?)))
+        .flat_map(|(checkout, files)| {
+            files
+                .iter()
+                .map(move |file| ((checkout, file.path.clone()), file.revision()))
+        })
+        .collect()
+}
+
 /// What the changes tell their readers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThreadChangesEvent {
@@ -128,6 +163,11 @@ pub struct ThreadChanges {
     /// How many readers show the changes; while some do, they follow the disk.
     showing: usize,
     refresh: Option<Task<()>>,
+    /// The files marked as seen (#207), with the revision each mark holds for, once read.
+    seen: Option<HashMap<(CheckoutId, PathBuf), String>>,
+    /// The revision of each file of the diff, as [`FileDiff::revision`].
+    revisions: Arc<Revisions>,
+    reading_seen: Option<Task<()>>,
 }
 
 impl std::fmt::Debug for ThreadChanges {
@@ -144,7 +184,7 @@ impl std::fmt::Debug for ThreadChanges {
 impl EventEmitter<ThreadChangesEvent> for ThreadChanges {}
 
 impl ThreadChanges {
-    pub const fn new(thread: ThreadId, host: Arc<Host>, base: DiffBase) -> Self {
+    pub fn new(thread: ThreadId, host: Arc<Host>, base: DiffBase) -> Self {
         Self {
             thread,
             host,
@@ -156,6 +196,9 @@ impl ThreadChanges {
             stale: false,
             showing: 0,
             refresh: None,
+            seen: None,
+            revisions: Arc::default(),
+            reading_seen: None,
         }
     }
 
@@ -229,6 +272,106 @@ impl ThreadChanges {
         })
     }
 
+    /// Whether the person marked the file as seen at its revision now.
+    pub fn is_seen(&self, checkout: CheckoutId, path: &Path) -> bool {
+        let key = (checkout, path.to_path_buf());
+        self.seen
+            .as_ref()
+            .and_then(|seen| seen.get(&key))
+            .is_some_and(|revision| self.revisions.get(&key) == Some(revision))
+    }
+
+    /// The files of the shown projects marked as seen, and how many files they have, for the
+    /// reference's `diff-seen-progress`.
+    pub fn seen_progress(&self) -> (usize, usize) {
+        let files: Vec<(CheckoutId, &FileDiff)> = self
+            .projects()
+            .into_iter()
+            .filter_map(|project| Some((project.checkout, project.changes.as_ref().ok()?)))
+            .flat_map(|(checkout, files)| files.iter().map(move |file| (checkout, file)))
+            .collect();
+        let seen = files
+            .iter()
+            .filter(|(checkout, file)| self.is_seen(*checkout, &file.path))
+            .count();
+        (seen, files.len())
+    }
+
+    /// Marks the files as seen at their revisions now, or as unseen, and keeps the marks.
+    pub fn set_seen(
+        &mut self,
+        files: &[(CheckoutId, PathBuf)],
+        seen: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let marks: Vec<(CheckoutId, PathBuf, Option<String>)> = files
+            .iter()
+            .filter_map(|key| {
+                let revision = self.revisions.get(key)?;
+                Some((key.0, key.1.clone(), seen.then(|| revision.clone())))
+            })
+            .collect();
+        let known = self.seen.get_or_insert_default();
+        for (checkout, path, revision) in &marks {
+            match revision {
+                Some(revision) => known.insert((*checkout, path.clone()), revision.clone()),
+                None => known.remove(&(*checkout, path.clone())),
+            };
+        }
+        let runtime = self.host.runtime().clone();
+        let thread = self.thread;
+        let kept = self
+            .host
+            .spawn(async move { runtime.set_seen_files(thread, marks).await });
+        cx.background_executor()
+            .spawn(async move {
+                if let Ok(Err(error)) = kept.await {
+                    tracing::warn!(%thread, %error, "the seen files could not be kept");
+                }
+            })
+            .detach();
+        cx.emit(ThreadChangesEvent::Changed);
+        cx.notify();
+    }
+
+    /// Reads the marks the thread kept, once.
+    fn read_seen(&mut self, cx: &Context<Self>) {
+        if self.seen.is_some() || self.reading_seen.is_some() {
+            return;
+        }
+        let runtime = self.host.runtime().clone();
+        let thread = self.thread;
+        let read = self
+            .host
+            .spawn(async move { runtime.seen_files(thread).await });
+        self.reading_seen = Some(cx.spawn(async move |this, cx| {
+            let found = match read.await {
+                Ok(Ok(found)) => found,
+                Ok(Err(error)) => {
+                    tracing::warn!(%thread, %error, "the seen files could not be read");
+                    Vec::new()
+                }
+                Err(error) => {
+                    tracing::warn!(%thread, %error, "the seen files could not be read");
+                    Vec::new()
+                }
+            };
+            this.update(cx, |this, cx| {
+                this.reading_seen = None;
+                let known = this.seen.get_or_insert_default();
+                for file in found {
+                    // A mark made while the read was under way is newer.
+                    known
+                        .entry((file.checkout, file.path))
+                        .or_insert(file.revision);
+                }
+                cx.emit(ThreadChangesEvent::Changed);
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
     /// Compares with another base: the diff is read again.
     pub fn set_base(&mut self, base: DiffBase, cx: &mut Context<Self>) {
         if self.base == base {
@@ -257,6 +400,7 @@ impl ThreadChanges {
         if showing {
             self.showing += 1;
             if self.showing == 1 {
+                self.read_seen(cx);
                 self.reload(cx);
                 self.start_refresh(cx);
             }
@@ -297,13 +441,19 @@ impl ThreadChanges {
             };
             let changed = cx
                 .background_executor()
-                .spawn(async move { (previous != loaded).then_some(loaded) })
+                .spawn(async move {
+                    (previous != loaded).then(|| {
+                        let revisions = revisions(&loaded);
+                        (loaded, revisions)
+                    })
+                })
                 .await;
             this.update(cx, |this, cx| {
                 this.reading = None;
                 if this.base_version == asked
-                    && let Some(loaded) = changed
+                    && let Some((loaded, revisions)) = changed
                 {
+                    this.revisions = Arc::new(revisions);
                     this.apply(loaded, cx);
                 }
                 if std::mem::take(&mut this.stale) {
@@ -346,5 +496,30 @@ impl ThreadChanges {
                 }
             }
         }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use trama_runtime::LastTurnMissing;
+
+    use super::*;
+
+    #[test]
+    fn without_a_last_turn_base_the_text_and_detail_are_the_references() {
+        let none = DiffError::NoLastTurn(LastTurnMissing::NoTurn);
+        let unrecorded = DiffError::NoLastTurn(LastTurnMissing::NotRecorded);
+        assert_eq!(error_text(&none), "Couldn't resolve comparison base");
+        assert_eq!(error_text(&unrecorded), "Couldn't resolve comparison base");
+        assert_eq!(
+            error_detail(&none).as_deref(),
+            Some("the thread has no assistant turn")
+        );
+        assert_eq!(
+            error_detail(&unrecorded).as_deref(),
+            Some("the worktree was not recorded for this comparison")
+        );
+        assert_eq!(error_detail(&DiffError::NoCommonAncestor), None);
+        assert_eq!(DefaultDiffBase::LastTurn.base(), DiffBase::LastTurn);
     }
 }
