@@ -239,13 +239,19 @@ async fn grok_answers_with_the_stored_login_on_the_proxy() {
     let settings = json!({ "providers": { "grok": { "base_url": server.base_url() } } });
     let env = env_with(&server, &[], &settings).await;
     signed_in(&env, &ProviderId::Grok, "at-grok");
-    server.reply(Reply::json(
-        200,
-        json!({ "data": [{
-            "model": "grok-4.6", "apiBackend": "responses", "contextWindow": 256_000,
-            "reasoningEfforts": ["low", "high"], "reasoningEffort": "high"
-        }] }),
-    ));
+    // The auxiliary requests, as the thread's title, may also list the models while or after
+    // the turn runs: the listing answers each of them.
+    server.always(
+        "GET",
+        "/models",
+        Reply::json(
+            200,
+            json!({ "data": [{
+                "model": "grok-4.6", "apiBackend": "responses", "contextWindow": 256_000,
+                "reasoningEfforts": ["low", "high"], "reasoningEffort": "high"
+            }] }),
+        ),
+    );
     server.reply(Reply::sse(responses_answer("Oi")));
 
     let (text, outcome) = turn(&env, "grok/grok-4.6[effort=low]").await;
@@ -253,9 +259,10 @@ async fn grok_answers_with_the_stored_login_on_the_proxy() {
     assert_completed(&outcome);
     assert_eq!(text, "Oi");
     let requests = server.requests();
-    assert_eq!(paths(&requests), ["/models", "/responses"]);
-    assert_eq!(requests[1].header("authorization"), Some("Bearer at-grok"));
-    assert_eq!(requests[1].json()["reasoning"]["effort"], "low");
+    assert_eq!(paths(&requests), ["/responses"]);
+    assert!(server.fixed_requests()[0].received_at <= requests[0].received_at);
+    assert_eq!(requests[0].header("authorization"), Some("Bearer at-grok"));
+    assert_eq!(requests[0].json()["reasoning"]["effort"], "low");
 }
 
 #[tokio::test(flavor = "multi_thread")]

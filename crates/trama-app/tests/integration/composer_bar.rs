@@ -115,7 +115,14 @@ fn the_selector_lists_models_and_agents_and_the_next_turn_runs_on_the_chosen_one
         shows(cx, "model-selector-claude-opus-5-5".to_owned())
     });
 
+    let loads = |cx: &VisualTestContext| {
+        view.read_with(cx, |view, cx| view.store().read(cx).catalog_loads())
+    };
+    let before = loads(cx);
     cx.simulate_keystrokes("cmd-alt-/");
+    // Opening reads the catalog, and again after the probe of the local servers: the rows move
+    // when a read arrives, so the click waits for both.
+    until(cx, |cx| loads(cx) >= before + 2);
     click(cx, "model-anthropic/claude-haiku-4-5");
 
     until(cx, |cx| {
