@@ -10,6 +10,7 @@ mod archive_compact;
 mod children;
 mod comment_drafts;
 mod compaction_modes;
+mod diff_bases;
 mod diff_seen;
 mod edit_message;
 mod environments;

@@ -16,6 +16,7 @@ mod compaction_modes;
 mod compactions;
 mod content;
 mod db;
+mod diff_bases;
 mod diff_seen;
 mod edit_message;
 mod environments;
@@ -83,7 +84,7 @@ pub use compaction::{
 };
 pub use compaction_modes::{CompactionMode, CompactionModes};
 pub use db::{ConnectionSettings, DatabaseInfo, Db};
-pub use diff_seen::SeenFile;
+pub use diff_seen::{SeenFile, SeenMark};
 pub use edit_message::{EditLimits, Edited};
 pub use environments::EnvironmentState;
 pub use error::DbError;

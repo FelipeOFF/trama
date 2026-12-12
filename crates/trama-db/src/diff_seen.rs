@@ -1,5 +1,6 @@
 //! The files the person marked as seen in a thread's review diff (#207, L149), kept so the marks
-//! come back after a restart. A mark names the revision of the file it was made on; the app
+//! come back after a restart. A mark holds for the base it was made in (L200), keyed by
+//! [`trama_core::DiffBase::seen_key`], and names the revision of the file it was made on; the app
 //! decides what a revision is, and a file whose revision changed shows as unseen again.
 
 use std::path::PathBuf;
@@ -14,31 +15,46 @@ use crate::{Db, DbError};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeenFile {
     pub checkout: CheckoutId,
+    /// The key of the base the mark was made in (L200).
+    pub base: String,
     /// The path relative to the checkout's root.
     pub path: PathBuf,
     pub revision: String,
 }
 
+/// A file to mark as seen at a revision in a base, or as unseen there without one (L200).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeenMark {
+    pub checkout: CheckoutId,
+    /// The key of the base the mark is made in.
+    pub base: String,
+    /// The path relative to the checkout's root.
+    pub path: PathBuf,
+    pub revision: Option<String>,
+}
+
 impl Db {
-    /// The files the person marked as seen in the thread's diff.
+    /// The files the person marked as seen in the thread's diff, in every base.
     pub fn seen_files(&self, thread: ThreadId) -> Result<Vec<SeenFile>, DbError> {
         self.read(|tx| {
             load_thread(tx, thread)?;
             let mut statement = tx.prepare(
-                "SELECT checkout_id, path, revision FROM diff_seen_files
-                 WHERE thread_id = ?1 ORDER BY checkout_id, path",
+                "SELECT checkout_id, base, path, revision FROM diff_seen_files
+                 WHERE thread_id = ?1 ORDER BY checkout_id, base, path",
             )?;
             let rows = statement.query_map([thread.as_bytes()], |row| {
                 Ok((
                     row.get::<_, Vec<u8>>(0)?,
                     row.get::<_, String>(1)?,
                     row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
                 ))
             })?;
             rows.map(|row| {
-                let (checkout, path, revision) = row?;
+                let (checkout, base, path, revision) = row?;
                 Ok(SeenFile {
                     checkout: CheckoutId::from_bytes(&checkout)?,
+                    base,
                     path: PathBuf::from(path),
                     revision,
                 })
@@ -47,36 +63,37 @@ impl Db {
         })
     }
 
-    /// Marks the files as seen at their revisions, or as unseen with none, in one transaction.
-    pub fn set_seen_files(
-        &mut self,
-        thread: ThreadId,
-        files: &[(CheckoutId, PathBuf, Option<String>)],
-    ) -> Result<(), DbError> {
+    /// Marks the files as seen at their revisions in their bases, or as unseen there with none,
+    /// in one transaction.
+    pub fn set_seen_files(&mut self, thread: ThreadId, marks: &[SeenMark]) -> Result<(), DbError> {
         self.write(|tx, _| {
             load_thread(tx, thread)?;
             let mut mark = tx.prepare(
-                "INSERT INTO diff_seen_files (thread_id, checkout_id, path, revision)
-                 VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT (thread_id, checkout_id, path) DO UPDATE SET
+                "INSERT INTO diff_seen_files (thread_id, checkout_id, base, path, revision)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT (thread_id, checkout_id, base, path) DO UPDATE SET
                      revision = excluded.revision",
             )?;
             let mut unmark = tx.prepare(
                 "DELETE FROM diff_seen_files
-                 WHERE thread_id = ?1 AND checkout_id = ?2 AND path = ?3",
+                 WHERE thread_id = ?1 AND checkout_id = ?2 AND base = ?3 AND path = ?4",
             )?;
-            for (checkout, path, revision) in files {
-                let path = crate::workspaces::path_text(path)?;
-                match revision {
+            for seen in marks {
+                let path = crate::workspaces::path_text(&seen.path)?;
+                match &seen.revision {
                     Some(revision) => mark.execute(params![
                         thread.as_bytes(),
-                        checkout.as_bytes(),
+                        seen.checkout.as_bytes(),
+                        seen.base,
                         path,
                         revision
                     ])?,
-                    None => {
-                        unmark.execute(params![thread.as_bytes(), checkout.as_bytes(), path])?
-                    }
+                    None => unmark.execute(params![
+                        thread.as_bytes(),
+                        seen.checkout.as_bytes(),
+                        seen.base,
+                        path
+                    ])?,
                 };
             }
             Ok(())

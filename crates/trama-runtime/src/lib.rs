@@ -226,9 +226,10 @@ mod terminals;
 mod thread_diff;
 mod trama_exclude;
 pub use thread_diff::{
-    DiffBase, DiffError, FileDiff, FileStatus, LineCounts, LineOp, NoDefaultBranch, ProjectDiff,
-    Side, ThreadDiff, file_diff,
+    DiffError, FileDiff, FileStatus, LineCounts, LineOp, NoDefaultBranch, ProjectDiff, Side,
+    ThreadDiff, file_diff,
 };
+pub use trama_core::DiffBase;
 pub use trama_exclude::IGNORE_TRAMA_DIR_SETTING;
 mod thread_settings;
 mod thread_tags;
@@ -369,7 +370,7 @@ pub use trama_db::{
     CheckoutThread, ChildKind, DbError, ForkKind, Member, MemberRefusal, MemberWarning,
     OpenWarning, Opened, SyncWarning, Transcript, TurnRecord,
 };
-pub use trama_db::{FileContent, LastTurnMissing, SeenFile, TurnFile};
+pub use trama_db::{FileContent, LastTurnMissing, SeenFile, SeenMark, TurnFile};
 pub use trama_db::{TagNameRefusal, ThreadTags};
 pub use trama_extensions::{Catalog as SkillCatalog, Skill, SkillProblem, SkillSource};
 pub use trama_extensions::{

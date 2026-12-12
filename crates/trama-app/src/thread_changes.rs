@@ -3,9 +3,13 @@
 //! As the reference's `ThreadDiff`, they hold the comparison base the person chose, the project filter, and the
 //! diff the runtime made against that base.
 //!
-//! A thread starts with the base of the setting `file_pane.default_diff_base`. While a panel or a
-//! tab shows the changes, they are read again every [`REFRESH_INTERVAL`], so they follow the
-//! disk, and after each turn of the thread.
+//! The base the person chooses stays with the thread (L199): before the first read of the diff,
+//! the changes read the base the thread kept, and a thread without one uses the setting
+//! `file_pane.default_diff_base`. A "seen" mark holds for the base it was made in (L200), so the
+//! marks of every base are read once and the ones of the base in use show.
+//!
+//! While a panel or a tab shows the changes, they are read again every [`REFRESH_INTERVAL`], so
+//! they follow the disk, and after each turn of the thread.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -16,7 +20,8 @@ use gpui::{Context, EventEmitter, Task};
 use serde::{Deserialize, Serialize};
 use trama_core::{CheckoutId, ThreadId};
 use trama_runtime::{
-    DiffBase, DiffError, FileDiff, ProjectDiff, Settings, SettingsScope, ThreadDiff,
+    DiffBase, DiffError, FileDiff, ProjectDiff, SeenFile, SeenMark, Settings, SettingsScope,
+    ThreadDiff,
 };
 
 use crate::host::Host;
@@ -125,6 +130,8 @@ pub enum Loaded {
 }
 
 type Revisions = HashMap<(CheckoutId, PathBuf), String>;
+/// The "seen" marks of every base: the revision each holds for, by checkout, base key and path.
+type Marks = HashMap<(CheckoutId, String, PathBuf), String>;
 
 fn revisions(loaded: &Loaded) -> Revisions {
     let Loaded::Ready(diff) = loaded else {
@@ -163,11 +170,14 @@ pub struct ThreadChanges {
     /// How many readers show the changes; while some do, they follow the disk.
     showing: usize,
     refresh: Option<Task<()>>,
-    /// The files marked as seen (#207), with the revision each mark holds for, once read.
-    seen: Option<HashMap<(CheckoutId, PathBuf), String>>,
+    /// The files marked as seen in every base (#207, L200), once read.
+    seen: Option<Marks>,
     /// The revision of each file of the diff, as [`FileDiff::revision`].
     revisions: Arc<Revisions>,
-    reading_seen: Option<Task<()>>,
+    /// The read of the base the thread kept and of its marks, before the first diff.
+    reading_kept: Option<Task<()>>,
+    /// Whether the person chose a base since the changes were made, which wins over the kept one.
+    chosen: bool,
 }
 
 impl std::fmt::Debug for ThreadChanges {
@@ -198,7 +208,8 @@ impl ThreadChanges {
             refresh: None,
             seen: None,
             revisions: Arc::default(),
-            reading_seen: None,
+            reading_kept: None,
+            chosen: false,
         }
     }
 
@@ -272,13 +283,14 @@ impl ThreadChanges {
         })
     }
 
-    /// Whether the person marked the file as seen at its revision now.
+    /// Whether the person marked the file as seen at its revision now, in the base in use.
     pub fn is_seen(&self, checkout: CheckoutId, path: &Path) -> bool {
-        let key = (checkout, path.to_path_buf());
-        self.seen
+        let path = path.to_path_buf();
+        let marked = self
+            .seen
             .as_ref()
-            .and_then(|seen| seen.get(&key))
-            .is_some_and(|revision| self.revisions.get(&key) == Some(revision))
+            .and_then(|seen| seen.get(&(checkout, self.base.seen_key(checkout), path.clone())));
+        marked.is_some_and(|revision| self.revisions.get(&(checkout, path)) == Some(revision))
     }
 
     /// The files of the shown projects marked as seen, and how many files they have, for the
@@ -297,25 +309,32 @@ impl ThreadChanges {
         (seen, files.len())
     }
 
-    /// Marks the files as seen at their revisions now, or as unseen, and keeps the marks.
+    /// Marks the files as seen at their revisions now in the base in use, or as unseen there,
+    /// and keeps the marks in one transaction.
     pub fn set_seen(
         &mut self,
         files: &[(CheckoutId, PathBuf)],
         seen: bool,
         cx: &mut Context<Self>,
     ) {
-        let marks: Vec<(CheckoutId, PathBuf, Option<String>)> = files
+        let marks: Vec<SeenMark> = files
             .iter()
             .filter_map(|key| {
                 let revision = self.revisions.get(key)?;
-                Some((key.0, key.1.clone(), seen.then(|| revision.clone())))
+                Some(SeenMark {
+                    checkout: key.0,
+                    base: self.base.seen_key(key.0),
+                    path: key.1.clone(),
+                    revision: seen.then(|| revision.clone()),
+                })
             })
             .collect();
         let known = self.seen.get_or_insert_default();
-        for (checkout, path, revision) in &marks {
-            match revision {
-                Some(revision) => known.insert((*checkout, path.clone()), revision.clone()),
-                None => known.remove(&(*checkout, path.clone())),
+        for mark in &marks {
+            let key = (mark.checkout, mark.base.clone(), mark.path.clone());
+            match &mark.revision {
+                Some(revision) => known.insert(key, revision.clone()),
+                None => known.remove(&key),
             };
         }
         let runtime = self.host.runtime().clone();
@@ -334,55 +353,97 @@ impl ThreadChanges {
         cx.notify();
     }
 
-    /// Reads the marks the thread kept, once.
-    fn read_seen(&mut self, cx: &Context<Self>) {
-        if self.seen.is_some() || self.reading_seen.is_some() {
+    /// Reads, once, the base the thread kept and the marks of every base, then the diff.
+    fn read_kept(&mut self, cx: &Context<Self>) {
+        if self.seen.is_some() || self.reading_kept.is_some() {
             return;
         }
         let runtime = self.host.runtime().clone();
         let thread = self.thread;
-        let read = self
-            .host
-            .spawn(async move { runtime.seen_files(thread).await });
-        self.reading_seen = Some(cx.spawn(async move |this, cx| {
-            let found = match read.await {
-                Ok(Ok(found)) => found,
-                Ok(Err(error)) => {
-                    tracing::warn!(%thread, %error, "the seen files could not be read");
-                    Vec::new()
-                }
+        let read = self.host.spawn(async move {
+            let base = runtime.thread_diff_base(thread).await;
+            let seen = runtime.seen_files(thread).await;
+            (base, seen)
+        });
+        self.reading_kept = Some(cx.spawn(async move |this, cx| {
+            let (base, seen) = match read.await {
+                Ok((base, seen)) => (
+                    base.unwrap_or_else(|error| {
+                        tracing::warn!(%thread, %error, "the thread's diff base could not be read");
+                        None
+                    }),
+                    seen.unwrap_or_else(|error| {
+                        tracing::warn!(%thread, %error, "the seen files could not be read");
+                        Vec::new()
+                    }),
+                ),
                 Err(error) => {
-                    tracing::warn!(%thread, %error, "the seen files could not be read");
-                    Vec::new()
+                    tracing::warn!(%thread, %error, "the thread's diff base could not be read");
+                    (None, Vec::new())
                 }
             };
-            this.update(cx, |this, cx| {
-                this.reading_seen = None;
-                let known = this.seen.get_or_insert_default();
-                for file in found {
-                    // A mark made while the read was under way is newer.
-                    known
-                        .entry((file.checkout, file.path))
-                        .or_insert(file.revision);
-                }
-                cx.emit(ThreadChangesEvent::Changed);
-                cx.notify();
-            })
-            .ok();
+            this.update(cx, |this, cx| this.apply_kept(base, seen, cx))
+                .ok();
         }));
     }
 
-    /// Compares with another base: the diff is read again.
+    /// Takes the base the thread kept, unless the person chose one meanwhile, and the marks, then
+    /// reads the diff.
+    fn apply_kept(&mut self, base: Option<DiffBase>, seen: Vec<SeenFile>, cx: &mut Context<Self>) {
+        self.reading_kept = None;
+        if let Some(base) = base
+            && !self.chosen
+        {
+            self.use_base(base);
+        }
+        let known = self.seen.get_or_insert_default();
+        for file in seen {
+            // A mark made while the read was under way is newer.
+            known
+                .entry((file.checkout, file.base, file.path))
+                .or_insert(file.revision);
+        }
+        cx.emit(ThreadChangesEvent::Changed);
+        cx.notify();
+        self.reload(cx);
+    }
+
+    /// Whether the base the thread kept was read, so the base in use is the thread's.
+    pub const fn knows_base(&self) -> bool {
+        self.seen.is_some()
+    }
+
+    /// Compares with the base the person chose, and keeps it with the thread (L199): the diff
+    /// is read again.
     pub fn set_base(&mut self, base: DiffBase, cx: &mut Context<Self>) {
         if self.base == base {
             return;
         }
-        self.base = base;
-        self.base_version = self.base_version.wrapping_add(1);
-        self.loaded = Loaded::Resolving;
+        self.chosen = true;
+        self.use_base(base.clone());
+        let runtime = self.host.runtime().clone();
+        let thread = self.thread;
+        let kept = self
+            .host
+            .spawn(async move { runtime.set_thread_diff_base(thread, base).await });
+        cx.background_executor()
+            .spawn(async move {
+                if let Ok(Err(error)) = kept.await {
+                    tracing::warn!(%thread, %error, "the thread's diff base could not be kept");
+                }
+            })
+            .detach();
         cx.emit(ThreadChangesEvent::Changed);
         cx.notify();
         self.reload(cx);
+    }
+
+    fn use_base(&mut self, base: DiffBase) {
+        if self.base != base {
+            self.base = base;
+            self.base_version = self.base_version.wrapping_add(1);
+            self.loaded = Loaded::Resolving;
+        }
     }
 
     /// Shows only the project, or every one.
@@ -400,7 +461,7 @@ impl ThreadChanges {
         if showing {
             self.showing += 1;
             if self.showing == 1 {
-                self.read_seen(cx);
+                self.read_kept(cx);
                 self.reload(cx);
                 self.start_refresh(cx);
             }
@@ -419,7 +480,8 @@ impl ThreadChanges {
 
     /// Reads the diff again, after the read under way if there is one.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
-        if !self.is_showing() {
+        // The first read waits for the base the thread kept.
+        if !self.is_showing() || self.reading_kept.is_some() {
             return;
         }
         if self.reading.is_some() {

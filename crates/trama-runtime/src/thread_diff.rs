@@ -13,15 +13,15 @@
 //! Whether a thread has changes, for "Toggle Right Sidebar" (L152, L155), is whether this diff
 //! against the thread's base has a file.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use similar::{DiffOp, TextDiff};
-use trama_core::{CheckoutId, ThreadId};
-use trama_db::SeenFile;
+use trama_core::{CheckoutId, DiffBase, ThreadId};
+use trama_db::{SeenFile, SeenMark};
 
 use crate::git;
 use crate::{Runtime, RuntimeError};
@@ -36,46 +36,6 @@ const DIFF_TIMEOUT: Duration = Duration::from_secs(1);
 pub const MAX_TEXT_BYTES: usize = 4 * 1024 * 1024;
 /// How many bytes are looked at for a NUL, as git does.
 const BINARY_PROBE: usize = 8000;
-
-/// The comparison base of the diff.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum DiffBase {
-    /// The merge base of `HEAD` and a branch: the one picked, or the default one.
-    Branch {
-        branches: BTreeMap<CheckoutId, String>,
-    },
-    /// `HEAD`: every change not yet committed.
-    LastCommit,
-    /// The tree before the thread's last turn (#207): what that turn changed, and what changed
-    /// on disk since.
-    LastTurn,
-}
-
-impl DiffBase {
-    /// The default branch.
-    pub const fn default_branch() -> Self {
-        Self::Branch {
-            branches: BTreeMap::new(),
-        }
-    }
-
-    pub fn branch_for(&self, checkout: CheckoutId) -> Option<&str> {
-        match self {
-            Self::Branch { branches } => branches.get(&checkout).map(String::as_str),
-            Self::LastCommit | Self::LastTurn => None,
-        }
-    }
-
-    #[must_use]
-    pub fn with_branch(&self, checkout: CheckoutId, branch: String) -> Self {
-        let mut branches = match self {
-            Self::Branch { branches } => branches.clone(),
-            Self::LastCommit | Self::LastTurn => BTreeMap::new(),
-        };
-        branches.insert(checkout, branch);
-        Self::Branch { branches }
-    }
-}
 
 /// Why a checkout's diff could not be made, as the reference's `DiffBaseError`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -304,21 +264,46 @@ impl Runtime {
         Ok(self.thread_diff(thread, base).await?.has_changes())
     }
 
-    /// The files the person marked as seen in the thread's diff (#207), with the revision each
-    /// mark holds for.
+    /// The base the person chose in the thread's diff (L199), or `None` without a choice: then
+    /// the setting `file_pane.default_diff_base` holds.
+    pub async fn thread_diff_base(
+        &self,
+        thread: ThreadId,
+    ) -> Result<Option<DiffBase>, RuntimeError> {
+        self.inner
+            .db
+            .run(move |db| db.thread_diff_base(thread))
+            .await
+    }
+
+    /// Keeps the base the person chose in the thread's diff (L199).
+    pub async fn set_thread_diff_base(
+        &self,
+        thread: ThreadId,
+        base: DiffBase,
+    ) -> Result<(), RuntimeError> {
+        self.inner
+            .db
+            .run(move |db| db.set_thread_diff_base(thread, &base))
+            .await
+    }
+
+    /// The files the person marked as seen in the thread's diff (#207), in every base (L200),
+    /// with the revision each mark holds for.
     pub async fn seen_files(&self, thread: ThreadId) -> Result<Vec<SeenFile>, RuntimeError> {
         self.inner.db.run(move |db| db.seen_files(thread)).await
     }
 
-    /// Marks the files of the thread's diff as seen at their revisions, or as unseen with none.
+    /// Marks the files of the thread's diff as seen at their revisions in their bases, or as
+    /// unseen there with none, in one transaction.
     pub async fn set_seen_files(
         &self,
         thread: ThreadId,
-        files: Vec<(CheckoutId, PathBuf, Option<String>)>,
+        marks: Vec<SeenMark>,
     ) -> Result<(), RuntimeError> {
         self.inner
             .db
-            .run(move |db| db.set_seen_files(thread, &files))
+            .run(move |db| db.set_seen_files(thread, &marks))
             .await
     }
 

@@ -6,6 +6,7 @@
 pub mod cache;
 pub mod comment;
 pub mod compaction;
+pub mod diff_base;
 pub mod environment;
 pub mod evolution;
 pub mod external;
@@ -42,6 +43,7 @@ pub use comment::{
 pub use compaction::{
     Compaction, CompactionContent, CompactionMethod, NativeCompaction, RemovedCall, TruncatedCall,
 };
+pub use diff_base::DiffBase;
 pub use environment::LOCAL_MACHINE;
 pub use evolution::{Decoded, EvolutionError, Evolving, Step};
 pub use highlight::{Highlight, highlight_note};

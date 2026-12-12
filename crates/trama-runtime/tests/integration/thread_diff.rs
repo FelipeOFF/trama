@@ -10,7 +10,8 @@ use std::path::Path;
 use serde_json::json;
 use trama_db::LastTurnMissing;
 use trama_runtime::{
-    DiffBase, DiffError, FileStatus, LineCounts, LineOp, NoDefaultBranch, Prompt, Side,
+    DiffBase, DiffError, FileStatus, LineCounts, LineOp, NoDefaultBranch, Prompt, SeenFile,
+    SeenMark, Side,
 };
 
 use crate::isolation::{Scene, done, editing, git, repository};
@@ -507,5 +508,64 @@ async fn last_turn_works_outside_git_and_without_a_recorded_turn_it_has_no_base(
     assert_eq!(
         diff.projects[0].changes,
         Err(DiffError::NoLastTurn(LastTurnMissing::NoTurn))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_chosen_base_and_the_marks_of_each_base_come_back_in_another_runtime() {
+    let scene = Scene::new(json!({})).await;
+    repository(&scene.project());
+    scene.server.reply(done());
+    let (thread, _) = scene.run(Prompt::text("look")).await;
+    scene.server.reply(done());
+    let (other, _) = scene.run(Prompt::text("look")).await;
+    let checkout = scene.checkout().await;
+    let runtime = &scene.env.runtime;
+    assert_eq!(runtime.thread_diff_base(thread).await.unwrap(), None);
+    let develop = DiffBase::default_branch().with_branch(checkout, "develop".to_owned());
+    runtime
+        .set_thread_diff_base(thread, develop.clone())
+        .await
+        .unwrap();
+    runtime
+        .set_thread_diff_base(other, DiffBase::LastTurn)
+        .await
+        .unwrap();
+    let mark = |base: &str, revision: &str| SeenMark {
+        checkout,
+        base: base.to_owned(),
+        path: "a.txt".into(),
+        revision: Some(revision.to_owned()),
+    };
+    runtime
+        .set_seen_files(
+            thread,
+            vec![mark("last_turn", "r1"), mark("branch:develop", "r2")],
+        )
+        .await
+        .unwrap();
+
+    let reopened = scene
+        .env
+        .other_runtime(&scene.server, |options| options)
+        .await;
+
+    assert_eq!(
+        reopened.thread_diff_base(thread).await.unwrap(),
+        Some(develop)
+    );
+    assert_eq!(
+        reopened.thread_diff_base(other).await.unwrap(),
+        Some(DiffBase::LastTurn)
+    );
+    let seen = |base: &str, revision: &str| SeenFile {
+        checkout,
+        base: base.to_owned(),
+        path: "a.txt".into(),
+        revision: revision.to_owned(),
+    };
+    assert_eq!(
+        reopened.seen_files(thread).await.unwrap(),
+        [seen("branch:develop", "r2"), seen("last_turn", "r1")]
     );
 }

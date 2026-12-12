@@ -960,29 +960,44 @@ impl TramaWindow {
         let runtime = self.host.runtime().clone();
         let checkout = self.drawer_checkout(cx).map(std::path::Path::to_path_buf);
         // The diff against the thread's base, as the reference's
-        // `selected_live_set_has_changes` (L155).
-        let base = self.changes_of(thread, cx).read(cx).base().clone();
-        let compared = base.clone();
-        let asked = self
-            .host
-            .spawn(async move { runtime.thread_has_changes(thread, &base).await });
+        // `selected_live_set_has_changes` (L155): the one it kept (L199) when the changes have not
+        // read it yet.
+        let changes = self.changes_of(thread, cx).read(cx);
+        let (knows_base, compared) = (changes.knows_base(), changes.base().clone());
+        let base = compared.clone();
+        let asked = self.host.spawn(async move {
+            let base = if knows_base {
+                base
+            } else {
+                runtime.thread_diff_base(thread).await?.unwrap_or(base)
+            };
+            let has_changes = runtime.thread_has_changes(thread, &base).await?;
+            Ok::<_, trama_runtime::RuntimeError>((base, has_changes))
+        });
         self.choosing_panel = Some(cx.spawn_in(window, async move |this, cx| {
-            let has_changes = match asked.await {
-                Ok(Ok(has_changes)) => has_changes,
+            let (resolved, has_changes) = match asked.await {
+                Ok(Ok((resolved, has_changes))) => (Some(resolved), has_changes),
                 Ok(Err(error)) => {
                     tracing::warn!(%thread, %error, "whether the thread has changes is unknown");
-                    false
+                    (None, false)
                 }
                 Err(error) => {
                     tracing::warn!(%thread, %error, "asking whether the thread has changes stopped");
-                    false
+                    (None, false)
                 }
             };
             this.update_in(cx, |this, window, cx| {
                 this.choosing_panel = None;
+                let changes = this.changes_of(thread, cx).read(cx);
+                // Once the changes read the kept base, it is the one to have compared with.
+                let expected = match (&resolved, changes.knows_base()) {
+                    (Some(resolved), true) => resolved,
+                    _ => &compared,
+                };
+                let base_moved = changes.base() != expected;
                 if this.thread.as_ref().map(|open| open.row.id) != Some(thread)
                     || checkout.as_deref() != this.drawer_checkout(cx)
-                    || this.changes_of(thread, cx).read(cx).base() != &compared
+                    || base_moved
                 {
                     this.toggle_right_drawer(window, cx);
                     return;
@@ -1125,7 +1140,7 @@ impl TramaWindow {
     }
 
     /// The changes of the thread (#206), made on first use with the base of
-    /// `file_pane.default_diff_base`.
+    /// `file_pane.default_diff_base`, until they read the base the thread kept (L199).
     fn changes_of(&mut self, thread: ThreadId, cx: &mut Context<Self>) -> Entity<ThreadChanges> {
         if let Some(changes) = self.thread_changes.get(&thread) {
             return changes.clone();

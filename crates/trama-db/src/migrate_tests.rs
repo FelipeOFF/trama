@@ -44,3 +44,38 @@ fn version_73_opens_again_after_the_default_effort_table_changed_shape() {
     assert_eq!(levels, 0);
     assert_eq!(old_level, "high");
 }
+
+#[test]
+fn version_75_drops_the_seen_marks_without_a_base_and_starts_without_chosen_bases() {
+    let mut db = Connection::open_in_memory().unwrap();
+    let clock = trama_core::SystemClock;
+    for migration in &MIGRATIONS[..74] {
+        apply_one(&mut db, &clock, migration).unwrap();
+    }
+    db.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         INSERT INTO diff_seen_files (thread_id, checkout_id, path, revision)
+            VALUES (X'01', X'02', 'a.rs', 'r1'), (X'01', X'02', 'b.rs', 'r2');",
+    )
+    .unwrap();
+
+    assert_eq!(apply(&mut db, &clock).unwrap(), SCHEMA_VERSION);
+    assert_eq!(apply(&mut db, &clock).unwrap(), SCHEMA_VERSION);
+    let count = |table: &str| -> i64 {
+        db.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+            row.get(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(count("diff_seen_files"), 0);
+    assert_eq!(count("thread_diff_bases"), 0);
+    assert_eq!(count("thread_diff_base_branches"), 0);
+    let base_column: i64 = db
+        .query_row(
+            "SELECT count(*) FROM pragma_table_info('diff_seen_files') WHERE name = 'base'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(base_column, 1);
+}
