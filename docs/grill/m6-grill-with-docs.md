@@ -402,6 +402,12 @@ Duas dúvidas que surgiram na implementação do #199. A referência não tem um
 | L201 `comment-mode-per-workspace` | **Decisão do Felipe (12/12), segue a referência:** o modo de comentário (digitar no arquivo cria comentário em vez de editar) é uma setting de workspace, `file_pane.comment_mode`, no `settings.json` do workspace. Cada workspace lembra o seu modo. **Na referência:** o modo é global e fica gravado por workspace. |
 | L202 `comment-menu-as-reference` | **Decisão do Felipe (12/12), segue a referência:** o menu do botão direito do botão de comentário tem só "Show Comments"/"Hide Comments". O modo continua no clique do botão e em ⌘⌥C; o item "Comment Mode" que o ticket pedia sai. |
 
+## Rodada 36: autoria das escritas de um turno ACP (#209)
+
+| Id | Decisão |
+|---|---|
+| L203 `acp-turn-window-authorship` | **Decisão do Felipe (12/12), segue a referência e restringe a L151 e a K21:** num turno de agente ACP, tudo o que muda no checkout entre o início e o fim do turno fica com o agente daquele turno, inclusive o que um comando de terminal do agente, o formatter dele ou outro processo gravaram na janela. A exceção é a gravação da pessoa pelo editor durante o turno, que fica dela (L163). Fora de um turno, a mudança de fora continua sem autor (L151). **Na referência:** o cliente ACP não atende `fs/*` nem `terminal/*`; no fim do turno, `attribute_agent_turn_disk_writes` espera o checkout assentar e credita ao agente as escritas da janela (`docs/research/m3b-reference-acp.md`). |
+
 ## Apêndice: as sete telas, descritas em detalhe
 
 Cópia de `docs/research/m6-screenshots.md`, incluída aqui a pedido do Felipe.
