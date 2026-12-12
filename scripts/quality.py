@@ -30,7 +30,6 @@ WORKSPACE_FILES = {"Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain
 WORKSPACE_DIRS = (".cargo/",)
 GATE_DIRS = ("scripts/", ".githooks/")
 DOCUMENTATION_DIRS = ("docs/",)
-AGENT_DIRS = (".autospec/", ".claude/", ".agents/")
 SCOPE_REASONS = ("tocado", "arquivo embutido", "dependente de")
 # Comentários, strings (comuns, de bytes e cruas) e chars do Rust, nesta ordem de preferência.
 RUST_TOKEN = re.compile(r"""
@@ -280,8 +279,6 @@ def classify(path, graph, links):
         return "arquivo embutido", set(), users
     if path.startswith(GATE_DIRS):
         return "portão", set(), set()
-    if path.startswith(AGENT_DIRS):
-        return "agente", set(), set()
     if path.startswith(DOCUMENTATION_DIRS) or path.endswith(".md"):
         return "documentação", set(), set()
     return "workspace", set(), set()
@@ -289,8 +286,7 @@ def classify(path, graph, links):
 
 def validation_scope(staged, graph, links, force=None):
     """Os crates que o commit valida e por quê; qualquer item em "workspace" valida todos."""
-    scope = {"workspace": [force] if force else [], "documentação": [], "portão": [], "agente": [],
-             "crates": {}}
+    scope = {"workspace": [force] if force else [], "documentação": [], "portão": [], "crates": {}}
     reasons = collections.defaultdict(lambda: collections.defaultdict(list))
     for path in staged:
         kind, touched, users = classify(path, graph, links)
@@ -401,8 +397,6 @@ def scope_lines(scope):
         lines.append(f"  Só documentação: {listing(scope['documentação'])}")
     if scope["portão"]:
         lines.append(f"  Portão (testes Python): {listing(scope['portão'])}")
-    if scope["agente"]:
-        lines.append(f"  Só configuração de agente: {listing(scope['agente'])}")
     return lines
 
 
