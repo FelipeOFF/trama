@@ -473,7 +473,7 @@ async fn start(
         })
         .await?;
     let (members, start) = crate::tools::members_of(&scope);
-    let external_edits = external_edits::for_turn(&inner, thread, &scope);
+    let external_edits = external_edits::for_turn(&inner, &turn, &scope);
     let folders = scope.roots();
     let root = scope.root;
     let workspace_root = settings_root.clone().unwrap_or_else(|| root.clone());

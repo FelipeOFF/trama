@@ -72,6 +72,7 @@ mod key_file;
 mod known_agents;
 mod land;
 mod lease;
+mod line_authors;
 mod local_model_servers;
 mod machine_load;
 mod mcp;

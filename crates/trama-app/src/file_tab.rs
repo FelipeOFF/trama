@@ -170,6 +170,13 @@ mod revision;
 
 #[path = "file_tab_comments.rs"]
 mod comments;
+
+#[path = "file_tab_attribution.rs"]
+mod attribution;
+pub use attribution::{
+    ATTRIBUTION_UNAVAILABLE, HIDE_ATTRIBUTION_HIGHLIGHTS, HOVER_DELAY as ATTRIBUTION_HOVER_DELAY,
+    SHOW_ATTRIBUTION_HIGHLIGHTS, UNTITLED_THREAD, YOU,
+};
 pub use comments::{
     COMMENT_MODE_OFF, COMMENT_MODE_OFF_TOOLTIP, COMMENT_MODE_ON, COMMENT_MODE_ON_TOOLTIP,
     COMMENTS_HIDDEN, COMMENTS_HIDDEN_TOOLTIP, CommentMode, HIDE_COMMENTS, SHOW_COMMENTS,
@@ -377,6 +384,8 @@ pub struct FileTab {
     revision: revision::Revision,
     /// The comments on the file (#208): the button's state and the cards.
     comments: comments::Comments,
+    /// Who wrote each line, and whether the lines show it (#209).
+    attribution: attribution::Attribution,
     _comment_typing: Option<Subscription>,
     _comment_mode: Option<Subscription>,
 }
@@ -459,6 +468,7 @@ impl FileTab {
             image_limit: SizeLimits::default().image,
             revision: revision::Revision::default(),
             comments: comments::Comments::default(),
+            attribution: attribution::Attribution::default(),
             _comment_typing: None,
             _comment_mode: None,
         }
@@ -806,6 +816,7 @@ impl FileTab {
             self.go_to_row(row, window, cx);
         }
         self.reset_comment_blocks(cx);
+        self.connect_authorship(cx);
         self.restyle(window, cx);
         if had_focus {
             window.focus(&self.focus_handle(cx), cx);
@@ -2167,38 +2178,76 @@ fn tool_button(
     )
 }
 
-/// "…" (Display Options), as the reference's `build_file_actions_menu`: the labels say what the
-/// entry will do.
+/// The labels of "…" (Display Options), as the reference's `build_file_actions_menu`.
+///
+/// Each label says what the entry will do. The attribution highlights come only when someone in
+/// the Trama wrote a line of the file: `attribution` says then whether they show.
+pub fn display_option_labels(
+    options: DisplayOptions,
+    attribution: Option<bool>,
+) -> Vec<&'static str> {
+    let mut labels = vec![
+        if options.line_numbers {
+            HIDE_LINE_NUMBERS
+        } else {
+            SHOW_LINE_NUMBERS
+        },
+        if options.soft_wrap {
+            DISABLE_SOFT_WRAP
+        } else {
+            ENABLE_SOFT_WRAP
+        },
+    ];
+    labels.extend(attribution.map(|shown| {
+        if shown {
+            HIDE_ATTRIBUTION_HIGHLIGHTS
+        } else {
+            SHOW_ATTRIBUTION_HIGHLIGHTS
+        }
+    }));
+    labels
+}
+
+/// "…" (Display Options), with the entries of [`display_option_labels`].
 pub fn display_options_menu(
     tab: WeakEntity<FileTab>,
     options: DisplayOptions,
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<ContextMenu> {
-    ContextMenu::build(window, cx, move |menu, _, _| {
-        let (numbers, wrap) = (tab.clone(), tab.clone());
-        menu.entry(
-            if options.line_numbers {
-                HIDE_LINE_NUMBERS
-            } else {
-                SHOW_LINE_NUMBERS
-            },
-            Some(Box::new(crate::ToggleLineNumbers)),
-            move |_, cx| {
-                numbers.update(cx, FileTab::toggle_line_numbers).ok();
-            },
-        )
-        .entry(
-            if options.soft_wrap {
-                DISABLE_SOFT_WRAP
-            } else {
-                ENABLE_SOFT_WRAP
-            },
-            Some(Box::new(crate::ToggleSoftWrap)),
-            move |_, cx| {
-                wrap.update(cx, FileTab::toggle_soft_wrap).ok();
-            },
-        )
+    ContextMenu::build(window, cx, move |menu, _, cx| {
+        let attribution = tab
+            .upgrade()
+            .and_then(|tab| tab.read(cx).attribution_option());
+        let labels = display_option_labels(options, attribution);
+        let (numbers, wrap, highlights) = (tab.clone(), tab.clone(), tab);
+        let menu = menu
+            .entry(
+                labels[0],
+                Some(Box::new(crate::ToggleLineNumbers)),
+                move |_, cx| {
+                    numbers.update(cx, FileTab::toggle_line_numbers).ok();
+                },
+            )
+            .entry(
+                labels[1],
+                Some(Box::new(crate::ToggleSoftWrap)),
+                move |_, cx| {
+                    wrap.update(cx, FileTab::toggle_soft_wrap).ok();
+                },
+            );
+        match labels.get(2) {
+            Some(label) => menu.entry(
+                *label,
+                Some(Box::new(crate::ToggleAttributionHighlights)),
+                move |_, cx| {
+                    highlights
+                        .update(cx, FileTab::toggle_attribution_highlights)
+                        .ok();
+                },
+            ),
+            None => menu,
+        }
     })
 }
 
@@ -2248,6 +2297,9 @@ impl Render for FileTab {
             .on_action(cx.listener(|this, _: &crate::ToggleSoftWrap, _, cx| {
                 this.toggle_soft_wrap(cx);
             }))
+            .on_action(cx.listener(|this, _: &crate::ToggleAttributionHighlights, _, cx| {
+                this.toggle_attribution_highlights(cx);
+            }))
             .on_action(cx.listener(|this, _: &crate::ToggleCommentMode, _, cx| {
                 this.toggle_comment_mode(cx);
             }))
@@ -2267,13 +2319,23 @@ impl Render for FileTab {
             .children(self.render_search(cx))
             .child(
                 div()
+                    .id("file-tab-content")
                     .flex_1()
                     .min_h_0()
                     .relative()
                     .track_focus(&self.focus)
+                    .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
+                        this.hover_attribution(event.position, window, cx);
+                    }))
+                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                        if !hovered {
+                            this.leave_attribution(cx);
+                        }
+                    }))
                     .child(self.render_content(cx))
                     .child(self.measure_comments(cx)),
             )
+            .children(self.render_attribution_popover())
             .children(self.render_vim_command(cx))
             .children(outline)
             .children(self.render_comment_options())

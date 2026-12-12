@@ -15,7 +15,8 @@
 //!   algo mudou, e nada é reenviado depois de uma compactação. Uma mudança gravada pela tool de
 //!   outra thread diz qual thread.
 //! - **O turno ACP.** O bloco vai no texto da abertura. O que mudou durante o turno conta como do
-//!   agente e entra na base sem aviso, menos o que outra thread do Trama gravou.
+//!   agente e entra na base sem aviso, menos o que outra thread do Trama gravou e o que a pessoa
+//!   salvou no editor de arquivos durante o turno (L163).
 
 mod block;
 mod git;
@@ -26,13 +27,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use trama_core::{ThreadId, Turn};
+use trama_core::{ThreadId, Turn, TurnId};
 use trama_db::{
     BaseChange, BaseFile, BaseWrite, EditWriter, ExternalEditBase, SeenFiles, ThreadScope,
 };
 use trama_tools::Seen;
 
 use crate::bridge::Bridge;
+use crate::instance_events::InstanceEvents;
 use crate::round::TurnContext;
 use crate::runtime::Inner;
 use crate::{RuntimeError, Settings, SettingsError};
@@ -171,6 +173,10 @@ fn folders(scope: &ThreadScope) -> Vec<Folder> {
 pub struct ExternalEdits {
     db: Bridge,
     thread: ThreadId,
+    /// The turn whose tools write, for the line authorship (#209); none outside a provider turn.
+    turn: Option<TurnId>,
+    /// Where the line authorship tells who wrote.
+    events: InstanceEvents,
     folders: Vec<Folder>,
     /// Se as edições externas valem na rodada: desligadas, as tools só marcam a autoria do que
     /// gravam, para as outras threads (K24).
@@ -179,10 +185,12 @@ pub struct ExternalEdits {
 
 impl ExternalEdits {
     /// As pastas do escopo da thread.
-    pub fn new(db: Bridge, thread: ThreadId, scope: &ThreadScope) -> Self {
+    pub fn new(inner: &Inner, thread: ThreadId, turn: Option<TurnId>, scope: &ThreadScope) -> Self {
         Self {
-            db,
+            db: inner.db.clone(),
             thread,
+            turn,
+            events: inner.events.clone(),
             folders: folders(scope),
             enabled: AtomicBool::new(true),
         }
@@ -200,6 +208,8 @@ impl ExternalEdits {
     /// externas desligadas, só a autoria das gravações é marcada. Uma falha fica no log: a
     /// chamada já aconteceu, e a varredura seguinte acerta a base.
     pub async fn record(&self, seen: Vec<Seen>) {
+        let writer = (self.thread, self.turn);
+        crate::line_authors::record_tool_writes(&self.db, &self.events, writer, &seen).await;
         let enabled = self.enabled.load(Ordering::Relaxed);
         let mut folders: Vec<SeenFiles> = Vec::new();
         for seen in seen.iter().filter(|seen| enabled || seen.written) {
@@ -335,6 +345,7 @@ async fn absorb(inner: &Inner, turn: &Turn) -> Result<(), RuntimeError> {
         .map(|(folder, (_, scanned))| (folder, scanned))
         .collect();
     let others = authors(&edits, &compared).await?;
+    let person = person_written(&edits, &compared, turn).await?;
     let mut changes = Vec::new();
     for (folder, (base, scanned)) in edits.folders.iter().zip(scans) {
         if base.is_none() {
@@ -356,13 +367,42 @@ async fn absorb(inner: &Inner, turn: &Turn) -> Result<(), RuntimeError> {
             .map(|(path, _, found)| (path, found))
             .chain(scanned.created.iter().map(|(path, found)| (path, found)));
         for (path, found) in new {
-            if !others.contains_key(&folder.root.join(path)) {
+            let absolute = folder.root.join(path);
+            if !others.contains_key(&absolute) && !person.contains(&absolute) {
                 change.files.push(found.write(path, true, true));
             }
         }
         changes.push((folder.root.clone(), change));
     }
     edits.save_all(changes).await
+}
+
+/// The changed files, by absolute path, that the person saved from the file editor since the turn
+/// started: they stay out of the base, for the next block, as the person's (L163).
+async fn person_written(
+    edits: &ExternalEdits,
+    compared: &[(&Folder, &Scanned)],
+    turn: &Turn,
+) -> Result<HashSet<PathBuf>, RuntimeError> {
+    let paths: Vec<PathBuf> = compared
+        .iter()
+        .flat_map(|(folder, scanned)| {
+            scanned
+                .edited
+                .iter()
+                .map(|(path, _, _)| path)
+                .chain(scanned.created.iter().map(|(path, _)| path))
+                .map(|path| folder.root.join(path))
+        })
+        .collect();
+    if paths.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let since = turn.started_at;
+    edits
+        .db
+        .run(move |db| db.person_wrote_since(&paths, since))
+        .await
 }
 
 /// As pastas e as settings de uma thread ACP; `None` com as edições externas desligadas, depois
@@ -386,7 +426,7 @@ async fn for_acp(
             tracing::warn!(%error, "external edits settings rejected; using the defaults");
             ExternalEditsSettings::default()
         });
-    let edits = ExternalEdits::new(inner.db.clone(), thread, &scope);
+    let edits = ExternalEdits::new(inner, thread, None, &scope);
     if !settings.enabled {
         edits
             .db
@@ -728,6 +768,11 @@ fn edited_entry(
 }
 
 /// As pastas que a thread varre, como o turno de provider as guarda.
-pub fn for_turn(inner: &Inner, thread: ThreadId, scope: &ThreadScope) -> Arc<ExternalEdits> {
-    Arc::new(ExternalEdits::new(inner.db.clone(), thread, scope))
+pub fn for_turn(inner: &Inner, turn: &Turn, scope: &ThreadScope) -> Arc<ExternalEdits> {
+    Arc::new(ExternalEdits::new(
+        inner,
+        turn.thread_id,
+        Some(turn.id),
+        scope,
+    ))
 }

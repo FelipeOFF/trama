@@ -118,6 +118,9 @@ pub struct Seen {
     pub content: Option<Vec<u8>>,
     /// Se a chamada gravou o arquivo, em vez de só lê-lo.
     pub written: bool,
+    /// What a write replaced: the file's text just before it; none for a read, a removal or a
+    /// new file. The line authorship (#209) compares it with `content`.
+    pub before: Option<Vec<u8>>,
 }
 
 impl Seen {
@@ -127,15 +130,18 @@ impl Seen {
             path,
             content: Some(content),
             written: false,
+            before: None,
         }
     }
 
-    /// O arquivo que a chamada gravou com o conteúdo.
-    pub const fn written(path: PathBuf, content: Vec<u8>) -> Self {
+    /// The file the call wrote with the content, over `before`, what it held just before; none
+    /// for a new file.
+    pub const fn written(path: PathBuf, before: Option<Vec<u8>>, content: Vec<u8>) -> Self {
         Self {
             path,
             content: Some(content),
             written: true,
+            before,
         }
     }
 
@@ -145,6 +151,7 @@ impl Seen {
             path,
             content: None,
             written: true,
+            before: None,
         }
     }
 }

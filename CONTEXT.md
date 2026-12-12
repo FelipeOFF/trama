@@ -145,6 +145,10 @@ Um turno em `pending`, `streaming` ou `waiting`. Uma thread tem no máximo um.
 **Edição externa**:
 Uma mudança num arquivo do checkout que a thread não fez pelas próprias tools de edição: de outra thread, de um comando no terminal ou da pessoa no editor.
 
+**Autoria por linha**:
+Quem escreveu cada linha de um arquivo no Trama: a pessoa, pelo editor de arquivos, ou a thread e o turno do agente. Uma linha mudada fora do Trama fica sem autor. "Show Attribution Highlights" pinta as linhas com a cor de quem as escreveu.
+_Avoid_: blame, autoria por arquivo
+
 **Fila**:
 As mensagens que a pessoa enviou durante um turno aberto e que o agente ainda não leu.
 _Avoid_: Buffer, mensagens pendentes

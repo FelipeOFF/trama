@@ -25,6 +25,7 @@ use tokio::sync::oneshot;
 
 use crate::file_disk::{DiskText, FileDisk, FileProblem, Saved, normalized};
 use crate::line_merge;
+use crate::turn_files::TurnFiles;
 
 /// The open documents, by the file's path, so the tabs of one file share its text.
 #[derive(Default)]
@@ -157,6 +158,9 @@ pub struct FileDocument {
     pauses: usize,
     idle: Vec<oneshot::Sender<()>>,
     watcher: Option<(notify::RecommendedWatcher, Task<()>)>,
+    /// Where the person's saves are recorded as hers, line by line (#209); none until a tab of a
+    /// thread opens the file.
+    authorship: Option<TurnFiles>,
     _edits: gpui::Subscription,
 }
 
@@ -228,8 +232,14 @@ impl FileDocument {
             pauses: 0,
             idle: Vec::new(),
             watcher: watched,
+            authorship: None,
             _edits: edits,
         }
+    }
+
+    /// Where the person's saves are recorded, from now on (#209).
+    pub(crate) fn set_authorship(&mut self, files: TurnFiles) {
+        self.authorship = Some(files);
     }
 
     pub const fn buffer(&self) -> &Entity<Buffer> {
@@ -376,7 +386,8 @@ impl FileDocument {
         }
         self.pending = Some(Pending::default());
         let (disk, base) = (self.disk_at_base(), self.base.clone());
-        let write = cx.background_spawn(async move { disk.save(&base, text) });
+        let saving = base.clone();
+        let write = cx.background_spawn(async move { disk.save(&saving, text) });
         // Finishing the queue must not depend on any tab still being open.
         let document = cx.entity();
         cx.spawn(async move |_, cx| {
@@ -384,7 +395,13 @@ impl FileDocument {
             document.update(cx, |this, cx| {
                 let failed = matches!(saved, Saved::Failed(_));
                 match saved {
-                    Saved::Written(text) => this.base = text,
+                    Saved::Written(text) => {
+                        if let Some(files) = &this.authorship {
+                            let path = this.disk.root.join(&this.disk.path);
+                            files.record_person_write(path, Some(base.clone()), text.clone());
+                        }
+                        this.base = text;
+                    }
                     Saved::Changed(found) => this.found(found, cx),
                     Saved::Failed(error) => {
                         tracing::warn!(%error, path = %this.disk.path.display(), "the file was not saved");

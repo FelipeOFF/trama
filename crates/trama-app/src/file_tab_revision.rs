@@ -90,6 +90,29 @@ impl FileTab {
         self.revision.pane = Some(pane);
         self.revision.files = files;
         self.refresh_recorded(cx);
+        self.connect_authorship(cx);
+        self.watch_attribution(cx);
+    }
+
+    /// Where the tab reads its recorded versions and its line authors.
+    pub(super) fn revision_files(&self) -> Option<TurnFiles> {
+        self.revision.files.clone()
+    }
+
+    /// The document records the person's saves as hers, and the tab reads who wrote its lines,
+    /// once the text is read and the tab knows its thread (#209).
+    pub(super) fn connect_authorship(&mut self, cx: &mut Context<Self>) {
+        let Some(files) = self.revision.files.clone() else {
+            return;
+        };
+        if let Content::Text {
+            document: Some(document),
+            ..
+        } = &self.content
+        {
+            document.update(cx, |document, _| document.set_authorship(files));
+            self.refresh_attribution(cx);
+        }
     }
 
     /// Reads again the file as it was before the thread's last turn, as after a turn ended.

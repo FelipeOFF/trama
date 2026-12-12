@@ -369,7 +369,8 @@ impl AcpTurn {
             self.reply.close(self.reply.content().to_vec(), state).await
         }
         .await;
-        // O que mudou no disco durante o turno é do agente (#128).
+        // O que mudou no disco durante o turno é do agente (#128), também linha a linha (#209).
+        crate::line_authors::acp_closed(&self.inner, &self.turn).await;
         crate::external_edits::acp_closed(&self.inner, &self.turn).await;
         Ok(TurnOutcome { turn: closed? })
     }

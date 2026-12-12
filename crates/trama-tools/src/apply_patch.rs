@@ -90,7 +90,8 @@ enum Change {
     Write {
         file: Resolved,
         text: String,
-        new: bool,
+        /// The file's text before the patch; none for a new file.
+        before: Option<String>,
     },
     Remove {
         file: Resolved,
@@ -99,6 +100,8 @@ enum Change {
     Move {
         file: Resolved,
         text: Option<String>,
+        /// The file's text before the patch.
+        before: String,
         /// O texto que o arquivo tem no destino.
         moved: String,
         to: Resolved,
@@ -143,15 +146,25 @@ fn seen(changes: &[Change]) -> Vec<Seen> {
     changes
         .iter()
         .flat_map(|change| match change {
-            Change::Write { file, text, .. } => {
-                vec![Seen::written(file.real.clone(), text.clone().into_bytes())]
-            }
+            Change::Write { file, text, before } => vec![Seen::written(
+                file.real.clone(),
+                before.clone().map(String::into_bytes),
+                text.clone().into_bytes(),
+            )],
             Change::Remove { file } => vec![Seen::removed(file.real.clone())],
             Change::Move {
-                file, moved, to, ..
+                file,
+                before,
+                moved,
+                to,
+                ..
             } => vec![
                 Seen::removed(file.real.clone()),
-                Seen::written(to.real.clone(), moved.clone().into_bytes()),
+                Seen::written(
+                    to.real.clone(),
+                    Some(before.clone().into_bytes()),
+                    moved.clone().into_bytes(),
+                ),
             ],
         })
         .collect()
@@ -217,13 +230,14 @@ fn change(section: Section, context: &Context) -> Result<Change, String> {
                 Some(to) => Ok(Change::Move {
                     file,
                     text: (!chunks.is_empty()).then(|| text.clone()),
+                    before: current,
                     moved: text,
                     to: absent(context, &to)?,
                 }),
                 None => Ok(Change::Write {
                     file,
                     text,
-                    new: false,
+                    before: Some(current),
                 }),
             }
         }
@@ -243,7 +257,7 @@ fn added(context: &Context, path: &str, lines: &[String]) -> Result<Change, Stri
     Ok(Change::Write {
         file,
         text: patch::added(&lines),
-        new: true,
+        before: None,
     })
 }
 
@@ -304,7 +318,9 @@ fn read(file: &Resolved, path: &str) -> Result<String, String> {
 
 fn write(change: &Change) -> io::Result<()> {
     match change {
-        Change::Write { file, text, new } => file.write(&file.real, text.as_bytes(), *new),
+        Change::Write { file, text, before } => {
+            file.write(&file.real, text.as_bytes(), before.is_none())
+        }
         Change::Remove { file } => file.remove(&file.real),
         Change::Move { file, text, to, .. } => {
             if let Some(text) = text {
@@ -320,7 +336,7 @@ fn line(change: &Change) -> String {
     let shown = |file: &Resolved| file.shown(&file.real);
     match change {
         Change::Write {
-            file, new: true, ..
+            file, before: None, ..
         } => format!("A {}", shown(file)),
         Change::Write { file, .. } => format!("M {}", shown(file)),
         Change::Remove { file } => format!("D {}", shown(file)),

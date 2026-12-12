@@ -73,6 +73,9 @@ pub enum InstanceEvent {
     },
     /// The usage limit reset, and the turn that waited for it runs again.
     TurnResumed { thread: ThreadId, turn: TurnId },
+    /// Who wrote the lines of the files changed (#209), in [`crate::Runtime::line_authors`]: by
+    /// the absolute paths, through symbolic links.
+    LineAuthorsChanged { paths: Vec<std::path::PathBuf> },
     /// A highlight of the thread was added or deleted (#149), in
     /// [`crate::Runtime::highlights`].
     HighlightsChanged { thread: ThreadId },

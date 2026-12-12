@@ -34,6 +34,7 @@ mod isolation;
 mod land_results;
 mod leases;
 mod limits;
+mod line_authors;
 mod marker;
 mod members;
 mod merge;
@@ -106,6 +107,7 @@ pub use isolation::{
     UnmergedTimelines,
 };
 pub use leases::{INTERRUPTED, UNCLAIMED_LEASE};
+pub use line_authors::{LineAuthor, LineWriter, carry_lines};
 pub use members::{Member, MemberRefusal, MemberWarning};
 pub use merge::{MergeAvailability, MergeUnavailable, MergeWarning, Merged};
 pub use migrate::{MIGRATIONS, Migration, SCHEMA_VERSION};

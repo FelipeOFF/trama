@@ -2225,6 +2225,111 @@ fn file_vim_screens(
     open(cx, "README.md")
 }
 
+/// The attribution highlights (#209): the source with the lines the open thread wrote and the
+/// line the person wrote in the editor colored apart, then the popover of the thread's line. The
+/// line authors are recorded straight in the database, as a turn and a save would. The tab closes
+/// after.
+fn attribution_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    host: &Arc<Host>,
+    seeded: &Seeded,
+    out: &Path,
+) -> Result<()> {
+    let root = window
+        .read_with(cx, |window, cx| {
+            window
+                .project_panel()
+                .read(cx)
+                .root()
+                .map(Path::to_path_buf)
+        })?
+        .ok_or("the thread has no checkout")?;
+    let path = root.join("src/main.rs").canonicalize()?;
+    let text = std::fs::read_to_string(&path)?;
+    let by_thread = text.replacen(
+        "    for stream in listener.incoming() {\n        handle(stream);\n    }\n",
+        "",
+        1,
+    );
+    let by_person = text.replacen("8000", "80", 1);
+    let mut db = Db::open(&host.runtime().instance().database(), SystemClock)?;
+    let thread = trama_db::LineAuthor::Thread {
+        thread: seeded.open,
+        turn: None,
+    };
+    db.record_line_write(&path, Some(&by_thread), &text, thread)?;
+    db.record_line_write(&path, Some(&by_person), &text, trama_db::LineAuthor::Person)?;
+    drop(db);
+
+    let file = FileRef::local(root, "src/main.rs".into());
+    window.update(cx, |window, native, cx| {
+        if let Some(pane) = window.file_pane().cloned() {
+            pane.update(cx, |pane, cx| pane.open(file, None, native, cx));
+        }
+    })?;
+    let opened = |window: &TramaWindow, cx: &gpui::App| {
+        window
+            .file_pane()
+            .and_then(|pane| pane.read(cx).active_tab().cloned())
+            .filter(|tab| {
+                tab.read(cx).file().path == Path::new("src/main.rs")
+                    && tab.read(cx).attribution_available()
+            })
+    };
+    wait(cx, window, |window, cx| opened(window, cx).is_some())?;
+    let tab = window
+        .read_with(cx, |window, cx| opened(window, cx))?
+        .ok_or("the source did not open")?;
+    window.update(cx, |_, _, cx| {
+        tab.update(
+            cx,
+            trama_app::file_tab::FileTab::toggle_attribution_highlights,
+        );
+    })?;
+    cx.run_until_parked();
+    save(cx, window, &out.join("file-attribution.png"))?;
+
+    // The pointer rests on the first line the thread wrote.
+    let editor = window
+        .read_with(cx, |_, cx| tab.read(cx).editor().cloned())?
+        .ok_or("the source has no editor")?;
+    let at = window.update(cx, |_, native, cx| {
+        editor.update(cx, |editor, cx| {
+            let snapshot = editor.snapshot(native, cx);
+            let row = editor::DisplayPoint::new(editor::display_map::DisplayRow(7), 0);
+            let line = editor.display_to_pixel_point(row, &snapshot, native, cx);
+            let bounds = editor.last_bounds().copied();
+            line.zip(bounds).map(|(line, bounds)| {
+                gpui::point(bounds.left() + px(120.), bounds.top() + line.y + px(6.))
+            })
+        })
+    })?;
+    let at = at.ok_or("the line is not shown")?;
+    cx.simulate_mouse_move(window.into(), at, None, gpui::Modifiers::none());
+    cx.advance_clock(trama_app::file_tab::ATTRIBUTION_HOVER_DELAY);
+    cx.run_until_parked();
+    save(cx, window, &out.join("file-attribution-hover.png"))?;
+
+    window.update(cx, |window, native, cx| {
+        if let Some(pane) = window.file_pane().cloned() {
+            pane.update(cx, |pane, cx| {
+                while let Some(index) = pane.active_index() {
+                    pane.close(index, native, cx);
+                }
+            });
+        }
+    })?;
+    cx.simulate_mouse_move(
+        window.into(),
+        gpui::point(px(0.), px(0.)),
+        None,
+        gpui::Modifiers::none(),
+    );
+    cx.run_until_parked();
+    Ok(())
+}
+
 /// The revision of a file (#205): after a turn of the open thread, the person changes the source,
 /// and the revision menu offers the "Recorded version", which opens read only in a tab of its own
 /// with its age and "View Latest". The tabs close after.
@@ -2321,7 +2426,8 @@ fn revision_screens(
         }
     })?;
     std::fs::write(root.join("src/main.rs"), SAMPLE_SOURCE)?;
-    changes_screens(cx, window, seeded, out)
+    changes_screens(cx, window, seeded, out)?;
+    attribution_screens(cx, window, host, seeded, out)
 }
 
 /// Runs git in the checkout for a scene, with an identity of its own.

@@ -24,6 +24,7 @@ mod imported_threads;
 mod instances;
 mod leases;
 mod limits;
+mod line_authors;
 mod merge;
 mod model_defaults;
 mod model_effort;

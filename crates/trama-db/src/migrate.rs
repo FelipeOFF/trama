@@ -396,6 +396,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "diff_bases_and_seen_per_base",
         sql: include_str!("../migrations/0075_diff_bases_and_seen_per_base.sql"),
     },
+    Migration {
+        version: 76,
+        name: "line_authors",
+        sql: include_str!("../migrations/0076_line_authors.sql"),
+    },
 ];
 
 /// A versão de schema mais nova que este binário conhece.

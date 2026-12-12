@@ -116,6 +116,7 @@ fn edit(input: Value, context: &Context) -> Result<Output, String> {
         .enumerate()
         .map(|(number, edit)| restored(&markers, edit, number + 1))
         .collect::<Result<Vec<_>, _>>()?;
+    let before = current.clone().filter(|_| !creating);
     let mut text = starting_text(current, &input.path, &edits[0][0])?;
     let original = text.clone();
     let skipped = usize::from(creating);
@@ -136,7 +137,11 @@ fn edit(input: Value, context: &Context) -> Result<Output, String> {
     } else {
         format!("Edited `{shown}` with {} edits.", input.edits.len())
     };
-    let seen = Seen::written(file.real.clone(), text.into_bytes());
+    let seen = Seen::written(
+        file.real.clone(),
+        before.map(String::into_bytes),
+        text.into_bytes(),
+    );
     Ok(Output::ok(done)
         .touching(vec![file.real])
         .seeing(vec![seen]))

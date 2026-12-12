@@ -77,7 +77,9 @@
 # about using Trama" to the built-in `trama-help` skill, the comment not sent that comes back when
 # the thread opens again, the agent's reply streaming into the comment's card, and the turn the
 # notice of a background command opened by itself, and the comments not sent (#196): the stack
-# above the composer with one comment and with three, folded, and the turn of comments alone, from
+# above the composer with one comment and with three, folded, and the turn of comments alone, and
+# the attribution highlights (#209): a source with the thread's lines and the person's colored apart,
+# and the popover of a line the thread wrote, from
 # sample data in a temporary instance (never
 # ~/.trama). The request comes from a turn on a local
 # fake provider, with no network.

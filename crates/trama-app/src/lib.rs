@@ -291,6 +291,8 @@ mod pane_actions {
             ToggleLineNumbers,
             /// Toggles soft wrapping for plain and syntax-highlighted files.
             ToggleSoftWrap,
+            /// Colors the active file's text by the threads and commits that wrote it.
+            ToggleAttributionHighlights,
             /// Opens the symbol outline for the active file.
             ToggleOutline,
             /// Switches file input between editing text and creating comments.
@@ -489,8 +491,8 @@ pub struct ActivatePane(pub usize);
 pub use pane_actions::{
     ActivatePaneDown, ActivatePaneLeft, ActivatePaneRight, ActivatePaneUp, CloseAllTabs, CloseFile,
     CloseOtherTabs, CloseTabsToTheLeft, CloseTabsToTheRight, SplitPaneDown, SplitPaneLeft,
-    SplitPaneRight, SplitPaneUp, ToggleCommentMode, ToggleCommentVisibility, ToggleLineNumbers,
-    ToggleOutline, ToggleSoftWrap, ToggleZoom,
+    SplitPaneRight, SplitPaneUp, ToggleAttributionHighlights, ToggleCommentMode,
+    ToggleCommentVisibility, ToggleLineNumbers, ToggleOutline, ToggleSoftWrap, ToggleZoom,
 };
 pub use project_panel_actions::{
     CollapseAllEntries, CollapseSelectedEntry, Delete as DeleteEntry, ExpandSelectedEntry,

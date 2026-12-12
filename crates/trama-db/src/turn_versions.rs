@@ -82,8 +82,8 @@ pub struct VersionFiles {
 
 /// A file of a recorded state, with the hash the mount's index keeps of its contents.
 #[derive(Debug, Clone)]
-struct VersionFile {
-    file: trama_sync::File,
+pub struct VersionFile {
+    pub file: trama_sync::File,
     hash: ContentHash,
 }
 
@@ -342,7 +342,7 @@ impl Db {
     }
 
     /// The files of the tree's state, read once while the connection keeps reading the same one.
-    fn version_files(
+    pub(crate) fn version_files(
         &self,
         tx: &Transaction<'_>,
         tree: TreeId,
@@ -520,6 +520,24 @@ impl RawVersion {
             TreeId::from_bytes(&self.tree)?,
         ))
     }
+}
+
+/// The states the turn recorded: the checkout, the moment, and the tree and heads of the state.
+pub fn states(
+    tx: &Transaction<'_>,
+    turn: TurnId,
+) -> Result<Vec<(CheckoutId, TurnMoment, TreeId, Heads)>, DbError> {
+    let mut statement = tx.prepare(&format!(
+        "SELECT {VERSION_COLUMNS} FROM turn_versions {VERSION_JOINS}
+         WHERE turn_versions.turn_id = ?1
+         ORDER BY turn_versions.rowid"
+    ))?;
+    let rows = statement.query_map([turn.as_bytes()], read_version)?;
+    rows.map(|row| {
+        let (version, tree) = row?.into_version()?;
+        Ok((version.checkout, version.moment, tree, version.heads))
+    })
+    .collect()
 }
 
 /// The checkout at the start of the thread's last turn, with the tree of its timeline.

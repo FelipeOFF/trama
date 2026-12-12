@@ -175,6 +175,7 @@ mod isolation;
 mod known_agents;
 mod land;
 mod lease;
+mod line_authors;
 mod local_servers;
 mod login_shell;
 mod machine;
@@ -370,7 +371,9 @@ pub use trama_db::{
     CheckoutThread, ChildKind, DbError, ForkKind, Member, MemberRefusal, MemberWarning,
     OpenWarning, Opened, SyncWarning, Transcript, TurnRecord,
 };
-pub use trama_db::{FileContent, LastTurnMissing, SeenFile, SeenMark, TurnFile};
+pub use trama_db::{
+    FileContent, LastTurnMissing, LineAuthor, LineWriter, SeenFile, SeenMark, TurnFile,
+};
 pub use trama_db::{TagNameRefusal, ThreadTags};
 pub use trama_extensions::{Catalog as SkillCatalog, Skill, SkillProblem, SkillSource};
 pub use trama_extensions::{
