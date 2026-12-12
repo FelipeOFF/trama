@@ -35,11 +35,11 @@ const SENT_TO_RANKER: &str = "Rank the tests of PR 160 as ranker A.";
 
 /// A parent with three subagents: one queued, one stopped and one done, and the cards of them in
 /// the parent's last turn.
-struct Family {
-    parent: ThreadId,
+pub struct Family {
+    pub parent: ThreadId,
     queued: ThreadId,
     stopped: ThreadId,
-    done: ThreadId,
+    pub done: ThreadId,
     failed: ThreadId,
 }
 
@@ -126,7 +126,7 @@ fn parent_turn(db: &mut Db, parent: ThreadId) {
     .unwrap();
 }
 
-fn family(env: &Env) -> Family {
+pub fn family(env: &Env) -> Family {
     env.server.reply(answer("Ranking the tests."));
     let parent = env.answered("Rank the tests of PR 160");
     let mut db = db(env);
@@ -194,6 +194,14 @@ fn family(env: &Env) -> Family {
 fn click(cx: &mut VisualTestContext, selector: String) {
     let at = bounds(cx, selector).center();
     cx.simulate_click(at, Modifiers::none());
+    cx.run_until_parked();
+}
+
+/// A ⌘-click, which opens a subagent's card as the primary thread (L150).
+pub fn click_as_primary(cx: &mut VisualTestContext, selector: String) {
+    let at = bounds(cx, selector).center();
+    let modifiers = cx.update(|_, cx| Modifiers::secondary_key(cx));
+    cx.simulate_click(at, modifiers);
     cx.run_until_parked();
 }
 
@@ -406,7 +414,7 @@ fn the_parent_shows_a_card_per_subagent_that_opens_its_thread(cx: &mut TestAppCo
     let view = window.read_with(cx, |window, _| window.thread_view().cloned().unwrap());
     assert!(!document(&view, cx).contains(SENT_TO_RANKER));
 
-    click(cx, "subagent-activity-done-1".to_owned());
+    click_as_primary(cx, "subagent-activity-done-1".to_owned());
     until(cx, |cx| open_thread_id(&window, cx) == Some(family.done));
 
     open_thread(&window, family.parent, cx);
@@ -434,7 +442,7 @@ fn a_card_opens_an_archived_subagent(cx: &mut TestAppContext) {
     open_thread(&window, family.parent, cx);
     until(cx, |cx| shows(cx, "subagent-activity-done-1".to_owned()));
 
-    click(cx, "subagent-activity-done-1".to_owned());
+    click_as_primary(cx, "subagent-activity-done-1".to_owned());
     until(cx, |cx| open_thread_id(&window, cx) == Some(family.done));
     assert!(shows(cx, "subagent-read-only".to_owned()));
     click(cx, "parent-thread-navigation".to_owned());
@@ -483,7 +491,7 @@ fn the_bottom_bar_lists_the_subagents_of_the_thread(cx: &mut TestAppContext) {
     // No turn of the app runs the subagent that finished: "Stop Subagent" says so.
     store.update(cx, |store, cx| {
         store.stop_subagent(SubagentKey::Session(SessionId::new("done-1")), cx);
-        store.open_subagent(SubagentKey::Session(SessionId::new("unknown")), cx);
+        store.open_subagent(SubagentKey::Session(SessionId::new("unknown")), false, cx);
     });
     until(cx, |cx| {
         store.read_with(cx, |store, _| store.error() == Some(SUBAGENT_NOT_RUNNING))
@@ -588,7 +596,7 @@ fn stop_subagent_on_the_card_stops_the_running_subagent(cx: &mut TestAppContext)
     });
     assert!(!shows(cx, "stop-subagent-child-1".to_owned()));
 
-    click(cx, "subagent-activity-child-1".to_owned());
+    click_as_primary(cx, "subagent-activity-child-1".to_owned());
     until(cx, |cx| shows(cx, "parent-thread-navigation".to_owned()));
     drop(store);
     drop(view);

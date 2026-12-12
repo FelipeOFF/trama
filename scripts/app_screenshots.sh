@@ -56,7 +56,8 @@
 # cards in its transcript, the bottom bar's "Subagents" list, and a subagent's thread with "←",
 # what the parent sent it and the composer closed, and the native subagents (#184): the parent
 # unfolded with the child its `spawn_subthread` started and the one waiting for a slot, "Queued"
-# (#186), their cards after the calls and the line of the report, and the child's thread with the
+# (#186), their cards after the calls and the line of the report, the child open in a tab of the
+# file pane beside its parent, with "Open as Primary" (#210), and the child's thread with the
 # composer open, and their control (#187): a child still running with "Stop Subagent" under the
 # message it sent its parent with `send_agent_message`, its own thread with "Stop Subagent" in the
 # header (#190, L114), and then stopped from its card, with

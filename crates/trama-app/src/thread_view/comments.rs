@@ -504,7 +504,7 @@ impl ThreadView {
     ) {
         if !self.view_pending_comment(window, cx)
             && !self.view_comment(window, cx)
-            && !self.open_subagent_at_caret(cx)
+            && !self.open_subagent_at_caret(false, cx)
         {
             cx.propagate();
         }

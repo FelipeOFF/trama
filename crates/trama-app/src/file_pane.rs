@@ -26,8 +26,9 @@ use crate::file_document::FileDocument;
 use crate::file_tab::{DisplayOptions, FileRef, FileTab, SizeLimits};
 use crate::pane_layout::{Axis, Direction, Node};
 use crate::style::{self, color};
+use crate::subthread_tab::{SubthreadTab, SubthreadTabEvent};
 use crate::thread_changes::ThreadChanges;
-use crate::thread_view::ThreadView;
+use crate::thread_view::{CheckoutFileOpened, ThreadView};
 use crate::turn_files::TurnFiles;
 use crate::window::TITLE_BAR_HEIGHT;
 use crate::{
@@ -69,6 +70,10 @@ pub enum FilePaneEvent {
         file: FileRef,
         row: Option<u32>,
     },
+    /// "Open as Primary" in a subthread's tab (#210): the thread opens as the main one.
+    OpenAsPrimary(trama_core::ThreadId),
+    /// "Back to Parent Thread" in a subthread's tab (#210).
+    OpenParent(trama_core::ThreadId),
 }
 
 /// A leaf of the splits.
@@ -82,12 +87,13 @@ impl LeafId {
     }
 }
 
-/// What a tab of the pane shows: a file, as the reference's `OpenFile`, or the thread's review
-/// diff, as its `DiffItem` (#206).
+/// What a tab of the pane shows: a file, as the reference's `OpenFile`, the thread's review
+/// diff, as its `DiffItem` (#206), or a subthread, as its `SubagentTab` (#210).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaneItem {
     File(Entity<FileTab>),
     Diff(Entity<DiffTab>),
+    Subthread(Entity<SubthreadTab>),
 }
 
 impl PaneItem {
@@ -95,7 +101,7 @@ impl PaneItem {
     pub const fn file(&self) -> Option<&Entity<FileTab>> {
         match self {
             Self::File(tab) => Some(tab),
-            Self::Diff(_) => None,
+            Self::Diff(_) | Self::Subthread(_) => None,
         }
     }
 
@@ -103,7 +109,15 @@ impl PaneItem {
     pub const fn diff(&self) -> Option<&Entity<DiffTab>> {
         match self {
             Self::Diff(tab) => Some(tab),
-            Self::File(_) => None,
+            Self::File(_) | Self::Subthread(_) => None,
+        }
+    }
+
+    /// The subthread's tab, when the item is one (#210).
+    pub const fn subthread(&self) -> Option<&Entity<SubthreadTab>> {
+        match self {
+            Self::Subthread(tab) => Some(tab),
+            Self::File(_) | Self::Diff(_) => None,
         }
     }
 
@@ -111,6 +125,7 @@ impl PaneItem {
         match self {
             Self::File(tab) => tab.entity_id(),
             Self::Diff(tab) => tab.entity_id(),
+            Self::Subthread(tab) => tab.entity_id(),
         }
     }
 
@@ -118,10 +133,12 @@ impl PaneItem {
         match self {
             Self::File(tab) => tab.focus_handle(cx),
             Self::Diff(tab) => tab.focus_handle(cx),
+            Self::Subthread(tab) => tab.read(cx).focus_handle(cx),
         }
     }
 
-    /// The tab's title, and the selector's name: the file's path, or "Changes".
+    /// The tab's title, and the selector's name: the file's path, "Changes", or the subthread's
+    /// title, as `subthread-<id>`.
     fn title(&self, cx: &App) -> (SharedString, String) {
         match self {
             Self::File(tab) => {
@@ -129,6 +146,10 @@ impl PaneItem {
                 (tab.title().into(), tab.file().path.display().to_string())
             }
             Self::Diff(_) => (crate::diff_tab::CHANGES_TAB.into(), "changes".to_owned()),
+            Self::Subthread(tab) => {
+                let tab = tab.read(cx);
+                (tab.title(), format!("subthread-{}", tab.thread()))
+            }
         }
     }
 
@@ -137,6 +158,8 @@ impl PaneItem {
         match self {
             Self::File(tab) => tab.update(cx, |tab, cx| tab.set_comment_view(view, cx)),
             Self::Diff(tab) => tab.update(cx, |tab, cx| tab.set_comment_view(view, cx)),
+            // The subthread's view has its own comments.
+            Self::Subthread(_) => {}
         }
     }
 
@@ -144,6 +167,29 @@ impl PaneItem {
         match self {
             Self::File(tab) => cx.observe(tab, |_, _, cx| cx.notify()),
             Self::Diff(tab) => cx.observe(tab, |_, _, cx| cx.notify()),
+            Self::Subthread(tab) => {
+                let view = tab.read(cx).view().clone();
+                Subscription::join(
+                    Subscription::join(
+                        cx.observe(tab, |_, _, cx| cx.notify()),
+                        cx.subscribe(tab, |_, _, event, cx| match *event {
+                            SubthreadTabEvent::OpenAsPrimary(thread) => {
+                                cx.emit(FilePaneEvent::OpenAsPrimary(thread));
+                            }
+                            SubthreadTabEvent::OpenParent(thread) => {
+                                cx.emit(FilePaneEvent::OpenParent(thread));
+                            }
+                        }),
+                    ),
+                    // A link to a file in the subthread's transcript opens in this pane.
+                    cx.subscribe(&view, |_, _, event: &CheckoutFileOpened, cx| {
+                        cx.emit(FilePaneEvent::OpenFile {
+                            file: event.file.clone(),
+                            row: event.row,
+                        });
+                    }),
+                )
+            }
         }
     }
 
@@ -151,6 +197,7 @@ impl PaneItem {
         match self {
             Self::File(tab) => tab.into_any_element(),
             Self::Diff(tab) => tab.into_any_element(),
+            Self::Subthread(tab) => tab.into_any_element(),
         }
     }
 }
@@ -613,6 +660,61 @@ impl FilePane {
         cx.new(|cx| DiffTab::new(changes, pane, window, cx))
     }
 
+    /// Activates the subthread's tab, in whichever leaf has it, or opens the tab `make` builds in
+    /// the active leaf, as the reference's `SubagentTab` (#210). The tab takes the focus.
+    pub fn open_subthread(
+        &mut self,
+        thread: trama_core::ThreadId,
+        make: impl FnOnce(&mut Window, &mut Context<Self>) -> Entity<SubthreadTab>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<SubthreadTab> {
+        if let Some((leaf, index)) = self.subthread_place(thread, cx) {
+            self.activate_tab(leaf, index, Some(window), cx);
+            if let Some(tab) = self.leaves[&leaf].tabs[index].subthread() {
+                return tab.clone();
+            }
+        }
+        let tab = make(window, cx);
+        self.push(
+            self.active,
+            PaneItem::Subthread(tab.clone()),
+            Some(window),
+            cx,
+        );
+        tab
+    }
+
+    /// The subthreads' tabs, in any leaf.
+    pub fn subthread_tabs(&self) -> impl Iterator<Item = &Entity<SubthreadTab>> {
+        self.leaves
+            .values()
+            .flat_map(|leaf| &leaf.tabs)
+            .filter_map(PaneItem::subthread)
+    }
+
+    fn subthread_place(&self, thread: trama_core::ThreadId, cx: &App) -> Option<(LeafId, usize)> {
+        self.leaves.iter().find_map(|(leaf, entry)| {
+            let index = entry.tabs.iter().position(|item| {
+                item.subthread()
+                    .is_some_and(|tab| tab.read(cx).thread() == thread)
+            })?;
+            Some((*leaf, index))
+        })
+    }
+
+    /// Closes the subthread's tabs, as "Open as Primary" does (#210).
+    pub fn close_subthread(
+        &mut self,
+        thread: trama_core::ThreadId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        while let Some((leaf, index)) = self.subthread_place(thread, cx) {
+            self.close_in(leaf, index, window, cx);
+        }
+    }
+
     /// The tab of the leaf that has the latest file.
     fn index_of(&self, leaf: LeafId, file: &FileRef, cx: &App) -> Option<usize> {
         self.leaves.get(&leaf)?.tabs.iter().position(|tab| {
@@ -967,6 +1069,20 @@ impl FilePane {
         };
         let tab = match tab {
             PaneItem::File(tab) => tab.clone(),
+            PaneItem::Subthread(tab) => {
+                // The copy is another view of the same thread, as a file's is of the same file.
+                let (thread, title, store) = {
+                    let tab = tab.read(cx);
+                    let store = tab.view().read(cx).store().clone();
+                    (tab.thread(), tab.title(), store)
+                };
+                let new = self.add_leaf(leaf, direction, cx);
+                let settings = self.settings.clone();
+                let view = cx.new(|cx| ThreadView::new(store, settings, window, cx));
+                let tab = cx.new(|cx| SubthreadTab::new(thread, view, title, cx));
+                self.push(new, PaneItem::Subthread(tab), Some(window), cx);
+                return;
+            }
             PaneItem::Diff(diff) => {
                 let changes = diff.read(cx).changes().clone();
                 let new = self.add_leaf(leaf, direction, cx);

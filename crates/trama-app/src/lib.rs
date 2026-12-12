@@ -45,6 +45,7 @@ pub mod sidebar;
 pub mod sidebar_data;
 pub mod sidebar_settings;
 pub mod style;
+pub mod subthread_tab;
 pub mod terminal;
 pub mod thread_changes;
 pub mod thread_details;
@@ -224,6 +225,10 @@ mod app_actions {
             OpenLinkAtCursor,
             /// Opens the subagent of the card at the cursor as the primary thread.
             OpenSubagentAsPrimary,
+            /// Opens the subagent of the card at the cursor in a tab of the file pane (#210).
+            OpenSubagentInTab,
+            /// Takes the subthread of the tab to the main thread (#210).
+            OpenAsPrimary,
             /// Create Inline Terminal: opens a shell in the transcript, in the thread's checkout.
             OpenInteractiveShell,
             /// Opens the picker for adding a project to the current thread.
@@ -437,11 +442,12 @@ pub use app_actions::{
     AddProject, CancelGeneration, CycleDiffBase, ExitMermaidDiagram, FocusMermaidDiagram,
     HighlightSelection, HighlightSelectionWithNote, MarkAllInboxNotificationsRead,
     MentionPickerCancel, MentionPickerConfirm, MentionPickerConfirmAndSend, MentionPickerInvoke,
-    MentionPickerNext, MentionPickerPrev, NewEmptyThread, NextMermaidNode, OpenInboxNotification,
-    OpenInteractiveShell, OpenKeymap, OpenSettings, OpenSettingsFile, OpenSubagentAsPrimary,
-    PreviousMermaidNode, Quit, ResetForkIntroduction, SendMessage, SendMessageToFork,
-    ShowAllInboxNotifications, ShowUnreadInboxNotifications, ToggleChangesPanel,
-    ToggleHighlightsPanel, ToggleInbox, ToggleProjectPanel, ToggleRightSidebar, ToggleSidebar,
+    MentionPickerNext, MentionPickerPrev, NewEmptyThread, NextMermaidNode, OpenAsPrimary,
+    OpenInboxNotification, OpenInteractiveShell, OpenKeymap, OpenSettings, OpenSettingsFile,
+    OpenSubagentAsPrimary, OpenSubagentInTab, PreviousMermaidNode, Quit, ResetForkIntroduction,
+    SendMessage, SendMessageToFork, ShowAllInboxNotifications, ShowUnreadInboxNotifications,
+    ToggleChangesPanel, ToggleHighlightsPanel, ToggleInbox, ToggleProjectPanel, ToggleRightSidebar,
+    ToggleSidebar,
 };
 pub use app_actions::{
     ArchiveThread, NewThread, OpenProject, SearchAllPaletteItems, SearchPaletteCommands,
@@ -1095,7 +1101,7 @@ fn user_menu_bindings() -> [KeyBinding; 2] {
     ]
 }
 
-fn composer_selector_bindings() -> [KeyBinding; 12] {
+fn composer_selector_bindings() -> [KeyBinding; 14] {
     let picker = Some("ModelPicker > Editor");
     [
         KeyBinding::new(
@@ -1123,6 +1129,17 @@ fn composer_selector_bindings() -> [KeyBinding; 12] {
         KeyBinding::new("escape", menu::Cancel, picker),
         // ⌥↩ follows the comment or subagent at the caret.
         KeyBinding::new("alt-enter", ViewComment, Some("ThreadView > Editor")),
+        // ⌥⇧↩ opens the subagent at the caret in a tab, as the reference's (#210, L83).
+        KeyBinding::new(
+            "alt-shift-enter",
+            OpenSubagentInTab,
+            Some("ThreadView > Editor"),
+        ),
+        KeyBinding::new(
+            secondary("cmd-enter", "ctrl-enter"),
+            OpenAsPrimary,
+            Some(crate::subthread_tab::SUBTHREAD_TAB_CONTEXT),
+        ),
     ]
 }
 

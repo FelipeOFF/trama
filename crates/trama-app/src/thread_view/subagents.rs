@@ -14,11 +14,22 @@ use super::ThreadView;
 use crate::assets::{SUBAGENT_ICON, SUBAGENT_QUEUED_ICON};
 use crate::thread_store::SUBAGENT_CANT_CONTINUE;
 use crate::transcript::{SubagentCard, SubagentKey, SubagentState};
+use crate::{OpenSubagentAsPrimary, OpenSubagentInTab};
 
 /// The header of the bottom bar's list, as the reference.
 pub const SUBAGENTS: &str = "Subagents";
 /// The card's button that stops a running subagent, as the reference's `stop-subagent`.
 pub const STOP_SUBAGENT: &str = "Stop Subagent";
+
+/// The card's tooltip, as the reference's: a click opens a tab, and the modifier the primary.
+pub const CLICK_TO_OPEN_IN_TAB: &str = "Click to open in a tab";
+pub const CLICK_TO_OPEN_AS_PRIMARY: &str = "+ click to open as primary";
+
+/// Whether a click on a subagent's card opens its thread in a tab (L150): a plain click does, and
+/// the platform's modifier (⌘) opens it as the primary thread.
+pub fn opens_in_tab(modifiers: &gpui::Modifiers, cx: &App) -> bool {
+    !modifiers.secondary(cx)
+}
 
 const AGENT_AVATAR_SIZE: Pixels = px(20.);
 const AGENT_AVATAR_GAP: Pixels = px(12.);
@@ -36,10 +47,11 @@ pub fn subagent_icon(queued: bool) -> Icon {
 pub(super) type SubagentsMenu = PopoverMenuHandle<ContextMenu>;
 
 impl ThreadView {
-    /// Opens the thread of the subagent (#169, #184).
-    pub fn open_subagent(&self, key: SubagentKey, cx: &mut Context<Self>) {
+    /// Opens the thread of the subagent (#169, #184) as the primary thread, or in a tab of the
+    /// file pane (#210).
+    pub fn open_subagent(&self, key: SubagentKey, in_tab: bool, cx: &mut Context<Self>) {
         self.store
-            .update(cx, |store, cx| store.open_subagent(key, cx));
+            .update(cx, |store, cx| store.open_subagent(key, in_tab, cx));
     }
 
     /// "Stop Subagent" on the card of the subagent (#169).
@@ -58,8 +70,9 @@ impl ThreadView {
         self.subagents_menu.toggle(window, cx);
     }
 
-    /// ⌥↩ on a subagent's card opens its thread, as the reference's `OpenSubagentAsPrimary`.
-    pub(super) fn open_subagent_at_caret(&self, cx: &mut Context<Self>) -> bool {
+    /// ⌥↩ on a subagent's card opens its thread, as the reference's `OpenSubagentAsPrimary`, and
+    /// ⌥⇧↩ opens it in a tab, as its `OpenSubagentInTab` (#210).
+    pub(super) fn open_subagent_at_caret(&self, in_tab: bool, cx: &mut Context<Self>) -> bool {
         let caret = {
             let editor = self.editor.read(cx);
             let snapshot = editor.buffer().read(cx).snapshot(cx);
@@ -77,8 +90,23 @@ impl ThreadView {
         else {
             return false;
         };
-        self.open_subagent(session, cx);
+        self.open_subagent(session, in_tab, cx);
         true
+    }
+
+    /// ⌥↩ and ⌥⇧↩ on a subagent's card, which leave other keys to the actions below.
+    pub(super) fn with_subagent_actions(element: Div, cx: &Context<Self>) -> Div {
+        element
+            .on_action(cx.listener(|this, _: &OpenSubagentAsPrimary, _, cx| {
+                if !this.open_subagent_at_caret(false, cx) {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &OpenSubagentInTab, _, cx| {
+                if !this.open_subagent_at_caret(true, cx) {
+                    cx.propagate();
+                }
+            }))
     }
 
     /// The bottom bar's "Subagents" button and list, when the thread started any.
@@ -175,7 +203,7 @@ fn subagents_menu(
                 },
                 move |_, cx| {
                     let session = session.clone();
-                    view.update(cx, |view, cx| view.open_subagent(session, cx))
+                    view.update(cx, |view, cx| view.open_subagent(session, false, cx))
                         .ok();
                 },
             );
@@ -193,7 +221,8 @@ const fn state_color(state: SubagentState) -> Color {
 }
 
 /// The card of a subagent in the transcript, as the reference's `subagent-activity`: the robot,
-/// the title and the state, and "Stop Subagent" while it can stop. A click opens its thread.
+/// the title and the state, and "Stop Subagent" while it can stop. A click opens its thread in a
+/// tab of the file pane, and ⌘-click as the primary thread (L150).
 pub(super) fn render_subagent_card(
     card: &SubagentCard,
     view: &WeakEntity<ThreadView>,
@@ -204,9 +233,10 @@ pub(super) fn render_subagent_card(
     let state = card.state;
     let open = {
         let (view, session) = (view.clone(), session.clone());
-        move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+        move |event: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
             let session = session.clone();
-            view.update(cx, |view, cx| view.open_subagent(session, cx))
+            let in_tab = opens_in_tab(&event.modifiers(), cx);
+            view.update(cx, |view, cx| view.open_subagent(session, in_tab, cx))
                 .ok();
         }
     };
@@ -241,7 +271,19 @@ pub(super) fn render_subagent_card(
         .rounded_sm()
         .cursor_pointer()
         .hover(|this| this.bg(crate::style::color(crate::style::ROW_HOVER)))
-        .tooltip(ui::Tooltip::text("Open Subagent"))
+        .tooltip(|_, cx| {
+            let modifier = if cx.platform_info().is_mac() {
+                "⌘"
+            } else {
+                "Ctrl"
+            };
+            ui::Tooltip::with_meta(
+                CLICK_TO_OPEN_IN_TAB,
+                None,
+                format!("{modifier} {CLICK_TO_OPEN_AS_PRIMARY}"),
+                cx,
+            )
+        })
         .child(
             subagent_icon(state == SubagentState::Queued)
                 .size(IconSize::Small)

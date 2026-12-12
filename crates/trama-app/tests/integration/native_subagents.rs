@@ -13,9 +13,9 @@ use trama_db::Db;
 
 use crate::common::{Env, answer, bounds, document, open_thread, shows, until};
 
-const TITLE: &str = "Audit retry handling";
+pub const TITLE: &str = "Audit retry handling";
 
-fn db(env: &Env) -> Db {
+pub fn db(env: &Env) -> Db {
     Db::open(
         &env.runtime().instance().database(),
         trama_core::SystemClock,
@@ -25,7 +25,7 @@ fn db(env: &Env) -> Db {
 
 /// A parent whose last turn spawned a native subagent, which ended its own turn as `child_end`
 /// or, with `None`, still waits in the queue for a slot (#186).
-fn spawned(env: &Env, child_end: impl Into<Option<TurnState>>) -> (ThreadId, ThreadId) {
+pub fn spawned(env: &Env, child_end: impl Into<Option<TurnState>>) -> (ThreadId, ThreadId) {
     let child_end = child_end.into();
     env.server.reply(answer("Delegating."));
     let parent = env.answered("Audit the retries");
@@ -122,7 +122,7 @@ fn spawned(env: &Env, child_end: impl Into<Option<TurnState>>) -> (ThreadId, Thr
     (parent, child)
 }
 
-fn click(cx: &mut VisualTestContext, selector: String) {
+pub fn click(cx: &mut VisualTestContext, selector: String) {
     let at = bounds(cx, selector).center();
     cx.simulate_click(at, Modifiers::none());
     cx.run_until_parked();
@@ -163,7 +163,7 @@ fn a_native_subagent_shows_below_its_parent_and_as_a_card_that_opens_its_thread(
     });
     assert_eq!(titles, [TITLE]);
 
-    click(cx, format!("subagent-activity-{child}"));
+    crate::subagents::click_as_primary(cx, format!("subagent-activity-{child}"));
     until(cx, |cx| {
         window.read_with(cx, |window, cx| {
             window
@@ -267,7 +267,7 @@ fn a_native_subagent_waiting_for_a_slot_shows_queued_in_its_card_and_row(cx: &mu
 }
 
 /// A reply of the agent that calls the tool once.
-fn calling(name: &str, input: &serde_json::Value) -> crate::common::server::Reply {
+pub fn calling(name: &str, input: &serde_json::Value) -> crate::common::server::Reply {
     crate::common::server::Reply::sse(
         crate::common::anthropic::message_start("msg_1", 12)
             + &crate::common::tool_use_block(0, "toolu_1", name, input)
@@ -402,7 +402,10 @@ fn stop_subagent_in_the_header_stops_the_native_subagent(cx: &mut TestAppContext
 }
 
 /// The native subagent whose card the parent's view shows.
-fn until_child(view: &gpui::Entity<trama_app::ThreadView>, cx: &mut VisualTestContext) -> ThreadId {
+pub fn until_child(
+    view: &gpui::Entity<trama_app::ThreadView>,
+    cx: &mut VisualTestContext,
+) -> ThreadId {
     let mut found = None;
     until(cx, |cx| {
         found = view.read_with(cx, |view, cx| {

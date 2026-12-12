@@ -32,8 +32,7 @@ use crate::thread_store::{STALE_EDIT, ThreadStore};
 use crate::transcript::{Block, Document, located_entries};
 use crate::{
     AddComment, AddProject, CancelGeneration, HighlightSelection, HighlightSelectionWithNote,
-    OpenInteractiveShell, OpenLinkAtCursor, OpenSubagentAsPrimary, SendMessage, SendMessageToFork,
-    ViewComment,
+    OpenInteractiveShell, OpenLinkAtCursor, SendMessage, SendMessageToFork, ViewComment,
 };
 
 /// A link of the transcript to a file of the checkout, which opens in a file tab (#200).
@@ -121,7 +120,10 @@ use pending_comments::{PendingStack, render_pending_stack};
 use prefixes::PickerState;
 use rail::RailState;
 use requests::RequestForms;
-pub use subagents::{STOP_SUBAGENT, SUBAGENTS, subagent_icon};
+pub use subagents::{
+    CLICK_TO_OPEN_AS_PRIMARY, CLICK_TO_OPEN_IN_TAB, STOP_SUBAGENT, SUBAGENTS, opens_in_tab,
+    subagent_icon,
+};
 use terminals::{
     FOLDED_TERMINAL_BLOCK_ROWS, TERMINAL_BLOCK_ROWS, TerminalBlocks, TranscriptTerminals,
     render_terminal,
@@ -685,6 +687,7 @@ impl Render for ThreadView {
         }
         let view = Self::with_selector_actions(Self::with_picker_actions(v_flex(), cx), cx);
         let view = Self::with_diagram_actions(Self::with_vim_search_actions(view, cx), cx);
+        let view = Self::with_subagent_actions(view, cx);
         let view = Self::with_transcript_tab_navigation(view, cx)
             .key_context(context)
             .on_action(cx.listener(|this, _: &SendMessage, window, cx| this.send(window, cx)))
@@ -697,11 +700,6 @@ impl Render for ThreadView {
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenLinkAtCursor, _, cx| this.open_link(cx)))
-            .on_action(cx.listener(|this, _: &OpenSubagentAsPrimary, _, cx| {
-                if !this.open_subagent_at_caret(cx) {
-                    cx.propagate();
-                }
-            }))
             .on_action(cx.listener(Self::on_view_comment))
             .on_action(cx.listener(|this, _: &OpenInteractiveShell, _, cx| this.open_terminal(cx)))
             .on_action(cx.listener(|this, _: &AddProject, window, cx| {

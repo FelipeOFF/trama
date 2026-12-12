@@ -486,8 +486,11 @@ pub enum ThreadStoreEvent {
     ForkFailed,
     /// The composer asked the sidebar to archive the thread.
     ArchiveRequested,
-    /// The person asked to open another thread from this one, as a subagent's (#169).
+    /// The person asked to open another thread from this one, as a subagent's (#169), as the
+    /// primary thread.
     Open(ThreadId),
+    /// The person asked to open a subagent's thread in a tab of the file pane (#210).
+    OpenInTab(ThreadId),
 }
 
 impl gpui::EventEmitter<ThreadStoreEvent> for ThreadStore {}
@@ -1643,11 +1646,19 @@ impl ThreadStore {
         true
     }
 
-    /// Opens the thread of the subagent (#169, #184), once the runtime finds the one of a session.
-    pub fn open_subagent(&self, key: SubagentKey, cx: &mut Context<Self>) {
+    /// Opens the thread of the subagent (#169, #184), once the runtime finds the one of a session:
+    /// as the primary thread, or in a tab of the file pane (#210).
+    pub fn open_subagent(&self, key: SubagentKey, in_tab: bool, cx: &mut Context<Self>) {
+        let open = move |thread| {
+            if in_tab {
+                ThreadStoreEvent::OpenInTab(thread)
+            } else {
+                ThreadStoreEvent::Open(thread)
+            }
+        };
         let session = match key {
             SubagentKey::Thread(thread) => {
-                cx.emit(ThreadStoreEvent::Open(thread));
+                cx.emit(open(thread));
                 return;
             }
             SubagentKey::Session(session) => session,
@@ -1660,7 +1671,7 @@ impl ThreadStore {
         cx.spawn(async move |this, cx| {
             let found = found.await;
             this.update(cx, |this, cx| match flatten(found) {
-                Ok(Some(thread)) => cx.emit(ThreadStoreEvent::Open(thread)),
+                Ok(Some(thread)) => cx.emit(open(thread)),
                 Ok(None) => {}
                 Err(error) => this.fail(&error, cx),
             })

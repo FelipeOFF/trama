@@ -80,7 +80,7 @@ use trama_llm::credentials::{Credential, Credentials, OAuthTokens, ProviderId};
 use trama_runtime::{Instance, Options, Prompt, SpawnRequest};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 132] = [
+const SCREENS: [&str; 133] = [
     "llm-onboarding",
     "llm-onboarding-claude-agent",
     "llm-providers",
@@ -198,6 +198,7 @@ const SCREENS: [&str; 132] = [
     "subagent-thread",
     "subagents-list",
     "native-subagent-card",
+    "native-subagent-tab",
     "native-subagent-thread",
     "native-subagent-running",
     "native-subagent-header-stop",
@@ -3774,7 +3775,29 @@ fn native_subagent_screens(
         })
     })?;
     save(cx, window, &out.join("native-subagent-card.png"))?;
+    // A click on the card opens the child in a tab beside its parent (#210, L150).
     window.update(cx, |window, _, cx| {
+        if let Some(view) = window.thread_view() {
+            let key = trama_app::transcript::SubagentKey::Thread(child);
+            view.update(cx, |view, cx| view.open_subagent(key, true, cx));
+        }
+    })?;
+    wait(cx, window, |window, cx| {
+        window.file_pane().is_some_and(|pane| {
+            pane.read(cx)
+                .active_item()
+                .and_then(|item| item.subthread())
+                .is_some_and(|tab| {
+                    let view = tab.read(cx).view().read(cx);
+                    tab.read(cx).thread() == child && view.document().text.contains(NATIVE_ANSWER)
+                })
+        })
+    })?;
+    save(cx, window, &out.join("native-subagent-tab.png"))?;
+    window.update(cx, |window, native, cx| {
+        if let Some(pane) = window.file_pane() {
+            pane.update(cx, |pane, cx| pane.close_subthread(child, native, cx));
+        }
         window
             .sidebar()
             .update(cx, |sidebar, cx| sidebar.select(child, cx));
