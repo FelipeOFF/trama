@@ -1,0 +1,394 @@
+constitution:
+  project_name: "Trama"
+  version: "1.1.0"
+  ratified: "2026-12-12"
+  last_amended: "2026-12-12"
+
+preamble: |
+  O Trama é um harness desktop local-first de agentes de codificação, em Rust:
+  threads persistentes em que agentes trabalham nos diretórios da pessoa. Ele se
+  inspira num app de referência analisado por engenharia reversa e roda numa
+  máquina com 8 núcleos, 16 GB de RAM e pouco disco. Estes princípios
+  consolidam as regras que já valem no CLAUDE.md, no README, nos ADRs de
+  docs/adr/ e nos grills de docs/grill/, para que spec, plano e implementação
+  sigam o mesmo contrato.
+
+principles:
+  - name: "Desenvolvimento guiado por testes"
+    id: "PRIN-001"
+    category: "quality"
+    priority: "NON-NEGOTIABLE"
+    description: |
+      Todo ticket é implementado com TDD: o teste que falha vem antes do código
+      de produção. Durante o ciclo, rodam só os testes do que mudou
+      (cargo nextest run -p <crate> -E 'test(...)'). Testes de integração de
+      cada crate formam um binário só, tests/integration/main.rs, com um mod
+      por arquivo; não se cria arquivo solto em tests/. Código de teste fica em
+      tests/ ou em arquivos *_tests.rs.
+    rationale: "O teste define o comportamento esperado antes do código e protege contra regressão; um binário por crate linka o crate uma vez só."
+    enforcement:
+      - mechanism: "Portão scripts/quality.py commit"
+        description: "Roda os testes dos crates afetados pelo staged e reprova qualquer falha."
+      - mechanism: "Revisão externa (Codex ou Kimi)"
+        description: "O revisor confere se o diff do ticket traz testes para o comportamento novo."
+    exceptions:
+      - "Commits só de documentação ou de scripts/, que não compilam crate"
+      - "Spikes declarados como tal no ticket, que não entram na main sem testes"
+
+  - name: "Portão de qualidade e limites de complexidade"
+    id: "PRIN-002"
+    category: "quality"
+    priority: "NON-NEGOTIABLE"
+    description: |
+      Nenhum commit entra sem passar pelo portão: cargo fmt, clippy com all,
+      pedantic, nursery e as restrições de [workspace.lints] sob -D warnings,
+      complexidade ciclomática máxima de 15 e cognitiva de 20 por função,
+      no máximo 100 linhas por função e 7 argumentos. A cobertura mínima é de
+      90% nas linhas mudadas pelo ticket e nos crates validados, sem
+      arredondamento. No modo full, mutação com zero sobreviventes no código
+      alterado; timeout e execução incompleta reprovam.
+    rationale: "Limites objetivos e automáticos mantêm o código legível e testado sem depender de julgamento caso a caso."
+    enforcement:
+      - mechanism: "Hooks .githooks/pre-commit e pre-merge-commit"
+        description: "Rodam scripts/quality.py commit no staged e no merge que commita sozinho."
+      - mechanism: "scripts/checks.sh antes de cada merge na main"
+        description: "Roda fmt, clippy e nextest do workspace inteiro uma vez por árvore de git."
+      - mechanism: "clippy.toml e [workspace.lints]"
+        description: "Fixam os limites e os lints; exceções levam justificativa junto da configuração."
+    exceptions:
+      - "Mutante equivalente, com justificativa específica (nunca exclusão genérica do módulo)"
+      - "Commits do meio do ticket adiam a cobertura com QUALITY_COVERAGE=defer; o último commit mede com QUALITY_COVERAGE_BASE"
+
+  - name: "Código seguro, sem unsafe"
+    id: "PRIN-003"
+    category: "security"
+    priority: "NON-NEGOTIABLE"
+    description: |
+      unsafe_code é proibido em todo o workspace. Os lints também verificam
+      guards de lock e RefCell atravessando await, escopos de drop e
+      sincronização inadequada. Produção propaga erros; unwrap e expect só
+      valem em teste.
+    rationale: "Rust seguro elimina data races e uma classe inteira de falhas de memória num app que roda agentes com acesso ao disco da pessoa."
+    enforcement:
+      - mechanism: "unsafe_code = \"forbid\" em [workspace.lints.rust]"
+        description: "O compilador recusa qualquer bloco unsafe."
+      - mechanism: "Miri no modo full"
+        description: "Roda os testes do trama-core quando há nightly instalado."
+    exceptions: []
+
+  - name: "Decompilado só como referência de comportamento"
+    id: "PRIN-004"
+    category: "process"
+    priority: "NON-NEGOTIABLE"
+    description: |
+      O código decompilado do app de referência (~/Projects/delta/decompiled/)
+      responde só a dúvidas de comportamento. Nada dele é transcrito e nenhuma
+      estrutura é copiada (ADR 0001). Antes de cada pergunta de grill e de cada
+      achado de revisão, a referência é conferida em docs/research/, no
+      decompilado ou no grafo de chamadas, e a divergência é dita com a fonte.
+    rationale: "Código traduzido seria obra derivada do app comercial; conferir a referência evita decidir sem saber o que ela faz."
+    enforcement:
+      - mechanism: "Briefing de revisão"
+        description: "Todo briefing do Codex ou do Kimi aponta o decompilado, docs/research/ e o grafo, e o revisor recusa trecho transcrito."
+      - mechanism: "Grill com fonte"
+        description: "Cada pergunta de grill cita o que a referência faz e onde a proposta diverge."
+    exceptions: []
+
+  - name: "Licença GPL e dependências do Zed pinadas"
+    id: "PRIN-005"
+    category: "architecture"
+    priority: "MUST"
+    description: |
+      Todo o Trama sai sob GPL-3.0-or-later (ADR 0009). Os crates de UI do Zed
+      entram por dependência git, pinados numa release estável, e o toolchain
+      do Trama é o mesmo que essa release fixa (rust-toolchain.toml). Trocar a
+      release do Zed é um ticket próprio, com o toolchain junto. Uma
+      dependência nova precisa ter licença compatível com a GPL-3.0-or-later.
+    rationale: "Os crates do Zed são GPL; pinar a release e o toolchain juntos evita builds quebrados por divergência de versão."
+    enforcement:
+      - mechanism: "Cargo.toml e Cargo.lock"
+        description: "license = GPL-3.0-or-later no workspace e revisões git fixas; mudança nesses arquivos valida o workspace inteiro."
+      - mechanism: "Revisão"
+        description: "O revisor confere a licença de cada dependência nova."
+    exceptions: []
+
+  - name: "Toda configuração nos settings JSON, documentada"
+    id: "PRIN-006"
+    category: "architecture"
+    priority: "MUST"
+    description: |
+      Toda configuração do Trama, existente ou futura, fica nos arquivos JSON
+      de settings (da instância e do workspace), para que o agente possa ler e
+      editar o Trama pela pessoa. Nenhuma configuração mora só no banco, numa
+      variável de ambiente ou numa constante. Uma setting nova entra no mesmo
+      commit em settings.schema.json e docs/settings.md, com chave, tipo,
+      padrão, escopo e efeito.
+    rationale: "Um lugar só, legível por máquina, deixa o agente configurar o Trama e impede comportamento escondido."
+    enforcement:
+      - mechanism: "trama-runtime embute settings.schema.json e docs/settings.md"
+        description: "O portão valida o crate que lê esses arquivos sempre que eles mudam."
+      - mechanism: "Revisão"
+        description: "O revisor recusa constante ou variável de ambiente que faça papel de setting."
+    exceptions:
+      - "Variáveis de ambiente do portão de desenvolvimento (QUALITY_*, CHECKS_FORCE, TRAMA_APP_MIN_FREE_GIB), que não configuram o produto"
+
+  - name: "Camadas dos crates e estado fora do system prompt"
+    id: "PRIN-007"
+    category: "architecture"
+    priority: "MUST"
+    description: |
+      O trama-core guarda tipos e regras sem I/O; banco, providers, ACP e UI
+      ficam nos crates próprios. O transcript é relacional no SQLite e o CRDT
+      (Automerge) vale só para a árvore de arquivos (ADRs 0002 e 0004). Estado
+      que muda durante a thread vai em blocos com tag própria no fim do
+      contexto, só quando muda, e nunca no system prompt (ADR 0007). Num
+      repositório com git, o checkout isolado é um git worktree; a linha do
+      tempo fica para a pasta sem git (ADR 0008).
+    rationale: "Fronteiras claras mantêm o core testável sem I/O e o prefixo do prompt cache estável entre turnos."
+    enforcement:
+      - mechanism: "Grafo de dependências do Cargo"
+        description: "O trama-core não depende de crates de I/O do workspace."
+      - mechanism: "Teste do prefixo do cache"
+        description: "Cada bloco de estado novo traz gatilho de mudança, regra de reenvio após compactação e teste do prefixo."
+      - mechanism: "ADR"
+        description: "Mudar uma dessas fronteiras exige um ADR novo que substitua o anterior."
+    exceptions: []
+
+  - name: "Testes determinísticos e isolados"
+    id: "PRIN-008"
+    category: "quality"
+    priority: "MUST"
+    description: |
+      Um teste espera uma condição observável (evento, arquivo, linha
+      completa); o prazo serve só de limite para declarar falha e é folgado
+      para a máquina carregada. Cada teste roda num processo próprio pelo
+      nextest, sem o gitconfig de quem roda. Testes ignorados nunca são
+      habilitados no portão, porque os testes reais consomem contas e
+      assinaturas.
+    rationale: "Teste que falha sob carga e passa sozinho é defeito do teste; repetir o commit até passar esconde o problema."
+    enforcement:
+      - mechanism: ".config/nextest.toml e scripts/nextest_git_config.sh"
+        description: "Isolam cada teste e o Git da configuração da pessoa."
+      - mechanism: "Revisão"
+        description: "Um teste instável é corrigido no próprio ticket, não repetido."
+    exceptions:
+      - "Testes #[ignore] rodados à mão, de propósito, contra serviços reais"
+
+  - name: "Uso disciplinado de build, disco e cobertura"
+    id: "PRIN-009"
+    category: "process"
+    priority: "MUST"
+    description: |
+      Uma worktree compila por vez. Um ticket novo reaproveita uma worktree com
+      build pronto; worktree sem build e sem uso é removida. Os checks do
+      workspace rodam só pelo scripts/checks.sh, a cobertura só pelo portão
+      (nunca cargo llvm-cov à mão) e a limpeza de disco só pelo portão. O
+      portão recusa commit com menos de 10 GiB livres.
+    rationale: "Com 4 worktrees compilando juntas o swap encheu e cada commit passou a levar de 30 a 50 minutos."
+    enforcement:
+      - mechanism: "scripts/quality.py"
+        description: "Confere o disco, apaga o target/llvm-cov-target abaixo de 15 GiB e recusa abaixo de 10 GiB."
+      - mechanism: "scripts/checks.sh"
+        description: "Grava em target/checks/ cada árvore que passou e não compila de novo a mesma árvore."
+      - mechanism: "sccache compartilhado"
+        description: "As worktrees em ~/Projects/trama-wt/ usam o mesmo cache, limitado a 6 GiB."
+    exceptions:
+      - "CHECKS_FORCE=1 para repetir os checks numa árvore que já passou"
+
+  - name: "Integração direta na main com revisão externa"
+    id: "PRIN-010"
+    category: "process"
+    priority: "MUST"
+    description: |
+      Cada ticket segue numa branch própria (<type>/<slug>). O Claude
+      implementa e testa; o Codex (ou o Kimi K2.8, enquanto o Codex estiver
+      sem cota) revisa o diff e corrige o que achar, numa worktree própria.
+      Um achado que muda uma decisão do grill volta para o Felipe. Com os
+      checks verdes, a branch é mergeada na main e a main vai ao GitHub por
+      push normal, nunca force. Não se abre PR até o Felipe pedir a volta do
+      esquema de PR. Ao concluir cada marco, o Felipe recebe a tabela dos
+      marcos feitos e dos que faltam.
+    rationale: "Revisão por outro modelo pega o que o autor não vê; merge direto mantém o ritmo enquanto o projeto tem um mantenedor só."
+    enforcement:
+      - mechanism: "scripts/checks.sh no merge"
+        description: "O merge só acontece com fmt, clippy e nextest do workspace inteiro verdes."
+      - mechanism: "Commits assinados"
+        description: "Commits de revisor levam Co-Authored-By do modelo e nunca id, URL ou caminho de sessão."
+    exceptions:
+      - "Commits só de documentação de decisão (grill, ADR) podem ir à main sem revisão externa"
+
+  - name: "Vocabulário e decisões registrados"
+    id: "PRIN-011"
+    category: "process"
+    priority: "SHOULD"
+    description: |
+      Código, docs e interface usam os termos do CONTEXT.md e evitam os termos
+      marcados como Avoid. Decisões de produto saem do grill
+      (docs/grill/) e decisões de arquitetura difíceis de reverter viram ADR
+      (docs/adr/). Um termo novo entra no CONTEXT.md no mesmo ticket que o cria.
+    rationale: "Um vocabulário só evita que o mesmo conceito ganhe nomes diferentes no banco, no código e na tela."
+    enforcement:
+      - mechanism: "Revisão"
+        description: "O revisor aponta termo fora do glossário ou decisão sem registro."
+    exceptions:
+      - "Textos da interface seguem os termos em inglês da referência, como o CONTEXT.md indica"
+
+  - name: "Segredos protegidos"
+    id: "PRIN-012"
+    category: "security"
+    priority: "NON-NEGOTIABLE"
+    description: |
+      Nenhum segredo entra no código, no git ou em log. Credenciais de
+      provider ficam cifradas em ~/.trama/, com a chave de cifra no keychain.
+      Segredos de servidor MCP passam ao agente só pelo canal do ACP. Nenhum
+      commit, PR ou issue leva id, URL ou caminho de sessão de harness.
+    rationale: "O Trama guarda credenciais de vários providers e roda agentes com acesso ao disco; um vazamento compromete contas reais."
+    enforcement:
+      - mechanism: "Revisão"
+        description: "O revisor confere que segredos não aparecem em log, transcript gravado ou arquivo versionado."
+      - mechanism: ".gitignore e marcador .trama/"
+        description: "Dados locais da instância e do checkout ficam fora do git."
+    exceptions: []
+
+  - name: "Entrega por ticket com autospec"
+    id: "PRIN-013"
+    category: "process"
+    priority: "NON-NEGOTIABLE"
+    description: |
+      Cada `autospec run -a "<pedido>"` entrega um ticket do GitHub (#N) ou um
+      pedido do Felipe de ponta a ponta, sem passos fora do autospec.
+
+      Specify e plan: leem o ticket (`gh issue view N -R FelipeOFF/trama`), o
+      spec pai, as decisões do grill que ele cita (docs/grill/), as notas de
+      docs/research/ e, para o comportamento da referência, o decompilado em
+      ~/Projects/delta/decompiled/ e o grafo de chamadas (CLAUDE.md). O que o
+      ticket já tem em commit não é refeito. Uma dúvida de produto que o grill
+      não decide vai para as open questions da spec e não é inventada; o
+      implement segue com o resto e deixa aquele ponto parado.
+
+      Branch de integração: a do marco do ticket (no M6b, feat/m6b); sem
+      marco, main. É a base do diff do review e da cobertura.
+
+      Tasks: todo tasks.yaml termina com uma fase própria, a última, chamada
+      "Revisão externa e integração", com estas três tarefas, nesta ordem e
+      dependentes de todas as anteriores:
+
+      1. Revisão externa. Montar o prompt a partir de
+         .autospec/review/reviewer-prompt.md, trocando {{REVIEWER}},
+         {{COAUTHOR}}, {{REPO}}, {{BRANCH}}, {{BASE}} (a branch de integração),
+         {{SPEC_DIR}} e {{REPORT}} (<spec>/review.md), e gravar em
+         .autospec/tmp/review/<spec>-prompt.md. Rodar o Codex:
+         `codex exec -m gpt-6.2-sol -s danger-full-access -c approval_policy=never -C <repo> -o .autospec/tmp/review/<spec>-codex.md - < <prompt> > .autospec/tmp/review/<spec>-codex.log 2>&1`,
+         com REVIEWER "Codex, GPT 6.2 Sol" e COAUTHOR "Codex <noreply@openai.com>".
+         Se o codex não existir ou o log falar em usage limit, rate limit, 429
+         ou quota, rodar o Kimi com o mesmo prompt (REVIEWER "Kimi K2.8",
+         COAUTHOR "Kimi K2.8 <noreply@moonshot.ai>"):
+         `kimi -m kimi-code/kimi-for-coding -p "$(cat <prompt>)" > <log> 2>&1`,
+         e `kimi -c -p "Continue de onde parou."` enquanto ele parar antes de
+         escrever o relatório, até três vezes. Outra falha do Codex não passa
+         ao Kimi: para e relata. O reviewer leva horas: rode em background e
+         espere em laços de até 9 minutos (`while pgrep -f <arquivo -o>; do
+         sleep 30; done`, com timeout 540) até o processo terminar. Quem
+         implementou não revisa nem reescreve a correção.
+      2. Validação. Ler o <spec>/review.md, apagar dele qualquer linha com id
+         de sessão e conferir cada correção do reviewer contra a spec, o
+         ticket e o grill. O que contrariar volta ao mesmo reviewer, com o
+         motivo. Um achado que muda uma decisão do grill não é aplicado: fica
+         registrado no review.md e a integração não acontece até o Felipe
+         decidir. Conferir que o último commit mediu a cobertura com
+         QUALITY_COVERAGE_BASE=<integração> (≥ 90% no diff) e que o
+         scripts/checks.sh passou.
+      3. Integração. Conferir que todo commit novo está assinado e não traz
+         Claude-Session, id, URL ou caminho de sessão. Se
+         `git merge-base --is-ancestor <integração> HEAD` falhar, fazer o merge
+         da integração pelo portão com cobertura. Então
+         `git push . HEAD:<integração> && git push origin <integração>` e
+         comentar no ticket (`gh issue comment N`) em PT-BR: o que entrou,
+         desvios aceitos, pendências, cobertura do diff, checks e qual modelo
+         revisou e corrigiu. O ticket fica aberto até o fim do marco.
+    rationale: "O autospec não tem estágio de review nem hooks; a fase final do tasks.yaml é onde o run -a executa o review externo e a integração que o CLAUDE.md exige."
+    enforcement:
+      - mechanism: "Fase final do tasks.yaml"
+        description: "O tasks stage gera a fase Revisão externa e integração; um tasks.yaml sem ela está incompleto."
+      - mechanism: ".autospec/review/reviewer-prompt.md"
+        description: "O prompt do reviewer, com as trilhas de código e de testes da /pr-autopilot e as regras de commit do Trama."
+    exceptions:
+      - "Pedido sem código (só documentação de decisão) não precisa da revisão externa, mas passa pela integração"
+
+sections:
+  - name: "Qualidade de código"
+    content: |
+      Rust estável fixado em rust-toolchain.toml. cargo fmt sem diferenças,
+      clippy sem warnings e os limites de clippy.toml valem em todo commit.
+      Logs técnicos em inglês; mensagens de erro para a pessoa em PT-BR quando
+      a audiência é interna. Comentário inline só quando o código não mostra o
+      motivo.
+
+  - name: "Documentação"
+    content: |
+      O README descreve crates, portão e comandos. docs/settings.md documenta
+      cada setting. Decisões vivem em docs/grill/ e docs/adr/; um ADR que
+      substitui outro diz qual consequência caiu. Mudança de comportamento
+      visível entra no README ou na doc do comando no mesmo commit.
+
+  - name: "Interface"
+    content: |
+      A interface usa GPUI com os crates de UI do Zed e segue o visual da
+      referência. As telas saem do scripts/app_screenshots.sh, numa instância
+      temporária, para comparação com a referência.
+
+  - name: "Segurança"
+    content: |
+      Sem segredos no repositório. Dependências novas passam por revisão de
+      licença. Import de dados externos (como o do Delta) roda sobre uma cópia,
+      em sandbox sem escrita na origem e sem rede.
+
+governance:
+  amendment_process:
+    - step: 1
+      action: "Propor a mudança"
+      requirements: "Ticket ou grill com o motivo e o impacto nos princípios atuais"
+    - step: 2
+      action: "Decisão do Felipe"
+      requirements: "O Felipe aprova; mudança de arquitetura difícil de reverter ganha ADR"
+    - step: 3
+      action: "Atualizar as fontes"
+      requirements: "CLAUDE.md, README e ADRs ficam coerentes com a constituição no mesmo commit"
+    - step: 4
+      action: "Versionar e integrar"
+      requirements: "Atualizar version e last_amended, validar com autospec artifact e mergear na main"
+
+  versioning_policy: |
+    A constituição segue versionamento semântico.
+    MAJOR: remove ou inverte um princípio, ou torna inválido código que hoje cumpre a regra.
+    MINOR: novo princípio ou seção, ou regra ampliada.
+    PATCH: esclarecimento ou redação, sem mudança de comportamento.
+
+  compliance_review:
+    frequency: "a cada marco (M1, M2, ...)"
+    process: "Ao fechar um marco, conferir se os princípios ainda batem com o CLAUDE.md, o README, os ADRs e o portão, e ajustar o que divergir"
+
+  rules:
+    - "Toda mudança na constituição passa pela aprovação do Felipe"
+    - "Um achado de revisão que contradiz uma decisão do grill volta ao Felipe antes de mudar o código"
+    - "Em conflito, o CLAUDE.md do projeto e os ADRs vigentes prevalecem até a constituição ser emendada"
+
+sync_impact:
+  version_change: "1.0.0 -> 1.1.0"
+  modified_principles:
+    - "PRIN-013 (novo): entrega por ticket com autospec, com a fase final de revisão externa e integração"
+  added_sections:
+    - "Qualidade de código"
+    - "Documentação"
+    - "Interface"
+    - "Segurança"
+  removed_sections: []
+  templates_requiring_updates: []
+  follow_up_todos: []
+
+_meta:
+  version: "1.1.0"
+  generator: "autospec"
+  generator_version: "autospec 0.12.1"
+  created: "2026-12-12T10:29:32Z"
+  artifact_type: "constitution"
