@@ -76,6 +76,7 @@ fn screen(terminal: &Entity<InlineTerminal>, cx: &VisualTestContext) -> String {
     terminal.read_with(cx, |terminal, _| terminal.screen_text())
 }
 
+#[track_caller]
 fn click(cx: &mut VisualTestContext, selector: String) {
     until(cx, |cx| shows(cx, selector.clone()));
     let at = bounds(cx, selector).center();
@@ -235,11 +236,32 @@ fn stop_all_terminals_ends_the_thread_shells(cx: &mut gpui::TestAppContext) {
     let inline = first_terminal(&view, cx);
     let inline_id = inline.read_with(cx, |terminal, _| terminal.id());
     click(cx, format!("terminal-to-background-{inline_id}"));
-    until(cx, |cx| !shows(cx, format!("inline-terminal-{inline_id}")));
+    until(cx, |cx| {
+        inline.read_with(cx, |terminal, _| terminal.info().background)
+            && !shows(cx, format!("inline-terminal-{inline_id}"))
+    });
     // A second shell, from the composer again.
     view.update_in(cx, ThreadView::focus_composer);
     cx.simulate_input("!");
-    until(cx, |cx| terminals(&view, cx).len() == 2);
+    // The new shell takes focus after it opens, which would dismiss a menu opened earlier.
+    until(cx, |cx| {
+        let Some(second) = terminals(&view, cx)
+            .into_iter()
+            .find(|terminal| terminal.read_with(cx, |terminal, _| terminal.id() != inline_id))
+        else {
+            return false;
+        };
+        let (id, focus, running) = second.read_with(cx, |terminal, cx| {
+            (
+                terminal.id(),
+                terminal.focus_handle(cx),
+                terminal.info().running,
+            )
+        });
+        running
+            && shows(cx, format!("inline-terminal-{id}"))
+            && cx.update(|window, _| focus.is_focused(window))
+    });
 
     click(cx, "background-terminals-button".to_owned());
     click(cx, "stop-all-terminals".to_owned());
