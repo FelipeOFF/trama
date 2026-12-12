@@ -1,6 +1,6 @@
 constitution:
   project_name: "Trama"
-  version: "1.3.0"
+  version: "1.4.0"
   ratified: "2026-12-12"
   last_amended: "2026-12-12"
 
@@ -327,10 +327,11 @@ principles:
          dele, junto dos outros (`gh pr edit`), sem tirar nada. O ticket fica
          aberto até o fim do marco. Se este foi o último ticket de uma fase do spec do
          marco, fechar a fase: rodar o scripts/checks.sh na branch de
-         integração, fazer o merge dela na main (`git merge --no-ff`, pelo
-         portão), `git push origin main`, rodar o scripts/install_app.sh (ele
-         pede 20 GiB livres; sem disco, relatar e seguir) e comentar no spec
-         do marco a tabela dos marcos e fases feitos e dos que faltam.
+         integração e abrir (ou atualizar) o PR dela para a main, com
+         Summary, Changes e Test plan e uma linha `Closes #N` para cada
+         ticket aberto com o rótulo `integrado`. O merge desse PR é do
+         Felipe. Comentar no spec do marco a tabela dos marcos e fases feitos
+         e dos que faltam, com o link do PR.
     rationale: "O autospec não tem estágio de review nem hooks; a fase final do tasks.yaml é onde o run -a executa o review externo e a integração que o CLAUDE.md exige."
     enforcement:
       - mechanism: "Fase final do tasks.yaml"
@@ -399,9 +400,9 @@ governance:
     - "Em conflito, o CLAUDE.md do projeto e os ADRs vigentes prevalecem até a constituição ser emendada"
 
 sync_impact:
-  version_change: "1.2.0 -> 1.3.0"
+  version_change: "1.3.0 -> 1.4.0"
   modified_principles:
-    - "PRIN-013: a integração acrescenta Closes #N ao PR aberto da branch do marco para a main"
+    - "PRIN-013: o fechamento de fase abre o PR da branch do marco para a main com os Closes dos tickets integrados; o merge é do Felipe"
   added_sections:
     - "Qualidade de código"
     - "Documentação"
@@ -412,7 +413,7 @@ sync_impact:
   follow_up_todos: []
 
 _meta:
-  version: "1.3.0"
+  version: "1.4.0"
   generator: "autospec"
   generator_version: "autospec 0.12.1"
   created: "2026-12-12T10:29:32Z"
