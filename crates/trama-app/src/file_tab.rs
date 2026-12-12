@@ -2270,8 +2270,10 @@ impl Render for FileTab {
                 div()
                     .flex_1()
                     .min_h_0()
+                    .relative()
                     .track_focus(&self.focus)
-                    .child(self.render_content(cx)),
+                    .child(self.render_content(cx))
+                    .child(self.measure_comments(cx)),
             )
             .children(self.render_vim_command(cx))
             .children(outline)

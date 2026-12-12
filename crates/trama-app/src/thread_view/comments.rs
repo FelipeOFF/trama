@@ -46,11 +46,20 @@ pub const EDIT_COMMENT: &str = "Edit Comment";
 const CARD_LINE_CHARS: usize = 72;
 
 pub fn comment_text_rows(text: &str) -> usize {
+    text_rows(text, CARD_LINE_CHARS)
+}
+
+fn text_rows(text: &str, line_chars: usize) -> usize {
     text.lines()
-        .map(|line| line.chars().count().div_ceil(CARD_LINE_CHARS).max(1))
+        .map(|line| line.chars().count().div_ceil(line_chars).max(1))
         .sum::<usize>()
         .max(1)
 }
+
+/// About how wide a character of a comment is, to size a card narrower than the transcript's.
+const CARD_CHAR_WIDTH: f32 = 7.5;
+/// The card's own room around its text: the avatar, the icons and the padding.
+const CARD_CHROME_WIDTH: f32 = 96.;
 
 /// A comment the person writes on an excerpt of the transcript and has not sent (#196): its card
 /// under the excerpt and its item in the stack above the composer show the same text.
@@ -125,18 +134,31 @@ impl CommentCard {
 
     /// The rows of the card, in lines of its view.
     pub fn rows(&self, cx: &App) -> u32 {
+        self.rows_for(CARD_LINE_CHARS, cx)
+    }
+
+    /// The rows of the card when it is `width` wide (#208): a narrow tab wraps its text more.
+    pub fn rows_within(&self, width: Pixels, cx: &App) -> u32 {
+        let room = (f32::from(width) - CARD_CHROME_WIDTH).max(0.) / CARD_CHAR_WIDTH;
+        // A whole number of characters, from a width that fits a card.
+        #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let chars = room.floor() as usize;
+        self.rows_for(chars.clamp(12, CARD_LINE_CHARS), cx)
+    }
+
+    fn rows_for(&self, line_chars: usize, cx: &App) -> u32 {
         if self.hidden {
             return 1;
         }
         let chain: usize = self
             .chain
             .iter()
-            .map(|entry| comment_text_rows(&entry.text))
+            .map(|entry| text_rows(&entry.text, line_chars))
             .sum();
         let typed = self
             .editor
             .as_ref()
-            .map_or(0, |editor| comment_text_rows(&editor.read(cx).text(cx)));
+            .map_or(0, |editor| text_rows(&editor.read(cx).text(cx), line_chars));
         u32::try_from(chain + typed + 1).unwrap_or(u32::MAX)
     }
 }
@@ -968,7 +990,7 @@ fn summary_key(thread: &CommentThread) -> String {
 }
 
 /// The underline and tint of a commented excerpt, in the comments' accent.
-pub(super) fn commented_style() -> HighlightStyle {
+pub fn commented_style() -> HighlightStyle {
     HighlightStyle {
         background_color: Some(color(style::COMMENT_BACKGROUND)),
         underline: Some(UnderlineStyle {
@@ -1137,12 +1159,29 @@ fn with_comment_actions(
 /// The card of a comment under its excerpt: the accent's bar at its left, each comment of the
 /// chain with its avatar, the comment being written, and the edit and "Turn Into Note" icons.
 pub(super) fn render_comment_card(card: &CommentCard, cx: &mut BlockContext) -> AnyElement {
-    render_card(card, cx.margins.gutter.full_width(), cx.line_height, cx.app)
+    render_card(
+        card,
+        cx.margins.gutter.full_width(),
+        cx.line_height,
+        px(super::REQUEST_WIDTH),
+        cx.app,
+    )
 }
 
-/// The card, `left` of its view's left edge, on rows `line_height` tall: under its excerpt in the
-/// transcript, in a file tab or in the diff (#208).
-pub fn render_card(card: &CommentCard, left: Pixels, line_height: Pixels, app: &App) -> AnyElement {
+/// The widest a card is, as in the transcript, and no wider than `room`.
+pub fn card_width(room: Pixels) -> Pixels {
+    room.min(px(super::REQUEST_WIDTH)).max(px(160.))
+}
+
+/// The card, `left` of its view's left edge, on rows `line_height` tall and `width` wide: under
+/// its excerpt in the transcript, in a file tab or in the diff (#208).
+pub fn render_card(
+    card: &CommentCard,
+    left: Pixels,
+    line_height: Pixels,
+    width: Pixels,
+    app: &App,
+) -> AnyElement {
     if card.hidden {
         return h_flex()
             .pl(left)
@@ -1179,7 +1218,7 @@ pub fn render_card(card: &CommentCard, left: Pixels, line_height: Pixels, app: &
         .child(
             with_comment_actions(body, &card.view, &card.id)
                 // A width of its own: the editor of a comment being written has none to give.
-                .w(px(super::REQUEST_WIDTH))
+                .w(width)
                 .items_start()
                 .gap_2()
                 .pl_2()

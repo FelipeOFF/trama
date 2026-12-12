@@ -309,8 +309,22 @@ pub(super) fn comment_block(
 }
 
 /// The card of a comment on a file, under the line where its excerpt ends in a file tab (#208).
-pub fn file_comment_block(anchor: editor::Anchor, card: CommentCard, cx: &App) -> AnchoredBlock {
-    comment_block(anchor, card, CardPlace::Below, cx)
+pub fn file_comment_block(
+    anchor: editor::Anchor,
+    card: CommentCard,
+    width: Pixels,
+    cx: &App,
+) -> AnchoredBlock {
+    BlockProperties {
+        placement: BlockPlacement::Below(anchor),
+        height: Some(card.rows_within(width, cx)),
+        style: BlockStyle::Fixed,
+        render: Arc::new(move |cx: &mut BlockContext| {
+            let left = cx.margins.gutter.full_width();
+            super::render_card(&card, left, cx.line_height, width, cx.app)
+        }),
+        priority: 0,
+    }
 }
 
 /// The stack of the comments not sent, above the line where the draft starts.

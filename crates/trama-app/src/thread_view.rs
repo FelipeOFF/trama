@@ -87,8 +87,8 @@ pub use comments::{
     COMMENT_CONTEXT, COMMENT_PLACEHOLDER, COMMENT_SENDS_WITH_ENTER, COMMENT_SENDS_WITH_MODIFIER,
     EDIT_COMMENT, TURN_INTO_NOTE, TURN_INTO_NOTE_DESCRIPTION,
 };
-pub use comments::{CommentCard, render_card};
-use comments::{PendingComments, commented_style, render_comment_card, render_comments};
+pub use comments::{CommentCard, card_width, commented_style, render_card};
+use comments::{PendingComments, render_comment_card, render_comments};
 pub use composer_bar::{
     AUTOMATIC_COMPACTION, BreakdownRow, COMPACT_AT, COMPACT_NOW, COMPACTING, CONTEXT_UNAVAILABLE,
     HIDE_CONTEXT_BREAKDOWN, SOFT_COMPACTION, VIEW_CONTEXT_BREAKDOWN, breakdown_rows, byte_size,

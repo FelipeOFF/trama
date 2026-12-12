@@ -23,12 +23,13 @@ pub struct FileCommentCard {
 }
 
 impl FileCommentCard {
-    /// What tells one layout of the cards from another: the card, its place and its size.
-    pub fn signature(&self, cx: &App) -> (String, u32, u32, bool) {
+    /// What tells one layout of the cards from another: the card, its place and its size when
+    /// it is `width` wide.
+    pub fn signature(&self, width: Pixels, cx: &App) -> (String, u32, u32, bool) {
         (
             self.card.id().to_owned(),
             self.excerpt.end.line,
-            self.card.rows(cx),
+            self.card.rows_within(width, cx),
             self.card.hidden,
         )
     }

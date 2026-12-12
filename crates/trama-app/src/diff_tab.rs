@@ -509,6 +509,11 @@ impl DiffTab {
             .position(|row| *row == DiffRow::Header(file))
     }
 
+    /// Puts the cursor on the row, as a click on it does.
+    pub fn move_to_row(&mut self, row: usize, cx: &mut Context<Self>) {
+        self.move_cursor(row, cx);
+    }
+
     fn move_cursor(&mut self, row: usize, cx: &mut Context<Self>) {
         self.comments.anchor = None;
         self.move_cursor_keeping_selection(row, cx);
@@ -773,6 +778,7 @@ fn split(side: &Side) -> Arc<[String]> {
 
 impl Render for DiffTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.follow_width(cx);
         let state = self
             .project_error(cx)
             .filter(|_| self.rows.is_empty())

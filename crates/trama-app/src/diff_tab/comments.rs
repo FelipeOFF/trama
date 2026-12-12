@@ -13,7 +13,9 @@ use ui::prelude::*;
 
 use super::{DiffFile, DiffRow, DiffTab, GUTTER_WIDTH, ROW_HEIGHT};
 use crate::diff_rows::{Line, LineKind};
-use crate::thread_view::{FileCommentCard, ThreadView, file_comment_cards, render_card};
+use crate::thread_view::{
+    FileCommentCard, ThreadView, card_width, file_comment_cards, render_card,
+};
 
 /// The key context while the focus is in a comment's card, as the reference's.
 pub const COMMENT_CURSOR_CONTEXT: &str = "CommentCursor";
@@ -30,6 +32,8 @@ pub(super) struct DiffComments {
     laid_out: Vec<(String, u32, u32, bool)>,
     /// The row the selection started on, when the person selects lines.
     pub(super) anchor: Option<usize>,
+    /// The rows' width the cards were laid out for.
+    width: Pixels,
 }
 
 impl DiffTab {
@@ -57,7 +61,8 @@ impl DiffTab {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        let laid_out: Vec<_> = cards.iter().map(|card| card.signature(cx)).collect();
+        let width = self.card_width();
+        let laid_out: Vec<_> = cards.iter().map(|card| card.signature(width, cx)).collect();
         if laid_out == self.comments.laid_out {
             return;
         }
@@ -97,10 +102,31 @@ impl DiffTab {
 
     /// The rows the card takes.
     pub(super) fn card_rows(&self, card: usize, cx: &App) -> u32 {
+        let width = self.card_width();
         self.comments
             .cards
             .get(card)
-            .map_or(1, |card| card.card.rows(cx).max(1))
+            .map_or(1, |card| card.card.rows_within(width, cx).max(1))
+    }
+
+    /// The width of the cards: the rows', past the line numbers, up to the transcript's cards.
+    fn card_width(&self) -> Pixels {
+        card_width(self.viewport_width() - px(GUTTER_WIDTH.mul_add(2., 24.)))
+    }
+
+    /// Lays the cards out again when the rows' width changed since they were.
+    pub(super) fn follow_width(&mut self, cx: &mut Context<Self>) {
+        let width = self.viewport_width();
+        if (width - self.comments.width).abs() > px(1.) {
+            self.comments.width = width;
+            if !self.comments.cards.is_empty() {
+                self.comments.laid_out.clear();
+                let tab = cx.entity().downgrade();
+                cx.defer(move |cx| {
+                    tab.update(cx, Self::sync_comments).ok();
+                });
+            }
+        }
     }
 
     /// The rows of the selection: from where it started to the cursor, in the cursor's file; the
@@ -185,7 +211,11 @@ impl DiffTab {
                 this.add_comment(window, cx);
             }))
             .on_action(
-                cx.listener(|this, _: &crate::ToggleCommentVisibility, _, cx| {
+                cx.listener(|this, _: &crate::ToggleCommentVisibility, window, cx| {
+                    // Hiding the card being written hands the focus to the diff.
+                    if this.comments_shown && this.in_comment(window, cx) {
+                        window.focus(&this.focus, cx);
+                    }
                     this.toggle_comments(cx);
                 }),
             )
@@ -224,9 +254,18 @@ impl DiffTab {
                 &found.card,
                 px(GUTTER_WIDTH * 2.),
                 px(ROW_HEIGHT),
+                self.card_width(),
                 cx,
             ))
             .into_any_element()
+    }
+}
+
+impl DiffTab {
+    /// The width the rows show, without the scroll.
+    fn viewport_width(&self) -> Pixels {
+        let width = self.scroll.0.borrow().base_handle.bounds().size.width;
+        if width > px(0.) { width } else { px(600.) }
     }
 }
 

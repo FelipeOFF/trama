@@ -2383,6 +2383,97 @@ fn review_screens(
     Ok(())
 }
 
+/// The comments on the diff and on a file (#208): two lines of the diff with a comment being
+/// written under them, then a comment on a file's line with its card in the file and the stack
+/// above the composer, the comment button in "Comment Mode On" and its options. The comments go
+/// away after, and the diff's first file folds again.
+fn file_comment_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    tab: &gpui::Entity<trama_app::diff_tab::DiffTab>,
+    root: &Path,
+    out: &Path,
+) -> Result<()> {
+    let view = window
+        .read_with(cx, |window, _| window.thread_view().cloned())?
+        .ok_or("the thread has no view")?;
+    window.update(cx, |_, native, cx| {
+        tab.update(cx, |tab, cx| {
+            tab.toggle_fold(0, cx);
+            let first = tab
+                .rows()
+                .iter()
+                .position(|row| matches!(row, trama_app::diff_tab::DiffRow::Line { file: 0, .. }))
+                .unwrap_or_default();
+            tab.move_to_row(first + 2, cx);
+            tab.select_by(true, cx);
+            tab.add_comment(native, cx);
+        });
+        view.update(cx, |view, cx| {
+            view.set_comment_text("Should this doc comment say which routes?", native, cx);
+        });
+    })?;
+    cx.run_until_parked();
+    save(cx, window, &out.join("diff-comment.png"))?;
+
+    let file = FileRef::local(root.to_path_buf(), "src/main.rs".into());
+    window.update(cx, |window, native, cx| {
+        if let Some(pane) = window.file_pane().cloned() {
+            pane.update(cx, |pane, cx| pane.open(file, None, native, cx));
+        }
+    })?;
+    let opened = |window: &TramaWindow, cx: &gpui::App| {
+        window
+            .file_pane()
+            .and_then(|pane| pane.read(cx).active_tab().cloned())
+            .filter(|tab| {
+                tab.read(cx).file().path == Path::new("src/main.rs")
+                    && tab.read(cx).text(cx).is_some()
+            })
+    };
+    wait(cx, window, |window, cx| opened(window, cx).is_some())?;
+    let file_tab = window
+        .read_with(cx, |window, cx| opened(window, cx))?
+        .ok_or("the source did not open")?;
+    window.update(cx, |_, native, cx| {
+        file_tab.update(cx, |tab, cx| {
+            let text = tab.text(cx).unwrap_or_default();
+            let start = text.find("fn main").unwrap_or_default();
+            tab.select_text(start..start + "fn main".len(), native, cx);
+            tab.add_comment("", native, cx);
+        });
+        view.update(cx, |view, cx| {
+            view.set_comment_text("Can main take the port from the settings?", native, cx);
+        });
+    })?;
+    cx.run_until_parked();
+    save(cx, window, &out.join("file-comment.png"))?;
+    window.update(cx, |_, native, cx| {
+        file_tab.update(cx, trama_app::file_tab::FileTab::toggle_comment_mode);
+        let at = gpui::point(px(900.), px(80.));
+        file_tab.update(cx, |tab, cx| tab.deploy_comment_options(at, native, cx));
+    })?;
+    cx.run_until_parked();
+    save(cx, window, &out.join("file-comment-options.png"))?;
+
+    window.update(cx, |window, native, cx| {
+        file_tab.update(cx, trama_app::file_tab::FileTab::toggle_comment_mode);
+        while view.read(cx).composing_comment() {
+            view.update(cx, |view, cx| view.cancel_comment(native, cx));
+        }
+        if let Some(pane) = window.file_pane().cloned() {
+            pane.update(cx, |pane, cx| {
+                if let Some(index) = pane.active_index() {
+                    pane.close(index, native, cx);
+                }
+            });
+        }
+        tab.update(cx, |tab, cx| tab.toggle_fold(0, cx));
+    })?;
+    cx.run_until_parked();
+    Ok(())
+}
+
 fn changes_screens(
     cx: &mut VisualTestAppContext,
     window: WindowHandle<TramaWindow>,
@@ -2465,6 +2556,7 @@ fn changes_screens(
     })?;
     cx.run_until_parked();
     save(cx, window, &out.join("diff-folded.png"))?;
+    file_comment_screens(cx, window, &tab, &root, out)?;
     review_screens(cx, window, &tab, out)?;
     window.update(cx, |window, native, cx| {
         window.toggle_right_panel(trama_app::right_drawer::RightPanel::Changes, native, cx);

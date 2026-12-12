@@ -16,7 +16,7 @@ use trama_app::{ThreadView, TramaWindow};
 use trama_core::ThreadId;
 
 use crate::comments::{chains, kept};
-use crate::common::{Env, answer, bounds, open_thread, shows, until};
+use crate::common::{Env, answer, bounds, open_thread, running, shows, until};
 use crate::file_pane::{active, choose, click, modifier, open_in_tree, write};
 
 const MAIN: &str = "fn main() {\n    run();\n}\n";
@@ -253,9 +253,13 @@ fn the_agents_reply_joins_the_chain_of_the_comment_in_the_file(cx: &mut TestAppC
     assert!(stacked(&view, cx).is_empty());
 
     // In the transcript, the message's comments show the file and the chain with the reply.
-    until(cx, |cx| crate::comments::comments_key(&view, cx).is_some());
+    // The key names the message once the turn is recorded, not while it runs.
+    until(cx, |cx| {
+        !running(&view, cx) && crate::comments::comments_key(&view, cx).is_some()
+    });
     let key = crate::comments::comments_key(&view, cx).unwrap();
-    click(cx, &format!("comments-{key}"));
+    // The chevron's action, without a click that could land before the summary is laid out.
+    view.update_in(cx, |view, window, cx| view.toggle_fold(&key, window, cx));
     until(cx, |cx| {
         shows(cx, "comments-file-0".to_owned()) && shows(cx, "comments-entry-0-1".to_owned())
     });
@@ -302,9 +306,12 @@ fn option_command_m_on_lines_of_the_diff_opens_a_comment_with_their_prefixes(
         })
     });
 
-    // "Hide Comments" takes the cards out of the diff.
-    tab.update(cx, trama_app::diff_tab::DiffTab::toggle_comments);
+    // ⌘⌥V, as "Hide Comments", takes the cards out of the diff and puts them back.
+    cx.simulate_keystrokes(&modifier("alt-v"));
     until(cx, |cx| !shows(cx, format!("diff-comment-{key}")));
+    assert!(!tab.read_with(cx, |tab, _| tab.comments_shown()));
+    cx.simulate_keystrokes(&modifier("alt-v"));
+    until(cx, |cx| shows(cx, format!("diff-comment-{key}")));
 }
 
 #[gpui::test]
@@ -326,4 +333,27 @@ fn without_a_selection_the_comment_is_on_the_carets_paragraph(cx: &mut TestAppCo
     until(cx, |cx| {
         stacked(&view, cx) == owned(&[("fn main() {\n    run();\n}", "Why?")])
     });
+}
+
+#[gpui::test]
+fn escape_takes_the_file_comment_out_and_cmd_z_brings_it_back(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let (thread, window, cx) = open_main(&env, cx);
+    let view = view(&window, cx);
+    select(&window, "run()", cx);
+    cx.simulate_keystrokes(&modifier("alt-m"));
+    cx.simulate_input("Why here?");
+    until(cx, |_| kept(&env, thread).len() == 1);
+
+    cx.simulate_keystrokes("escape");
+
+    until(cx, |cx| stacked(&view, cx).is_empty());
+    until(cx, |_| kept(&env, thread).is_empty());
+    cx.simulate_keystrokes(&modifier("z"));
+    until(cx, |cx| {
+        stacked(&view, cx) == owned(&[("run()", "Why here?")])
+    });
+    until(cx, |_| kept(&env, thread).len() == 1);
+    let key = first_key(&view, cx);
+    until(cx, |cx| shows(cx, format!("comment-card-{key}")));
 }

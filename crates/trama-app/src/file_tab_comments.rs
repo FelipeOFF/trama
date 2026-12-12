@@ -27,7 +27,10 @@ use ui::{ButtonLike, ContextMenu, Tooltip, prelude::*};
 use super::{Content, FileTab};
 use crate::assets::{COMMENT_FILLED_ICON, COMMENT_HIDDEN_ICON, COMMENT_OUTLINED_ICON};
 use crate::style::{self, color};
-use crate::thread_view::{FileCommentCard, ThreadView, file_comment_block, file_comment_cards};
+use crate::thread_view::{
+    FileCommentCard, ThreadView, card_width, commented_style, file_comment_block,
+    file_comment_cards,
+};
 use crate::{ToggleCommentMode, ToggleCommentVisibility};
 
 /// The button's titles and tooltips in its three states, as the reference's.
@@ -42,6 +45,9 @@ pub const COMMENT_MODE_ON_TOOLTIP: &str = "Typing adds comments; right-click for
 pub const COMMENT_MODE: &str = "Comment Mode";
 pub const SHOW_COMMENTS: &str = "Show Comments";
 pub const HIDE_COMMENTS: &str = "Hide Comments";
+
+/// The highlight of the excerpts with comments, past the keys of the rendered Markdown.
+const COMMENTED: editor::HighlightKey = editor::HighlightKey::ConsoleAnsiHighlight(8);
 
 /// The setting that keeps the comment mode.
 const COMMENT_MODE_KEY: &str = "file_pane.comment_mode";
@@ -166,6 +172,8 @@ pub(super) struct Comments {
     blocks: Vec<CustomBlockId>,
     laid_out: Vec<(String, u32, u32, bool)>,
     options: Option<(Entity<ContextMenu>, gpui::Point<Pixels>, Subscription)>,
+    /// The tab's width in the last frame, which the cards fit.
+    width: std::rc::Rc<std::cell::Cell<Pixels>>,
 }
 
 impl FileTab {
@@ -268,22 +276,35 @@ impl FileTab {
         } else {
             self.file_cards(cx)
         };
-        let laid_out: Vec<_> = cards.iter().map(|card| card.signature(cx)).collect();
+        let width = self.card_width();
+        let laid_out: Vec<_> = cards.iter().map(|card| card.signature(width, cx)).collect();
         if laid_out == self.comments.laid_out {
             return;
         }
         self.comments.laid_out = laid_out;
         let (editor, buffer) = (editor.clone(), buffer.clone());
         let old = std::mem::take(&mut self.comments.blocks);
-        let max_row = buffer.read(cx).max_point().row;
-        let offsets: Vec<usize> = cards
-            .iter()
-            .map(|card| {
-                let row = last_row(&card.excerpt).min(max_row);
-                let buffer = buffer.read(cx);
-                buffer.point_to_offset(Point::new(row, buffer.line_len(row)))
-            })
-            .collect();
+        let (offsets, targets) = {
+            let buffer = buffer.read(cx);
+            let max_row = buffer.max_point().row;
+            let offset = |point: trama_core::TextPoint| {
+                let row = point.line.saturating_sub(1).min(max_row);
+                let column = point.column.saturating_sub(1).min(buffer.line_len(row));
+                buffer.point_to_offset(Point::new(row, column))
+            };
+            let offsets: Vec<usize> = cards
+                .iter()
+                .map(|card| {
+                    let row = last_row(&card.excerpt).min(max_row);
+                    buffer.point_to_offset(Point::new(row, buffer.line_len(row)))
+                })
+                .collect();
+            let targets: Vec<std::ops::Range<usize>> = cards
+                .iter()
+                .map(|card| offset(card.excerpt.start)..offset(card.excerpt.end))
+                .collect();
+            (offsets, targets)
+        };
         self.comments.blocks = editor.update(cx, |editor, cx| {
             editor.remove_blocks(old.into_iter().collect(), None, cx);
             let snapshot = editor.buffer().read(cx).snapshot(cx);
@@ -292,11 +313,49 @@ impl FileTab {
                 .zip(offsets)
                 .map(|(card, offset)| {
                     let anchor = snapshot.anchor_before(MultiBufferOffset(offset));
-                    file_comment_block(anchor, card.card, cx)
+                    file_comment_block(anchor, card.card, width, cx)
                 })
                 .collect();
+            // The excerpts are underlined on the comments' tint, as in the transcript.
+            editor.clear_highlights(COMMENTED, cx);
+            let anchors: Vec<_> = targets
+                .into_iter()
+                .filter(|range| !range.is_empty())
+                .map(|range| {
+                    snapshot.anchor_after(MultiBufferOffset(range.start))
+                        ..snapshot.anchor_before(MultiBufferOffset(range.end))
+                })
+                .collect();
+            if !anchors.is_empty() {
+                editor.highlight_text(COMMENTED, anchors, commented_style(), cx);
+            }
             editor.insert_blocks(blocks, None, cx)
         });
+    }
+
+    /// The width of the cards: the tab's, past the line numbers, up to the transcript's cards.
+    fn card_width(&self) -> Pixels {
+        let width = self.comments.width.get();
+        let width = if width > px(0.) { width } else { px(640.) };
+        card_width(width - px(88.))
+    }
+
+    /// Measures the tab's width, and lays the cards out again when it changed.
+    pub(super) fn measure_comments(&self, cx: &Context<Self>) -> impl IntoElement {
+        let (width, tab) = (self.comments.width.clone(), cx.entity().downgrade());
+        gpui::canvas(
+            move |bounds, _, cx| {
+                if (width.get() - bounds.size.width).abs() > px(1.) {
+                    width.set(bounds.size.width);
+                    cx.defer(move |cx| {
+                        tab.update(cx, Self::sync_comments).ok();
+                    });
+                }
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .size_full()
     }
 
     /// ⌥⌘M, and typing in the comment mode: a comment on the selection, with `typed` written;
