@@ -7,139 +7,22 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
-use gpui::{Entity, Focusable as _, Modifiers, MouseButton, TestAppContext, VisualTestContext};
-use trama_app::TramaWindow;
+use gpui::{Focusable as _, TestAppContext, VisualTestContext};
 use trama_app::changes_tree::RowKind;
 use trama_app::diff_rows::LineKind;
-use trama_app::diff_tab::{DiffRow, DiffTab, base_menu, display_options_menu, project_menu};
+use trama_app::diff_tab::{DiffRow, base_menu, display_options_menu, project_menu};
 use trama_app::thread_changes::{
     COMPARISON_UNAVAILABLE, NO_CHANGES, NO_DEFAULT_BRANCH, ThreadChanges,
 };
 use trama_runtime::{DiffBase, LineCounts};
 
-use crate::common::{Env, answer, bounds, open_thread, shows, until};
+use crate::changes_support::{
+    changes, click, cursor_row, diff, file_menu, files, folded_of, git, kept_marks, labels,
+    modifier, numbered, open_changes, press, repository, seen_of,
+};
+use crate::common::{Env, answer, open_thread, shows, until};
 use crate::file_pane::{active_path, choose, write};
-
-fn git(dir: &Path, args: &[&str]) {
-    let status = Command::new("git")
-        .args([
-            "-c",
-            "user.name=Trama",
-            "-c",
-            "user.email=trama@example.com",
-        ])
-        .args(args)
-        .current_dir(dir)
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_INDEX_FILE")
-        .status()
-        .unwrap();
-    assert!(status.success(), "git {args:?}");
-}
-
-/// A repository on `main` with one commit of the files.
-fn repository(root: &Path, files: &[(&str, &str)]) {
-    for (path, text) in files {
-        write(root, path, text);
-    }
-    git(root, &["init", "-q", "-b", "main"]);
-    // Without a remote, the default branch is the one `init.defaultBranch` names.
-    git(root, &["config", "init.defaultBranch", "main"]);
-    git(root, &["add", "."]);
-    git(root, &["commit", "-q", "-m", "First"]);
-}
-
-fn numbered(count: usize) -> String {
-    (1..=count)
-        .map(|line| "line ".to_owned() + &line.to_string() + "\n")
-        .collect()
-}
-
-fn press(cx: &mut VisualTestContext, keys: &str) {
-    cx.simulate_keystrokes(keys);
-    cx.run_until_parked();
-}
-
-fn click(cx: &mut VisualTestContext, selector: &str) {
-    until(cx, |cx| shows(cx, selector.to_owned()));
-    crate::file_pane::click(cx, selector);
-}
-
-fn modifier(key: &str) -> String {
-    crate::file_pane::modifier(key)
-}
-
-/// Opens the thread, then the Changes panel, and waits for its first read.
-fn open_changes<'a>(
-    env: &Env,
-    cx: &'a mut TestAppContext,
-) -> (Entity<TramaWindow>, &'a mut VisualTestContext) {
-    env.server.reply(answer("Done."));
-    let thread = env.answered("Change the parser");
-    let (window, cx) = env.open(cx);
-    open_thread(&window, thread, cx);
-    cx.dispatch_action(trama_app::ToggleChangesPanel);
-    until(cx, |cx| {
-        changes(&window, cx)
-            .is_some_and(|changes| changes.read_with(cx, |changes, _| changes.diff().is_some()))
-            && shows(cx, "diff-tab".to_owned())
-    });
-    (window, cx)
-}
-
-fn changes(window: &Entity<TramaWindow>, cx: &VisualTestContext) -> Option<Entity<ThreadChanges>> {
-    window.read_with(cx, |window, _| window.open_thread_changes().cloned())
-}
-
-fn file_menu(
-    window: &Entity<TramaWindow>,
-    cx: &mut VisualTestContext,
-    selector: &str,
-) -> Entity<ui::ContextMenu> {
-    until(cx, |cx| shows(cx, selector.to_owned()));
-    let at = bounds(cx, selector.to_owned()).center();
-    cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
-    cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
-    cx.run_until_parked();
-    window
-        .read_with(cx, |window, cx| {
-            window.changes_panel().read(cx).context_menu().cloned()
-        })
-        .expect("the right click opens the menu")
-}
-
-fn diff(window: &Entity<TramaWindow>, cx: &VisualTestContext) -> Entity<DiffTab> {
-    window.read_with(cx, |window, cx| {
-        window
-            .file_pane()
-            .and_then(|pane| pane.read(cx).diff_tab().cloned())
-            .expect("the diff tab is open")
-    })
-}
-
-fn labels(window: &Entity<TramaWindow>, cx: &VisualTestContext) -> Vec<String> {
-    window.read_with(cx, |window, cx| {
-        window
-            .changes_panel()
-            .read(cx)
-            .rows()
-            .iter()
-            .map(|row| row.label.clone())
-            .collect()
-    })
-}
-
-fn files(window: &Entity<TramaWindow>, cx: &VisualTestContext) -> Vec<PathBuf> {
-    diff(window, cx).read_with(cx, |diff, _| {
-        diff.files().into_iter().map(|(_, path)| path).collect()
-    })
-}
-
-fn cursor_row(window: &Entity<TramaWindow>, cx: &VisualTestContext) -> DiffRow {
-    diff(window, cx).read_with(cx, |diff, _| diff.rows()[diff.cursor()].clone())
-}
 
 #[gpui::test]
 fn the_panel_lists_the_changed_files_with_their_counts_and_opens_the_diff(cx: &mut TestAppContext) {
@@ -697,38 +580,6 @@ fn default_diff_base_last_turn_shows_only_what_changed_since_the_last_turn_start
     let menu = cx.update(|window, cx| base_menu(tab.downgrade(), window, cx));
     choose(&menu, 2, cx);
     until(cx, |cx| files(&window, cx) == [PathBuf::from("b.txt")]);
-}
-
-fn seen_of(window: &Entity<TramaWindow>, cx: &VisualTestContext) -> Vec<bool> {
-    let tab = diff(window, cx);
-    tab.read_with(cx, |tab, cx| {
-        tab.files()
-            .iter()
-            .map(|(checkout, path)| tab.is_seen(*checkout, path, cx))
-            .collect()
-    })
-}
-
-fn folded_of(window: &Entity<TramaWindow>, cx: &VisualTestContext) -> Vec<bool> {
-    let tab = diff(window, cx);
-    tab.read_with(cx, |tab, _| {
-        tab.files()
-            .iter()
-            .map(|(checkout, path)| tab.is_folded(*checkout, path))
-            .collect()
-    })
-}
-
-fn kept_marks(env: &Env, thread: trama_core::ThreadId) -> usize {
-    let runtime = env.runtime().clone();
-    env.tokio
-        .block_on(
-            env.host
-                .spawn(async move { runtime.seen_files(thread).await }),
-        )
-        .unwrap()
-        .unwrap()
-        .len()
 }
 
 #[gpui::test]

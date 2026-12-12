@@ -106,6 +106,14 @@ _Avoid_: Marcação, bookmark (que guarda a thread inteira)
 O que a pessoa escreve sobre um trecho selecionado do transcript, de um arquivo ou de um diff, e que vai ao agente com a próxima mensagem dela, num grupo `<comments>`. O agente responde num `<comment-reply>`, que entra na cadeia do comentário, e não na conversa. Diferente do Destaque, que fica só com a pessoa; "Turn Into Note" passa o comentário para um Destaque com nota. Na interface, como a referência, é "Comment".
 _Avoid_: Nota (que é a do Destaque), anotação
 
+**Base do diff**:
+A comparação que o diff de uma thread usa no painel Changes e na aba de diff: Branch (o merge base com a branch padrão ou com a branch escolhida em cada projeto), Last Commit ou Last Turn. A base que a pessoa escolhe fica gravada na thread e volta ao reabrir o app; sem escolha, vale a setting `file_pane.default_diff_base`. Na interface, como a referência, é "Change comparison base".
+_Avoid_: Referência do diff, alvo de comparação
+
+**Marca de visto**:
+Um arquivo do diff que a pessoa marcou como visto, numa base do diff, na revisão em que o arquivo estava. Cada base tem as suas marcas, e Branch com outra branch escolhida é outra base. A marca cai quando o conteúdo do arquivo muda. Na interface, como a referência, é "Mark File as Seen".
+_Avoid_: Arquivo revisado, lido
+
 **Status da thread**:
 O estado visível de uma thread, derivado dos seus turnos: `idle`, `running` ou `failed`.
 

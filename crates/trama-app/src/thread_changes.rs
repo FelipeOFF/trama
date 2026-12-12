@@ -28,7 +28,7 @@ use crate::host::Host;
 
 /// How often the changes are read again while they show.
 pub const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
-/// The setting with the base a thread starts with.
+/// The setting with the base a thread without a chosen one starts with (L199).
 pub const DEFAULT_DIFF_BASE_KEY: &str = "file_pane.default_diff_base";
 
 /// The texts of the reference.
