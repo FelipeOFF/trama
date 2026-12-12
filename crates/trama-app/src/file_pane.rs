@@ -21,10 +21,12 @@ use gpui::{
 };
 use ui::{ContextMenu, Divider, PopoverMenu, Tooltip, prelude::*, right_click_menu};
 
+use crate::diff_tab::DiffTab;
 use crate::file_document::FileDocument;
 use crate::file_tab::{DisplayOptions, FileRef, FileTab, SizeLimits};
 use crate::pane_layout::{Axis, Direction, Node};
 use crate::style::{self, color};
+use crate::thread_changes::ThreadChanges;
 use crate::turn_files::TurnFiles;
 use crate::window::TITLE_BAR_HEIGHT;
 use crate::{
@@ -56,12 +58,16 @@ pub const SPLIT_PANE: &str = "Split Pane";
 const DROP_EDGE: f32 = 0.25;
 
 /// What the pane tells the window.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FilePaneEvent {
     /// The last tab closed: the pane hides, and the focus goes back to the window.
     Emptied,
     /// The tabs, the active ones or the splits changed: what the thread keeps.
     Changed,
+    OpenFile {
+        file: FileRef,
+        row: Option<u32>,
+    },
 }
 
 /// A leaf of the splits.
@@ -75,9 +81,74 @@ impl LeafId {
     }
 }
 
+/// What a tab of the pane shows: a file, as the reference's `OpenFile`, or the thread's review
+/// diff, as its `DiffItem` (#206).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PaneItem {
+    File(Entity<FileTab>),
+    Diff(Entity<DiffTab>),
+}
+
+impl PaneItem {
+    /// The file tab, when the item is one.
+    pub const fn file(&self) -> Option<&Entity<FileTab>> {
+        match self {
+            Self::File(tab) => Some(tab),
+            Self::Diff(_) => None,
+        }
+    }
+
+    /// The diff tab, when the item is one.
+    pub const fn diff(&self) -> Option<&Entity<DiffTab>> {
+        match self {
+            Self::Diff(tab) => Some(tab),
+            Self::File(_) => None,
+        }
+    }
+
+    pub fn entity_id(&self) -> gpui::EntityId {
+        match self {
+            Self::File(tab) => tab.entity_id(),
+            Self::Diff(tab) => tab.entity_id(),
+        }
+    }
+
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        match self {
+            Self::File(tab) => tab.focus_handle(cx),
+            Self::Diff(tab) => tab.focus_handle(cx),
+        }
+    }
+
+    /// The tab's title, and the selector's name: the file's path, or "Changes".
+    fn title(&self, cx: &App) -> (SharedString, String) {
+        match self {
+            Self::File(tab) => {
+                let tab = tab.read(cx);
+                (tab.title().into(), tab.file().path.display().to_string())
+            }
+            Self::Diff(_) => (crate::diff_tab::CHANGES_TAB.into(), "changes".to_owned()),
+        }
+    }
+
+    fn observe(&self, cx: &mut Context<FilePane>) -> Subscription {
+        match self {
+            Self::File(tab) => cx.observe(tab, |_, _, cx| cx.notify()),
+            Self::Diff(tab) => cx.observe(tab, |_, _, cx| cx.notify()),
+        }
+    }
+
+    fn into_any_element(self) -> AnyElement {
+        match self {
+            Self::File(tab) => tab.into_any_element(),
+            Self::Diff(tab) => tab.into_any_element(),
+        }
+    }
+}
+
 /// A leaf: its tabs, in order, and the active one.
 struct Leaf {
-    tabs: Vec<Entity<FileTab>>,
+    tabs: Vec<PaneItem>,
     active: usize,
     observers: Vec<Subscription>,
     focus: FocusHandle,
@@ -93,11 +164,15 @@ impl Leaf {
         }
     }
 
-    fn active_tab(&self) -> Option<&Entity<FileTab>> {
+    fn active_item(&self) -> Option<&PaneItem> {
         self.tabs.get(self.active)
     }
 
-    fn remove_tab(&mut self, index: usize) -> Entity<FileTab> {
+    fn active_tab(&self) -> Option<&Entity<FileTab>> {
+        self.active_item().and_then(PaneItem::file)
+    }
+
+    fn remove_tab(&mut self, index: usize) -> PaneItem {
         let tab = self.tabs.remove(index);
         drop(self.observers.remove(index));
         if index < self.active || self.active >= self.tabs.len() {
@@ -107,7 +182,7 @@ impl Leaf {
     }
 
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.active_tab()
+        self.active_item()
             .map_or_else(|| self.focus.clone(), |tab| tab.focus_handle(cx))
     }
 }
@@ -298,9 +373,43 @@ impl FilePane {
         (!leaf.tabs.is_empty()).then_some(leaf.active)
     }
 
-    /// The active tab of the active leaf.
+    /// The active tab of the active leaf, when it shows a file.
     pub fn active_tab(&self) -> Option<&Entity<FileTab>> {
         self.leaves.get(&self.active)?.active_tab()
+    }
+
+    /// The active tab of the active leaf.
+    pub fn active_item(&self) -> Option<&PaneItem> {
+        self.leaves.get(&self.active)?.active_item()
+    }
+
+    pub(crate) fn visible_diff(&self) -> Option<&Entity<DiffTab>> {
+        self.leaves
+            .values()
+            .filter_map(Leaf::active_item)
+            .find_map(PaneItem::diff)
+    }
+
+    /// The items of the leaf's tabs, in order.
+    pub fn leaf_items(&self, leaf: LeafId) -> &[PaneItem] {
+        self.leaves
+            .get(&leaf)
+            .map_or(&[], |leaf| leaf.tabs.as_slice())
+    }
+
+    /// The thread's diff tab, in any leaf, if one is open.
+    pub fn diff_tab(&self) -> Option<&Entity<DiffTab>> {
+        self.leaves
+            .values()
+            .flat_map(|leaf| &leaf.tabs)
+            .find_map(PaneItem::diff)
+    }
+
+    fn file_tabs(&self) -> impl Iterator<Item = &Entity<FileTab>> {
+        self.leaves
+            .values()
+            .flat_map(|leaf| &leaf.tabs)
+            .filter_map(PaneItem::file)
     }
 
     /// The files of the active leaf's tabs, in order.
@@ -308,11 +417,12 @@ impl FilePane {
         self.leaf_files(self.active, cx)
     }
 
-    /// The files of the leaf's tabs, in order.
+    /// The files of the leaf's file tabs, in order.
     pub fn leaf_files(&self, leaf: LeafId, cx: &App) -> Vec<FileRef> {
         self.leaves.get(&leaf).map_or_else(Vec::new, |leaf| {
             leaf.tabs
                 .iter()
+                .filter_map(PaneItem::file)
                 .map(|tab| tab.read(cx).file().clone())
                 .collect()
         })
@@ -325,9 +435,7 @@ impl FilePane {
 
     /// The tabs of the files at `path` or inside it, in the checkout at `root`, in every leaf.
     fn tabs_under(&self, root: &Path, path: &Path, cx: &App) -> Vec<Entity<FileTab>> {
-        self.leaves
-            .values()
-            .flat_map(|leaf| leaf.tabs.iter())
+        self.file_tabs()
             .filter(|tab| {
                 let file = tab.read(cx).file();
                 file.path.starts_with(path)
@@ -401,14 +509,16 @@ impl FilePane {
     ) {
         let leaf = self.active;
         if let Some(index) = self.index_of(leaf, &file, cx) {
-            if let Some(row) = row {
-                self.leaves[&leaf].tabs[index].update(cx, |tab, cx| tab.go_to_row(row, window, cx));
+            if let Some(row) = row
+                && let Some(tab) = self.leaves[&leaf].tabs[index].file()
+            {
+                tab.update(cx, |tab, cx| tab.go_to_row(row, window, cx));
             }
             self.activate_tab(leaf, index, focus.then_some(window), cx);
             return;
         }
         let tab = self.new_tab(file, row, window, cx);
-        self.push(leaf, tab, focus.then_some(window), cx);
+        self.push(leaf, PaneItem::File(tab), focus.then_some(window), cx);
     }
 
     fn new_tab(
@@ -436,11 +546,54 @@ impl FilePane {
         })
     }
 
+    /// "Review Changes": activates the thread's diff tab, in whichever leaf has it, or opens it in
+    /// the active leaf, as the reference's `DiffItem` (#206). The tab takes the focus when asked.
+    pub fn open_diff(
+        &mut self,
+        changes: &Entity<ThreadChanges>,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<DiffTab> {
+        let found = self.leaves.iter().find_map(|(leaf, entry)| {
+            entry
+                .tabs
+                .iter()
+                .position(|item| item.diff().is_some())
+                .map(|index| (*leaf, index))
+        });
+        if let Some((leaf, index)) = found {
+            self.activate_tab(leaf, index, focus.then_some(window), cx);
+            if let Some(diff) = self.leaves[&leaf].tabs[index].diff() {
+                return diff.clone();
+            }
+        }
+        let diff = Self::new_diff_tab(changes.clone(), window, cx);
+        self.push(
+            self.active,
+            PaneItem::Diff(diff.clone()),
+            focus.then_some(window),
+            cx,
+        );
+        diff
+    }
+
+    fn new_diff_tab(
+        changes: Entity<ThreadChanges>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<DiffTab> {
+        let pane = cx.entity().downgrade();
+        cx.new(|cx| DiffTab::new(changes, pane, window, cx))
+    }
+
     /// The tab of the leaf that has the latest file.
     fn index_of(&self, leaf: LeafId, file: &FileRef, cx: &App) -> Option<usize> {
         self.leaves.get(&leaf)?.tabs.iter().position(|tab| {
-            let tab = tab.read(cx);
-            tab.file() == file && !tab.is_recorded()
+            tab.file().is_some_and(|tab| {
+                let tab = tab.read(cx);
+                tab.file() == file && !tab.is_recorded()
+            })
         })
     }
 
@@ -456,11 +609,13 @@ impl FilePane {
         let leaf = self.active;
         let found = self.leaves.get(&leaf).and_then(|entry| {
             entry.tabs.iter().position(|tab| {
-                let tab = tab.read(cx);
-                tab.file() == &file
-                    && tab
-                        .shown_revision()
-                        .is_some_and(|shown| shown.state == recorded.state)
+                tab.file().is_some_and(|tab| {
+                    let tab = tab.read(cx);
+                    tab.file() == &file
+                        && tab
+                            .shown_revision()
+                            .is_some_and(|shown| shown.state == recorded.state)
+                })
             })
         });
         if let Some(index) = found {
@@ -468,7 +623,7 @@ impl FilePane {
             return;
         }
         let tab = self.new_recorded_tab(file, Arc::new(recorded.clone()), window, cx);
-        self.push(leaf, tab, Some(window), cx);
+        self.push(leaf, PaneItem::File(tab), Some(window), cx);
     }
 
     fn new_recorded_tab(
@@ -489,7 +644,7 @@ impl FilePane {
 
     /// Reads again each tab's file as it was before the thread's last turn, as after a turn ended.
     pub fn refresh_recorded(&self, cx: &mut Context<Self>) {
-        for tab in self.leaves.values().flat_map(|leaf| &leaf.tabs) {
+        for tab in self.file_tabs() {
             tab.update(cx, FileTab::refresh_recorded);
         }
     }
@@ -497,11 +652,11 @@ impl FilePane {
     fn push(
         &mut self,
         leaf: LeafId,
-        tab: Entity<FileTab>,
+        tab: PaneItem,
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
-        let observer = cx.observe(&tab, |_, _, cx| cx.notify());
+        let observer = tab.observe(cx);
         let Some(entry) = self.leaves.get_mut(&leaf) else {
             return;
         };
@@ -603,8 +758,23 @@ impl FilePane {
             .values()
             .find(|entry| entry.focus.contains_focused(window, cx))
             .or_else(|| self.leaves.get(&self.active));
-        if let Some(tab) = entry.and_then(Leaf::active_tab).cloned() {
-            self.close_after_save(tab, window, cx);
+        match entry.and_then(Leaf::active_item).cloned() {
+            Some(PaneItem::File(tab)) => self.close_after_save(tab, window, cx),
+            Some(item) => self.close_item(&item, window, cx),
+            None => {}
+        }
+    }
+
+    fn place_of(&self, item: &PaneItem) -> Option<(LeafId, usize)> {
+        self.leaves.iter().find_map(|(leaf, entry)| {
+            let index = entry.tabs.iter().position(|open| open == item)?;
+            Some((*leaf, index))
+        })
+    }
+
+    fn close_item(&mut self, item: &PaneItem, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((leaf, index)) = self.place_of(item) {
+            self.close_in(leaf, index, window, cx);
         }
     }
 
@@ -614,10 +784,7 @@ impl FilePane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((leaf, index)) = self.leaves.iter().find_map(|(leaf, entry)| {
-            let index = entry.tabs.iter().position(|open| open == &tab)?;
-            Some((*leaf, index))
-        }) else {
+        let Some((leaf, index)) = self.place_of(&PaneItem::File(tab.clone())) else {
             return;
         };
         let Some(document) = tab.read(cx).document().cloned() else {
@@ -771,6 +938,16 @@ impl FilePane {
         else {
             return;
         };
+        let tab = match tab {
+            PaneItem::File(tab) => tab.clone(),
+            PaneItem::Diff(diff) => {
+                let changes = diff.read(cx).changes().clone();
+                let new = self.add_leaf(leaf, direction, cx);
+                let diff = Self::new_diff_tab(changes, window, cx);
+                self.push(new, PaneItem::Diff(diff), Some(window), cx);
+                return;
+            }
+        };
         let (file, row, shown) = {
             let tab = tab.read(cx);
             // A Markdown file in its preview opens in its preview, without a row to go to.
@@ -782,7 +959,7 @@ impl FilePane {
             Some(shown) => self.new_recorded_tab(file, shown, window, cx),
             None => self.new_tab(file, row, window, cx),
         };
-        self.push(new, tab, Some(window), cx);
+        self.push(new, PaneItem::File(tab), Some(window), cx);
     }
 
     fn add_leaf(&mut self, beside: LeafId, direction: Direction, cx: &App) -> LeafId {
@@ -894,10 +1071,9 @@ impl FilePane {
 
     fn render_tab(&self, leaf: LeafId, index: usize, cx: &Context<Self>) -> impl IntoElement {
         let entry = &self.leaves[&leaf];
-        let tab = entry.tabs[index].read(cx);
-        let title: SharedString = tab.title().into();
-        let path = tab.file().path.display().to_string();
-        let deleted = tab.deleted(cx);
+        let item = &entry.tabs[index];
+        let (title, path) = item.title(cx);
+        let deleted = item.file().is_some_and(|tab| tab.read(cx).deleted(cx));
         let active = index == entry.active;
         let focused = active && leaf == self.active;
         let pane = cx.entity().downgrade();
@@ -1117,7 +1293,7 @@ impl FilePane {
                     .relative()
                     .flex_1()
                     .min_h_0()
-                    .children(entry.active_tab().cloned())
+                    .children(entry.active_item().cloned().map(PaneItem::into_any_element))
                     .on_drag_move(cx.listener(
                         move |this, event: &DragMoveEvent<DraggedTab>, _, cx| {
                             let direction = drop_direction(event);

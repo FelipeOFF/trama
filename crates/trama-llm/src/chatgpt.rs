@@ -37,6 +37,7 @@ pub const DEFAULT_WEBSOCKET_URL: &str = "wss://chatgpt.com/backend-api/codex/res
 
 /// O que o login pede à conta.
 const SCOPE: &str = "openid profile email offline_access";
+const TOKEN_PATH: &str = "/oauth/token";
 
 /// A claim do JWT da `OpenAI` com a conta do `ChatGPT`.
 const AUTH_CLAIM: &str = "https://api.openai.com/auth";
@@ -152,11 +153,12 @@ impl ChatGptLogin {
                         status: None,
                         error,
                         error_description: description,
+                        display_reason: None,
                     },
                 );
             }
         };
-        let token_url = format!("{}/oauth/token", self.issuer);
+        let token_url = format!("{}{TOKEN_PATH}", self.issuer);
         let headers = identity();
         let fields = [
             ("grant_type", "authorization_code"),
@@ -175,7 +177,7 @@ impl ChatGptLogin {
             Answer::Error(error) => return login::rejection(PROVIDER, &self.gate, error),
             Answer::Other { status, body } => return Err(login::issuer(PROVIDER, status, body)),
         };
-        let kept = kept_tokens(&tokens, None)?;
+        let kept = kept_tokens(&tokens, None)?.with_issuer(self.issuer.as_str());
         let account_id = kept.account_id.clone();
         login::keep(&self.credentials, PROVIDER, kept).await?;
         Ok(SignIn::SignedIn { account_id })
@@ -338,7 +340,8 @@ fn subscription(
     let subscription = Subscription::new(
         PROVIDER,
         credentials.clone(),
-        format!("{issuer}/oauth/token"),
+        issuer.to_owned(),
+        TOKEN_PATH,
         client_id.to_owned(),
         identity(),
     )

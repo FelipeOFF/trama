@@ -16,7 +16,7 @@
       "type": ["string", "null"],
       "x-scope": "instance_and_workspace",
       "x-default": "o padrão do catálogo do primeiro provider com credencial, ou o da tabela local quando o catálogo falha ou vem vazio; sem nenhum provider com credencial, `anthropic/claude-opus-5-5`",
-      "description": "O modelo das threads novas, `provider/model-id` ou `provider/model-id[effort=LEVEL]`, com LEVEL entre minimal, low, medium, high, xhigh e max. O `--model` do `trama run` passa na frente, e o modelo de uma thread vale para os turnos seguintes dela."
+      "description": "O modelo das threads novas, `provider/model-id` ou `provider/model-id[effort=LEVEL]`, com LEVEL entre minimal, low, medium, high, xhigh e max. O `--model` do `trama run` passa na frente. Uma thread nova criada sem modelo pedido fica em \"Default\" (L189), como uma posta em \"Default\" no seletor de modelo (L187): cada turno sem modelo pedido usa o modelo padrão e acompanha esta setting quando ela muda. A thread guarda o nível de esforço por modelo, inclusive em Default (L190). Sem um nível guardado que o modelo aceite, vale o `[effort=LEVEL]` desta setting para o mesmo modelo, ou o padrão do catálogo. Escolher outro modelo (no seletor, também aberto pelo `/change-model`, ou pelo `--model`) tira a thread de \"Default\", e o modelo dela vale para os turnos seguintes."
     },
     "auto_resume": {
       "type": ["boolean", "null"],
@@ -327,7 +327,17 @@
       "x-scope": "instance_and_workspace",
       "x-key": "id",
       "additionalProperties": { "$ref": "#/$defs/agent" },
-      "description": "Os agentes ACP declarados, pelo id; `<id>/<modelo>` roda o turno no agente. O id não pode ser de um provider, do `claude-agent` nem de uma credencial do Trama, como `typesafe`. O Trama não instala o agente."
+      "properties": {
+        "login_check_timeout": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "maximum": 3600,
+          "x-scope": "instance",
+          "default": 30,
+          "description": "Quantos segundos a consulta do login (`auth/status`) de cada agente ligado tem na abertura do app, contados de quando o processo da consulta sobe, depois de instalar ou atualizar o adaptador. Passado o prazo, o processo é encerrado e o login do agente fica em falha, com o motivo; a próxima detecção, ou o \"Refresh Account\", tenta de novo. Uma atualização que não responde a tempo volta à versão anterior. Vale na próxima abertura do app."
+        }
+      },
+      "description": "Os agentes ACP, pelo id; `<id>/<modelo>` roda o turno no agente. O Trama conhece sozinho, pelo id do registry do ACP, o `claude-agent` (Claude Agent), o `codex-acp` (Codex), o `gemini` (Gemini CLI), o `antigravity-acp` (Google Antigravity), o `kimi-code` (Kimi Code) e o `grok-build` (Grok Build), instala o adaptador de cada um pelo registry e só aceita o interruptor `enabled` deles. Outro id declara um agente com `command`, que o Trama não instala; o id não pode ser de um agente conhecido, de um provider nem de uma credencial do Trama, como `typesafe`. Um arquivo que dá o id de um agente conhecido a um provider ou a um agente declarado não vale, e o erro diz qual agente o id já é."
     },
     "hooks": {
       "type": ["object", "null"],
@@ -890,6 +900,11 @@
       "additionalProperties": false,
       "description": "As abas de arquivo do painel de arquivos do app desktop (#200): como cada aba nova mostra o texto e o maior arquivo que ela abre. O menu \"…\" (Display Options) de uma aba muda os números de linha e o soft wrap só dessa aba, e estas chaves continuam como o padrão das próximas.",
       "properties": {
+        "default_diff_base": {
+          "enum": ["branch", "uncommitted", null],
+          "default": "branch",
+          "description": "A base com que o diff de uma thread começa no painel Changes e na aba de diff (#206), como o `default_diff_base` da referência (\"Choose which changes comparison new threads show by default.\"): `branch` compara a árvore de trabalho com o merge base da branch padrão (a que o remote padrão registra como `HEAD` ou, sem remote, a do `init.defaultBranch`), e `uncommitted` (\"Last Commit\") com o último commit, só com o que não foi commitado. O seletor de base da aba de diff muda a base só da thread aberta. Vale na próxima thread aberta na janela."
+        },
         "line_numbers": {
           "type": ["boolean", "null"],
           "default": true,
@@ -1015,6 +1030,19 @@
         }
       }
     },
+    "onboarding": {
+      "type": ["object", "null"],
+      "x-scope": "instance",
+      "additionalProperties": false,
+      "description": "O onboarding da primeira abertura do app desktop.",
+      "properties": {
+        "llm_provider_completed": {
+          "type": ["boolean", "null"],
+          "default": false,
+          "description": "Se o onboarding \"Choose your LLM provider\" terminou, como o `llm_onboarding_completed` da referência. Com `false`, o app desktop mostra o onboarding sobre a janela quando abre. O próprio app grava `true` quando a pessoa escolhe \"Set Up Later\" ou entra num provider pelo onboarding; nesse caso grava também o modelo do provider em `model`. Vale na próxima abertura do app."
+        }
+      }
+    },
     "composer": {
       "type": ["object", "null"],
       "x-scope": "instance",
@@ -1040,6 +1068,130 @@
       "x-scope": "instance",
       "default": false,
       "description": "Junta as threads não lidas na seção Unread, logo abaixo de Pinned, como a setting experimental `native.unread_section` da referência. Uma thread aberta a partir de Unread fica lá até a pessoa abrir outra, e então volta ao lugar de sempre. Com `false`, a thread não lida fica no lugar dela, só com o indicador de não lida. Vale na próxima abertura do app."
+    },
+    "login_shell": {
+      "type": ["object", "null"],
+      "x-scope": "instance",
+      "additionalProperties": false,
+      "description": "O login shell da pessoa, de onde o app aberto pelo Dock ou pelo Finder e os agentes ACP tiram o ambiente: o shell entra na pasta pessoal, carrega o perfil e o rc e imprime o ambiente.",
+      "properties": {
+        "timeout": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "maximum": 3600,
+          "default": 10,
+          "description": "Quantos segundos o Trama espera o login shell imprimir o ambiente. Passado o prazo, o shell é encerrado: o app segue com o ambiente que tem, com um aviso no log, e o agente que ia subir com aquele ambiente falha com o motivo. O app lê a setting na abertura, antes de abrir a janela, e os agentes, cada vez que sobem."
+        }
+      }
+    },
+    "local_models": {
+      "type": ["object", "null"],
+      "x-scope": "instance",
+      "additionalProperties": false,
+      "description": "Os servidores locais de modelos que o Trama procura sozinho na abertura do app, em `localhost`: o Ollama e o LM Studio. Antes de listar, o Trama confere pela API própria de cada um que é mesmo aquele servidor, e não outro serviço na porta: o Ollama responde a versão (`/api/version`) e os modelos (`/api/tags`) e as capacidades (`/api/show`). O LM Studio lista os modelos pela API REST nativa (`/api/v1/models` ou `/api/v0/models` desde o LM Studio 0.3.6). O servidor confirmado aparece no seletor de modelo como o provider `ollama` ou `lm-studio`, com os modelos que conversam, sem declarar nada; um servidor sem modelo que converse não aparece. A sondagem roda em segundo plano, na abertura do app e a cada abertura do seletor de modelo, e não atrasa nenhuma das duas; um modelo `ollama/<modelo>` ou `lm-studio/<modelo>` pedido antes dela, como no `trama run -m`, sonda o servidor na hora. Um provider declarado com o mesmo id ou na mesma porta de loopback, ou um agente declarado com o mesmo id, tem precedência. Se o LM Studio exigir autenticação, o Trama usa `LM_API_TOKEN` ou a chave guardada para `custom:lm-studio`. A referência só tem os presets.",
+      "properties": {
+        "probe_timeout_ms": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "maximum": 60000,
+          "default": 1000,
+          "description": "Quantos milissegundos a sondagem de cada servidor local tem, incluindo autenticação e leitura do catálogo. Passado o prazo, o servidor fica de fora do seletor. Vale na próxima sondagem."
+        },
+        "ollama_port": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "maximum": 65535,
+          "default": 11434,
+          "description": "A porta em `localhost` onde o Trama procura o Ollama e onde o provider `ollama` conversa (`http://localhost:<porta>/v1`). Ao trocar a porta, o próximo turno nesse provider confirma o novo endereço."
+        },
+        "lm_studio_port": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "maximum": 65535,
+          "default": 1234,
+          "description": "A porta em `localhost` onde o Trama procura o LM Studio e onde o provider `lm-studio` conversa (`http://localhost:<porta>/v1`). Ao trocar a porta, o próximo turno nesse provider confirma o novo endereço."
+        }
+      }
+    },
+    "model_preferences": {
+      "type": ["object", "null"],
+      "x-scope": "instance",
+      "additionalProperties": false,
+      "description": "As preferências de modelo de Settings › LLM Providers (#228), como a setting `portable.model_preferences` da referência: o Fast model de cada provider.",
+      "properties": {
+        "provider_roles": {
+          "type": ["object", "null"],
+          "x-key": "id",
+          "additionalProperties": {
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "description": "Os papéis de modelo do provider, pelo id dele, como `anthropic`.",
+            "properties": {
+              "fast": {
+                "type": ["string", "null"],
+                "x-default": "nenhum, vale a H19",
+                "description": "O Fast model do provider (L195), como a referência: `parent_model` (Parent Model), o modelo da thread; `global` (Global), o modelo padrão dos pedidos auxiliares (o da setting `model`, se o provider dele aceita pedido auxiliar, senão o do catálogo do primeiro provider com credencial que aceita); `unavailable` (Unavailable), o caminho da H19; ou o id de um modelo do provider, como `claude-haiku-4-5`. Os pedidos auxiliares de uma thread no provider, como o título, o resumo do turno, as tags, o Ask da paleta e os hooks `prompt`, rodam nele. Sem a chave, vale a H19. A escolha explícita de modelo em `turn_summary.model` ou num hook `prompt` tem precedência. O próprio app grava a chave em Settings › LLM Providers. Vale no próximo pedido auxiliar."
+              }
+            }
+          },
+          "description": "Os papéis de modelo de cada provider, pelo id dele, como a setting `portable.model_preferences.provider_roles` da referência."
+        }
+      }
+    },
+    "model_picker": {
+      "type": ["object", "null"],
+      "x-scope": "instance",
+      "additionalProperties": false,
+      "description": "O seletor de fonte e modelo do rodapé do compositor do app desktop (#183), como a setting `portable.model_picker` da referência: os modelos favoritos, se o painel de fontes fica recolhido e, por Settings › LLM Providers (#228), os modelos adicionados e os escondidos.",
+      "properties": {
+        "custom_models": {
+          "type": ["array", "null"],
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["provider_id", "model_id"],
+            "properties": {
+              "provider_id": { "type": "string", "description": "Use openrouter. IDs antigos de outros providers são aceitos como dados legados e ignorados." },
+              "model_id": { "type": "string", "description": "O ID exato do modelo no catálogo do OpenRouter." }
+            }
+          },
+          "default": [],
+          "description": "Os “Additional Models” do OpenRouter (#228). Cada entrada tem `provider_id` igual a `openrouter` e um `model_id` idêntico ao ID do catálogo de modelos do OpenRouter. Settings › LLM Providers valida esse ID antes de gravar. Entradas antigas de outros providers e IDs ausentes do catálogo são ignorados pelo seletor. O seletor mantém uma entrada por modelo, com os metadados do catálogo."
+        },
+        "favorites": {
+          "type": ["array", "null"],
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["provider_id", "model_id"],
+            "properties": {
+              "provider_id": { "type": "string" },
+              "model_id": { "type": "string" }
+            }
+          },
+          "default": [],
+          "description": "Os modelos favoritos, na ordem em que a pessoa marcou a estrela, cada um com o id do provider ou do agente (`provider_id`) e o do modelo (`model_id`), como no `provider/modelo` de `model`. O próprio app grava a lista quando a pessoa clica na estrela de um modelo no seletor. A seção \"Favorites\" do seletor lista os favoritos que o catálogo tem, e ⌥⇥ passa o próximo turno para o favorito seguinte ao modelo atual, voltando ao primeiro depois do último. Vale na próxima abertura do seletor e no próximo ⌥⇥."
+        },
+        "hidden_models": {
+          "type": ["array", "null"],
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["provider_id", "model_id"],
+            "properties": {
+              "provider_id": { "type": "string" },
+              "model_id": { "type": "string" }
+            }
+          },
+          "default": [],
+          "description": "Os modelos que \"Models Shown in Picker\" esconde do seletor (#228), como a setting `portable.model_picker.hidden_models` da referência: cada um com o id do provider (`provider_id`) e o do modelo (`model_id`). O modelo sai do seletor e do ⌥⇥ e continua na lista de Settings › LLM Providers, que grava a lista quando a pessoa desliga ou religa o modelo ou usa \"Show all <provider> models in the model picker\". Uma thread que já usa o modelo continua nele. Vale na próxima leitura do catálogo do seletor."
+        },
+        "sources_collapsed": {
+          "type": ["boolean", "null"],
+          "default": false,
+          "description": "Se o painel de fontes do seletor fica recolhido. O próprio app grava a chave quando a pessoa usa ⌘B (\"Toggle Model Picker Sources\") ou o botão do rodapé do painel. Recolhido, o seletor mostra só os modelos, de todas as fontes, cada uma sob o nome dela. Vale na próxima abertura do seletor."
+        }
+      }
     },
     "vim_mode": {
       "type": ["boolean", "null"],
@@ -1213,17 +1365,42 @@
         "issuer": {
           "$ref": "#/$defs/url",
           "x-default": "o do provider",
-          "description": "O emissor do login por assinatura. Vale no chatgpt e no grok."
+          "description": "O emissor do chatgpt ou do grok. O login lê o arquivo da instância, com TRAMA_CHATGPT_ISSUER ou TRAMA_GROK_ISSUER na frente. A renovação usa o emissor guardado com o login. Para logins anteriores sem emissor guardado, usa a variável ou as settings da instância e do workspace."
+        },
+        "callback_port": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "maximum": 65535,
+          "x-scope": "instance",
+          "x-default": "1455, e 1457 se a 1455 estiver ocupada",
+          "description": "A porta em `localhost` onde o login do chatgpt espera o retorno do navegador. Com ela, o login usa só essa porta. Um valor de 1 a 65535 em TRAMA_CHATGPT_CALLBACK_PORT passa na frente. Vale só no chatgpt, no próximo login."
         },
         "github_url": {
           "$ref": "#/$defs/url",
           "x-default": "https://github.com",
-          "description": "O endereço web do GitHub do login do copilot."
+          "description": "O endereço web do GitHub do copilot. O login lê o arquivo da instância. TRAMA_GITHUB_URL passa na frente. Vale no próximo login."
         },
         "github_api_url": {
           "$ref": "#/$defs/url",
-          "x-default": "https://api.github.com",
-          "description": "O endereço da API do GitHub do login do copilot."
+          "x-default": "https://api.github.com ou derivado do endereço web",
+          "description": "O endereço do GraphQL que descobre o endpoint do Copilot. O login lê o arquivo da instância, com TRAMA_GITHUB_API_URL na frente. Sem valor explícito, usa `api.github.com` para `github.com`, `api.<host>` para o GitHub Enterprise em `ghe.com` e o endereço web para outros hosts. Vale no próximo login ou na descoberta com um token de API."
+        },
+        "api_url": {
+          "$ref": "#/$defs/url",
+          "x-scope": "instance",
+          "x-default": "https://api.x.ai/v1",
+          "description": "O endereço da API pública da xAI, para onde a fonte grok manda os turnos e a listagem de modelos com a chave da xAI (`XAI_API_KEY` no ambiente, ou `trama auth login xai`) quando não há login na assinatura. Vale só no grok, no próximo request."
+        },
+        "allowed_providers": {
+          "type": ["array", "null"],
+          "items": { "type": "string" },
+          "x-default": "nenhuma, valem os padrões da conta do OpenRouter",
+          "description": "Os slugs dos providers do OpenRouter que podem atender os requests do Trama (\"Allowed Providers\" de Settings › LLM Providers, #228), como `deepinfra`. O request vai com `provider.only`. Sem a lista, ou vazia, valem os padrões da conta. Vale só no openrouter, no próximo request."
+        },
+        "provider_order": {
+          "enum": ["default", "throughput", null],
+          "x-default": "`default`",
+          "description": "Como o OpenRouter ordena os providers que podem atender um request (\"Provider Order\", #228): `default`, a ordem padrão dele, ou `throughput`, o de maior vazão primeiro, que vai como `provider.sort`. Vale só no openrouter, no próximo request."
         },
         "prompt_cache": {
           "type": ["object", "null"],
@@ -1316,25 +1493,30 @@
     "agent": {
       "type": ["object", "null"],
       "additionalProperties": false,
-      "description": "Um agente ACP: o comando que o sobe, os argumentos e o ambiente extra.",
+      "description": "Um agente ACP: o interruptor e, num agente declarado, o comando que o sobe, os argumentos e o ambiente extra.",
       "properties": {
+        "enabled": {
+          "type": ["boolean", "null"],
+          "x-default": "`false` num agente conhecido; `true` num declarado com `command`",
+          "description": "Liga o agente: ele aparece no seletor de modelo, que relê a setting cada vez que abre, e, no app, o Trama consulta o login dele (`auth/status`) em segundo plano na abertura e, num agente conhecido, instala ou atualiza o adaptador antes; um agente declarado não é instalado nem atualizado. A abertura considera ligado o agente que as settings da instância ou as de algum workspace da instância ligam. Desligado, ele sai do seletor e recusa o turno, numa thread nova ou que já usa o agente, na fila e no `trama run -m`, com \"Turn on <nome> in Settings to continue.\", sem subir nem instalar o agente; o nome é o do registry num agente conhecido e o id num declarado. Na primeira abertura do app com esta setting, o Trama liga os agentes conhecidos que já têm thread no banco."
+        },
         "command": {
           "type": ["string", "null"],
-          "x-default": "nenhum; obrigatório",
-          "description": "O executável do agente: um caminho com `/`, usado como está, ou um nome procurado no PATH com que o agente sobe, o de `env` quando ele o troca, senão o do login shell."
+          "x-default": "nenhum; obrigatório num agente que o Trama não conhece",
+          "description": "O executável do agente declarado: um caminho com `/`, usado como está, ou um nome procurado no PATH com que o agente sobe, o de `env` quando ele o troca, senão o do login shell. Um agente conhecido não aceita `command`."
         },
         "args": {
           "type": ["array", "null"],
           "items": { "type": "string" },
           "default": [],
-          "description": "Os argumentos do comando, sem o byte NUL."
+          "description": "Os argumentos do comando, sem o byte NUL. Um agente conhecido não aceita `args`."
         },
         "env": {
           "type": ["object", "null"],
           "x-key": "nome",
           "additionalProperties": { "type": ["string", "null"] },
           "default": {},
-          "description": "As variáveis que entram por cima do ambiente do login shell, que sobe sem a ANTHROPIC_API_KEY. O nome não tem `=` nem o byte NUL, e o valor não tem o byte NUL."
+          "description": "As variáveis que entram por cima do ambiente do login shell, que sobe sem a ANTHROPIC_API_KEY. O nome não tem `=` nem o byte NUL, e o valor não tem o byte NUL. Um agente conhecido não aceita `env`."
         }
       }
     },

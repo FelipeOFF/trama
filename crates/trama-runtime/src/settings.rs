@@ -411,8 +411,9 @@ fn checked(schema: &SettingsSchema, layer: &Layer, scope: Scope) -> Vec<Settings
     })
 }
 
-/// Os problemas de um arquivo de settings que não dependem dos outros: os do schema e, num
-/// provider da M3a, as chaves que só valem num provider custom (H49).
+/// Os problemas de um arquivo de settings que não dependem dos outros: os do schema, num
+/// provider da M3a as chaves que só valem num provider custom (H49), e o id de um agente conhecido
+/// num provider ou num agente declarado (L175).
 pub fn problems(
     schema: &SettingsSchema,
     values: &Map<String, Value>,
@@ -421,6 +422,7 @@ pub fn problems(
 ) -> Vec<SettingsError> {
     let mut problems = schema.check(values, scope, file);
     problems.extend(providers::builtin_problems(values, file));
+    problems.extend(crate::known_agents::conflicts(values, file));
     problems
 }
 

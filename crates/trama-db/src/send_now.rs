@@ -337,18 +337,20 @@ impl Db {
         expected: MutationVersion,
         limits: Option<SubagentLimits>,
     ) -> Result<Option<SendNow>, DbError> {
-        self.request_send_now_with_drafts(thread, request, expected, limits, None)
+        self.request_send_now_with_drafts(thread, request, expected, limits, (None, None))
     }
 
     /// Consumes pending comments when the replacement request first becomes durable.
+    /// A model asked for takes the thread off Default in that same write (L189).
     pub fn request_send_now_with_drafts(
         &mut self,
         thread: ThreadId,
         request: &SendNowRequest,
         expected: MutationVersion,
         limits: Option<SubagentLimits>,
-        delivery: Option<&crate::PendingDelivery>,
+        options: (Option<&crate::PendingDelivery>, Option<&crate::ModelChoice>),
     ) -> Result<Option<SendNow>, DbError> {
+        let (delivery, choice) = options;
         let delivery = delivery.map(|delivery| self.redact_delivery(delivery));
         let request = &SendNowRequest {
             turn: request.turn,
@@ -383,10 +385,13 @@ impl Db {
                     request,
                     expected,
                     now,
-                    delivery.as_ref(),
+                    (delivery.as_ref(), choice),
                 )?;
                 ready(tx)
             } else {
+                if let Some(choice) = choice {
+                    choice.apply(tx, thread)?;
+                }
                 start_request(
                     tx,
                     (thread, request),
@@ -457,14 +462,18 @@ fn cancel_for_request(
     request: &SendNowRequest,
     expected: MutationVersion,
     now: Timestamp,
-    delivery: Option<&crate::PendingDelivery>,
+    options: (Option<&crate::PendingDelivery>, Option<&crate::ModelChoice>),
 ) -> Result<Option<Turn>, DbError> {
+    let (delivery, choice) = options;
     let pending = requested(tx, open)?;
     if !pending {
         if let Some(delivery) = delivery {
             delivery.consume(tx)?;
         }
         save_request(tx, open, request)?;
+        if let Some(choice) = choice {
+            choice.apply(tx, thread)?;
+        }
     }
     if lease_of(tx, open)?.is_none_or(|lease| now > lease.expires_at) {
         advance_in(tx, open, &TurnState::Cancelled, None, expected, now)?;

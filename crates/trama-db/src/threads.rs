@@ -637,21 +637,26 @@ impl Db {
         checkout: CheckoutId,
         title: Option<&str>,
     ) -> Result<Thread, DbError> {
-        self.create_thread_in(id, checkout, None, title, None)
+        self.create_thread_in(id, checkout, None, title, (None, false))
     }
 
     /// Como [`Db::create_thread_as`], com o membro principal da thread na raiz de um workspace
-    /// virtual (K34), que fica fixo.
+    /// virtual (K34), que fica fixo. A thread nasce com a compactação automática `automatic` e,
+    /// com `on_default`, no modelo padrão (L189), quando o prompt que a cria não pede modelo.
     pub fn create_thread_in(
         &mut self,
         id: ThreadId,
         checkout: CheckoutId,
         primary: Option<CheckoutId>,
         title: Option<&str>,
-        automatic: Option<bool>,
+        (automatic, on_default): (Option<bool>, bool),
     ) -> Result<Thread, DbError> {
         self.write(|tx, clock| {
-            insert_thread(tx, id, checkout, primary, title, clock.now(), automatic)
+            let thread = insert_thread(tx, id, checkout, primary, title, clock.now(), automatic)?;
+            if on_default {
+                crate::model_defaults::follow_default(tx, id)?;
+            }
+            Ok(thread)
         })
     }
 

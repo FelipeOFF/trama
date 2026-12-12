@@ -194,7 +194,11 @@ impl OpenCode {
     /// indisponível, com o motivo, até a chave mudar. A conferência que falha no caminho (rede,
     /// erro do servidor) é feita de novo na próxima vez.
     pub async fn check_key(&self) -> Result<(), Failure> {
-        let api_key = self.credential.key().await?.unwrap_or_default();
+        let api_key = self
+            .credential
+            .key(&self.usage_url)
+            .await?
+            .unwrap_or_default();
         if let Some(result) = self.checked(&api_key) {
             return result;
         }

@@ -39,7 +39,7 @@ use crate::pricing;
 use crate::provider_turn::added;
 use crate::round::{RoundEnd, TurnContext};
 use crate::session;
-use crate::usage::{self, Requested};
+use crate::usage::{self, Attempts, Requested};
 use crate::{RuntimeError, TurnEvent};
 
 pub use context::{ContextBreakdown, ContextUsage};
@@ -146,16 +146,13 @@ pub enum Compacted {
     /// O conteúdo do marcador e se os requests informaram o uso.
     Done {
         content: CompactionContent,
-        attempts: Vec<TokenUsage>,
+        attempts: Attempts,
         measured: Measured,
     },
     /// A compactação não aconteceu: falhou ou, no Jev, não valeu.
-    Failed {
-        message: String,
-        attempts: Vec<TokenUsage>,
-    },
+    Failed { message: String, attempts: Attempts },
     /// O turno foi cancelado durante a compactação.
-    Cancelled { attempts: Vec<TokenUsage> },
+    Cancelled { attempts: Attempts },
 }
 
 /// A compactação de um turno de provider.

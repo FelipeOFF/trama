@@ -403,7 +403,7 @@ async fn a_child_turn_that_another_process_closes_does_not_stop_the_turn_of_the_
 async fn leased_env(server: &TestServer, fake: &FakeAgent, renew: std::time::Duration) -> Env {
     let executable = fake.executable().display().to_string();
     Env::with(server, move |options| {
-        options
+        common::agent::claude_agent_on(options)
             .with_env(move |name| {
                 (name == "TRAMA_CLAUDE_ACP_EXECUTABLE").then(|| executable.clone())
             })
@@ -835,7 +835,12 @@ async fn a_successor_that_cannot_be_prepared_stays_open_for_the_lease_to_expire(
     let fake = FakeAgent::new([script
         .chunk("sess-1", "msg-1", "Pronto")
         .idle("sess-1", "end_turn")]);
-    let env = Env::with_agent(&server, &fake).await;
+    let env = Env::with_agent_switch_in_files(&server, &fake).await;
+    std::fs::write(
+        env.runtime.instance().settings(),
+        json!({ "agents": { "claude-agent": { "enabled": true } } }).to_string(),
+    )
+    .unwrap();
     let mut handle = start(&env).await;
     let child = loop {
         match common::next(&mut handle).await {
@@ -850,13 +855,13 @@ async fn a_successor_that_cannot_be_prepared_stays_open_for_the_lease_to_expire(
         .unwrap()
         .queued()
         .expect("a filha com turno aberto recebe o prompt na fila");
-    // A declaração que toma o id do Claude Agent só vale daqui em diante: o schema aceita o arquivo,
-    // mas a preparação do turno da fila falha, e o turno fica aberto para a reserva vencer.
+    // O Claude Agent desligado no workspace só vale daqui em diante: a preparação do turno da fila
+    // recusa o agente desligado (L176), e o turno fica aberto para a reserva vencer.
     let settings = env.project().join(".trama").join("settings.json");
     std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
     std::fs::write(
         &settings,
-        json!({ "agents": { "claude-agent": { "command": "agente" } } }).to_string(),
+        json!({ "agents": { "claude-agent": { "enabled": false } } }).to_string(),
     )
     .unwrap();
     std::fs::write(&release, "").unwrap();

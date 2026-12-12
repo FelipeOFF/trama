@@ -65,6 +65,11 @@ pub struct Inner {
 }
 
 impl Agent {
+    /// Se os dois handles pertencem ao mesmo agente, inclusive depois de reiniciar o processo.
+    pub fn same_instance(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
     /// Sobe o processo do agente e negocia o ACP v2 no `initialize` (G01), com os prazos
     /// padrão de cancelamento.
     ///

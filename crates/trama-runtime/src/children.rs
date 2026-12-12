@@ -7,7 +7,6 @@
 //! processo encerrou, fica no log e não para o turno da mãe.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio::sync::{mpsc, oneshot};
@@ -440,10 +439,10 @@ impl Children {
             .run(move |db| db.queued_turn_after(closed, owner))
             .await;
         // Sem sucessor — ou com a leitura falha —, o turno da fila fica para a reserva vencer.
-        let Ok(Some(next)) = found else {
+        let Ok(Some(mut next)) = found else {
             return;
         };
-        match self.prepare_successor(&next).await {
+        match self.runtime.prepare_queued_successor(&mut next).await {
             Ok(prepared) => {
                 let handle = self.runtime.spawn(next, prepared);
                 self.successors.push(tokio::spawn(async move {
@@ -457,22 +456,6 @@ impl Children {
                 );
             }
         }
-    }
-
-    /// O modelo pronto do turno que a fila abriu na filha, preparado onde ela trabalha.
-    async fn prepare_successor(&self, turn: &Turn) -> Result<crate::owner::Prepared, RuntimeError> {
-        let thread = turn.thread_id;
-        let place = self
-            .inner
-            .db
-            .run(move |db| {
-                let record = db.thread(thread)?;
-                let checkout = db.checkout(record.checkout_id)?;
-                let root = db.workspace_root(record.workspace_id)?;
-                Ok::<(PathBuf, Option<PathBuf>), trama_db::DbError>((checkout.root, root))
-            })
-            .await?;
-        self.runtime.prepare_turn(turn, place).await
     }
 
     /// Dá à filha o título do subagente, se ele mudou.

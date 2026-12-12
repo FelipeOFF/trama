@@ -82,6 +82,13 @@ pub enum InstanceEvent {
     /// A project was attached to the thread or taken out of it (#150), in
     /// [`crate::Runtime::thread_attachments`].
     AttachmentsChanged { thread: ThreadId },
+    /// The adapter or the login of an agent changed (#212), in [`crate::Runtime::agent_states`].
+    AgentsChanged,
+    /// A local model server's probe finished (#213).
+    LocalModelServersChanged,
+    /// A provider's key or login, or a provider of the settings, changed (#228): the model
+    /// selector reads its catalog again.
+    ProvidersChanged,
 }
 
 /// The sending side of the channel, shared by everything the runtime runs.

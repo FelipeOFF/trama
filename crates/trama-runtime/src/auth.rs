@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use trama_acp::install::{Installation, Installer};
-use trama_acp::{EXECUTABLE_ENV, login_shell_environment, user_shell};
+use trama_acp::{EXECUTABLE_ENV, login_shell_environment_within, user_shell};
 use trama_llm::credentials::{Credential, Credentials, Resolved, Source};
 
 pub use trama_acp::{
@@ -21,11 +21,13 @@ pub use trama_llm::login::{DeviceCode, DevicePolling, LoginError, SignIn};
 
 use crate::environments::EnvironmentName;
 use crate::options::EnvLookup;
+use crate::providers::{self, LoginSettings};
+use crate::settings::{Scope, Settings};
 use crate::{Instance, Options, RuntimeError, credentials};
 
 /// Os providers com credencial, na ordem em que o status os mostra. A `TypeSafe` não é provider de
 /// modelo: a chave dela é a do Jev, que compacta a thread (H25).
-pub const PROVIDERS: [ProviderId; 10] = [
+pub const PROVIDERS: [ProviderId; 11] = [
     ProviderId::Anthropic,
     ProviderId::OpenAi,
     ProviderId::Google,
@@ -34,6 +36,7 @@ pub const PROVIDERS: [ProviderId; 10] = [
     ProviderId::OpenCodeGo,
     ProviderId::ChatGpt,
     ProviderId::Grok,
+    ProviderId::XAi,
     ProviderId::Copilot,
     ProviderId::TypeSafe,
 ];
@@ -53,8 +56,7 @@ pub const CHATGPT_CALLBACK_PORT_VAR: &str = "TRAMA_CHATGPT_CALLBACK_PORT";
 pub const GROK_ISSUER_VAR: &str = "TRAMA_GROK_ISSUER";
 /// A variável que troca o site do GitHub do login do Copilot.
 pub const GITHUB_URL_VAR: &str = "TRAMA_GITHUB_URL";
-/// A variável que troca a API do GitHub do login do Copilot; sem ela, a API fica no endereço do
-/// site.
+/// A variável que troca a API do GitHub do login do Copilot.
 pub const GITHUB_API_URL_VAR: &str = "TRAMA_GITHUB_API_URL";
 
 /// O que um comando de login trata: a credencial de um provider, o Claude Agent ou a senha ou a
@@ -168,6 +170,20 @@ impl Auth {
         }
     }
 
+    /// The logins of a runtime, on its credentials and its environment, as the app signs in
+    /// from its window (#214).
+    pub(crate) const fn on(
+        instance: Instance,
+        credentials: Arc<Credentials>,
+        env: EnvLookup,
+    ) -> Self {
+        Self {
+            instance,
+            credentials,
+            env,
+        }
+    }
+
     /// De onde vem a credencial de cada provider de [`PROVIDERS`], seguido dos custom guardados
     /// em ordem de id.
     pub async fn status(&self) -> Vec<CredentialStatus> {
@@ -216,44 +232,58 @@ impl Auth {
         .await
     }
 
-    /// O login do `ChatGPT` pelo navegador, guardado nas credenciais da instância, com o emissor
-    /// e a porta do retorno de [`CHATGPT_ISSUER_VAR`] e [`CHATGPT_CALLBACK_PORT_VAR`].
+    /// O login do `ChatGPT` pelo navegador, guardado nas credenciais da instância. O emissor e a
+    /// porta do retorno vêm de [`CHATGPT_ISSUER_VAR`] e [`CHATGPT_CALLBACK_PORT_VAR`], senão de
+    /// `providers.chatgpt.issuer` e `providers.chatgpt.callback_port` (#226).
     pub fn chatgpt(&self) -> ChatGptLogin {
+        let settings = self.login_settings(ProviderId::ChatGpt);
         let login = ChatGptLogin::new(Arc::clone(&self.credentials));
-        let login = match self.var(CHATGPT_ISSUER_VAR) {
+        let login = match self.var(CHATGPT_ISSUER_VAR).or(settings.issuer) {
             Some(issuer) => login.with_issuer(issuer),
             None => login,
         };
-        match self
+        let port = self
             .var(CHATGPT_CALLBACK_PORT_VAR)
             .and_then(|port| port.trim().parse::<u16>().ok())
-        {
+            .filter(|&port| port != 0)
+            .or(settings.callback_port);
+        match port {
             Some(port) => login.with_callback_ports([port]),
             None => login,
         }
     }
 
     /// O login do Grok com código de dispositivo, guardado nas credenciais da instância, com o
-    /// emissor de [`GROK_ISSUER_VAR`].
+    /// emissor de [`GROK_ISSUER_VAR`], senão de `providers.grok.issuer` (#226).
     pub fn grok(&self) -> GrokLogin {
+        let settings = self.login_settings(ProviderId::Grok);
         let login = GrokLogin::new(Arc::clone(&self.credentials));
-        match self.var(GROK_ISSUER_VAR) {
+        match self.var(GROK_ISSUER_VAR).or(settings.issuer) {
             Some(issuer) => login.with_issuer(issuer),
             None => login,
         }
     }
 
-    /// O login do GitHub Copilot com código de dispositivo, guardado nas credenciais da instância,
-    /// com o GitHub de [`GITHUB_URL_VAR`] e [`GITHUB_API_URL_VAR`].
+    /// What the login of `provider` reads from the instance's settings. A file that cannot be
+    /// read leaves the login on its defaults, with a warning in the log.
+    fn login_settings(&self, provider: ProviderId) -> LoginSettings {
+        Settings::load([(Scope::Instance, self.instance.settings())])
+            .and_then(|settings| providers::login_settings(&provider.name(), &settings))
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, provider = %provider.name(), "the login has its default settings");
+                LoginSettings::default()
+            })
+    }
+
+    /// O login do GitHub Copilot com código de dispositivo, guardado nas credenciais da instância.
+    /// O site e a API vêm do ambiente ou das settings `providers.copilot`.
     pub fn copilot(&self) -> CopilotLogin {
-        let login = CopilotLogin::new(Arc::clone(&self.credentials));
-        match self.var(GITHUB_URL_VAR) {
-            Some(web) => {
-                let api = self.var(GITHUB_API_URL_VAR).unwrap_or_else(|| web.clone());
-                login.with_github(GitHub::at(web, api))
-            }
-            None => login,
-        }
+        let settings = self.login_settings(ProviderId::Copilot);
+        CopilotLogin::new(Arc::clone(&self.credentials)).with_github(providers::copilot_github(
+            &self.env,
+            settings.github_url,
+            settings.github_api_url,
+        ))
     }
 
     /// O Claude Agent da instância, aceso com o ambiente do login shell da pessoa (G06): o
@@ -268,7 +298,8 @@ impl Auth {
         if installed.is_none() && !install {
             return Ok(None);
         }
-        let environment = login_shell_environment(&user_shell()).await?;
+        let patience = crate::login_shell_timeout(&self.instance);
+        let environment = login_shell_environment_within(&user_shell(), patience).await?;
         let installation = match installed {
             Some(installation) => installation,
             None => installer
@@ -282,7 +313,7 @@ impl Auth {
 
     /// A variável de ambiente, se definida e não vazia.
     fn var(&self, name: &str) -> Option<String> {
-        (self.env)(name).filter(|value| !value.trim().is_empty())
+        nonempty_var(&self.env, name)
     }
 
     /// Roda `operation` com as credenciais fora do runtime: o keychain pode esperar a pessoa.
@@ -298,7 +329,11 @@ impl Auth {
     }
 }
 
-fn found(resolved: Resolved) -> Found {
+pub(crate) fn nonempty_var(env: &EnvLookup, name: &str) -> Option<String> {
+    env(name).filter(|value| !value.trim().is_empty())
+}
+
+pub(crate) fn found(resolved: Resolved) -> Found {
     match (resolved.source, resolved.credential) {
         (Source::Environment(variable), _) => Found::Environment(variable),
         (Source::OpenCodeCli(path), _) => Found::OpenCodeCli(path),

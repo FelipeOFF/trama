@@ -53,6 +53,9 @@ pub enum RuntimeError {
     /// The scheduler read a task that another runtime has already handled.
     #[error("the subthread's first task has already been handled")]
     SubagentTaskTaken,
+    /// The thread's changes, or the branches of one of its projects, could not be read (#206).
+    #[error("the thread's changes could not be read: {0}")]
+    Changes(String),
     /// The Merge button asked for a skill that is not a land skill of the thread's checkout.
     #[error(
         "`{name}` is not a merge skill of this thread: its frontmatter needs `metadata: {{ trama-action: land }}`"
@@ -128,6 +131,15 @@ pub enum RuntimeError {
     /// As credenciais guardadas não puderam ser lidas ou gravadas.
     #[error(transparent)]
     Credentials(#[from] CredentialError),
+    /// The agent offers no login in a terminal, so its "Sign In" has nothing to run (L194).
+    #[error("{name} does not offer a sign-in in a terminal.")]
+    NoTerminalSignIn { name: String },
+    /// The agent did not start to tell its sign-in (L194), with why.
+    #[error("{name} couldn't start: {reason}")]
+    SignInNotStarted { name: String, reason: String },
+    /// The key given to a provider is blank (#228), as the reference's "Enter an API key.".
+    #[error("Enter an API key.")]
+    EmptyApiKey,
     /// O agente externo não subiu, não instalou ou não atendeu o pedido.
     #[error(transparent)]
     Agent(#[from] trama_acp::Error),
@@ -151,12 +163,16 @@ pub enum RuntimeError {
     /// As settings da instância ou do workspace não puderam ser lidas.
     #[error(transparent)]
     Settings(#[from] SettingsError),
-    /// O provider não é um da M3a, o Claude Agent, um custom das settings nem um agente
-    /// declarado nelas.
+    /// O arquivo de settings não pôde ser gravado, com o motivo.
+    #[error("{reason}")]
+    SettingsNotSaved { reason: String },
+    /// O provider não é um da M3a, um agente conhecido, um servidor local de modelos confirmado,
+    /// um custom das settings nem um agente declarado nelas.
     #[error(
         "o provider `{provider}` não existe: use anthropic, openai, chatgpt, google, grok, \
-         copilot, openrouter, opencode, opencode-go, claude-agent, um provider custom das \
-         settings ou um agente declarado em `agents.<id>`"
+         copilot, openrouter, opencode, opencode-go, um agente conhecido (claude-agent, codex-acp, \
+         gemini, antigravity-acp, kimi-code, grok-build), um servidor local de modelos confirmado (ollama, \
+         lm-studio), um provider custom das settings ou um agente declarado em `agents.<id>`"
     )]
     UnknownProvider { provider: String },
     /// Um hook `UserPromptSubmit` recusou o prompt, que não foi gravado nem entrou na fila
@@ -172,6 +188,15 @@ pub enum RuntimeError {
     /// O modelo não está no catálogo do provider.
     #[error("o modelo `{model}` não está no catálogo do provider `{provider}`")]
     UnknownModel { provider: String, model: String },
+    /// The turn's agent is off (L176): its switch, `agents.<id>.enabled`, is not on, and the
+    /// Trama neither starts nor installs it.
+    #[error("{}", crate::agents::off_message(name))]
+    AgentOff {
+        /// The agent's id, as `codex-acp`.
+        id: String,
+        /// The name to show: the registry's name of a known agent, the id of a declared one.
+        name: String,
+    },
     /// Um hook `UserPromptExpansion` recusou expandir o `/nome` do prompt, ou pediu para parar,
     /// e nada foi gravado.
     #[error(
@@ -291,6 +316,8 @@ impl RuntimeError {
             self,
             Self::UnknownProvider { .. }
                 | Self::UnknownModel { .. }
+                | Self::AgentOff { .. }
+                | Self::EmptyApiKey
                 | Self::ResourceRefused { .. }
                 | Self::AmbiguousReference { .. }
                 | Self::UnknownEnvironmentReference { .. }

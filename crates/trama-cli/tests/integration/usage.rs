@@ -278,6 +278,7 @@ fn inserted(access: &str, tier: PricingTier) -> RequestUsage {
         attempt: 0,
         purpose: Purpose::Conversation,
         access_provider: access.to_owned(),
+        metered_api: false,
         model_provider: "anthropic".to_owned(),
         model: "claude-opus-5.5".to_owned(),
         usage: TokenUsage {

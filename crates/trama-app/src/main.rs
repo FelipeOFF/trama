@@ -7,9 +7,8 @@ use trama_app::{Host, LocalAccount};
 use trama_runtime::{Instance, Options};
 
 fn main() {
-    // From the Dock or the Finder, the app starts again with the login shell's PATH (#157).
     #[cfg(unix)]
-    trama_app::login_path::adopt();
+    trama_app::login_environment::adopt(std::os::unix::process::CommandExt::exec);
     gpui_platform::application()
         .with_assets(trama_app::Assets)
         .run(|cx| {
@@ -25,6 +24,7 @@ fn main() {
 fn start(cx: &mut gpui::App) -> Result<(), trama_app::Error> {
     trama_app::init(cx)?;
     let host = Arc::new(Host::open(Instance::from_env()?, Options::default())?);
+    host.detect_agents();
     let dir = std::env::current_dir()?;
     let account = Arc::new(LocalAccount::from_git_config(&dir));
     trama_app::open_window(Arc::clone(&host), account, cx)?;

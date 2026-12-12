@@ -6,17 +6,21 @@
 //! de um provider da M3a declara um provider custom, com um `preset` ou com a `api` e o
 //! `base_url`.
 
-use std::collections::BTreeMap;
+use std::collections::hash_map::RandomState;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+use std::hash::BuildHasher;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use trama_core::CacheTtl;
 use trama_llm::chatgpt::ChatGptLogin;
 use trama_llm::copilot::{GitHub, Login};
-use trama_llm::credentials::{Credentials, ProviderId, credential_env_vars};
+use trama_llm::credentials::{
+    CredentialError, Credentials, ProviderId, Resolved, credential_env_vars,
+};
 use trama_llm::custom::{CustomApi, CustomProvider, Preset};
 use trama_llm::grok::GrokLogin;
 use trama_llm::opencode::Plan;
@@ -25,6 +29,11 @@ use trama_llm::{
     Provider, anthropic,
 };
 
+use crate::auth::{
+    CHATGPT_ISSUER_VAR, GITHUB_API_URL_VAR, GITHUB_URL_VAR, GROK_ISSUER_VAR, nonempty_var,
+};
+use crate::instance_events::{InstanceEvent, InstanceEvents};
+use crate::local_servers::{self, LocalServer, LocalServerState, LocalServerStatus};
 use crate::model::{DEFAULT_MODEL, DEFAULT_PROVIDER, ModelSpec};
 use crate::options::{EnvLookup, SharedKeys};
 use crate::{Instance, RuntimeError, Settings, SettingsError, credentials};
@@ -82,6 +91,21 @@ impl Builtin {
         Self::ALL.into_iter().find(|builtin| builtin.id() == id)
     }
 
+    /// The name the reference shows for the provider, as a source of the model selector (#226).
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Anthropic => "Anthropic",
+            Self::OpenAi => "OpenAI",
+            Self::ChatGpt => "ChatGPT Subscription",
+            Self::Google => "Google AI",
+            Self::Grok => "Grok",
+            Self::Copilot => "GitHub Copilot Chat",
+            Self::OpenRouter => "OpenRouter",
+            Self::OpenCodeGo => "OpenCode Go",
+            Self::OpenCodeZen => "OpenCode Zen",
+        }
+    }
+
     /// O vendor dos modelos do provider, quando ele só serve os do próprio dono; `None` nos que
     /// revendem modelos de outros, como o `OpenCode`, o Copilot e o `OpenRouter`.
     const fn vendor(self) -> Option<&'static str> {
@@ -124,6 +148,16 @@ impl Builtin {
             Self::OpenRouter => ProviderId::OpenRouter,
             Self::OpenCodeGo => ProviderId::OpenCodeGo,
             Self::OpenCodeZen => ProviderId::OpenCodeZen,
+        }
+    }
+
+    /// The credential the provider uses: the subscription's login of the Grok source, else the
+    /// xAI key (L181); the one of the provider for the others.
+    fn resolve(self, credentials: &Credentials) -> Result<Option<Resolved>, CredentialError> {
+        let found = credentials.resolve(&self.credential())?;
+        match self {
+            Self::Grok if found.is_none() => credentials.resolve(&ProviderId::XAi),
+            _ => Ok(found),
         }
     }
 
@@ -309,11 +343,51 @@ struct Section {
     catalog_url: Option<String>,
     usage_url: Option<String>,
     issuer: Option<String>,
+    callback_port: Option<u16>,
     github_url: Option<String>,
     github_api_url: Option<String>,
+    api_url: Option<String>,
+    /// The `OpenRouter`'s providers that can serve the requests (#228).
+    allowed_providers: Option<Vec<String>>,
+    /// How the `OpenRouter` orders them: `default` or `throughput` (#228).
+    provider_order: Option<ProviderOrder>,
     #[serde(default)]
     headers: BTreeMap<String, String>,
     prompt_cache: Option<PromptCacheSection>,
+}
+
+/// The effective URL includes the default when a preset omits its `base_url`.
+pub fn custom_endpoint(section: &Value) -> Option<&str> {
+    section
+        .get("base_url")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            section
+                .get("preset")
+                .and_then(Value::as_str)
+                .and_then(preset_from_setting)
+                .map(Preset::base_url)
+        })
+        .filter(|url| !url.is_empty())
+}
+
+fn instance_endpoint<'a>(id: &str, settings: &'a Settings) -> Option<&'a str> {
+    let (_, _, values) = settings
+        .files()
+        .find(|(scope, _, _)| *scope == crate::SettingsScope::Instance)?;
+    custom_endpoint(values.get(SECTION)?.get(id)?)
+}
+
+fn same_endpoint(left: &str, right: &str) -> bool {
+    left.trim_end_matches('/') == right.trim_end_matches('/')
+}
+
+/// How the `OpenRouter` orders the providers that can serve a request (#228).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ProviderOrder {
+    Default,
+    Throughput,
 }
 
 /// O cache do prompt de um provider ou de um modelo nas settings.
@@ -351,6 +425,62 @@ impl Ttl {
 /// O vendor dos modelos do provider embutido `id`, quando ele só serve os do próprio dono.
 pub fn own_vendor(id: &str) -> Option<&'static str> {
     Builtin::from_id(id).and_then(Builtin::vendor)
+}
+
+/// The name the model selector shows for the provider `id`.
+///
+/// The reference's name of a built-in provider, as "`ChatGPT` Subscription" and "Grok" (#226),
+/// and the id itself of a custom provider or a local model server.
+pub fn source_name(id: &str) -> String {
+    Builtin::from_id(id).map_or_else(|| id.to_owned(), |builtin| builtin.name().to_owned())
+}
+
+/// What the login of a built-in subscription provider reads from `providers.<id>`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LoginSettings {
+    pub issuer: Option<String>,
+    pub callback_port: Option<u16>,
+    pub github_url: Option<String>,
+    pub github_api_url: Option<String>,
+}
+
+/// The login settings of the provider `id`.
+pub fn login_settings(id: &str, settings: &Settings) -> Result<LoginSettings, SettingsError> {
+    let section: Section = settings.get_at(&[SECTION, id])?.unwrap_or_default();
+    Ok(LoginSettings {
+        issuer: section.issuer,
+        callback_port: section.callback_port,
+        github_url: section.github_url,
+        github_api_url: section.github_api_url,
+    })
+}
+
+/// Endereços usados pelo login e pela descoberta do endpoint do Copilot.
+pub fn copilot_github(env: &EnvLookup, web: Option<String>, api: Option<String>) -> GitHub {
+    let dotcom = GitHub::dotcom();
+    let web = nonempty_var(env, GITHUB_URL_VAR)
+        .or(web)
+        .unwrap_or_else(|| dotcom.web_url().to_owned());
+    let api = nonempty_var(env, GITHUB_API_URL_VAR)
+        .or(api)
+        .unwrap_or_else(|| copilot_default_api(&web, &dotcom));
+    GitHub::at(web, api)
+}
+
+fn copilot_default_api(web: &str, dotcom: &GitHub) -> String {
+    if web.trim_end_matches('/') == dotcom.web_url() {
+        return dotcom.api_url().to_owned();
+    }
+    if let Ok(address) = url::Url::parse(web)
+        && address.scheme() == "https"
+        && address.port().is_none()
+        && address.path() == "/"
+        && let Some(host) = address.host_str().filter(|host| host.ends_with(".ghe.com"))
+    {
+        return GitHub::enterprise(host).api_url().to_owned();
+    }
+    web.to_owned()
 }
 
 /// Se o provider `id` é um embutido de acesso por assinatura (J22).
@@ -401,6 +531,38 @@ impl PresetName {
     }
 }
 
+/// The value of `providers.<id>.preset` for the preset, as the settings name it.
+pub const fn preset_setting(preset: Preset) -> &'static str {
+    match preset {
+        Preset::Ollama => "ollama",
+        Preset::LmStudio => "lm_studio",
+        Preset::LiteLlm => "litellm",
+        Preset::DeepSeek => "deepseek",
+        Preset::Mistral => "mistral",
+        Preset::ZAi => "zai",
+        Preset::XAi => "xai",
+        Preset::Baseten => "baseten",
+    }
+}
+
+/// The preset of a value of `providers.<id>.preset`.
+pub fn preset_from_setting(value: &str) -> Option<Preset> {
+    Preset::ALL
+        .into_iter()
+        .find(|preset| preset_setting(*preset) == value)
+}
+
+/// The id Settings › LLM Providers proposes for a custom provider made from the preset (#228):
+/// the setting's name, with `-` in place of `_`, as the Trama's other ids.
+pub fn preset_provider_id(preset: Preset) -> String {
+    preset_setting(preset).replace('_', "-")
+}
+
+/// Whether `id` is a built-in provider's, which no custom provider can take.
+pub fn is_builtin(id: &str) -> bool {
+    Builtin::from_id(id).is_some()
+}
+
 /// As chaves de `providers.<id>` que só valem num provider custom (H49).
 const CUSTOM_ONLY: [&str; 3] = ["api", "preset", "headers"];
 
@@ -434,7 +596,48 @@ pub fn builtin_problems(values: &Map<String, Value>, file: &Path) -> Vec<Setting
 
 /// Se `id` é um provider: um da M3a ou um custom das settings.
 pub fn exists(id: &str, settings: &Settings) -> bool {
-    Builtin::from_id(id).is_some() || settings.keys(SECTION).iter().any(|name| name == id)
+    Builtin::from_id(id).is_some() || declared(id, settings)
+}
+
+/// Whether the settings declare a provider `id`.
+fn declared(id: &str, settings: &Settings) -> bool {
+    settings.keys(SECTION).iter().any(|name| name == id)
+}
+
+/// Whether a provider of the settings talks to `localhost` at `port`, by its address or its
+/// preset's, as a declared Ollama.
+fn declared_at(port: u16, settings: &Settings) -> bool {
+    settings
+        .keys(SECTION)
+        .iter()
+        .filter(|id| Builtin::from_id(id).is_none())
+        .filter_map(|id| settings.get_at::<Section>(&[SECTION, id]).ok().flatten())
+        .filter_map(|section| {
+            section.base_url.or_else(|| {
+                section
+                    .preset
+                    .map(|preset| preset.preset().base_url().to_owned())
+            })
+        })
+        .filter_map(|url| reqwest::Url::parse(&url).ok())
+        .any(|url| {
+            matches!(url.scheme(), "http" | "https")
+                && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+                && url.port_or_known_default() == Some(port)
+        })
+}
+
+/// Refuses a provider with a reserved agent id, including overrides supplied at runtime.
+pub fn check_agent_id(id: &str, settings: &Settings) -> Result<(), crate::SettingsError> {
+    if let Some(agent) = crate::known_agents::known(id)
+        && settings
+            .get_at::<serde_json::Value>(&[SECTION, id])?
+            .is_some()
+    {
+        let key = format!("{SECTION}.{id}");
+        return Err(crate::agents::known_conflict(&key, None, agent));
+    }
+    Ok(())
 }
 
 /// Se o provider `id` aceita um pedido auxiliar, como o do título da thread (H19). A assinatura do
@@ -447,6 +650,73 @@ pub fn accepts_auxiliary(id: &str) -> bool {
 pub struct Providers {
     credentials: Arc<Credentials>,
     env: EnvLookup,
+    /// The last conversing models each provider listed in this run (L142), which the selector
+    /// shows at once while it asks the provider again.
+    catalogs: Arc<Catalogs>,
+    catalog_hash: RandomState,
+    /// Whether it looks for the local model servers (#213).
+    local_servers: bool,
+    local_catalogs: Mutex<HashMap<&'static str, LocalCatalog>>,
+    events: InstanceEvents,
+}
+
+type LocalModels = Arc<[Model]>;
+type ProbeResult = Arc<tokio::sync::OnceCell<LocalProbe>>;
+
+#[derive(Clone)]
+enum LocalProbe {
+    Responding(LocalModels),
+    NoResponse,
+}
+
+impl LocalProbe {
+    fn models(&self) -> Option<LocalModels> {
+        match self {
+            Self::Responding(models) if !models.is_empty() => Some(Arc::clone(models)),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Default)]
+struct LocalCatalog {
+    port: u16,
+    latest: ProbeResult,
+    previous: Option<LocalProbe>,
+}
+
+impl LocalCatalog {
+    fn models(&self) -> Option<LocalModels> {
+        self.observed().and_then(LocalProbe::models)
+    }
+
+    fn observed(&self) -> Option<&LocalProbe> {
+        self.latest.get().or(self.previous.as_ref())
+    }
+
+    fn probe(&mut self, port: u16, refresh: bool) -> ProbeResult {
+        if self.port != port {
+            *self = Self {
+                port,
+                ..Self::default()
+            };
+        } else if self
+            .latest
+            .get()
+            .is_some_and(|result| refresh || result.models().is_none())
+        {
+            self.previous = self.observed().cloned();
+            self.latest = Arc::default();
+        }
+        Arc::clone(&self.latest)
+    }
+}
+
+type Catalogs = Mutex<HashMap<String, Catalog>>;
+
+struct Catalog {
+    fingerprint: u64,
+    models: Option<Vec<Model>>,
 }
 
 impl fmt::Debug for Providers {
@@ -461,11 +731,127 @@ impl Providers {
     /// Os providers com as credenciais guardadas no diretório da instância, cifradas com a chave
     /// de `keys`, as variáveis de `env` na frente delas e as chaves que o CLI do `OpenCode` guarda
     /// em `home`.
-    pub fn new(instance: &Instance, env: EnvLookup, keys: SharedKeys, home: Option<&Path>) -> Self {
+    pub fn new(
+        instance: &Instance,
+        env: EnvLookup,
+        keys: SharedKeys,
+        home: Option<&Path>,
+        events: InstanceEvents,
+    ) -> Self {
         Self {
             credentials: Arc::new(credentials::for_instance(instance, &env, keys, home)),
             env,
+            catalogs: Arc::default(),
+            catalog_hash: RandomState::new(),
+            local_servers: true,
+            local_catalogs: Mutex::default(),
+            events,
         }
+    }
+
+    /// The environment the providers read their credentials from, before the stored ones.
+    pub fn env(&self) -> EnvLookup {
+        self.env.clone()
+    }
+
+    /// Whether the providers look for the local model servers (#213).
+    #[must_use]
+    pub const fn with_local_servers(mut self, on: bool) -> Self {
+        self.local_servers = on;
+        self
+    }
+
+    /// Looks for the local model servers, Ollama and LM Studio, at their ports, each within the
+    /// probe's deadline (#213, L145), and keeps the ones their own API confirms, with the models
+    /// they list. A server that is gone or no longer confirmed leaves the list.
+    pub async fn probe_local_servers(&self, settings: &Settings) {
+        let [first, second] = &local_servers::SERVERS;
+        tokio::join!(
+            self.probe(first.id, settings, true),
+            self.probe(second.id, settings, true)
+        );
+    }
+
+    /// Whether `id` is a local model server that works as a provider now: one the person did not
+    /// declare, which the last probe confirmed or, without one, a probe confirms now, as for
+    /// `trama run -m ollama/<model>`.
+    pub async fn confirm_local(&self, id: &str, settings: &Settings) -> bool {
+        self.local_catalog(id, settings).is_some() || self.probe(id, settings, false).await
+    }
+
+    async fn probe(&self, id: &str, settings: &Settings, refresh: bool) -> bool {
+        let Some((server, port)) = self.local_endpoint(id, settings) else {
+            return false;
+        };
+        let result = self
+            .local_catalogs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(server.id)
+            .or_default()
+            .probe(port, refresh);
+        let observed = result
+            .get_or_init(|| async {
+                match server.probe(port, settings, self.credentials()).await {
+                    Some(models) => LocalProbe::Responding(models),
+                    None => LocalProbe::NoResponse,
+                }
+            })
+            .await;
+        self.events.send(InstanceEvent::LocalModelServersChanged);
+        observed.models().is_some()
+    }
+
+    fn local_endpoint(&self, id: &str, settings: &Settings) -> Option<(&'static LocalServer, u16)> {
+        let server = local_servers::server(id)?;
+        let port = server.port(settings);
+        (self.local_servers
+            && !declared(id, settings)
+            && !declared_at(port, settings)
+            && !matches!(crate::agents::declared(settings, id), Ok(Some(_))))
+        .then_some((server, port))
+    }
+
+    fn local_catalog(
+        &self,
+        id: &str,
+        settings: &Settings,
+    ) -> Option<(&'static LocalServer, u16, LocalModels)> {
+        let (server, port) = self.local_endpoint(id, settings)?;
+        let models = self
+            .local_catalogs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(server.id)
+            .filter(|catalog| catalog.port == port)
+            .and_then(LocalCatalog::models)?;
+        Some((server, port, models))
+    }
+
+    pub fn local_server_states(&self, settings: &Settings) -> [LocalServerState; 2] {
+        let catalogs = self
+            .local_catalogs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        local_servers::SERVERS.each_ref().map(|server| {
+            let status = match self.local_endpoint(server.id, settings) {
+                None => LocalServerStatus::DiscoverySkipped,
+                Some((_, port)) => match catalogs
+                    .get(server.id)
+                    .filter(|catalog| catalog.port == port)
+                    .and_then(LocalCatalog::observed)
+                {
+                    Some(LocalProbe::Responding(_)) => LocalServerStatus::Responding,
+                    Some(LocalProbe::NoResponse) => LocalServerStatus::NoResponse,
+                    None => LocalServerStatus::NotProbed,
+                },
+            };
+            LocalServerState {
+                id: server.id,
+                name: server.preset.name(),
+                status,
+            }
+        })
     }
 
     /// O modelo padrão do primeiro provider da M3a com credencial (H17), pelo catálogo dele
@@ -476,6 +862,29 @@ impl Providers {
             Some(builtin) => self.catalog_default(builtin, settings).await,
             None => Ok(DefaultModel::fixed(DEFAULT_PROVIDER, DEFAULT_MODEL)),
         }
+    }
+
+    /// The default model of the built-in provider `id`, from its catalog (H51), once it has a
+    /// credential, as the onboarding takes it after the person signs in (#214). Another id, or a
+    /// provider without a credential, gives none.
+    pub async fn provider_default(
+        &self,
+        id: &str,
+        settings: &Settings,
+    ) -> Result<Option<ModelSpec>, RuntimeError> {
+        let Some(builtin) = Builtin::from_id(id) else {
+            return Ok(None);
+        };
+        let credentials = Arc::clone(&self.credentials);
+        let signed_in = tokio::task::spawn_blocking(move || {
+            matches!(builtin.resolve(&credentials), Ok(Some(_)))
+        })
+        .await
+        .unwrap_or(false);
+        if !signed_in {
+            return Ok(None);
+        }
+        Ok(Some(self.catalog_default(builtin, settings).await?.spec))
     }
 
     /// O modelo padrão do primeiro provider da M3a com credencial que aceita pedido auxiliar
@@ -533,7 +942,7 @@ impl Providers {
             Builtin::ALL
                 .into_iter()
                 .filter(|builtin| accepted(*builtin))
-                .find(|builtin| matches!(credentials.resolve(&builtin.credential()), Ok(Some(_))))
+                .find(|builtin| matches!(builtin.resolve(&credentials), Ok(Some(_))))
         })
         .await
         .ok()
@@ -541,13 +950,26 @@ impl Providers {
     }
 
     /// The providers whose models the model selector lists (#151): the built-in ones with a
-    /// credential, in the order of the default model, and the custom ones of the settings.
+    /// credential, in the order of the default model, the custom ones of the settings, and the
+    /// local model servers the probe confirmed (#213), unless a declared provider already points
+    /// at the same port.
     pub async fn listed(&self, settings: &Settings) -> Vec<String> {
+        let mut ids = self.configured(settings).await;
+        ids.extend(
+            local_servers::SERVERS
+                .iter()
+                .filter(|server| self.local_catalog(server.id, settings).is_some())
+                .map(|server| server.id.to_owned()),
+        );
+        ids
+    }
+
+    async fn configured(&self, settings: &Settings) -> Vec<String> {
         let credentials = Arc::clone(&self.credentials);
         let mut ids: Vec<String> = tokio::task::spawn_blocking(move || {
             Builtin::ALL
                 .into_iter()
-                .filter(|builtin| matches!(credentials.resolve(&builtin.credential()), Ok(Some(_))))
+                .filter(|builtin| matches!(builtin.resolve(&credentials), Ok(Some(_))))
                 .map(|builtin| builtin.id().to_owned())
                 .collect()
         })
@@ -562,27 +984,130 @@ impl Providers {
         ids
     }
 
-    /// The models of the provider's catalog that converse, for the model selector (#151).
+    /// The models of the provider's catalog that converse, for the model selector (#151). The
+    /// last listing of this run comes at once, and the provider is asked again in the background
+    /// for the next time (L142); without one, the provider is asked now.
     pub async fn chat_models(&self, id: &str, settings: &Settings) -> Result<Vec<Model>, String> {
+        if let Some((_, _, models)) = self.local_catalog(id, settings) {
+            return Ok(models.to_vec());
+        }
         let provider = self
             .build(id, settings)
             .map_err(|error| error.to_string())?;
-        provider
-            .models()
-            .await
-            .map_err(|failure| failure.message)
-            .map(|models| {
-                models
-                    .into_iter()
-                    .filter(|model| chats(&model.id))
-                    .collect()
-            })
+        let fingerprint = self.catalog_fingerprint(id, settings).await;
+        let cached = self.select_catalog(id, fingerprint);
+        match cached {
+            Some(models) => {
+                let catalogs = Arc::clone(&self.catalogs);
+                let id = id.to_owned();
+                tokio::spawn(
+                    async move { list(&catalogs, &id, fingerprint, provider.as_ref()).await },
+                );
+                Ok(models)
+            }
+            None => list(&self.catalogs, id, fingerprint, provider.as_ref()).await,
+        }
+    }
+
+    /// Asks each provider with a credential for its catalog, so the selector's first opening
+    /// shows it at once (L142). A provider that fails is asked again when the selector opens.
+    pub async fn load_catalogs(&self, settings: &Settings) {
+        for id in self.configured(settings).await {
+            if let Ok(provider) = self.build(&id, settings) {
+                let fingerprint = self.catalog_fingerprint(&id, settings).await;
+                self.select_catalog(&id, fingerprint);
+                if list(&self.catalogs, &id, fingerprint, provider.as_ref())
+                    .await
+                    .is_err()
+                {
+                    tracing::warn!(provider = id, "the provider's catalog did not load");
+                }
+            }
+        }
+    }
+
+    /// The effective connection settings and credential, hashed with a process-local key.
+    async fn catalog_fingerprint(&self, id: &str, settings: &Settings) -> Option<u64> {
+        let config = settings.get_at::<Value>(&[SECTION, id]).ok()?;
+        let builtin = Builtin::from_id(id);
+        let preset = settings
+            .get_at::<PresetName>(&[SECTION, id, "preset"])
+            .ok()?;
+        let legacy_endpoint = instance_endpoint(id, settings).map(str::to_owned);
+        let id = id.to_owned();
+        let credentials = self.credentials();
+        let env = Arc::clone(&self.env);
+        let hash = self.catalog_hash.clone();
+        tokio::task::spawn_blocking(move || {
+            let resolved = if let Some(builtin) = builtin {
+                builtin.resolve(&credentials)
+            } else {
+                let endpoint = custom_endpoint(config.as_ref()?)?;
+                let variables: &[_] = preset
+                    .map(PresetName::preset)
+                    .or_else(|| Preset::from_url(endpoint))
+                    .map_or(&[], Preset::variables);
+                let allow_legacy = legacy_endpoint
+                    .as_deref()
+                    .is_none_or(|legacy| same_endpoint(endpoint, legacy));
+                credentials.resolve_custom(&id, endpoint, variables, allow_legacy)
+            }
+            .ok()?;
+            let credential = resolved.map(|resolved| resolved.credential);
+            let anthropic_url = (builtin == Some(Builtin::Anthropic))
+                .then(|| env(ANTHROPIC_BASE_URL))
+                .flatten();
+            let bytes = serde_json::to_vec(&(config, credential, anthropic_url)).ok()?;
+            Some(hash.hash_one(bytes))
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
+    fn select_catalog(&self, id: &str, fingerprint: Option<u64>) -> Option<Vec<Model>> {
+        let mut catalogs = self.catalogs.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(fingerprint) = fingerprint else {
+            catalogs.remove(id);
+            return None;
+        };
+        let catalog = catalogs.entry(id.to_owned()).or_insert(Catalog {
+            fingerprint,
+            models: None,
+        });
+        if catalog.fingerprint != fingerprint {
+            *catalog = Catalog {
+                fingerprint,
+                models: None,
+            };
+        }
+        let models = catalog.models.clone();
+        drop(catalogs);
+        models
     }
 
     /// O provider com este id, pronto para o turno.
     pub fn build(&self, id: &str, settings: &Settings) -> Result<Arc<dyn Provider>, RuntimeError> {
+        self.build_with_local_catalog(id, settings)
+            .map(|(provider, _)| provider)
+    }
+
+    /// Builds a provider with the native catalog of a confirmed local endpoint, if available.
+    pub(crate) fn build_with_local_catalog(
+        &self,
+        id: &str,
+        settings: &Settings,
+    ) -> Result<(Arc<dyn Provider>, Option<LocalModels>), RuntimeError> {
+        check_agent_id(id, settings)?;
         let key = format!("{SECTION}.{id}");
         let builtin = Builtin::from_id(id);
+        if let Some((server, port, models)) = self.local_catalog(id, settings) {
+            let mut provider = CustomProvider::from_local_preset(id, server.preset, port);
+            if server.preset == Preset::LmStudio {
+                provider = provider.with_credentials(self.credentials());
+            }
+            return Ok((Arc::new(provider), Some(models)));
+        }
         if !exists(id, settings) {
             return Err(RuntimeError::UnknownProvider {
                 provider: id.to_owned(),
@@ -592,10 +1117,11 @@ impl Providers {
             .get_at(&[SECTION, id])
             .map_err(RuntimeError::from)?
             .unwrap_or_default();
-        Ok(match builtin {
+        let provider = match builtin {
             Some(builtin) => self.builtin(builtin, section),
-            None => self.custom(id, &key, section)?,
-        })
+            None => self.custom(id, &key, section, instance_endpoint(id, settings))?,
+        };
+        Ok((provider, None))
     }
 
     fn builtin(&self, builtin: Builtin, section: Section) -> Arc<dyn Provider> {
@@ -610,7 +1136,10 @@ impl Providers {
             Builtin::Grok => self.grok(section),
             Builtin::Copilot => self.copilot(section),
             Builtin::OpenRouter => {
-                let openrouter = OpenRouter::from_credentials(self.credentials());
+                let sort = (section.provider_order == Some(ProviderOrder::Throughput))
+                    .then(|| "throughput".to_owned());
+                let openrouter = OpenRouter::from_credentials(self.credentials())
+                    .with_routing(section.allowed_providers.unwrap_or_default(), sort);
                 Arc::new(with(
                     openrouter,
                     section.base_url,
@@ -658,7 +1187,7 @@ impl Providers {
     fn chatgpt(&self, section: Section) -> Arc<dyn Provider> {
         let login = with(
             ChatGptLogin::new(self.credentials()),
-            section.issuer,
+            nonempty_var(&self.env, CHATGPT_ISSUER_VAR).or(section.issuer),
             ChatGptLogin::with_issuer,
         );
         let env = Arc::clone(&self.env);
@@ -674,28 +1203,20 @@ impl Providers {
     fn grok(&self, section: Section) -> Arc<dyn Provider> {
         let login = with(
             GrokLogin::new(self.credentials()),
-            section.issuer,
+            nonempty_var(&self.env, GROK_ISSUER_VAR).or(section.issuer),
             GrokLogin::with_issuer,
         );
-        Arc::new(with(login.provider(), section.base_url, |grok, url| {
+        let grok = with(login.provider(), section.base_url, |grok, url| {
             grok.with_base_url(url)
+        });
+        Arc::new(with(grok, section.api_url, |grok, url| {
+            grok.with_api_url(url)
         }))
     }
 
     fn copilot(&self, section: Section) -> Arc<dyn Provider> {
-        let login = Login::new(self.credentials());
-        let login = if section.github_url.is_some() || section.github_api_url.is_some() {
-            let dotcom = GitHub::dotcom();
-            let web = section
-                .github_url
-                .unwrap_or_else(|| dotcom.web_url().to_owned());
-            let api = section
-                .github_api_url
-                .unwrap_or_else(|| dotcom.api_url().to_owned());
-            login.with_github(GitHub::at(web, api))
-        } else {
-            login
-        };
+        let github = copilot_github(&self.env, section.github_url, section.github_api_url);
+        let login = Login::new(self.credentials()).with_github(github);
         Arc::new(Copilot::new(login))
     }
 
@@ -717,7 +1238,14 @@ impl Providers {
         id: &str,
         key: &str,
         section: Section,
+        legacy_endpoint: Option<&str>,
     ) -> Result<Arc<dyn Provider>, RuntimeError> {
+        let endpoint = section
+            .base_url
+            .as_deref()
+            .or_else(|| section.preset.map(|preset| preset.preset().base_url()));
+        let allow_legacy = legacy_endpoint
+            .is_none_or(|legacy| endpoint.is_some_and(|url| same_endpoint(url, legacy)));
         let custom = match (section.preset, section.api, section.base_url) {
             (Some(preset), _, base_url) => with(
                 CustomProvider::from_preset(id, preset.preset()),
@@ -734,7 +1262,7 @@ impl Providers {
                 .into());
             }
         };
-        let mut custom = custom.with_credentials(self.credentials());
+        let mut custom = custom.with_scoped_credentials(self.credentials(), allow_legacy);
         for (name, value) in &section.headers {
             custom = custom
                 .with_header(name, value)
@@ -853,3 +1381,34 @@ fn with<P>(provider: P, value: Option<String>, apply: impl FnOnce(P, String) -> 
 #[cfg(test)]
 #[path = "providers_tests.rs"]
 mod tests;
+
+/// The conversing models of the provider's catalog, kept as its last listing when it answers.
+async fn list(
+    catalogs: &Catalogs,
+    id: &str,
+    fingerprint: Option<u64>,
+    provider: &dyn Provider,
+) -> Result<Vec<Model>, String> {
+    let models: Vec<Model> = provider
+        .models()
+        .await
+        .map_err(|failure| {
+            // A catalog response may echo request credentials in its error body.
+            let category = failure.category.as_str().replace('_', " ");
+            failure.status.map_or_else(
+                || format!("Model catalog request failed ({category})."),
+                |status| format!("Model catalog request failed (HTTP {status}, {category})."),
+            )
+        })?
+        .into_iter()
+        .filter(|model| chats(&model.id))
+        .collect();
+    let mut catalogs = catalogs.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(catalog) = catalogs.get_mut(id)
+        && Some(catalog.fingerprint) == fingerprint
+    {
+        catalog.models = Some(models.clone());
+    }
+    drop(catalogs);
+    Ok(models)
+}

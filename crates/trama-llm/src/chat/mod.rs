@@ -28,6 +28,8 @@ pub struct ChatCompletions {
     service: Service,
     /// O que o corpo leva além do request.
     options: request::BodyOptions,
+    /// Fields the body carries as they are, as the `OpenRouter`'s provider routing (#228).
+    extra: serde_json::Map<String, serde_json::Value>,
 }
 
 impl ChatCompletions {
@@ -36,11 +38,38 @@ impl ChatCompletions {
         base_url: impl Into<String>,
         credential: RequestCredential,
     ) -> Self {
+        Self::with_service(name.into(), Service::new(base_url, credential))
+    }
+
+    pub(crate) fn on_loopback(name: String, port: u16) -> Self {
+        let client = http::Client::new(
+            reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(http::CONNECT_TIMEOUT),
+        );
+        Self::with_service(
+            name,
+            Service::with_client(
+                format!("http://localhost:{port}/v1"),
+                RequestCredential::None,
+                client,
+            ),
+        )
+    }
+
+    fn with_service(name: String, service: Service) -> Self {
         Self {
-            name: name.into(),
-            service: Service::new(base_url, credential),
+            name,
+            service,
             options: request::BodyOptions::default(),
+            extra: serde_json::Map::new(),
         }
+    }
+
+    /// Puts the field in the body of every request, in place of the one the body had.
+    pub(crate) fn set_body_field(&mut self, name: &str, value: serde_json::Value) {
+        self.extra.insert(name.to_owned(), value);
     }
 
     /// Manda o orçamento de raciocínio do request em `thinking_budget`.
@@ -89,7 +118,7 @@ impl ChatCompletions {
 
     /// Lê a resposta JSON de um GET, com a classificação de falhas da `OpenAI`.
     pub(crate) async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, Failure> {
-        let api_key = self.service.credential.key().await?;
+        let api_key = self.service.credential.key(&self.service.base_url).await?;
         let http =
             self.service
                 .bearer_request(reqwest::Method::GET, path, None, api_key.as_deref());
@@ -100,14 +129,22 @@ impl ChatCompletions {
         let retries = request.retry_attempts;
         let request = crate::api_request::ApiRequest::from(request);
         let provider = self.clone();
-        let body = request::body(&request, self.options).to_string();
+        let mut body = request::body(&request, self.options);
+        if let Some(fields) = body.as_object_mut() {
+            fields.extend(self.extra.clone());
+        }
+        let body = body.to_string();
         let thread = request.thread;
         stream::spawn(cancel, self.service.retry, retries, move || {
             // Cada tentativa resolve a chave de novo e monta o request do zero.
             let provider = provider.clone();
             let body = body.clone();
             async move {
-                let api_key = provider.service.credential.key().await?;
+                let api_key = provider
+                    .service
+                    .credential
+                    .key(&provider.service.base_url)
+                    .await?;
                 let http = provider
                     .service
                     .bearer_request(

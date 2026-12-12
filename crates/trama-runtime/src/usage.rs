@@ -38,7 +38,7 @@ pub struct Requested {
 pub async fn record(
     inner: &Inner,
     requested: Requested,
-    attempts: &[TokenUsage],
+    attempts: &Attempts,
 ) -> Result<Option<TokenUsage>, RuntimeError> {
     record_stamped(inner, requested, attempts, None).await
 }
@@ -47,11 +47,13 @@ pub async fn record(
 async fn record_stamped(
     inner: &Inner,
     requested: Requested,
-    attempts: &[TokenUsage],
+    attempts: &Attempts,
     stamp: Option<CacheStamp>,
 ) -> Result<Option<TokenUsage>, RuntimeError> {
     // Sem o detalhe do provider, a gravação conta no TTL que o request pediu (J41).
+    let metered_api = attempts.metered_api;
     let attempts: Vec<_> = attempts
+        .tokens
         .iter()
         .map(|usage| usage.resolved(requested.requested_ttl))
         .collect();
@@ -82,6 +84,7 @@ async fn record_stamped(
                     attempt,
                     purpose: requested.purpose,
                     access_provider: &requested.access_provider,
+                    metered_api,
                     model_provider: &vendor,
                     model: &model,
                     requested_ttl: requested.requested_ttl,
@@ -108,6 +111,7 @@ struct Recorded<'a> {
     attempt: u32,
     purpose: Purpose,
     access_provider: &'a str,
+    metered_api: bool,
     model_provider: &'a str,
     model: &'a str,
     requested_ttl: Option<CacheTtl>,
@@ -128,6 +132,7 @@ fn request_usage(
         attempt: recorded.attempt,
         purpose: recorded.purpose,
         access_provider: recorded.access_provider.to_owned(),
+        metered_api: recorded.metered_api,
         model_provider: recorded.model_provider.to_owned(),
         model: recorded.model.to_owned(),
         pricing_tier: price.map_or(PricingTier::Standard, |price| price.tier_of(&usage)),
@@ -239,6 +244,7 @@ pub async fn record_agent_turn(
                     attempt,
                     purpose: Purpose::Conversation,
                     access_provider: &access,
+                    metered_api: false,
                     model_provider: &vendor,
                     model: &name,
                     requested_ttl: None,
@@ -295,7 +301,7 @@ pub async fn record_round(
     context: &TurnContext,
     requested_at: Timestamp,
     requested_ttl: Option<CacheTtl>,
-    attempts: &[TokenUsage],
+    attempts: &Attempts,
     stamp: Option<CacheStamp>,
 ) -> Result<Option<TokenUsage>, RuntimeError> {
     let turn = &context.turn;
@@ -310,6 +316,22 @@ pub async fn record_round(
         requested_at,
     };
     record_stamped(&context.inner, requested, attempts, stamp).await
+}
+
+/// O uso que o provider mediu e como cobrou os requests que o informaram.
+#[derive(Debug, Default)]
+pub struct Attempts {
+    pub tokens: Vec<TokenUsage>,
+    pub metered_api: bool,
+}
+
+impl From<Vec<TokenUsage>> for Attempts {
+    fn from(tokens: Vec<TokenUsage>) -> Self {
+        Self {
+            tokens,
+            metered_api: false,
+        }
+    }
 }
 
 /// O uso que ficou fora do registro num período (J24).

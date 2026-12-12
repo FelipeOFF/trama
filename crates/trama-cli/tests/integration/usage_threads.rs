@@ -61,6 +61,7 @@ fn reported_turn(cost: f64, input: u64, output: u64) -> Vec<Value> {
 
 /// Roda um `trama run --json` no Claude Agent e devolve a thread.
 async fn run_agent(cli: &Cli, agent: &ClaudeAgent) -> ThreadId {
+    cli.claude_agent_on();
     let run = output(
         cli.bare()
             .env("TRAMA_HOME", cli.instance())
@@ -175,6 +176,7 @@ fn old_title(thread: ThreadId, back: i64) -> RequestUsage {
         attempt: 0,
         purpose: Purpose::Title,
         access_provider: "anthropic".to_owned(),
+        metered_api: false,
         model_provider: "anthropic".to_owned(),
         model: "claude-opus-5-5".to_owned(),
         usage: TokenUsage {

@@ -5,9 +5,13 @@
 pub mod account;
 pub mod assets;
 pub mod attention;
+pub mod changes_panel;
+pub mod changes_tree;
 pub mod command_palette;
 pub mod composer;
 pub mod composer_settings;
+pub mod diff_rows;
+pub mod diff_tab;
 pub mod drawing;
 mod file_disk;
 pub mod file_document;
@@ -21,10 +25,13 @@ pub mod inbox;
 pub mod keymap;
 pub mod languages;
 pub mod line_merge;
+pub mod llm_onboarding;
+pub mod llm_providers;
 #[cfg(unix)]
-pub mod login_path;
+pub mod login_environment;
 pub mod markdown;
 pub mod mention_picker;
+pub mod model_picker_settings;
 pub mod pane_layout;
 pub mod project_entry;
 pub mod project_panel;
@@ -33,11 +40,13 @@ mod request_form;
 pub mod right_drawer;
 pub mod right_side_layout;
 pub mod search_menu;
+pub mod settings_window;
 pub mod sidebar;
 pub mod sidebar_data;
 pub mod sidebar_settings;
 pub mod style;
 pub mod terminal;
+pub mod thread_changes;
 pub mod thread_details;
 pub mod thread_export;
 pub mod thread_list;
@@ -95,8 +104,10 @@ mod app_actions {
             ToggleChangesPanel,
             /// Shows the introduction of a fork again ("Reset Fork Introduction", #142).
             ResetForkIntroduction,
-            /// Opens the instance's settings, from the account menu or with ⌘, (#167).
+            /// Opens Settings › LLM Providers, from the account menu or with ⌘, (#167, #228).
             OpenSettings,
+            /// Opens the instance's settings file, which the Settings window does not show yet.
+            OpenSettingsFile,
             /// Opens the key bindings, from the account menu or with ⌘/ (#167).
             OpenKeymap,
             FocusNextControl,
@@ -127,6 +138,16 @@ mod app_actions {
             SearchPaletteFiles,
             /// Switches the command palette between command search and Ask Trama.
             TogglePaletteAskMode,
+        ]
+    );
+    // In the reference's `model_picker` namespace (#183).
+    gpui::actions!(
+        model_picker,
+        [
+            /// Moves focus between the source and model searches.
+            ToggleModelPickerPane,
+            /// Toggles the source pane and remembers the chosen layout.
+            ToggleModelPickerSources,
         ]
     );
     gpui::actions!(
@@ -205,7 +226,14 @@ mod app_actions {
             OpenInteractiveShell,
             /// Opens the picker for adding a project to the current thread.
             AddProject,
+            /// Opens or closes the language model selector.
             ToggleModelSelector,
+            /// Switches to the next favorite model.
+            CycleFavoriteModels,
+            /// Opens or closes the thinking effort selector.
+            ToggleThinkingSelector,
+            /// Switches to the next thinking effort level.
+            CycleThinkingEffort,
             /// Keeps the selected text of the conversation as a highlight of the thread.
             HighlightSelection,
             /// Keeps the selected text of the conversation as a highlight, with a note.
@@ -331,6 +359,63 @@ mod project_panel_actions {
         ]
     );
 }
+#[expect(
+    clippy::derive_partial_eq_without_eq,
+    reason = "GPUI's `actions!` derives `PartialEq` only"
+)]
+mod changes_panel_actions {
+    // In the reference's `changes_panel` namespace, as its keymap names them (#206).
+    gpui::actions!(
+        changes_panel,
+        [
+            /// Opens the selected file in the diff view, or toggles the selected directory's
+            /// collapse state.
+            Open,
+            /// Selects the first entry of the changes panel.
+            SelectFirst,
+            /// Selects the last entry of the changes panel.
+            SelectLast,
+            /// Selects the next entry of the changes panel.
+            SelectNext,
+            /// Selects the previous entry of the changes panel.
+            SelectPrev,
+            /// Expands the selected entry, or steps into it when already expanded.
+            ExpandSelectedEntry,
+            /// Collapses the selected entry, or steps out to its parent when already collapsed.
+            CollapseSelectedEntry,
+        ]
+    );
+}
+pub use changes_panel_actions::{
+    CollapseSelectedEntry as CollapseSelectedChange, ExpandSelectedEntry as ExpandSelectedChange,
+    Open as OpenChange, SelectFirst as SelectFirstChange, SelectLast as SelectLastChange,
+    SelectNext as SelectNextChange, SelectPrev as SelectPrevChange,
+};
+#[expect(
+    clippy::derive_partial_eq_without_eq,
+    reason = "GPUI's `actions!` derives `PartialEq` only"
+)]
+mod diff_view_actions {
+    // In the reference's `diff_view` namespace (#206).
+    gpui::actions!(
+        diff_view,
+        [
+            /// Moves the cursor to the first visible line of the next file.
+            MoveToNextFile,
+            /// Moves the cursor to the first visible line of the previous file.
+            MoveToPreviousFile,
+            /// Folds or unfolds the file containing the cursor.
+            ToggleFold,
+            /// Folds every file, or unfolds them all when every one is folded.
+            ToggleFoldAll,
+            /// Opens the file at the cursor in a file tab, at the corresponding live-buffer
+            /// position.
+            OpenFile,
+            /// Expands the hidden runs above and below the excerpt that contains the cursor.
+            ExpandExcerpts,
+        ]
+    );
+}
 use app_actions::OpenLinkAtCursor;
 pub use app_actions::{
     AddComment, CancelComment, SendComment, SendCommentToSubthread, TurnCommentIntoNote,
@@ -341,10 +426,10 @@ pub use app_actions::{
     HighlightSelectionWithNote, MarkAllInboxNotificationsRead, MentionPickerCancel,
     MentionPickerConfirm, MentionPickerConfirmAndSend, MentionPickerInvoke, MentionPickerNext,
     MentionPickerPrev, NewEmptyThread, NextMermaidNode, OpenInboxNotification,
-    OpenInteractiveShell, OpenKeymap, OpenSettings, OpenSubagentAsPrimary, PreviousMermaidNode,
-    Quit, ResetForkIntroduction, SendMessage, SendMessageToFork, ShowAllInboxNotifications,
-    ShowUnreadInboxNotifications, ToggleChangesPanel, ToggleHighlightsPanel, ToggleInbox,
-    ToggleProjectPanel, ToggleRightSidebar, ToggleSidebar,
+    OpenInteractiveShell, OpenKeymap, OpenSettings, OpenSettingsFile, OpenSubagentAsPrimary,
+    PreviousMermaidNode, Quit, ResetForkIntroduction, SendMessage, SendMessageToFork,
+    ShowAllInboxNotifications, ShowUnreadInboxNotifications, ToggleChangesPanel,
+    ToggleHighlightsPanel, ToggleInbox, ToggleProjectPanel, ToggleRightSidebar, ToggleSidebar,
 };
 pub use app_actions::{
     ArchiveThread, NewThread, OpenProject, SearchAllPaletteItems, SearchPaletteCommands,
@@ -357,8 +442,17 @@ use app_actions::{
     MentionPickerDismissOnNav, SubmitRequestForm, ToggleModelSelector,
 };
 pub use app_actions::{
+    CycleFavoriteModels, CycleThinkingEffort, ToggleModelPickerPane, ToggleModelPickerSources,
+    ToggleThinkingSelector,
+};
+pub use app_actions::{
     Open as OpenHighlight, SelectFirst as SelectFirstHighlight, SelectLast as SelectLastHighlight,
     SelectNext as SelectNextHighlight, SelectPrevious as SelectPreviousHighlight,
+};
+pub use diff_view_actions::{
+    ExpandExcerpts, MoveToNextFile as NextDiffFile, MoveToPreviousFile as PreviousDiffFile,
+    OpenFile as OpenDiffFile, ToggleFold as ToggleDiffFileFold,
+    ToggleFoldAll as ToggleDiffFileFolds,
 };
 /// Focuses the split at a zero-based index (#201).
 ///
@@ -453,6 +547,8 @@ pub(crate) fn bind_keys(vim: bool, cx: &mut App) {
         ));
     }
     bindings.extend(app_bindings());
+    bindings.extend(llm_onboarding::key_bindings());
+    bindings.extend(settings_window::key_bindings());
     bindings.extend(user_menu_bindings());
     bindings.extend(palette_bindings());
     bindings.extend(composer_selector_bindings());
@@ -471,6 +567,19 @@ pub(crate) fn bind_keys(vim: bool, cx: &mut App) {
         KeyBinding::new("enter", menu::Confirm, Some("CommandPalette > Editor")),
         KeyBinding::new("escape", menu::Cancel, Some("CommandPalette > Editor")),
         KeyBinding::new("tab", TogglePaletteAskMode, Some("CommandPalette > Editor")),
+        KeyBinding::new(
+            "tab",
+            FocusNextControl,
+            Some("PaletteMissingModel > Editor"),
+        ),
+        KeyBinding::new("tab", FocusPreviousControl, Some("PaletteProviderWarning")),
+        KeyBinding::new(
+            "shift-tab",
+            FocusPreviousControl,
+            Some("PaletteProviderWarning"),
+        ),
+        KeyBinding::new("enter", menu::Confirm, Some("PaletteProviderWarning")),
+        KeyBinding::new("escape", menu::Cancel, Some("PaletteProviderWarning")),
         // The diagram at the caret (#176), as the reference's `MermaidDiagram` and `MermaidNode`
         // contexts: after the send keys and ⎋'s cancel, so they win on a diagram.
         KeyBinding::new(
@@ -678,6 +787,38 @@ fn file_pane_bindings() -> Vec<KeyBinding> {
     bindings
 }
 
+/// The Changes panel's keys, as the reference's in its `ChangesPanel` context, and the diff tab's,
+/// as the reference's in its `DiffView` context (#206).
+fn changes_bindings() -> Vec<KeyBinding> {
+    let panel = Some(changes_panel::CHANGES_PANEL_CONTEXT);
+    let diff = Some(diff_tab::DIFF_VIEW_CONTEXT);
+    vec![
+        KeyBinding::new("up", SelectPrevChange, panel),
+        KeyBinding::new("ctrl-p", SelectPrevChange, panel),
+        KeyBinding::new("down", SelectNextChange, panel),
+        KeyBinding::new("ctrl-n", SelectNextChange, panel),
+        KeyBinding::new("home", SelectFirstChange, panel),
+        KeyBinding::new("end", SelectLastChange, panel),
+        KeyBinding::new("left", CollapseSelectedChange, panel),
+        KeyBinding::new("right", ExpandSelectedChange, panel),
+        KeyBinding::new("enter", OpenChange, panel),
+        KeyBinding::new("escape", menu::Cancel, panel),
+        KeyBinding::new("up", zed_actions::editor::MoveUp, diff),
+        KeyBinding::new("down", zed_actions::editor::MoveDown, diff),
+        KeyBinding::new(secondary("cmd-]", "ctrl-]"), NextDiffFile, diff),
+        KeyBinding::new(secondary("cmd-[", "ctrl-["), PreviousDiffFile, diff),
+        KeyBinding::new("tab", ToggleDiffFileFold, diff),
+        KeyBinding::new("shift-tab", ToggleDiffFileFolds, diff),
+        KeyBinding::new(
+            "enter",
+            ToggleDiffFileFold,
+            Some("DiffView && FoldedCursor"),
+        ),
+        KeyBinding::new("shift-enter", ExpandExcerpts, diff),
+        KeyBinding::new("alt-enter", OpenDiffFile, diff),
+    ]
+}
+
 /// The context of the Project panel's keys while no entry is being named.
 const PROJECT_PANEL: &str = "ProjectPanel && !editing";
 
@@ -847,6 +988,7 @@ fn app_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("escape", menu::Cancel, Some("menu")),
     ];
     bindings.extend(project_panel_bindings());
+    bindings.extend(changes_bindings());
     // Last, so they win in the composer while the picker has items.
     bindings.extend(picker_bindings());
     bindings
@@ -892,13 +1034,32 @@ fn user_menu_bindings() -> [KeyBinding; 2] {
     ]
 }
 
-fn composer_selector_bindings() -> [KeyBinding; 2] {
+fn composer_selector_bindings() -> [KeyBinding; 12] {
+    let picker = Some("ModelPicker > Editor");
     [
         KeyBinding::new(
             secondary("cmd-alt-/", "ctrl-alt-/"),
             ToggleModelSelector,
             Some("ThreadView"),
         ),
+        KeyBinding::new("alt-tab", CycleFavoriteModels, Some("ThreadView")),
+        KeyBinding::new(
+            secondary("cmd-alt-'", "ctrl-alt-'"),
+            ToggleThinkingSelector,
+            Some("ThreadView"),
+        ),
+        KeyBinding::new("ctrl-'", CycleThinkingEffort, Some("ThreadView")),
+        KeyBinding::new("tab", ToggleModelPickerPane, picker),
+        KeyBinding::new("shift-tab", ToggleModelPickerPane, picker),
+        KeyBinding::new(
+            secondary("cmd-b", "ctrl-b"),
+            ToggleModelPickerSources,
+            Some("ModelPicker"),
+        ),
+        KeyBinding::new("up", menu::SelectPrevious, picker),
+        KeyBinding::new("down", menu::SelectNext, picker),
+        KeyBinding::new("enter", menu::Confirm, picker),
+        KeyBinding::new("escape", menu::Cancel, picker),
         // ⌥↩ follows the comment or subagent at the caret.
         KeyBinding::new("alt-enter", ViewComment, Some("ThreadView > Editor")),
     ]
@@ -963,7 +1124,12 @@ pub fn open_window(
     let options = window_options(cx);
     let window = cx.open_window(options, |window, cx| {
         theme_settings::setup_ui_font(window, cx);
-        cx.new(|cx| TramaWindow::new(host, account, window, cx))
+        cx.new(|cx| {
+            let mut trama = TramaWindow::new(host, account, window, cx);
+            // The first opening shows the onboarding (#214).
+            trama.show_onboarding_on_first_open(window, cx);
+            trama
+        })
     })?;
     Ok(window)
 }

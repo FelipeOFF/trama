@@ -189,6 +189,7 @@ fn a_slash_lists_the_commands_and_the_skills_and_sends_the_chosen_skill(
             "/compact",
             "/add-project",
             "/change-model",
+            "/set-thinking-level",
             "/reset-fork-introduction",
             "/notes"
         ]
@@ -316,7 +317,7 @@ fn the_arrows_move_the_choice_and_escape_closes_the_picker(cx: &mut gpui::TestAp
 
     cx.simulate_input("/");
     until(cx, |cx| {
-        items(&view, cx).is_some_and(|items| items.len() == 9)
+        items(&view, cx).is_some_and(|items| items.len() == 10)
     });
     cx.simulate_keystrokes("escape");
     assert_eq!(items(&view, cx), None);
@@ -327,10 +328,10 @@ fn the_arrows_move_the_choice_and_escape_closes_the_picker(cx: &mut gpui::TestAp
 
     cx.simulate_input("/");
     until(cx, |cx| {
-        items(&view, cx).is_some_and(|items| items.len() == 9)
+        items(&view, cx).is_some_and(|items| items.len() == 10)
     });
     // From /fork: down to /beta, then up to /alpha.
-    cx.simulate_keystrokes("down down down down down down down down up enter");
+    cx.simulate_keystrokes("down down down down down down down down down up enter");
     assert_eq!(draft(&view, cx), "/alpha /x\n");
 }
 

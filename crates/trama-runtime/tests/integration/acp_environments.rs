@@ -172,7 +172,7 @@ impl Scene {
         }
         let agent = fake.executable().display().to_string();
         let env = Env::with(&server, move |options| {
-            let options = options
+            let options = common::agent::claude_agent_on(options)
                 .with_env(lookup)
                 .with_key_source(KeyFile::new(key_file))
                 .with_remote_binaries(fakes::remote_binaries())

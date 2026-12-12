@@ -82,6 +82,36 @@ pub fn edit(
     ))
 }
 
+/// Applies the credential changes before and after a settings edit under the writer's lock.
+/// Requests can still read the previous or new settings while the credential is absent.
+pub fn edit_with_credentials(
+    path: &Path,
+    mut prepare: impl FnMut(&mut Map<String, Value>) -> Result<(), String>,
+    finish: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let dir = path.parent().ok_or("The settings file has no folder.")?;
+    let lock = lock_directory(dir).map_err(|error| error.to_string())?;
+    for _ in 0..ATTEMPTS {
+        let snapshot = read(&path)?;
+        let mut values = snapshot.values.clone();
+        prepare(&mut values)?;
+        if current_bytes(&snapshot.path).map_err(|error| error.to_string())? != snapshot.bytes {
+            continue;
+        }
+        if values != snapshot.values {
+            write_temporary(dir, &snapshot, &values).map_err(|error| error.to_string())?;
+        }
+        let result = finish();
+        drop(lock);
+        return result;
+    }
+    Err(format!(
+        "The settings file {} kept changing while it was being saved.",
+        path.display()
+    ))
+}
+
 /// Muda o arquivo: `change` recebe as settings lidas e devolve as novas, ou o motivo da recusa,
 /// e o arquivo só é gravado se ainda tem o que foi lido. Se outro processo o gravou no meio, ele
 /// é relido e `change` roda de novo. Devolve as settings gravadas.
@@ -139,14 +169,19 @@ fn write(snapshot: &Snapshot, values: &Map<String, Value>) -> io::Result<bool> {
         .path
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the file has no folder"))?;
-    fs::create_dir_all(dir)?;
-    let lock = File::open(dir)?;
-    flock(&lock, FlockOperation::LockExclusive)?;
+    let _lock = lock_directory(dir)?;
     if current_bytes(&snapshot.path)? != snapshot.bytes {
         return Ok(false);
     }
     write_temporary(dir, snapshot, values)?;
     Ok(true)
+}
+
+fn lock_directory(dir: &Path) -> io::Result<File> {
+    fs::create_dir_all(dir)?;
+    let lock = File::open(dir)?;
+    flock(&lock, FlockOperation::LockExclusive)?;
+    Ok(lock)
 }
 
 /// Os bytes do arquivo como ele está agora; `None` quando ele não existe.

@@ -25,7 +25,8 @@ const ANSWER_TOKENS: u32 = 1024;
 const MAX_COMMANDS: usize = 3;
 
 /// What the person reads when no provider can answer, as the reference.
-const NO_MODEL: &str = "No model is available. Go to the settings to configure an LLM provider.";
+pub const NO_MODEL: &str =
+    "No model is available. Go to the settings to configure an LLM provider.";
 
 const INSTRUCTIONS: &str = include_str!("palette_ask/instructions.md");
 const TRAMA_101: &str = include_str!("palette_ask/trama_101.md");

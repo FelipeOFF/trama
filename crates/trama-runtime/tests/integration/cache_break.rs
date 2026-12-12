@@ -536,6 +536,7 @@ async fn an_old_record_without_a_print_is_not_a_predecessor() {
             attempt: 0,
             purpose: Purpose::Conversation,
             access_provider: "anthropic".to_owned(),
+            metered_api: false,
             model_provider: "anthropic".to_owned(),
             model: "claude-opus-5-5".to_owned(),
             usage: TokenUsage {

@@ -60,6 +60,25 @@ impl OpenRouter {
         self
     }
 
+    /// Routes the requests as the settings ask (#228): only to the providers `only`, when it has
+    /// any, and in the order `sort`, as `throughput`, when it is given. Without either, the
+    /// requests carry no preference and the account's defaults hold.
+    #[must_use]
+    pub fn with_routing(mut self, only: Vec<String>, sort: Option<String>) -> Self {
+        let mut routing = serde_json::Map::new();
+        if !only.is_empty() {
+            routing.insert("only".to_owned(), serde_json::Value::from(only));
+        }
+        if let Some(sort) = sort {
+            routing.insert("sort".to_owned(), serde_json::Value::String(sort));
+        }
+        if !routing.is_empty() {
+            self.chat
+                .set_body_field("provider", serde_json::Value::Object(routing));
+        }
+        self
+    }
+
     /// Troca quanto o provider espera a conexão abrir; o padrão é 10 s.
     #[must_use]
     pub fn with_connect_timeout(mut self, connect_timeout: Duration) -> Self {

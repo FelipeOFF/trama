@@ -101,6 +101,11 @@ fn the_selector_lists_models_and_agents_and_the_next_turn_runs_on_the_chosen_one
 ) {
     let env = Env::new();
     two_models(&env);
+    std::fs::write(
+        env.runtime().instance().settings(),
+        json!({"agents": {"claude-agent": {"enabled": true}}}).to_string(),
+    )
+    .unwrap();
     env.server.reply(answer("Done."));
     let thread = env.answered("Check the build");
     let other = env.without_project();
@@ -110,7 +115,14 @@ fn the_selector_lists_models_and_agents_and_the_next_turn_runs_on_the_chosen_one
         shows(cx, "model-selector-claude-opus-5-5".to_owned())
     });
 
+    let loads = |cx: &VisualTestContext| {
+        view.read_with(cx, |view, cx| view.store().read(cx).catalog_loads())
+    };
+    let before = loads(cx);
     cx.simulate_keystrokes("cmd-alt-/");
+    // Opening reads the catalog, and again after the probe of the local servers: the rows move
+    // when a read arrives, so the click waits for both.
+    until(cx, |cx| loads(cx) >= before + 2);
     click(cx, "model-anthropic/claude-haiku-4-5");
 
     until(cx, |cx| {
@@ -118,11 +130,15 @@ fn the_selector_lists_models_and_agents_and_the_next_turn_runs_on_the_chosen_one
     });
     assert!(!view.read_with(cx, |view, _| view.model_menu_open()));
     click(cx, "model-selector");
-    // The test has no Claude Agent: the selector lists it with why it did not start.
+    assert!(shows(cx, "model-anthropic/claude-opus-5-5".to_owned()));
+    // The Claude Agent is on, and the test has none: its source, under "Other Agents", tells why
+    // it did not start.
+    assert!(shows(cx, "model-group-agents".to_owned()));
+    click(cx, "model-source-claude-agent");
     until(cx, |cx| {
         shows(cx, "model-source-failure-claude-agent".to_owned())
     });
-    assert!(shows(cx, "model-anthropic/claude-opus-5-5".to_owned()));
+    assert!(!shows(cx, "model-anthropic/claude-opus-5-5".to_owned()));
     click(cx, "model-selector");
     open_thread(&window, other, cx);
     let view = open_thread(&window, thread, cx);
@@ -337,7 +353,7 @@ fn typing_in_the_selector_filters_the_models_and_enter_chooses_the_first(
     });
     assert!(shows(cx, "model-anthropic/claude-haiku-4-5".to_owned()));
     assert!(shows(cx, "model-source-anthropic".to_owned()));
-    // A source without a match has no header.
+    // The Claude Agent is off: it is not a source.
     assert!(!shows(cx, "model-source-claude-agent".to_owned()));
 
     cx.simulate_keystrokes("enter");
@@ -356,7 +372,7 @@ fn typing_in_the_selector_filters_the_models_and_enter_chooses_the_first(
     });
     cx.simulate_input("nothing like it");
     until(cx, |cx| shows(cx, "model-no-matches".to_owned()));
-    assert!(!shows(cx, "model-source-anthropic".to_owned()));
+    assert!(!shows(cx, "model-section-models".to_owned()));
 }
 
 /// A call of the model to the tool.
@@ -528,4 +544,55 @@ fn soft_and_automatic_compaction_are_modes_of_the_open_thread(cx: &mut gpui::Tes
         !shows(cx, "bottom-bar-soft-compaction-check".to_owned())
     });
     assert_eq!(usage(&view, cx), Some((false, false)));
+}
+
+#[gpui::test]
+fn a_source_that_failed_tells_why_and_retry_checks_the_agent_again(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    let directory = env.project().join(".trama");
+    std::fs::create_dir(&directory).unwrap();
+    std::fs::write(
+        directory.join("settings.json"),
+        json!({"agents": {"claude-agent": {"enabled": true}}}).to_string(),
+    )
+    .unwrap();
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Check the build");
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, thread, cx);
+    until(cx, |cx| {
+        shows(cx, "model-selector-claude-opus-5-5".to_owned())
+    });
+    let claude = |env: &Env| {
+        env.runtime()
+            .agent_states()
+            .unwrap()
+            .into_iter()
+            .find(|agent| agent.id == "claude-agent")
+            .unwrap()
+    };
+    assert_eq!(claude(&env).login, trama_runtime::LoginState::Unchecked);
+
+    click(cx, "model-selector");
+    click(cx, "model-source-claude-agent");
+    until(cx, |cx| {
+        shows(cx, "model-source-failure-claude-agent".to_owned())
+    });
+    let loads = |cx: &VisualTestContext| {
+        view.read_with(cx, |view, cx| view.store().read(cx).catalog_loads())
+    };
+    let before = loads(cx);
+    let retry = bounds(cx, "model-source-retry-claude-agent".to_owned()).center();
+    cx.simulate_click(retry, Modifiers::none());
+    cx.simulate_click(retry, Modifiers::none());
+    // The agent of this test fails at once, so the retry may end before the next frame: the
+    // "retrying" state is not waited for here, only its outcome below.
+
+    // Only "Retry" checks the agent: the test runs no detection.
+    until(cx, |_| {
+        matches!(claude(&env).login, trama_runtime::LoginState::Failed { .. })
+    });
+    until(cx, |cx| {
+        loads(cx) > before && shows(cx, "model-source-retry-claude-agent".to_owned())
+    });
 }

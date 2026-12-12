@@ -99,11 +99,19 @@ pub struct Service {
 impl Service {
     /// O serviço em `base_url`, sem headers extras, com o timeout de conexão e o retry padrão.
     pub(crate) fn new(base_url: impl Into<String>, credential: RequestCredential) -> Self {
+        Self::with_client(base_url, credential, client(CONNECT_TIMEOUT))
+    }
+
+    pub(crate) fn with_client(
+        base_url: impl Into<String>,
+        credential: RequestCredential,
+        client: Client,
+    ) -> Self {
         Self {
             credential,
             base_url: base_url.into(),
             headers: Headers::default(),
-            client: client(CONNECT_TIMEOUT),
+            client,
             retry: RetryPolicy::default(),
         }
     }

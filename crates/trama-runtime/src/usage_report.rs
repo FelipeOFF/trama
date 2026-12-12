@@ -272,7 +272,7 @@ fn priced(settings: &Settings, row: &DailyUsage) -> RowCost {
 /// (J22, J41, J45); sem nenhuma delas, calculado.
 fn qualities(row: &DailyUsage, rewrites_history: bool) -> BTreeSet<CostQuality> {
     let mut qualities = BTreeSet::new();
-    if providers::is_subscription(&row.access_provider) {
+    if !row.metered_api && providers::is_subscription(&row.access_provider) {
         qualities.extend([CostQuality::ApiEquivalent, CostQuality::Estimate]);
     }
     // A marca vem do registro: um agente declarado só no workspace, ou já fora das settings,

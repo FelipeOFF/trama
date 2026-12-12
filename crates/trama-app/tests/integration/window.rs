@@ -37,3 +37,31 @@ fn the_app_opens_its_main_window_on_the_instance(cx: &TestAppContext) {
     let theme = cx.update(|cx| cx.theme().name.clone());
     assert_eq!(theme.as_ref(), trama_app::style::THEME_NAME);
 }
+
+#[gpui::test]
+fn without_a_project_the_empty_center_offers_open_git_project(cx: &mut TestAppContext) {
+    let env = crate::common::Env::new();
+    let (window, cx) = env.open(cx);
+
+    crate::common::until(cx, |cx| {
+        crate::common::shows(cx, "empty-state-open-git-project".to_owned())
+    });
+    let at = crate::common::bounds(cx, "empty-state-open-git-project".to_owned()).center();
+    cx.simulate_click(at, gpui::Modifiers::none());
+    crate::common::until(cx, |cx| cx.did_prompt_for_paths());
+    let project = env.project();
+    cx.simulate_path_prompt_response(move |options| {
+        assert!(options.directories && !options.files);
+        Some(vec![project])
+    });
+
+    crate::common::until(cx, |cx| {
+        window.read_with(cx, |window, cx| {
+            !window.sidebar().read(cx).data().projects.is_empty()
+        })
+    });
+    crate::common::until(cx, |cx| {
+        !crate::common::shows(cx, "empty-state-open-git-project".to_owned())
+    });
+    assert!(crate::common::shows(cx, "empty-state-logo".to_owned()));
+}

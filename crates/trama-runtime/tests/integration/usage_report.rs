@@ -27,6 +27,7 @@ fn request(access: &str, model: &str, tier: PricingTier, input: u64, output: u64
         attempt: 0,
         purpose: Purpose::Conversation,
         access_provider: access.to_owned(),
+        metered_api: false,
         model_provider: "anthropic".to_owned(),
         model: model.to_owned(),
         usage: TokenUsage {

@@ -35,6 +35,7 @@ fn request(thread: &Thread, turn: &Turn, attempt: u32, usage: TokenUsage) -> Req
         attempt,
         purpose: Purpose::Conversation,
         access_provider: "opencode".to_owned(),
+        metered_api: false,
         model_provider: "anthropic".to_owned(),
         model: "claude-sonnet-5".to_owned(),
         usage,
@@ -49,6 +50,7 @@ fn day(local_day: &str, purpose: Purpose, requests: u64, usage: TokenUsage) -> D
     DailyUsage {
         local_day: local_day.to_owned(),
         access_provider: "opencode".to_owned(),
+        metered_api: false,
         model_provider: "anthropic".to_owned(),
         model: "claude-sonnet-5".to_owned(),
         purpose,

@@ -433,6 +433,43 @@ impl Terminals {
         self.events.send(InstanceEvent::TerminalsChanged { thread });
     }
 
+    /// Starts an agent's terminal login (L194) on a pty of its own, under a thread id that only
+    /// names its terminal, with the whole environment of the login and the terminal's `TERM`.
+    pub(crate) fn open_sign_in(
+        self: &Arc<Self>,
+        login: trama_acp::LoginCommand,
+        dir: PathBuf,
+        size: TerminalSize,
+    ) -> io::Result<(TerminalInfo, watch::Receiver<()>)> {
+        let trama_acp::LoginCommand {
+            program,
+            args,
+            env: variables,
+            ..
+        } = login;
+        let mut variables: Vec<(OsString, OsString)> = variables
+            .into_iter()
+            .filter(|(name, _)| name != "TERM" && name != "COLORTERM")
+            .collect();
+        variables.push(("TERM".into(), "xterm-256color".into()));
+        variables.push(("COLORTERM".into(), "truecolor".into()));
+        let command = PtyCommand {
+            program,
+            args,
+            dir,
+            env: variables,
+            size,
+        };
+        let terminal = self.open(ThreadId::new(), command, None)?;
+        let closed = self
+            .state()
+            .entries
+            .get(&terminal.id)
+            .map(|entry| entry.closed.clone())
+            .ok_or_else(|| io::Error::other("the login terminal was closed"))?;
+        Ok((terminal, closed))
+    }
+
     /// Starts the command for the thread and follows it; an agent's command starts in the
     /// background.
     fn open(

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use common::{env, model, text};
 use trama_core::{Effort, LeaseOwnerId, Role, StopReason, TurnId, TurnState};
-use trama_db::{Db, DbError, SendNowRequest, TurnReply};
+use trama_db::{Db, DbError, ModelChoice, SendNowRequest, TurnReply};
 
 const TTL: Duration = Duration::from_secs(30);
 
@@ -349,4 +349,48 @@ fn archiving_while_cancelling_preserves_the_requested_prompt_in_the_queue_once()
             .collect::<Vec<_>>(),
         [text("agora")]
     );
+}
+
+#[test]
+fn only_recording_a_new_send_now_with_a_model_leaves_the_default() {
+    let mut env = env();
+    let (thread, turn) = env.streaming();
+    env.db
+        .claim_turn(turn.id, LeaseOwnerId::new(), TTL)
+        .unwrap();
+    env.db.set_model_follows_default(thread.id, true).unwrap();
+
+    let first = request("primeiro");
+    let second = request("segundo");
+    let choice = ModelChoice::asked(model());
+    let mut other = Db::open(&env.db_path(), Arc::clone(&env.clock)).unwrap();
+    for pending in [&first, &second] {
+        let version = env.version(&thread);
+        assert!(
+            other
+                .request_send_now_with_drafts(
+                    thread.id,
+                    pending,
+                    version,
+                    None,
+                    (None, Some(&choice))
+                )
+                .unwrap()
+                .is_none()
+        );
+        if pending.turn == first.turn {
+            assert!(!env.db.model_follows_default(thread.id).unwrap());
+            env.db.set_model_follows_default(thread.id, true).unwrap();
+        }
+    }
+    assert!(env.db.model_follows_default(thread.id).unwrap());
+
+    let version = env.version(&thread);
+    assert!(
+        other
+            .request_send_now_with_drafts(thread.id, &first, version, None, (None, Some(&choice)))
+            .unwrap()
+            .is_none()
+    );
+    assert!(env.db.model_follows_default(thread.id).unwrap());
 }

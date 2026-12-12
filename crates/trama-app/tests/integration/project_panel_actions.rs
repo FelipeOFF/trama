@@ -24,7 +24,7 @@ use trama_app::{
     UnfoldDirectory,
 };
 
-use crate::common::{Env, answer, bounds, loaded, open_thread, shows, until};
+use crate::common::{Env, PATIENCE, answer, bounds, loaded, open_thread, shows, until};
 use crate::file_pane::{
     active, active_path, choose, click, open_in_tree, open_tree, pane, tab_message, tabs, write,
 };
@@ -92,6 +92,7 @@ fn opening_a_thread_puts_the_trama_folder_in_the_exclude_file_when_the_setting_a
 }
 
 /// Selects the entry, opening the folders above it, with the focus in the tree.
+#[track_caller]
 fn select(window: &Entity<TramaWindow>, cx: &mut VisualTestContext, path: &str) {
     let panel = panel(window, cx);
     cx.update(|window, cx| {
@@ -104,11 +105,10 @@ fn select(window: &Entity<TramaWindow>, cx: &mut VisualTestContext, path: &str) 
     cx.run_until_parked();
     until(cx, |cx| {
         cx.executor().advance_clock(REFRESH_INTERVAL);
-        panel.read_with(cx, |panel, _| panel.selected() == Some(Path::new(path)))
-            && (path.is_empty()
-                || labels(window, cx)
-                    .iter()
-                    .any(|label| path.ends_with(label.as_str())))
+        panel.read_with(cx, |panel, _| {
+            panel.selected() == Some(Path::new(path))
+                && panel.rows().iter().any(|row| row.path == Path::new(path))
+        })
     });
 }
 
@@ -727,12 +727,43 @@ fn creating_renaming_and_deleting_reach_the_agent_as_external_edits(cx: &mut Tes
     press(cx, "f2");
     cx.simulate_keystrokes("cmd-a backspace");
     cx.simulate_input("renamed.txt");
+    let root = env.project();
+    let held = trama_tools::reserve(&root, &root, &trama_tools::CancellationToken::new()).unwrap();
     press(cx, "enter");
-    until(cx, |_| env.project().join("renamed.txt").exists());
+    drop(held);
+    // Let the disk change finish while the panel's completion callback is still queued.
+    let started = std::time::Instant::now();
+    while !root.join("renamed.txt").exists() {
+        assert!(
+            started.elapsed() < PATIENCE,
+            "the rename did not reach the disk"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(editing(&window, cx).is_some());
+    let tree = panel(&window, cx);
+    until(cx, |cx| {
+        cx.executor().advance_clock(REFRESH_INTERVAL);
+        tree.read_with(cx, |panel, _| {
+            panel.selected() == Some(Path::new("renamed.txt"))
+                && panel
+                    .rows()
+                    .iter()
+                    .any(|row| row.path == Path::new("renamed.txt"))
+        })
+    });
     select(&window, cx, "gone.txt");
     press(cx, "delete");
     cx.simulate_prompt_answer("Delete");
-    until(cx, |_| !env.project().join("gone.txt").exists());
+    until(cx, |cx| {
+        cx.executor().advance_clock(REFRESH_INTERVAL);
+        tree.read_with(cx, |panel, _| {
+            panel
+                .rows()
+                .iter()
+                .all(|row| row.path != Path::new("gone.txt"))
+        })
+    });
     select(&window, cx, "renamed.txt");
     cx.dispatch_action(NewFile);
     cx.run_until_parked();

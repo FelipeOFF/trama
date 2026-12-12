@@ -127,6 +127,7 @@
 mod acp_turn;
 mod agent_overlay;
 mod agent_requests;
+mod agent_sign_in;
 mod agent_terminals;
 mod agent_title;
 mod agents;
@@ -171,8 +172,11 @@ mod instruction_hooks;
 mod instructions;
 pub mod ipc;
 mod isolation;
+mod known_agents;
 mod land;
 mod lease;
+mod local_servers;
+mod login_shell;
 mod machine;
 mod machine_sampler;
 mod mcp;
@@ -192,6 +196,7 @@ mod plugins;
 mod pricing;
 mod projection;
 mod prompt_submit;
+mod provider_keys;
 mod provider_turn;
 mod providers;
 mod recorder;
@@ -218,8 +223,12 @@ mod subagent_queue;
 mod subagents;
 mod system_prompt;
 mod terminals;
-mod thread_changes;
+mod thread_diff;
 mod trama_exclude;
+pub use thread_diff::{
+    DiffBase, DiffError, FileDiff, FileStatus, LineCounts, LineOp, NoDefaultBranch, ProjectDiff,
+    Side, ThreadDiff, file_diff,
+};
 pub use trama_exclude::IGNORE_TRAMA_DIR_SETTING;
 mod thread_settings;
 mod thread_tags;
@@ -246,10 +255,15 @@ mod round_tests;
 pub(crate) use trama_tools::regular_file;
 
 pub use agent_requests::{ElicitationPrompt, PermissionPrompt};
+pub use agent_sign_in::AgentSignIn;
 pub use agent_terminals::{MAX_RUNNING as MAX_BACKGROUND_TERMINALS, terminal_update};
 pub use agents::SECTION as AGENTS_SETTING;
 pub use assets::IMAGE_UNREADABLE;
 pub use attached_projects::AttachableProject;
+pub use auxiliary::{
+    GLOBAL as FAST_MODEL_GLOBAL, PARENT_MODEL as FAST_MODEL_PARENT,
+    UNAVAILABLE as FAST_MODEL_UNAVAILABLE, fast_model,
+};
 pub use claude_agent::PROVIDER as CLAUDE_AGENT;
 pub use compaction::{
     AUTOMATIC_SETTING as AUTOMATIC_COMPACTION_SETTING, CompactNowRefusal, ContextBreakdown,
@@ -273,7 +287,10 @@ pub use isolation::{
     PERMISSIONS_ALLOW_SETTING, PieceLabel, PieceLeft, PieceMerge, PieceOutcome, Pruned,
     STARTING_BRANCH_SETTING, Unmerged, UnmergedSeal,
 };
+pub use known_agents::{AdapterState, AgentState, KNOWN_AGENTS, KnownAgent, LoginState};
 pub use land::{BUILTIN_LAND_SKILL, CREATE_MERGE_SKILL_PROMPT, LandFork, MergeSkill};
+pub use local_servers::{LocalServerState, LocalServerStatus};
+pub use login_shell::{DEFAULT_LOGIN_SHELL_TIMEOUT, login_shell_timeout};
 pub use machine_sampler::{
     FileSampler, MACHINE_SAMPLE_FILE_VAR, MachineSample, MachineSampler, SystemSampler,
 };
@@ -285,13 +302,22 @@ pub use model::{
     ChosenModel, DEFAULT_MODEL, DEFAULT_PROVIDER, MODEL_SETTING, ModelSource, ModelSpec,
     ModelSpecError,
 };
-pub use model_catalog::{AGENT_CONFIGURED_MODEL, CatalogModel, CatalogSource, ModelCatalog};
+pub use model_catalog::{
+    AGENT_CONFIGURED_MODEL, CatalogModel, CatalogSource, ModelCatalog, ModelEfforts,
+    ThreadDefaultModel,
+};
 pub use open_requests::{OpenRequest, PersonRequest, RequestKey};
 pub use options::Options;
+pub use palette_ask::NO_MODEL as NO_MODEL_AVAILABLE;
 pub use palette_ask::{PaletteAnswer, PaletteCommand};
 pub use plugins::ENABLED_PLUGINS_SETTING;
 pub use pricing::{ModelPrice, PriceOrigin};
+pub use provider_keys::ProviderKey;
 pub use provider_turn::AUTO_RESUME_SETTING;
+pub use providers::{
+    is_builtin as is_builtin_provider, preset_from_setting, preset_provider_id, preset_setting,
+    source_name,
+};
 pub use references::{References, exact_file_mention};
 pub use runtime::{Runtime, WorkspaceOpened};
 pub use settings::{
@@ -333,9 +359,10 @@ pub use tools::{MAX_TERMINAL_TIMEOUT_SETTING, SANDBOX_SETTING};
 pub use trama_acp::{
     ElicitationAnswer, ElicitationMode, ElicitationRequest, PermissionAnswer, PermissionKind,
     PermissionOption, PermissionRequest, PermissionSubject, ReplyError, RequestId,
-    elicitation_form, login_shell_environment, user_shell,
+    elicitation_form, login_shell_environment, login_shell_environment_within, user_shell,
 };
 pub use trama_core::{CompactionMethod, ThreadMetadata};
+pub use trama_db::AgentOptionValue;
 pub use trama_db::NotificationId;
 pub use trama_db::ThreadOrder;
 pub use trama_db::{
@@ -350,6 +377,7 @@ pub use trama_extensions::{
     PluginOption, PluginProblem, Plugins, SourcedHook,
 };
 pub use trama_fuzzy::{Match as FileMatch, PathIndex};
+pub use trama_llm::custom::Preset as CustomPreset;
 pub use trama_llm::pricing::Rates as PriceRates;
 pub use trama_llm::{CancellationToken, Effort};
 pub use turn::{Prompt, Sent, TurnCancellation, TurnEvent, TurnHandle, TurnOutcome};

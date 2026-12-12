@@ -1,9 +1,13 @@
 //! O Grok por assinatura: o login com código de dispositivo (device flow OAuth, RFC 8628) e o
 //! provider no proxy do Grok pela Responses (F17, F18).
+//!
+//! Without a login on the subscription, the same source answers with the xAI API key
+//! (`XAI_API_KEY`, F19) on the xAI public API, billed by use (L181). The login wins over the key.
 
 pub(crate) mod models;
 
 use std::fmt;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,7 +16,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use trama_core::FailureCategory;
 
-use crate::credentials::{Credentials, ProviderId};
+use crate::credentials::{Credential, CredentialError, Credentials, ProviderId, Resolved};
 use crate::login::device::{DeviceAuthorization, Issuer, Step};
 use crate::login::session::Subscription;
 use crate::login::{
@@ -31,11 +35,15 @@ pub const DEFAULT_CLIENT_ID: &str = "b1a00492-073a-47ea-816f-4c329264a828";
 /// O proxy do Grok, onde os turnos vão pela Responses.
 pub const DEFAULT_BASE_URL: &str = "https://cli-chat-proxy.grok.com/v1";
 
+/// The xAI public API, where the turns go by Responses with the xAI key (L181).
+pub const DEFAULT_API_URL: &str = "https://api.x.ai/v1";
+
 /// Quanto a listagem de modelos espera a resposta, como na referência.
 const LISTING_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// O que o login pede à conta.
 const SCOPE: &str = "openid profile email offline_access grok-cli:access api:access";
+const TOKEN_PATH: &str = "/oauth2/token";
 
 const PROVIDER: ProviderId = ProviderId::Grok;
 
@@ -151,7 +159,7 @@ impl GrokLogin {
         let deadline = Instant::now() + code.expires_in;
         show_code(&code);
 
-        let token_url = format!("{}/oauth2/token", self.issuer);
+        let token_url = format!("{}{TOKEN_PATH}", self.issuer);
         let tokens = match issuer
             .poll(&token_url, &authorization, self.polling, deadline, &cancel)
             .await?
@@ -159,7 +167,7 @@ impl GrokLogin {
             Step::Done(tokens) => tokens,
             Step::Refused(refused) => return Ok(refused),
         };
-        let kept = login::kept(PROVIDER, &tokens, None, None)?;
+        let kept = login::kept(PROVIDER, &tokens, None, None)?.with_issuer(self.issuer.as_str());
         login::keep(&self.credentials, PROVIDER, kept).await?;
         Ok(SignIn::SignedIn { account_id: None })
     }
@@ -173,29 +181,43 @@ impl GrokLogin {
     /// emissor, com este client id. Os providers do mesmo login renovam um de cada vez: o segundo
     /// usa o token que o primeiro renovou.
     pub fn provider(&self) -> Grok {
-        Grok::new(self.subscription.clone())
+        Grok::new(self.subscription.clone(), Arc::clone(&self.credentials))
     }
 }
 
 /// O Grok por assinatura: a Responses no proxy do Grok, só por SSE.
 ///
 /// Cada request leva o access token do login, renovado no emissor quando faltam menos de 300 s
-/// para ele expirar, e os headers do proxy com a identidade do Trama (F20).
+/// para ele expirar, e os headers do proxy com a identidade do Trama (F20). Without a login, with
+/// the xAI key, each request goes to the xAI public API instead (L181).
 #[derive(Clone)]
 pub struct Grok {
     responses: OpenAi,
+    /// The xAI public API, with the key of [`ProviderId::XAi`].
+    api: OpenAi,
+    credentials: Arc<Credentials>,
 }
 
 impl fmt::Debug for Grok {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Grok")
             .field("responses", &self.responses)
-            .finish()
+            .field("api", &self.api)
+            .finish_non_exhaustive()
     }
 }
 
+/// How a request of the Grok source is answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Access {
+    /// With the login on the subscription, on the Grok proxy.
+    Subscription,
+    /// With the xAI key, on the xAI public API.
+    ApiKey,
+}
+
 impl Grok {
-    fn new(subscription: Arc<Subscription>) -> Self {
+    fn new(subscription: Arc<Subscription>, credentials: Arc<Credentials>) -> Self {
         let mut responses = OpenAi::compatible(
             DEFAULT_BASE_URL.to_owned(),
             RequestCredential::Subscription(subscription),
@@ -211,7 +233,15 @@ impl Grok {
         ] {
             responses.add_static_header(name, value);
         }
-        Self { responses }
+        let api = OpenAi::compatible(
+            DEFAULT_API_URL.to_owned(),
+            RequestCredential::Credentials(Arc::clone(&credentials), ProviderId::XAi),
+        );
+        Self {
+            responses,
+            api,
+            credentials,
+        }
     }
 
     /// Troca o endereço do proxy (`…/v1`), para o servidor local dos testes.
@@ -221,10 +251,18 @@ impl Grok {
         self
     }
 
+    /// Changes the address of the xAI public API (`…/v1`) the key goes to.
+    #[must_use]
+    pub fn with_api_url(mut self, api_url: impl Into<String>) -> Self {
+        self.api = self.api.with_base_url(api_url);
+        self
+    }
+
     /// Troca quanto o provider espera a conexão abrir; o padrão é 10 s.
     #[must_use]
     pub fn with_connect_timeout(mut self, connect_timeout: Duration) -> Self {
         self.responses = self.responses.with_connect_timeout(connect_timeout);
+        self.api = self.api.with_connect_timeout(connect_timeout);
         self
     }
 
@@ -232,30 +270,62 @@ impl Grok {
     #[must_use]
     pub fn with_retry(mut self, retry: RetryPolicy) -> Self {
         self.responses = self.responses.with_retry(retry);
+        self.api = self.api.with_retry(retry);
         self
     }
-}
 
-impl Grok {
-    /// Os modelos da listagem do proxy que o Trama usa (F24). Sem nenhum, a conta não tem acesso
-    /// a um modelo do Trama, e a listagem falha.
-    async fn list_models(&self) -> Result<Vec<Model>, Failure> {
-        let listing = tokio::time::timeout(
-            LISTING_TIMEOUT,
-            self.responses.get::<models::Listing>("/models", "Grok"),
-        )
+    /// The subscription when there is a login, else the xAI key when there is one, else the
+    /// subscription, which asks for the login. The credentials are read outside the runtime: the
+    /// keychain may wait for the person.
+    async fn access(&self) -> Result<Access, Failure> {
+        let credentials = Arc::clone(&self.credentials);
+        tokio::task::spawn_blocking(move || {
+            if matches!(credentials.get(&PROVIDER)?, Some(Credential::OAuth(_))) {
+                return Ok(Access::Subscription);
+            }
+            Ok(match credentials.resolve(&ProviderId::XAi)? {
+                Some(Resolved {
+                    credential: Credential::ApiKey { .. },
+                    ..
+                }) => Access::ApiKey,
+                _ => Access::Subscription,
+            })
+        })
         .await
         .map_err(|_| {
             Failure::new(
-                FailureCategory::Timeout,
+                FailureCategory::Internal,
                 None,
-                format!(
-                    "a listagem de modelos do Grok não respondeu em {} s",
-                    LISTING_TIMEOUT.as_secs()
-                ),
+                "a leitura do login do Grok parou",
             )
-        })??;
-        let models = listing.models();
+        })?
+        .map_err(|error: CredentialError| {
+            Failure::new(
+                FailureCategory::Authentication,
+                None,
+                format!("não foi possível ler as credenciais do Grok: {error}"),
+            )
+        })
+    }
+
+    /// Os modelos da listagem do proxy que o Trama usa (F24). Sem nenhum, a conta não tem acesso
+    /// a um modelo do Trama, e a listagem falha.
+    async fn list_models(&self) -> Result<Vec<Model>, Failure> {
+        let models = listed(async {
+            match self.access().await? {
+                Access::Subscription => self
+                    .responses
+                    .get::<models::Listing>("/models", "Grok")
+                    .await
+                    .map(|listing| listing.models()),
+                Access::ApiKey => self
+                    .api
+                    .get::<models::ApiListing>("/models", "xAI")
+                    .await
+                    .map(|listing| listing.models()),
+            }
+        })
+        .await?;
         if models.is_empty() {
             return Err(Failure::new(
                 FailureCategory::PermissionDenied,
@@ -267,6 +337,22 @@ impl Grok {
     }
 }
 
+/// The listing within the time the reference waits for it.
+async fn listed<T>(listing: impl Future<Output = Result<T, Failure>>) -> Result<T, Failure> {
+    tokio::time::timeout(LISTING_TIMEOUT, listing)
+        .await
+        .map_err(|_| {
+            Failure::new(
+                FailureCategory::Timeout,
+                None,
+                format!(
+                    "a listagem de modelos do Grok não respondeu em {} s",
+                    LISTING_TIMEOUT.as_secs()
+                ),
+            )
+        })?
+}
+
 impl Provider for Grok {
     /// Os modelos da listagem do proxy, como na referência: só os que ela aceita, com a janela
     /// de contexto e os níveis de esforço da listagem.
@@ -275,7 +361,14 @@ impl Provider for Grok {
     }
 
     fn stream(&self, request: Request, cancel: CancellationToken) -> EventStream {
-        self.responses.stream(request, cancel)
+        let grok = self.clone();
+        crate::stream::forward_billed(cancel.clone(), async move {
+            let (provider, metered) = match grok.access().await? {
+                Access::Subscription => (grok.responses, false),
+                Access::ApiKey => (grok.api, true),
+            };
+            Ok((provider.stream(request, cancel), metered))
+        })
     }
 }
 
@@ -288,7 +381,8 @@ fn subscription(
     Arc::new(Subscription::new(
         PROVIDER,
         credentials.clone(),
-        format!("{issuer}/oauth2/token"),
+        issuer.to_owned(),
+        TOKEN_PATH,
         client_id.to_owned(),
         identity(),
     ))

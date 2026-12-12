@@ -4,7 +4,7 @@
 //! deixa uma linha em `schema_migrations`. Cada migration roda na sua própria transação
 //! `BEGIN IMMEDIATE`, que confere a versão de novo antes de aplicar.
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use trama_core::Clock;
 
 use crate::DbError;
@@ -351,6 +351,41 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "turn_version_moments",
         sql: include_str!("../migrations/0066_turn_version_moments.sql"),
     },
+    Migration {
+        version: 67,
+        name: "settings_migrations",
+        sql: include_str!("../migrations/0067_settings_migrations.sql"),
+    },
+    Migration {
+        version: 68,
+        name: "unlock_delta_known_agents",
+        sql: include_str!("../migrations/0068_unlock_delta_known_agents.sql"),
+    },
+    Migration {
+        version: 69,
+        name: "known_agent_grok_build",
+        sql: include_str!("../migrations/0069_known_agent_grok_build.sql"),
+    },
+    Migration {
+        version: 70,
+        name: "metered_api_usage",
+        sql: include_str!("../migrations/0070_metered_api_usage.sql"),
+    },
+    Migration {
+        version: 71,
+        name: "thread_agent_options",
+        sql: include_str!("../migrations/0071_thread_agent_options.sql"),
+    },
+    Migration {
+        version: 72,
+        name: "thread_model_defaults",
+        sql: include_str!("../migrations/0072_thread_model_defaults.sql"),
+    },
+    Migration {
+        version: 73,
+        name: "thread_model_default_effort",
+        sql: include_str!("../migrations/0073_thread_model_default_effort.sql"),
+    },
 ];
 
 /// A versão de schema mais nova que este binário conhece.
@@ -393,7 +428,7 @@ fn apply_one(
         });
     }
     if current >= migration.version {
-        return Ok(());
+        return reopen_model_efforts(tx, current, migration);
     }
     if migration.version != 66 || !has_turn_version_moments(&tx)? {
         tx.execute_batch(migration.sql)?;
@@ -410,6 +445,19 @@ fn apply_one(
     )?;
     tx.pragma_update(None, "user_version", migration.version)?;
     tx.commit()?;
+    Ok(())
+}
+
+// Builds de desenvolvimento da 0073 guardavam um nível para Default, sem id de modelo.
+fn reopen_model_efforts(
+    tx: Transaction<'_>,
+    current: u32,
+    migration: &Migration,
+) -> Result<(), DbError> {
+    if current == 73 && migration.version == 73 {
+        tx.execute_batch(migration.sql)?;
+        tx.commit()?;
+    }
     Ok(())
 }
 

@@ -6,8 +6,11 @@
 // Assertions and fixture setup fail the test right away.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::sync::Arc;
+
 use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext};
 use serde_json::json;
+use tokio::sync::Notify;
 use trama_app::thread_store::{
     SUBAGENT_CANT_CONTINUE, SUBAGENT_CANT_FORK, SUBAGENT_CANT_REVERT, SUBAGENT_NOT_RUNNING,
 };
@@ -22,7 +25,7 @@ use trama_db::Db;
 use trama_runtime::ModelSpec;
 
 use crate::common::agent::{FakeAgent, turn_steps};
-use crate::common::{Env, answer, bounds, document, open_thread, shows, until};
+use crate::common::{Env, Piece, answer, anthropic, bounds, document, open_thread, shows, until};
 
 /// What the parent asked the subagent that finished.
 const DELEGATED: &str = "Read both ranker reports and build one consolidated plan.";
@@ -447,9 +450,29 @@ fn the_bottom_bar_lists_the_subagents_of_the_thread(cx: &mut TestAppContext) {
 
     open_thread(&window, other, cx);
     assert!(!shows(cx, "bottom-bar-subagents-button".to_owned()));
-    open_thread(&window, family.parent, cx);
-    until(cx, |cx| shows(cx, "bottom-bar-subagents-button".to_owned()));
-    click(cx, "bottom-bar-subagents-button".to_owned());
+    until(cx, |cx| {
+        shows(cx, "model-selector-claude-opus-5-5".to_owned())
+    });
+    let catalog = anthropic::listing(vec![anthropic::listed("claude-opus-5-5", 32_000)]);
+    let release = Arc::new(Notify::new());
+    let mut delayed = catalog.clone();
+    delayed.body.insert(0, Piece::Wait(Arc::clone(&release)));
+    env.server.always("GET", "/v1/models", delayed);
+    let view = open_thread(&window, family.parent, cx);
+    let button = "bottom-bar-subagents-button";
+    until(cx, |cx| {
+        shows(cx, button.to_owned()) && shows(cx, "model-selector-default".to_owned())
+    });
+    // The default model's chip moves the button when the catalog arrives.
+    env.server.always("GET", "/v1/models", catalog);
+    release.notify_waiters();
+    release.notify_one();
+    until(cx, |cx| {
+        view.read_with(cx, |view, cx| {
+            view.store().read(cx).model_efforts().is_some()
+        }) && shows(cx, "model-selector-claude-opus-5-5".to_owned())
+    });
+    click(cx, button.to_owned());
     until(cx, |cx| shows(cx, "bottom-bar-subagents-list".to_owned()));
     for session in ["queued-1", "stopped-1", "done-1"] {
         assert!(shows(cx, format!("bottom-bar-subagent-{session}")));

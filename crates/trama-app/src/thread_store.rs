@@ -18,15 +18,16 @@ use std::sync::Arc;
 use gpui::{AppContext as _, Context, Entity, Task};
 use serde_json::{Map, Value};
 use tokio::sync::{broadcast::error::RecvError, mpsc};
+use trama_core::external::{ConfigOption, ConfigValue};
 use trama_core::{
     Attachment, CommentGroup, CommentThread, Comments, ContentBlock, Highlight, HighlightId,
     ImageBlock, MessageId, QueuedMessage, Role, ThreadId, Timestamp, TurnId, TurnState, external,
 };
 use trama_runtime::ipc::{AnswerReceipt, Watch};
 use trama_runtime::{
-    ContextUsage, DbError, ElicitationAnswer, ElicitationMode, InstanceEvent, ModelCatalog,
-    ModelSpec, NewHighlight, OpenRequest, PermissionAnswer, PersonRequest, Prompt, RuntimeError,
-    Sent, TurnCancellation, TurnEvent, TurnHandle, TurnRecord,
+    AgentOptionValue, ContextUsage, DbError, ElicitationAnswer, ElicitationMode, InstanceEvent,
+    ModelCatalog, ModelEfforts, ModelSpec, NewHighlight, OpenRequest, PermissionAnswer,
+    PersonRequest, Prompt, RuntimeError, Sent, TurnCancellation, TurnEvent, TurnHandle, TurnRecord,
 };
 
 use crate::attention::web_page;
@@ -41,6 +42,8 @@ use crate::transcript::{
 
 #[path = "thread_store_comment_draft.rs"]
 mod comment_draft;
+#[path = "thread_store_default_model.rs"]
+mod default_model;
 #[path = "thread_store_land.rs"]
 mod land;
 pub use land::MergeSkills;
@@ -326,6 +329,23 @@ struct Catalog {
     read: Option<ModelCatalog>,
     loads: u64,
     loading: Option<Task<()>>,
+    retry: Option<String>,
+    dirty: bool,
+}
+
+/// The config options of the external agent of the next turn (#183), and the agent they are of.
+#[derive(Default)]
+struct AgentOptions {
+    read: Option<(String, Vec<ConfigOption>)>,
+    loading: Option<Task<()>>,
+    pending_choice: Option<tokio::sync::watch::Receiver<()>>,
+}
+
+/// The levels of thinking effort of the model of the next turn (#183), and the model they are of.
+#[derive(Default)]
+struct Efforts {
+    read: Option<((String, String), ModelEfforts)>,
+    loading: Option<Task<()>>,
 }
 
 struct ContextRead {
@@ -420,6 +440,9 @@ pub struct ThreadStore {
     /// Where the empty thread's first turn works, as the person chose in "Work In" (#160).
     checkout_choice: Option<trama_runtime::CheckoutMode>,
     catalog: Catalog,
+    efforts: Efforts,
+    agent_options: AgentOptions,
+    default_model: default_model::DefaultModel,
     /// The use of the context window the ring shows, and "Compact Now" under way.
     context: Option<ContextUsage>,
     loading_context: Option<ContextRead>,
@@ -537,6 +560,9 @@ impl ThreadStore {
             chosen_model: None,
             checkout_choice: None,
             catalog: Catalog::default(),
+            efforts: Efforts::default(),
+            agent_options: AgentOptions::default(),
+            default_model: default_model::DefaultModel::default(),
             context: None,
             loading_context: None,
             changing_compaction_mode: None,
@@ -628,16 +654,24 @@ impl ThreadStore {
         self.thread_model.as_ref().map(|spec| spec.model.as_str())
     }
 
-    /// The model the next turn runs on, when the person chose one in the selector (#151) or the
-    /// last turn tells it.
+    /// The model the next turn runs on: the one the person chose in the selector (#151), the
+    /// default model when the thread is on it (L187), or the one the last turn tells.
     pub fn next_model(&self) -> Option<&ModelSpec> {
+        if self.uses_default_model() {
+            return self.default_model().or(self.thread_model.as_ref());
+        }
         self.chosen_model.as_ref().or(self.thread_model.as_ref())
     }
 
-    /// The model's name in the bar, as the reference's "kimi-for-coding": its id.
+    /// The model's name in the bar, as the reference's "Opus 5.5": the name the catalog gives it
+    /// once read, or its id.
     pub fn model_label(&self) -> String {
         self.next_model()
-            .map(|spec| spec.model.clone())
+            .map(|spec| {
+                self.catalog()
+                    .and_then(|catalog| catalog.find(spec))
+                    .map_or_else(|| spec.model.clone(), |model| model.name.clone())
+            })
             .unwrap_or_default()
     }
 
@@ -645,7 +679,148 @@ impl ThreadStore {
     pub fn choose_model(&mut self, spec: ModelSpec, cx: &mut Context<Self>) {
         self.chosen_model = Some(spec);
         self.load_context(cx);
+        self.load_efforts(cx);
         cx.notify();
+    }
+
+    /// The levels of thinking effort of the model of the next turn, once read.
+    pub fn model_efforts(&self) -> Option<&ModelEfforts> {
+        let spec = self.next_model()?;
+        self.efforts
+            .read
+            .as_ref()
+            .filter(|((provider, model), _)| *provider == spec.provider && *model == spec.model)
+            .map(|(_, efforts)| efforts)
+    }
+
+    /// The config options of the external agent of the next turn, once read; none for the native
+    /// agent.
+    pub fn agent_options(&self) -> Option<&[ConfigOption]> {
+        let spec = self.next_model()?;
+        self.agent_options
+            .read
+            .as_ref()
+            .filter(|(provider, _)| *provider == spec.provider)
+            .map(|(_, options)| options.as_slice())
+    }
+
+    /// Shows these options of the external agent `provider` without asking it, as the screenshots
+    /// of the footer do (#183).
+    pub fn preview_agent_options(
+        &mut self,
+        provider: &str,
+        options: Vec<ConfigOption>,
+        cx: &mut Context<Self>,
+    ) {
+        self.agent_options.loading = None;
+        self.agent_options.read = Some((provider.to_owned(), options));
+        cx.notify();
+    }
+
+    /// Keeps the value of one of the agent's options for the thread (#183), and reads the options
+    /// again after.
+    pub fn choose_agent_option(
+        &mut self,
+        config_id: String,
+        value: AgentOptionValue,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(provider) = self.next_model().map(|spec| spec.provider.clone()) else {
+            return;
+        };
+        if let Some((loaded, options)) = &mut self.agent_options.read
+            && *loaded == provider
+            && let Some(option) = options
+                .iter_mut()
+                .find(|option| option.config_id == config_id)
+        {
+            match (&mut option.value, &value) {
+                (ConfigValue::Select { current_value, .. }, AgentOptionValue::Select(value)) => {
+                    current_value.clone_from(value);
+                }
+                (ConfigValue::Boolean { current_value }, AgentOptionValue::Boolean(value)) => {
+                    *current_value = *value;
+                }
+                _ => {}
+            }
+        }
+        cx.notify();
+        let runtime = self.host.runtime().clone();
+        let thread = self.thread;
+        let asked = provider.clone();
+        let (done, pending) = tokio::sync::watch::channel(());
+        let previous = self.agent_options.pending_choice.replace(pending);
+        let kept = self.host.spawn(async move {
+            if let Some(mut previous) = previous {
+                previous.changed().await.ok();
+            }
+            let result = runtime
+                .set_agent_option(thread, &asked, &config_id, value)
+                .await;
+            drop(done);
+            result
+        });
+        self.agent_options.loading = Some(cx.spawn(async move |this, cx| {
+            if let Err(error) = flatten(kept.await) {
+                tracing::warn!(%thread, %error, "the agent's option could not be kept");
+            }
+            this.update(cx, |this, cx| this.read_agent_options(provider, cx))
+                .ok();
+        }));
+    }
+
+    /// Reads the options of the external agent `provider` for the thread; the ones read before
+    /// stay until the new ones come.
+    fn read_agent_options(&mut self, provider: String, cx: &Context<Self>) {
+        let runtime = self.host.runtime().clone();
+        let thread = self.thread;
+        let asked = provider.clone();
+        let read = self
+            .host
+            .spawn(async move { runtime.agent_options(thread, &asked).await });
+        self.agent_options.loading = Some(cx.spawn(async move |this, cx| {
+            let options = flatten(read.await).unwrap_or_else(|error| {
+                tracing::warn!(%thread, %error, "the agent's options could not be read");
+                Vec::new()
+            });
+            this.update(cx, |this, cx| {
+                this.agent_options.read = Some((provider, options));
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// Reads the levels of the model of the next turn, unless they are of it already, and the
+    /// options of its agent.
+    fn load_efforts(&mut self, cx: &Context<Self>) {
+        let Some(spec) = self.next_model().cloned() else {
+            return;
+        };
+        if self.agent_options().is_none() {
+            self.read_agent_options(spec.provider.clone(), cx);
+        }
+        if self.model_efforts().is_some() {
+            return;
+        }
+        let runtime = self.host.runtime().clone();
+        let thread = self.thread;
+        let key = (spec.provider.clone(), spec.model.clone());
+        let read = self
+            .host
+            .spawn(async move { runtime.model_efforts(thread, &spec).await });
+        self.efforts.loading = Some(cx.spawn(async move |this, cx| {
+            let read = flatten(read.await);
+            this.update(cx, |this, cx| {
+                let efforts = read.unwrap_or_else(|error| {
+                    tracing::warn!(%thread, %error, "the model's effort levels could not be read");
+                    ModelEfforts::default()
+                });
+                this.efforts.read = Some((key, efforts));
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     /// The catalog of the model selector, once read.
@@ -660,20 +835,72 @@ impl ThreadStore {
 
     /// The selector opens: it reads the catalog again, and the open selector lists the new one
     /// when it arrives.
-    pub fn open_catalog(&mut self, cx: &mut Context<Self>) {
+    ///
+    /// It also looks for the local model servers again in the background (L185): the catalog just
+    /// read stays until the probe ends, and the catalog is read again after it.
+    pub fn open_catalog(&mut self, cx: &mut Context<Self>) -> Task<()> {
         self.load_catalog(cx);
+        let runtime = self.host.runtime().clone();
+        let thread = self.thread;
+        let cancel = trama_runtime::CancellationToken::new();
+        let guard = cancel.clone().drop_guard();
+        let probe = self.host.spawn(async move {
+            cancel
+                .run_until_cancelled(runtime.reprobe_local_servers(thread))
+                .await;
+        });
+        cx.spawn(async move |this, cx| {
+            let _guard = guard;
+            probe.await.ok();
+            this.update(cx, |this, cx| this.load_catalog(cx)).ok();
+        })
+    }
+
+    /// "Retry" of a source whose models failed to load: an external agent is checked again, as
+    /// the detection of the opening does, then the catalog is read again.
+    pub fn retry_source(&mut self, source: &str, cx: &Context<Self>) {
+        if self.catalog.retry.is_some() {
+            return;
+        }
+        self.catalog.retry = Some(source.to_owned());
+        if self.catalog.loading.is_none() {
+            self.read_catalog(cx);
+        }
+    }
+
+    pub fn retrying_source(&self) -> Option<&str> {
+        self.catalog.retry.as_deref()
     }
 
     /// Reads the catalog of the model selector again: the providers' models and the agents'.
-    pub fn load_catalog(&mut self, cx: &mut Context<Self>) {
+    pub fn load_catalog(&mut self, cx: &Context<Self>) {
+        self.load_default_model(cx);
+        if self.catalog.loading.is_some() {
+            self.catalog.dirty = true;
+        } else {
+            self.read_catalog(cx);
+        }
+    }
+
+    fn read_catalog(&mut self, cx: &Context<Self>) {
         let runtime = self.host.runtime().clone();
         let thread = self.thread;
-        let read = self
-            .host
-            .spawn(async move { runtime.model_catalog(thread).await });
+        let retry = self.catalog.retry.clone();
+        let retried = retry.is_some();
+        let read = self.host.spawn(async move {
+            match retry {
+                Some(source) => runtime.retry_model_catalog(thread, &source).await,
+                None => runtime.model_catalog(thread).await,
+            }
+        });
         self.catalog.loading = Some(cx.spawn(async move |this, cx| {
             let read = flatten(read.await);
             this.update(cx, |this, cx| {
+                this.catalog.loading = None;
+                if retried {
+                    this.catalog.retry = None;
+                    this.load_default_model(cx);
+                }
                 match read {
                     Ok(catalog) => this.catalog.read = Some(catalog),
                     Err(error) => {
@@ -682,6 +909,9 @@ impl ThreadStore {
                     }
                 }
                 this.catalog.loads += 1;
+                if std::mem::take(&mut this.catalog.dirty) || this.catalog.retry.is_some() {
+                    this.read_catalog(cx);
+                }
                 cx.notify();
             })
             .ok();
@@ -1537,9 +1767,13 @@ impl ThreadStore {
             Prompt::new(self.content(&edit.text)),
             self.chosen_model.clone(),
         );
-        let sent = self
-            .host
-            .spawn(async move { runtime.edit_message(thread, edit.message, prompt).await });
+        let pending = self.default_model.pending.clone();
+        let sent = self.host.spawn(async move {
+            if let Some(mut pending) = pending {
+                pending.changed().await.ok();
+            }
+            runtime.edit_message(thread, edit.message, prompt).await
+        });
         cx.spawn(async move |this, cx| {
             let sent = sent.await;
             this.update(cx, |this, cx| {
@@ -1631,7 +1865,15 @@ impl ThreadStore {
         let thread = self.thread;
         cx.spawn(async move |this, cx| {
             loop {
-                let Ok(roots) = this.read_with(cx, |this, _| this.checkout_roots()) else {
+                let Ok((roots, options)) = this.read_with(cx, |this, _| {
+                    (
+                        this.checkout_roots(),
+                        [
+                            this.agent_options.pending_choice.clone(),
+                            this.default_model.pending.clone(),
+                        ],
+                    )
+                }) else {
                     break;
                 };
                 crate::file_document::flush_saves(&roots, cx).await;
@@ -1655,6 +1897,9 @@ impl ThreadStore {
                 };
                 let sent = host
                     .spawn(async move {
+                        for mut pending in options.into_iter().flatten() {
+                            pending.changed().await.ok();
+                        }
                         if let Some(flush) = flush
                             && flush.await != Ok(true)
                         {
@@ -2051,6 +2296,8 @@ impl ThreadStore {
                         Ok(((transcript, queue), lands)) => {
                             this.refresh_first_checkout(&transcript.turns, cx);
                             this.install(transcript.turns, queue);
+                            this.load_default_model(cx);
+                            this.load_efforts(cx);
                             this.lands = lands;
                         }
                         Err(error) => {
@@ -2095,7 +2342,17 @@ impl ThreadStore {
             let model = &record.turn.model;
             let mut spec = ModelSpec::new(&model.provider_id, &model.model_id);
             spec.effort = model.effort;
-            if self.chosen_model.as_ref() == Some(&spec) {
+            let new_turn = self
+                .recorded
+                .last()
+                .is_none_or(|old| old.turn.id != record.turn.id);
+            if new_turn
+                && self.chosen_model.as_ref().is_some_and(|chosen| {
+                    chosen.provider == spec.provider
+                        && chosen.model == spec.model
+                        && (chosen.effort.is_none() || chosen.effort == spec.effort)
+                })
+            {
                 self.chosen_model = None;
             }
             self.thread_model = Some(spec);
@@ -2308,6 +2565,9 @@ impl ThreadStore {
                     if matches!(change, Change::Place | Change::All) {
                         this.load_place(cx);
                     }
+                    if matches!(change, Change::Catalog | Change::All) {
+                        this.load_catalog(cx);
+                    }
                 });
                 if updated.is_err() {
                     break;
@@ -2328,6 +2588,8 @@ enum Change {
     FileRevision,
     /// The projects attached to the thread (#150).
     Place,
+    /// A provider's key or a provider of the settings (#228): the model selector's catalog.
+    Catalog,
 }
 
 /// The thread whose native subagent card may have changed.
@@ -2343,6 +2605,9 @@ const fn other_thread(event: &InstanceEvent) -> Option<ThreadId> {
 }
 
 fn concerns(event: &InstanceEvent, thread: ThreadId) -> Option<Change> {
+    if *event == InstanceEvent::ProvidersChanged {
+        return Some(Change::Catalog);
+    }
     let (changed, change) = match event {
         InstanceEvent::ThreadChanged { thread: changed }
         | InstanceEvent::TurnStarted {

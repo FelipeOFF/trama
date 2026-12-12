@@ -1,9 +1,10 @@
-//! A instalação e a atualização do Claude Agent (`claude-agent-acp`), como na referência (G05).
+//! A instalação e a atualização dos agentes do registry do ACP, como na referência (G05, L141):
+//! o Claude Agent (`claude-agent-acp`) e os outros da [`allowlist`], cada um com a sua política.
 //!
 //! O [`Installer`] tira a versão do registry público do ACP (com cache e `ETag`), prefere o binário
 //! de release da plataforma, conferido pelo SHA-256 do registry, e cai no npm com o Node.js do
-//! sistema quando não há binário. Cada versão fica num diretório próprio dentro da raiz, e um
-//! ponteiro diz qual é a atual:
+//! sistema quando não há binário. Cada versão fica num diretório próprio dentro da pasta do
+//! agente, com o id dele no registry, e um ponteiro diz qual é a atual:
 //!
 //! ```text
 //! <raiz>/registry.json                    a cópia do registry, com o ETag
@@ -16,6 +17,7 @@
 //! [`Installation::from_env`] troca tudo isso pelo executável de `TRAMA_CLAUDE_ACP_EXECUTABLE`,
 //! que tem a versão conferida quando sobe.
 
+pub mod allowlist;
 mod binary;
 mod error;
 mod npm;
@@ -30,12 +32,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+pub use allowlist::Policy;
 pub use error::InstallError;
 
 use crate::{Agent, AgentCommand, Error, RelativeExecutable};
 use registry::{Release, Source};
 
-/// O id do Claude Agent no registry do ACP: o único agente que o Trama aceita.
+/// O id do Claude Agent no registry do ACP.
 pub const AGENT_ID: &str = "claude-acp";
 /// O pacote npm do Claude Agent, com o nome exato.
 pub const NPM_PACKAGE: &str = "@agentclientprotocol/claude-agent-acp";
@@ -86,12 +89,13 @@ fn platform_for(os: &str, arch: &str, musl: bool) -> Option<&'static str> {
 #[path = "platform_tests.rs"]
 mod platform_tests;
 
-/// Instala e atualiza o Claude Agent numa raiz própria.
+/// Instala e atualiza um agente do registry numa raiz própria.
 #[derive(Debug, Clone)]
 pub struct Installer {
     root: PathBuf,
+    policy: Policy,
     registry_url: String,
-    releases_url: String,
+    releases_url: Option<String>,
     platform: Option<String>,
     node: Option<PathBuf>,
     environment: Vec<(OsString, OsString)>,
@@ -100,19 +104,26 @@ pub struct Installer {
 }
 
 impl Installer {
-    /// Um instalador em `root`, com o registry e as releases públicos, a plataforma desta
-    /// máquina, o Node.js do PATH e a checagem a cada [`CHECK_EVERY`].
+    /// Um instalador do Claude Agent em `root`, com o registry e as releases públicos, a
+    /// plataforma desta máquina, o Node.js do PATH e a checagem a cada [`CHECK_EVERY`].
     pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self::for_agent(root, allowlist::CLAUDE_AGENT)
+    }
+
+    /// Um instalador do agente da `policy` em `root`, como [`Installer::new`].
+    pub fn for_agent(root: impl Into<PathBuf>, policy: Policy) -> Self {
         Self {
             root: root.into(),
+            policy,
             registry_url: REGISTRY_URL.to_owned(),
-            releases_url: RELEASES_URL.to_owned(),
+            releases_url: policy.releases.map(str::to_owned),
             platform: platform().map(str::to_owned),
             node: None,
             environment: Vec::new(),
             check_every: CHECK_EVERY,
             http: reqwest::Client::builder()
                 .connect_timeout(Duration::from_secs(10))
+                .read_timeout(Duration::from_secs(30))
                 .build()
                 .map_err(Arc::new),
         }
@@ -128,8 +139,13 @@ impl Installer {
     /// Outro prefixo das releases de onde o binário pode vir.
     #[must_use]
     pub fn releases_url(mut self, prefix: impl Into<String>) -> Self {
-        self.releases_url = prefix.into();
+        self.releases_url = Some(prefix.into());
         self
+    }
+
+    /// A política do agente que este instalador instala.
+    pub const fn policy(&self) -> &Policy {
+        &self.policy
     }
 
     /// Outra chave de plataforma do registry.
@@ -172,11 +188,12 @@ impl Installer {
     pub fn current(&self) -> Option<Installation> {
         let name = std::fs::read_to_string(self.agent_root().join(POINTER)).ok()?;
         let dir = self.agent_root().join(name.trim());
-        let installation = Installation::read(&dir)
+        let installation = Installation::read(&dir, self.policy.id)
             .map(|installation| installation.environment(self.environment.clone()));
         if installation.is_none() {
             tracing::info!(
-                "could not remember the Claude Agent installation at {}; installing it again",
+                "could not remember the {} installation at {}; installing it again",
+                self.policy.name,
                 dir.display()
             );
         }
@@ -185,6 +202,9 @@ impl Installer {
 
     /// A instalação atual ou, sem ela, a versão que o registry lista, instalada agora.
     pub async fn install(&self) -> Result<Installation, InstallError> {
+        if let Some(current) = self.current() {
+            return Ok(current);
+        }
         let _guard = self.lock().await?;
         if let Some(current) = self.current() {
             return Ok(current);
@@ -301,7 +321,12 @@ impl Installer {
             &self.root.join("registry.json"),
         )
         .await?;
-        registry::release(&registry, self.platform.as_deref(), &self.releases_url)
+        registry::release(
+            &registry,
+            &self.policy,
+            self.platform.as_deref(),
+            self.releases_url.as_deref(),
+        )
     }
 
     async fn install_release(&self, release: &Release) -> Result<Installation, InstallError> {
@@ -313,32 +338,42 @@ impl Installer {
             .tempdir_in(&agent_root)
             .map_err(InstallError::io(&agent_root))?;
         let version = release.version.to_string();
+        let (agent_id, agent) = (self.policy.id.to_owned(), self.policy.name);
+        let arguments = release.args.clone();
         let record = match &release.source {
             Source::Binary(binary) => {
-                let program = binary::install(self.http()?, binary, dir.path()).await?;
+                let program = binary::install(agent, self.http()?, binary, dir.path()).await?;
                 Record {
-                    agent_id: AGENT_ID.to_owned(),
+                    agent_id,
                     distribution: Distribution::Binary,
                     package: binary.archive.clone(),
                     version,
                     integrity: Some(format!("sha256-{}", binary.sha256)),
                     program,
                     args: Vec::new(),
+                    arguments,
                 }
             }
             Source::Npm { package } => {
-                let node = npm::node(self.node.as_deref(), &self.environment).await?;
+                let node = npm::node(agent, self.node.as_deref(), &self.environment).await?;
                 let cache = self.root.join("npm-cache");
+                let spec = npm::Package {
+                    agent,
+                    spec: package,
+                    name: self.policy.npm_package.unwrap_or_default(),
+                    bin: self.policy.npm_bin,
+                };
                 let script =
-                    npm::install(&node, package, dir.path(), &cache, &self.environment).await?;
+                    npm::install(&node, &spec, dir.path(), &cache, &self.environment).await?;
                 Record {
-                    agent_id: AGENT_ID.to_owned(),
+                    agent_id,
                     distribution: Distribution::Npm,
                     package: package.clone(),
                     version,
                     integrity: None,
                     program: node,
                     args: vec![script],
+                    arguments,
                 }
             }
         };
@@ -389,7 +424,7 @@ impl Installer {
     }
 
     fn agent_root(&self) -> PathBuf {
-        self.root.join(AGENT_ID)
+        self.root.join(self.policy.id)
     }
 }
 
@@ -413,9 +448,12 @@ struct Record {
     program: PathBuf,
     #[serde(default)]
     args: Vec<PathBuf>,
+    /// Os argumentos do registry, que vêm depois de `args`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    arguments: Vec<String>,
 }
 
-/// De onde veio o Claude Agent.
+/// De onde veio o agente.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Distribution {
@@ -427,7 +465,7 @@ pub enum Distribution {
     Override,
 }
 
-/// Um Claude Agent instalado, pronto para subir.
+/// Um agente instalado, pronto para subir.
 ///
 /// Enquanto um valor (ou um clone) existe, [`Installer::prune`] não apaga o diretório dele:
 /// o agente mantém esse lease por conta própria enquanto existe, inclusive entre processos.
@@ -469,11 +507,15 @@ impl Installation {
             distribution: record.distribution,
             version: Some(record.version),
             command: {
-                let mut command = AgentCommand::new(record.program).claude_agent();
+                let mut command = AgentCommand::new(record.program);
+                if record.agent_id == AGENT_ID {
+                    command = command.claude_agent();
+                }
                 command.args = record
                     .args
                     .into_iter()
                     .map(PathBuf::into_os_string)
+                    .chain(record.arguments.into_iter().map(OsString::from))
                     .collect();
                 command
             },
@@ -482,10 +524,10 @@ impl Installation {
         })
     }
 
-    fn read(dir: &Path) -> Option<Self> {
+    fn read(dir: &Path, agent_id: &str) -> Option<Self> {
         let bytes = std::fs::read(dir.join(RECORD)).ok()?;
         let record: Record = serde_json::from_slice(&bytes).ok()?;
-        (record.agent_id == AGENT_ID && record.program.is_file())
+        (record.agent_id == agent_id && record.program.is_file())
             .then(|| Self::installed(dir.to_owned(), record).ok())
             .flatten()
             .filter(|installation| installation.command.program.is_file())
@@ -515,6 +557,14 @@ impl Installation {
         V: Into<OsString>,
     {
         self.command = self.command.envs(environment);
+        self
+    }
+
+    /// Marca o comando como o do Gemini CLI, com o arquivo de settings de sistema `settings`
+    /// ([`AgentCommand::gemini_cli`]).
+    #[must_use]
+    pub fn gemini_cli(mut self, settings: impl Into<PathBuf>) -> Self {
+        self.command = self.command.gemini_cli(settings);
         self
     }
 
@@ -561,7 +611,18 @@ impl Update {
 
     /// Sobe a versão nova; se ela não sobe, volta o ponteiro à anterior e sobe a anterior.
     pub async fn start(self) -> Result<Started, Error> {
-        match Agent::start_installed(self.current.clone(), crate::StartReason::Update).await {
+        Box::pin(self.start_until(None)).await
+    }
+
+    /// Como [`Update::start`], com um prazo para cada processo responder ao `initialize`: a
+    /// versão nova que não responde a tempo conta como uma que não sobe, e a anterior que não
+    /// responde falha com [`Error::NoAnswer`]. Um processo fora do prazo é encerrado.
+    pub async fn start_until(
+        self,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<Started, Error> {
+        let first = Agent::start_installed(self.current.clone(), crate::StartReason::Update);
+        match within(deadline, first).await {
             Ok(agent) => Ok(Started {
                 agent,
                 installation: self.current,
@@ -569,12 +630,13 @@ impl Update {
             }),
             Err(error) => {
                 tracing::warn!(
-                    "the Claude Agent update failed to start; starting its previous installation: {error}"
+                    "the {} update failed to start; starting its previous installation",
+                    self.installer.policy.name
                 );
                 let previous = self.roll_back().await?;
-                let agent =
-                    Agent::start_installed(previous.clone(), crate::StartReason::UpdateFailed)
-                        .await?;
+                let again =
+                    Agent::start_installed(previous.clone(), crate::StartReason::UpdateFailed);
+                let agent = within(deadline, again).await?;
                 Ok(Started {
                     agent,
                     installation: previous,
@@ -599,6 +661,22 @@ impl Update {
         drop(current);
         installer.prune_locked();
         Ok(previous)
+    }
+}
+
+/// The agent that `start` brings up, or [`Error::NoAnswer`] once the deadline passes, which drops
+/// the starting process and ends it.
+async fn within(
+    deadline: Option<tokio::time::Instant>,
+    start: impl Future<Output = Result<Agent, Error>>,
+) -> Result<Agent, Error> {
+    match deadline {
+        Some(deadline) => tokio::time::timeout_at(deadline, start)
+            .await
+            .unwrap_or(Err(Error::NoAnswer {
+                method: "initialize",
+            })),
+        None => start.await,
     }
 }
 

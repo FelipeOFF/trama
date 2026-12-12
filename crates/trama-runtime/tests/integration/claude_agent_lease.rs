@@ -16,7 +16,7 @@ use trama_runtime::{ModelSpec, PermissionAnswer, PermissionPrompt, Prompt, TurnE
 async fn environment(server: &TestServer, fake: &FakeAgent, renew: Duration) -> Env {
     let executable = fake.executable().display().to_string();
     Env::with(server, move |options| {
-        options
+        common::agent::claude_agent_on(options)
             .with_env(move |name| {
                 (name == "TRAMA_CLAUDE_ACP_EXECUTABLE").then(|| executable.clone())
             })

@@ -45,6 +45,7 @@ pub(crate) struct CheckoutFileOpened {
 
 impl EventEmitter<CheckoutFileOpened> for ThreadView {}
 
+mod agent_menus;
 mod attached_projects;
 mod block_render;
 mod blocks;
@@ -53,12 +54,13 @@ mod comments;
 mod composer_bar;
 mod drawings;
 mod edit_prompt;
+mod effort_menu;
 mod file_markdown;
 mod fork_introduction;
 mod images;
 mod land_menu;
 mod links;
-mod model_menu;
+mod model_picker;
 mod parts;
 mod pending_comments;
 mod prefixes;
@@ -71,6 +73,7 @@ mod terminals;
 mod thread_menu;
 mod vim_search;
 mod work_in;
+pub use agent_menus::{AGENT_OPTIONS, AgentMenu, MODE};
 pub use attached_projects::{
     ADD_PROJECT_TO_THREAD, NO_PROJECTS_FOUND, OPEN_GIT_PROJECT, REMOVE_PROJECT, SEARCH_PROJECTS,
 };
@@ -93,6 +96,7 @@ pub use composer_bar::{
 use drawings::{DiagramKeyContext, Drawings, ShownDrawing, drawing_keys, render_drawing};
 pub use edit_prompt::{EDIT_WARNING, EDIT_WARNING_TITLE};
 use edit_prompt::{Editing, after};
+pub use effort_menu::{DEFAULT_EFFORT, THINKING_EFFORT, effort_label};
 pub use file_markdown::{LiveMarkdown, prose_style};
 use fork_introduction::remember_fork_introduction;
 pub use fork_introduction::{FORK_INTRODUCTION, FORK_INTRODUCTION_TITLE, set_fork_introduction};
@@ -103,8 +107,10 @@ pub use land_menu::{
     MERGE_DESCRIPTION, RETRY_FINDING_MERGE_SKILLS, RUNS_MERGE_SKILL, SKILL_DISCOVERY_FAILED,
     SUBMIT_DRAFT_FIRST, WAIT_FOR_RESPONSE, merge_button,
 };
-pub use model_menu::{
-    MODELS_LOADING, NO_MATCHING_MODELS, NO_MODELS, SELECT_MODEL, SELECT_MODEL_OR_AGENT,
+pub use model_picker::{
+    FAVORITES, MODELS, MODELS_LOADING, ModelPicker, NO_FAVORITES, NO_MATCHING_MODELS, NO_MODELS,
+    OTHER_AGENTS, Pane as PickerPane, SELECT_A_MODEL, SELECT_A_SOURCE, SELECT_MODEL, SourceKey,
+    TRAMA_AGENT,
 };
 use parts::Parts;
 pub use pending_comments::PENDING_ITEM_CONTEXT;

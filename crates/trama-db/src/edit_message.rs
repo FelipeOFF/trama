@@ -77,7 +77,7 @@ impl Db {
         thread: ThreadId,
         message: MessageId,
         content: Vec<ContentBlock>,
-        model: ModelRef,
+        model: impl Into<crate::ModelChoice>,
         expected: MutationVersion,
     ) -> Result<(Turn, Message), DbError> {
         match self.edit_message_in_limits(
@@ -97,13 +97,15 @@ impl Db {
     }
 
     /// Edits a message of a thread that may be a native child: with `limits`, the new turn of a
-    /// child opens only in a free slot, and otherwise waits in the queue for one (L122).
+    /// child opens only in a free slot, and otherwise waits in the queue for one (L122). A model
+    /// the edit asked for takes the thread off the default model in the same write (L189), so an
+    /// edit refused leaves the thread on it.
     pub fn edit_message_in_limits(
         &mut self,
         thread: ThreadId,
         message: MessageId,
         content: Vec<ContentBlock>,
-        model: ModelRef,
+        model: impl Into<crate::ModelChoice>,
         expected: MutationVersion,
         (limits, environments, skill): (
             EditLimits,
@@ -111,6 +113,8 @@ impl Db {
             Option<&InvokedSkill>,
         ),
     ) -> Result<Edited, DbError> {
+        let choice = model.into();
+        let model = &choice.model;
         let content = self.redacted(content);
         self.write(|tx, clock| {
             let now = clock.now();
@@ -127,12 +131,13 @@ impl Db {
             remove_turns_from(tx, thread, index)?;
             contents.push(content);
             let metadata = (environments, skill);
+            choice.apply(tx, thread)?;
             if let Some((parent, owner)) = waits {
-                let queued = queue_edit(tx, (thread, parent), &contents, (&model, owner), now)?;
+                let queued = queue_edit(tx, (thread, parent), &contents, (model, owner), now)?;
                 crate::queue::record_prompt_metadata(tx, queued.id, metadata)?;
                 return Ok(Edited::Queued(queued));
             }
-            open_edited_turn(tx, (thread, message), &model, &contents, now, metadata)
+            open_edited_turn(tx, (thread, message), model, &contents, now, metadata)
         })
     }
 }

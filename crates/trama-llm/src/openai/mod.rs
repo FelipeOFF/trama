@@ -207,7 +207,11 @@ impl OpenAi {
         path: &str,
         name: &str,
     ) -> Result<T, Failure> {
-        let bearer = self.service.credential.bearer().await?;
+        let bearer = self
+            .service
+            .credential
+            .bearer(&self.service.base_url)
+            .await?;
         let key = bearer.as_ref().map(|bearer| bearer.key.as_str());
         let mut http = self
             .service
@@ -216,13 +220,15 @@ impl OpenAi {
         if let Some(bearer) = &bearer {
             http = http.headers(bearer.headers.clone());
         }
-        http::json(http, &format!("de {name}"), failure::error_response).await
+        http::json(http, &format!("de {name}"), failure::error_response)
+            .await
+            .map_err(|failure| without_bearer(failure, key))
     }
 
     /// Os modelos da listagem `/models`, com as capacidades da tabela fixa e do catálogo do
     /// `ChatGPT`, porque a listagem só traz o id. Um modelo fora dos dois fica sem raciocínio.
     async fn list_models(&self) -> Result<Vec<Model>, Failure> {
-        let api_key = self.service.credential.key().await?;
+        let api_key = self.service.credential.key(&self.service.base_url).await?;
         let http =
             self.service
                 .bearer_request(reqwest::Method::GET, "/models", None, api_key.as_deref());
@@ -271,7 +277,15 @@ impl OpenAi {
         .await?;
         Ok(listed
             .iter()
-            .map(|model| self.offered(catalog::fixed(&model.slug).unwrap_or_else(|| model.model())))
+            .map(|listed| {
+                // The fixed table, or else the catalog, gives the capabilities; the catalog gives
+                // the name the subscription shows, as the reference.
+                let mut model = catalog::fixed(&listed.slug).unwrap_or_else(|| listed.model());
+                if let Some(name) = listed.display_name() {
+                    name.clone_into(&mut model.display_name);
+                }
+                self.offered(model)
+            })
             .collect())
     }
 }
@@ -323,7 +337,11 @@ impl Provider for OpenAi {
                 let body = body.clone();
                 let websocket = websocket.clone();
                 async move {
-                    let bearer = provider.service.credential.bearer().await?;
+                    let bearer = provider
+                        .service
+                        .credential
+                        .bearer(&provider.service.base_url)
+                        .await?;
                     // O WebSocket só existe na OpenAI e no ChatGPT, que sempre têm chave.
                     if let (Some((websocket, thread, message)), Some(bearer)) = (websocket, &bearer)
                     {
@@ -348,12 +366,17 @@ impl Provider for OpenAi {
                         )?
                         .header("content-type", "application/json")
                         .body(body);
-                    if let Some(bearer) = bearer {
+                    let key = if let Some(bearer) = bearer {
                         http = http.headers(bearer.headers);
-                    }
-                    http::open(http, events::Responses::default(), failure::error_response)
-                        .await
-                        .map(Transport::Sse)
+                        Some(bearer.key)
+                    } else {
+                        None
+                    };
+                    let attempt =
+                        http::open(http, events::Responses::default(), failure::error_response)
+                            .await
+                            .map_err(|failure| without_bearer(failure, key.as_deref()))?;
+                    Ok(Transport::Sse { attempt, key })
                 }
             },
         )
@@ -363,16 +386,30 @@ impl Provider for OpenAi {
 /// O transporte de uma tentativa.
 enum Transport {
     WebSocket(WsAttempt),
-    Sse(SseAttempt<events::Responses>),
+    Sse {
+        attempt: SseAttempt<events::Responses>,
+        key: Option<String>,
+    },
 }
 
 impl Attempt for Transport {
     async fn next(&mut self) -> Step {
         match self {
             Self::WebSocket(attempt) => attempt.next().await,
-            Self::Sse(attempt) => attempt.next().await,
+            Self::Sse { attempt, key } => match attempt.next().await {
+                Step::Failed(failure) => Step::Failed(without_bearer(failure, key.as_deref())),
+                step => step,
+            },
         }
     }
+}
+
+/// O texto de erro pode vir da API e repetir o bearer que recebeu.
+fn without_bearer(mut failure: Failure, key: Option<&str>) -> Failure {
+    if let Some(key) = key.map(str::trim).filter(|key| !key.is_empty()) {
+        failure.message = failure.message.replace(key, "[redacted]");
+    }
+    failure
 }
 
 /// O 404 da `OpenAI` conta como temporário, como na referência (F03).

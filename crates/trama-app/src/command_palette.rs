@@ -20,16 +20,17 @@ use gpui::{
     Subscription, Task, Window,
 };
 use trama_core::{ThreadId, Timestamp};
-use trama_runtime::{PaletteAnswer, PaletteCommand};
+use trama_runtime::{NO_MODEL_AVAILABLE, PaletteAnswer, PaletteCommand};
 use ui::prelude::*;
 
 use crate::host::Host;
 use crate::style::{self, color};
 use crate::{
-    AddProject, ArchiveThread, NewEmptyThread, NewThread, OpenInteractiveShell, OpenKeymap,
-    OpenProject, OpenSettings, Quit, ResetForkIntroduction, SearchAllPaletteItems,
-    SearchPaletteCommands, SearchPaletteFiles, SearchPaletteThreads, SendMessageToFork,
-    ToggleHighlightsPanel, ToggleInbox, TogglePaletteAskMode, ToggleRightSidebar, ToggleSidebar,
+    AddProject, ArchiveThread, FocusNextControl, FocusPreviousControl, NewEmptyThread, NewThread,
+    OpenInteractiveShell, OpenKeymap, OpenProject, OpenSettings, Quit, ResetForkIntroduction,
+    SearchAllPaletteItems, SearchPaletteCommands, SearchPaletteFiles, SearchPaletteThreads,
+    SendMessageToFork, ToggleHighlightsPanel, ToggleInbox, TogglePaletteAskMode,
+    ToggleRightSidebar, ToggleSidebar,
 };
 
 pub use rows::{Row, Sources, day_label, rows};
@@ -169,7 +170,7 @@ impl std::fmt::Debug for Command {
 /// account, L14), then the others. The commands of the open thread show only while one is open.
 /// `keys` gives a command's key binding as text, for the Ask request.
 pub fn commands(thread_open: bool, keys: impl Fn(&dyn Action) -> Option<String>) -> Vec<Command> {
-    let listed: [(&'static str, Box<dyn Action>, bool, bool); 15] = [
+    let listed: [(&'static str, Box<dyn Action>, bool, bool); 16] = [
         ("New Thread", Box::new(NewThread), true, false),
         ("Add Project", Box::new(OpenProject), true, false),
         ("Archive Thread", Box::new(ArchiveThread), true, true),
@@ -213,6 +214,12 @@ pub fn commands(thread_open: bool, keys: impl Fn(&dyn Action) -> Option<String>)
             false,
         ),
         ("Open Settings", Box::new(OpenSettings), false, false),
+        (
+            "Open Settings File",
+            Box::new(crate::OpenSettingsFile),
+            false,
+            false,
+        ),
         ("View Keymap", Box::new(OpenKeymap), false, false),
         ("Quit Trama", Box::new(Quit), false, false),
     ];
@@ -283,6 +290,7 @@ pub struct CommandPalette {
     now: jiff::Zoned,
     search: Option<Task<()>>,
     asking: Option<(String, Task<()>)>,
+    provider_warning_focus: FocusHandle,
     _query: Subscription,
 }
 
@@ -340,6 +348,7 @@ impl CommandPalette {
             now,
             search: None,
             asking: None,
+            provider_warning_focus: cx.focus_handle(),
             _query: query,
         };
         this.refresh(cx);
@@ -615,7 +624,15 @@ impl CommandPalette {
             .px_2()
             .py_1p5()
             .gap_2()
-            .child(div().flex_1().min_w_0().child(self.editor.clone()))
+            .child(div().flex_1().min_w_0().child(self.editor.clone()).when(
+                self.missing_model(),
+                |this| {
+                    this.key_context("PaletteMissingModel")
+                        .on_action(cx.listener(|this, _: &FocusNextControl, window, cx| {
+                            window.focus(&this.provider_warning_focus, cx);
+                        }))
+                },
+            ))
             .child(
                 h_flex()
                     .id("command-palette-ask")
@@ -687,7 +704,34 @@ impl CommandPalette {
                 .child(
                     div()
                         .debug_selector(|| "command-palette-answer".to_owned())
-                        .child(Label::new(text).size(LabelSize::Small).color(color_of)),
+                        .child(
+                            div()
+                                .id("command-palette-answer-text")
+                                .when(self.missing_model(), |this| {
+                                    this.cursor_pointer()
+                                        .key_context("PaletteProviderWarning")
+                                        .track_focus(&self.provider_warning_focus)
+                                        .tab_stop(true)
+                                        .role(gpui::Role::Button)
+                                        .aria_label(NO_MODEL_AVAILABLE)
+                                        .focus(|style| style.bg(color(style::ROW_SELECTED)))
+                                        .debug_selector(|| {
+                                            "command-palette-open-llm-providers".to_owned()
+                                        })
+                                        .on_action(cx.listener(|_, _: &menu::Confirm, _, cx| {
+                                            cx.emit(PaletteEvent::Run(Box::new(OpenSettings)));
+                                        }))
+                                        .on_action(cx.listener(
+                                            |this, _: &FocusPreviousControl, window, cx| {
+                                                window.focus(&this.editor.focus_handle(cx), cx);
+                                            },
+                                        ))
+                                        .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                                            cx.emit(PaletteEvent::Run(Box::new(OpenSettings)));
+                                        }))
+                                })
+                                .child(Label::new(text).size(LabelSize::Small).color(color_of)),
+                        ),
                 )
                 .when(answered, |this| {
                     this.child(
@@ -707,6 +751,10 @@ impl CommandPalette {
                 })
                 .into_any_element(),
         )
+    }
+
+    fn missing_model(&self) -> bool {
+        matches!(self.ask.as_ref(), Some(Ask::Failed(reason)) if reason.contains(NO_MODEL_AVAILABLE))
     }
 
     fn render_row(&self, index: usize, cx: &Context<Self>) -> AnyElement {

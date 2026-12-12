@@ -562,6 +562,44 @@ async fn a_thread_of_a_declared_agent_continues_in_it() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_of_a_known_agent_of_the_registry_continues_in_the_agent_of_the_same_id() {
+    let server = TestServer::start().await;
+    for (id, name, model) in [
+        ("codex-acp", "Codex", "gpt-5.5"),
+        ("gemini", "Gemini CLI", "gemini-3-pro"),
+        ("antigravity-acp", "Google Antigravity", "default"),
+        ("kimi-code", "Kimi Code", "default"),
+        ("grok-build", "Grok Build", "grok-build"),
+    ] {
+        let env = Env::new(&server).await;
+        let data = acp_thread().data(&acp_fields(id, Some(model)));
+
+        let report = imported(&env, &data).await;
+
+        let thread = created(&report);
+        let transcript = env.runtime.transcript(thread).await.unwrap();
+        assert_eq!(transcript.turns[0].turn.model, ModelRef::new(id, model));
+        assert_eq!(
+            env.other_connection().imported_read_only(thread).unwrap(),
+            None
+        );
+        let agent = report.entries[0].agent.as_ref().unwrap();
+        assert_eq!(
+            agent.describe(),
+            format!("agente ACP {id} do Delta: continua no {name}, numa sessão nova")
+        );
+        let last = transcript.turns.last().unwrap();
+        assert_eq!(
+            describe(&last.messages[0].content[0]),
+            format!(
+                "notice Warning: {name} hasn't seen this conversation / This thread was imported from \
+                 Delta. Your next message starts a new {name} session with the conversation so far."
+            )
+        );
+    }
+}
+
 #[test]
 fn the_dry_run_says_which_agent_continues_each_acp_thread() {
     let mut responses = responses(&acp_thread().data(&acp_fields("claude-acp", None)));
@@ -585,7 +623,7 @@ fn the_dry_run_says_which_agent_continues_each_acp_thread() {
         );
         responses.insert(format!("thread tree {id} --json"), ok(tree(id, &[])));
     };
-    other("th-other", acp_fields("codex-acp", None));
+    other("th-other", acp_fields("outro-acp", None));
     other(
         "th-anon",
         json!({"harness_selection": {"$variant": "Acp", "$value": {}}}),
@@ -593,7 +631,7 @@ fn the_dry_run_says_which_agent_continues_each_acp_thread() {
     let exported = export(&FakeCli::new(responses)).unwrap();
     let settings = Settings::default().with(
         "agents",
-        json!({"codex-acp": {"command": "codex-acp"}, "quebrado": {"command": " "}}),
+        json!({"outro-acp": {"command": "outro-acp"}, "quebrado": {"command": " "}}),
     );
 
     let declared = Report::with_agents(&exported, &AgentMap::from_settings(&settings));
@@ -611,7 +649,7 @@ fn the_dry_run_says_which_agent_continues_each_acp_thread() {
         acp(&declared),
         [
             json!({"delta_agent": "claude-acp", "trama_agent": "claude-agent", "read_only": null}),
-            json!({"delta_agent": "codex-acp", "trama_agent": "codex-acp", "read_only": null}),
+            json!({"delta_agent": "outro-acp", "trama_agent": "outro-acp", "read_only": null}),
             json!({
                 "delta_agent": null,
                 "trama_agent": null,

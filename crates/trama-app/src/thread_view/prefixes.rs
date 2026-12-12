@@ -593,6 +593,7 @@ impl ThreadView {
             Command::Compact => self.compact_now(cx),
             Command::AddProject => self.toggle_add_project_menu(window, cx),
             Command::ChangeModel => self.toggle_model_menu(window, cx),
+            Command::SetThinkingLevel => self.toggle_effort_menu(cx),
             Command::ResetForkIntroduction => {
                 super::set_fork_introduction(&self.settings_file, false, cx);
             }

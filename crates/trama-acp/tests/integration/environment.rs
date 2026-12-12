@@ -39,7 +39,7 @@ async fn the_environment_comes_from_a_login_interactive_shell_without_its_startu
     let dir = tempfile::tempdir().unwrap();
     let shell = fake_shell(
         &dir,
-        "echo 'Bem-vinda ao shell falso'\n\
+        "echo 'Bem-vinda ao shell falso __TRAMA_LOGIN_SHELL_ENVIRONMENT__NOISE=garbage'\n\
          exec /usr/bin/env -i HOME=/home/pessoa PATH=/opt/pessoa/bin:/usr/bin:/bin \
          LANG=pt_BR.UTF-8 ANTHROPIC_API_KEY=sk-ant-teste 'NOTA=linha 1\nlinha 2=fim' \
          /bin/sh -c \"$4\"",
@@ -64,6 +64,25 @@ async fn the_environment_comes_from_a_login_interactive_shell_without_its_startu
         )
     );
     assert_eq!(args(dir.path())[..3], ["-l", "-i", "-c"]);
+}
+
+#[tokio::test]
+async fn the_login_shell_starts_in_the_home_directory_before_running_startup_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let shell = fake_shell(
+        &dir,
+        "export STARTUP_DIR=\"$(pwd -P)\"\nexec /bin/sh -c \"$4\"",
+    );
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap())
+        .canonicalize()
+        .unwrap();
+
+    let environment = within(login_shell_environment(&shell)).await.unwrap();
+
+    assert_eq!(
+        environment.get(std::ffi::OsStr::new("STARTUP_DIR")),
+        Some(&home.into_os_string())
+    );
 }
 
 #[tokio::test]

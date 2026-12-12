@@ -67,6 +67,7 @@ use serde_json::{Value, json};
 use server::{Piece, Reply, TestServer};
 use trama_app::file_pane::FilePane;
 use trama_app::file_tab::FileRef;
+use trama_app::llm_onboarding::{Choice, Step};
 use trama_app::pane_layout::Direction;
 use trama_app::{Host, LocalAccount, TramaWindow};
 use trama_core::external::SessionId;
@@ -75,10 +76,15 @@ use trama_core::{
     ThreadId, Timestamp, TurnId, TurnState,
 };
 use trama_db::Db;
+use trama_llm::credentials::{Credential, Credentials, OAuthTokens, ProviderId};
 use trama_runtime::{Instance, Options, Prompt, SpawnRequest};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 122] = [
+const SCREENS: [&str; 132] = [
+    "llm-onboarding",
+    "llm-onboarding-claude-agent",
+    "llm-providers",
+    "llm-providers-custom-provider",
     "empty-state",
     "user-menu",
     "thread",
@@ -158,6 +164,8 @@ const SCREENS: [&str; 122] = [
     "file-editor-deleted",
     "file-revision-menu",
     "file-revision-recorded",
+    "changes-panel",
+    "diff-folded",
     "file-editor-vim-search",
     "file-editor-vim-command",
     "file-pane-split",
@@ -173,6 +181,10 @@ const SCREENS: [&str; 122] = [
     "context-menu",
     "model-selector",
     "model-selector-search",
+    "model-selector-default",
+    "effort-menu",
+    "agent-mode-menu",
+    "agent-options-menu",
     "land-menu",
     "land-thread",
     "land-result",
@@ -235,7 +247,7 @@ fn run() -> Result<()> {
     );
     server.reply(merge_call());
     sample_skill(dir.path())?;
-    let host = Arc::new(Host::open(instance, options(dir.path(), &server))?);
+    let (host, _subscriptions) = open_host(instance, dir.path(), &server, &tokio)?;
 
     let mut cx = VisualTestAppContext::with_asset_source(
         gpui_platform::current_platform(false),
@@ -253,6 +265,7 @@ fn run() -> Result<()> {
         window.sidebar().read(cx).loaded()
     })?;
 
+    onboarding_screens(&mut cx, window, &host, &out)?;
     save(&mut cx, window, &out.join("empty-state.png"))?;
     user_menu_screen(&mut cx, window, &out)?;
     window.update(&mut cx, |window, _, cx| {
@@ -327,6 +340,89 @@ fn print_screens(out: &Path) {
     for name in SCREENS {
         println!("{}", out.join(format!("{name}.png")).display());
     }
+}
+
+/// The onboarding "Choose your LLM provider" of the first opening (#214): the choices and the
+/// Claude Agent's setup, then closed with "Set Up Later".
+fn onboarding_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    host: &Arc<Host>,
+    out: &Path,
+) -> Result<()> {
+    window.update(cx, |window, window_cx, cx| {
+        window.show_onboarding_on_first_open(window_cx, cx);
+    })?;
+    wait(cx, window, |window, _| window.onboarding_open())?;
+    save(cx, window, &out.join("llm-onboarding.png"))?;
+    let choose = |cx: &mut VisualTestAppContext, choice: Choice| {
+        window.update(cx, |window, _, cx| {
+            if let Some(onboarding) = window.onboarding().cloned() {
+                onboarding.update(cx, |onboarding, cx| onboarding.choose(choice, cx));
+            }
+        })
+    };
+    choose(cx, Choice::ClaudeAgent)?;
+    wait(cx, window, |window, cx| {
+        window
+            .onboarding()
+            .is_some_and(|onboarding| matches!(onboarding.read(cx).step(), Step::ClaudeAgent(_)))
+    })?;
+    save(cx, window, &out.join("llm-onboarding-claude-agent.png"))?;
+    window.update(cx, |window, _, cx| {
+        if let Some(onboarding) = window.onboarding().cloned() {
+            onboarding.update(
+                cx,
+                trama_app::llm_onboarding::LlmOnboarding::back_to_choices,
+            );
+        }
+    })?;
+    choose(cx, Choice::Later)?;
+    wait(cx, window, |window, _| !window.onboarding_open())?;
+    llm_providers_screens(cx, host, out)
+}
+
+/// Settings › LLM Providers (#228), as ⌘, opens it: the page, then the form of a custom provider
+/// from the `LiteLLM` preset.
+fn llm_providers_screens(
+    cx: &mut VisualTestAppContext,
+    host: &Arc<Host>,
+    out: &Path,
+) -> Result<()> {
+    use trama_app::settings_window;
+    cx.update(|cx| settings_window::open(host, cx));
+    let started = Instant::now();
+    let handle = loop {
+        cx.run_until_parked();
+        if let Some(handle) = cx.update(|cx| settings_window::current(cx)) {
+            let page = handle.read_with(cx, |window, _| window.page().clone())?;
+            if page.read_with(cx, |page, _| page.keys_loaded() && page.catalog_loaded()) {
+                break handle;
+            }
+        }
+        if started.elapsed() > PATIENCE {
+            return Err("the settings window did not open in time".into());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let shot = |cx: &mut VisualTestAppContext, name: &str| -> Result<()> {
+        handle.update(cx, |_, window, _| window.refresh())?;
+        cx.run_until_parked();
+        cx.capture_screenshot(handle.into())?
+            .save(out.join(format!("{name}.png")))?;
+        Ok(())
+    };
+    shot(cx, "llm-providers")?;
+    let page = handle.read_with(cx, |window, _| window.page().clone())?;
+    handle.update(cx, |_, window, cx| {
+        page.update(cx, |page, cx| {
+            page.open_custom_form(Some(trama_runtime::CustomPreset::LiteLlm), window, cx);
+        });
+    })?;
+    shot(cx, "llm-providers-custom-provider")?;
+    handle.update(cx, |_, window, _| window.remove_window())?;
+    cx.run_until_parked();
+    Ok(())
 }
 
 /// The account menu of the sidebar's footer (#167), open over the empty center.
@@ -2225,6 +2321,132 @@ fn revision_screens(
         }
     })?;
     std::fs::write(root.join("src/main.rs"), SAMPLE_SOURCE)?;
+    changes_screens(cx, window, seeded, out)
+}
+
+/// Runs git in the checkout for a scene, with an identity of its own.
+fn scene_git(dir: &Path, args: &[&str]) -> Result<()> {
+    let status = std::process::Command::new("git")
+        .args([
+            "-c",
+            "user.name=Trama",
+            "-c",
+            "user.email=trama@example.com",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_INDEX_FILE")
+        .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("git {args:?} failed").into())
+    }
+}
+
+/// The Changes panel and the review diff (#206): the open thread's checkout against its last
+/// commit, with an edited source and a new file, the panel's tree with the counts and the
+/// unified diff beside it, then the diff with its first file folded. The checkout goes back after.
+fn changes_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    seeded: &Seeded,
+    out: &Path,
+) -> Result<()> {
+    let thread = seeded.open;
+    window.update(cx, |window, _, cx| {
+        window
+            .sidebar()
+            .update(cx, |sidebar, cx| sidebar.select(thread, cx));
+    })?;
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            let store = view.read(cx).store().read(cx);
+            store.thread() == thread && store.place().is_some()
+        })
+    })?;
+    let root = window
+        .read_with(cx, |window, cx| {
+            window
+                .project_panel()
+                .read(cx)
+                .root()
+                .map(Path::to_path_buf)
+        })?
+        .ok_or("the thread has no checkout")?;
+    // The checkout's files as the last commit, so the diff shows only the scene's edits; the
+    // checkout's own commit comes back after.
+    let made_repository = !root.join(".git").exists();
+    if made_repository {
+        scene_git(&root, &["init", "-q", "-b", "main"])?;
+    }
+    let head = std::process::Command::new("git")
+        .args(["rev-parse", "--verify", "--quiet", "HEAD"])
+        .current_dir(&root)
+        .output()?;
+    let head = String::from_utf8_lossy(&head.stdout).trim().to_owned();
+    scene_git(&root, &["add", "-A"])?;
+    scene_git(&root, &["commit", "-q", "--allow-empty", "-m", "Scene"])?;
+    let source = std::fs::read_to_string(root.join("src/main.rs"))?;
+    let edited = source.replacen("fn main", "/// Serves the routes.\nfn main", 1);
+    std::fs::write(root.join("src/main.rs"), &edited)?;
+    std::fs::write(
+        root.join("src/routes.rs"),
+        "pub fn routes() -> Vec<&'static str> {\n    vec![\"/\", \"/health\"]\n}\n",
+    )?;
+    window.update(cx, |window, native, cx| {
+        window.toggle_right_panel(trama_app::right_drawer::RightPanel::Changes, native, cx);
+    })?;
+    let diff = |window: &TramaWindow, cx: &gpui::App| {
+        window
+            .file_pane()
+            .and_then(|pane| pane.read(cx).diff_tab().cloned())
+    };
+    wait(cx, window, |window, cx| diff(window, cx).is_some())?;
+    window.update(cx, |window, _, cx| {
+        if let Some(tab) = diff(window, cx) {
+            tab.update(cx, |tab, cx| {
+                tab.set_base(trama_runtime::DiffBase::LastCommit, cx);
+            });
+        }
+    })?;
+    // The thread has the attached project of an earlier scene too, under its own name.
+    wait(cx, window, |window, cx| {
+        diff(window, cx).is_some_and(|tab| tab.read(cx).files().len() == 2)
+            && window
+                .changes_panel()
+                .read(cx)
+                .rows()
+                .iter()
+                .any(|row| row.label == "routes.rs")
+    })?;
+    save(cx, window, &out.join("changes-panel.png"))?;
+    let tab = window
+        .read_with(cx, |window, cx| diff(window, cx))?
+        .ok_or("the diff did not open")?;
+    window.update(cx, |_, _, cx| {
+        tab.update(cx, |tab, cx| tab.toggle_fold(0, cx));
+    })?;
+    cx.run_until_parked();
+    save(cx, window, &out.join("diff-folded.png"))?;
+    window.update(cx, |window, native, cx| {
+        window.toggle_right_panel(trama_app::right_drawer::RightPanel::Changes, native, cx);
+        if let Some(pane) = window.file_pane().cloned() {
+            pane.update(cx, |pane, cx| {
+                while let Some(index) = pane.active_index() {
+                    pane.close(index, native, cx);
+                }
+            });
+        }
+    })?;
+    std::fs::write(root.join("src/main.rs"), source)?;
+    std::fs::remove_file(root.join("src/routes.rs"))?;
+    if made_repository {
+        std::fs::remove_dir_all(root.join(".git"))?;
+    } else if !head.is_empty() {
+        scene_git(&root, &["reset", "-q", &head])?;
+    }
     Ok(())
 }
 
@@ -2409,7 +2631,9 @@ fn highlight_screens(
         panel.selected(cx) == panel.highlights(cx).first().map(|highlight| highlight.id)
     })?;
     save(cx, window, &out.join("highlights-keys.png"))?;
-    window.update(cx, |window, _, cx| window.toggle_right_drawer(cx))?;
+    window.update(cx, |window, native, cx| {
+        window.toggle_right_drawer(native, cx);
+    })?;
     Ok(())
 }
 
@@ -2505,6 +2729,7 @@ fn composer_bar_screens(
             attempt: 0,
             purpose: trama_core::Purpose::Conversation,
             access_provider: "anthropic".to_owned(),
+            metered_api: false,
             model_provider: "anthropic".to_owned(),
             model: "claude-opus-5-5".to_owned(),
             usage: trama_core::TokenUsage {
@@ -2585,12 +2810,139 @@ fn composer_bar_screens(
     cx.simulate_input(window.into(), "opus");
     wait(cx, window, |_, _| true)?;
     save(cx, window, &out.join("model-selector-search.png"))?;
+    model_selector_default_screen(cx, window, out)?;
     window.update(cx, |window, native, cx| {
         if let Some(view) = view(window) {
             view.update(cx, |view, cx| view.toggle_model_menu(native, cx));
         }
     })?;
+    footer_menus_screen(cx, window, out)
+}
+
+/// The menus of the composer's footer (#183): the thinking effort of the native agent's model, as
+/// print 37, and the mode and the options of an external agent, as prints 38 and 39, from the
+/// options the Claude Agent announces.
+fn footer_menus_screen(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    out: &Path,
+) -> Result<()> {
+    let view = |window: &TramaWindow| window.thread_view().cloned();
+    wait(cx, window, |window, cx| {
+        window
+            .thread_view()
+            .is_some_and(|view| view.read(cx).effort_levels(cx).is_some())
+    })?;
+    window.update(cx, |window, _, cx| {
+        if let Some(view) = view(window) {
+            view.update(cx, |view, cx| {
+                view.choose_effort(Some(trama_core::Effort::High), cx);
+                view.toggle_effort_menu(cx);
+            });
+        }
+    })?;
+    wait(cx, window, |_, _| true)?;
+    save(cx, window, &out.join("effort-menu.png"))?;
+    window.update(cx, |window, _, cx| {
+        if let Some(view) = view(window) {
+            view.update(cx, |view, cx| {
+                view.toggle_effort_menu(cx);
+                view.store().update(cx, |store, cx| {
+                    store
+                        .choose_model(trama_runtime::ModelSpec::new("claude-agent", "default"), cx);
+                    store.preview_agent_options("claude-agent", agent_options(), cx);
+                });
+                view.toggle_agent_menu(trama_app::thread_view::AgentMenu::Mode, cx);
+            });
+        }
+    })?;
+    wait(cx, window, |_, _| true)?;
+    save(cx, window, &out.join("agent-mode-menu.png"))?;
+    window.update(cx, |window, _, cx| {
+        if let Some(view) = view(window) {
+            view.update(cx, |view, cx| {
+                view.toggle_agent_menu(trama_app::thread_view::AgentMenu::Options, cx);
+            });
+        }
+    })?;
+    wait(cx, window, |_, _| true)?;
+    save(cx, window, &out.join("agent-options-menu.png"))?;
+    window.update(cx, |window, _, cx| {
+        if let Some(view) = view(window) {
+            view.update(cx, |view, cx| {
+                view.toggle_agent_menu(trama_app::thread_view::AgentMenu::Options, cx);
+            });
+        }
+    })?;
     Ok(())
+}
+
+/// The options the Claude Agent announces, as prints 38 and 39.
+fn agent_options() -> Vec<trama_core::external::ConfigOption> {
+    use trama_core::external::{
+        ConfigCategory, ConfigChoice, ConfigChoices, ConfigGroup, ConfigOption, ConfigValue,
+    };
+    let choice = |value: &str, name: &str, description: &str| ConfigChoice {
+        value: value.to_owned(),
+        name: name.to_owned(),
+        description: Some(description.to_owned()),
+    };
+    vec![
+        ConfigOption {
+            config_id: "mode".to_owned(),
+            name: "Mode".to_owned(),
+            description: None,
+            category: Some(ConfigCategory::Mode),
+            value: ConfigValue::Select {
+                current_value: "auto".to_owned(),
+                choices: ConfigChoices::Ungrouped(vec![
+                    choice("default", "Manual", "Always ask before making changes"),
+                    choice(
+                        "acceptEdits",
+                        "Accept edits",
+                        "Automatically accept all file edits",
+                    ),
+                    choice("plan", "Plan", "Create a plan before making changes"),
+                    choice("auto", "Auto", "Claude handles permission decisions"),
+                    choice(
+                        "bypassPermissions",
+                        "Bypass permissions",
+                        "Accepts all permissions",
+                    ),
+                ]),
+            },
+        },
+        ConfigOption {
+            config_id: "ultracode".to_owned(),
+            name: "Ultracode".to_owned(),
+            description: Some("Dynamic workflows on every task, at any effort level".to_owned()),
+            category: None,
+            value: ConfigValue::Boolean {
+                current_value: false,
+            },
+        },
+        ConfigOption {
+            config_id: "agent".to_owned(),
+            name: "Main-thread agent persona".to_owned(),
+            description: None,
+            category: None,
+            value: ConfigValue::Select {
+                current_value: "default".to_owned(),
+                choices: ConfigChoices::Grouped(vec![ConfigGroup {
+                    group_id: "agent".to_owned(),
+                    name: "Agent".to_owned(),
+                    choices: vec![
+                        choice("default", "Default", "Standard Claude Code agent"),
+                        choice(
+                            "brand-voice:content-generation",
+                            "brand-voice:content-generation",
+                            "Generates brand-aligned sales and marketing content.",
+                        ),
+                    ],
+                }]),
+            },
+        },
+    ]
 }
 
 /// The answer the comment screens comment on, as in the print of 28/11 (#177).
@@ -3745,6 +4097,42 @@ fn wait(
 
 /// The ring's menu with "Soft Compaction" on in the thread, with its check, and "Automatic
 /// Compaction" off (#180).
+/// The thread on the default model, with "Default (<model>)" checked atop "Models" (L187).
+fn model_selector_default_screen(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    out: &Path,
+) -> Result<()> {
+    let view = |window: &TramaWindow| window.thread_view().cloned();
+    window.update(cx, |window, native, cx| {
+        if let Some(view) = view(window) {
+            view.update(cx, |view, cx| {
+                view.toggle_model_menu(native, cx);
+                view.store()
+                    .update(cx, trama_app::ThreadStore::choose_default_model);
+            });
+        }
+    })?;
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            let store = view.read(cx).store().read(cx);
+            store.uses_default_model() && store.default_model().is_some()
+        })
+    })?;
+    window.update(cx, |window, native, cx| {
+        if let Some(view) = view(window) {
+            view.update(cx, |view, cx| view.toggle_model_menu(native, cx));
+        }
+    })?;
+    wait(cx, window, |window, cx| {
+        window
+            .thread_view()
+            .is_some_and(|view| view.read(cx).store().read(cx).catalog().is_some())
+    })?;
+    save(cx, window, &out.join("model-selector-default.png"))?;
+    Ok(())
+}
+
 fn compaction_modes_screen(
     cx: &mut VisualTestAppContext,
     window: WindowHandle<TramaWindow>,
@@ -4302,12 +4690,23 @@ fn results(db: &mut Db, thread: ThreadId, turn: TurnId, outputs: &[(&str, &str)]
 
 /// The runtime's options for the sample instance: a temporary home, the key in memory, Anthropic
 /// on the local fake server and no reading of the real machine.
-fn options(dir: &Path, server: &TestServer) -> Options {
+fn options(
+    dir: &Path,
+    server: &TestServer,
+    subscriptions: &Subscriptions,
+    keys: &keys::MemoryKey,
+) -> Options {
     let base_url = server.base_url();
     Options::default()
         .with_home(dir.join("home"))
         .with_system_root(dir.join("system"))
-        .with_key_source(keys::MemoryKey::empty())
+        .with_key_source(keys.clone())
+        // The "ChatGPT Subscription" and "Grok" sources of the model selector (#226).
+        .with_setting(
+            "providers.chatgpt.base_url",
+            subscriptions.chatgpt.base_url(),
+        )
+        .with_setting("providers.grok.base_url", subscriptions.grok.base_url())
         .with_machine_sampler(machine::FakeMachine::default())
         .with_env(move |name| match name {
             "ANTHROPIC_API_KEY" => Some("sample-key".to_owned()),
@@ -4319,11 +4718,102 @@ fn options(dir: &Path, server: &TestServer) -> Options {
         .with_setting("terminal.shell", "/bin/sh")
 }
 
+/// The app's host on the instance, with Anthropic on `server` and the two subscriptions signed in
+/// on their own fake servers, which live as long as the returned [`Subscriptions`].
+fn open_host(
+    instance: Instance,
+    dir: &Path,
+    server: &TestServer,
+    tokio: &tokio::runtime::Runtime,
+) -> Result<(Arc<Host>, Subscriptions)> {
+    let subscriptions = Subscriptions::start(tokio);
+    let keys = keys::MemoryKey::empty();
+    let host = Arc::new(Host::open(
+        instance,
+        options(dir, server, &subscriptions, &keys),
+    )?);
+    Subscriptions::sign_in(host.runtime().instance(), &keys)?;
+    Ok((host, subscriptions))
+}
+
+/// The fake Codex backend of the `ChatGPT` subscription and the fake Grok proxy, each with the
+/// models it lists, for the sources of the model selector (#226).
+struct Subscriptions {
+    chatgpt: TestServer,
+    grok: TestServer,
+}
+
+impl Subscriptions {
+    fn start(tokio: &tokio::runtime::Runtime) -> Self {
+        let chatgpt = tokio.block_on(TestServer::start());
+        let grok = tokio.block_on(TestServer::start());
+        let listed = |slug: &str, name: &str, priority: i32| {
+            json!({
+                "slug": slug, "display_name": name, "visibility": "list", "priority": priority,
+                "default_reasoning_level": "medium",
+                "supported_reasoning_levels": [{ "effort": "low" }, { "effort": "medium" }],
+                "context_window": 372_000,
+            })
+        };
+        chatgpt.always(
+            "GET",
+            "/models",
+            Reply::json(
+                200,
+                json!({ "models": [
+                    listed("gpt-5.6-sol", "GPT-5.6 Sol", 1),
+                    listed("gpt-5.6-terra", "GPT-5.6 Terra", 2),
+                ] }),
+            ),
+        );
+        grok.always(
+            "GET",
+            "/models",
+            Reply::json(
+                200,
+                json!({ "data": [
+                    { "model": "grok-4.7", "name": "Grok 4.7", "apiBackend": "responses",
+                      "contextWindow": 512_000 },
+                    { "model": "grok-4.6", "name": "Grok 4.6", "apiBackend": "responses",
+                      "contextWindow": 256_000 },
+                ] }),
+            ),
+        );
+        Self { chatgpt, grok }
+    }
+
+    /// Keeps a login of each account in the instance, as `trama auth login` does.
+    fn sign_in(instance: &Instance, keys: &keys::MemoryKey) -> Result<()> {
+        let credentials = Credentials::new(instance.dir(), keys.clone());
+        let expires = Timestamp::from_millis(SystemClock.now().as_millis() + 3_600_000);
+        for (provider, access) in [
+            (ProviderId::ChatGpt, "sample-chatgpt-access"),
+            (ProviderId::Grok, "sample-grok-access"),
+        ] {
+            let tokens = OAuthTokens::new("sample-refresh").with_access(access, Some(expires));
+            credentials
+                .set(&provider, Credential::OAuth(tokens))
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+}
+
 /// The model the fake server lists.
 fn model() -> Value {
     json!({
         "type": "model", "id": "claude-opus-5-5", "display_name": "Claude Opus 5.5",
         "created_at": "2026-10-01T00:00:00Z", "max_input_tokens": 1_000_000, "max_tokens": 32_000,
+        "capabilities": {
+            "thinking": {"supported": true, "types": {
+                "enabled": {"supported": false}, "adaptive": {"supported": true},
+            }},
+            "effort": {
+                "supported": true, "low": {"supported": true}, "medium": {"supported": true},
+                "high": {"supported": true}, "xhigh": {"supported": true},
+                "max": {"supported": true},
+            },
+        },
     })
 }
 

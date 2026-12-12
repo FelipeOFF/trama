@@ -353,6 +353,8 @@ fn isolated_options(dir: &Path, clock: &Arc<FixedClock>, keys: &MemoryKey) -> Op
         .with_key_source(keys.clone())
         // Nenhum teste lê a máquina real: sem amostra escolhida, o monitor não mede nada.
         .with_machine_sampler(machine::FakeMachine::default())
+        // Nor the machine's own Ollama or LM Studio (#213).
+        .with_local_model_servers(false)
         .with_agent_environment([
             ("PATH", std::ffi::OsString::from("/usr/bin:/bin")),
             ("HOME", dir.join("home").into_os_string()),

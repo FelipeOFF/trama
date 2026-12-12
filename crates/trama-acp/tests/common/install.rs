@@ -1,6 +1,7 @@
 //! O que os testes de instalação servem e simulam: o registry, os arquivos de release, o Node.js
 //! e o npm.
 
+use std::fmt::Write as _;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -98,10 +99,33 @@ pub fn node(bin: &Path, version: &str) -> PathBuf {
 /// em `bin/npm.env`, e instala no `--prefix` um pacote do Claude Agent cujo executável roda
 /// `launcher`, que fica em `bin/npm.launcher`.
 pub fn npm(bin: &Path, launcher: &str) -> PathBuf {
+    npm_package(
+        bin,
+        launcher,
+        "@agentclientprotocol/claude-agent-acp",
+        &[("claude-agent-acp", "dist/index.js")],
+    )
+}
+
+/// Um npm falso como [`npm`], que instala o pacote `name` com estes `bins` no `package.json`, cada
+/// um com o nome e o script dentro do pacote, todos rodando `launcher`.
+pub fn npm_package(bin: &Path, launcher: &str, name: &str, bins: &[(&str, &str)]) -> PathBuf {
     let npm = bin.join("npm");
     std::fs::create_dir_all(bin).unwrap();
     std::fs::write(bin.join("npm.launcher"), launcher).unwrap();
-    let package = "\"$prefix/node_modules/@agentclientprotocol/claude-agent-acp\"";
+    let package = format!("\"$prefix/node_modules/{name}\"");
+    let manifest = json!({
+        "name": name,
+        "bin": bins
+            .iter()
+            .map(|(bin, script)| ((*bin).to_owned(), Value::from(*script)))
+            .collect::<serde_json::Map<_, _>>(),
+    });
+    let scripts = bins.iter().fold(String::new(), |mut scripts, (_, script)| {
+        let _ = writeln!(scripts, "cp \"$bin/npm.launcher\" {package}/{script}");
+        let _ = writeln!(scripts, "chmod 755 {package}/{script}");
+        scripts
+    });
     known_executable(
         &npm,
         &format!(
@@ -115,10 +139,8 @@ while [ $# -gt 0 ]; do
   shift
 done
 mkdir -p {package}/dist
-printf '%s' '{{"name":"@agentclientprotocol/claude-agent-acp","bin":{{"claude-agent-acp":"dist/index.js"}}}}' > {package}/package.json
-cp "$bin/npm.launcher" {package}/dist/index.js
-chmod 755 {package}/dist/index.js
-"#,
+printf '%s' '{manifest}' > {package}/package.json
+{scripts}"#,
         ),
     );
     npm

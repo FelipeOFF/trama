@@ -1,4 +1,4 @@
-//! O modelo do turno (H17): qual modelo responde e o que o catálogo do provider diz dele.
+//! O modelo do turno (H17) e o esforço que a thread guarda por modelo (L190).
 
 use std::fmt;
 use std::str::FromStr;
@@ -48,6 +48,52 @@ impl ModelSpec {
             model_id: self.model.clone(),
             effort: self.effort,
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+enum SavedEffort {
+    #[default]
+    Unrecorded,
+    Default,
+    Level(Effort),
+}
+
+/// O esforço guardado e o da setting quando ela nomeia o mesmo modelo.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EffortPreference {
+    remembered: SavedEffort,
+    configured: Option<Effort>,
+}
+
+impl EffortPreference {
+    pub fn for_model(
+        preferences: &trama_db::ModelPreferences,
+        spec: &ModelSpec,
+        configured: Option<&ModelSpec>,
+    ) -> Self {
+        Self {
+            remembered: preferences.for_model(&spec.provider, &spec.model).map_or(
+                SavedEffort::Unrecorded,
+                |model| {
+                    model
+                        .effort
+                        .map_or(SavedEffort::Default, SavedEffort::Level)
+                },
+            ),
+            configured: configured
+                .filter(|model| model.provider == spec.provider && model.model == spec.model)
+                .and_then(|model| model.effort),
+        }
+    }
+
+    pub fn resolve(self, inherited: Option<Effort>, levels: &[Effort]) -> Option<Effort> {
+        let effort = match self.remembered {
+            SavedEffort::Unrecorded => inherited,
+            SavedEffort::Default => None,
+            SavedEffort::Level(level) => Some(level).filter(|level| levels.contains(level)),
+        };
+        effort.or(self.configured)
     }
 }
 
@@ -184,9 +230,10 @@ pub async fn choose(
             }
         }
     };
-    if spec.provider != crate::claude_agent::PROVIDER
-        && !providers::exists(&spec.provider, settings)
-        && crate::agents::declared(settings, &spec.provider)?.is_none()
+    providers::check_agent_id(&spec.provider, settings)?;
+    if !providers::exists(&spec.provider, settings)
+        && !crate::agents::external(settings, &spec.provider)?
+        && !providers.confirm_local(&spec.provider, settings).await
     {
         return Err(RuntimeError::UnknownProvider {
             provider: spec.provider,
@@ -244,21 +291,20 @@ pub async fn prepare(
     spec: &ModelSpec,
     listed: Option<Model>,
 ) -> Result<Result<TurnModel, Failure>, RuntimeError> {
-    let provider = providers.build(&spec.provider, settings)?;
-    let models = match listed.filter(|model| model.id == spec.model) {
-        Some(model) => vec![model],
-        None => match provider.models().await {
-            Ok(models) => models,
+    let (provider, local_models) = providers.build_with_local_catalog(&spec.provider, settings)?;
+    let lookup = |model: &Model| model.id == spec.model;
+    let model = match (local_models, listed) {
+        (Some(models), _) => models.iter().find(|model| lookup(model)).cloned(),
+        (None, Some(model)) if lookup(&model) => Some(model),
+        _ => match provider.models().await {
+            Ok(models) => models.into_iter().find(lookup),
             Err(failure) => return Ok(Err(failure)),
         },
-    };
-    let model = models
-        .into_iter()
-        .find(|model| model.id == spec.model)
-        .ok_or_else(|| RuntimeError::UnknownModel {
-            provider: spec.provider.clone(),
-            model: spec.model.clone(),
-        })?;
+    }
+    .ok_or_else(|| RuntimeError::UnknownModel {
+        provider: spec.provider.clone(),
+        model: spec.model.clone(),
+    })?;
     Ok(Ok(TurnModel {
         provider_id: Arc::from(spec.provider.as_str()),
         provider,

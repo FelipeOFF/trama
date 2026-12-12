@@ -24,6 +24,8 @@ pub struct RequestUsage {
     pub purpose: Purpose,
     /// O provider pelo qual o request saiu, como `opencode`.
     pub access_provider: String,
+    /// Uma fonte de assinatura usou a API cobrada por uso.
+    pub metered_api: bool,
     /// O vendor do modelo, como `anthropic` para um modelo Claude pelo `OpenCode`.
     pub model_provider: String,
     /// O id do modelo no provider, sem o sufixo `[...]`.
@@ -61,15 +63,15 @@ pub fn latest_conversation(
     conn.query_row(
         "SELECT thread_id, turn_id, round, attempt, purpose, access_provider, model_provider,
          model, input_tokens, output_tokens, cache_read_tokens, cache_write_5m_tokens,
-         cache_write_1h_tokens, pricing_tier, requested_ttl, requested_at, local_day,
+         cache_write_1h_tokens, pricing_tier, requested_ttl, requested_at, local_day, metered_api,
          json_extract(cache_print, '$.prompt_structure.system_prompt'),
          json_extract(cache_print, '$.prompt_structure.tool_definitions')
          FROM request_usage WHERE thread_id = ?1 AND purpose = 'conversation'
          ORDER BY requested_at DESC, id DESC LIMIT 1",
         [thread.as_bytes()],
         |row| {
-            let system: Option<u64> = row.get(17)?;
-            let tools: Option<u64> = row.get(18)?;
+            let system: Option<u64> = row.get(18)?;
+            let tools: Option<u64> = row.get(19)?;
             Ok((read_request(row)?, system.zip(tools)))
         },
     )
@@ -92,6 +94,7 @@ pub fn latest_conversation(
 pub struct DailyUsage {
     pub local_day: String,
     pub access_provider: String,
+    pub metered_api: bool,
     pub model_provider: String,
     pub model: String,
     pub purpose: Purpose,
@@ -165,9 +168,9 @@ pub fn record_in(
         "INSERT INTO request_usage (thread_id, turn_id, round, attempt, purpose, access_provider,
          model_provider, model, input_tokens, output_tokens, cache_read_tokens,
          cache_write_5m_tokens, cache_write_1h_tokens, pricing_tier, requested_ttl, requested_at,
-         local_day, currency, acp_agent)
+         local_day, currency, acp_agent, metered_api)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-                 ?19)",
+                 ?19, ?20)",
         params![
             request.thread.map(|thread| thread.as_bytes().to_vec()),
             request.round.map(|round| round.turn.as_bytes().to_vec()),
@@ -188,6 +191,7 @@ pub fn record_in(
             request.local_day,
             currency,
             acp_agent,
+            request.metered_api,
         ],
     )?;
     let row = tx.last_insert_rowid();
@@ -196,6 +200,7 @@ pub fn record_in(
         &DayAddition {
             local_day: &request.local_day,
             access_provider: &request.access_provider,
+            metered_api: request.metered_api,
             model_provider: &request.model_provider,
             model: &request.model,
             purpose: request.purpose,
@@ -215,6 +220,7 @@ pub fn record_in(
 pub struct DayAddition<'a> {
     pub local_day: &'a str,
     pub access_provider: &'a str,
+    pub metered_api: bool,
     pub model_provider: &'a str,
     pub model: &'a str,
     pub purpose: Purpose,
@@ -235,10 +241,10 @@ pub fn add_to_day(tx: &Transaction<'_>, day: &DayAddition<'_>) -> Result<(), DbE
         "INSERT INTO usage_daily (local_day, access_provider, model_provider, model, purpose,
          pricing_tier, currency, acp_agent, request_count, input_tokens, output_tokens,
          cache_read_tokens, cache_write_5m_tokens, cache_write_1h_tokens, cache_write_requests,
-         reported_cost)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+         reported_cost, metered_api)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
          ON CONFLICT (local_day, access_provider, model_provider, model, purpose, pricing_tier,
-                      currency)
+                      currency, metered_api)
          DO UPDATE SET request_count = request_count + excluded.request_count,
              input_tokens = input_tokens + excluded.input_tokens,
              output_tokens = output_tokens + excluded.output_tokens,
@@ -266,6 +272,7 @@ pub fn add_to_day(tx: &Transaction<'_>, day: &DayAddition<'_>) -> Result<(), DbE
             day.counts[4],
             day.cache_write_requests,
             day.reported_cost,
+            day.metered_api,
         ],
     )?;
     Ok(())
@@ -552,7 +559,7 @@ impl Db {
         let mut statement = self.conn.prepare(
             "SELECT thread_id, turn_id, round, attempt, purpose, access_provider, model_provider,
              model, input_tokens, output_tokens, cache_read_tokens, cache_write_5m_tokens,
-             cache_write_1h_tokens, pricing_tier, requested_ttl, requested_at, local_day
+             cache_write_1h_tokens, pricing_tier, requested_ttl, requested_at, local_day, metered_api
              FROM request_usage WHERE thread_id = ?1 ORDER BY id",
         )?;
         let rows = statement.query_map([thread.as_bytes()], read_request)?;
@@ -579,14 +586,14 @@ impl Db {
 pub const DAILY_COLUMNS: &str = "local_day, access_provider, model_provider, model, purpose, \
     pricing_tier, currency, acp_agent, request_count, input_tokens, output_tokens, \
     cache_read_tokens, cache_write_5m_tokens, cache_write_1h_tokens, cache_write_requests, \
-    reported_cost";
+    reported_cost, metered_api";
 
 /// As linhas da tabela diária a partir do dia local `first_day`, inclusive, pela chave.
 pub fn daily_from(conn: &Connection, first_day: &str) -> Result<Vec<DailyUsage>, DbError> {
     let mut statement = conn.prepare(&format!(
         "SELECT {DAILY_COLUMNS} FROM usage_daily WHERE local_day >= ?1
          ORDER BY local_day, access_provider, model_provider, model, purpose, pricing_tier,
-                  currency"
+                  currency, metered_api"
     ))?;
     let rows = statement.query_map([first_day], read_daily)?;
     rows.map(|row| row?.into_daily()).collect()
@@ -644,6 +651,7 @@ fn read_request(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawRequest> {
         requested_ttl: row.get(14)?,
         requested_at: row.get(15)?,
         local_day: row.get(16)?,
+        metered_api: row.get(17)?,
     })
 }
 
@@ -652,6 +660,7 @@ pub fn read_daily(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawDaily> {
     Ok(RawDaily {
         local_day: row.get("local_day")?,
         access_provider: row.get("access_provider")?,
+        metered_api: row.get("metered_api")?,
         model_provider: row.get("model_provider")?,
         model: row.get("model")?,
         purpose: row.get("purpose")?,
@@ -691,6 +700,7 @@ struct RawRequest {
     requested_ttl: Option<String>,
     requested_at: i64,
     local_day: String,
+    metered_api: bool,
 }
 
 impl RawRequest {
@@ -711,6 +721,7 @@ impl RawRequest {
             attempt: self.attempt,
             purpose: parse("request_usage.purpose", &self.purpose)?,
             access_provider: self.access_provider,
+            metered_api: self.metered_api,
             model_provider: self.model_provider,
             model: self.model,
             usage: tokens("request_usage", self.counts)?,
@@ -728,6 +739,7 @@ impl RawRequest {
 pub struct RawDaily {
     local_day: String,
     access_provider: String,
+    metered_api: bool,
     model_provider: String,
     model: String,
     purpose: String,
@@ -745,6 +757,7 @@ impl RawDaily {
         Ok(DailyUsage {
             local_day: self.local_day,
             access_provider: self.access_provider,
+            metered_api: self.metered_api,
             model_provider: self.model_provider,
             model: self.model,
             purpose: parse("usage_daily.purpose", &self.purpose)?,

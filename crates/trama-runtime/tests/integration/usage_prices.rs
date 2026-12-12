@@ -224,6 +224,7 @@ fn old_request(day: &str) -> RequestUsage {
         attempt: 0,
         purpose: Purpose::Title,
         access_provider: "anthropic".to_owned(),
+        metered_api: false,
         model_provider: "anthropic".to_owned(),
         model: "claude-haiku-5-5".to_owned(),
         usage: TokenUsage::default(),

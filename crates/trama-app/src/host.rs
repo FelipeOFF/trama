@@ -9,11 +9,13 @@
 //! either executor can wait for it.
 
 use std::future::Future;
+use std::sync::Arc;
 
 use tokio::task::JoinHandle;
 use trama_core::ThreadId;
+use trama_runtime::auth::{LoginError, SignIn};
 use trama_runtime::ipc::{Server, Watch};
-use trama_runtime::{Instance, Options, Runtime};
+use trama_runtime::{CancellationToken, Instance, Options, Runtime};
 
 /// How many tokio threads run the instance's work. The database has a thread of its own, so a
 /// few threads are enough for the turns and the app's reads.
@@ -29,6 +31,7 @@ pub struct Host {
     runtime: Runtime,
     /// The instance's socket, unless another process owns it or it could not be opened.
     socket: Option<Server>,
+    chatgpt_login: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Host {
@@ -64,6 +67,7 @@ impl Host {
             tokio: Some(tokio),
             runtime,
             socket,
+            chatgpt_login: Arc::default(),
         })
     }
 
@@ -96,6 +100,19 @@ impl Host {
         }
     }
 
+    /// In the background, so the window does not wait (L142): turns on, once, the known agents
+    /// that already have threads (L143), then installs or updates the adapter of each agent that
+    /// is on and asks its login, and loads the catalogs of the providers with a credential.
+    pub fn detect_agents(&self) {
+        let runtime = self.runtime.clone();
+        drop(self.spawn(async move {
+            if let Err(error) = runtime.enable_agents_with_threads().await {
+                tracing::warn!(%error, "the agents with threads were not turned on");
+            }
+            runtime.detect_agents().await;
+        }));
+    }
+
     /// Runs the future on the tokio runtime; GPUI awaits the handle.
     pub fn spawn<F>(&self, future: F) -> JoinHandle<F::Output>
     where
@@ -103,6 +120,31 @@ impl Host {
         F::Output: Send + 'static,
     {
         self.handle.spawn(future)
+    }
+
+    /// The previous attempt releases its localhost callback before a new one can open it.
+    pub(crate) fn sign_in_to_chatgpt(
+        &self,
+        cancel: CancellationToken,
+        open_browser: impl FnOnce(&str) + Send + 'static,
+    ) -> JoinHandle<Option<Result<SignIn, LoginError>>> {
+        let runtime = self.runtime.clone();
+        let login = Arc::clone(&self.chatgpt_login);
+        self.spawn(async move {
+            cancel
+                .run_until_cancelled(async {
+                    let _guard = login.lock().await;
+                    if cancel.is_cancelled() {
+                        return Err(LoginError::Cancelled);
+                    }
+                    runtime
+                        .logins()
+                        .chatgpt()
+                        .sign_in(open_browser, cancel.clone())
+                        .await
+                })
+                .await
+        })
     }
 }
 

@@ -8,6 +8,7 @@ use crate::common;
 
 use std::fs;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use common::agent::{FakeAgent, Script, model_option};
 use common::anthropic::{
@@ -73,8 +74,18 @@ async fn the_catalog_lists_the_models_of_the_providers_and_of_the_agents() {
     let server = TestServer::start().await;
     let fake = FakeAgent::new([Script::handshake_with(json!({"session": {"options": {}}}))
         .expect("session/options")
-        .reply(json!({"configOptions": [model_option("default")]}))]);
-    let env = Env::with_agent(&server, &fake).await;
+        .reply(json!({"configOptions": [{
+            "configId": "model", "name": "Model", "category": "model",
+            "type": "select", "currentValue": "default",
+            "options": [
+                {"value": "default", "name": "Default", "description": "Opus 5.5"},
+                {"value": "opus", "name": "Opus"},
+            ],
+        }]}))]);
+    let env = Env::with_agent_and(&server, &fake, |options| {
+        options.with_setting("agents.claude-agent.enabled", json!(true))
+    })
+    .await;
     let thread = answered(&env, &server, 12, 3).await;
 
     let catalog = env.runtime.model_catalog(thread).await.unwrap();
@@ -103,11 +114,47 @@ async fn the_catalog_lists_the_models_of_the_providers_and_of_the_agents() {
         .map(|model| model.spec.to_string())
         .collect();
     assert_eq!(agent, ["claude-agent/default", "claude-agent/opus"]);
+    // The agent's own default says the model it runs on, which the "Default" row shows (L187).
+    let descriptions: Vec<_> = catalog.sources[1]
+        .models
+        .iter()
+        .map(|model| model.description.as_deref())
+        .collect();
+    assert_eq!(descriptions, [Some("Opus 5.5"), None]);
     assert!(
         catalog
             .find(&ModelSpec::new("claude-agent", "opus"))
             .is_some()
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_catalog_drops_the_old_listing_when_the_provider_key_changes() {
+    let server = TestServer::start().await;
+    let changed = Arc::new(AtomicBool::new(false));
+    let base_url = server.base_url();
+    let env = Env::with(&server, |options| {
+        let changed = changed.clone();
+        options.with_env(move |name| match name {
+            "ANTHROPIC_API_KEY" if changed.load(Ordering::Relaxed) => Some("new-key".into()),
+            "ANTHROPIC_API_KEY" => Some("old-key".into()),
+            "ANTHROPIC_BASE_URL" => Some(base_url.clone()),
+            _ => None,
+        })
+    })
+    .await;
+    let thread = answered(&env, &server, 12, 3).await;
+    env.runtime.detect_agents().await;
+
+    changed.store(true, Ordering::Relaxed);
+    server.always(
+        "GET",
+        "/v1/models",
+        listing(vec![listed("claude-new", 32_000)]),
+    );
+    let catalog = env.runtime.model_catalog(thread).await.unwrap();
+
+    assert_eq!(catalog.sources[0].models[0].spec.model, "claude-new");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -117,7 +164,11 @@ async fn an_agent_that_does_not_start_is_listed_with_why_and_a_failed_catalog_to
     let thread = answered(&env, &server, 12, 3).await;
     fs::write(
         env.runtime.instance().settings(),
-        json!({ "agents": { "other": { "command": "/no/such/agent" } } }).to_string(),
+        json!({ "agents": {
+            "claude-agent": { "enabled": true },
+            "other": { "command": "/no/such/agent" },
+        } })
+        .to_string(),
     )
     .unwrap();
     server.always(
@@ -445,7 +496,10 @@ async fn compact_now_leaves_a_thread_of_an_external_agent_to_the_agent() {
         .accept_prompt()
         .chunk("sess-1", "msg-1", "Olá")
         .idle("sess-1", "end_turn")]);
-    let env = Env::with_agent(&server, &fake).await;
+    let env = Env::with_agent_and(&server, &fake, |options| {
+        options.with_setting("agents.claude-agent.enabled", json!(true))
+    })
+    .await;
     let opened = env.runtime.open_workspace(env.project()).await.unwrap();
     let handle = env
         .runtime
@@ -479,7 +533,10 @@ async fn the_configured_agent_model_uses_the_session_choice_and_reports_its_cont
             json!({"sessionUpdate": "usage_update", "used": 2_500, "size": 100_000}),
         )
         .idle("sess-1", "end_turn")]);
-    let env = Env::with_agent(&server, &fake).await;
+    let env = Env::with_agent_and(&server, &fake, |options| {
+        options.with_setting("agents.claude-agent.enabled", json!(true))
+    })
+    .await;
     let thread = answered(&env, &server, 12, 3).await;
     let catalog = env.runtime.model_catalog(thread).await.unwrap();
     let configured = catalog.sources[1].models[0].spec.clone();

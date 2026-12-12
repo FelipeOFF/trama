@@ -38,6 +38,7 @@ async fn signing_in_through_the_browser_keeps_the_tokens_with_the_account_from_t
     issuer.reply(tokens(&access, Some("rt-1"), Some(3600)));
     let (_dir, credentials) = credentials();
     let login = chatgpt_login(&issuer, &credentials);
+    let earliest_expiry = in_seconds(3600);
 
     let pending = PendingLogin::start(&login).await;
     let state = pending.param("state");
@@ -57,11 +58,29 @@ async fn signing_in_through_the_browser_keeps_the_tokens_with_the_account_from_t
     assert_eq!(kept.refresh_token, "rt-1");
     assert_eq!(kept.access_token.as_deref(), Some(access.as_str()));
     assert_eq!(kept.account_id.as_deref(), Some("acct-42"));
+    assert_eq!(kept.issuer_url.as_deref(), Some(issuer.base_url().as_str()));
     let expires_at = kept.expires_at.unwrap();
     assert!(
-        in_seconds(3590) < expires_at && expires_at <= in_seconds(3600),
+        earliest_expiry <= expires_at && expires_at <= in_seconds(3600),
         "{expires_at:?}"
     );
+}
+
+#[tokio::test]
+async fn the_login_error_keeps_the_authorization_code_out_of_the_diagnostic() {
+    let issuer = TestServer::start().await;
+    issuer.reply(oauth_error(
+        400,
+        "invalid_grant",
+        "Authorization rejected for code-1",
+    ));
+    let (_dir, credentials) = credentials();
+
+    let pending = PendingLogin::start(&chatgpt_login(&issuer, &credentials)).await;
+    let error = complete(pending).await.unwrap_err();
+
+    assert!(error.to_string().contains("invalid_grant"), "{error}");
+    assert!(!error.to_string().contains("code-1"), "{error}");
 }
 
 #[tokio::test]

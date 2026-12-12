@@ -120,6 +120,7 @@ fn record_cost(
         &DayAddition {
             local_day: &usage.local_day,
             access_provider: &usage.access_provider,
+            metered_api: false,
             model_provider: &usage.model_provider,
             model: &usage.model,
             purpose: Purpose::Conversation,
@@ -217,7 +218,7 @@ fn settle_provisional(
                  cache_write_1h_tokens = cache_write_1h_tokens - ?12,
                  cache_write_requests = cache_write_requests - ?13
              WHERE local_day = ?1 AND access_provider = ?2 AND model_provider = ?3 AND model = ?4
-               AND purpose = ?5 AND pricing_tier = ?6 AND currency = ''",
+               AND purpose = ?5 AND pricing_tier = ?6 AND currency = '' AND metered_api = 0",
             params![
                 group.local_day,
                 group.access_provider,
@@ -239,6 +240,7 @@ fn settle_provisional(
             &DayAddition {
                 local_day: &group.local_day,
                 access_provider: &group.access_provider,
+                metered_api: false,
                 model_provider: &group.model_provider,
                 model: &group.model,
                 purpose: parse("request_usage.purpose", &group.purpose)?,
@@ -278,14 +280,14 @@ const THREAD_ROWS: &str = "
            sum(cache_write_5m_tokens) AS cache_write_5m_tokens,
            sum(cache_write_1h_tokens) AS cache_write_1h_tokens,
            sum(cache_write_5m_tokens + cache_write_1h_tokens > 0) AS cache_write_requests,
-           NULL AS reported_cost
+           NULL AS reported_cost, metered_api
     FROM request_usage
     WHERE local_day >= ?1 AND {threads}
     GROUP BY thread_id, local_day, access_provider, model_provider, model, purpose, pricing_tier,
-             currency
+             currency, metered_api
     UNION ALL
     SELECT thread_id, local_day, access_provider, model_provider, model, ?2, ?3, currency, 1, 0,
-           0, 0, 0, 0, 0, 0, sum(amount)
+           0, 0, 0, 0, 0, 0, sum(amount), 0
     FROM agent_turn_costs
     WHERE local_day >= ?1 AND {threads}
     GROUP BY thread_id, local_day, access_provider, model_provider, model, currency

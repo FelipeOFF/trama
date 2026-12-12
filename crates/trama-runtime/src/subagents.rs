@@ -485,11 +485,13 @@ impl Runtime {
     ) -> Result<Spawned, RuntimeError> {
         // A cancelled caller must not interrupt an admission already taken from the queue.
         let runtime = self.clone();
-        tokio::spawn(async move { runtime.spawn_subagent_in_background(parent, request).await })
-            .await
-            .map_err(|error| RuntimeError::SubagentRefused {
-                reason: format!("The subthread could not be started: {error}"),
-            })?
+        tokio::spawn(async move {
+            Box::pin(runtime.spawn_subagent_in_background(parent, request)).await
+        })
+        .await
+        .map_err(|error| RuntimeError::SubagentRefused {
+            reason: format!("The subthread could not be started: {error}"),
+        })?
     }
 
     async fn spawn_subagent_in_background(

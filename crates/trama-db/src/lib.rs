@@ -4,6 +4,7 @@
 //! o journal WAL e as foreign keys, e toda mutação roda numa transação `BEGIN IMMEDIATE`.
 
 mod adoption;
+mod agent_options;
 mod agent_usage;
 mod attachments;
 mod availability;
@@ -35,6 +36,7 @@ mod marker;
 mod members;
 mod merge;
 pub mod migrate;
+mod model_defaults;
 mod mounts;
 mod native_subagents;
 mod no_project;
@@ -47,6 +49,7 @@ mod revision;
 mod search;
 mod send_now;
 mod sessions;
+mod settings_migrations;
 mod skill_invocations;
 mod stored;
 mod subagent_queue;
@@ -66,6 +69,7 @@ mod turns;
 mod usage;
 mod workspaces;
 
+pub use agent_options::AgentOptionValue;
 pub use agent_usage::{
     AgentCost, AgentTurnCost, AgentTurnUsage, ThreadUsage, UsageGapCounts, UsageSnapshot,
 };
@@ -102,11 +106,13 @@ pub use leases::{INTERRUPTED, UNCLAIMED_LEASE};
 pub use members::{Member, MemberRefusal, MemberWarning};
 pub use merge::{MergeAvailability, MergeUnavailable, MergeWarning, Merged};
 pub use migrate::{MIGRATIONS, Migration, SCHEMA_VERSION};
+pub use model_defaults::{ModelChoice, ModelPreferences};
 pub use mounts::{MountAvailability, MountUnavailable};
 pub use native_subagents::{NativePrompt, NativeResume, NativeTask};
 pub use open_turns::{CheckoutThread, LiveTurn};
 pub use repositories::{ListedRepository, ThreadScope};
 pub use send_now::{SendNow, SendNowRequest};
+pub use settings_migrations::{ENABLE_AGENTS_WITH_THREADS, ENABLE_GROK_BUILD_WITH_THREADS};
 pub use skill_invocations::{InvokedSkill, SkillInvocation};
 pub use subagent_queue::{QueuePriority, QueuedSubagent, QueuedTask};
 pub use sync::{SyncWarning, Synced};

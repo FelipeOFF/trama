@@ -6,7 +6,6 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::path::Path;
 
 use trama_acp::install::{Installation, Installer};
 use trama_acp::{Agent, EXECUTABLE_ENV, Error, Failure};
@@ -18,17 +17,17 @@ use crate::options::EnvLookup;
 /// O id do Claude Agent no modelo, `claude-agent/<modelo>`.
 pub const PROVIDER: &str = "claude-agent";
 
-/// Sobe o Claude Agent: o executável de `TRAMA_CLAUDE_ACP_EXECUTABLE` ou o instalado em
-/// `installs`, instalado agora se falta, com o ambiente `environment`.
+/// Sobe o Claude Agent: o executável de `TRAMA_CLAUDE_ACP_EXECUTABLE` ou o do `installer`,
+/// instalado agora se falta, com o ambiente `environment`.
 pub async fn start(
-    installs: &Path,
+    installer: Installer,
     env: &EnvLookup,
     environment: BTreeMap<OsString, OsString>,
 ) -> Result<Agent, Failure> {
     let installation = match env(EXECUTABLE_ENV).filter(|path| !path.is_empty()) {
         Some(path) => Installation::from_override(OsStr::new(&path))
             .map_err(|error| Failure::new(FailureCategory::Unknown, error.to_string()))?,
-        None => Installer::new(installs)
+        None => installer
             .environment(environment.clone())
             .install()
             .await

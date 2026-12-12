@@ -18,6 +18,8 @@ pub mod keys;
 pub mod machine;
 #[path = "../../../trama-runtime/tests/common/mcp.rs"]
 pub mod mcp;
+#[path = "../../../trama-llm/tests/common/openai.rs"]
+pub mod openai;
 #[path = "../../../trama-llm/tests/common/server.rs"]
 pub mod server;
 #[path = "../../../trama-llm/tests/common/websocket.rs"]
@@ -133,8 +135,10 @@ pub struct Env {
     pub server: TestServer,
     pub keys: MemoryKey,
     pub host: Arc<Host>,
-    /// The fake Claude Agent the runtimes start, if the test has one.
+    /// The fake Claude Agent the runtimes start, if the test has one, and whether its switch is
+    /// on from the start.
     agent: Option<PathBuf>,
+    agent_on: bool,
 }
 
 impl Env {
@@ -144,15 +148,25 @@ impl Env {
 
     /// Like [`Env::new`], with the Claude Agent on the fake agent.
     pub fn with_agent(agent: &agent::FakeAgent) -> Self {
-        Self::build(Some(agent.executable()), |options| options)
+        Self::build(Some(agent.executable()), true, |options| options)
+    }
+
+    /// Like [`Env::with_agent`], with the Claude Agent's switch off until the settings file turns
+    /// it on.
+    pub fn with_agent_off(agent: &agent::FakeAgent) -> Self {
+        Self::build(Some(agent.executable()), false, |options| options)
     }
 
     /// Like [`Env::new`], with the runtime's options adjusted, as with a fixed clock.
     pub fn with(adjust: impl FnOnce(Options) -> Options) -> Self {
-        Self::build(None, adjust)
+        Self::build(None, false, adjust)
     }
 
-    fn build(agent: Option<PathBuf>, adjust: impl FnOnce(Options) -> Options) -> Self {
+    fn build(
+        agent: Option<PathBuf>,
+        agent_on: bool,
+        adjust: impl FnOnce(Options) -> Options,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir(dir.path().join("project")).unwrap();
         fs::create_dir(dir.path().join("home")).unwrap();
@@ -170,7 +184,7 @@ impl Env {
         let keys = MemoryKey::empty();
         let host = Host::open(
             Instance::at(dir.path().join("instance")),
-            adjust(options(&server, &dir, &keys, agent.clone())),
+            adjust(options(&server, &dir, &keys, agent.clone(), agent_on)),
         )
         .unwrap();
         Self {
@@ -180,6 +194,7 @@ impl Env {
             keys,
             host: Arc::new(host),
             agent,
+            agent_on,
         }
     }
 
@@ -330,7 +345,13 @@ impl Env {
 
     /// The options of the test runtimes, for another host on the same instance.
     pub fn options(&self) -> Options {
-        options(&self.server, &self.dir, &self.keys, self.agent.clone())
+        options(
+            &self.server,
+            &self.dir,
+            &self.keys,
+            self.agent.clone(),
+            self.agent_on,
+        )
     }
 
     /// Another runtime on the same instance, as another process's.
@@ -340,7 +361,13 @@ impl Env {
 
     pub fn other_runtime_with(&self, adjust: impl FnOnce(Options) -> Options) -> Runtime {
         let instance = Instance::at(self.runtime().instance().dir());
-        let options = options(&self.server, &self.dir, &self.keys, self.agent.clone());
+        let options = options(
+            &self.server,
+            &self.dir,
+            &self.keys,
+            self.agent.clone(),
+            self.agent_on,
+        );
         self.tokio
             .block_on(Runtime::open_with(instance, adjust(options)))
             .unwrap()
@@ -526,11 +553,21 @@ fn options(
     dir: &TempDir,
     keys: &MemoryKey,
     agent: Option<PathBuf>,
+    agent_on: bool,
 ) -> Options {
     let base_url = server.base_url();
     let home = dir.path().join("home");
+    // A test with the fake Claude Agent turns its switch on: an agent that is off refuses the
+    // turn (L176).
+    let options = if agent.is_some() && agent_on {
+        Options::default().with_setting("agents.claude-agent.enabled", true)
+    } else {
+        Options::default()
+    };
     let no_agent = agent.unwrap_or_else(|| dir.path().join("agent-not-configured"));
-    Options::default()
+    options
+        // The machine's own Ollama or LM Studio stay out of the tests (#213).
+        .with_local_model_servers(false)
         .with_home(home.clone())
         .with_system_root(dir.path().join("system"))
         .with_key_source(keys.clone())

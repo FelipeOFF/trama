@@ -84,6 +84,8 @@ pub struct Options {
     pub(crate) resume_check: Duration,
     /// O ambiente do Claude Agent no lugar do login shell.
     pub(crate) agent_environment: Option<BTreeMap<OsString, OsString>>,
+    /// O registry do ACP e o prefixo das releases dos adaptadores no lugar dos públicos (#212).
+    pub(crate) agent_registry: Option<(String, String)>,
     /// A pasta temporária dos comandos do terminal.
     pub(crate) temp_dir: PathBuf,
     /// A raiz de onde saem os arquivos de administrador do Claude Code.
@@ -113,6 +115,15 @@ pub struct Options {
     pub(crate) background_terminals: bool,
     /// Which native subagents the runtime watches (#189).
     pub(crate) subagent_watch: crate::subagent_queue::Watch,
+    /// Whether the runtime looks for the local model servers, Ollama and LM Studio (#213).
+    pub(crate) local_model_servers: LocalModelServers,
+}
+
+/// Whether the runtime looks for the local model servers (#213).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalModelServers {
+    Probe,
+    Skip,
 }
 
 impl Default for Options {
@@ -127,6 +138,7 @@ impl Default for Options {
             lease: LEASE,
             resume_check: RESUME_CHECK,
             agent_environment: None,
+            agent_registry: None,
             temp_dir: std::env::temp_dir(),
             system_root: PathBuf::from("/"),
             settings: Vec::new(),
@@ -141,6 +153,7 @@ impl Default for Options {
             pty_host: Arc::new(crate::LocalPty),
             background_terminals: false,
             subagent_watch: crate::subagent_queue::Watch::Own,
+            local_model_servers: LocalModelServers::Probe,
         }
     }
 }
@@ -274,6 +287,19 @@ impl Options {
     #[must_use]
     pub const fn with_background_terminals(mut self, on: bool) -> Self {
         self.background_terminals = on;
+        self
+    }
+
+    /// Whether the runtime looks for the local model servers, Ollama and LM Studio, on the ports
+    /// of the settings (#213). On by default; the tests turn it off so the machine's own servers
+    /// stay out of them.
+    #[must_use]
+    pub const fn with_local_model_servers(mut self, on: bool) -> Self {
+        self.local_model_servers = if on {
+            LocalModelServers::Probe
+        } else {
+            LocalModelServers::Skip
+        };
         self
     }
 
@@ -415,6 +441,18 @@ impl Options {
                 .map(|(key, value)| (key.into(), value.into()))
                 .collect(),
         );
+        self
+    }
+
+    /// Instala os adaptadores dos agentes conhecidos por este registry do ACP, com os binários
+    /// vindos deste prefixo, no lugar dos públicos (#212), como nos testes.
+    #[must_use]
+    pub fn with_agent_registry(
+        mut self,
+        registry: impl Into<String>,
+        releases: impl Into<String>,
+    ) -> Self {
+        self.agent_registry = Some((registry.into(), releases.into()));
         self
     }
 }

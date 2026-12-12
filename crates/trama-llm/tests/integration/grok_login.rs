@@ -48,6 +48,7 @@ async fn signing_in_with_a_device_code_keeps_the_tokens_once_the_person_authoriz
     let access = jwt(json!({ "sub": "user-1" }));
     issuer.reply(tokens(&access, Some("rt-grok"), Some(3600)));
     let (_dir, credentials) = credentials();
+    let earliest_expiry = in_seconds(3600);
 
     let (shown, ended) = sign_in(&grok_login(&issuer, &credentials)).await;
 
@@ -65,9 +66,10 @@ async fn signing_in_with_a_device_code_keeps_the_tokens_once_the_person_authoriz
     let kept = stored(&credentials, &ProviderId::Grok);
     assert_eq!(kept.refresh_token, "rt-grok");
     assert_eq!(kept.access_token.as_deref(), Some(access.as_str()));
+    assert_eq!(kept.issuer_url.as_deref(), Some(issuer.base_url().as_str()));
     let expires_at = kept.expires_at.unwrap();
     assert!(
-        in_seconds(3590) < expires_at && expires_at <= in_seconds(3600),
+        earliest_expiry <= expires_at && expires_at <= in_seconds(3600),
         "{expires_at:?}"
     );
 }

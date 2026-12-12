@@ -25,10 +25,12 @@ pub fn temp_db() -> (TempDir, Arc<FixedClock>, Db) {
     (dir, clock, db)
 }
 
-/// Reverts schema 62 before a fixture simulates an older database.
+/// Reverts the later imported-thread and usage changes before a fixture simulates a schema
+/// older than 62.
 pub fn undo_imported_threads(conn: &rusqlite::Connection) {
     conn.execute_batch(
-        "DROP TRIGGER turns_final_is_final;
+        "ALTER TABLE request_usage DROP COLUMN metered_api;
+         DROP TRIGGER turns_final_is_final;
          DROP TABLE imported_segments;
          DROP TABLE imported_threads;
          CREATE TRIGGER turns_final_is_final

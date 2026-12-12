@@ -239,13 +239,19 @@ async fn grok_answers_with_the_stored_login_on_the_proxy() {
     let settings = json!({ "providers": { "grok": { "base_url": server.base_url() } } });
     let env = env_with(&server, &[], &settings).await;
     signed_in(&env, &ProviderId::Grok, "at-grok");
-    server.reply(Reply::json(
-        200,
-        json!({ "data": [{
-            "model": "grok-4.6", "apiBackend": "responses", "contextWindow": 256_000,
-            "reasoningEfforts": ["low", "high"], "reasoningEffort": "high"
-        }] }),
-    ));
+    // The auxiliary requests, as the thread's title, may also list the models while or after
+    // the turn runs: the listing answers each of them.
+    server.always(
+        "GET",
+        "/models",
+        Reply::json(
+            200,
+            json!({ "data": [{
+                "model": "grok-4.6", "apiBackend": "responses", "contextWindow": 256_000,
+                "reasoningEfforts": ["low", "high"], "reasoningEffort": "high"
+            }] }),
+        ),
+    );
     server.reply(Reply::sse(responses_answer("Oi")));
 
     let (text, outcome) = turn(&env, "grok/grok-4.6[effort=low]").await;
@@ -253,9 +259,10 @@ async fn grok_answers_with_the_stored_login_on_the_proxy() {
     assert_completed(&outcome);
     assert_eq!(text, "Oi");
     let requests = server.requests();
-    assert_eq!(paths(&requests), ["/models", "/responses"]);
-    assert_eq!(requests[1].header("authorization"), Some("Bearer at-grok"));
-    assert_eq!(requests[1].json()["reasoning"]["effort"], "low");
+    assert_eq!(paths(&requests), ["/responses"]);
+    assert!(server.fixed_requests()[0].received_at <= requests[0].received_at);
+    assert_eq!(requests[0].header("authorization"), Some("Bearer at-grok"));
+    assert_eq!(requests[0].json()["reasoning"]["effort"], "low");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -548,4 +555,54 @@ async fn a_provider_section_that_does_not_make_a_provider_is_refused_as_usage() 
         assert!(error.to_string().contains(reason), "{model}: {error}");
     }
     assert!(server.requests().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn openrouter_routes_to_the_allowed_providers_in_the_order_of_the_settings() {
+    let server = TestServer::start().await;
+    let settings = json!({ "providers": { "openrouter": {
+        "base_url": server.base_url(),
+        "allowed_providers": ["deepinfra", "fireworks"],
+        "provider_order": "throughput",
+    } } });
+    let env = env_with(&server, &[("OPENROUTER_API_KEY", "chave-or")], &settings).await;
+    server.always(
+        "GET",
+        "/models",
+        Reply::json(
+            200,
+            json!({ "data": [{ "id": "moonshotai/kimi-k3", "context_length": 200_000 }] }),
+        ),
+    );
+    server.reply(chat_answer("Oi"));
+
+    let (_, outcome) = turn(&env, "openrouter/moonshotai/kimi-k3").await;
+
+    assert_completed(&outcome);
+    let body = server.requests()[0].json();
+    assert_eq!(
+        body["provider"],
+        json!({ "only": ["deepinfra", "fireworks"], "sort": "throughput" })
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn openrouter_without_routing_settings_sends_no_provider_preferences() {
+    let server = TestServer::start().await;
+    let settings = json!({ "providers": { "openrouter": {
+        "base_url": server.base_url(),
+        "provider_order": "default",
+    } } });
+    let env = env_with(&server, &[("OPENROUTER_API_KEY", "chave-or")], &settings).await;
+    server.always(
+        "GET",
+        "/models",
+        Reply::json(200, json!({ "data": [{ "id": "moonshotai/kimi-k3" }] })),
+    );
+    server.reply(chat_answer("Oi"));
+
+    let (_, outcome) = turn(&env, "openrouter/moonshotai/kimi-k3").await;
+
+    assert_completed(&outcome);
+    assert!(server.requests()[0].json().get("provider").is_none());
 }

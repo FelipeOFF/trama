@@ -5,17 +5,20 @@
 
 use crate::common;
 
+use std::future::{Future, poll_fn};
 use std::path::Path;
+use std::pin::pin;
+use std::task::Poll;
 use std::time::Duration;
 
 use common::install::{
-    REGISTRY, RELEASES, binary, lines, node, npm, npx, registry, sha256, tar_gz, zip,
+    REGISTRY, RELEASES, binary, lines, node, npm, npm_package, npx, registry, sha256, tar_gz, zip,
 };
 use common::server::{Reply, TestServer};
 use common::xprotect::known_executable;
 use common::{FakeAgent, Script, within};
 use serde_json::{Value, json};
-use trama_acp::install::{Distribution, Installation, Installer};
+use trama_acp::install::{Distribution, Installation, Installer, allowlist};
 use trama_acp::{AgentCommand, StartReason};
 
 const PLATFORM: &str = "darwin-aarch64";
@@ -137,6 +140,28 @@ async fn a_late_rollback_preserves_a_newer_installation() {
 /// O caminho de um arquivo de release no servidor de teste.
 fn release(version: &str, file: &str) -> String {
     format!("{RELEASES}v{version}/{file}")
+}
+
+#[tokio::test]
+async fn an_installed_adapter_is_available_while_another_operation_holds_the_install_lock() {
+    let server = TestServer::start().await;
+    let fake = FakeAgent::new(Script::new().handshake());
+    serve_binary(&server, "0.107.0", agent_zip(&fake));
+    let root = tempfile::tempdir().unwrap();
+    let installer = installer(&server, root.path());
+    let installed = within(installer.install()).await.unwrap();
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(root.path().join("claude-acp/.install.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+
+    let mut reuse = pin!(installer.install());
+    let Poll::Ready(Ok(current)) = poll_fn(|cx| Poll::Ready(reuse.as_mut().poll(cx))).await else {
+        panic!("an installed adapter must be available without waiting for an update");
+    };
+    assert_eq!(current.dir(), installed.dir());
 }
 
 /// Serve no servidor o registry com o binário `archive` da versão e o arquivo dele.
@@ -819,7 +844,7 @@ async fn the_native_platform_selects_the_binary_without_an_override() {
 }
 
 #[tokio::test]
-async fn npm_failure_keeps_only_the_utf8_tail_and_does_not_publish_an_installation() {
+async fn npm_failure_keeps_the_exit_status_without_exposing_its_output() {
     let server = TestServer::start().await;
     server.route(
         REGISTRY,
@@ -828,25 +853,167 @@ async fn npm_failure_keeps_only_the_utf8_tail_and_does_not_publish_an_installati
     let root = tempfile::tempdir().unwrap();
     let tools = tempfile::tempdir().unwrap();
     let node = node(tools.path(), "v22.0.0");
-    let stderr = format!("{}!", "é".repeat(1_001));
     known_executable(
         &tools.path().join("npm"),
-        &format!("#!/bin/sh\nprintf '%s' '{stderr}' >&2\nexit 17\n"),
+        "#!/bin/sh\nprintf '%s' \"$PRIVATE_SETTING\" >&2\nexit 17\n",
     );
 
-    let error = within(installer(&server, root.path()).node(&node).install())
-        .await
-        .unwrap_err();
+    let error = within(
+        installer(&server, root.path())
+            .node(&node)
+            .environment([("PRIVATE_SETTING", "fixture-private-diagnostic")])
+            .install(),
+    )
+    .await
+    .unwrap_err();
 
-    let trama_acp::install::InstallError::Npm {
-        termination,
-        stderr,
-    } = error
-    else {
-        panic!("expected npm failure, got {error:?}");
-    };
-    assert_eq!(termination, "exit status: 17");
-    assert_eq!(stderr, format!("{}!", "é".repeat(999)));
+    assert_eq!(
+        error.to_string(),
+        "o npm não instalou o Claude Agent (exit status: 17)"
+    );
     assert_eq!(installations(root.path()), Vec::<String>::new());
     assert!(!root.path().join("claude-acp/cached-installation").exists());
+}
+
+/// O registry com uma só entrada, `entry`, de outro agente da allowlist.
+fn registry_with(entry: Value) -> Value {
+    json!({"version": "1.0.0", "agents": [entry]})
+}
+
+#[tokio::test]
+async fn another_known_agent_installs_its_registry_binary_in_its_own_folder_with_the_registry_arguments()
+ {
+    let fake = FakeAgent::new(Script::new().handshake());
+    let archive = zip(&[("agy_acp_server.par", fake.launcher().as_bytes(), 0o755)]);
+    let server = TestServer::start().await;
+    let path = format!("{RELEASES}agy-acp-server-1.5.2-darwin-arm64.zip");
+    server.route(
+        REGISTRY,
+        Reply::json(&registry_with(json!({
+            "id": "antigravity-acp",
+            "version": "1.5.2",
+            "distribution": {"binary": {PLATFORM: {
+                "archive": server.url(&path),
+                "cmd": "./agy_acp_server.par",
+                "args": ["--stdio"],
+                "sha256": sha256(&archive),
+            }}},
+        }))),
+    );
+    server.route(&path, Reply::bytes(archive));
+    let root = tempfile::tempdir().unwrap();
+    let installer = Installer::for_agent(root.path(), allowlist::ANTIGRAVITY)
+        .registry_url(server.url(REGISTRY))
+        .releases_url(server.url(RELEASES))
+        .platform(PLATFORM);
+
+    let installation = within(installer.install()).await.unwrap();
+    let _agent = within(installation.start()).await.unwrap();
+
+    let dir = installation.dir().unwrap().to_owned();
+    assert_eq!(dir.parent().unwrap(), root.path().join("antigravity-acp"));
+    assert_eq!(installation.version(), Some("1.5.2"));
+    assert_eq!(
+        installation.command(),
+        &AgentCommand::new(dir.join("agy_acp_server.par")).arg("--stdio"),
+        "sem o _meta do Claude Agent e com os argumentos do registry"
+    );
+    assert_eq!(fake.params("initialize").len(), 1);
+    let remembered = installer.current().unwrap();
+    assert_eq!(remembered.dir(), Some(dir.as_path()));
+    assert_eq!(remembered.command(), installation.command());
+    assert!(
+        Installer::new(root.path()).current().is_none(),
+        "a instalação de outro agente não é a do Claude Agent"
+    );
+}
+
+#[tokio::test]
+async fn an_npm_agent_starts_with_the_bin_its_policy_names_and_the_registry_arguments() {
+    let fake = FakeAgent::new(Script::new().handshake());
+    let tools = tempfile::tempdir().unwrap();
+    let bin = tools.path().join("bin");
+    let node = node(&bin, "v22.11.0");
+    npm_package(
+        &bin,
+        &fake.launcher(),
+        "@google/gemini-cli",
+        &[("another", "dist/another.js"), ("gemini", "dist/gemini.js")],
+    );
+    let server = TestServer::start().await;
+    server.route(
+        REGISTRY,
+        Reply::json(&registry_with(json!({
+            "id": "gemini",
+            "version": "0.72.1",
+            "distribution": {"npx": {"package": "@google/gemini-cli@0.72.1", "args": ["--acp"]}},
+        }))),
+    );
+    let root = tempfile::tempdir().unwrap();
+    let installation = within(
+        Installer::for_agent(root.path(), allowlist::GEMINI)
+            .registry_url(server.url(REGISTRY))
+            .platform(PLATFORM)
+            .node(&node)
+            .environment([("PATH", "/usr/bin:/bin")])
+            .install(),
+    )
+    .await
+    .unwrap();
+
+    let dir = installation.dir().unwrap().to_owned();
+    assert_eq!(installation.distribution(), Distribution::Npm);
+    assert_eq!(
+        lines(&bin.join("npm.args")).last().map(String::as_str),
+        Some("@google/gemini-cli@0.72.1")
+    );
+    let script = dir.join("node_modules/@google/gemini-cli/dist/gemini.js");
+    assert_eq!(
+        installation.command(),
+        &AgentCommand::new(&node)
+            .arg(&script)
+            .arg("--acp")
+            .envs([("PATH", "/usr/bin:/bin")])
+    );
+    let _agent = within(installation.start()).await.unwrap();
+    assert_eq!(fake.params("initialize").len(), 1);
+}
+
+#[tokio::test]
+async fn another_agent_is_refused_by_its_own_policy_with_its_name() {
+    let server = TestServer::start().await;
+    server.route(
+        REGISTRY,
+        Reply::json(&registry_with(json!({
+            "id": "codex-acp",
+            "version": "2.13.0",
+            "distribution": {"npx": {"package": "@someone/codex-acp@2.13.0"}},
+        }))),
+    );
+    let root = tempfile::tempdir().unwrap();
+
+    let refused = within(
+        Installer::for_agent(root.path(), allowlist::CODEX)
+            .registry_url(server.url(REGISTRY))
+            .platform(PLATFORM)
+            .install(),
+    )
+    .await
+    .unwrap_err();
+
+    assert_eq!(
+        refused.to_string(),
+        "o Codex precisa usar o pacote npm `@agentclientprotocol/codex-acp`, e não `@someone/codex-acp`"
+    );
+    let missing = within(
+        Installer::for_agent(root.path(), allowlist::KIMI_CODE)
+            .registry_url(server.url(REGISTRY))
+            .install(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        missing.to_string(),
+        "o registry do ACP não lista o agente `kimi-code`"
+    );
 }

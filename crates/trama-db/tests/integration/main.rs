@@ -23,6 +23,7 @@ mod instances;
 mod leases;
 mod limits;
 mod merge;
+mod model_defaults;
 mod model_effort;
 mod mounts;
 mod open;

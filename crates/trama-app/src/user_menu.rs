@@ -4,7 +4,8 @@
 //! then Settings (⌘,), Keymap (⌘/), Documentation, What's New and Send Feedback.
 //!
 //! Without an account (L14) the person is the one of `git config`, with no `@handle`. Settings
-//! opens the instance's `settings.json` until the Settings window of the M6c exists, Keymap opens
+//! opens the Settings window on LLM Providers (#228), and the command palette's "Open Settings
+//! File" opens the instance's `settings.json`; Keymap opens
 //! the instance's `keymap.json`, which the app reads (L74), and the other items open the
 //! repository's pages in the browser. The reference's "Delta Status" and
 //! "Sign Out" come with the account and server milestone, and its organization entries with #165.
@@ -119,8 +120,23 @@ pub fn entries(_account: &dyn AccountProvider) -> Vec<UserMenuEntry> {
         .collect()
 }
 
-/// Opens what the item opens, in the system's app for it.
-pub fn open(item: UserMenuItem, host: &Host, cx: &App) {
+/// Opens what the item opens: Settings opens the Settings window on LLM Providers (#228), the
+/// others open in the system's app for them.
+pub fn open(item: UserMenuItem, host: &Arc<Host>, cx: &mut App) {
+    if item == UserMenuItem::Settings {
+        crate::settings_window::open(host, cx);
+        return;
+    }
+    open_url(item, host, cx);
+}
+
+/// Opens the instance's settings file in the system's app for it, which the command palette's
+/// "Open Settings File" does now that ⌘, opens the Settings window.
+pub fn open_settings_file(host: &Host, cx: &App) {
+    open_url(UserMenuItem::Settings, host, cx);
+}
+
+fn open_url(item: UserMenuItem, host: &Host, cx: &App) {
     let Some(url) = item.url(&host.runtime().instance().settings()) else {
         tracing::warn!(item = item.label(), "the menu item could not be opened");
         return;

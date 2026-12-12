@@ -8,7 +8,7 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 use crate::chat::ChatCompletions;
-use crate::credentials::{Credentials, ProviderId};
+use crate::credentials::Credentials;
 use crate::request_credential::RequestCredential;
 use crate::{Anthropic, EventStream, ModelsFuture, OpenAi, Provider, Request, RetryPolicy};
 
@@ -117,7 +117,7 @@ impl Preset {
     }
 
     /// As variáveis da chave, na forma que a resolução das credenciais lê.
-    const fn variables(self) -> &'static [&'static str] {
+    pub const fn variables(self) -> &'static [&'static str] {
         match self {
             Self::Ollama => &["OLLAMA_API_KEY"],
             Self::LmStudio => &["LM_API_TOKEN"],
@@ -184,15 +184,36 @@ impl CustomProvider {
         }
     }
 
-    /// Resolve a chave nas credenciais a cada request: a variável de ambiente do preset, senão a
-    /// chave guardada para o provider (`ProviderId::Custom` com o id dele). Sem nenhuma, o
-    /// request vai sem chave.
+    /// Um preset descoberto no loopback. O chat usa o mesmo destino direto da sondagem.
+    pub fn from_local_preset(id: impl Into<String>, preset: Preset, port: u16) -> Self {
+        let id = id.into();
+        Self {
+            api: Api::Chat(ChatCompletions::on_loopback(id.clone(), port)),
+            id,
+            preset: Some(preset),
+        }
+    }
+
+    /// Resolve a chave para o endereço de cada request. Antes de vincular a chave à URL, vale
+    /// a variável do preset e depois a chave legada. Um provider sem vínculo nem chave pode
+    /// mandar requests anônimos.
     #[must_use]
-    pub fn with_credentials(mut self, credentials: Arc<Credentials>) -> Self {
-        let credential = RequestCredential::Optional {
+    pub fn with_credentials(self, credentials: Arc<Credentials>) -> Self {
+        self.with_scoped_credentials(credentials, true)
+    }
+
+    /// Limits older, unbound credentials to the endpoint configured by the instance.
+    #[must_use]
+    pub fn with_scoped_credentials(
+        mut self,
+        credentials: Arc<Credentials>,
+        allow_legacy: bool,
+    ) -> Self {
+        let credential = RequestCredential::Custom {
             credentials,
-            provider: ProviderId::Custom(self.id.clone()),
+            id: self.id.clone(),
             variables: self.preset.map_or(&[], Preset::variables),
+            allow_legacy,
         };
         self.set_credential(credential);
         self

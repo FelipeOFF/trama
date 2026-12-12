@@ -15,6 +15,7 @@ use trama_runtime::ChildKind;
 use ui::prelude::*;
 
 use crate::account::AccountProvider;
+use crate::changes_panel::{ChangesPanel, OpenChangeEvent};
 use crate::command_palette::{self, CommandPalette, PaletteEvent};
 use crate::composer::Draft;
 use crate::file_pane::{FilePane, FilePaneEvent};
@@ -23,12 +24,14 @@ use crate::file_tab::FileRef;
 use crate::highlights_panel::{HIGHLIGHTS_DESCRIPTION, HighlightsPanel};
 use crate::host::Host;
 use crate::inbox::{Inbox, InboxEvent};
+use crate::llm_onboarding::{self, Completed, LlmOnboarding};
 use crate::project_entry::EntryKind;
 use crate::project_panel::{PROJECT_PANEL_DESCRIPTION, ProjectPanel, ProjectPanelEvent};
 use crate::right_drawer::{RightDrawer, RightPanel};
 use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::sidebar_data::ThreadRow;
 use crate::style::{self, color};
+use crate::thread_changes::{DefaultDiffBase, ThreadChanges};
 use crate::thread_store::{ThreadStore, ThreadStoreEvent, flatten};
 use crate::thread_view::{CheckoutFileOpened, ThreadView};
 use crate::user_menu::{self, UserMenuItem};
@@ -101,6 +104,8 @@ enum ReadTranscript {
 #[derive(Default)]
 struct FilePaneRestore {
     requested: Vec<(FileRef, Option<u32>)>,
+    /// "Review Changes" asked while the kept tabs load (#206): the file to show, and the focus.
+    review: Option<(Option<OpenChangeEvent>, bool)>,
     /// A rename ran during this read. Fetch the updated paths before opening its tabs.
     reload: bool,
 }
@@ -118,6 +123,10 @@ pub struct TramaWindow {
     choosing_panel: Option<gpui::Task<()>>,
     highlights: Entity<HighlightsPanel>,
     project: Entity<ProjectPanel>,
+    /// The Changes panel of the drawer (#206), and the changes of each thread opened.
+    changes_panel: Entity<ChangesPanel>,
+    thread_changes: HashMap<ThreadId, Entity<ThreadChanges>>,
+    visible_diff: Option<Entity<ThreadChanges>>,
     thread: Option<OpenThread>,
     /// The file pane of each thread opened, with the window's subscription to it (#200).
     file_panes: HashMap<ThreadId, (Entity<FilePane>, Subscription)>,
@@ -138,6 +147,8 @@ pub struct TramaWindow {
     mention_users: bool,
     /// The command palette, while it is open (#178).
     palette: Option<OpenPalette>,
+    /// The onboarding "Choose your LLM provider" (#214), while it covers the window.
+    onboarding: Option<(Entity<LlmOnboarding>, Subscription)>,
     /// The files opened from the palette, the last first: its "Recent Files".
     recent_files: Vec<command_palette::File>,
     focus: FocusHandle,
@@ -145,6 +156,9 @@ pub struct TramaWindow {
     _sidebar_observer: Subscription,
     _inbox_events: Subscription,
     _project_events: Subscription,
+    _changes_events: Subscription,
+    _changes_open_file: Subscription,
+    _changes_dismissed: Subscription,
 }
 
 impl std::fmt::Debug for TramaWindow {
@@ -203,6 +217,30 @@ impl TramaWindow {
                     crate::project_panel::reveal_in_file_manager(path, cx);
                 }
             });
+        let changes_panel = cx.new(ChangesPanel::new);
+        let changes_events = cx.subscribe_in(
+            &changes_panel,
+            window,
+            |this, _, event: &OpenChangeEvent, window, cx| {
+                this.review_changes(Some(event), true, window, cx);
+            },
+        );
+        let changes_dismissed = cx.subscribe_in(
+            &changes_panel,
+            window,
+            |this, _, _: &gpui::DismissEvent, window, cx| {
+                let focus = this.thread_view().map_or_else(
+                    || this.focus.clone(),
+                    |view| view.read(cx).editor().focus_handle(cx),
+                );
+                window.focus(&focus, cx);
+            },
+        );
+        let changes_open_file = cx.subscribe_in(
+            &changes_panel,
+            window,
+            |this, _, file: &FileRef, window, cx| this.open_file(file.clone(), None, window, cx),
+        );
         let this = Self {
             host,
             sidebar,
@@ -213,6 +251,9 @@ impl TramaWindow {
             choosing_panel: None,
             highlights: cx.new(HighlightsPanel::new),
             project,
+            changes_panel,
+            thread_changes: HashMap::new(),
+            visible_diff: None,
             thread: None,
             file_panes: HashMap::new(),
             file_pane_restores: HashMap::new(),
@@ -224,15 +265,48 @@ impl TramaWindow {
             person,
             mention_users,
             palette: None,
+            onboarding: None,
             recent_files: Vec::new(),
             focus,
             _subscription: subscription,
             _sidebar_observer: sidebar_observer,
             _inbox_events: inbox_events,
             _project_events: project_events,
+            _changes_events: changes_events,
+            _changes_open_file: changes_open_file,
+            _changes_dismissed: changes_dismissed,
         };
         this.sync_drawer(cx);
         this
+    }
+
+    /// Shows the onboarding "Choose your LLM provider" over the window (#214), unless it ended
+    /// before, with a provider or "Set Up Later" (`onboarding.llm_provider_completed`).
+    pub fn show_onboarding_on_first_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.onboarding.is_some() {
+            return;
+        }
+        let Some(onboarding) = llm_onboarding::open(Arc::clone(&self.host), cx) else {
+            return;
+        };
+        let ended = cx.subscribe_in(&onboarding, window, |this, _, _: &Completed, window, cx| {
+            this.onboarding = None;
+            window.focus(&this.focus, cx);
+            cx.notify();
+        });
+        window.focus(&onboarding.focus_handle(cx), cx);
+        self.onboarding = Some((onboarding, ended));
+        cx.notify();
+    }
+
+    /// The onboarding, while it covers the window.
+    pub fn onboarding(&self) -> Option<&Entity<LlmOnboarding>> {
+        self.onboarding.as_ref().map(|(view, _)| view)
+    }
+
+    /// Whether the onboarding covers the window.
+    pub const fn onboarding_open(&self) -> bool {
+        self.onboarding.is_some()
     }
 
     /// The local Inbox (#152).
@@ -465,7 +539,13 @@ impl TramaWindow {
                     window.focus(&focus, cx);
                     cx.notify();
                 }
-                FilePaneEvent::Changed => this.keep_file_pane(thread, pane, None, cx),
+                FilePaneEvent::Changed => {
+                    this.keep_file_pane(thread, pane, None, cx);
+                    cx.notify();
+                }
+                FilePaneEvent::OpenFile { file, row } => {
+                    this.open_file(file.clone(), *row, window, cx);
+                }
             },
         );
         self.file_panes.insert(thread, (pane.clone(), events));
@@ -556,11 +636,24 @@ impl TramaWindow {
                     return;
                 }
                 this.thread_checkouts.insert(thread, checkouts.clone());
-                let pending = this
-                    .file_pane_restores
-                    .remove(&thread)
-                    .unwrap_or_default()
-                    .requested;
+                let restore = this.file_pane_restores.remove(&thread).unwrap_or_default();
+                let pending = restore.requested;
+                if let Some((file, focus)) = restore.review
+                    && this
+                        .thread
+                        .as_ref()
+                        .is_some_and(|open| open.row.id == thread)
+                {
+                    let restored = state.is_some() || !pending.is_empty();
+                    if restored {
+                        cx.defer_in(window, move |this, window, cx| {
+                            this.review_changes(file.as_ref(), focus, window, cx);
+                        });
+                    } else {
+                        this.review_changes(file.as_ref(), focus, window, cx);
+                        return;
+                    }
+                }
                 if state.is_none() && pending.is_empty() {
                     return;
                 }
@@ -757,6 +850,9 @@ impl TramaWindow {
         if let Some((pane, _)) = self.file_panes.get(&thread) {
             pane.update(cx, |pane, cx| pane.refresh_recorded(cx));
         }
+        if let Some(changes) = self.thread_changes.get(&thread) {
+            changes.update(cx, ThreadChanges::reload);
+        }
     }
 
     /// Acknowledges the visible transcript, through the last finished turn it includes.
@@ -849,7 +945,7 @@ impl TramaWindow {
     /// "Toggle Right Sidebar": hides the drawer, or shows it with its panel. Without a panel
     /// chosen, it first asks whether the open thread has changes, to show the Changes panel when
     /// it has and the Project panel when it has not (L152).
-    pub fn toggle_right_drawer(&mut self, cx: &mut Context<Self>) {
+    pub fn toggle_right_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.choosing_panel.take().is_some() {
             return;
         }
@@ -858,16 +954,19 @@ impl TramaWindow {
         }
         let thread = self.thread.as_ref().map(|open| open.row.id);
         let (true, Some(thread)) = (self.drawer.needs_choice(), thread) else {
-            self.drawer.toggle(false);
-            self.sync_drawer(cx);
+            self.finish_drawer_toggle(false, window, cx);
             return;
         };
         let runtime = self.host.runtime().clone();
         let checkout = self.drawer_checkout(cx).map(std::path::Path::to_path_buf);
+        // The diff against the thread's base, as the reference's
+        // `selected_live_set_has_changes` (L155).
+        let base = self.changes_of(thread, cx).read(cx).base().clone();
+        let compared = base.clone();
         let asked = self
             .host
-            .spawn(async move { runtime.thread_has_changes(thread).await });
-        self.choosing_panel = Some(cx.spawn(async move |this, cx| {
+            .spawn(async move { runtime.thread_has_changes(thread, &base).await });
+        self.choosing_panel = Some(cx.spawn_in(window, async move |this, cx| {
             let has_changes = match asked.await {
                 Ok(Ok(has_changes)) => has_changes,
                 Ok(Err(error)) => {
@@ -879,19 +978,35 @@ impl TramaWindow {
                     false
                 }
             };
-            this.update(cx, |this, cx| {
+            this.update_in(cx, |this, window, cx| {
                 this.choosing_panel = None;
                 if this.thread.as_ref().map(|open| open.row.id) != Some(thread)
                     || checkout.as_deref() != this.drawer_checkout(cx)
+                    || this.changes_of(thread, cx).read(cx).base() != &compared
                 {
-                    this.toggle_right_drawer(cx);
+                    this.toggle_right_drawer(window, cx);
                     return;
                 }
-                this.drawer.toggle(has_changes);
-                this.sync_drawer(cx);
+                this.finish_drawer_toggle(has_changes, window, cx);
             })
             .ok();
         }));
+    }
+
+    fn finish_drawer_toggle(
+        &mut self,
+        has_changes: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = self.drawer.visible_panel();
+        self.drawer.toggle(has_changes);
+        self.sync_drawer(cx);
+        if previous != Some(RightPanel::Changes)
+            && self.drawer.visible_panel() == Some(RightPanel::Changes)
+        {
+            self.review_changes(None, false, window, cx);
+        }
     }
 
     fn drawer_checkout<'a>(&'a self, cx: &'a App) -> Option<&'a std::path::Path> {
@@ -921,7 +1036,13 @@ impl TramaWindow {
         match self.drawer.visible_panel() {
             Some(RightPanel::Highlights) => window.focus(&self.highlights.focus_handle(cx), cx),
             Some(RightPanel::Project) => window.focus(&self.project.focus_handle(cx), cx),
-            Some(RightPanel::Changes) | None => window.focus(&self.focus, cx),
+            Some(RightPanel::Changes) => {
+                // As the reference's `ToggleChangesPanel`, opening the panel shows the review
+                // diff too.
+                self.review_changes(None, false, window, cx);
+                window.focus(&self.changes_panel.focus_handle(cx), cx);
+            }
+            None => window.focus(&self.focus, cx),
         }
     }
 
@@ -963,14 +1084,113 @@ impl TramaWindow {
         cx.notify();
     }
 
+    fn sync_changes_visibility(
+        &mut self,
+        drawer_shown: bool,
+        pane: Option<&Entity<FilePane>>,
+        cx: &mut Context<Self>,
+    ) {
+        let visible = drawer_shown && self.drawer.visible_panel() == Some(RightPanel::Changes);
+        self.changes_panel
+            .update(cx, |panel, cx| panel.set_visible(visible, cx));
+        let next = pane
+            .and_then(|pane| pane.read(cx).visible_diff())
+            .map(|tab| tab.read(cx).changes().clone());
+        if self.visible_diff == next {
+            return;
+        }
+        if let Some(next) = &next {
+            next.update(cx, |changes, cx| changes.set_showing(true, cx));
+        }
+        if let Some(previous) = std::mem::replace(&mut self.visible_diff, next) {
+            previous.update(cx, |changes, cx| changes.set_showing(false, cx));
+        }
+    }
+
+    fn layout_file_pane(
+        &mut self,
+        surfaces: crate::right_side_layout::Surfaces,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<FilePane>> {
+        let pane = self
+            .nonempty_file_pane(cx)
+            .cloned()
+            .filter(|_| surfaces.file_pane);
+        let drawer_shown = surfaces.drawer_width.is_some();
+        self.sync_changes_visibility(drawer_shown, pane.as_ref(), cx);
+        if let Some(pane) = &pane {
+            pane.update(cx, |pane, _| pane.set_drawer_toggle(!drawer_shown));
+        }
+        pane
+    }
+
+    /// The changes of the thread (#206), made on first use with the base of
+    /// `file_pane.default_diff_base`.
+    fn changes_of(&mut self, thread: ThreadId, cx: &mut Context<Self>) -> Entity<ThreadChanges> {
+        if let Some(changes) = self.thread_changes.get(&thread) {
+            return changes.clone();
+        }
+        let settings = self.host.runtime().instance().settings();
+        let base = DefaultDiffBase::load(&settings).base();
+        let host = Arc::clone(&self.host);
+        let changes = cx.new(|_| ThreadChanges::new(thread, host, base));
+        self.thread_changes.insert(thread, changes.clone());
+        changes
+    }
+
+    /// The Changes panel of the drawer.
+    pub const fn changes_panel(&self) -> &Entity<ChangesPanel> {
+        &self.changes_panel
+    }
+
+    /// The changes of the open thread, once the window made them.
+    pub fn open_thread_changes(&self) -> Option<&Entity<ThreadChanges>> {
+        let thread = self.thread.as_ref()?.row.id;
+        self.thread_changes.get(&thread)
+    }
+
+    /// "Review Changes": opens or activates the open thread's diff tab in its file pane, at the
+    /// file when one is given, as the reference's `ReviewChanges`.
+    pub fn review_changes(
+        &mut self,
+        file: Option<&OpenChangeEvent>,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(thread) = self.thread.as_ref().map(|open| open.row.id) else {
+            return;
+        };
+        if let Some(pending) = self.file_pane_restores.get_mut(&thread) {
+            // The kept tabs come first; the diff opens over them.
+            pending.review = Some((file.cloned(), focus));
+            return;
+        }
+        let changes = self.changes_of(thread, cx);
+        let pane = self.open_file_pane(thread, window, cx);
+        let diff = pane.update(cx, |pane, cx| {
+            pane.reveal();
+            pane.open_diff(&changes, focus, window, cx)
+        });
+        if let Some(file) = file {
+            diff.update(cx, |diff, cx| diff.reveal(file.checkout, &file.path, cx));
+        }
+        self.reveal_file_pane(window, cx);
+        cx.notify();
+    }
+
     /// Points the Highlights and the Project panels at the open thread.
-    fn sync_highlights(&self, cx: &mut Context<Self>) {
+    fn sync_highlights(&mut self, cx: &mut Context<Self>) {
         let view = self.thread_view().cloned();
         let store = view.as_ref().map(|view| view.read(cx).store().clone());
         self.highlights
             .update(cx, |panel, cx| panel.set_view(view, cx));
         self.project
             .update(cx, |panel, cx| panel.set_store(store, cx));
+        let thread = self.thread.as_ref().map(|open| open.row.id);
+        let changes = thread.map(|thread| self.changes_of(thread, cx));
+        self.changes_panel
+            .update(cx, |panel, cx| panel.set_changes(changes, cx));
     }
 
     /// The sidebar.
@@ -1292,7 +1512,7 @@ impl TramaWindow {
             })
             .min_w_0()
             .child(self.render_content_title_bar(cx))
-            .child(div().flex_1().min_h_0().child(self.render_content()))
+            .child(div().flex_1().min_h_0().child(self.render_content(cx)))
     }
 
     fn render_content_title_bar(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -1426,13 +1646,7 @@ impl TramaWindow {
         let panel = match self.drawer.visible_panel() {
             Some(RightPanel::Highlights) => Some(self.highlights.clone().into_any_element()),
             Some(RightPanel::Project) => Some(self.project.clone().into_any_element()),
-            // The Changes panel comes with #206.
-            Some(RightPanel::Changes) => Some(
-                div()
-                    .debug_selector(|| "changes-panel".to_owned())
-                    .size_full()
-                    .into_any_element(),
-            ),
+            Some(RightPanel::Changes) => Some(self.changes_panel.clone().into_any_element()),
             None => None,
         };
         v_flex()
@@ -1463,11 +1677,13 @@ impl TramaWindow {
             )
     }
 
-    fn render_content(&self) -> AnyElement {
-        match &self.thread {
-            Some(open) => open.view.clone().into_any_element(),
-            None => empty_state().into_any_element(),
+    fn render_content(&self, cx: &Context<Self>) -> AnyElement {
+        if let Some(open) = &self.thread {
+            return open.view.clone().into_any_element();
         }
+        let sidebar = self.sidebar.read(cx);
+        let no_project = sidebar.loaded() && sidebar.data().projects.is_empty();
+        empty_state(no_project, cx).into_any_element()
     }
 }
 
@@ -1476,8 +1692,8 @@ impl TramaWindow {
     /// on the drop.
     fn drawer_handlers(element: gpui::Div, cx: &Context<Self>) -> gpui::Div {
         element
-            .on_action(cx.listener(|this, _: &ToggleRightSidebar, _, cx| {
-                this.toggle_right_drawer(cx);
+            .on_action(cx.listener(|this, _: &ToggleRightSidebar, window, cx| {
+                this.toggle_right_drawer(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleHighlightsPanel, window, cx| {
                 this.toggle_right_panel(RightPanel::Highlights, window, cx);
@@ -1537,6 +1753,9 @@ impl TramaWindow {
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
                 user_menu::open(UserMenuItem::Settings, &this.host, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::OpenSettingsFile, _, cx| {
+                user_menu::open_settings_file(&this.host, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenKeymap, _, cx| {
                 user_menu::open(UserMenuItem::Keymap, &this.host, cx);
@@ -1612,7 +1831,7 @@ fn drawer_toggle(open: bool, cx: &Context<TramaWindow>) -> impl IntoElement {
                 .icon_size(IconSize::Small)
                 .icon_color(Color::Muted)
                 .tooltip(ui::Tooltip::text("Toggle Right Sidebar"))
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_right_drawer(cx))),
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_right_drawer(window, cx))),
         )
 }
 
@@ -1656,12 +1875,15 @@ fn panel_button(
     )
 }
 
-/// The center without an open thread: only the τ, faint, in the middle.
-fn empty_state() -> impl IntoElement {
-    div()
+/// The reference's action that adds a project from a folder of the machine.
+pub const OPEN_GIT_PROJECT: &str = "Open Git Project";
+
+/// The center without an open thread: only the τ, faint, in the middle; with no project yet, as on
+/// the first opening, "Open Git Project" under it (#214, B17 of #164).
+fn empty_state(no_project: bool, cx: &Context<TramaWindow>) -> impl IntoElement {
+    v_flex()
         .id("empty-state")
         .size_full()
-        .flex()
         .items_center()
         .justify_center()
         .child(
@@ -1676,6 +1898,22 @@ fn empty_state() -> impl IntoElement {
                 .text_color(color(style::LOGO))
                 .child("τ"),
         )
+        .when(no_project, |this| {
+            this.child(
+                div()
+                    .debug_selector(|| "empty-state-open-git-project".to_owned())
+                    .mt_4()
+                    .child(
+                        Button::new("empty-state-open-git-project", OPEN_GIT_PROJECT)
+                            .start_icon(
+                                Icon::new(IconName::FolderOpen)
+                                    .size(IconSize::Small)
+                                    .color(Color::Muted),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.open_project(cx))),
+                    ),
+            )
+        })
 }
 
 impl TramaWindow {
@@ -1696,17 +1934,18 @@ impl TramaWindow {
 
 impl Render for TramaWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some((onboarding, _)) = &self.onboarding {
+            let onboarding = onboarding.clone();
+            self.sync_changes_visibility(false, None, cx);
+            return h_flex()
+                .size_full()
+                .text_color(color(style::TEXT))
+                .font_family(style::PROSE_FONT)
+                .child(onboarding);
+        }
         let width = self.sidebar.read(cx).width();
         let side = self.right_side(window, cx);
-        let file_pane = self
-            .nonempty_file_pane(cx)
-            .cloned()
-            .filter(|_| side.surfaces.file_pane);
-        if let Some(pane) = &file_pane {
-            pane.update(cx, |pane, _| {
-                pane.set_drawer_toggle(side.surfaces.drawer_width.is_none());
-            });
-        }
+        let file_pane = self.layout_file_pane(side.surfaces, cx);
         let palette = self.render_palette(window);
         h_flex()
             .key_context("TramaWindow")

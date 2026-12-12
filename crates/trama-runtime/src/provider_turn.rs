@@ -112,7 +112,6 @@ pub async fn run(
     cancel: CancellationToken,
     events: mpsc::UnboundedSender<TurnEvent>,
 ) -> Result<TurnOutcome, RuntimeError> {
-    let mut closed_here = false;
     let ran = Box::pin(rounds(
         Arc::clone(&inner),
         turn.clone(),
@@ -121,15 +120,42 @@ pub async fn run(
         cancel.clone(),
         events.clone(),
     ));
-    let outcome = lease::run(&inner, turn.id, cancel.clone(), async {
-        let outcome = ran.await?;
+    run_leased(&inner, &turn, cancel, events, ran).await
+}
+
+/// Records a preparation failure before sending any request for the turn.
+pub async fn fail_before_start(
+    inner: &Inner,
+    turn: &Turn,
+    failure: Failure,
+    cancel: CancellationToken,
+    events: mpsc::UnboundedSender<TurnEvent>,
+) -> Result<TurnOutcome, RuntimeError> {
+    let failed = async {
+        crate::turn_versions::sync_turn(inner, turn, trama_db::TurnMoment::Start, &events).await;
+        let state = round::final_state(Outcome::Failed(failure));
+        close(inner, turn, None, state, None, None, &events).await
+    };
+    run_leased(inner, turn, cancel, events.clone(), failed).await
+}
+
+async fn run_leased(
+    inner: &Inner,
+    turn: &Turn,
+    cancel: CancellationToken,
+    events: mpsc::UnboundedSender<TurnEvent>,
+    operation: impl Future<Output = Result<TurnOutcome, RuntimeError>>,
+) -> Result<TurnOutcome, RuntimeError> {
+    let mut closed_here = false;
+    let outcome = lease::run(inner, turn.id, cancel.clone(), async {
+        let outcome = operation.await?;
         closed_here = true;
         Ok(outcome)
     })
     .await?;
-    transcript::sync(&inner, turn.thread_id).await;
+    transcript::sync(inner, turn.thread_id).await;
     if closed_here {
-        turn_end::closed(&inner, &outcome.turn, events, &cancel).await;
+        turn_end::closed(inner, &outcome.turn, events, &cancel).await;
     }
     Ok(outcome)
 }

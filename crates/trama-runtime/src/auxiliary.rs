@@ -1,23 +1,22 @@
 //! O pedido auxiliar (H19): um request de uma resposta só, ao lado do turno, como o do título da
 //! thread e o dos hooks `prompt` (I16).
 //!
-//! O pedido usa o modelo da thread; num provider sem pedido auxiliar, como a assinatura do
-//! `ChatGPT` e os providers custom, usa o modelo padrão: o da setting `model`, se o provider dele
-//! aceita, senão o do catálogo do primeiro provider com credencial que aceita.
+//! O Fast model do provider da thread (L195) escolhe o modelo. Sem ele, vale a H19: o modelo da
+//! thread nos providers com pedido auxiliar e o modelo padrão nos demais.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
 use tokio::sync::watch;
 use tokio::task::{Id, JoinSet};
-use trama_core::{ContentBlock, ModelRef, StopReason, ThreadId, TokenUsage};
+use trama_core::{ContentBlock, ModelRef, StopReason, ThreadId};
 use trama_db::RequestRound;
 use trama_llm::{EventStream, Outcome, Request, StreamEnd, StreamEvent};
 
 use crate::model::{self, MODEL_SETTING, ModelSpec, TurnModel};
 use crate::providers::{self, DefaultModel};
 use crate::runtime::Inner;
-use crate::usage::{self, Requested};
+use crate::usage::{self, Attempts, Requested};
 use crate::{RuntimeError, thread_title::SentModel};
 use crate::{Settings, SettingsError};
 
@@ -90,7 +89,31 @@ pub fn is_external_agent(settings: &Settings, provider: &str) -> Result<bool, Se
     crate::agents::external(settings, provider)
 }
 
-/// O modelo do pedido auxiliar de uma thread no modelo `sent`: o dela, se o provider dele aceita
+/// The values of a provider's Fast model that are not one of its models (L195).
+pub const PARENT_MODEL: &str = "parent_model";
+pub const GLOBAL: &str = "global";
+pub const UNAVAILABLE: &str = "unavailable";
+
+/// The roles of a provider in the settings.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProviderRoles {
+    fast: Option<String>,
+}
+
+/// The Fast model of the provider `id` (L195): `parent_model`, `global`, `unavailable` or the id
+/// of one of its models; none without the setting.
+pub fn fast_model(settings: &Settings, id: &str) -> Result<Option<String>, SettingsError> {
+    let roles: Option<ProviderRoles> =
+        settings.get_at(&["model_preferences", "provider_roles", id])?;
+    Ok(roles
+        .and_then(|roles| roles.fast)
+        .filter(|fast| !fast.trim().is_empty()))
+}
+
+/// O modelo do pedido auxiliar de uma thread no modelo `sent`. Com o Fast model do provider dela
+/// (L195), um modelo do provider vale para o pedido; `parent_model`, o da thread; `global`, o
+/// padrão. Sem ele, ou com `unavailable`, vale a H19: o da thread, se o provider dele aceita
 /// pedido auxiliar; senão, o padrão. `None` quando nenhum modelo aceita, ou quando o modelo da
 /// thread não ficou pronto. O `Err` interno é a falha do catálogo do modelo escolhido.
 pub async fn model(
@@ -99,25 +122,41 @@ pub async fn model(
     sent: &ModelRef,
     known: SentModel,
 ) -> Result<Result<Option<TurnModel>, String>, RuntimeError> {
-    let chosen = if providers::accepts_auxiliary(&sent.provider_id) {
-        match known {
-            SentModel::Ready(model) => return Ok(Ok(Some(model))),
-            SentModel::Unusable => return Ok(Ok(None)),
-            SentModel::Unprepared => DefaultModel {
-                spec: ModelSpec {
-                    effort: sent.effort,
-                    ..ModelSpec::new(&sent.provider_id, &sent.model_id)
-                },
-                listed: None,
-            },
+    let fast = fast_model(settings, &sent.provider_id)?;
+    let chosen = match fast.as_deref() {
+        Some(PARENT_MODEL) => return parent(inner, settings, sent, known).await,
+        None | Some(UNAVAILABLE) if providers::accepts_auxiliary(&sent.provider_id) => {
+            return parent(inner, settings, sent, known).await;
         }
-    } else {
-        match default(inner, settings).await? {
-            Some(chosen) => chosen,
-            None => return Ok(Ok(None)),
-        }
+        None | Some(GLOBAL | UNAVAILABLE) => default(inner, settings).await?,
+        Some(model) => Some(DefaultModel {
+            spec: ModelSpec::new(&sent.provider_id, model),
+            listed: None,
+        }),
     };
-    prepared(inner, settings, &chosen.spec, chosen.listed).await
+    match chosen {
+        Some(chosen) => prepared(inner, settings, &chosen.spec, chosen.listed).await,
+        None => Ok(Ok(None)),
+    }
+}
+
+async fn parent(
+    inner: &Inner,
+    settings: &Settings,
+    sent: &ModelRef,
+    known: SentModel,
+) -> Result<Result<Option<TurnModel>, String>, RuntimeError> {
+    match known {
+        SentModel::Ready(model) => Ok(Ok(Some(model))),
+        SentModel::Unusable => Ok(Ok(None)),
+        SentModel::Unprepared => {
+            let spec = ModelSpec {
+                effort: sent.effort,
+                ..ModelSpec::new(&sent.provider_id, &sent.model_id)
+            };
+            prepared(inner, settings, &spec, None).await
+        }
+    }
 }
 
 /// O modelo padrão que aceita pedido auxiliar: o das settings, senão o do catálogo do primeiro
@@ -193,7 +232,7 @@ pub async fn answer(
 
 /// Lê o stream até o fim e devolve o fim, se ele veio, e o uso de cada tentativa que o provider
 /// mediu: o que o fim informou ou, sem fim, o das tentativas descartadas até ali.
-pub async fn drain(mut stream: EventStream) -> (Option<StreamEnd>, Vec<TokenUsage>) {
+pub async fn drain(mut stream: EventStream) -> (Option<StreamEnd>, Attempts) {
     let mut attempts = Vec::new();
     let mut end = None;
     while let Some(event) = stream.next().await {
@@ -206,7 +245,13 @@ pub async fn drain(mut stream: EventStream) -> (Option<StreamEnd>, Vec<TokenUsag
             _ => {}
         }
     }
-    (end, attempts)
+    (
+        end,
+        Attempts {
+            tokens: attempts,
+            metered_api: stream.metered_api(),
+        },
+    )
 }
 
 /// O texto dos blocos de texto da resposta, juntos.

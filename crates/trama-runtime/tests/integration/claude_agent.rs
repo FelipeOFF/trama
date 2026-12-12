@@ -666,7 +666,7 @@ async fn without_an_executable_the_agent_installed_in_the_instance_runs_the_turn
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unconfigured_test_agent_fails_locally_without_installing_anything() {
     let server = TestServer::start().await;
-    let env = Env::new(&server).await;
+    let env = Env::with(&server, common::agent::claude_agent_on).await;
     let (_, outcome) = finish(start(&env, "Oi", "default").await).await;
     let TurnState::Failed { message, .. } = outcome.turn.state else {
         panic!("o agente não configurado deveria falhar");

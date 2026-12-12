@@ -7,12 +7,15 @@
 // Assertions and fixture setup fail the test right away.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::sync::Arc;
+
 use gpui::{ClipboardItem, Entity, Focusable as _, Modifiers, VisualTestContext, rgb};
+use tokio::sync::Notify;
 use trama_app::terminal::{InlineTerminal, background_label, keystroke_bytes};
 use trama_app::{ThreadView, TramaWindow};
 use trama_core::ThreadId;
 
-use crate::common::{Env, bounds, shows, until};
+use crate::common::{Env, Piece, anthropic, bounds, shows, until};
 
 /// A runtime whose interactive shell is `/bin/sh`.
 fn env() -> Env {
@@ -497,6 +500,11 @@ fn keystrokes_become_the_bytes_a_terminal_sends() {
 #[gpui::test]
 fn the_menu_scrolls_to_an_inline_terminal_and_stops_one_process(cx: &mut gpui::TestAppContext) {
     let env = env();
+    let release = Arc::new(Notify::new());
+    let catalog = anthropic::listing(vec![anthropic::listed("claude-opus-5-5", 32_000)]);
+    let mut delayed = catalog.clone();
+    delayed.body.insert(0, Piece::Wait(release.clone()));
+    env.server.always("GET", "/v1/models", delayed);
     let (_window, view, _thread, cx) = opened(&env, cx);
     cx.simulate_input("!");
     let terminal = first_terminal(&view, cx);
@@ -504,6 +512,15 @@ fn the_menu_scrolls_to_an_inline_terminal_and_stops_one_process(cx: &mut gpui::T
     view.update_in(cx, ThreadView::focus_composer);
     cx.simulate_input("draft");
 
+    // The model chip moves the terminal button when the catalog reaches the composer.
+    until(cx, |_| !env.server.fixed_requests().is_empty());
+    env.server.always("GET", "/v1/models", catalog);
+    release.notify_one();
+    until(cx, |cx| {
+        view.read_with(cx, |view, cx| {
+            view.store().read(cx).model_efforts().is_some()
+        }) && shows(cx, "model-selector-claude-opus-5-5".to_owned())
+    });
     click(cx, "background-terminals-button".to_owned());
     assert!(view.read_with(cx, |view, _| view.terminal_menu_open()));
     click(cx, "background-terminals-button".to_owned());
