@@ -1119,6 +1119,10 @@ impl Document {
 
     /// Imported comments carry offsets in Delta's text and context around their quote.
     pub(crate) fn locate_comment(&self, group: &CommentGroup) -> Option<Range<usize>> {
+        // A comment on a file or a diff has no excerpt in the transcript (#208).
+        if group.file.is_some() {
+            return None;
+        }
         if group.id.is_some() {
             return self.locate(group.message, &group.quote, group.offset);
         }

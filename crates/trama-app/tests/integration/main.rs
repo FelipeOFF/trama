@@ -21,6 +21,7 @@ mod diff_bases;
 mod diff_seen;
 mod drawing;
 mod edit_message;
+mod file_comments;
 mod file_editor;
 mod file_pane;
 mod file_revisions;

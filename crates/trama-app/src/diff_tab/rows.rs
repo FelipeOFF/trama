@@ -57,6 +57,9 @@ impl DiffTab {
                 above,
                 below,
             } => render_gap(index, *file, hidden.len(), *above, *below, cx),
+            DiffRow::Comment { card, part } => {
+                return self.render_comment_row(*card, *part, cx);
+            }
             DiffRow::Binary(_) => div()
                 .pl(px(GUTTER_WIDTH.mul_add(2., 8.)))
                 .child(
@@ -97,11 +100,19 @@ impl DiffTab {
                         .bg(color(style::ACCENT)),
                 )
             })
-            .on_click(cx.listener(move |this, _, window, cx| {
-                window.focus(&this.focus, cx);
-                this.cursor = index;
-                cx.notify();
-            }))
+            .on_click(
+                cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                    window.focus(&this.focus, cx);
+                    // ⇧ and a click select the lines from the cursor (#208).
+                    if event.modifiers().shift {
+                        this.comments.anchor.get_or_insert(this.cursor);
+                    } else {
+                        this.comments.anchor = None;
+                    }
+                    this.cursor = index;
+                    cx.notify();
+                }),
+            )
             .into_any_element()
     }
 

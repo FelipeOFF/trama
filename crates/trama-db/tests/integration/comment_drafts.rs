@@ -23,6 +23,7 @@ fn draft(text: &str) -> CommentGroup {
         quote: "parser".to_owned(),
         after: " reads".to_owned(),
         comments: vec![CommentEntry::new("Felipe", text)],
+        file: None,
     }
 }
 
@@ -106,6 +107,36 @@ fn the_unsent_comments_are_kept_redacted_and_go_with_the_thread() {
         env.db.pending_comments(thread.id),
         Err(DbError::NotFound { .. })
     ));
+}
+
+#[test]
+fn an_unsent_comment_on_a_file_keeps_its_excerpt_redacted() {
+    let mut env = env();
+    let thread = env.thread().id;
+    let redactions = Redactions::new();
+    redactions.add_vault("ACME", "acme_123456");
+    env.db.redact_with(redactions);
+    let text = "let key = \"acme_123456\";\n";
+    let (excerpt, quote) = trama_core::FileExcerpt::of_file("/work", "src/keys.rs", text, 0..9);
+    let group = CommentGroup {
+        quote,
+        file: Some(excerpt),
+        ..draft("Why here?")
+    };
+    assert!(
+        group.file.as_ref().unwrap().lines[0]
+            .text
+            .contains("acme_123456")
+    );
+
+    env.db.set_pending_comments(thread, &[group]).unwrap();
+
+    let kept = env.db.pending_comments(thread).unwrap();
+    let excerpt = kept[0].file.as_ref().unwrap();
+    assert_eq!(excerpt.path, "src/keys.rs");
+    assert_eq!(excerpt.start, trama_core::TextPoint::new(1, 1));
+    assert!(excerpt.lines[0].text.contains("[redacted:"), "{kept:?}");
+    assert!(!excerpt.lines[0].text.contains("acme_123456"), "{kept:?}");
 }
 
 #[test]

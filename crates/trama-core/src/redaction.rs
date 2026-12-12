@@ -715,6 +715,10 @@ impl Snapshot {
                     for comment in &mut group.comments {
                         comment.text = self.owned(std::mem::take(&mut comment.text));
                     }
+                    // The lines of a file the comment is about (#208).
+                    for line in group.file.iter_mut().flat_map(|file| &mut file.lines) {
+                        line.text = self.owned(std::mem::take(&mut line.text));
+                    }
                 }
                 ContentBlock::Comments(comments)
             }

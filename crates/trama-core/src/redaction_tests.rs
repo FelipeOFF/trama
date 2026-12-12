@@ -405,3 +405,33 @@ fn a_name_with_a_space_or_a_bracket_becomes_a_label_that_restores_its_value() {
         "x = \"s3cr3t-valor-1\""
     );
 }
+
+#[test]
+fn a_comment_on_a_file_has_the_values_redacted_in_the_lines_it_carries() {
+    let redactions = redactions(&[("TOKEN", "tok-secreto-42")]);
+    let text = "let key = \"tok-secreto-42\";\n";
+    let (excerpt, quote) = crate::FileExcerpt::of_file("/work", "keys.rs", text, 0..text.len() - 1);
+    let group = crate::CommentGroup {
+        id: None,
+        message: crate::MessageId::new(),
+        offset: 0,
+        before: String::new(),
+        quote,
+        after: String::new(),
+        comments: vec![crate::CommentEntry::new("Felipe", "Move it?")],
+        file: Some(excerpt),
+    };
+
+    let blocks = redactions.blocks(vec![ContentBlock::Comments(crate::Comments {
+        groups: vec![group],
+    })]);
+
+    let ContentBlock::Comments(comments) = &blocks[0] else {
+        panic!("the block stays a comments block");
+    };
+    let group = &comments.groups[0];
+    assert_eq!(group.quote, "let key = \"[redacted:TOKEN]\";");
+    let excerpt = group.file.as_ref().unwrap();
+    assert_eq!(excerpt.lines[0].text, "let key = \"[redacted:TOKEN]\";");
+    assert!(!comments.as_model_text().contains("tok-secreto-42"));
+}

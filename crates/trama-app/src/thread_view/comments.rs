@@ -79,7 +79,7 @@ pub(super) struct PendingComments {
     pub(super) removed: Vec<RemovedComment>,
     pub(super) folded: bool,
     /// The one the person wrote or focused last, which the actions without a key act on.
-    active: Option<String>,
+    pub(super) active: Option<String>,
     serial: u64,
     /// The rows the cards and the stack were laid out with.
     rows: Vec<u32>,
@@ -87,16 +87,44 @@ pub(super) struct PendingComments {
 
 /// A card under an excerpt: the comment being written, or a delivered one with its chain.
 #[derive(Clone)]
-pub(super) struct CommentCard {
+pub struct CommentCard {
     pub(super) id: String,
     pub(super) chain: Vec<CommentEntry>,
     pub(super) editor: Option<Entity<Editor>>,
-    hidden: bool,
+    pub(super) hidden: bool,
+    /// Whether the card offers "Turn Into Note", which only an excerpt of the transcript takes.
+    pub(super) note: bool,
     pub(super) view: WeakEntity<ThreadView>,
 }
 
+impl std::fmt::Debug for CommentCard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CommentCard")
+            .field("id", &self.id)
+            .field("chain", &self.chain)
+            .field("hidden", &self.hidden)
+            .finish_non_exhaustive()
+    }
+}
+
 impl CommentCard {
-    pub(super) fn rows(&self, cx: &App) -> u32 {
+    /// The card's key, the same as its comment's item in the stack.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// The editor of the comment being written, if the card has one.
+    pub const fn editor(&self) -> Option<&Entity<Editor>> {
+        self.editor.as_ref()
+    }
+
+    /// Whether the card shows folded under its indicator.
+    pub const fn is_hidden(&self) -> bool {
+        self.hidden
+    }
+
+    /// The rows of the card, in lines of its view.
+    pub fn rows(&self, cx: &App) -> u32 {
         if self.hidden {
             return 1;
         }
@@ -148,7 +176,7 @@ impl ThreadView {
             .or_else(|| self.pending.list.last())
     }
 
-    fn pending_comment(&self, key: &str) -> Option<&PendingComment> {
+    pub(super) fn pending_comment(&self, key: &str) -> Option<&PendingComment> {
         self.pending.list.iter().find(|pending| pending.key == key)
     }
 
@@ -183,11 +211,19 @@ impl ThreadView {
     /// `compare_chains`; one whose excerpt is not in view goes last.
     pub(super) fn ordered_pending(&self) -> Vec<&PendingComment> {
         let mut ordered: Vec<&PendingComment> = self.pending.list.iter().collect();
+        // The comments on files and diffs follow the transcript's, by file and place (#208).
         ordered.sort_by_key(|pending| {
+            let file = pending
+                .group
+                .file
+                .as_ref()
+                .map(|excerpt| (excerpt.root.clone(), excerpt.path.clone(), excerpt.start));
             (
                 self.document
                     .message_range(pending.group.message)
+                    .filter(|_| file.is_none())
                     .map_or(usize::MAX, |range| range.start),
+                file,
                 pending.group.offset,
             )
         });
@@ -273,7 +309,7 @@ impl ThreadView {
     }
 
     /// Opens the card of a comment on `group` with `text` typed; `focus` moves the person to it.
-    fn start_comment(
+    pub(super) fn start_comment(
         &mut self,
         group: CommentGroup,
         text: &str,
@@ -341,7 +377,7 @@ impl ThreadView {
 
     /// Keeps the comments being written with the thread, so they come back when the thread opens
     /// again (L87); a blank one is none.
-    fn keep_comment_draft(&self, key: &str, cx: &mut Context<Self>) {
+    pub(super) fn keep_comment_draft(&self, key: &str, cx: &mut Context<Self>) {
         let Some(pending) = self.pending_comment(key) else {
             return;
         };
@@ -374,6 +410,7 @@ impl ThreadView {
             quote: excerpt.excerpt,
             after,
             comments: chain,
+            file: None,
         })
     }
 
@@ -524,6 +561,11 @@ impl ThreadView {
         else {
             return;
         };
+        if let Some(excerpt) = &group.file {
+            self.pending.active = Some(key.to_owned());
+            Self::reveal_file_excerpt(excerpt, cx);
+            return;
+        }
         let Some(range) = self
             .locate_group(&group)
             .or_else(|| self.expand_excerpt(group.message, &group.quote, group.offset, window, cx))
@@ -801,6 +843,9 @@ impl ThreadView {
         else {
             return;
         };
+        if self.pending.list[at].group.file.is_some() {
+            return;
+        }
         let pending = self.pending.list.remove(at);
         let note = pending.editor.read(cx).text(cx);
         let group = self.with_comment(&pending.group, note.trim().to_owned());
@@ -849,6 +894,7 @@ impl ThreadView {
                 chain: pending.group.comments.clone(),
                 editor: Some(pending.editor.clone()),
                 hidden: false,
+                note: pending.group.file.is_none(),
                 view: cx.entity().downgrade(),
             })
             .collect()
@@ -882,6 +928,7 @@ impl ThreadView {
                         chain: thread.chain(),
                         editor: None,
                         hidden,
+                        note: false,
                         view: view.clone(),
                     },
                 ))
@@ -909,7 +956,7 @@ impl ThreadView {
     }
 }
 
-fn card_id(thread: &CommentThread) -> String {
+pub(super) fn card_id(thread: &CommentThread) -> String {
     thread.group.id.map_or_else(
         || format!("{}-{}", thread.group.message, thread.group.offset),
         |id| id.to_string(),
@@ -1008,7 +1055,7 @@ fn card_icons(card: &CommentCard) -> impl IntoElement {
     );
     let note_view = card.view.clone();
     let note_key = card.id.clone();
-    let note = card.editor.is_some().then(|| {
+    let note = (card.editor.is_some() && card.note).then(|| {
         icon_button("note", IconName::Download, TURN_INTO_NOTE).on_mouse_down(
             gpui::MouseButton::Left,
             move |_, window, cx| {
@@ -1090,17 +1137,23 @@ fn with_comment_actions(
 /// The card of a comment under its excerpt: the accent's bar at its left, each comment of the
 /// chain with its avatar, the comment being written, and the edit and "Turn Into Note" icons.
 pub(super) fn render_comment_card(card: &CommentCard, cx: &mut BlockContext) -> AnyElement {
+    render_card(card, cx.margins.gutter.full_width(), cx.line_height, cx.app)
+}
+
+/// The card, `left` of its view's left edge, on rows `line_height` tall: under its excerpt in the
+/// transcript, in a file tab or in the diff (#208).
+pub fn render_card(card: &CommentCard, left: Pixels, line_height: Pixels, app: &App) -> AnyElement {
     if card.hidden {
         return h_flex()
-            .pl(cx.margins.gutter.full_width())
-            .h(cx.line_height)
+            .pl(left)
+            .h(line_height)
             .child(delivered_indicator(card))
             .into_any_element();
     }
     let sends_with_modifier = card
         .view
         .upgrade()
-        .is_none_or(|view| view.read(cx.app).sends_with_modifier());
+        .is_none_or(|view| view.read(app).sends_with_modifier());
     let mut context = KeyContext::default();
     context.add(COMMENT_CONTEXT);
     context.add(if sends_with_modifier {
@@ -1119,7 +1172,7 @@ pub(super) fn render_comment_card(card: &CommentCard, cx: &mut BlockContext) -> 
         .debug_selector(move || format!("comment-card-{id}"))
         .key_context(context);
     div()
-        .pl(cx.margins.gutter.full_width())
+        .pl(left)
         .pr_4()
         .py_0p5()
         .w_full()
@@ -1166,6 +1219,34 @@ pub(super) fn render_comment_card(card: &CommentCard, cx: &mut BlockContext) -> 
         .into_any_element()
 }
 
+/// The message's groups with the chain each shows: a comment on a file has no excerpt in the
+/// transcript, so its chain, with the agent's replies, shows here with its place (#208).
+fn shown_groups(
+    comments: &Comments,
+    view: &WeakEntity<ThreadView>,
+    app: &App,
+) -> Vec<(CommentGroup, Vec<CommentEntry>, Option<String>)> {
+    let threads = view.upgrade().map_or_else(
+        || Arc::from(Vec::new()),
+        |view| view.read(app).store.read(app).comment_threads().clone(),
+    );
+    comments
+        .groups
+        .iter()
+        .map(|group| match &group.file {
+            Some(excerpt) => {
+                let chain = threads
+                    .iter()
+                    .find(|thread| thread.group.same_chain(group))
+                    .map_or_else(|| group.comments.clone(), CommentThread::chain);
+                let place = format!("{}:{}", excerpt.path, excerpt.start.line);
+                (group.clone(), chain, Some(place))
+            }
+            None => (group.clone(), group.comments.clone(), None),
+        })
+        .collect()
+}
+
 /// The line of a message's comments (#177), "N comments" with its chevron, and when open, each
 /// comment's excerpt cut to a line on the accent's tint and its comments under it.
 pub(super) fn render_comments(
@@ -1179,7 +1260,7 @@ pub(super) fn render_comments(
     let toggle = key.to_owned();
     let selector = format!("comments-{key}");
     let line_height = cx.line_height;
-    let groups = comments.groups.clone();
+    let groups = shown_groups(comments, &view, cx.app);
     v_flex()
         .pl(cx.margins.gutter.full_width())
         .pr_4()
@@ -1219,43 +1300,55 @@ pub(super) fn render_comments(
                     .rounded_md()
                     .border_1()
                     .border_color(color(style::BORDER_VARIANT))
-                    .children(groups.into_iter().enumerate().map(|(index, group)| {
-                        v_flex()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .debug_selector(move || format!("comments-quote-{index}"))
-                                    .px_1()
-                                    .h(line_height)
-                                    .flex()
-                                    .items_center()
-                                    .bg(color(style::COMMENT_BACKGROUND))
-                                    .child(
-                                        Label::new(group.quote.replace('\n', " "))
-                                            .size(LabelSize::Small)
-                                            .truncate(),
-                                    ),
-                            )
-                            .child(
-                                v_flex()
-                                    .ml_1()
-                                    .pl_2()
-                                    .py_0p5()
-                                    .gap_1()
-                                    .rounded_r_md()
-                                    .bg(color(style::ELEMENT_BACKGROUND))
-                                    .border_l_2()
-                                    .border_color(color(style::COMMENT_ACCENT))
-                                    .children(group.comments.iter().enumerate().map(
-                                        move |(at, entry)| {
-                                            card_entry(
-                                                entry,
-                                                format!("comments-entry-{index}-{at}"),
-                                            )
-                                        },
-                                    )),
-                            )
-                    })),
+                    .children(groups.into_iter().enumerate().map(
+                        |(index, (group, chain, place))| {
+                            v_flex()
+                                .gap_1()
+                                .children(place.map(|place| {
+                                    div()
+                                        .debug_selector(move || format!("comments-file-{index}"))
+                                        .font_family(".ZedMono")
+                                        .child(
+                                            Label::new(place)
+                                                .size(LabelSize::Small)
+                                                .color(Color::Muted),
+                                        )
+                                }))
+                                .child(
+                                    div()
+                                        .debug_selector(move || format!("comments-quote-{index}"))
+                                        .px_1()
+                                        .h(line_height)
+                                        .flex()
+                                        .items_center()
+                                        .bg(color(style::COMMENT_BACKGROUND))
+                                        .child(
+                                            Label::new(group.quote.replace('\n', " "))
+                                                .size(LabelSize::Small)
+                                                .truncate(),
+                                        ),
+                                )
+                                .child(
+                                    v_flex()
+                                        .ml_1()
+                                        .pl_2()
+                                        .py_0p5()
+                                        .gap_1()
+                                        .rounded_r_md()
+                                        .bg(color(style::ELEMENT_BACKGROUND))
+                                        .border_l_2()
+                                        .border_color(color(style::COMMENT_ACCENT))
+                                        .children(chain.iter().enumerate().map(
+                                            move |(at, entry)| {
+                                                card_entry(
+                                                    entry,
+                                                    format!("comments-entry-{index}-{at}"),
+                                                )
+                                            },
+                                        )),
+                                )
+                        },
+                    )),
             )
         })
         .into_any_element()

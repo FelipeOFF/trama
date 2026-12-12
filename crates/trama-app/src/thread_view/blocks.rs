@@ -308,6 +308,11 @@ pub(super) fn comment_block(
     }
 }
 
+/// The card of a comment on a file, under the line where its excerpt ends in a file tab (#208).
+pub fn file_comment_block(anchor: editor::Anchor, card: CommentCard, cx: &App) -> AnchoredBlock {
+    comment_block(anchor, card, CardPlace::Below, cx)
+}
+
 /// The stack of the comments not sent, above the line where the draft starts.
 pub(super) fn pending_stack_block(
     start: editor::Anchor,

@@ -13,8 +13,14 @@ pub const SUBAGENT_QUEUED_ICON: &str = "icons/trama/subagent_queued.svg";
 /// The sliders of the agent's options in the composer's footer (#183), as print 39.
 pub const SLIDERS_ICON: &str = "icons/trama/sliders.svg";
 
+/// The comment button of a file tab (#208), in its three states, as the reference's
+/// `comment_outlined`, `comment_filled` and `chat_invisible`, drawn for the Trama.
+pub const COMMENT_OUTLINED_ICON: &str = "icons/trama/comment_outlined.svg";
+pub const COMMENT_FILLED_ICON: &str = "icons/trama/comment_filled.svg";
+pub const COMMENT_HIDDEN_ICON: &str = "icons/trama/comment_hidden.svg";
+
 /// The Trama's own assets, by path.
-const OWN: [(&str, &[u8]); 3] = [
+const OWN: [(&str, &[u8]); 6] = [
     (
         SUBAGENT_ICON,
         include_bytes!("../assets/icons/subagent.svg"),
@@ -24,6 +30,18 @@ const OWN: [(&str, &[u8]); 3] = [
         include_bytes!("../assets/icons/subagent_queued.svg"),
     ),
     (SLIDERS_ICON, include_bytes!("../assets/icons/sliders.svg")),
+    (
+        COMMENT_OUTLINED_ICON,
+        include_bytes!("../assets/icons/comment_outlined.svg"),
+    ),
+    (
+        COMMENT_FILLED_ICON,
+        include_bytes!("../assets/icons/comment_filled.svg"),
+    ),
+    (
+        COMMENT_HIDDEN_ICON,
+        include_bytes!("../assets/icons/comment_hidden.svg"),
+    ),
 ];
 
 /// The app's asset source: the Trama's own assets, then Zed's.

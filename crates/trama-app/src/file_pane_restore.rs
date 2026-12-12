@@ -116,7 +116,12 @@ impl FilePane {
                     self.restoring.insert(tab.entity_id());
                     leaf.observers
                         .push(cx.observe(&tab, |this, tab, cx| this.restored(&tab, cx)));
-                    leaf.tabs.push(PaneItem::File(tab));
+                    let item = PaneItem::File(tab);
+                    item.set_comment_view(
+                        self.comment_view.as_ref().map(|(view, _)| view.clone()),
+                        cx,
+                    );
+                    leaf.tabs.push(item);
                     if index < *active {
                         leaf.active = leaf.tabs.len();
                     }

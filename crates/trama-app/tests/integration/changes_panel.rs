@@ -285,7 +285,9 @@ fn the_diff_is_unified_with_excerpts_that_expand_and_open_the_file(cx: &mut Test
                 DiffRow::Header(_) => "header",
                 DiffRow::Gap { .. } => "gap",
                 DiffRow::Line { .. } => "line",
-                DiffRow::Binary(_) | DiffRow::ProjectError { .. } => "other",
+                DiffRow::Binary(_) | DiffRow::ProjectError { .. } | DiffRow::Comment { .. } => {
+                    "other"
+                }
             })
             .collect::<Vec<_>>()
     });

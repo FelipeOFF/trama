@@ -293,6 +293,10 @@ mod pane_actions {
             ToggleSoftWrap,
             /// Opens the symbol outline for the active file.
             ToggleOutline,
+            /// Switches file input between editing text and creating comments.
+            ToggleCommentMode,
+            /// Shows or hides comments in the active file or diff tab.
+            ToggleCommentVisibility,
             /// Expands the file drawer to fill the window, hiding the thread column while
             /// preserving any splits; toggles back when zoomed.
             ToggleZoom,
@@ -485,7 +489,8 @@ pub struct ActivatePane(pub usize);
 pub use pane_actions::{
     ActivatePaneDown, ActivatePaneLeft, ActivatePaneRight, ActivatePaneUp, CloseAllTabs, CloseFile,
     CloseOtherTabs, CloseTabsToTheLeft, CloseTabsToTheRight, SplitPaneDown, SplitPaneLeft,
-    SplitPaneRight, SplitPaneUp, ToggleLineNumbers, ToggleOutline, ToggleSoftWrap, ToggleZoom,
+    SplitPaneRight, SplitPaneUp, ToggleCommentMode, ToggleCommentVisibility, ToggleLineNumbers,
+    ToggleOutline, ToggleSoftWrap, ToggleZoom,
 };
 pub use project_panel_actions::{
     CollapseAllEntries, CollapseSelectedEntry, Delete as DeleteEntry, ExpandSelectedEntry,
@@ -729,6 +734,27 @@ fn file_pane_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(secondary("alt-cmd-t", "alt-ctrl-t"), CloseOtherTabs, viewer),
         KeyBinding::new(secondary("cmd-;", "ctrl-;"), ToggleLineNumbers, viewer),
         KeyBinding::new("alt-z", ToggleSoftWrap, viewer),
+        // The comments of a file or the diff (#208), as the reference's.
+        KeyBinding::new(
+            secondary("cmd-alt-c", "ctrl-alt-c"),
+            ToggleCommentMode,
+            viewer,
+        ),
+        KeyBinding::new(
+            secondary("cmd-alt-v", "ctrl-alt-v"),
+            ToggleCommentVisibility,
+            viewer,
+        ),
+        KeyBinding::new(
+            secondary("alt-cmd-m", "alt-ctrl-m"),
+            AddComment,
+            Some(file_tab::FILE_EDITOR_CONTEXT),
+        ),
+        KeyBinding::new(
+            secondary("alt-cmd-m", "alt-ctrl-m"),
+            AddComment,
+            Some(diff_tab::DIFF_VIEW_CONTEXT),
+        ),
         KeyBinding::new(
             secondary("cmd-shift-o", "ctrl-shift-o"),
             ToggleOutline,
@@ -802,6 +828,8 @@ const DIFF_VIEW_NOT_COMMENTING: &str = "DiffView && !CommentCursor";
 fn changes_bindings() -> Vec<KeyBinding> {
     let panel = Some(changes_panel::CHANGES_PANEL_CONTEXT);
     let diff = Some(diff_tab::DIFF_VIEW_CONTEXT);
+    // In a comment's card the keys are the comment's, as the reference's `CommentCursor` (#208).
+    let not_commenting = Some(DIFF_VIEW_NOT_COMMENTING);
     vec![
         KeyBinding::new("up", SelectPrevChange, panel),
         KeyBinding::new("ctrl-p", SelectPrevChange, panel),
@@ -815,17 +843,27 @@ fn changes_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("escape", menu::Cancel, panel),
         KeyBinding::new("up", zed_actions::editor::MoveUp, diff),
         KeyBinding::new("down", zed_actions::editor::MoveDown, diff),
+        KeyBinding::new(
+            "shift-up",
+            editor::actions::SelectUp,
+            Some(DIFF_VIEW_NOT_COMMENTING),
+        ),
+        KeyBinding::new(
+            "shift-down",
+            editor::actions::SelectDown,
+            Some(DIFF_VIEW_NOT_COMMENTING),
+        ),
         KeyBinding::new(secondary("cmd-]", "ctrl-]"), NextDiffFile, diff),
         KeyBinding::new(secondary("cmd-[", "ctrl-["), PreviousDiffFile, diff),
-        KeyBinding::new("tab", ToggleDiffFileFold, diff),
-        KeyBinding::new("shift-tab", ToggleDiffFileFolds, diff),
+        KeyBinding::new("tab", ToggleDiffFileFold, not_commenting),
+        KeyBinding::new("shift-tab", ToggleDiffFileFolds, not_commenting),
         KeyBinding::new(
             "enter",
             ToggleDiffFileFold,
             Some("DiffView && FoldedCursor"),
         ),
-        KeyBinding::new("shift-enter", ExpandExcerpts, diff),
-        KeyBinding::new("alt-enter", OpenDiffFile, diff),
+        KeyBinding::new("shift-enter", ExpandExcerpts, not_commenting),
+        KeyBinding::new("alt-enter", OpenDiffFile, not_commenting),
         KeyBinding::new(
             secondary("cmd-alt-y", "ctrl-alt-y"),
             ToggleDiffFileSeen,

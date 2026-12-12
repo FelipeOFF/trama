@@ -13,6 +13,7 @@ fn group(quote: &str, text: &str) -> CommentGroup {
         quote: quote.to_owned(),
         after: String::new(),
         comments: vec![CommentEntry::new("Felipe", text)],
+        file: None,
     }
 }
 
@@ -427,4 +428,121 @@ fn a_comment_keeps_its_time_only_when_it_has_one() {
         serde_json::from_value::<CommentEntry>(json).unwrap(),
         written
     );
+}
+
+fn file_group(path: &str, quote: &str, text: &str) -> CommentGroup {
+    CommentGroup {
+        file: Some(FileExcerpt {
+            root: "/work/cortex".to_owned(),
+            path: path.to_owned(),
+            diff: None,
+            start: TextPoint::new(2, 5),
+            end: TextPoint::new(2, 5 + u32::try_from(quote.len()).unwrap()),
+            lines: vec![
+                ExcerptLine {
+                    number: 1,
+                    prefix: None,
+                    text: "fn main() {".to_owned(),
+                    selected: false,
+                },
+                ExcerptLine {
+                    number: 2,
+                    prefix: None,
+                    text: format!("    {quote}"),
+                    selected: true,
+                },
+                ExcerptLine {
+                    number: 3,
+                    prefix: None,
+                    text: "}".to_owned(),
+                    selected: false,
+                },
+            ],
+        }),
+        ..group(quote, text)
+    }
+}
+
+#[test]
+fn a_reply_that_names_the_file_joins_the_file_comment_and_not_one_with_the_same_quote() {
+    let person = message(
+        Role::User,
+        vec![ContentBlock::Comments(Comments {
+            groups: vec![
+                group("run()", "In the transcript?"),
+                file_group("src/main.rs", "run()", "In the file?"),
+            ],
+        })],
+    );
+    let agent = message(
+        Role::Assistant,
+        vec![text(
+            "<comment-reply>\n<file>src/main.rs</file>\n<quote>run()</quote>\nIt starts the loop.\n</comment-reply>",
+        )],
+    );
+
+    let threads = comment_threads(&[person, agent]);
+
+    assert!(threads[0].replies.is_empty());
+    assert_eq!(threads[1].replies.len(), 1);
+    assert_eq!(threads[1].replies[0].text, "It starts the loop.");
+}
+
+#[test]
+fn a_file_comment_reaches_the_model_with_its_file_numbered_lines_and_a_reply_scaffold() {
+    let comments = Comments {
+        groups: vec![file_group("src/main.rs", "run()", "Why here?")],
+    };
+
+    assert_eq!(
+        comments.as_model_text(),
+        "<comments>\n  <file>src/main.rs</file>\n  <context>\n\
+         Captured selection: 2:5 to 2:10 (end exclusive; 1-based lines and UTF-8 byte columns).\n\
+         \x20    1 fn main() {\n\
+         \x20    2     <quote>run()</quote>\n\
+         \x20    3 }\n  </context>\n  \
+         <comment from=\"Felipe\">Why here?</comment>\n  \
+         <reply-with>\n<comment-reply>\n<file>src/main.rs</file>\n</comment-reply>\n  </reply-with>\n\
+         </comments>"
+    );
+}
+
+#[test]
+fn the_reply_scaffold_adds_the_quote_when_another_comment_is_on_the_same_file() {
+    let comments = Comments {
+        groups: vec![
+            file_group("src/main.rs", "run()", "Why here?"),
+            file_group("src/main.rs", "stop()", "And here?"),
+        ],
+    };
+
+    let text = comments.as_model_text();
+
+    assert!(
+        text.contains(
+            "<reply-with>\n<comment-reply>\n<file>src/main.rs</file>\n<quote>run()</quote>\n</comment-reply>"
+        ),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_reply_file_selector_names_the_file_exactly() {
+    let person = message(
+        Role::User,
+        vec![ContentBlock::Comments(Comments {
+            groups: vec![file_group("src/main.rs", "run()", "Why here?")],
+        })],
+    );
+    let agent = message(
+        Role::Assistant,
+        vec![text(
+            "<comment-reply>\n<file>src/[...].rs</file>\nNo.\n</comment-reply>\n<comment-reply>\n<file>src/main.rs</file>\nYes.\n</comment-reply>",
+        )],
+    );
+
+    let threads = comment_threads(&[person, agent]);
+
+    assert_eq!(threads[0].replies.len(), 1);
+    assert_eq!(threads[0].replies[0].text, "Yes.");
 }

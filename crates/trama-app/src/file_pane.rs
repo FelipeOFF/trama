@@ -27,6 +27,7 @@ use crate::file_tab::{DisplayOptions, FileRef, FileTab, SizeLimits};
 use crate::pane_layout::{Axis, Direction, Node};
 use crate::style::{self, color};
 use crate::thread_changes::ThreadChanges;
+use crate::thread_view::ThreadView;
 use crate::turn_files::TurnFiles;
 use crate::window::TITLE_BAR_HEIGHT;
 use crate::{
@@ -128,6 +129,14 @@ impl PaneItem {
                 (tab.title().into(), tab.file().path.display().to_string())
             }
             Self::Diff(_) => (crate::diff_tab::CHANGES_TAB.into(), "changes".to_owned()),
+        }
+    }
+
+    /// The thread's view whose comments the tab shows (#208).
+    fn set_comment_view(&self, view: Option<WeakEntity<ThreadView>>, cx: &mut App) {
+        match self {
+            Self::File(tab) => tab.update(cx, |tab, cx| tab.set_comment_view(view, cx)),
+            Self::Diff(tab) => tab.update(cx, |tab, cx| tab.set_comment_view(view, cx)),
         }
     }
 
@@ -251,6 +260,8 @@ pub struct FilePane {
     turn_files: Option<TurnFiles>,
     /// Whether the title bar ends with the drawer's toggle, when the drawer is hidden.
     drawer_toggle: bool,
+    /// The open thread's view, whose comments the tabs show and join (#208).
+    comment_view: Option<(WeakEntity<ThreadView>, Subscription)>,
     focus: FocusHandle,
 }
 
@@ -280,6 +291,7 @@ impl Focusable for FilePane {
 
 impl FilePane {
     pub fn new(settings: PathBuf, workspace: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
+        crate::file_tab::load_comment_mode(&settings, cx);
         let first = LeafId(0);
         Self {
             layout: Node::Leaf(first),
@@ -296,6 +308,7 @@ impl FilePane {
             workspace,
             turn_files: None,
             drawer_toggle: false,
+            comment_view: None,
             focus: cx.focus_handle(),
         }
     }
@@ -304,6 +317,20 @@ impl FilePane {
     /// turn.
     pub fn set_turn_files(&mut self, files: TurnFiles) {
         self.turn_files = Some(files);
+    }
+
+    /// The thread's view, whose comments the tabs show and join (#208): they follow its changes.
+    pub fn set_comment_view(&mut self, view: &Entity<ThreadView>, cx: &mut Context<Self>) {
+        let observer = cx.observe(view, |this, _, cx| this.sync_comment_view(cx));
+        self.comment_view = Some((view.downgrade(), observer));
+        self.sync_comment_view(cx);
+    }
+
+    fn sync_comment_view(&self, cx: &mut App) {
+        let view = self.comment_view.as_ref().map(|(view, _)| view.clone());
+        for item in self.leaves.values().flat_map(|leaf| &leaf.tabs) {
+            item.set_comment_view(view.clone(), cx);
+        }
     }
 
     /// Whether the pane has no tab, and so does not show.
@@ -657,6 +684,7 @@ impl FilePane {
         cx: &mut Context<Self>,
     ) {
         let observer = tab.observe(cx);
+        tab.set_comment_view(self.comment_view.as_ref().map(|(view, _)| view.clone()), cx);
         let Some(entry) = self.leaves.get_mut(&leaf) else {
             return;
         };

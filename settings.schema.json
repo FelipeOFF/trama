@@ -900,6 +900,11 @@
       "additionalProperties": false,
       "description": "As abas de arquivo do painel de arquivos do app desktop (#200): como cada aba nova mostra o texto e o maior arquivo que ela abre. O menu \"…\" (Display Options) de uma aba muda os números de linha e o soft wrap só dessa aba, e estas chaves continuam como o padrão das próximas.",
       "properties": {
+        "comment_mode": {
+          "type": ["boolean", "null"],
+          "default": false,
+          "description": "O modo de comentário das abas de arquivo (#208, L138), como o `CommentMode` da referência, que vale para a janela inteira: com `true`, o botão de comentário mostra \"Comment Mode On\" e digitar numa aba de arquivo, com os comentários visíveis, cria um comentário sobre a seleção em vez de editar o arquivo; com `false` (\"Comment Mode Off\"), digitar edita o arquivo. O próprio app grava a chave quando a pessoa clica no botão de comentário, usa ⌘⌥C ou o item \"Comment Mode\" do botão direito. Se os comentários aparecem é de cada aba (⌘⌥V, \"Show Comments\" / \"Hide Comments\") e não fica gravado. Vale na hora no app aberto e na próxima abertura."
+        },
         "default_diff_base": {
           "enum": ["branch", "uncommitted", "last_turn", null],
           "default": "branch",

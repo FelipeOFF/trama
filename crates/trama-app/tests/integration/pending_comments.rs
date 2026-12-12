@@ -435,6 +435,7 @@ fn an_excerpt_missing_after_reopen_stays_in_the_stack(cx: &mut TestAppContext) {
         quote: "Old excerpt".to_owned(),
         after: String::new(),
         comments: vec![CommentEntry::new(PERSON, "Review this")],
+        file: None,
     }];
     env.tokio
         .block_on(env.runtime().set_pending_comments(thread, groups.clone()))

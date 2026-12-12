@@ -61,6 +61,7 @@ fn comment_on(message: MessageId) -> CommentGroup {
         quote: "the mat".to_owned(),
         after: ".".to_owned(),
         comments: vec![CommentEntry::new("Felipe", "Which mat?")],
+        file: None,
     }
 }
 
@@ -125,6 +126,9 @@ async fn the_system_prompt_tells_the_agent_how_to_answer_a_comment() {
     assert!(system.contains("## Comments and replies"), "{system}");
     assert!(system.contains("<comment-reply>"), "{system}");
     assert!(system.contains("<comment from="), "{system}");
+    // Comments on files and on the diff (#208).
+    assert!(system.contains("<file>"), "{system}");
+    assert!(system.contains("<reply-with>"), "{system}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -444,4 +448,68 @@ async fn a_turn_the_agent_answered_stays_when_interrupted() {
             .unwrap()
             .is_empty()
     );
+}
+
+/// A comment on `run()` in line 2 of `src/main.rs`, as the file tab makes it (#208).
+fn comment_on_the_file(message: MessageId) -> CommentGroup {
+    let text = "fn main() {\n    run();\n}\n";
+    let start = text.find("run()").unwrap();
+    let (excerpt, quote) =
+        trama_core::FileExcerpt::of_file("/work/cortex", "src/main.rs", text, start..start + 5);
+    CommentGroup {
+        before: String::new(),
+        after: String::new(),
+        quote,
+        file: Some(excerpt),
+        ..comment_on(message)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_model_reads_a_comment_on_a_file_with_its_numbered_line_and_the_reply_joins_its_chain()
+{
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let (thread, message) = thread_with_answer(&env, &server).await;
+
+    server.reply(answer(
+        "<comment-reply>\n<file>src/main.rs</file>\n<quote>run()</quote>\nIt starts.\n</comment-reply>",
+    ));
+    finish(started(
+        env.runtime
+            .prompt_thread(
+                thread,
+                Prompt::new(vec![ContentBlock::Comments(Comments {
+                    groups: vec![comment_on_the_file(message)],
+                })]),
+            )
+            .await
+            .unwrap(),
+    ))
+    .await;
+
+    let texts = sent_texts(&server);
+    let comments = texts
+        .iter()
+        .find(|text| text.starts_with("<comments>"))
+        .unwrap_or_else(|| panic!("no <comments> group among {texts:#?}"));
+    assert!(comments.contains("<file>src/main.rs</file>"), "{comments}");
+    assert!(
+        comments.contains("Captured selection: 2:5 to 2:10"),
+        "{comments}"
+    );
+    assert!(
+        comments.contains("\n     2     <quote>run()</quote>;\n"),
+        "{comments}"
+    );
+    assert!(comments.contains("<reply-with>"), "{comments}");
+    assert!(
+        comments.contains("<comment from=\"Felipe\">Which mat?</comment>"),
+        "{comments}"
+    );
+
+    let chains = env.runtime.comment_threads(thread).await.unwrap();
+    assert_eq!(chains.len(), 1);
+    assert_eq!(chains[0].replies.len(), 1);
+    assert_eq!(chains[0].replies[0].text, "It starts.");
 }

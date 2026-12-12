@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{CommentId, ContentBlock, Message, MessageId, Role, Timestamp};
 
+pub use crate::comment_file::{ExcerptLine, FileExcerpt, TextPoint, paragraph_at};
+
 /// Who the agent's replies are from in a chain sent back to it.
 pub const AGENT_AUTHOR: &str = "agent";
 
@@ -51,6 +53,10 @@ pub struct CommentGroup {
     pub after: String,
     /// The original comment first, then the replies in order.
     pub comments: Vec<CommentEntry>,
+    /// Where the excerpt is when it is of a file or of the review diff, not of a message (#208);
+    /// `message` and `offset` then name no excerpt of the transcript.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<FileExcerpt>,
 }
 
 /// One comment of a chain and who wrote it.
@@ -86,7 +92,7 @@ impl Comments {
     pub fn as_model_text(&self) -> String {
         self.groups
             .iter()
-            .map(CommentGroup::as_model_text)
+            .map(|group| group.as_model_text(&self.groups))
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -124,9 +130,20 @@ impl CommentGroup {
         )
     }
 
-    fn as_model_text(&self) -> String {
+    fn as_model_text(&self, siblings: &[Self]) -> String {
         let mut text = String::from("<comments>\n");
-        let _ = writeln!(text, "  <context>{}</context>", self.model_context());
+        match &self.file {
+            Some(excerpt) => {
+                let _ = writeln!(text, "  <file>{}</file>", escape(&excerpt.path));
+                let context = excerpt.model_context();
+                if !context.is_empty() {
+                    let _ = writeln!(text, "  <context>\n{context}\n  </context>");
+                }
+            }
+            None => {
+                let _ = writeln!(text, "  <context>{}</context>", self.model_context());
+            }
+        }
         for comment in &self.comments {
             let _ = writeln!(
                 text,
@@ -135,8 +152,49 @@ impl CommentGroup {
                 escape(&comment.text),
             );
         }
+        if self.file.is_some() {
+            let _ = writeln!(
+                text,
+                "  <reply-with>\n<comment-reply>\n{}\n</comment-reply>\n  </reply-with>",
+                self.reply_selectors(siblings).join("\n"),
+            );
+        }
         text.push_str("</comments>");
         text
+    }
+
+    /// The fewest selectors that tell a file comment from the others the agent reads with it, as
+    /// the reference's `minimal_unique_chain_selectors`: its file, then its quote, then its first
+    /// comment.
+    fn reply_selectors(&self, siblings: &[Self]) -> Vec<String> {
+        let Some(excerpt) = &self.file else {
+            return Vec::new();
+        };
+        let others: Vec<&Self> = siblings
+            .iter()
+            .filter(|other| !std::ptr::eq(*other, self))
+            .filter(|other| {
+                other
+                    .file
+                    .as_ref()
+                    .is_some_and(|file| file.path == excerpt.path)
+            })
+            .collect();
+        let mut selectors = vec![format!("<file>{}</file>", escape(&excerpt.path))];
+        if others.is_empty() {
+            return selectors;
+        }
+        selectors.push(format!("<quote>{}</quote>", escape(&self.quote)));
+        if others.iter().any(|other| other.quote == self.quote)
+            && let Some(first) = self.comments.first()
+        {
+            selectors.push(format!(
+                "<comment from=\"{}\">{}</comment>",
+                escape_attribute(&first.from),
+                escape(&first.text),
+            ));
+        }
+        selectors
     }
 }
 
@@ -217,6 +275,8 @@ pub fn surrounding(text: &str, quote: Range<usize>) -> (String, String) {
 /// An answer the agent gave to a comment, with the selectors it named the comment by.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedReply {
+    /// The file a reply to a file or diff comment names (#208).
+    pub file: Option<String>,
     pub quote: Option<String>,
     pub context: Option<String>,
     pub comment: Option<CommentEntry>,
@@ -332,6 +392,7 @@ pub fn without_replies(text: &str) -> String {
 
 fn parse_reply(inner: &str) -> ParsedReply {
     let mut reply = ParsedReply {
+        file: None,
         quote: None,
         context: None,
         comment: None,
@@ -351,7 +412,8 @@ fn parse_reply(inner: &str) -> ParsedReply {
             }
             reply.context = Some(unescape(context));
             rest = after;
-        } else if let Some((_, after)) = element(rest, "<file>", "</file>") {
+        } else if let Some((file, after)) = element(rest, "<file>", "</file>") {
+            reply.file = Some(unescape(file));
             rest = after;
         } else if rest.starts_with("<comment ") {
             let Some((comment, after)) = rest.split_once("</comment>") else {
@@ -433,6 +495,12 @@ impl CommentThread {
     }
 
     fn named_by(&self, reply: &ParsedReply) -> bool {
+        let file = reply.file.as_deref().is_none_or(|file| {
+            self.group
+                .file
+                .as_ref()
+                .is_some_and(|excerpt| file == excerpt.path)
+        });
         let quote = reply
             .quote
             .as_deref()
@@ -441,7 +509,7 @@ impl CommentThread {
             .context
             .as_deref()
             .is_none_or(|context| names(context, &unescape(&self.group.model_context())));
-        quote
+        file && quote
             && context
             && reply
                 .comment

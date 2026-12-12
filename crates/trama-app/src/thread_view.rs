@@ -55,6 +55,7 @@ mod composer_bar;
 mod drawings;
 mod edit_prompt;
 mod effort_menu;
+mod file_comments;
 mod file_markdown;
 mod fork_introduction;
 mod images;
@@ -78,6 +79,7 @@ pub use attached_projects::{
     ADD_PROJECT_TO_THREAD, NO_PROJECTS_FOUND, OPEN_GIT_PROJECT, REMOVE_PROJECT, SEARCH_PROJECTS,
 };
 use block_render::{render_notice, render_usage_limit};
+pub(crate) use blocks::file_comment_block;
 use blocks::{BlockKind, MarkdownPass, apply_preview};
 use comments::DeliveredComments;
 pub(crate) use comments::comment_text_rows;
@@ -85,9 +87,8 @@ pub use comments::{
     COMMENT_CONTEXT, COMMENT_PLACEHOLDER, COMMENT_SENDS_WITH_ENTER, COMMENT_SENDS_WITH_MODIFIER,
     EDIT_COMMENT, TURN_INTO_NOTE, TURN_INTO_NOTE_DESCRIPTION,
 };
-use comments::{
-    CommentCard, PendingComments, commented_style, render_comment_card, render_comments,
-};
+pub use comments::{CommentCard, render_card};
+use comments::{PendingComments, commented_style, render_comment_card, render_comments};
 pub use composer_bar::{
     AUTOMATIC_COMPACTION, BreakdownRow, COMPACT_AT, COMPACT_NOW, COMPACTING, CONTEXT_UNAVAILABLE,
     HIDE_CONTEXT_BREAKDOWN, SOFT_COMPACTION, VIEW_CONTEXT_BREAKDOWN, breakdown_rows, byte_size,
@@ -97,6 +98,7 @@ use drawings::{DiagramKeyContext, Drawings, ShownDrawing, drawing_keys, render_d
 pub use edit_prompt::{EDIT_WARNING, EDIT_WARNING_TITLE};
 use edit_prompt::{Editing, after};
 pub use effort_menu::{DEFAULT_EFFORT, THINKING_EFFORT, effort_label};
+pub use file_comments::{FileCommentCard, file_comment_cards};
 pub use file_markdown::{LiveMarkdown, prose_style};
 use fork_introduction::remember_fork_introduction;
 pub use fork_introduction::{FORK_INTRODUCTION, FORK_INTRODUCTION_TITLE, set_fork_introduction};

@@ -522,9 +522,17 @@ impl TramaWindow {
             .get(&thread)
             .and_then(|known| known.workspace_root.clone());
         let files = crate::turn_files::TurnFiles::new(thread, Arc::clone(&self.host));
+        let view = self
+            .thread
+            .as_ref()
+            .filter(|open| open.row.id == thread)
+            .map(|open| open.view.clone());
         let pane = cx.new(|cx| {
             let mut pane = FilePane::new(settings, workspace, cx);
             pane.set_turn_files(files);
+            if let Some(view) = &view {
+                pane.set_comment_view(view, cx);
+            }
             pane
         });
         let events = cx.subscribe_in(
@@ -1332,6 +1340,10 @@ impl TramaWindow {
         });
         self.sync_highlights(cx);
         self.record_read(store, window, cx);
+        if let (Some((pane, _)), Some(open)) = (self.file_panes.get(&thread), &self.thread) {
+            let view = open.view.clone();
+            pane.update(cx, |pane, cx| pane.set_comment_view(&view, cx));
+        }
         self.restore_file_pane(thread, window, cx);
         self.exclude_trama_dir(thread);
         cx.notify();

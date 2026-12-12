@@ -655,6 +655,7 @@ fn additions() -> Vec<ImportedAddition> {
                     CommentEntry::new("Pessoa", "qual tela?").at(at(5)),
                     CommentEntry::new("agent", "a de login").at(at(6)),
                 ],
+                file: None,
             },
             comments: 2,
         },
@@ -827,6 +828,7 @@ fn a_comment_targets_the_occurrence_in_the_later_suffix_of_a_segment() {
             quote: "OK".to_owned(),
             after: String::new(),
             comments: vec![CommentEntry::new("Pessoa", "Qual OK?")],
+            file: None,
         },
         comments: 1,
     });

@@ -5,6 +5,7 @@
 
 pub mod cache;
 pub mod comment;
+mod comment_file;
 pub mod compaction;
 pub mod diff_base;
 pub mod environment;
@@ -37,8 +38,8 @@ pub use cache::{
     NamedHash, PromptStructure,
 };
 pub use comment::{
-    AGENT_AUTHOR, CommentEntry, CommentGroup, CommentReply, CommentThread, Comments,
-    comment_threads, with_live_replies,
+    AGENT_AUTHOR, CommentEntry, CommentGroup, CommentReply, CommentThread, Comments, ExcerptLine,
+    FileExcerpt, TextPoint, comment_threads, with_live_replies,
 };
 pub use compaction::{
     Compaction, CompactionContent, CompactionMethod, NativeCompaction, RemovedCall, TruncatedCall,

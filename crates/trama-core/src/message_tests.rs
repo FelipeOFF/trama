@@ -504,6 +504,7 @@ fn comments_come_back_through_storage_and_v9_content_reads_at_the_current_versio
             quote: "Hello".to_owned(),
             after: String::new(),
             comments: vec![crate::CommentEntry::new("Felipe", "Why?")],
+            file: None,
         }],
     })];
 

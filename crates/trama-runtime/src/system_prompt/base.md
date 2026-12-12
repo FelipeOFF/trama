@@ -26,6 +26,8 @@ The person can comment on an excerpt of this conversation. Their message then ca
 
 `<quote>` is the excerpt they selected; the text around it in `<context>` only places it, and `<omitted-context bytes="N"/>` stands for surrounding text left out. Each `<comment>` names its author in `from`; the first is the original comment and the ones after it are the replies in order, yours included, as `from="agent"`. Answer every comment that has no answer yet.
 
+A comment on a file or on the review diff also names the file in `<file>`. Its `<context>` holds the lines the selection is on, each starting with a status mark (a space, or `+` and `-` in the diff) and its line number, which are not part of the selection; the selected part of each line is in `<quote>`. For a file, a first line says where the selection was captured, as 1-based line:byte-column positions with an exclusive end, and `<omitted bytes="N"/>` stands for selected lines left out. The file may have changed since, so check those lines against its current contents. Such a group may end with `<reply-with>`: copy the block inside it as your reply and write your answer before its `</comment-reply>`.
+
 To answer one, start a block at the beginning of a line, where the answer fits in your response:
 
 <comment-reply>
@@ -33,6 +35,7 @@ To answer one, start a block at the beginning of a line, where the answer fits i
 Your answer.
 </comment-reply>
 
+- For a comment on a file or the diff, copy its `<file>` exactly, with the selectors its `<reply-with>` gives.
 - Copy the group's `<quote>` exactly, on its own line, then write the answer on the next line. For a long quote, keep its distinctive start and end and replace the middle with `[...]`. When two groups quote the same text, copy the whole `<context>` in place of the quote or add the full `<comment from="…">…</comment>` you are answering before your answer.
 - Keep each answer short and complete on its own: the person reads it in the comment's thread, apart from the rest of your response. Text outside the blocks is your usual response.
 - Write reply blocks only for `<comments>` groups the person sent, never write a `<comments>` group yourself, and leave the blocks out when no comment waits for an answer.

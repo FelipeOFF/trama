@@ -4,7 +4,7 @@
 //! The bar follows `OpenFile::render_content` of the reference (§6.3 of `m6-reference-panes.md`):
 //! the path ("Go to File"), the symbol at the caret ("Show Symbol Outline"), "Read-only" for a file
 //! the person cannot write, the revision selector (#205), the search, the
-//! Markdown preview of a Markdown file, the comment mode, off until #208, and "…" with the display
+//! Markdown preview of a Markdown file, the comment button (#208), and "…" with the display
 //! options. A text file shows in Zed's editor, colored by tree-sitter, over the text it shares with
 //! the file's other tabs ([`FileDocument`]), which saves itself and reloads from the disk; a
 //! Markdown file renders while the person edits it, as the composer. An image shows in a viewer
@@ -77,7 +77,6 @@ pub const LATEST: &str = "Latest";
 pub const SEARCH: &str = "Search";
 pub const SHOW_MARKDOWN_SOURCE: &str = "Show Markdown Source";
 pub const SHOW_MARKDOWN_PREVIEW: &str = "Show Markdown Preview";
-pub const COMMENT_MODE_OFF: &str = "Comment Mode Off";
 pub const DISPLAY_OPTIONS: &str = "Display Options";
 pub const SHOW_LINE_NUMBERS: &str = "Show Line Numbers";
 pub const HIDE_LINE_NUMBERS: &str = "Hide Line Numbers";
@@ -168,6 +167,15 @@ pub use vim::{
 
 #[path = "file_tab_revision.rs"]
 mod revision;
+
+#[path = "file_tab_comments.rs"]
+mod comments;
+pub(crate) use comments::load_comment_mode;
+pub use comments::{
+    COMMENT_MODE, COMMENT_MODE_OFF, COMMENT_MODE_OFF_TOOLTIP, COMMENT_MODE_ON,
+    COMMENT_MODE_ON_TOOLTIP, COMMENTS_HIDDEN, COMMENTS_HIDDEN_TOOLTIP, CommentMode, HIDE_COMMENTS,
+    SHOW_COMMENTS,
+};
 pub use revision::{
     HISTORICAL_REVISION, RECORDED_VERSION, RevisionEntry, Shown, VIEW_LATEST,
     no_version_before_last_turn, revision_menu,
@@ -369,6 +377,10 @@ pub struct FileTab {
     image_limit: u64,
     /// The file's recorded versions (#205), and the one the tab shows.
     revision: revision::Revision,
+    /// The comments on the file (#208): the button's state and the cards.
+    comments: comments::Comments,
+    _comment_typing: Option<Subscription>,
+    _comment_mode: Option<Subscription>,
 }
 
 impl std::fmt::Debug for FileTab {
@@ -404,6 +416,8 @@ impl FileTab {
     ) -> Self {
         let mut tab = Self {
             _keystrokes: Some(cx.observe_keystrokes(Self::vim_keystroke)),
+            _comment_typing: Some(Self::intercept_comment_typing(cx)),
+            _comment_mode: Some(Self::observe_comment_mode(cx)),
             ..Self::empty(file, options, cx)
         };
         cx.observe_global_in::<crate::vim_mode::VimMode>(window, Self::vim_mode_changed)
@@ -445,6 +459,9 @@ impl FileTab {
             _keystrokes: None,
             image_limit: SizeLimits::default().image,
             revision: revision::Revision::default(),
+            comments: comments::Comments::default(),
+            _comment_typing: None,
+            _comment_mode: None,
         }
     }
 
@@ -789,6 +806,7 @@ impl FileTab {
         if let Some(row) = self.pending_row.take() {
             self.go_to_row(row, window, cx);
         }
+        self.reset_comment_blocks(cx);
         self.restyle(window, cx);
         if had_focus {
             window.focus(&self.focus_handle(cx), cx);
@@ -904,6 +922,20 @@ impl FileTab {
         self.set_preview(false, window, cx);
         select(&editor, offset..offset, window, cx);
         cx.notify();
+    }
+
+    /// Selects the bytes `range` of the text, as the person does with the mouse.
+    pub fn select_text(
+        &mut self,
+        range: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Content::Text { editor, .. } = &self.content {
+            let editor = editor.clone();
+            select(&editor, range, window, cx);
+            cx.notify();
+        }
     }
 
     /// ⇥ and ⇧⇥ in a Markdown file: the list items of the selected lines move in or out by two
@@ -1798,18 +1830,7 @@ impl FileTab {
                     cx.listener(|this, _, window, cx| this.toggle_preview(window, cx)),
                 ))
             })
-            // The comments on files come with #208.
-            .child(
-                div()
-                    .debug_selector(|| "toggle-comment-mode".to_owned())
-                    .child(
-                        IconButton::new("toggle-comment-mode", IconName::Chat)
-                            .icon_size(IconSize::Small)
-                            .icon_color(Color::Custom(color(style::ACTIVE_ICON)))
-                            .disabled(true)
-                            .tooltip(Tooltip::text(COMMENT_MODE_OFF)),
-                    ),
-            )
+            .child(self.render_comment_button(cx))
             .child(
                 div()
                     .debug_selector(|| "file-actions-menu".to_owned())
@@ -2228,6 +2249,15 @@ impl Render for FileTab {
             .on_action(cx.listener(|this, _: &crate::ToggleSoftWrap, _, cx| {
                 this.toggle_soft_wrap(cx);
             }))
+            .on_action(cx.listener(|this, _: &crate::ToggleCommentMode, _, cx| {
+                this.toggle_comment_mode(cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::ToggleCommentVisibility, window, cx| {
+                this.toggle_comment_visibility(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::AddComment, window, cx| {
+                this.add_comment("", window, cx);
+            }))
             .child(self.render_bar(cx))
             .children(self.render_overlap(cx))
             .when(matches!(&self.content, Content::Text { document: Some(document), .. } if document.read(cx).save_failed()), |this| {
@@ -2245,5 +2275,6 @@ impl Render for FileTab {
             )
             .children(self.render_vim_command(cx))
             .children(outline)
+            .children(self.render_comment_options())
     }
 }

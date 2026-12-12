@@ -258,6 +258,7 @@ fn chain_groups(
             quote: quote.to_owned(),
             after: after.clone(),
             comments: chain[..end].iter().map(DeltaComment::entry).collect(),
+            file: None,
         };
         groups.push((
             ImportedAddition::Comments {

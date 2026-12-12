@@ -99,6 +99,9 @@ impl Db {
                 for comment in &mut group.comments {
                     comment.text = self.redacted_text(&comment.text);
                 }
+                for line in group.file.iter_mut().flat_map(|file| &mut file.lines) {
+                    line.text = self.redacted_text(&line.text);
+                }
                 group
             })
             .collect()

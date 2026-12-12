@@ -39,8 +39,11 @@ use crate::{
     ToggleDiffFileFold, ToggleDiffFileFolds, ToggleDiffFileSeen, ToggleDiffFilesSeen,
 };
 
+mod comments;
 mod controls;
 mod rows;
+
+pub use comments::COMMENT_CURSOR_CONTEXT;
 
 pub use controls::{base_menu, display_options_menu, next_base, project_menu};
 
@@ -140,6 +143,9 @@ pub enum DiffRow {
     },
     /// "(binary)", for a file that is not text.
     Binary(usize),
+    /// A row of a comment's card (#208): the card, by its place among the tab's cards, and the
+    /// row's place in it.
+    Comment { card: usize, part: u32 },
 }
 
 impl DiffRow {
@@ -149,7 +155,7 @@ impl DiffRow {
             | Self::Line { file, .. }
             | Self::Gap { file, .. }
             | Self::Binary(file) => Some(*file),
-            Self::ProjectError { .. } => None,
+            Self::ProjectError { .. } | Self::Comment { .. } => None,
         }
     }
 }
@@ -182,6 +188,8 @@ pub struct DiffTab {
     branch_popover: Option<WeakEntity<ContextMenu>>,
     /// Whether the comments on the diff show ("Show Comments" / "Hide Comments").
     comments_shown: bool,
+    /// The comments on the diff and the selection of lines (#208).
+    comments: comments::DiffComments,
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
     _observer: Subscription,
@@ -227,6 +235,7 @@ impl DiffTab {
             loading_branches: None,
             branch_popover: None,
             comments_shown: true,
+            comments: comments::DiffComments::default(),
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
             _observer: observer,
@@ -360,7 +369,7 @@ impl DiffTab {
         self.sync_folds(&files, cx);
         self.files = files;
         self.errors = errors;
-        self.layout_rows();
+        self.layout_rows(cx);
         // The cursor stays on its file when the diff is read again.
         self.cursor = cursor
             .and_then(|(key, offset)| {
@@ -409,7 +418,8 @@ impl DiffTab {
         }
     }
 
-    fn layout_rows(&mut self) {
+    fn layout_rows(&mut self, cx: &App) {
+        let cards = self.cards_by_line();
         let mut rows = self.errors.clone();
         for (index, file) in self.files.iter().enumerate() {
             rows.push(DiffRow::Header(index));
@@ -422,6 +432,16 @@ impl DiffTab {
             }
             let revealed = self.revealed.get(&file.key()).cloned().unwrap_or_default();
             for row in diff_rows::rows(&file.lines, &revealed) {
+                if let diff_rows::Row::Line(line) = row {
+                    rows.push(DiffRow::Line { file: index, line });
+                    for &card in cards.get(&(index, line)).into_iter().flatten() {
+                        rows.extend(
+                            (0..self.card_rows(card, cx))
+                                .map(|part| DiffRow::Comment { card, part }),
+                        );
+                    }
+                    continue;
+                }
                 rows.push(match row {
                     diff_rows::Row::Line(line) => DiffRow::Line { file: index, line },
                     diff_rows::Row::Gap {
@@ -454,10 +474,10 @@ impl DiffTab {
     }
 
     /// Lays the rows out again with the cursor on the same row, or as near as there is.
-    fn layout_keeping_cursor(&mut self) {
+    fn layout_keeping_cursor(&mut self, cx: &App) {
         let at = self.rows.get(self.cursor).cloned();
         let cursor = self.cursor;
-        self.layout_rows();
+        self.layout_rows(cx);
         self.cursor = at
             .and_then(|at| self.rows.iter().position(|row| *row == at))
             .unwrap_or(cursor)
@@ -470,7 +490,7 @@ impl DiffTab {
             .get(self.cursor)
             .and_then(DiffRow::file)
             .map(|file| self.files[file].key());
-        self.layout_rows();
+        self.layout_rows(cx);
         if let Some(header) = key.and_then(|key| self.header_of_key(&key)) {
             self.cursor = header;
         }
@@ -490,6 +510,11 @@ impl DiffTab {
     }
 
     fn move_cursor(&mut self, row: usize, cx: &mut Context<Self>) {
+        self.comments.anchor = None;
+        self.move_cursor_keeping_selection(row, cx);
+    }
+
+    fn move_cursor_keeping_selection(&mut self, row: usize, cx: &mut Context<Self>) {
         if self.rows.is_empty() {
             return;
         }
@@ -515,11 +540,21 @@ impl DiffTab {
 
     /// ↓ and ↑: the next or the previous row.
     pub fn move_by(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let row = if forward {
-            self.cursor + 1
-        } else {
-            self.cursor.saturating_sub(1)
-        };
+        let mut row = self.cursor;
+        // The rows of a comment's card are not lines to stop on.
+        loop {
+            row = if forward {
+                row + 1
+            } else {
+                match row.checked_sub(1) {
+                    Some(row) => row,
+                    None => break,
+                }
+            };
+            if !matches!(self.rows.get(row), Some(DiffRow::Comment { .. })) {
+                break;
+            }
+        }
         self.move_cursor(row, cx);
     }
 
@@ -637,6 +672,7 @@ impl DiffTab {
     /// "Show Comments" / "Hide Comments".
     pub fn toggle_comments(&mut self, cx: &mut Context<Self>) {
         self.comments_shown = !self.comments_shown;
+        self.layout_keeping_cursor(cx);
         cx.notify();
     }
 
@@ -658,7 +694,7 @@ impl DiffTab {
         };
         let key = self.files[file].key();
         self.revealed.entry(key).or_default().reveal(range);
-        self.layout_keeping_cursor();
+        self.layout_keeping_cursor(cx);
         cx.notify();
     }
 
@@ -689,7 +725,7 @@ impl DiffTab {
         for range in ranges {
             revealed.reveal(range);
         }
-        self.layout_keeping_cursor();
+        self.layout_keeping_cursor(cx);
         cx.notify();
     }
 
@@ -736,7 +772,7 @@ fn split(side: &Side) -> Arc<[String]> {
 }
 
 impl Render for DiffTab {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self
             .project_error(cx)
             .filter(|_| self.rows.is_empty())
@@ -749,11 +785,14 @@ impl Render for DiffTab {
         let count = self.rows.len();
         let mut context = KeyContext::default();
         context.add(DIFF_VIEW_CONTEXT);
+        if self.in_comment(window, cx) {
+            context.add(COMMENT_CURSOR_CONTEXT);
+        }
         if matches!(self.rows.get(self.cursor), Some(DiffRow::Header(file)) if self.folded.contains(&self.files[*file].key()))
         {
             context.add("FoldedCursor");
         }
-        v_flex()
+        Self::with_comment_actions(v_flex(), cx)
             .debug_selector(|| "diff-tab".to_owned())
             .key_context(context)
             .size_full()

@@ -722,6 +722,7 @@ fn imported_with_comment(env: &Env, checkout: trama_core::CheckoutId) -> ThreadI
                 quote: IMPORTED_QUOTE.to_owned(),
                 after: String::new(),
                 comments: vec![CommentEntry::new(PERSON, "Why one?")],
+                file: None,
             },
             comments: 1,
         }],
