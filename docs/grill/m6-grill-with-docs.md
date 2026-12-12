@@ -395,6 +395,13 @@ Duas dúvidas que surgiram na implementação do #199. A referência não tem um
 | L199 `diff-base-per-thread` | **Decisão do Felipe (10/12):** a base do diff escolhida numa thread (Branch, com a branch escolhida, Last Commit ou Last Turn) fica gravada na thread e volta ao reabrir o app; a setting `file_pane.default_diff_base` vale só para threads novas. **Na referência:** a descrição da setting fala em "new threads"; não achei onde a escolha é gravada. |
 | L200 `seen-per-base` | **Decisão do Felipe (10/12), segue a referência:** a marca de visto de um arquivo é guardada por base; trocar de base mostra as marcas daquela base. A marca cai quando o conteúdo do arquivo muda. O "por usuário" da referência não se aplica (uma pessoa por instância). |
 
+## Rodada 35: comentários em arquivo e diff (#208)
+
+| Id | Decisão |
+|---|---|
+| L201 `comment-mode-per-workspace` | **Decisão do Felipe (12/12), segue a referência:** o modo de comentário (digitar no arquivo cria comentário em vez de editar) é uma setting de workspace, `file_pane.comment_mode`, no `settings.json` do workspace. Cada workspace lembra o seu modo. **Na referência:** o modo é global e fica gravado por workspace. |
+| L202 `comment-menu-as-reference` | **Decisão do Felipe (12/12), segue a referência:** o menu do botão direito do botão de comentário tem só "Show Comments"/"Hide Comments". O modo continua no clique do botão e em ⌘⌥C; o item "Comment Mode" que o ticket pedia sai. |
+
 ## Apêndice: as sete telas, descritas em detalhe
 
 Cópia de `docs/research/m6-screenshots.md`, incluída aqui a pedido do Felipe.
