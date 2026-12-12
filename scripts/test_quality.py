@@ -270,6 +270,8 @@ fn f<'a>(x: &'a str) -> &'a str { x }
                          "docs/tickets/t.json", "README.md", "CLAUDE.md", "CONTEXT.md",
                          "GLOSSARY.md", "docs/plan-m1.md"]
         gate = ["scripts/quality.py", "scripts/test_quality.py", ".githooks/pre-commit"]
+        agent = [".autospec/config.yml", ".autospec/constitution.yaml",
+                 ".claude/skills/autospec.plan/SKILL.md", ".agents/skills/autospec-plan/SKILL.md"]
         workspace = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rust-toolchain",
                      ".cargo/config.toml", "clippy.toml", "rustfmt.toml", ".rustfmt.toml",
                      "LICENSE", ".gitignore", "crates/trama-novo/src/lib.rs", "crates/x"]
@@ -289,7 +291,7 @@ fn f<'a>(x: &'a str) -> &'a str { x }
                 "trama-cli": {"arquivo embutido": ["crates/trama-llm/tests/common/keys.rs"],
                               "dependente de": ["trama-llm", "trama-runtime"]},
                 "trama-runtime": {"dependente de": ["trama-llm"]}}),
-            (documentation + gate, {}),
+            (documentation + gate + agent, {}),
             ([], {}),
         ]
         for staged, crates in cases:
@@ -297,9 +299,10 @@ fn f<'a>(x: &'a str) -> &'a str { x }
                 scope = self._scope(staged)
                 self.assertEqual(scope["workspace"], [])
                 self.assertEqual(scope["crates"], crates)
-        scope = self._scope(documentation + gate)
+        scope = self._scope(documentation + gate + agent)
         self.assertEqual(scope["documentação"], documentation)
         self.assertEqual(scope["portão"], gate)
+        self.assertEqual(scope["agente"], agent)
         for path in workspace:
             with self.subTest(path=path):
                 scope = self._scope(["crates/trama-core/src/a.rs", path])
