@@ -7,6 +7,14 @@ cd ~/Projects/trama-wt/feat/shared_checkout_warning   # a worktree com build pro
 autospec run -a "Ticket #208: comentários em arquivo e diff"
 ```
 
+Para seguir ticket atrás de ticket, o pedido "Próximo ticket do M6b" deixa o specify escolher o ticket, e um laço no terminal repete o `run -a` a partir da ponta da `feat/m6b` até não sobrar ticket:
+
+```sh
+while git switch -q --detach feat/m6b && autospec run -a "Próximo ticket do M6b"; do :; done
+```
+
+As issues do GitHub são o tracker. O specify escolhe o primeiro ticket da ordem do marco (no M6b, a da L173 e do spec #198) que está aberto, sem o rótulo `integrado` e com os "Blocked by" já integrados. A integração põe o rótulo `integrado` no ticket, que só fecha no fim do marco. Sem ticket disponível, o specify não escreve a spec, o `run` falha e o laço para. Quando o ticket integrado fecha uma fase do spec, a integração também leva a `feat/m6b` para a `main`, instala o app e comenta a tabela de marcos no spec.
+
 | Papel | Quem | Onde se configura |
 |---|---|---|
 | Spec, plano, tarefas e implement | Claude Code com o Opus 5.5 (`claude-opus-5-5`) | `.autospec/config.yml` |
@@ -19,7 +27,7 @@ O autospec não tem estágio de review nem hooks: ele roda um agente por vez. Ma
 
 1. **Revisão externa.** O Claude monta o prompt de `.autospec/review/reviewer-prompt.md` e roda o Codex sobre `git diff <integração>...HEAD`. Se o `codex` não existir ou o log falar em limite de uso, 429 ou cota, roda o Kimi com o mesmo prompt e continua a sessão dele (`kimi -c`) até ele escrever o relatório. Outra falha do Codex para a fase. O reviewer corrige com TDD, commita pelo portão com o `Co-Authored-By` dele, mede a cobertura no último commit e roda o `scripts/checks.sh`.
 2. **Validação.** O Claude lê o `specs/<spec>/review.md`, apaga linhas com id de sessão e confere cada correção contra a spec, o ticket e o grill. O que contrariar volta ao mesmo reviewer. Um achado que muda uma decisão do grill para a integração até o Felipe decidir.
-3. **Integração.** Commits assinados e sem trailer de sessão, merge na branch de integração (no M6b, `feat/m6b`), push e comentário no ticket com o que entrou, as pendências, a cobertura e qual modelo revisou. O ticket fica aberto até o fim do marco.
+3. **Integração.** Commits assinados e sem trailer de sessão, merge na branch de integração (no M6b, `feat/m6b`), push, comentário no ticket com o que entrou, as pendências, a cobertura e qual modelo revisou, e o rótulo `integrado`. O ticket fica aberto até o fim do marco. No último ticket de uma fase, também o `scripts/checks.sh`, o merge na `main` com push, o `scripts/install_app.sh` e a tabela de marcos no spec.
 
 O prompt do reviewer adapta as duas trilhas da skill `/pr-autopilot` ao diff local, sem PR: a de código (o que apaga complexidade, arquivo que passa de 1.000 linhas, condicional espalhada, abstração que não se paga, lógica na camada errada, atualização não atômica, segredo em log) e a de testes (o valor de cada teste do diff, os candidatos a remoção e os testes com prazo curto ou que clicam antes da condição observável).
 
