@@ -1,6 +1,6 @@
 constitution:
   project_name: "Trama"
-  version: "1.2.0"
+  version: "1.3.0"
   ratified: "2026-12-12"
   last_amended: "2026-12-12"
 
@@ -322,8 +322,10 @@ principles:
          comentar no ticket (`gh issue comment N`) em PT-BR: o que entrou,
          desvios aceitos, pendências, cobertura do diff, checks e qual modelo
          revisou e corrigiu. Pôr o rótulo `integrado`
-         (`gh issue edit N --add-label integrado`). O ticket fica aberto até o
-         fim do marco. Se este foi o último ticket de uma fase do spec do
+         (`gh issue edit N --add-label integrado`). Se houver PR aberto da
+         branch de integração para a main, acrescentar `Closes #N` ao corpo
+         dele, junto dos outros (`gh pr edit`), sem tirar nada. O ticket fica
+         aberto até o fim do marco. Se este foi o último ticket de uma fase do spec do
          marco, fechar a fase: rodar o scripts/checks.sh na branch de
          integração, fazer o merge dela na main (`git merge --no-ff`, pelo
          portão), `git push origin main`, rodar o scripts/install_app.sh (ele
@@ -397,9 +399,9 @@ governance:
     - "Em conflito, o CLAUDE.md do projeto e os ADRs vigentes prevalecem até a constituição ser emendada"
 
 sync_impact:
-  version_change: "1.1.0 -> 1.2.0"
+  version_change: "1.2.0 -> 1.3.0"
   modified_principles:
-    - "PRIN-013: as issues são o tracker, o pedido Próximo ticket escolhe pela ordem do marco e o rótulo integrado, e a integração fecha a fase"
+    - "PRIN-013: a integração acrescenta Closes #N ao PR aberto da branch do marco para a main"
   added_sections:
     - "Qualidade de código"
     - "Documentação"
@@ -410,7 +412,7 @@ sync_impact:
   follow_up_todos: []
 
 _meta:
-  version: "1.2.0"
+  version: "1.3.0"
   generator: "autospec"
   generator_version: "autospec 0.12.1"
   created: "2026-12-12T10:29:32Z"
