@@ -51,8 +51,6 @@ Toda configuração do Trama, a que existe e a que vier, fica nos arquivos JSON 
 
 ## Divisão de trabalho
 
-Um ticket também pode ir de ponta a ponta com `autospec run -a "<ticket>"`, na worktree com build: o Claude faz spec, plano, tarefas e implement, e a última fase do `tasks.yaml` roda a revisão do Codex (ou do Kimi), valida e integra (PRIN-013 da `.autospec/constitution.yaml`; uso em `docs/autospec.md`). As regras abaixo valem igual dentro desse fluxo.
-
 - O Claude implementa e testa cada ticket, com TDD. O Codex revisa o diff de cada ticket antes do merge na integração e corrige o que achar; um achado que muda uma decisão do grill volta para o Felipe.
 - Qualidade de código vai para o Codex: correções de achados de revisão, testes, lint, cobertura e complexidade. Rode com `codex exec -m gpt-6.2-sol -s danger-full-access -c approval_policy=never -C <worktree> -o <resultado.md> - < <briefing.md>`, numa worktree própria, com o briefing completo no arquivo (o Codex tem permissão total na worktree e não pede confirmação). Os commits dele levam `Co-Authored-By: Codex <noreply@openai.com>` e nunca id, URL ou caminho de sessão.
 - Enquanto o Codex estiver sem cota, o papel dele fica com o Kimi K2.8 local (`kimi-code/kimi-for-coding`, mostrado como "K2.8 Preview"): `cd <worktree> && kimi -m kimi-code/kimi-for-coding -p "$(cat <briefing.md>)" > <log> 2>&1`, e `kimi -c -p "Continue de onde parou."` quando ele parar no limite de passos. No modo `-p` ele roda as tools sem pedir confirmação. Os commits dele levam `Co-Authored-By: Kimi K2.8 <noreply@moonshot.ai>`; a linha "To resume this session" que o CLI imprime traz o id da sessão e nunca entra em commit, PR ou issue.
