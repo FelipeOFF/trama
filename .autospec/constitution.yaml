@@ -1,6 +1,6 @@
 constitution:
   project_name: "Trama"
-  version: "1.0.0"
+  version: "1.1.0"
   ratified: "2026-12-12"
   last_amended: "2026-12-12"
 
@@ -250,6 +250,71 @@ principles:
         description: "Dados locais da instância e do checkout ficam fora do git."
     exceptions: []
 
+  - name: "Entrega por ticket com autospec"
+    id: "PRIN-013"
+    category: "process"
+    priority: "NON-NEGOTIABLE"
+    description: |
+      Cada `autospec run -a "<pedido>"` entrega um ticket do GitHub (#N) ou um
+      pedido do Felipe de ponta a ponta, sem passos fora do autospec.
+
+      Specify e plan: leem o ticket (`gh issue view N -R FelipeOFF/trama`), o
+      spec pai, as decisões do grill que ele cita (docs/grill/), as notas de
+      docs/research/ e, para o comportamento da referência, o decompilado em
+      ~/Projects/delta/decompiled/ e o grafo de chamadas (CLAUDE.md). O que o
+      ticket já tem em commit não é refeito. Uma dúvida de produto que o grill
+      não decide vai para as open questions da spec e não é inventada; o
+      implement segue com o resto e deixa aquele ponto parado.
+
+      Branch de integração: a do marco do ticket (no M6b, feat/m6b); sem
+      marco, main. É a base do diff do review e da cobertura.
+
+      Tasks: todo tasks.yaml termina com uma fase própria, a última, chamada
+      "Revisão externa e integração", com estas três tarefas, nesta ordem e
+      dependentes de todas as anteriores:
+
+      1. Revisão externa. Montar o prompt a partir de
+         .autospec/review/reviewer-prompt.md, trocando {{REVIEWER}},
+         {{COAUTHOR}}, {{REPO}}, {{BRANCH}}, {{BASE}} (a branch de integração),
+         {{SPEC_DIR}} e {{REPORT}} (<spec>/review.md), e gravar em
+         .autospec/tmp/review/<spec>-prompt.md. Rodar o Codex:
+         `codex exec -m gpt-6.2-sol -s danger-full-access -c approval_policy=never -C <repo> -o .autospec/tmp/review/<spec>-codex.md - < <prompt> > .autospec/tmp/review/<spec>-codex.log 2>&1`,
+         com REVIEWER "Codex, GPT 6.2 Sol" e COAUTHOR "Codex <noreply@openai.com>".
+         Se o codex não existir ou o log falar em usage limit, rate limit, 429
+         ou quota, rodar o Kimi com o mesmo prompt (REVIEWER "Kimi K2.8",
+         COAUTHOR "Kimi K2.8 <noreply@moonshot.ai>"):
+         `kimi -m kimi-code/kimi-for-coding -p "$(cat <prompt>)" > <log> 2>&1`,
+         e `kimi -c -p "Continue de onde parou."` enquanto ele parar antes de
+         escrever o relatório, até três vezes. Outra falha do Codex não passa
+         ao Kimi: para e relata. O reviewer leva horas: rode em background e
+         espere em laços de até 9 minutos (`while pgrep -f <arquivo -o>; do
+         sleep 30; done`, com timeout 540) até o processo terminar. Quem
+         implementou não revisa nem reescreve a correção.
+      2. Validação. Ler o <spec>/review.md, apagar dele qualquer linha com id
+         de sessão e conferir cada correção do reviewer contra a spec, o
+         ticket e o grill. O que contrariar volta ao mesmo reviewer, com o
+         motivo. Um achado que muda uma decisão do grill não é aplicado: fica
+         registrado no review.md e a integração não acontece até o Felipe
+         decidir. Conferir que o último commit mediu a cobertura com
+         QUALITY_COVERAGE_BASE=<integração> (≥ 90% no diff) e que o
+         scripts/checks.sh passou.
+      3. Integração. Conferir que todo commit novo está assinado e não traz
+         Claude-Session, id, URL ou caminho de sessão. Se
+         `git merge-base --is-ancestor <integração> HEAD` falhar, fazer o merge
+         da integração pelo portão com cobertura. Então
+         `git push . HEAD:<integração> && git push origin <integração>` e
+         comentar no ticket (`gh issue comment N`) em PT-BR: o que entrou,
+         desvios aceitos, pendências, cobertura do diff, checks e qual modelo
+         revisou e corrigiu. O ticket fica aberto até o fim do marco.
+    rationale: "O autospec não tem estágio de review nem hooks; a fase final do tasks.yaml é onde o run -a executa o review externo e a integração que o CLAUDE.md exige."
+    enforcement:
+      - mechanism: "Fase final do tasks.yaml"
+        description: "O tasks stage gera a fase Revisão externa e integração; um tasks.yaml sem ela está incompleto."
+      - mechanism: ".autospec/review/reviewer-prompt.md"
+        description: "O prompt do reviewer, com as trilhas de código e de testes da /pr-autopilot e as regras de commit do Trama."
+    exceptions:
+      - "Pedido sem código (só documentação de decisão) não precisa da revisão externa, mas passa pela integração"
+
 sections:
   - name: "Qualidade de código"
     content: |
@@ -309,8 +374,9 @@ governance:
     - "Em conflito, o CLAUDE.md do projeto e os ADRs vigentes prevalecem até a constituição ser emendada"
 
 sync_impact:
-  version_change: "0.0.0 -> 1.0.0"
-  modified_principles: []
+  version_change: "1.0.0 -> 1.1.0"
+  modified_principles:
+    - "PRIN-013 (novo): entrega por ticket com autospec, com a fase final de revisão externa e integração"
   added_sections:
     - "Qualidade de código"
     - "Documentação"
@@ -318,11 +384,10 @@ sync_impact:
     - "Segurança"
   removed_sections: []
   templates_requiring_updates: []
-  follow_up_todos:
-    - "Decidir se .autospec/constitution.yaml entra no git (hoje .autospec/ está fora do índice)"
+  follow_up_todos: []
 
 _meta:
-  version: "1.0.0"
+  version: "1.1.0"
   generator: "autospec"
   generator_version: "autospec 0.12.1"
   created: "2026-12-12T10:29:32Z"

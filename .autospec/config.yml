@@ -1,19 +1,23 @@
 # Configuração do autospec no Trama. Documentação: docs/autospec.md.
 #
 # Quem implementa: Claude Code com o Opus 5.5, em todos os estágios.
-# Quem revisa e corrige no fim do implement: scripts/autospec_cycle.sh, com o
-# Codex (GPT 6.2 Sol) e o Kimi K2.8 quando o Codex está sem cota.
+# Quem revisa e corrige: o Codex (GPT 6.2 Sol), ou o Kimi K2.8 quando o Codex
+# está sem cota, na última fase do tasks.yaml (PRIN-013 da constituição).
 
 agent_preset: claude
 model: claude-opus-5-5
 skip_permissions: true
 
-# Uma sessão por fase do tasks.yaml. O review entra uma vez, no fim do implement.
+# Uma sessão por fase do tasks.yaml; a última fase é a revisão externa e a
+# integração.
 implement_method: phases
 
+# O run -a vai do specify à integração sem parar para perguntar.
+skip_confirmations: true
+
 # O portão de um commit do Trama leva de 10 a 50 minutos com a máquina carregada,
-# e uma fase pode ter vários commits.
-timeout: 14400
+# uma fase pode ter vários commits e a revisão externa leva horas.
+timeout: 28800
 max_retries: 0
 
 # Os commits seguem o CLAUDE.md (assinados, pelo portão, com cobertura no fim):
