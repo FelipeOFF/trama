@@ -102,6 +102,8 @@ mod app_actions {
             ToggleProjectPanel,
             /// Shows or hides the changes panel, showing the review diff when opening it.
             ToggleChangesPanel,
+            /// Advances the review to the next comparison base in order.
+            CycleDiffBase,
             /// Shows the introduction of a fork again ("Reset Fork Introduction", #142).
             ResetForkIntroduction,
             /// Opens Settings › LLM Providers, from the account menu or with ⌘, (#167, #228).
@@ -413,6 +415,10 @@ mod diff_view_actions {
             OpenFile,
             /// Expands the hidden runs above and below the excerpt that contains the cursor.
             ExpandExcerpts,
+            /// Marks the file containing the cursor as seen or unseen.
+            ToggleSeen,
+            /// Marks every file as seen, or every one as unseen when all are seen.
+            ToggleSeenAll,
         ]
     );
 }
@@ -422,10 +428,10 @@ pub use app_actions::{
     ViewComment,
 };
 pub use app_actions::{
-    AddProject, CancelGeneration, ExitMermaidDiagram, FocusMermaidDiagram, HighlightSelection,
-    HighlightSelectionWithNote, MarkAllInboxNotificationsRead, MentionPickerCancel,
-    MentionPickerConfirm, MentionPickerConfirmAndSend, MentionPickerInvoke, MentionPickerNext,
-    MentionPickerPrev, NewEmptyThread, NextMermaidNode, OpenInboxNotification,
+    AddProject, CancelGeneration, CycleDiffBase, ExitMermaidDiagram, FocusMermaidDiagram,
+    HighlightSelection, HighlightSelectionWithNote, MarkAllInboxNotificationsRead,
+    MentionPickerCancel, MentionPickerConfirm, MentionPickerConfirmAndSend, MentionPickerInvoke,
+    MentionPickerNext, MentionPickerPrev, NewEmptyThread, NextMermaidNode, OpenInboxNotification,
     OpenInteractiveShell, OpenKeymap, OpenSettings, OpenSettingsFile, OpenSubagentAsPrimary,
     PreviousMermaidNode, Quit, ResetForkIntroduction, SendMessage, SendMessageToFork,
     ShowAllInboxNotifications, ShowUnreadInboxNotifications, ToggleChangesPanel,
@@ -452,7 +458,8 @@ pub use app_actions::{
 pub use diff_view_actions::{
     ExpandExcerpts, MoveToNextFile as NextDiffFile, MoveToPreviousFile as PreviousDiffFile,
     OpenFile as OpenDiffFile, ToggleFold as ToggleDiffFileFold,
-    ToggleFoldAll as ToggleDiffFileFolds,
+    ToggleFoldAll as ToggleDiffFileFolds, ToggleSeen as ToggleDiffFileSeen,
+    ToggleSeenAll as ToggleDiffFilesSeen,
 };
 /// Focuses the split at a zero-based index (#201).
 ///
@@ -787,6 +794,9 @@ fn file_pane_bindings() -> Vec<KeyBinding> {
     bindings
 }
 
+/// The diff tab's context while no comment is being written, as the reference's.
+const DIFF_VIEW_NOT_COMMENTING: &str = "DiffView && !CommentCursor";
+
 /// The Changes panel's keys, as the reference's in its `ChangesPanel` context, and the diff tab's,
 /// as the reference's in its `DiffView` context (#206).
 fn changes_bindings() -> Vec<KeyBinding> {
@@ -816,6 +826,17 @@ fn changes_bindings() -> Vec<KeyBinding> {
         ),
         KeyBinding::new("shift-enter", ExpandExcerpts, diff),
         KeyBinding::new("alt-enter", OpenDiffFile, diff),
+        KeyBinding::new(
+            secondary("cmd-alt-y", "ctrl-alt-y"),
+            ToggleDiffFileSeen,
+            Some(DIFF_VIEW_NOT_COMMENTING),
+        ),
+        KeyBinding::new(
+            secondary("cmd-shift-y", "ctrl-shift-y"),
+            ToggleDiffFilesSeen,
+            Some(DIFF_VIEW_NOT_COMMENTING),
+        ),
+        KeyBinding::new("alt-tab", CycleDiffBase, diff),
     ]
 }
 

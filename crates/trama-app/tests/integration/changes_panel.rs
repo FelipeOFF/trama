@@ -13,7 +13,7 @@ use gpui::{Entity, Focusable as _, Modifiers, MouseButton, TestAppContext, Visua
 use trama_app::TramaWindow;
 use trama_app::changes_tree::RowKind;
 use trama_app::diff_rows::LineKind;
-use trama_app::diff_tab::{DiffRow, DiffTab, base_menu, project_menu};
+use trama_app::diff_tab::{DiffRow, DiffTab, base_menu, display_options_menu, project_menu};
 use trama_app::thread_changes::{
     COMPARISON_UNAVAILABLE, NO_CHANGES, NO_DEFAULT_BRANCH, ThreadChanges,
 };
@@ -650,4 +650,161 @@ fn a_thread_with_an_attached_project_filters_the_diff_by_project(cx: &mut TestAp
     let menu = cx.update(|window, cx| project_menu(&changes, window, cx));
     choose(&menu, 0, cx);
     until(cx, |cx| files(&window, cx).len() == 2);
+}
+
+#[gpui::test]
+fn default_diff_base_last_turn_shows_only_what_changed_since_the_last_turn_started(
+    cx: &mut TestAppContext,
+) {
+    let env = Env::new();
+    let project = env.project();
+    repository(&project, &[("a.txt", "a\n"), ("b.txt", "b\n")]);
+    // The person's edit before the turn is not the turn's change.
+    write(&project, "a.txt", "the person's\n");
+    std::fs::write(
+        env.settings_file(),
+        r#"{ "file_pane": { "default_diff_base": "last_turn" } }"#,
+    )
+    .unwrap();
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Change b");
+    write(&project, "b.txt", "after the turn\n");
+    let (window, cx) = env.open(cx);
+    open_thread(&window, thread, cx);
+    cx.dispatch_action(trama_app::ToggleChangesPanel);
+    until(cx, |cx| {
+        shows(cx, "diff-tab".to_owned()) && files(&window, cx) == [PathBuf::from("b.txt")]
+    });
+    let base = changes(&window, cx)
+        .unwrap()
+        .read_with(cx, |changes, _| changes.base().clone());
+    assert_eq!(base, DiffBase::LastTurn);
+    assert!(shows(cx, "diff-base-label-Since Last Turn".to_owned()));
+    assert_eq!(labels(&window, cx), ["b.txt"]);
+
+    // "Cycle Diff Base" (⌥⇥), as the reference's: Last Turn, Last Commit, Branch.
+    let tab = diff(&window, cx);
+    let focus = tab.read_with(cx, gpui::Focusable::focus_handle);
+    cx.update(|window, cx| window.focus(&focus, cx));
+    press(cx, "alt-tab");
+    until(cx, |cx| {
+        files(&window, cx) == [PathBuf::from("a.txt"), PathBuf::from("b.txt")]
+    });
+    assert!(shows(cx, "diff-base-label-Since Last Commit".to_owned()));
+    press(cx, "alt-tab");
+    until(cx, |cx| shows(cx, "diff-base-label-Since main".to_owned()));
+    // "Branch", "Last Commit", "Last Turn".
+    let menu = cx.update(|window, cx| base_menu(tab.downgrade(), window, cx));
+    choose(&menu, 2, cx);
+    until(cx, |cx| files(&window, cx) == [PathBuf::from("b.txt")]);
+}
+
+fn seen_of(window: &Entity<TramaWindow>, cx: &VisualTestContext) -> Vec<bool> {
+    let tab = diff(window, cx);
+    tab.read_with(cx, |tab, cx| {
+        tab.files()
+            .iter()
+            .map(|(checkout, path)| tab.is_seen(*checkout, path, cx))
+            .collect()
+    })
+}
+
+fn folded_of(window: &Entity<TramaWindow>, cx: &VisualTestContext) -> Vec<bool> {
+    let tab = diff(window, cx);
+    tab.read_with(cx, |tab, _| {
+        tab.files()
+            .iter()
+            .map(|(checkout, path)| tab.is_folded(*checkout, path))
+            .collect()
+    })
+}
+
+fn kept_marks(env: &Env, thread: trama_core::ThreadId) -> usize {
+    let runtime = env.runtime().clone();
+    env.tokio
+        .block_on(
+            env.host
+                .spawn(async move { runtime.seen_files(thread).await }),
+        )
+        .unwrap()
+        .unwrap()
+        .len()
+}
+
+#[gpui::test]
+fn files_are_marked_as_seen_with_the_progress_the_menu_and_after_a_restart(
+    cx: &mut TestAppContext,
+) {
+    let env = Env::new();
+    let project = env.project();
+    repository(&project, &[("a.txt", "a\n"), ("b.txt", "b\n")]);
+    write(&project, "a.txt", "aa\n");
+    write(&project, "b.txt", "bb\n");
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Change both");
+    let (window, vcx) = env.open(cx);
+    open_thread(&window, thread, vcx);
+    vcx.dispatch_action(trama_app::ToggleChangesPanel);
+    let cx = vcx;
+    until(cx, |cx| files(&window, cx).len() == 2);
+    let seen_text = |cx: &VisualTestContext| {
+        changes(&window, cx)
+            .unwrap()
+            .read_with(cx, |changes, _| changes.seen_progress())
+    };
+    assert_eq!(seen_text(cx), (0, 2));
+    assert!(shows(cx, "diff-seen-progress".to_owned()));
+
+    // The box in the header marks the file as seen, and the file folds.
+    click(cx, "diff-file-a.txt-seen");
+    until(cx, |cx| seen_of(&window, cx) == [true, false]);
+    assert_eq!(folded_of(&window, cx), [true, false]);
+    assert_eq!(seen_text(cx), (1, 2));
+    assert!(shows(cx, "diff-file-a.txt-seen-on".to_owned()));
+
+    // ⌘⌥Y marks the file of the cursor.
+    let tab = diff(&window, cx);
+    let focus = tab.read_with(cx, gpui::Focusable::focus_handle);
+    cx.update(|window, cx| window.focus(&focus, cx));
+    press(cx, &modifier("cmd-]"));
+    press(cx, &modifier("cmd-alt-y"));
+    until(cx, |cx| seen_of(&window, cx) == [true, true]);
+    assert_eq!(seen_text(cx), (2, 2));
+
+    // "…": "Expand All Files" with every file folded, "Mark All as Unseen" with every one seen,
+    // then "Hide Comments".
+    let menu = cx.update(|window, cx| display_options_menu(tab.downgrade(), window, cx));
+    choose(&menu, 1, cx);
+    until(cx, |cx| seen_of(&window, cx) == [false, false]);
+    assert_eq!(folded_of(&window, cx), [false, false]);
+    let menu = cx.update(|window, cx| display_options_menu(tab.downgrade(), window, cx));
+    choose(&menu, 0, cx);
+    until(cx, |cx| folded_of(&window, cx) == [true, true]);
+    let menu = cx.update(|window, cx| display_options_menu(tab.downgrade(), window, cx));
+    choose(&menu, 0, cx);
+    until(cx, |cx| folded_of(&window, cx) == [false, false]);
+    let menu = cx.update(|window, cx| display_options_menu(tab.downgrade(), window, cx));
+    choose(&menu, 2, cx);
+    assert!(!tab.read_with(cx, |tab, _| tab.comments_shown()));
+    // ⌘⇧Y marks every file.
+    press(cx, &modifier("cmd-shift-y"));
+    until(cx, |cx| seen_of(&window, cx) == [true, true]);
+
+    // A file that changes again shows as unseen.
+    write(&project, "b.txt", "bbb\n");
+    changes(&window, cx)
+        .unwrap()
+        .update(cx, ThreadChanges::reload);
+    until(cx, |cx| seen_of(&window, cx) == [true, false]);
+
+    // The marks come back after a restart.
+    until(cx, |_| kept_marks(&env, thread) == 2);
+    let account = std::sync::Arc::new(trama_app::LocalAccount::named(crate::common::PERSON));
+    let (window, cx) = crate::common::open_window(&mut cx.cx, env.restarted_host(), account);
+    open_thread(&window, thread, cx);
+    // The drawer kept its Changes panel; "Review Changes" opens the diff, which does not come back.
+    window.update_in(cx, |window, w, cx| window.review_changes(None, true, w, cx));
+    until(cx, |cx| {
+        shows(cx, "diff-tab".to_owned()) && seen_of(&window, cx) == [true, false]
+    });
 }

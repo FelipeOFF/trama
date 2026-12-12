@@ -7,11 +7,14 @@
 //! A state is kept once per timeline: a turn that found or left the tree as an earlier record did
 //! points to the state that record kept.
 
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use rusqlite::{OptionalExtension, Transaction, params};
-use trama_core::{CheckoutId, ThreadId, TimelineId, Timestamp, TreeId, TurnId};
+use trama_core::{CheckoutId, FileId, FileKind, ThreadId, TimelineId, Timestamp, TreeId, TurnId};
+use trama_sync::{Content, ContentHash, IndexEntry, SyncError};
 
 use crate::trees::{self, FileContent};
 use crate::turns::load_turn;
@@ -74,7 +77,137 @@ pub struct TurnFile {
 pub struct VersionFiles {
     tree: TreeId,
     heads: Heads,
-    files: Vec<trama_sync::File>,
+    files: Arc<[VersionFile]>,
+}
+
+/// A file of a recorded state, with the hash the mount's index keeps of its contents.
+#[derive(Debug, Clone)]
+struct VersionFile {
+    file: trama_sync::File,
+    hash: ContentHash,
+}
+
+/// What a file was before the thread's last turn, as the diff of the last turn shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BeforeTurn {
+    Text(String),
+    /// A link, by its target.
+    Link(String),
+    /// Any other contents, or a text larger than the tree keeps as text.
+    Binary,
+}
+
+/// Why a checkout has no Last Turn base, as the reference's errors of `last_turn_base_version`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LastTurnMissing {
+    /// The thread has had no turn.
+    NoTurn,
+    /// The thread's last turn did not record the checkout at its start.
+    NotRecorded,
+}
+
+/// A file the checkout's disk holds differently than before the thread's last turn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnChange {
+    /// The path relative to the checkout's root, now; the path before the turn when the file is
+    /// gone.
+    pub path: PathBuf,
+    /// The path before the turn, when the file moved since.
+    pub old_path: Option<PathBuf>,
+    /// The file before the turn; none when it did not exist.
+    pub before: Option<BeforeTurn>,
+}
+
+/// What the diff of the last turn starts from (#207, L149).
+///
+/// It holds the checkout's files before the thread's last turn, and what its disk held at its
+/// last sync, which [`LastTurnBase::changes`] brings up to date reading only the files that
+/// changed since.
+pub struct LastTurnBase {
+    root: PathBuf,
+    before: Arc<[VersionFile]>,
+    index: Vec<IndexEntry>,
+    excluded: Vec<PathBuf>,
+}
+
+impl fmt::Debug for LastTurnBase {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LastTurnBase")
+            .field("root", &self.root)
+            .field("before", &self.before.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl LastTurnBase {
+    /// The files whose contents differ between the state before the turn and the disk now,
+    /// sorted by path. A file the person or the turn moved keeps its path before the turn. A mode
+    /// change alone is not a change.
+    pub fn changes(&self) -> Result<Vec<TurnChange>, SyncError> {
+        let import = trama_sync::import(&self.root, &self.excluded, &self.index)?;
+        let mut now: BTreeMap<&str, (FileId, FileKind, ContentHash)> = self
+            .index
+            .iter()
+            .map(|entry| (entry.path.as_str(), (entry.file, entry.kind, entry.hash)))
+            .collect();
+        for path in &import.removed {
+            now.remove(path.as_str());
+        }
+        for entry in &import.upserted {
+            now.insert(entry.path.as_str(), (entry.file, entry.kind, entry.hash));
+        }
+        let before: BTreeMap<&str, &VersionFile> = self
+            .before
+            .iter()
+            .map(|file| (file.file.path.as_str(), file))
+            .collect();
+        let gone: HashMap<FileId, &VersionFile> = before
+            .iter()
+            .filter(|(path, _)| !now.contains_key(*path))
+            .map(|(_, file)| (file.file.id, *file))
+            .collect();
+        let mut moved = Vec::new();
+        let mut changes = Vec::new();
+        for (path, (id, kind, hash)) in &now {
+            let (old, old_path) = match before.get(path) {
+                Some(old) => (Some(*old), None),
+                None => match gone.get(id) {
+                    Some(old) => {
+                        moved.push(*id);
+                        (Some(*old), Some(PathBuf::from(&old.file.path)))
+                    }
+                    None => (None, None),
+                },
+            };
+            let same = old.is_some_and(|old| (old.file.content.kind(), old.hash) == (*kind, *hash));
+            if !same || old_path.is_some() {
+                changes.push(TurnChange {
+                    path: PathBuf::from(path),
+                    old_path,
+                    before: old.map(|old| before_turn(&old.file.content)),
+                });
+            }
+        }
+        for (id, old) in gone {
+            if !moved.contains(&id) {
+                changes.push(TurnChange {
+                    path: PathBuf::from(&old.file.path),
+                    old_path: None,
+                    before: Some(before_turn(&old.file.content)),
+                });
+            }
+        }
+        changes.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(changes)
+    }
+}
+
+fn before_turn(content: &Content) -> BeforeTurn {
+    match content {
+        Content::Text(text) => BeforeTurn::Text(text.clone()),
+        Content::Link(target) => BeforeTurn::Link(target.clone()),
+        Content::Binary(_) => BeforeTurn::Binary,
+    }
 }
 
 impl fmt::Debug for VersionFiles {
@@ -135,6 +268,36 @@ impl Db {
         self.read(|tx| Ok(before_last_turn(tx, thread, checkout)?.map(|(version, _)| version)))
     }
 
+    /// What the diff of the last turn compares with in the checkout (#207), or why there is no
+    /// such base.
+    pub fn last_turn_base(
+        &self,
+        thread: ThreadId,
+        checkout: CheckoutId,
+    ) -> Result<Result<LastTurnBase, LastTurnMissing>, DbError> {
+        self.read(|tx| {
+            let Some((version, tree)) = before_last_turn(tx, thread, checkout)? else {
+                let has_turn: bool = tx.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM turns WHERE thread_id = ?1)",
+                    [thread.as_bytes()],
+                    |row| row.get(0),
+                )?;
+                return Ok(Err(if has_turn {
+                    LastTurnMissing::NotRecorded
+                } else {
+                    LastTurnMissing::NoTurn
+                }));
+            };
+            let root = crate::sync::checkout_root(tx, checkout)?;
+            Ok(Ok(LastTurnBase {
+                before: self.version_files(tx, tree, &version.heads)?,
+                index: crate::sync::read_index(tx, checkout)?,
+                excluded: crate::sync::excluded_paths(tx, checkout, &root)?,
+                root,
+            }))
+        })
+    }
+
     /// The file at the absolute `path` as it was before the thread's last turn, as
     /// [`Db::before_last_turn`] has it. The checkout is the one, among those the thread's turns
     /// recorded, whose folder holds the path most closely, as a repository inside the thread's
@@ -168,26 +331,45 @@ impl Db {
         heads: &Heads,
         path: &Path,
     ) -> Result<Option<FileContent>, DbError> {
-        let mut cache = self.turn_version_files.borrow_mut();
-        if !cache
-            .as_ref()
-            .is_some_and(|version| version.tree == tree && version.heads == *heads)
-        {
-            let document = trees::load(tx, tree, trees::actor(tx)?)?;
-            *cache = Some(VersionFiles {
-                tree,
-                heads: heads.clone(),
-                files: document.files(heads)?,
-            });
-        }
-        let file = cache
+        let file = self
+            .version_files(tx, tree, heads)?
             .iter()
-            .flat_map(|version| &version.files)
-            .find(|file| Path::new(&file.path) == path)
-            .cloned();
+            .find(|version| Path::new(&version.file.path) == path)
+            .map(|version| version.file.clone());
         Ok(trees::timeline_files(tx, tree, file.into_iter().collect())?
             .pop()
             .map(|file| file.content))
+    }
+
+    /// The files of the tree's state, read once while the connection keeps reading the same one.
+    fn version_files(
+        &self,
+        tx: &Transaction<'_>,
+        tree: TreeId,
+        heads: &Heads,
+    ) -> Result<Arc<[VersionFile]>, DbError> {
+        let mut cache = self.turn_version_files.borrow_mut();
+        if let Some(version) = cache
+            .as_ref()
+            .filter(|version| version.tree == tree && version.heads == *heads)
+        {
+            return Ok(Arc::clone(&version.files));
+        }
+        let document = trees::load(tx, tree, trees::actor(tx)?)?;
+        let files: Arc<[VersionFile]> = document
+            .files(heads)?
+            .into_iter()
+            .map(|file| VersionFile {
+                hash: file.content.hash(),
+                file,
+            })
+            .collect();
+        *cache = Some(VersionFiles {
+            tree,
+            heads: heads.clone(),
+            files: Arc::clone(&files),
+        });
+        Ok(files)
     }
 }
 
