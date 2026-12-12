@@ -386,8 +386,15 @@ impl FileDocument {
         }
         self.pending = Some(Pending::default());
         let (disk, base) = (self.disk_at_base(), self.base.clone());
-        let saving = base.clone();
-        let write = cx.background_spawn(async move { disk.save(&saving, text) });
+        let path = disk.root.join(&disk.path);
+        let authorship = self.authorship.clone();
+        let write = cx.background_spawn(async move {
+            disk.save(&base, text, |after| {
+                if let Some(files) = authorship {
+                    files.record_person_write(path, base.clone(), after.to_owned());
+                }
+            })
+        });
         // Finishing the queue must not depend on any tab still being open.
         let document = cx.entity();
         cx.spawn(async move |_, cx| {
@@ -395,13 +402,7 @@ impl FileDocument {
             document.update(cx, |this, cx| {
                 let failed = matches!(saved, Saved::Failed(_));
                 match saved {
-                    Saved::Written(text) => {
-                        if let Some(files) = &this.authorship {
-                            let path = this.disk.root.join(&this.disk.path);
-                            files.record_person_write(path, Some(base.clone()), text.clone());
-                        }
-                        this.base = text;
-                    }
+                    Saved::Written(text) => this.base = text,
                     Saved::Changed(found) => this.found(found, cx),
                     Saved::Failed(error) => {
                         tracing::warn!(%error, path = %this.disk.path.display(), "the file was not saved");

@@ -80,7 +80,8 @@ impl FileDisk {
             }))
     }
 
-    pub fn save(&self, base: &str, text: String) -> Saved {
+    /// Saves the file and observes the successful write before releasing the reservation.
+    pub fn save(&self, base: &str, text: String, observe: impl FnOnce(&str)) -> Saved {
         let raw = encode(base, text);
         let workspace = self.workspace.as_deref().unwrap_or(&self.root);
         let reservation = trama_tools::reserve(
@@ -98,7 +99,10 @@ impl FileDisk {
                 .map_err(|error| error.to_string())
         });
         match saved {
-            Ok(true) => Saved::Written(raw),
+            Ok(true) => {
+                observe(&raw);
+                Saved::Written(raw)
+            }
             Ok(false) => Saved::Changed(self.read()),
             Err(error) => match self.read() {
                 Ok(disk) if disk.raw == base && disk.writable => Saved::Failed(error),
@@ -181,3 +185,7 @@ fn endings_of(raw: &str) -> Vec<&str> {
     }
     endings
 }
+
+#[cfg(test)]
+#[path = "file_disk_tests.rs"]
+mod tests;

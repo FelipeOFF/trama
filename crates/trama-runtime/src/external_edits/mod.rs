@@ -204,12 +204,16 @@ impl ExternalEdits {
             .max_by_key(|(folder, _)| folder.root.components().count())
     }
 
+    /// Records the file writes before the tool releases the checkout's edit reservation.
+    pub fn record_line_writes(&self, seen: &[Seen]) {
+        let writer = (self.thread, self.turn);
+        crate::line_authors::record_tool_writes(&self.db, &self.events, writer, seen);
+    }
+
     /// Grava na base o que as tools da thread leram e gravaram, numa transação só. Com as edições
     /// externas desligadas, só a autoria das gravações é marcada. Uma falha fica no log: a
     /// chamada já aconteceu, e a varredura seguinte acerta a base.
     pub async fn record(&self, seen: Vec<Seen>) {
-        let writer = (self.thread, self.turn);
-        crate::line_authors::record_tool_writes(&self.db, &self.events, writer, &seen).await;
         let enabled = self.enabled.load(Ordering::Relaxed);
         let mut folders: Vec<SeenFiles> = Vec::new();
         for seen in seen.iter().filter(|seen| enabled || seen.written) {

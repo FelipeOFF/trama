@@ -364,14 +364,11 @@ impl AcpTurn {
                 final_state(end.outcome)
             };
             self.record_machine().await?;
-            self.sync().await;
+            self.sync(true).await;
             // A resposta gravada é a que o turno mostrou, já redigida, e não a crua do agente.
             self.reply.close(self.reply.content().to_vec(), state).await
         }
         .await;
-        // O que mudou no disco durante o turno é do agente (#128), também linha a linha (#209).
-        crate::line_authors::acp_closed(&self.inner, &self.turn).await;
-        crate::external_edits::acp_closed(&self.inner, &self.turn).await;
         Ok(TurnOutcome { turn: closed? })
     }
 
@@ -451,7 +448,7 @@ impl AcpTurn {
     /// Fecha o turno antes de o agente receber o prompt.
     async fn finish(&self, outcome: Outcome) -> Result<TurnOutcome, RuntimeError> {
         self.record_machine().await?;
-        self.sync().await;
+        self.sync(false).await;
         let closed = self.reply.close(Vec::new(), final_state(outcome)).await?;
         Ok(TurnOutcome { turn: closed })
     }
@@ -722,20 +719,33 @@ impl AcpTurn {
 
     /// Leva as mudanças que o agente fez no disco à linha do tempo montada (G04) e grava o estado
     /// da árvore para o turno (#205).
-    async fn sync(&self) {
-        let event = match crate::turn_versions::snapshot(
-            &self.inner,
-            &self.turn,
-            trama_db::TurnMoment::End,
-        )
-        .await
-        {
+    async fn sync(&self, attribute: bool) {
+        let event = match self.sync_reserved(attribute).await {
             Ok(warnings) => TurnEvent::Synced { warnings },
             Err(error) => TurnEvent::SyncFailed {
                 message: self.inner.redactions().text(&error).into_owned(),
             },
         };
         let _ = self.events.send(event);
+    }
+
+    /// Keep the editor's disk write and authorship on the same side of the end of the turn.
+    async fn sync_reserved(&self, attribute: bool) -> Result<Vec<trama_db::SyncWarning>, String> {
+        let reservation = crate::turn_versions::reserve(&self.inner, &self.turn).await?;
+        let synced = crate::turn_versions::snapshot_reserved(
+            &self.inner,
+            &self.turn,
+            trama_db::TurnMoment::End,
+            &reservation,
+        )
+        .await;
+        if attribute {
+            if synced.is_ok() {
+                crate::line_authors::acp_closed(&self.inner, &self.turn).await;
+            }
+            crate::external_edits::acp_closed(&self.inner, &self.turn).await;
+        }
+        synced
     }
 }
 

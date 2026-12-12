@@ -81,7 +81,16 @@ pub fn summary(input: &Value) -> String {
 
 /// Aplica o patch com o checkout reservado, de forma síncrona.
 pub fn run(input: Value, context: &Context) -> Output {
-    mutation::run(context, move |context| apply(input, context))
+    run_observing(input, context, &|_| {})
+}
+
+/// Calls `observe` after the patch, while the checkout is still reserved.
+pub fn run_observing(input: Value, context: &Context, observe: &dyn Fn(&[Seen])) -> Output {
+    mutation::run(context, move |context| {
+        let output = apply(input, context)?;
+        observe(&output.seen);
+        Ok(output)
+    })
 }
 
 /// O que um patch conferido faz com um arquivo.

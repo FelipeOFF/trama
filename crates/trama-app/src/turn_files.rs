@@ -70,16 +70,11 @@ impl TurnFiles {
         }
     }
 
-    /// Records, in the background, the person's save of the file at the absolute path from the
-    /// editor, over `before`, what the disk held just before (#209, L163). A failure stays in the
-    /// log.
-    pub fn record_person_write(&self, path: PathBuf, before: Option<String>, after: String) {
-        let runtime = self.host.runtime().clone();
-        drop(self.host.spawn(async move {
-            if let Err(error) = runtime.record_person_write(path, before, after).await {
-                tracing::warn!(%error, "the person's line authors were not recorded");
-            }
-        }));
+    /// Records the person's save before the editor releases the workspace reservation (#209).
+    pub fn record_person_write(&self, path: PathBuf, before: String, after: String) {
+        if let Err(error) = self.host.runtime().record_person_write(path, before, after) {
+            tracing::warn!(%error, "the person's line authors were not recorded");
+        }
     }
 
     /// The instance's events, as the line authors changing.

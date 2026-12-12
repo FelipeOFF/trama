@@ -91,13 +91,14 @@ async fn the_persons_save_during_an_acp_turn_stays_hers_and_reaches_the_next_blo
     fs::create_dir_all(env.project()).unwrap();
     fs::write(&file, "one\ntwo\nthree\n").unwrap();
     let go = env.dir.path().join("go");
-    // The agent changes the first line, waits while the person saves the third, then creates a file.
+    let created = env.project().join("new.txt");
+    // The agent changes the first line, then ends while the person's save still holds the lock.
     fake.script([Script::handshake()
         .new_session("sess-1", &[model_option("default")])
         .accept_prompt()
         .write_file(&file, "ONE\ntwo\nthree\n")
         .wait_for_file(&go)
-        .write_file(&env.project().join("new.txt"), "new\n")
+        .write_file(&created, "new\n")
         .idle("sess-1", "end_turn")
         .accept_prompt()
         .idle("sess-1", "end_turn")]);
@@ -125,23 +126,37 @@ async fn the_persons_save_during_an_acp_turn_stays_hers_and_reaches_the_next_blo
             .then_some(())
     })
     .await;
+    let saving = trama_tools::reserve(
+        &env.project(),
+        &env.project(),
+        &trama_tools::CancellationToken::new(),
+    )
+    .unwrap();
     fs::write(&file, "ONE\ntwo\nTHREE\n").unwrap();
-    env.runtime
-        .record_person_write(
-            file.clone(),
-            Some("ONE\ntwo\nthree\n".to_owned()),
+    fs::write(&go, "").unwrap();
+    common::wait_until("the last write of the ACP turn", async || {
+        fs::read_to_string(&created)
+            .is_ok_and(|text| text == "new\n")
+            .then_some(())
+    })
+    .await;
+    let runtime = env.runtime.clone();
+    let saved = file.clone();
+    tokio::task::spawn_blocking(move || {
+        runtime.record_person_write(
+            saved,
+            "ONE\ntwo\nthree\n".to_owned(),
             "ONE\ntwo\nTHREE\n".to_owned(),
         )
-        .await
-        .unwrap();
-    fs::write(&go, "").unwrap();
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    drop(saving);
     finish(handle).await;
 
     assert_eq!(authors(&env, &file, thread).await, ["agent", "-", "you"]);
-    assert_eq!(
-        authors(&env, &env.project().join("new.txt"), thread).await,
-        ["agent"]
-    );
+    assert_eq!(authors(&env, &created, thread).await, ["agent"]);
 
     let next = env
         .runtime

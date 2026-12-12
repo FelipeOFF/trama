@@ -11,6 +11,7 @@
 //! in between is the agent's, except the lines someone else wrote in the Trama during the turn,
 //! as the person from the editor (L163).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -49,6 +50,14 @@ pub struct LineWriter {
     pub at: Timestamp,
 }
 
+/// One file changed by a tool call. No `after` means the file can no longer carry authors.
+#[derive(Debug)]
+pub struct LineWrite {
+    pub path: PathBuf,
+    pub before: Option<String>,
+    pub after: Option<String>,
+}
+
 /// A line's author and when it wrote the line, as stored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Written {
@@ -56,19 +65,30 @@ struct Written {
     at: Timestamp,
 }
 
+/// Compare the same text whether it came from disk or the editor buffer.
+fn normalized(text: &str) -> Cow<'_, str> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if text.contains('\r') {
+        Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
 /// The lines of the text, each with its line break, as the diff splits them.
 fn line_count(text: &str) -> usize {
-    text.split_inclusive('\n').count()
+    normalized(text).split_inclusive('\n').count()
 }
 
 /// The values of the lines of `new`, carried from the lines of `old` that the change kept; the
 /// lines it inserted or replaced take `fill`.
 pub fn carry_lines<T: Clone>(old: &str, values: &[T], new: &str, fill: &T) -> Vec<T> {
+    let (old, new) = (normalized(old), normalized(new));
     let diff = TextDiff::configure()
         .algorithm(Algorithm::Myers)
         .timeout(DIFF_TIMEOUT)
-        .diff_lines(old, new);
-    let mut carried = Vec::with_capacity(line_count(new));
+        .diff_lines(old.as_ref(), new.as_ref());
+    let mut carried = Vec::with_capacity(new.split_inclusive('\n').count());
     for op in diff.ops() {
         match *op {
             DiffOp::Equal { old_index, len, .. } => {
@@ -113,17 +133,26 @@ impl Db {
         author: LineAuthor,
     ) -> Result<(), DbError> {
         let key = key(path);
+        self.write(|tx, clock| record_write(tx, &key, before, after, author, clock.now()))
+    }
+
+    /// Records the writes and removals of one tool call together.
+    pub fn record_line_writes(
+        &mut self,
+        writes: &[LineWrite],
+        author: LineAuthor,
+    ) -> Result<(), DbError> {
         self.write(|tx, clock| {
             let now = clock.now();
-            let before = before.unwrap_or_default();
-            let known = match load(tx, &key)? {
-                Some(stored) => stored.onto(before),
-                None => vec![None; line_count(before)],
-            };
-            let written = Some(Written { author, at: now });
-            let lines = carry_lines(before, &known, after, &written);
-            let person = (author == LineAuthor::Person).then_some(now);
-            save(tx, &key, after, &lines, person, now)
+            for write in writes {
+                let key = key(&write.path);
+                if let Some(after) = &write.after {
+                    record_write(tx, &key, write.before.as_deref(), after, author, now)?;
+                } else {
+                    erase(tx, &key)?;
+                }
+            }
+            Ok(())
         })
     }
 
@@ -211,15 +240,13 @@ impl Db {
                 end,
             } in recorded(tx, turn)?
             {
-                let root = crate::sync::checkout_root(tx, checkout)?;
-                let before = texts(&self.version_files(tx, start.0, &start.1)?);
-                let after = texts(&self.version_files(tx, end.0, &end.1)?);
-                for (path, text) in after {
-                    let old = before.get(&path);
-                    if old != Some(&text) {
-                        changes.push((root.join(&path), old.cloned(), text));
-                    }
+                if start == end {
+                    continue;
                 }
+                let root = crate::sync::checkout_root(tx, checkout)?;
+                let before = self.version_files(tx, start.0, &start.1)?;
+                let after = self.version_files(tx, end.0, &end.1)?;
+                changes.extend(changed_files(&root, &before, &after));
             }
             Ok((thread, start_of(tx, turn)?, changes))
         })?;
@@ -232,21 +259,45 @@ impl Db {
         };
         self.write(|tx, clock| {
             let now = clock.now();
-            for (path, before, after) in &changes {
-                let key = key(path);
+            for change in &changes {
+                let key = key(&change.path);
+                let Some(after) = &change.after else {
+                    erase(tx, &key)?;
+                    continue;
+                };
                 let lines = turn_lines(
                     load(tx, &key)?.as_ref(),
-                    before.as_deref(),
+                    change.before.as_deref(),
                     after,
                     Written { author, at: now },
                     started,
                 );
-                let person = person_at(tx, &key)?;
-                save(tx, &key, after, &lines, person, now)?;
+                save(tx, &key, after, &lines, None, now)?;
             }
-            Ok(changes.into_iter().map(|(path, _, _)| path).collect())
+            Ok(changes.into_iter().map(|change| change.path).collect())
         })
     }
+}
+
+fn record_write(
+    tx: &Transaction<'_>,
+    key: &str,
+    before: Option<&str>,
+    after: &str,
+    author: LineAuthor,
+    now: Timestamp,
+) -> Result<(), DbError> {
+    let known = match before {
+        Some(before) => load(tx, key)?.map_or_else(
+            || vec![None; line_count(before)],
+            |stored| stored.onto(before),
+        ),
+        None => Vec::new(),
+    };
+    let written = Some(Written { author, at: now });
+    let lines = carry_lines(before.unwrap_or_default(), &known, after, &written);
+    let person = (author == LineAuthor::Person).then_some(now);
+    save(tx, key, after, &lines, person, now)
 }
 
 /// The authors of the lines of `after`, the file at the end of an agent's turn that started at
@@ -283,15 +334,41 @@ fn turn_lines(
         .collect()
 }
 
-/// The text files of a recorded state, by their path relative to the checkout.
-fn texts(files: &[VersionFile]) -> BTreeMap<String, String> {
-    files
+fn changed_files(root: &Path, before: &[VersionFile], after: &[VersionFile]) -> Vec<LineWrite> {
+    let mut before: BTreeMap<&str, &VersionFile> = before
         .iter()
-        .filter_map(|version| match &version.file.content {
-            Content::Text(text) => Some((version.file.path.clone(), text.clone())),
-            Content::Link(_) | Content::Binary(_) => None,
+        .map(|version| (version.file.path.as_str(), version))
+        .collect();
+    let mut changes: Vec<_> = after
+        .iter()
+        .filter_map(|version| {
+            let path = &version.file.path;
+            let old = before.remove(path.as_str());
+            if old.is_some_and(|old| {
+                old.hash == version.hash && old.file.content.kind() == version.file.content.kind()
+            }) {
+                return None;
+            }
+            Some(LineWrite {
+                path: root.join(path),
+                before: old.and_then(text),
+                after: text(version),
+            })
         })
-        .collect()
+        .collect();
+    changes.extend(before.keys().map(|path| LineWrite {
+        path: root.join(path),
+        before: None,
+        after: None,
+    }));
+    changes
+}
+
+fn text(version: &VersionFile) -> Option<String> {
+    match &version.file.content {
+        Content::Text(text) if !text.contains('\0') => Some(text.clone()),
+        _ => None,
+    }
 }
 
 /// A recorded state of a checkout's tree.
@@ -410,18 +487,6 @@ fn load(tx: &Transaction<'_>, key: &str) -> Result<Option<Stored>, DbError> {
         }
     }
     Ok(Some(Stored { content, lines }))
-}
-
-/// When the person last saved the file from the editor.
-fn person_at(tx: &Transaction<'_>, key: &str) -> Result<Option<Timestamp>, DbError> {
-    let at: Option<Option<i64>> = tx
-        .query_row(
-            "SELECT person_at FROM line_authorship WHERE path = ?1",
-            [key],
-            |row| row.get(0),
-        )
-        .optional()?;
-    Ok(at.flatten().map(Timestamp::from_millis))
 }
 
 /// Replaces the stored text of the file and the authors of its lines, in runs. `person` is when

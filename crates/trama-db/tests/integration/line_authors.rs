@@ -11,7 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use trama_core::{ThreadId, Timestamp, TurnId};
-use trama_db::{LineAuthor, LineWriter, TurnMoment};
+use trama_db::{LineAuthor, LineWrite, LineWriter, TurnMoment};
 
 fn path(env: &Env) -> PathBuf {
     env.opened.checkout.root.join("src/lib.rs")
@@ -66,6 +66,75 @@ fn a_write_authors_only_the_lines_it_changed() {
         .unwrap();
     assert_eq!(line.author, agent(thread.id, turn.id));
     assert_eq!(line.at, START);
+}
+
+#[test]
+fn authorship_survives_normalizing_crlf_and_the_utf8_signature_for_display() {
+    let mut env = common::env();
+    let (thread, turn) = env.streaming();
+    let file = path(&env);
+    env.db
+        .record_line_write(
+            &file,
+            Some("\u{feff}a\r\nb\r\nc"),
+            "\u{feff}A\r\nb\r\nC",
+            agent(thread.id, turn.id),
+        )
+        .unwrap();
+
+    assert_eq!(authors(&env, &file, "A\nb\nC"), ["Thread", "-", "Thread"]);
+    assert_eq!(authors(&env, &file, "A\nB\nC"), ["Thread", "-", "Thread"]);
+}
+
+#[test]
+fn a_tool_call_keeps_earlier_authors_if_one_of_its_writes_fails() {
+    let mut env = common::env();
+    let file = path(&env);
+    env.db
+        .record_line_write(&file, None, "original", LineAuthor::Person)
+        .unwrap();
+    let writes = [
+        LineWrite {
+            path: file.clone(),
+            before: None,
+            after: None,
+        },
+        LineWrite {
+            path: file.with_extension("txt"),
+            before: None,
+            after: Some("new file".to_owned()),
+        },
+    ];
+    let missing_thread = LineAuthor::Thread {
+        thread: ThreadId::new(),
+        turn: None,
+    };
+
+    assert!(env.db.record_line_writes(&writes, missing_thread).is_err());
+    assert_eq!(authors(&env, &file, "original"), ["you"]);
+}
+
+#[test]
+fn a_large_file_can_be_truncated_and_written_again_without_restoring_old_authors() {
+    let mut env = common::env();
+    let (thread, turn) = env.streaming();
+    let file = path(&env);
+    let text = "first\n".repeat(3_000) + "last";
+    env.db
+        .record_line_write(&file, None, &text, agent(thread.id, turn.id))
+        .unwrap();
+    let lines = env.db.line_authors(&file, &text).unwrap();
+    assert_eq!(lines.len(), 3_001);
+    assert!(lines.iter().all(|line| {
+        line.as_ref()
+            .is_some_and(|writer| writer.author == agent(thread.id, turn.id))
+    }));
+
+    env.db
+        .record_line_write(&file, Some(&text), "", LineAuthor::Person)
+        .unwrap();
+    assert!(env.db.line_authors(&file, "").unwrap().is_empty());
+    assert_eq!(authors(&env, &file, "last"), ["-"]);
 }
 
 #[test]
@@ -181,6 +250,43 @@ fn write(root: &Path, relative: &str, body: &str) {
     let path = root.join(relative);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, body).unwrap();
+}
+
+#[test]
+fn a_file_removed_or_replaced_with_binary_during_an_acp_turn_forgets_its_authors() {
+    let mut env = common::env();
+    let checkout = env.opened.checkout.id;
+    let root = env.opened.checkout.root.clone();
+    let (thread, turn) = env.streaming();
+    let paths = ["removed.txt", "binary.txt"];
+    for name in paths {
+        write(&root, name, "original\n");
+        env.db
+            .record_line_write(
+                &root.join(name),
+                None,
+                "original\n",
+                agent(thread.id, turn.id),
+            )
+            .unwrap();
+    }
+    env.db
+        .sync_turn(turn.id, TurnMoment::Start, checkout)
+        .unwrap();
+
+    fs::remove_file(root.join(paths[0])).unwrap();
+    fs::write(root.join(paths[1]), b"\0binary").unwrap();
+    env.db
+        .sync_turn(turn.id, TurnMoment::End, checkout)
+        .unwrap();
+    let changed = env.db.attribute_turn(turn.id).unwrap();
+
+    for name in paths {
+        let file = root.join(name);
+        write(&root, name, "original\n");
+        assert_eq!(authors(&env, &file, "original\n"), ["-"]);
+        assert!(changed.contains(&file));
+    }
 }
 
 #[test]

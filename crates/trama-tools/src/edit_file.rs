@@ -94,8 +94,15 @@ pub fn summary(input: &Value) -> String {
 
 /// Aplica as edições com o checkout reservado, de forma síncrona.
 pub fn run(input: Value, context: &Context) -> Output {
+    run_observing(input, context, &|_| {})
+}
+
+/// Calls `observe` after the write, while the checkout is still reserved.
+pub fn run_observing(input: Value, context: &Context, observe: &dyn Fn(&[Seen])) -> Output {
     mutation::run(context, move |context| {
-        edit(input, context).map_err(|reason| format!("{reason} {NO_EDITS}"))
+        let output = edit(input, context).map_err(|reason| format!("{reason} {NO_EDITS}"))?;
+        observe(&output.seen);
+        Ok(output)
     })
 }
 

@@ -84,7 +84,7 @@ pub struct VersionFiles {
 #[derive(Debug, Clone)]
 pub struct VersionFile {
     pub file: trama_sync::File,
-    hash: ContentHash,
+    pub(crate) hash: ContentHash,
 }
 
 /// What a file was before the thread's last turn, as the diff of the last turn shows it.

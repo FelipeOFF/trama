@@ -42,7 +42,12 @@ pub async fn snapshot(
     turn: &Turn,
     moment: TurnMoment,
 ) -> Result<Vec<SyncWarning>, String> {
-    let (thread, id) = (turn.thread_id, turn.id);
+    let reservation = reserve(inner, turn).await?;
+    snapshot_reserved(inner, turn, moment, &reservation).await
+}
+
+pub async fn reserve(inner: &Inner, turn: &Turn) -> Result<trama_tools::Reservation, String> {
+    let thread = turn.thread_id;
     let (workspace, root) = inner
         .db
         .run(move |db| {
@@ -54,7 +59,7 @@ pub async fn snapshot(
         .await
         .map_err(|error| error.to_string())?;
     // Wait outside the database worker. A cancelled turn can still have finished disk edits.
-    let _reservation = tokio::task::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         trama_tools::reserve(
             workspace.as_deref().unwrap_or(&root),
             &root,
@@ -62,7 +67,16 @@ pub async fn snapshot(
         )
     })
     .await
-    .map_err(|error| error.to_string())??;
+    .map_err(|error| error.to_string())?
+}
+
+pub async fn snapshot_reserved(
+    inner: &Inner,
+    turn: &Turn,
+    moment: TurnMoment,
+    _reservation: &trama_tools::Reservation,
+) -> Result<Vec<SyncWarning>, String> {
+    let (thread, id) = (turn.thread_id, turn.id);
     inner
         .db
         .run(move |db| {

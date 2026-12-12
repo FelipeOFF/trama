@@ -9,6 +9,7 @@
 //! outside it since, has no color. Whether the highlights show is local to the tab, as the
 //! reference's `FileDisplayOverrides`, and they start hidden.
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -31,7 +32,7 @@ pub const HIDE_ATTRIBUTION_HIGHLIGHTS: &str = "Hide Attribution Highlights";
 pub const UNTITLED_THREAD: &str = "Untitled thread";
 /// The person, who wrote the line from the file editor.
 pub const YOU: &str = "You";
-/// A line nobody wrote in the Trama, or changed outside it since.
+/// The attribution could not be loaded.
 pub const ATTRIBUTION_UNAVAILABLE: &str = "Attribution unavailable";
 
 /// How long the pointer rests on a line before the popover shows, as the reference's.
@@ -41,7 +42,7 @@ pub const HOVER_DELAY: Duration = Duration::from_millis(500);
 const ATTRIBUTION: HighlightKey = HighlightKey::HighlightsTreeView(209);
 
 /// Who a color stands for: the person, or a thread whatever its turn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Writer {
     Person,
     Thread(ThreadId),
@@ -60,6 +61,7 @@ impl Writer {
 #[derive(Default)]
 pub(super) struct Attribution {
     shown: bool,
+    failed: bool,
     /// The writer of each line, as last read.
     lines: Vec<Option<LineWriter>>,
     /// The runs of lines painted, with the palette index of each; empty while hidden.
@@ -103,16 +105,10 @@ impl FileTab {
             .collect()
     }
 
-    /// What the popover shows, once the pointer rested on a line: who wrote it, or none for a line
-    /// without author ("Attribution unavailable").
-    pub fn attribution_popover(&self) -> Option<Option<String>> {
-        let (row, _) = self.attribution.popover?;
-        Some(
-            self.attribution
-                .lines
-                .get(row as usize)
-                .and_then(|line| line.as_ref().map(writer_name)),
-        )
+    /// What the popover shows once the pointer rests on a line with an author.
+    pub fn attribution_popover(&self) -> Option<String> {
+        let (line, _) = self.attribution_target()?;
+        Some(writer_name(line))
     }
 
     /// The "…" menu's attribution highlights, and `pane::ToggleAttributionHighlights`.
@@ -138,8 +134,8 @@ impl FileTab {
             loop {
                 let changed = match events.recv().await {
                     Ok(InstanceEvent::LineAuthorsChanged { paths }) => paths.contains(&real),
+                    Ok(InstanceEvent::ThreadDeleted { .. }) | Err(RecvError::Lagged(_)) => true,
                     Ok(_) => false,
-                    Err(RecvError::Lagged(_)) => true,
                     Err(RecvError::Closed) => break,
                 };
                 if changed && this.update(cx, Self::refresh_attribution).is_err() {
@@ -167,18 +163,17 @@ impl FileTab {
         let read = files.line_authors(root.join(&self.file.path), snapshot.text());
         let path: PathBuf = self.file.path.clone();
         self.attribution.read = Some(cx.spawn(async move |this, cx| {
-            let lines = match read.await {
-                Ok(lines) => lines,
-                Err(error) => {
-                    tracing::warn!(path = %path.display(), %error, "the line authors could not be read");
-                    return;
-                }
-            };
+            let result = read.await;
             this.update(cx, |this, cx| {
-                this.attribution.lines = lines;
-                if !this.attribution_available() {
-                    this.attribution.shown = false;
+                this.attribution.failed = result.is_err();
+                let lines = result.unwrap_or_else(|error| {
+                    tracing::warn!(path = %path.display(), %error, "the line authors could not be read");
+                    Vec::new()
+                });
+                if this.attribution.lines != lines {
+                    this.dismiss_attribution_popover();
                 }
+                this.attribution.lines = lines;
                 this.paint_attribution(cx);
                 cx.notify();
             })
@@ -235,7 +230,7 @@ impl FileTab {
         });
     }
 
-    /// The pointer moved over the file: a popover follows once it rests on a line.
+    /// The pointer moved over the file: a popover follows once it rests on an attributed line.
     pub(super) fn hover_attribution(
         &mut self,
         position: Point<Pixels>,
@@ -248,7 +243,9 @@ impl FileTab {
         let Some(editor) = self.editor().cloned() else {
             return;
         };
-        let row = editor.update(cx, |editor, cx| row_at(editor, position, window, cx));
+        let row = editor
+            .update(cx, |editor, cx| row_at(editor, position, window, cx))
+            .filter(|row| self.attributed_line(*row).is_some());
         if row == self.attribution.hovered {
             return;
         }
@@ -285,28 +282,38 @@ impl FileTab {
         self.attribution.hover = None;
     }
 
-    /// The popover of the line the pointer rests on: who wrote it and when, or that nobody did.
-    pub(super) fn render_attribution_popover(&self) -> Option<impl IntoElement> {
+    fn attributed_line(&self, row: u32) -> Option<&LineWriter> {
+        self.attribution.lines.get(row as usize)?.as_ref()
+    }
+
+    fn attribution_target(&self) -> Option<(&LineWriter, Point<Pixels>)> {
         let (row, position) = self.attribution.popover?;
-        let line = self.attribution.lines.get(row as usize).cloned().flatten();
-        let body = match line {
-            Some(line) => {
-                let age = crate::time_label::revision_age(line.at, Clock::now(&SystemClock));
-                v_flex()
-                    .gap_0p5()
-                    .child(
-                        Label::new(writer_name(&line))
-                            .size(LabelSize::Small)
-                            .color(Color::Default),
-                    )
-                    .child(Label::new(age).size(LabelSize::XSmall).color(Color::Muted))
-            }
-            None => v_flex().child(
+        Some((self.attributed_line(row)?, position))
+    }
+
+    /// The error is a file status, independent of where the pointer is.
+    pub(super) fn render_attribution_error(&self) -> Option<impl IntoElement> {
+        self.attribution.failed.then(|| {
+            div().px_2().py_1().child(
                 Label::new(ATTRIBUTION_UNAVAILABLE)
                     .size(LabelSize::Small)
-                    .color(Color::Muted),
-            ),
-        };
+                    .color(Color::Warning),
+            )
+        })
+    }
+
+    /// The popover of the line the pointer rests on: who wrote it and when.
+    pub(super) fn render_attribution_popover(&self) -> Option<impl IntoElement> {
+        let (line, position) = self.attribution_target()?;
+        let age = crate::time_label::revision_age(line.at, Clock::now(&SystemClock));
+        let body = v_flex()
+            .gap_0p5()
+            .child(
+                Label::new(writer_name(line))
+                    .size(LabelSize::Small)
+                    .color(Color::Default),
+            )
+            .child(Label::new(age).size(LabelSize::XSmall).color(Color::Muted));
         Some(gpui::deferred(
             gpui::anchored()
                 .position(position + gpui::point(px(0.), px(16.)))
@@ -357,10 +364,10 @@ fn runs(lines: &[Option<LineWriter>]) -> Vec<(Range<u32>, Writer)> {
 /// its color; a new writer takes the next one in order, skipping the color of the runs right above
 /// and below it.
 fn assign_colors(runs: &[(Range<u32>, Writer)], palette: usize) -> Vec<usize> {
-    let mut assigned: Vec<(Writer, usize)> = Vec::new();
+    let mut assigned: HashMap<Writer, usize> = HashMap::new();
     let mut colors: Vec<usize> = Vec::with_capacity(runs.len());
     for (index, (rows, writer)) in runs.iter().enumerate() {
-        if let Some((_, known)) = assigned.iter().find(|(known, _)| known == writer) {
+        if let Some(known) = assigned.get(writer) {
             colors.push(*known);
             continue;
         }
@@ -371,8 +378,7 @@ fn assign_colors(runs: &[(Range<u32>, Writer)], palette: usize) -> Vec<usize> {
         let below = runs
             .get(index + 1)
             .filter(|(below, _)| below.start == rows.end)
-            .and_then(|(_, next)| assigned.iter().find(|(known, _)| known == next))
-            .map(|(_, color)| *color);
+            .and_then(|(_, next)| assigned.get(next).copied());
         let mut color = assigned.len() % palette;
         for _ in 0..palette {
             if Some(color) != above && Some(color) != below {
@@ -380,7 +386,7 @@ fn assign_colors(runs: &[(Range<u32>, Writer)], palette: usize) -> Vec<usize> {
             }
             color = (color + 1) % palette;
         }
-        assigned.push((*writer, color));
+        assigned.insert(*writer, color);
         colors.push(color);
     }
     colors

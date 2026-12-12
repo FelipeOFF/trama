@@ -876,7 +876,10 @@ impl FileTab {
                 EditorEvent::InputIgnored { .. } => this.vim_input_ignored(editor, window, cx),
                 EditorEvent::TransactionBegun { .. } => this.vim_edit_transaction(cx),
                 EditorEvent::Blurred => this.clear_vim_edit_operator(),
-                EditorEvent::BufferEdited => this.refresh_search_matches(window, cx),
+                EditorEvent::BufferEdited => {
+                    this.refresh_search_matches(window, cx);
+                    this.refresh_attribution(cx);
+                }
                 EditorEvent::Edited { .. } | EditorEvent::SelectionsChanged { .. } => {
                     this.clear_vim_message();
                     this.render_markdown(window, cx);
@@ -2316,6 +2319,7 @@ impl Render for FileTab {
                     .child(Label::new(SAVE_FAILED).size(LabelSize::Small).color(Color::Warning)))
             })
             .children(self.render_refused(cx))
+            .children(self.render_attribution_error())
             .children(self.render_search(cx))
             .child(
                 div()

@@ -15,7 +15,7 @@ use trama_app::file_tab::{
     ATTRIBUTION_HOVER_DELAY, FileTab, HIDE_ATTRIBUTION_HIGHLIGHTS, SHOW_ATTRIBUTION_HIGHLIGHTS,
     YOU, display_option_labels, display_options_menu,
 };
-use trama_app::{ToggleAttributionHighlights, ToggleProjectPanel, TramaWindow};
+use trama_app::{ToggleAttributionHighlights, ToggleProjectPanel};
 use ui::ContextMenu;
 
 use crate::common::anthropic::{message_end, message_start};
@@ -54,6 +54,7 @@ fn line_position(tab: &Entity<FileTab>, row: u32, cx: &mut VisualTestContext) ->
 fn rest_on(tab: &Entity<FileTab>, row: u32, cx: &mut VisualTestContext) {
     let at = line_position(tab, row, cx);
     cx.simulate_mouse_move(at, None, Modifiers::none());
+    cx.run_until_parked();
     cx.executor().advance_clock(ATTRIBUTION_HOVER_DELAY);
     cx.run_until_parked();
 }
@@ -63,7 +64,7 @@ fn the_highlights_color_each_line_by_who_wrote_it_and_show_the_writer_on_hover(
     cx: &mut TestAppContext,
 ) {
     let env = Env::new();
-    write(&env.project(), "notes.txt", "one\ntwo\nthree\n");
+    write(&env.project(), "notes.txt", "one\r\ntwo\r\nthree\r\n");
     write(&env.project(), "other.txt", "nobody wrote this\n");
     let edit =
         json!({ "path": "notes.txt", "edits": [{ "old_string": "two", "new_string": "2" }] });
@@ -78,9 +79,8 @@ fn the_highlights_color_each_line_by_who_wrote_it_and_show_the_writer_on_hover(
     open_thread(&window, thread, cx);
     cx.dispatch_action(ToggleProjectPanel);
     until(cx, |cx| {
-        window.read_with(cx, |window: &TramaWindow, cx| {
-            window.project_panel().read(cx).rows().len() > 2
-        })
+        shows(cx, "project-entry-other.txt".to_owned())
+            && shows(cx, "project-entry-notes.txt".to_owned())
     });
 
     // A file nobody in the Trama wrote does not offer the highlights.
@@ -115,26 +115,24 @@ fn the_highlights_color_each_line_by_who_wrote_it_and_show_the_writer_on_hover(
     assert!(writers[1].as_deref().is_some_and(|name| name != YOU));
     assert_eq!(menu_labels(&tab, cx)[2], HIDE_ATTRIBUTION_HIGHLIGHTS);
 
-    // Resting on the thread's line shows who wrote it; on a line nobody wrote, that it has none.
+    // Only a line with an author opens the attribution popover.
     rest_on(&tab, 1, cx);
     assert!(shows(cx, "file-attribution-popover".to_owned()));
     assert_eq!(
         tab.read_with(cx, |tab, _| tab.attribution_popover()),
-        Some(writers[1].clone())
+        writers[1]
     );
     rest_on(&tab, 0, cx);
-    assert!(shows(cx, "file-attribution-popover".to_owned()));
-    assert_eq!(
-        tab.read_with(cx, |tab, _| tab.attribution_popover()),
-        Some(None)
-    );
+    assert!(!shows(cx, "file-attribution-popover".to_owned()));
+    assert_eq!(tab.read_with(cx, |tab, _| tab.attribution_popover()), None);
 
     // The person's edit in the editor is hers, in a color of its own: the colors go in the order
     // the writers appear in the file.
     cx.update(|window, cx| window.focus(&tab.focus_handle(cx), cx));
     cx.simulate_input("typed ");
     until(cx, |_| {
-        std::fs::read_to_string(env.project().join("notes.txt")).unwrap() == "typed one\n2\nthree\n"
+        std::fs::read_to_string(env.project().join("notes.txt")).unwrap()
+            == "typed one\r\n2\r\nthree\r\n"
     });
     until(cx, |cx| {
         tab.read_with(cx, |tab, _| {
@@ -145,6 +143,19 @@ fn the_highlights_color_each_line_by_who_wrote_it_and_show_the_writer_on_hover(
         tab.read_with(cx, |tab, _| tab.attribution_writers())[0].as_deref(),
         Some(YOU)
     );
+
+    write(
+        &env.project(),
+        "notes.txt",
+        "typed one\r\nchanged outside\r\nthree\r\n",
+    );
+    until(cx, |cx| {
+        tab.read_with(cx, |tab, cx| {
+            tab.text(cx)
+                .is_some_and(|text| text.contains("changed outside"))
+                && tab.attribution_highlights() == [(0..1, 0)]
+        })
+    });
 
     cx.dispatch_action(ToggleAttributionHighlights);
     until(cx, |cx| {

@@ -8,22 +8,27 @@ use std::fmt::Write as _;
 use serde_json::{Value, json};
 use trama_llm::ToolDefinition;
 use trama_remote_protocol::{ToolParams, ToolResult, method};
-use trama_tools::{Definition, apply_patch, edit_file, grep, list_directory, read_file};
+use trama_tools::{Definition, Seen, apply_patch, edit_file, grep, list_directory, read_file};
 
 use super::{Tool, ToolContext, ToolFuture, ToolOutput, blocking};
 use crate::environments::{self, Placement};
 
 /// Uma tool do `trama-tools` que roda de forma síncrona.
-type Run = fn(Value, &trama_tools::Context) -> trama_tools::Output;
+type ObservedWrite = fn(Value, &trama_tools::Context, &dyn Fn(&[Seen])) -> trama_tools::Output;
 
 /// Roda a tool no ambiente que o input pede: numa thread de bloqueio, no checkout local, ou no
 /// `trama-remote` do ambiente, pelo `method` do protocolo.
-fn placed(run: Run, method: &'static str, input: Value, context: ToolContext) -> ToolFuture {
+fn placed(
+    run: impl FnOnce(Value, &ToolContext) -> trama_tools::Output + Send + 'static,
+    method: &'static str,
+    input: Value,
+    context: ToolContext,
+) -> ToolFuture {
     match context.environments.placement(&input) {
         Err(error) => Box::pin(async move { ToolOutput::error(error) }),
         Ok(Placement::Local) => {
             let input = environments::without_environment(input);
-            blocking(move || ToolOutput::of(run(input, &context.checkout()), &context.instructions))
+            blocking(move || ToolOutput::of(run(input, &context), &context.instructions))
         }
         Ok(Placement::Remote { name, connection }) => Box::pin(async move {
             let input = environments::without_environment(input);
@@ -32,6 +37,14 @@ fn placed(run: Run, method: &'static str, input: Value, context: ToolContext) ->
             output
         }),
     }
+}
+
+fn observed(run: ObservedWrite, value: Value, context: &ToolContext) -> trama_tools::Output {
+    run(value, &context.checkout(), &|seen| {
+        if let Some(edits) = &context.external_edits {
+            edits.record_line_writes(seen);
+        }
+    })
 }
 
 /// A chamada no `trama-remote` do ambiente. O que ela tocou fica lá: nenhum arquivo de instrução
@@ -125,7 +138,12 @@ impl Tool for ReadFile {
         let asked = input["path"].as_str().map(crate::attachments::located);
         match asked.flatten() {
             Some(located) => blocking(move || read_attachment(input, located, &context)),
-            None => placed(read_file::run, method::FILES_READ, input, context),
+            None => placed(
+                |input, context| read_file::run(input, &context.checkout()),
+                method::FILES_READ,
+                input,
+                context,
+            ),
         }
     }
 }
@@ -184,7 +202,12 @@ impl Tool for ListDirectory {
     }
 
     fn run(&self, input: Value, context: ToolContext) -> ToolFuture {
-        placed(list_directory::run, method::FILES_LIST, input, context)
+        placed(
+            |input, context| list_directory::run(input, &context.checkout()),
+            method::FILES_LIST,
+            input,
+            context,
+        )
     }
 }
 
@@ -204,7 +227,12 @@ impl Tool for Grep {
     }
 
     fn run(&self, input: Value, context: ToolContext) -> ToolFuture {
-        placed(grep::run, method::FILES_GREP, input, context)
+        placed(
+            |input, context| grep::run(input, &context.checkout()),
+            method::FILES_GREP,
+            input,
+            context,
+        )
     }
 }
 
@@ -228,7 +256,12 @@ impl Tool for EditFile {
     }
 
     fn run(&self, input: Value, context: ToolContext) -> ToolFuture {
-        placed(edit_file::run, method::FILES_EDIT, input, context)
+        placed(
+            |input, context| observed(edit_file::run_observing, input, context),
+            method::FILES_EDIT,
+            input,
+            context,
+        )
     }
 }
 
@@ -252,6 +285,11 @@ impl Tool for ApplyPatch {
     }
 
     fn run(&self, input: Value, context: ToolContext) -> ToolFuture {
-        placed(apply_patch::run, method::FILES_PATCH, input, context)
+        placed(
+            |input, context| observed(apply_patch::run_observing, input, context),
+            method::FILES_PATCH,
+            input,
+            context,
+        )
     }
 }

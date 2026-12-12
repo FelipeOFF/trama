@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use trama_core::{ThreadId, Turn, TurnId};
-use trama_db::{LineAuthor, LineWriter};
+use trama_db::{LineAuthor, LineWrite, LineWriter};
 use trama_tools::Seen;
 
 use crate::bridge::Bridge;
@@ -16,49 +16,40 @@ use crate::instance_events::InstanceEvents;
 use crate::runtime::Inner;
 use crate::{InstanceEvent, Runtime, RuntimeError};
 
-/// Records the writes and removals among what a tool call saw, as the thread's in the turn. A
-/// failure stays in the log: the call already happened.
-pub async fn record_tool_writes(
+/// Records the writes and removals before the tool releases its edit reservation. This also
+/// orders attribution when separate runtime processes write to the same workspace.
+pub fn record_tool_writes(
     db: &Bridge,
     events: &InstanceEvents,
     (thread, turn): (ThreadId, Option<TurnId>),
     seen: &[Seen],
 ) {
-    let writes: Vec<(PathBuf, Option<String>, Option<String>)> = seen
+    let writes: Vec<LineWrite> = seen
         .iter()
         .filter(|seen| seen.written)
-        .filter_map(|seen| {
-            let text = |bytes: &Vec<u8>| String::from_utf8(bytes.clone()).ok();
-            match &seen.content {
-                Some(content) => Some((
-                    seen.path.clone(),
-                    seen.before.as_ref().and_then(text),
-                    Some(text(content)?),
-                )),
-                None => Some((seen.path.clone(), None, None)),
-            }
+        .map(|seen| LineWrite {
+            path: seen.path.clone(),
+            before: seen.before.as_deref().and_then(text),
+            after: seen.content.as_deref().and_then(text),
         })
         .collect();
     if writes.is_empty() {
         return;
     }
     let author = LineAuthor::Thread { thread, turn };
-    let paths = writes.iter().map(|(path, _, _)| path.clone()).collect();
+    let paths = writes.iter().map(|write| write.path.clone()).collect();
     let recorded = db
-        .run(move |db| {
-            for (path, before, after) in &writes {
-                match after {
-                    Some(after) => db.record_line_write(path, before.as_deref(), after, author)?,
-                    None => db.forget_line_authors(path)?,
-                }
-            }
-            Ok(())
-        })
-        .await;
+        .enqueue(move |db| db.record_line_writes(&writes, author))
+        .and_then(|reply| Ok(reply.blocking_recv().map_err(|_| RuntimeError::Stopped)??));
     match recorded {
         Ok(()) => events.send(InstanceEvent::LineAuthorsChanged { paths }),
         Err(error) => tracing::warn!(%error, "line authors of the tool call not recorded"),
     }
+}
+
+fn text(bytes: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    (!text.contains('\0')).then(|| text.to_owned())
 }
 
 /// When an ACP turn closes: what changed in the thread's checkouts during the turn is the agent's,
@@ -81,23 +72,23 @@ fn real(path: &Path) -> PathBuf {
 }
 
 impl Runtime {
-    /// Records the person's save of the file at the absolute `path` from the file editor:
-    /// `before` is what the disk held just before (none for a new file), and the lines that
-    /// differ in `after` are the person's.
-    pub async fn record_person_write(
+    /// Records an editor save on its blocking I/O thread, before it releases the edit reservation.
+    /// `before` and `after` are the disk text immediately before and after the save.
+    pub fn record_person_write(
         &self,
         path: PathBuf,
-        before: Option<String>,
+        before: String,
         after: String,
     ) -> Result<(), RuntimeError> {
         let path = real(&path);
         let recorded = path.clone();
         self.inner
             .db
-            .run(move |db| {
-                db.record_line_write(&recorded, before.as_deref(), &after, LineAuthor::Person)
-            })
-            .await?;
+            .enqueue(move |db| {
+                db.record_line_write(&recorded, Some(&before), &after, LineAuthor::Person)
+            })?
+            .blocking_recv()
+            .map_err(|_| RuntimeError::Stopped)??;
         self.inner
             .events
             .send(InstanceEvent::LineAuthorsChanged { paths: vec![path] });
