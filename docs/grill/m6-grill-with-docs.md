@@ -388,6 +388,13 @@ Duas dúvidas que surgiram na implementação do #199. A referência não tem um
 | L197 `changes-menu-like-reference` | **Decisão do Felipe (10/12), segue a referência:** o menu de um arquivo no painel Changes tem "Open File" (no lugar do "Open in Zed" da referência, abre o arquivo numa aba do Trama), "Open in Default App", "Reveal in Finder" e "Copy Path". Sem "Copy Relative Path". |
 | L198 `changes-without-git` | **Decisão do Felipe (10/12):** um checkout sem git aparece no painel Changes com "Comparison unavailable with this checkout". **Na referência:** não há esse caso; o texto vem do aviso de clone raso. |
 
+## Rodada 34: base do diff e arquivos vistos (#207)
+
+| Id | Decisão |
+|---|---|
+| L199 `diff-base-per-thread` | **Decisão do Felipe (10/12):** a base do diff escolhida numa thread (Branch, com a branch escolhida, Last Commit ou Last Turn) fica gravada na thread e volta ao reabrir o app; a setting `file_pane.default_diff_base` vale só para threads novas. **Na referência:** a descrição da setting fala em "new threads"; não achei onde a escolha é gravada. |
+| L200 `seen-per-base` | **Decisão do Felipe (10/12), segue a referência:** a marca de visto de um arquivo é guardada por base; trocar de base mostra as marcas daquela base. A marca cai quando o conteúdo do arquivo muda. O "por usuário" da referência não se aplica (uma pessoa por instância). |
+
 ## Apêndice: as sete telas, descritas em detalhe
 
 Cópia de `docs/research/m6-screenshots.md`, incluída aqui a pedido do Felipe.
