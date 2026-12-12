@@ -1,14 +1,20 @@
 use std::cell::RefCell;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior, params};
-use trama_core::{Clock, ContentBlock, DatabaseId, Redactions, Timestamp};
+use trama_core::{Clock, ContentBlock, DatabaseId, DiffBase, Redactions, ThreadId, Timestamp};
 
 use crate::DbError;
 use crate::migrate::{self, SCHEMA_VERSION};
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Debug)]
+struct NewThreadBaseSetting {
+    path: PathBuf,
+    load: fn(&Path) -> DiffBase,
+}
 
 /// O banco local do Trama: uma conexão `SQLite` configurada e migrada.
 #[derive(Debug)]
@@ -18,6 +24,7 @@ pub struct Db {
     /// Os segredos que o conteúdo gravado não pode trazer.
     pub(crate) redactions: Redactions,
     pub(crate) turn_version_files: RefCell<Option<crate::turn_versions::VersionFiles>>,
+    new_thread_base: Option<NewThreadBaseSetting>,
 }
 
 /// Identidade e versão do banco local.
@@ -56,6 +63,7 @@ impl Db {
             clock: Box::new(clock),
             redactions: Redactions::new(),
             turn_version_files: RefCell::default(),
+            new_thread_base: None,
         };
         db.write(|tx, clock| {
             tx.execute(
@@ -134,6 +142,30 @@ impl Db {
         let value = mutation(&tx, self.clock.as_ref())?;
         tx.commit()?;
         Ok(value)
+    }
+
+    /// Supplies the instance setting to snapshot whenever a thread is created.
+    pub fn configure_new_thread_base(&mut self, path: PathBuf, load: fn(&Path) -> DiffBase) {
+        self.new_thread_base = Some(NewThreadBaseSetting { path, load });
+    }
+
+    /// Persists the initial base in the transaction that creates the thread. Operations that
+    /// find an existing thread leave its base alone and return no new ID.
+    pub(crate) fn write_new_thread<T>(
+        &mut self,
+        create: impl FnOnce(&Transaction<'_>, &dyn Clock) -> Result<(T, Option<ThreadId>), DbError>,
+    ) -> Result<T, DbError> {
+        let base = self
+            .new_thread_base
+            .as_ref()
+            .map(|setting| (setting.load)(&setting.path));
+        self.write(|tx, clock| {
+            let (value, created) = create(tx, clock)?;
+            if let (Some(thread), Some(base)) = (created, base) {
+                crate::diff_bases::store_kind(tx, thread, &base)?;
+            }
+            Ok(value)
+        })
     }
 
     /// Roda as leituras numa transação de leitura: todas veem o mesmo instante do banco, mesmo

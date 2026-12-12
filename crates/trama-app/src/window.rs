@@ -31,7 +31,7 @@ use crate::right_drawer::{RightDrawer, RightPanel};
 use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::sidebar_data::ThreadRow;
 use crate::style::{self, color};
-use crate::thread_changes::{DefaultDiffBase, ThreadChanges};
+use crate::thread_changes::ThreadChanges;
 use crate::thread_store::{ThreadStore, ThreadStoreEvent, flatten};
 use crate::thread_view::{CheckoutFileOpened, ThreadView};
 use crate::user_menu::{self, UserMenuItem};
@@ -1139,16 +1139,14 @@ impl TramaWindow {
         pane
     }
 
-    /// The changes of the thread (#206), made on first use with the base of
-    /// `file_pane.default_diff_base`, until they read the base the thread kept (L199).
+    /// The changes of the thread (#206), made on first use. The first diff waits for the
+    /// thread's base (L199).
     fn changes_of(&mut self, thread: ThreadId, cx: &mut Context<Self>) -> Entity<ThreadChanges> {
         if let Some(changes) = self.thread_changes.get(&thread) {
             return changes.clone();
         }
-        let settings = self.host.runtime().instance().settings();
-        let base = DefaultDiffBase::load(&settings).base();
         let host = Arc::clone(&self.host);
-        let changes = cx.new(|_| ThreadChanges::new(thread, host, base));
+        let changes = cx.new(|_| ThreadChanges::new(thread, host));
         self.thread_changes.insert(thread, changes.clone());
         changes
     }

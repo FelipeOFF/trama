@@ -1,7 +1,6 @@
-//! The base of the diff the person chose in a thread (#207, L199), kept so the thread opens its
-//! diff on it again after a restart. A thread without a row has no choice: the app uses the
-//! setting `file_pane.default_diff_base`. With Branch, the branch picked in each checkout has its
-//! own row; a checkout without one compares with its default branch.
+//! A thread's diff base (#207, L199), initialized from `file_pane.default_diff_base`. Older
+//! threads can lack a row and start on Branch. With Branch, the branch picked in each checkout
+//! has its own row; a checkout without one compares with its default branch.
 
 use std::collections::BTreeMap;
 
@@ -42,11 +41,7 @@ impl Db {
     ) -> Result<(), DbError> {
         self.write(|tx, _| {
             load_thread(tx, thread)?;
-            tx.execute(
-                "INSERT INTO thread_diff_bases (thread_id, kind) VALUES (?1, ?2)
-                 ON CONFLICT (thread_id) DO UPDATE SET kind = excluded.kind",
-                params![thread.as_bytes(), base.kind_text()],
-            )?;
+            store_kind(tx, thread, base)?;
             tx.execute(
                 "DELETE FROM thread_diff_base_branches WHERE thread_id = ?1",
                 [thread.as_bytes()],
@@ -63,6 +58,19 @@ impl Db {
             Ok(())
         })
     }
+}
+
+pub fn store_kind(
+    tx: &rusqlite::Transaction<'_>,
+    thread: ThreadId,
+    base: &DiffBase,
+) -> Result<(), DbError> {
+    tx.execute(
+        "INSERT INTO thread_diff_bases (thread_id, kind) VALUES (?1, ?2)
+         ON CONFLICT (thread_id) DO UPDATE SET kind = excluded.kind",
+        params![thread.as_bytes(), base.kind_text()],
+    )?;
+    Ok(())
 }
 
 fn picked_branches(

@@ -4,8 +4,8 @@
 //! diff the runtime made against that base.
 //!
 //! The base the person chooses stays with the thread (L199): before the first read of the diff,
-//! the changes read the base the thread kept, and a thread without one uses the setting
-//! `file_pane.default_diff_base`. A "seen" mark holds for the base it was made in (L200), so the
+//! the changes read the base the thread kept. Older threads without a recorded base start on
+//! Branch. A "seen" mark holds for the base it was made in (L200), so the
 //! marks of every base are read once and the ones of the base in use show.
 //!
 //! While a panel or a tab shows the changes, they are read again every [`REFRESH_INTERVAL`], so
@@ -17,19 +17,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{Context, EventEmitter, Task};
-use serde::{Deserialize, Serialize};
 use trama_core::{CheckoutId, ThreadId};
-use trama_runtime::{
-    DiffBase, DiffError, FileDiff, ProjectDiff, SeenFile, SeenMark, Settings, SettingsScope,
-    ThreadDiff,
-};
+use trama_runtime::{DiffBase, DiffError, FileDiff, ProjectDiff, SeenFile, SeenMark, ThreadDiff};
 
 use crate::host::Host;
 
 /// How often the changes are read again while they show.
 pub const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
-/// The setting with the base a thread without a chosen one starts with (L199).
-pub const DEFAULT_DIFF_BASE_KEY: &str = "file_pane.default_diff_base";
 
 /// The texts of the reference.
 pub const NO_CHANGES: &str = "No changes";
@@ -40,40 +34,6 @@ pub const NO_COMMON_ANCESTOR: &str = "HEAD and comparison branch have no common 
 pub const BASE_UNRESOLVED: &str = "Couldn't resolve comparison base";
 pub const COMPARISON_UNAVAILABLE: &str = "Comparison unavailable with this checkout";
 pub const SHALLOW_HISTORY: &str = "Comparison unavailable with this checkout's history";
-
-/// The values of `file_pane.default_diff_base`, as the reference's `default_diff_base`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DefaultDiffBase {
-    #[default]
-    Branch,
-    Uncommitted,
-    LastTurn,
-}
-
-impl DefaultDiffBase {
-    /// The setting from the instance's settings file; the default one when the file does not
-    /// hold valid settings, with a warning in the log.
-    pub fn load(file: &Path) -> Self {
-        let read = Settings::load([(SettingsScope::Instance, file)])
-            .and_then(|settings| settings.get::<Self>(DEFAULT_DIFF_BASE_KEY));
-        match read {
-            Ok(base) => base.unwrap_or_default(),
-            Err(error) => {
-                tracing::warn!(%error, "the default diff base could not be read; using Branch");
-                Self::default()
-            }
-        }
-    }
-
-    pub const fn base(self) -> DiffBase {
-        match self {
-            Self::Branch => DiffBase::default_branch(),
-            Self::Uncommitted => DiffBase::LastCommit,
-            Self::LastTurn => DiffBase::LastTurn,
-        }
-    }
-}
 
 /// The text of a base error, as the reference's.
 pub const fn error_text(error: &DiffError) -> &'static str {
@@ -194,11 +154,11 @@ impl std::fmt::Debug for ThreadChanges {
 impl EventEmitter<ThreadChangesEvent> for ThreadChanges {}
 
 impl ThreadChanges {
-    pub fn new(thread: ThreadId, host: Arc<Host>, base: DiffBase) -> Self {
+    pub fn new(thread: ThreadId, host: Arc<Host>) -> Self {
         Self {
             thread,
             host,
-            base,
+            base: DiffBase::default_branch(),
             base_version: 0,
             filter: None,
             loaded: Loaded::Resolving,
@@ -329,6 +289,9 @@ impl ThreadChanges {
                 })
             })
             .collect();
+        if marks.is_empty() {
+            return;
+        }
         let known = self.seen.get_or_insert_default();
         for mark in &marks {
             let key = (mark.checkout, mark.base.clone(), mark.path.clone());
@@ -337,14 +300,11 @@ impl ThreadChanges {
                 None => known.remove(&key),
             };
         }
-        let runtime = self.host.runtime().clone();
         let thread = self.thread;
-        let kept = self
-            .host
-            .spawn(async move { runtime.set_seen_files(thread, marks).await });
+        let kept = self.host.runtime().set_seen_files(thread, marks);
         cx.background_executor()
             .spawn(async move {
-                if let Ok(Err(error)) = kept.await {
+                if let Err(error) = kept.await {
                     tracing::warn!(%thread, %error, "the seen files could not be kept");
                 }
             })
@@ -416,26 +376,23 @@ impl ThreadChanges {
     /// Compares with the base the person chose, and keeps it with the thread (L199): the diff
     /// is read again.
     pub fn set_base(&mut self, base: DiffBase, cx: &mut Context<Self>) {
-        if self.base == base {
-            return;
-        }
+        let changed = self.base != base;
         self.chosen = true;
         self.use_base(base.clone());
-        let runtime = self.host.runtime().clone();
         let thread = self.thread;
-        let kept = self
-            .host
-            .spawn(async move { runtime.set_thread_diff_base(thread, base).await });
+        let kept = self.host.runtime().set_thread_diff_base(thread, base);
         cx.background_executor()
             .spawn(async move {
-                if let Ok(Err(error)) = kept.await {
+                if let Err(error) = kept.await {
                     tracing::warn!(%thread, %error, "the thread's diff base could not be kept");
                 }
             })
             .detach();
-        cx.emit(ThreadChangesEvent::Changed);
-        cx.notify();
-        self.reload(cx);
+        if changed {
+            cx.emit(ThreadChangesEvent::Changed);
+            cx.notify();
+            self.reload(cx);
+        }
     }
 
     fn use_base(&mut self, base: DiffBase) {
@@ -443,6 +400,7 @@ impl ThreadChanges {
             self.base = base;
             self.base_version = self.base_version.wrapping_add(1);
             self.loaded = Loaded::Resolving;
+            self.revisions = Arc::default();
         }
     }
 
@@ -582,6 +540,5 @@ mod tests {
             Some("the worktree was not recorded for this comparison")
         );
         assert_eq!(error_detail(&DiffError::NoCommonAncestor), None);
-        assert_eq!(DefaultDiffBase::LastTurn.base(), DiffBase::LastTurn);
     }
 }

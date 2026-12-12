@@ -222,7 +222,7 @@ impl Db {
             .filter(|addition| seen.insert(addition.key()))
             .map(|addition| self.redacted_addition(addition.clone()))
             .collect();
-        self.write(|tx, clock| {
+        self.write_new_thread(|tx, clock| {
             let now = clock.now();
             let existing = find(tx, &thread.source, &thread.source_id)?;
             let (id, read_only, created) = match existing {
@@ -251,13 +251,13 @@ impl Db {
             }
             changed |= import_additions(tx, &additions, &known, &mut imported, &mut keep_image)?;
             if created {
-                return Ok((ImportOutcome::Created(imported), read_only));
+                return Ok(((ImportOutcome::Created(imported), read_only), Some(id)));
             }
             if !changed {
-                return Ok((ImportOutcome::Unchanged(id), read_only));
+                return Ok(((ImportOutcome::Unchanged(id), read_only), None));
             }
             mark_updated(tx, id, thread.metadata.as_ref(), now)?;
-            Ok((ImportOutcome::Updated(imported), read_only))
+            Ok(((ImportOutcome::Updated(imported), read_only), None))
         })
     }
 

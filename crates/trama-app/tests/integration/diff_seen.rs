@@ -12,8 +12,8 @@ use trama_app::diff_tab::base_menu;
 use trama_runtime::DiffBase;
 
 use crate::changes_support::{
-    base_of, changes, click, diff, files, git, kept_marks, modifier, pick_branch, press,
-    repository, restart, review, seen_of,
+    base_of, changes, click, diff, files, folded_of, git, kept_base, kept_marks, modifier,
+    pick_branch, press, repository, restart, review, seen_of,
 };
 use crate::common::{Env, answer, until};
 use crate::file_pane::{choose, write};
@@ -41,6 +41,7 @@ fn each_base_shows_its_own_seen_marks_after_a_switch_and_a_restart(cx: &mut Test
     click(cx, "diff-file-a.txt-seen");
     until(cx, |cx| seen_of(&window, cx) == [true, false]);
     assert_eq!(progress(cx), (1, 2));
+    assert_eq!(folded_of(&window, cx), [true, false]);
 
     // Last Commit has the same files and none of Branch's marks; ⌘⇧Y marks them all there.
     let tab = diff(&window, cx);
@@ -50,6 +51,7 @@ fn each_base_shows_its_own_seen_marks_after_a_switch_and_a_restart(cx: &mut Test
         base_of(&window, cx) == DiffBase::LastCommit && files(&window, cx).len() == 2
     });
     assert_eq!(seen_of(&window, cx), [false, false]);
+    assert_eq!(folded_of(&window, cx), [false, false]);
     assert_eq!(progress(cx), (0, 2));
     let focus = tab.read_with(cx, gpui::Focusable::focus_handle);
     cx.update(|window, cx| window.focus(&focus, cx));
@@ -63,6 +65,7 @@ fn each_base_shows_its_own_seen_marks_after_a_switch_and_a_restart(cx: &mut Test
         base_of(&window, cx) == DiffBase::default_branch() && seen_of(&window, cx) == [true, false]
     });
     assert_eq!(progress(cx), (1, 2));
+    assert_eq!(folded_of(&window, cx), [true, false]);
     assert!(!tab.read_with(cx, trama_app::diff_tab::DiffTab::all_seen));
 
     // A picked branch is another base, even the default one picked by its name.
@@ -76,7 +79,10 @@ fn each_base_shows_its_own_seen_marks_after_a_switch_and_a_restart(cx: &mut Test
     });
 
     // Each base comes back with its marks.
-    until(cx, |_| kept_marks(&env, thread) == 3);
+    let selected = base_of(&window, cx);
+    until(cx, |_| {
+        kept_marks(&env, thread) == 3 && kept_base(&env, thread).as_ref() == Some(&selected)
+    });
     let (window, cx) = restart(&env, cx);
     review(&window, thread, cx);
     until(cx, |cx| {
@@ -88,6 +94,7 @@ fn each_base_shows_its_own_seen_marks_after_a_switch_and_a_restart(cx: &mut Test
     until(cx, |cx| {
         base_of(&window, cx) == DiffBase::LastCommit && seen_of(&window, cx) == [true, true]
     });
+    assert_eq!(folded_of(&window, cx), [true, true]);
     let menu = cx.update(|w, cx| base_menu(tab.downgrade(), w, cx));
     choose(&menu, 0, cx);
     until(cx, |cx| {

@@ -19,12 +19,36 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use serde::Deserialize;
+use sha2::{Digest as _, Sha256};
 use similar::{DiffOp, TextDiff};
 use trama_core::{CheckoutId, DiffBase, ThreadId};
 use trama_db::{SeenFile, SeenMark};
 
 use crate::git;
-use crate::{Runtime, RuntimeError};
+use crate::{Runtime, RuntimeError, Settings, SettingsScope};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum DefaultDiffBase {
+    Branch,
+    Uncommitted,
+    LastTurn,
+}
+
+pub fn initial_diff_base(file: &Path) -> DiffBase {
+    let base = Settings::load([(SettingsScope::Instance, file)])
+        .and_then(|settings| settings.get::<DefaultDiffBase>("file_pane.default_diff_base"));
+    match base {
+        Ok(Some(DefaultDiffBase::Uncommitted)) => DiffBase::LastCommit,
+        Ok(Some(DefaultDiffBase::LastTurn)) => DiffBase::LastTurn,
+        Ok(Some(DefaultDiffBase::Branch) | None) => DiffBase::default_branch(),
+        Err(error) => {
+            tracing::warn!(%error, "the default diff base could not be read; using Branch");
+            DiffBase::default_branch()
+        }
+    }
+}
 
 /// The marker's `.gitignore`, which is not the thread's change.
 const MARKER_IGNORE: &str = ":(exclude).trama/.gitignore";
@@ -136,19 +160,23 @@ pub struct FileDiff {
     pub counts: LineCounts,
     /// The line operations from the base to the working tree; empty when a side is binary.
     pub ops: Vec<LineOp>,
+    binary_hash: Option<[u8; 32]>,
 }
 
 impl FileDiff {
     /// The revision of the file a "seen" mark holds for (#207), as the reference's
     /// `seen_revisions`: the file as the working tree has it, so the mark lapses once it changes.
-    /// A binary side has no contents here, so a binary file keeps its mark while it stays binary.
     pub fn revision(&self) -> String {
-        use sha2::{Digest as _, Sha256};
         use std::fmt::Write as _;
         let mut digest = Sha256::new();
         match &self.new {
             Side::Absent => digest.update(b"absent"),
-            Side::Binary => digest.update(b"binary"),
+            Side::Binary => {
+                digest.update(b"binary");
+                if let Some(hash) = self.binary_hash {
+                    digest.update(hash);
+                }
+            }
             Side::Text(text) => {
                 digest.update(b"text:");
                 digest.update(text.as_bytes());
@@ -264,8 +292,7 @@ impl Runtime {
         Ok(self.thread_diff(thread, base).await?.has_changes())
     }
 
-    /// The base the person chose in the thread's diff (L199), or `None` without a choice: then
-    /// the setting `file_pane.default_diff_base` holds.
+    /// The thread's base (L199). Older threads without a recorded base start on Branch.
     pub async fn thread_diff_base(
         &self,
         thread: ThreadId,
@@ -276,16 +303,17 @@ impl Runtime {
             .await
     }
 
-    /// Keeps the base the person chose in the thread's diff (L199).
-    pub async fn set_thread_diff_base(
+    /// Queues the base of the thread's diff in the order the person chose it (L199).
+    pub fn set_thread_diff_base(
         &self,
         thread: ThreadId,
         base: DiffBase,
-    ) -> Result<(), RuntimeError> {
-        self.inner
+    ) -> impl Future<Output = Result<(), RuntimeError>> + use<> {
+        let answer = self
+            .inner
             .db
-            .run(move |db| db.set_thread_diff_base(thread, &base))
-            .await
+            .enqueue(move |db| db.set_thread_diff_base(thread, &base));
+        async move { Ok(answer?.await.map_err(|_| RuntimeError::Stopped)??) }
     }
 
     /// The files the person marked as seen in the thread's diff (#207), in every base (L200),
@@ -294,17 +322,17 @@ impl Runtime {
         self.inner.db.run(move |db| db.seen_files(thread)).await
     }
 
-    /// Marks the files of the thread's diff as seen at their revisions in their bases, or as
-    /// unseen there with none, in one transaction.
-    pub async fn set_seen_files(
+    /// Queues the mark changes in call order and persists each batch in one transaction.
+    pub fn set_seen_files(
         &self,
         thread: ThreadId,
         marks: Vec<SeenMark>,
-    ) -> Result<(), RuntimeError> {
-        self.inner
+    ) -> impl Future<Output = Result<(), RuntimeError>> + use<> {
+        let answer = self
+            .inner
             .db
-            .run(move |db| db.set_seen_files(thread, &marks))
-            .await
+            .enqueue(move |db| db.set_seen_files(thread, &marks));
+        async move { Ok(answer?.await.map_err(|_| RuntimeError::Stopped)??) }
     }
 
     /// The local branches of the thread's checkout, for the branch picker, sorted by name.
@@ -427,13 +455,7 @@ fn last_turn_diff(
                 Some(trama_db::BeforeTurn::Link(target)) => side(target.as_bytes()),
                 Some(trama_db::BeforeTurn::Binary) => Side::Binary,
             };
-            let new = read_disk(root, &change.path)?;
-            let mut diff = file_diff(change.path, old, new);
-            if change.old_path.is_some() && diff.new != Side::Absent {
-                diff.status = FileStatus::Renamed;
-                diff.old_path = change.old_path;
-            }
-            Ok(diff)
+            working_file_diff(root, change.path, change.old_path, old)
         })
         .collect()
 }
@@ -446,19 +468,29 @@ fn changed_files(env: &Env, root: &Path, commit: &str) -> Result<Vec<FileDiff>, 
     changed
         .into_iter()
         .map(|change| {
-            let new = read_disk(root, &change.path)?;
             let old = change.old_id.as_ref().map_or(Side::Absent, |id| olds[id].clone());
-            let mut diff = file_diff(change.path, old, new);
-            if change.old_path.is_some() && diff.new != Side::Absent {
-                diff.status = FileStatus::Renamed;
-                diff.old_path = change.old_path;
-            }
-            Ok(diff)
+            working_file_diff(root, change.path, change.old_path, old)
         })
         .filter(|file| {
             !matches!(file, Ok(file) if file.old == Side::Absent && file.new == Side::Absent)
         })
         .collect()
+}
+
+fn working_file_diff(
+    root: &Path,
+    path: PathBuf,
+    old_path: Option<PathBuf>,
+    old: Side,
+) -> Result<FileDiff, DiffError> {
+    let (new, binary_hash) = read_disk(root, &path)?;
+    let mut diff = file_diff(path, old, new);
+    diff.binary_hash = binary_hash;
+    if old_path.is_some() && diff.new != Side::Absent {
+        diff.status = FileStatus::Renamed;
+        diff.old_path = old_path;
+    }
+    Ok(diff)
 }
 
 type Resolved = (Option<String>, String);
@@ -695,18 +727,20 @@ fn read_blob<'a>(rest: &mut &'a [u8], id: &str, size: usize) -> Option<&'a [u8]>
 }
 
 /// The working tree's side. Links are shown as links, and a replaced parent looks deleted.
-fn read_disk(root: &Path, path: &Path) -> Result<Side, DiffError> {
+type WorkingSide = (Side, Option<[u8; 32]>);
+
+fn read_disk(root: &Path, path: &Path) -> Result<WorkingSide, DiffError> {
     use rustix::fs::{Mode, OFlags, openat, readlinkat};
     use rustix::io::Errno;
 
     let Some((parent, name)) = path.parent().zip(path.file_name()) else {
-        return Ok(Side::Absent);
+        return Ok((Side::Absent, None));
     };
     let Ok(parent_path) = trama_tools::path::resolve_path(root, parent) else {
-        return Ok(Side::Absent);
+        return Ok((Side::Absent, None));
     };
     if parent_path.real != parent_path.root.join(parent) {
-        return Ok(Side::Absent);
+        return Ok((Side::Absent, None));
     }
     let unreadable = |error: std::io::Error| DiffError::Unreadable(error.to_string());
     let directory = parent_path.open_file().map_err(unreadable)?;
@@ -717,23 +751,47 @@ fn read_disk(root: &Path, path: &Path) -> Result<Side, DiffError> {
         Mode::empty(),
     ) {
         Ok(file) => std::fs::File::from(file),
-        Err(Errno::NOENT | Errno::NOTDIR) => return Ok(Side::Absent),
+        Err(Errno::NOENT | Errno::NOTDIR) => return Ok((Side::Absent, None)),
         Err(Errno::LOOP) => {
             return readlinkat(&directory, name, Vec::new())
-                .map(|target| side(target.to_bytes()))
+                .map(|target| disk_side(target.to_bytes()))
                 .map_err(|error| unreadable(error.into()));
         }
         Err(error) => return Err(unreadable(error.into())),
     };
     let metadata = file.metadata().map_err(unreadable)?;
-    if !metadata.is_file() || metadata.len() > MAX_TEXT_BYTES as u64 {
-        return Ok(Side::Binary);
+    if !metadata.is_file() {
+        return Ok((Side::Binary, None));
     }
+    read_regular_file(file, metadata.len()).map_err(unreadable)
+}
+
+fn read_regular_file(mut file: std::fs::File, size: u64) -> std::io::Result<WorkingSide> {
     let mut bytes = Vec::new();
-    file.take(MAX_TEXT_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(unreadable)?;
-    Ok(side(&bytes))
+    if size <= MAX_TEXT_BYTES as u64 {
+        file.by_ref()
+            .take(MAX_TEXT_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() <= MAX_TEXT_BYTES {
+            return Ok(disk_side(&bytes));
+        }
+    }
+    let mut digest = Sha256::new();
+    digest.update(&bytes);
+    let mut buffer = [0; 8192];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            return Ok((Side::Binary, Some(digest.finalize().into())));
+        }
+        digest.update(&buffer[..read]);
+    }
+}
+
+fn disk_side(bytes: &[u8]) -> WorkingSide {
+    let side = side(bytes);
+    let hash = (side == Side::Binary).then(|| Sha256::digest(bytes).into());
+    (side, hash)
 }
 
 /// The side of the bytes: text when they are UTF-8 without a NUL near the start.
@@ -772,6 +830,7 @@ pub fn file_diff(path: PathBuf, old: Side, new: Side) -> FileDiff {
         new,
         counts,
         ops,
+        binary_hash: None,
     }
 }
 

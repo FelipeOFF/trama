@@ -651,12 +651,12 @@ impl Db {
         title: Option<&str>,
         (automatic, on_default): (Option<bool>, bool),
     ) -> Result<Thread, DbError> {
-        self.write(|tx, clock| {
+        self.write_new_thread(|tx, clock| {
             let thread = insert_thread(tx, id, checkout, primary, title, clock.now(), automatic)?;
             if on_default {
                 crate::model_defaults::follow_default(tx, id)?;
             }
-            Ok(thread)
+            Ok((thread, Some(id)))
         })
     }
 

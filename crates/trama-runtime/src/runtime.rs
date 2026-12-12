@@ -263,6 +263,12 @@ impl Runtime {
             secrets.redactions().clone(),
         )
         .await?;
+        let settings = instance.settings();
+        db.run(move |db| {
+            db.configure_new_thread_base(settings, crate::thread_diff::initial_diff_base);
+            Ok(())
+        })
+        .await?;
         let agents = Agents::new(&instance, &options);
         let hooks = Arc::new(crate::hooks::engine(&options.env, options.home.as_deref()));
         let remotes =

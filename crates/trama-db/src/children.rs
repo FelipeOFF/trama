@@ -276,9 +276,9 @@ impl Db {
         expected: MutationVersion,
         automatic: Option<bool>,
     ) -> Result<(Thread, bool), DbError> {
-        self.write(|tx, clock| {
+        self.write_new_thread(|tx, clock| {
             if let Some(child) = find_child(tx, parent, session)? {
-                return Ok((load_thread(tx, child)?, false));
+                return Ok(((load_thread(tx, child)?, false), None));
             }
             let now = clock.now();
             let mother = load_thread(tx, parent)?;
@@ -305,7 +305,7 @@ impl Db {
                 ],
             )?;
             crate::compaction_modes::store_automatic_default(tx, id, automatic)?;
-            Ok((load_thread(tx, id)?, true))
+            Ok(((load_thread(tx, id)?, true), Some(id)))
         })
     }
 
@@ -392,14 +392,16 @@ impl Db {
         expected: MutationVersion,
         automatic: Option<bool>,
     ) -> Result<Thread, DbError> {
-        self.write(|tx, clock| {
+        self.write_new_thread(|tx, clock| {
             let child = NewNativeChild {
                 parent,
                 profile,
                 shared,
                 title,
             };
-            child.insert(tx, (expected, clock.now()), automatic)
+            let thread = child.insert(tx, (expected, clock.now()), automatic)?;
+            let id = thread.id;
+            Ok((thread, Some(id)))
         })
     }
 
@@ -416,7 +418,7 @@ impl Db {
         automatic: Option<bool>,
     ) -> Result<Thread, DbError> {
         let prompt = self.redacted_text(prompt);
-        self.write(|tx, clock| {
+        self.write_new_thread(|tx, clock| {
             let now = clock.now();
             let new = NewNativeChild {
                 parent,
@@ -432,7 +434,8 @@ impl Db {
                 (owner, crate::leases::after(now, ttl)),
                 now,
             )?;
-            Ok(child)
+            let id = child.id;
+            Ok((child, Some(id)))
         })
     }
 

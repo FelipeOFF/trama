@@ -17,7 +17,7 @@ impl Db {
         workspace: WorkspaceId,
         automatic: Option<bool>,
     ) -> Result<Thread, DbError> {
-        self.write(|tx, clock| {
+        self.write_new_thread(|tx, clock| {
             let checkout = project_checkout(tx, workspace)?;
             let thread = insert_thread(
                 tx,
@@ -29,7 +29,8 @@ impl Db {
                 automatic,
             )?;
             crate::model_defaults::follow_default(tx, thread.id)?;
-            Ok(thread)
+            let id = thread.id;
+            Ok((thread, Some(id)))
         })
     }
 

@@ -1,6 +1,6 @@
 //! The base of the diff stays with the thread (#207, L199): the base the person chose in a thread,
 //! with the branch picked, comes back after a restart, the setting `file_pane.default_diff_base`
-//! holds only for a thread without a choice, and the drawer's choice (L155) compares with the
+//! holds only for new threads, and the drawer's choice (L155) compares with the
 //! thread's base.
 
 // Assertions and fixture setup fail the test right away.
@@ -38,6 +38,27 @@ fn thread(env: &Env, prompt: &str) -> ThreadId {
 }
 
 #[gpui::test]
+fn choosing_the_initial_base_explicitly_keeps_it(cx: &mut TestAppContext) {
+    let env = Env::new();
+    branches(&env);
+    let thread = {
+        let instance = env.runtime().instance();
+        let mut db = trama_db::Db::open(&instance.database(), trama_core::SystemClock).unwrap();
+        let checkout = db.open_workspace(&env.project()).unwrap().checkout;
+        db.create_thread(checkout.id, Some("Legacy review on Branch"))
+            .unwrap()
+            .id
+    };
+    assert_eq!(kept_base(&env, thread), None);
+    let (window, cx) = env.open(cx);
+    review(&window, thread, cx);
+    let tab = diff(&window, cx);
+    let menu = cx.update(|window, cx| base_menu(tab.downgrade(), window, cx));
+    choose(&menu, 0, cx);
+    assert_eq!(kept_base(&env, thread), Some(DiffBase::default_branch()));
+}
+
+#[gpui::test]
 fn each_thread_comes_back_on_the_base_chosen_in_it(cx: &mut TestAppContext) {
     let env = Env::new();
     branches(&env);
@@ -71,21 +92,22 @@ fn each_thread_comes_back_on_the_base_chosen_in_it(cx: &mut TestAppContext) {
         shows(cx, "diff-base-label-Since Last Commit".to_owned())
     });
 
-    // Opening the diff does not choose a base: the thread keeps none.
+    // The initial base is already part of the thread.
     review(&window, untouched, cx);
     until(cx, |cx| shows(cx, "diff-base-label-Since main".to_owned()));
     until(cx, |_| {
         kept_base(&env, cycled) == Some(DiffBase::LastCommit)
     });
-    assert_eq!(kept_base(&env, untouched), None);
+    assert_eq!(kept_base(&env, untouched), Some(DiffBase::default_branch()));
     assert_eq!(kept_base(&env, last_turn), Some(DiffBase::LastTurn));
 
-    // The setting changes: only the thread without a choice follows it.
+    // Changing the setting applies to a thread created after the change.
     std::fs::write(
         env.settings_file(),
         r#"{ "file_pane": { "default_diff_base": "last_turn" } }"#,
     )
     .unwrap();
+    let new_thread = thread(&env, "Five");
     let (window, cx) = restart(&env, cx);
 
     review(&window, last_turn, cx);
@@ -103,8 +125,10 @@ fn each_thread_comes_back_on_the_base_chosen_in_it(cx: &mut TestAppContext) {
             && files(&window, cx) == [PathBuf::from("a.txt"), PathBuf::from("b.txt")]
     });
     review(&window, untouched, cx);
+    until(cx, |cx| base_of(&window, cx) == DiffBase::default_branch());
+    review(&window, new_thread, cx);
     until(cx, |cx| base_of(&window, cx) == DiffBase::LastTurn);
-    assert_eq!(kept_base(&env, untouched), None);
+    assert_eq!(kept_base(&env, new_thread), Some(DiffBase::LastTurn));
 }
 
 #[gpui::test]

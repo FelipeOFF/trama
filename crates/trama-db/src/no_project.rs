@@ -52,12 +52,12 @@ impl Db {
         automatic: Option<bool>,
     ) -> Result<Thread, DbError> {
         let seen = seen(root)?;
-        self.write(|tx, clock| {
+        self.write_new_thread(|tx, clock| {
             let now = clock.now();
             let checkout = insert_place(tx, &seen, now)?;
             let created = insert_thread(tx, thread, checkout, None, None, now, automatic)?;
             crate::model_defaults::follow_default(tx, thread)?;
-            Ok(created)
+            Ok((created, Some(thread)))
         })
     }
 

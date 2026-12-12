@@ -104,6 +104,42 @@ async fn a_binary_file_has_no_line_counts() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn binary_and_large_file_edits_change_their_review_revisions() {
+    let scene = Scene::new(json!({})).await;
+    let project = scene.project();
+    repository(&project);
+    let binary = project.join("image.bin");
+    let large = project.join("large.txt");
+    let contents = |byte| [vec![b'a'; 4 * 1024 * 1024], vec![byte]].concat();
+    fs::write(&binary, [0, 1]).unwrap();
+    fs::write(&large, contents(b'b')).unwrap();
+    git(&project, &["add", "image.bin", "large.txt"]);
+    git(&project, &["commit", "-q", "-m", "Add review fixtures"]);
+    scene.server.reply(done());
+    let (thread, _) = scene.run(Prompt::text("look")).await;
+    let runtime = &scene.env.runtime;
+    for base in [DiffBase::LastCommit, DiffBase::LastTurn] {
+        fs::write(&binary, [0, 2]).unwrap();
+        fs::write(&large, contents(b'c')).unwrap();
+        let before = runtime.thread_diff(thread, &base).await.unwrap();
+        fs::write(&binary, [0, 3]).unwrap();
+        fs::write(&large, contents(b'd')).unwrap();
+        let after = runtime.thread_diff(thread, &base).await.unwrap();
+        let files = |diff: trama_runtime::ThreadDiff| {
+            diff.projects.into_iter().next().unwrap().changes.unwrap()
+        };
+        let (before, after) = (files(before), files(after));
+        assert_eq!(before.len(), 2);
+        assert_eq!(after.len(), 2);
+        for (old, new) in before.iter().zip(after.iter()) {
+            assert_eq!(old.path, new.path);
+            assert_eq!(new.new, Side::Binary);
+            assert_ne!(old.revision(), new.revision(), "{:?} in {base:?}", new.path);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_staged_rename_keeps_both_paths_and_large_deleted_files_stay_opaque() {
     let scene = Scene::new(json!({})).await;
     let project = scene.project();
@@ -511,6 +547,68 @@ async fn last_turn_works_outside_git_and_without_a_recorded_turn_it_has_no_base(
     );
 }
 
+#[tokio::test]
+async fn last_turn_lists_edits_to_text_stored_as_a_blob() {
+    let scene = Scene::new(json!({})).await;
+    let project = scene.project();
+    let path = project.join("large.txt");
+    let mut text = "a".repeat(1024 * 1024 + 1);
+    fs::write(&path, &text).unwrap();
+    scene.server.reply(done());
+    let (thread, _) = scene.run(Prompt::text("look")).await;
+    let runtime = &scene.env.runtime;
+    let before = runtime
+        .thread_diff(thread, &DiffBase::LastTurn)
+        .await
+        .unwrap();
+    assert!(!before.has_changes());
+
+    text.push('b');
+    fs::write(path, &text).unwrap();
+    let after = runtime
+        .thread_diff(thread, &DiffBase::LastTurn)
+        .await
+        .unwrap();
+    let files = after.projects[0].changes.as_ref().unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].path, Path::new("large.txt"));
+    assert_eq!(files[0].status, FileStatus::Modified);
+    assert_eq!(files[0].old, Side::Binary);
+    assert_eq!(files[0].new.text(), Some(text.as_str()));
+    assert!(files[0].ops.is_empty());
+}
+
+#[tokio::test]
+async fn diff_choices_and_marks_persist_in_the_order_they_were_made() {
+    let scene = Scene::new(json!({})).await;
+    repository(&scene.project());
+    scene.server.reply(done());
+    let (thread, _) = scene.run(Prompt::text("look")).await;
+    let runtime = &scene.env.runtime;
+    let first = runtime.set_thread_diff_base(thread, DiffBase::LastTurn);
+    let second = runtime.set_thread_diff_base(thread, DiffBase::LastCommit);
+    second.await.unwrap();
+    first.await.unwrap();
+    let checkout = scene.checkout().await;
+    let mark = |revision| {
+        vec![SeenMark {
+            checkout,
+            base: "last_commit".to_owned(),
+            path: "a.txt".into(),
+            revision,
+        }]
+    };
+    let marked = runtime.set_seen_files(thread, mark(Some("revision".to_owned())));
+    let unmarked = runtime.set_seen_files(thread, mark(None));
+    unmarked.await.unwrap();
+    marked.await.unwrap();
+    assert_eq!(
+        runtime.thread_diff_base(thread).await.unwrap(),
+        Some(DiffBase::LastCommit)
+    );
+    assert!(runtime.seen_files(thread).await.unwrap().is_empty());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_chosen_base_and_the_marks_of_each_base_come_back_in_another_runtime() {
     let scene = Scene::new(json!({})).await;
@@ -521,7 +619,10 @@ async fn the_chosen_base_and_the_marks_of_each_base_come_back_in_another_runtime
     let (other, _) = scene.run(Prompt::text("look")).await;
     let checkout = scene.checkout().await;
     let runtime = &scene.env.runtime;
-    assert_eq!(runtime.thread_diff_base(thread).await.unwrap(), None);
+    assert_eq!(
+        runtime.thread_diff_base(thread).await.unwrap(),
+        Some(DiffBase::default_branch())
+    );
     let develop = DiffBase::default_branch().with_branch(checkout, "develop".to_owned());
     runtime
         .set_thread_diff_base(thread, develop.clone())

@@ -155,7 +155,7 @@ impl Db {
         pending: bool,
         automatic: Option<bool>,
     ) -> Result<(Thread, Option<Isolation>), DbError> {
-        self.write(|tx, clock| {
+        self.write_new_thread(|tx, clock| {
             let now = clock.now();
             let source = load_thread(tx, origin)?;
             check_origin(tx, &source, kind)?;
@@ -188,7 +188,8 @@ impl Db {
             } else {
                 None
             };
-            Ok((fork, isolation))
+            let id = fork.id;
+            Ok(((fork, isolation), Some(id)))
         })
     }
 
@@ -205,7 +206,7 @@ impl Db {
         automatic: Option<bool>,
     ) -> Result<Thread, DbError> {
         let seen = crate::no_project::seen(root)?;
-        self.write(|tx, clock| {
+        self.write_new_thread(|tx, clock| {
             let now = clock.now();
             let source = load_thread(tx, origin)?;
             check_origin(tx, &source, kind)?;
@@ -228,13 +229,14 @@ impl Db {
                 ],
             )?;
             crate::compaction_modes::store_automatic_default(tx, fork, automatic)?;
-            finish_fork(
+            let created = finish_fork(
                 tx,
                 (origin, fork),
                 (turn_limit, seq_limit),
                 (kind, false),
                 now,
-            )
+            )?;
+            Ok((created, Some(fork)))
         })
     }
 
