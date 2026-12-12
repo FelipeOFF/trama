@@ -347,7 +347,10 @@ fn streaming_replies(text: &str) -> Vec<ParsedReply> {
             .find_map(|length| inner.strip_suffix(&REPLY_CLOSE[..length]))
             .unwrap_or(inner);
         let reply = parse_reply(inner);
-        if (reply.quote.is_some() || reply.context.is_some() || reply.comment.is_some())
+        if (reply.file.is_some()
+            || reply.quote.is_some()
+            || reply.context.is_some()
+            || reply.comment.is_some())
             && !reply.text.is_empty()
             && !reply.text.starts_with('<')
         {
@@ -365,10 +368,11 @@ pub fn with_live_replies(
     threads: &[CommentThread],
     message: MessageId,
     texts: &[&str],
+    delivery: Option<MessageId>,
 ) -> Vec<CommentThread> {
     let mut threads = threads.to_vec();
     for text in texts {
-        attach_replies(&mut threads, message, streaming_replies(text));
+        attach_replies(&mut threads, message, streaming_replies(text), delivery);
     }
     threads
 }
@@ -535,7 +539,11 @@ impl CommentThread {
 /// A group delivered again continues its chain; a reply joins the chain it identifies.
 pub fn comment_threads<'a>(messages: impl IntoIterator<Item = &'a Message>) -> Vec<CommentThread> {
     let mut threads: Vec<CommentThread> = Vec::new();
+    let mut delivery = None;
     for message in messages {
+        if message.role == Role::User {
+            delivery = Some(message.id);
+        }
         for block in &message.content {
             match (message.role, block) {
                 (Role::User, ContentBlock::Comments(comments)) => {
@@ -544,7 +552,7 @@ pub fn comment_threads<'a>(messages: impl IntoIterator<Item = &'a Message>) -> V
                     }
                 }
                 (Role::Assistant, ContentBlock::Text { text }) if !threads.is_empty() => {
-                    attach_replies(&mut threads, message.id, comment_replies(text));
+                    attach_replies(&mut threads, message.id, comment_replies(text), delivery);
                 }
                 _ => {}
             }
@@ -553,13 +561,28 @@ pub fn comment_threads<'a>(messages: impl IntoIterator<Item = &'a Message>) -> V
     threads
 }
 
-fn attach_replies(threads: &mut [CommentThread], message: MessageId, replies: Vec<ParsedReply>) {
+fn attach_replies(
+    threads: &mut [CommentThread],
+    message: MessageId,
+    replies: Vec<ParsedReply>,
+    delivery: Option<MessageId>,
+) {
     for reply in replies {
-        let mut matching = threads.iter_mut().filter(|thread| thread.named_by(&reply));
-        if let Some(thread) = matching.next()
-            && matching.next().is_none()
-        {
-            thread.replies.push(CommentReply {
+        let unique_match = |delivery: Option<MessageId>| {
+            let mut matching = threads.iter().enumerate().filter(|(_, thread)| {
+                delivery.is_none_or(|id| thread.delivered_in == id) && thread.named_by(&reply)
+            });
+            let (index, _) = matching.next()?;
+            matching.next().is_none().then_some(index)
+        };
+        // The scaffold only needs to distinguish the file comments in its own delivery.
+        let in_delivery = reply
+            .file
+            .as_ref()
+            .and(delivery)
+            .and_then(|id| unique_match(Some(id)));
+        if let Some(index) = in_delivery.or_else(|| unique_match(None)) {
+            threads[index].replies.push(CommentReply {
                 message,
                 text: reply.text,
             });

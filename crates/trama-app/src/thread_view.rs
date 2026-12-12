@@ -98,6 +98,7 @@ use drawings::{DiagramKeyContext, Drawings, ShownDrawing, drawing_keys, render_d
 pub use edit_prompt::{EDIT_WARNING, EDIT_WARNING_TITLE};
 use edit_prompt::{Editing, after};
 pub use effort_menu::{DEFAULT_EFFORT, THINKING_EFFORT, effort_label};
+pub(crate) use file_comments::FileCommentLayout;
 pub use file_comments::{FileCommentCard, file_comment_cards};
 pub use file_markdown::{LiveMarkdown, prose_style};
 use fork_introduction::remember_fork_introduction;

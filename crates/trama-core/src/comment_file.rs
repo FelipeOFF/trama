@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 /// How many bytes of the selected lines the agent reads, as the reference's window.
 pub const CONTEXT_WINDOW: usize = 4096;
+const LINE_BUDGET: usize = CONTEXT_WINDOW / 2 - 64;
 
 /// A position in a file: its line, counted from one, and its column, in UTF-8 bytes counted from
 /// one, as the reference captures the ends of a selection.
@@ -39,6 +40,9 @@ pub struct ExcerptLine {
     /// Whether the selection is on the line.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub selected: bool,
+    /// The selection within the redacted line when its byte positions changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_selection: Option<Range<usize>>,
 }
 
 /// The excerpt of a file or of the review diff that a comment is about.
@@ -74,12 +78,14 @@ impl FileExcerpt {
         let lines = text
             .split('\n')
             .zip(1..)
-            .filter(|(_, number)| (start.line..=last).contains(number))
+            .take_while(|(_, number)| *number <= last)
+            .filter(|(_, number)| *number >= start.line)
             .map(|(line, number)| ExcerptLine {
                 number,
                 prefix: None,
                 text: line.strip_suffix('\r').unwrap_or(line).to_owned(),
                 selected: true,
+                model_selection: None,
             })
             .collect();
         let excerpt = Self {
@@ -125,36 +131,73 @@ impl FileExcerpt {
     fn model_line(&self, line: &ExcerptLine) -> String {
         let prefix = line.prefix.unwrap_or(' ');
         let mut shown = format!("{prefix}{:>5} ", line.number);
-        if !line.selected {
-            shown.push_str(&escape(&line.text));
+        let Some(quoted) = self.selection_on(line) else {
+            shown.push_str(&shortened(&line.text, LINE_BUDGET, "omitted-context"));
             return shown;
-        }
-        let len = line.text.len();
-        let quoted = if self.diff.is_some() {
-            0..len
-        } else {
-            let from = if line.number == self.start.line {
-                column(self.start).min(len)
-            } else {
-                0
-            };
-            let to = if line.number == self.end.line {
-                column(self.end).min(len)
-            } else {
-                len
-            };
-            from..to.max(from)
         };
-        let piece = |range: Range<usize>| escape(line.text.get(range).unwrap_or_default());
-        let _ = write!(
-            shown,
-            "{}<quote>{}</quote>{}",
-            piece(0..quoted.start),
-            piece(quoted.clone()),
-            piece(quoted.end..len),
-        );
+        let piece = |range: Range<usize>| line.text.get(range).unwrap_or_default();
+        let before = piece(0..quoted.start);
+        let after = piece(quoted.end..line.text.len());
+        let selected = piece(quoted);
+        let [before, selected, after] = if line.text.len() <= LINE_BUDGET / 5 {
+            [before, selected, after].map(escape)
+        } else {
+            let escaped = [before, selected, after].map(escape);
+            if escaped.iter().map(String::len).sum::<usize>() <= LINE_BUDGET {
+                escaped
+            } else {
+                let budget = LINE_BUDGET / 3;
+                [
+                    shortened(before, budget, "omitted-context"),
+                    shortened(selected, budget, "omitted"),
+                    shortened(after, budget, "omitted-context"),
+                ]
+            }
+        };
+        let _ = write!(shown, "{before}<quote>{selected}</quote>{after}");
         shown
     }
+
+    pub(crate) fn selection_on(&self, line: &ExcerptLine) -> Option<Range<usize>> {
+        if !line.selected {
+            return None;
+        }
+        if let Some(selected) = &line.model_selection {
+            return Some(selected.clone());
+        }
+        let len = line.text.len();
+        if self.diff.is_some() {
+            return Some(0..len);
+        }
+        let from = if line.number == self.start.line {
+            column(self.start).min(len)
+        } else {
+            0
+        };
+        let to = if line.number == self.end.line {
+            column(self.end).min(len)
+        } else {
+            len
+        };
+        Some(from..to.max(from))
+    }
+}
+
+fn shortened(text: &str, budget: usize, tag: &str) -> String {
+    let escaped = escape(text);
+    if escaped.len() <= budget {
+        return escaped;
+    }
+    // Escaping a byte can produce up to five bytes. Leave room for the marker as well.
+    let edge = (budget - 64) / 10;
+    let head = text.floor_char_boundary(edge);
+    let tail = text.ceil_char_boundary(text.len() - edge);
+    format!(
+        "{}<{tag} bytes=\"{}\"/>{}",
+        escape(&text[..head]),
+        tail - head,
+        escape(&text[tail..]),
+    )
 }
 
 /// The paragraph around the byte at `offset`: its lines between blank lines.

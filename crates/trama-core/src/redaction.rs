@@ -29,6 +29,7 @@ pub use stream::{ByteStream, Stream};
 
 use crate::external::ExternalBlock;
 use crate::{Attachment, ChangedSetting, ContentBlock, HookNotice, Reasoning, SettingsChange};
+use crate::{CommentGroup, FileExcerpt};
 
 /// O menor valor com nome, em caracteres, que a redação troca.
 pub const MIN_LENGTH: usize = 8;
@@ -418,6 +419,11 @@ impl Redactions {
             .collect()
     }
 
+    /// A mesma redação para os comentários em rascunho e os que já vão ao agente.
+    pub fn comment_groups(&self, groups: &mut [CommentGroup]) {
+        self.snapshot().comment_groups(groups);
+    }
+
     fn read(&self) -> std::sync::RwLockReadGuard<'_, State> {
         self.state.read().unwrap_or_else(PoisonError::into_inner)
     }
@@ -629,6 +635,19 @@ fn write<'t>(text: &'t str, found: &[Found<'_>]) -> (Cow<'t, str>, Vec<Span>) {
     (Cow::Owned(redacted), spans)
 }
 
+fn redacted_offset(offset: usize, spans: &[Span], is_end: bool) -> usize {
+    let Some(span) = spans.iter().rfind(|span| span.original.start <= offset) else {
+        return offset;
+    };
+    if offset >= span.original.end {
+        span.redacted.end + (offset - span.original.end)
+    } else if is_end && offset > span.original.start {
+        span.redacted.end
+    } else {
+        span.redacted.start
+    }
+}
+
 /// Os valores do conjunto num instante, cada um com o nome do segredo, e as regras.
 struct Snapshot {
     values: Vec<(String, String)>,
@@ -675,6 +694,77 @@ impl Snapshot {
         }
     }
 
+    fn comment_groups(&self, groups: &mut [CommentGroup]) {
+        for group in groups {
+            group.before = self.owned(std::mem::take(&mut group.before));
+            group.after = self.owned(std::mem::take(&mut group.after));
+            for comment in &mut group.comments {
+                comment.text = self.owned(std::mem::take(&mut comment.text));
+            }
+            let quote = group
+                .file
+                .as_mut()
+                .and_then(|excerpt| self.redact_excerpt(excerpt));
+            if let Some(mut quote) = quote {
+                if group.quote.ends_with('\n') {
+                    quote.push('\n');
+                }
+                group.quote = quote;
+            } else {
+                group.quote = self.owned(std::mem::take(&mut group.quote));
+            }
+        }
+    }
+
+    fn redact_excerpt(&self, excerpt: &mut FileExcerpt) -> Option<String> {
+        let raw = excerpt
+            .lines
+            .iter()
+            .map(|line| line.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let found = selected(self.found(&raw));
+        if found.is_empty() {
+            return None;
+        }
+        let ranges: Vec<_> = excerpt
+            .lines
+            .iter()
+            .map(|line| excerpt.selection_on(line))
+            .collect();
+        let mut offset = 0;
+        let mut quote = Vec::new();
+        for (line, range) in excerpt.lines.iter_mut().zip(ranges) {
+            let end = offset + line.text.len();
+            let first = found.partition_point(|&(_, end, _)| end <= offset);
+            let overlaps: Vec<_> = found[first..]
+                .iter()
+                .take_while(|&&(start, _, _)| start < end)
+                .map(|&(start, finish, marker)| {
+                    (
+                        start.saturating_sub(offset),
+                        finish.min(end) - offset,
+                        marker,
+                    )
+                })
+                .filter(|&(start, end, _)| start < end)
+                .collect();
+            let (text, spans) = write(&line.text, &overlaps);
+            if let Some(range) = range {
+                let start = redacted_offset(range.start, &spans, false);
+                let end = redacted_offset(range.end, &spans, !range.is_empty());
+                let selection = start..end;
+                quote.push(text.get(selection.clone()).unwrap_or_default().to_owned());
+                line.model_selection = Some(selection);
+            }
+            if let Cow::Owned(text) = text {
+                line.text = text;
+            }
+            offset = end + 1;
+        }
+        Some(quote.join("\n"))
+    }
+
     fn block(&self, block: ContentBlock) -> ContentBlock {
         match block {
             ContentBlock::Text { text } => ContentBlock::Text {
@@ -708,18 +798,7 @@ impl Snapshot {
                 id: attachment.id,
             }),
             ContentBlock::Comments(mut comments) => {
-                for group in &mut comments.groups {
-                    group.before = self.owned(std::mem::take(&mut group.before));
-                    group.quote = self.owned(std::mem::take(&mut group.quote));
-                    group.after = self.owned(std::mem::take(&mut group.after));
-                    for comment in &mut group.comments {
-                        comment.text = self.owned(std::mem::take(&mut comment.text));
-                    }
-                    // The lines of a file the comment is about (#208).
-                    for line in group.file.iter_mut().flat_map(|file| &mut file.lines) {
-                        line.text = self.owned(std::mem::take(&mut line.text));
-                    }
-                }
+                self.comment_groups(&mut comments.groups);
                 ContentBlock::Comments(comments)
             }
             // O evento de cache só tem nomes de tools e de seções, hashes e contagens.

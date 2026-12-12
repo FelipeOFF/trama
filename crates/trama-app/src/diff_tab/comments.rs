@@ -14,7 +14,7 @@ use ui::prelude::*;
 use super::{DiffFile, DiffRow, DiffTab, GUTTER_WIDTH, ROW_HEIGHT};
 use crate::diff_rows::{Line, LineKind};
 use crate::thread_view::{
-    FileCommentCard, ThreadView, card_width, file_comment_cards, render_card,
+    FileCommentCard, FileCommentLayout, ThreadView, card_width, file_comment_cards, render_card,
 };
 
 /// The key context while the focus is in a comment's card, as the reference's.
@@ -29,7 +29,7 @@ const CONTEXT_LINES: usize = 3;
 pub(super) struct DiffComments {
     view: Option<WeakEntity<ThreadView>>,
     pub(super) cards: Vec<FileCommentCard>,
-    laid_out: Vec<(String, u32, u32, bool)>,
+    laid_out: Vec<FileCommentLayout>,
     /// The row the selection started on, when the person selects lines.
     pub(super) anchor: Option<usize>,
     /// The rows' width the cards were laid out for.
@@ -164,7 +164,9 @@ impl DiffTab {
     /// The lines of the selection, in the cursor's file: the file's index and the lines' places.
     fn selected_lines(&self) -> Option<(usize, Vec<usize>)> {
         let file = self.rows.get(self.cursor).and_then(DiffRow::file)?;
-        let lines: Vec<usize> = self.rows[self.selected_rows()]
+        let lines: Vec<usize> = self
+            .rows
+            .get(self.selected_rows())?
             .iter()
             .filter_map(|row| match row {
                 DiffRow::Line { file: of, line } if *of == file => Some(*line),
@@ -299,7 +301,8 @@ fn excerpt(file: &DiffFile, selected: &[usize], base: String) -> (FileExcerpt, S
                 number,
                 prefix,
                 text: text(at),
-                selected: selected.contains(&at),
+                selected: selected.binary_search(&at).is_ok(),
+                model_selection: None,
             }
         })
         .collect();

@@ -360,12 +360,14 @@ fn a_reply_still_streaming_joins_its_chain_as_far_as_it_came() {
         &threads,
         live,
         &["Ok.\n<comment-reply>\n<quote>beta</quote>\nBeta it\n</comm"],
+        None,
     );
-    let selector_only = with_live_replies(&threads, live, &["<comment-reply>\n<quote>be"]);
+    let selector_only = with_live_replies(&threads, live, &["<comment-reply>\n<quote>be"], None);
     let closed = with_live_replies(
         &threads,
         live,
         &["<comment-reply>\n<quote>beta</quote>\nBeta it is.\n</comment-reply>"],
+        None,
     );
 
     assert_eq!(
@@ -401,6 +403,7 @@ fn an_identical_reply_to_another_comment_appears_while_streaming() {
         &threads,
         MessageId::new(),
         &["<comment-reply>\n<comment from=\"Felipe\">About gamma?</comment>\nYes."],
+        None,
     );
 
     assert_eq!(shown[0].replies.len(), 1);
@@ -444,18 +447,21 @@ fn file_group(path: &str, quote: &str, text: &str) -> CommentGroup {
                     prefix: None,
                     text: "fn main() {".to_owned(),
                     selected: false,
+                    model_selection: None,
                 },
                 ExcerptLine {
                     number: 2,
                     prefix: None,
                     text: format!("    {quote}"),
                     selected: true,
+                    model_selection: None,
                 },
                 ExcerptLine {
                     number: 3,
                     prefix: None,
                     text: "}".to_owned(),
                     selected: false,
+                    model_selection: None,
                 },
             ],
         }),
@@ -545,4 +551,38 @@ fn a_reply_file_selector_names_the_file_exactly() {
 
     assert_eq!(threads[0].replies.len(), 1);
     assert_eq!(threads[0].replies[0].text, "Yes.");
+}
+
+#[test]
+fn the_file_only_reply_scaffold_answers_the_comment_delivered_in_this_turn() {
+    let deliver = |quote, comment| {
+        message(
+            Role::User,
+            vec![ContentBlock::Comments(Comments {
+                groups: vec![file_group("src/main.rs", quote, comment)],
+            })],
+        )
+    };
+    let earlier = deliver("run()", "First question");
+    let current = deliver("stop()", "Second question");
+    let live = with_live_replies(
+        &comment_threads([&earlier, &current]),
+        MessageId::new(),
+        &["<comment-reply>\n<file>src/main.rs</file>\nSecond answer."],
+        Some(current.id),
+    );
+    assert!(live[0].replies.is_empty());
+    assert_eq!(live[1].replies[0].text, "Second answer.");
+    let agent = message(
+        Role::Assistant,
+        vec![text(
+            "<comment-reply>\n<file>src/main.rs</file>\nSecond answer.\n</comment-reply>",
+        )],
+    );
+
+    let threads = comment_threads(&[earlier, current, agent]);
+
+    assert!(threads[0].replies.is_empty());
+    assert_eq!(threads[1].replies.len(), 1);
+    assert_eq!(threads[1].replies[0].text, "Second answer.");
 }

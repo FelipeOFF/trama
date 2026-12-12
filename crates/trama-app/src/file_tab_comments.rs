@@ -3,24 +3,29 @@
 //! ("Comment Mode Off"), and "Comment Mode On", where typing adds a comment on the selection. A
 //! click on the button, as ⌘⌥C, shows the hidden comments in the comment mode, or else enters the
 //! mode or leaves it, as the reference's `toggle_editor_comment_mode`; ⌘⌥V shows or hides the
-//! tab's comments; a right click opens the options, "Comment Mode" and "Show Comments" / "Hide
-//! Comments". ⌥⌘M comments on the selection, or on the paragraph of the caret without one.
+//! tab's comments; a right click offers "Show Comments" or "Hide Comments". ⌥⌘M comments on the
+//! selection, or infers a target from the syntax at the caret.
 //!
-//! As the reference, whether the comments show is the tab's, and the comment mode is the
-//! window's, kept in the instance's settings (`file_pane.comment_mode`).
+//! Whether the comments show is local to the tab. The workspace keeps the mode in
+//! `file_pane.comment_mode` (L201).
 //!
 //! A comment joins the thread's stack of comments not sent (#196); its card, and the card of a
 //! delivered comment with the agent's replies, show under the line where its excerpt ends.
 
+use std::collections::HashMap;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use editor::{Editor, MultiBufferOffset, display_map::CustomBlockId};
+use editor::{
+    Anchor, Bias, Editor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _,
+    display_map::CustomBlockId,
+};
 use gpui::{
     DismissEvent, Entity, Focusable as _, Global, KeystrokeEvent, Subscription, WeakEntity,
 };
 use language::Point;
 use serde_json::Value;
-use trama_core::FileExcerpt;
+use trama_core::{CommentId, FileExcerpt, TextPoint};
 use trama_runtime::{Settings, SettingsScope, edit_settings_file};
 use ui::{ButtonLike, ContextMenu, Tooltip, prelude::*};
 
@@ -28,8 +33,8 @@ use super::{Content, FileTab};
 use crate::assets::{COMMENT_FILLED_ICON, COMMENT_HIDDEN_ICON, COMMENT_OUTLINED_ICON};
 use crate::style::{self, color};
 use crate::thread_view::{
-    FileCommentCard, ThreadView, card_width, commented_style, file_comment_block,
-    file_comment_cards,
+    FileCommentCard, FileCommentLayout, ThreadView, card_width, commented_style,
+    file_comment_block, file_comment_cards,
 };
 use crate::{ToggleCommentMode, ToggleCommentVisibility};
 
@@ -42,7 +47,6 @@ pub const COMMENTS_HIDDEN_TOOLTIP: &str =
 pub const COMMENT_MODE_OFF_TOOLTIP: &str = "Typing edits the file; right-click for options";
 pub const COMMENT_MODE_ON_TOOLTIP: &str = "Typing adds comments; right-click for options";
 /// The right click's options.
-pub const COMMENT_MODE: &str = "Comment Mode";
 pub const SHOW_COMMENTS: &str = "Show Comments";
 pub const HIDE_COMMENTS: &str = "Hide Comments";
 
@@ -52,58 +56,60 @@ const COMMENTED: editor::HighlightKey = editor::HighlightKey::ConsoleAnsiHighlig
 /// The setting that keeps the comment mode.
 const COMMENT_MODE_KEY: &str = "file_pane.comment_mode";
 
-/// The window's comment mode, as the reference's `editor6::CommentMode`, and the settings file
-/// that keeps it.
-struct FileCommentMode {
-    on: bool,
-    file: PathBuf,
+#[derive(Default)]
+struct FileCommentModes {
+    workspaces: HashMap<PathBuf, bool>,
+    without_workspace: bool,
 }
 
-impl Global for FileCommentMode {}
+impl Global for FileCommentModes {}
 
-/// Reads the comment mode from the instance's settings file, once.
-pub fn load_comment_mode(file: &Path, cx: &mut App) {
-    if cx.has_global::<FileCommentMode>() {
-        return;
-    }
-    let on = Settings::load([(SettingsScope::Instance, file)])
-        .and_then(|settings| settings.get::<bool>(COMMENT_MODE_KEY))
-        .unwrap_or_else(|error| {
-            tracing::warn!(%error, "the comment mode setting could not be read; it stays off");
-            None
-        })
-        .unwrap_or(false);
-    cx.set_global(FileCommentMode {
-        on,
-        file: file.to_path_buf(),
-    });
-}
-
-fn comment_mode_on(cx: &App) -> bool {
-    cx.try_global::<FileCommentMode>()
-        .is_some_and(|mode| mode.on)
-}
-
-/// Turns the comment mode on or off in every tab, and keeps it in the settings.
-fn set_comment_mode_on(on: bool, cx: &mut App) {
-    let Some(mode) = cx.try_global::<FileCommentMode>() else {
-        cx.set_global(FileCommentMode {
-            on,
-            file: PathBuf::new(),
-        });
+/// Reads the comment mode the first time a file opens in this workspace.
+pub(super) fn load_comment_mode(workspace: Option<&Path>, cx: &mut App) {
+    let Some(workspace) = workspace else {
         return;
     };
-    if mode.on == on {
+    if cx
+        .try_global::<FileCommentModes>()
+        .is_some_and(|modes| modes.workspaces.contains_key(workspace))
+    {
         return;
     }
-    let file = mode.file.clone();
-    cx.set_global(FileCommentMode {
-        on,
-        file: file.clone(),
-    });
-    if file.as_os_str().is_empty() {
+    let on = Settings::load([(
+        SettingsScope::Workspace,
+        workspace.join(".trama/settings.json"),
+    )])
+    .and_then(|settings| settings.get::<bool>(COMMENT_MODE_KEY))
+    .unwrap_or_else(|error| {
+        tracing::warn!(%error, "the comment mode setting could not be read; it stays off");
+        None
+    })
+    .unwrap_or(false);
+    cx.default_global::<FileCommentModes>()
+        .workspaces
+        .insert(workspace.to_path_buf(), on);
+}
+
+fn comment_mode_on(workspace: Option<&Path>, cx: &App) -> bool {
+    cx.try_global::<FileCommentModes>()
+        .is_some_and(|modes| match workspace {
+            Some(workspace) => modes.workspaces.get(workspace).copied().unwrap_or_default(),
+            None => modes.without_workspace,
+        })
+}
+
+fn set_comment_mode_on(workspace: Option<&Path>, on: bool, cx: &mut App) {
+    let Some(workspace) = workspace else {
+        cx.default_global::<FileCommentModes>().without_workspace = on;
+        return;
+    };
+    if comment_mode_on(Some(workspace), cx) == on {
         return;
     }
+    cx.default_global::<FileCommentModes>()
+        .workspaces
+        .insert(workspace.to_path_buf(), on);
+    let file = workspace.join(".trama/settings.json");
     let written = edit_settings_file(&file, |root| {
         let pane = root
             .entry("file_pane")
@@ -170,21 +176,62 @@ pub(super) struct Comments {
     hidden: bool,
     view: Option<WeakEntity<ThreadView>>,
     blocks: Vec<CustomBlockId>,
-    laid_out: Vec<(String, u32, u32, bool)>,
+    laid_out: Vec<FileCommentLayout>,
+    anchors: HashMap<CommentId, CommentAnchors>,
     options: Option<(Entity<ContextMenu>, gpui::Point<Pixels>, Subscription)>,
     /// The tab's width in the last frame, which the cards fit.
     width: std::rc::Rc<std::cell::Cell<Pixels>>,
 }
 
+#[derive(Clone)]
+struct CommentAnchors {
+    block: Anchor,
+    selection: Option<Range<Anchor>>,
+}
+
+impl CommentAnchors {
+    fn capture(
+        excerpt: &FileExcerpt,
+        buffer: &language::Buffer,
+        shown: &MultiBufferSnapshot,
+    ) -> Self {
+        let max_row = buffer.max_point().row;
+        let offset = |point: TextPoint| {
+            let row = point.line.saturating_sub(1).min(max_row);
+            let column = point.column.saturating_sub(1).min(buffer.line_len(row));
+            let point = buffer.clip_point(Point::new(row, column), Bias::Left);
+            MultiBufferOffset(buffer.point_to_offset(point))
+        };
+        let start = offset(excerpt.start);
+        let end = offset(excerpt.end);
+        let row = last_row(excerpt).min(max_row);
+        let line_end =
+            MultiBufferOffset(buffer.point_to_offset(Point::new(row, buffer.line_len(row))));
+        Self {
+            block: shown.anchor_before(line_end),
+            selection: (start < end).then(|| shown.anchor_after(start)..shown.anchor_before(end)),
+        }
+    }
+}
+
 impl FileTab {
-    /// The comment button's state: the tab's comments hidden, or shown in the window's mode.
-    pub fn comment_mode(&self, cx: &App) -> CommentMode {
-        CommentMode::of(!self.comments.hidden, comment_mode_on(cx))
+    fn comment_workspace(&self) -> Option<&Path> {
+        self.disk
+            .as_ref()
+            .and_then(|disk| disk.workspace.as_deref())
     }
 
-    /// Follows the window's comment mode.
+    /// The comment button's state: the tab's comments hidden, or shown in the workspace's mode.
+    pub fn comment_mode(&self, cx: &App) -> CommentMode {
+        CommentMode::of(
+            !self.comments.hidden,
+            comment_mode_on(self.comment_workspace(), cx),
+        )
+    }
+
+    /// Follows the workspace's comment mode.
     pub(super) fn observe_comment_mode(cx: &mut Context<Self>) -> Subscription {
-        cx.observe_global::<FileCommentMode>(|_, cx| cx.notify())
+        cx.observe_global::<FileCommentModes>(|_, cx| cx.notify())
     }
 
     /// The comments' options menu, while open.
@@ -214,12 +261,9 @@ impl FileTab {
     /// hidden comments show in the comment mode; shown ones keep showing as the mode turns on or
     /// off.
     pub fn toggle_comment_mode(&mut self, cx: &mut Context<Self>) {
-        if self.comments.hidden {
-            self.set_comments_hidden(false, cx);
-            set_comment_mode_on(true, cx);
-        } else {
-            set_comment_mode_on(!comment_mode_on(cx), cx);
-        }
+        let on = self.comment_mode(cx) != CommentMode::On;
+        self.set_comments_hidden(false, cx);
+        set_comment_mode_on(self.comment_workspace(), on, cx);
         cx.notify();
     }
 
@@ -263,6 +307,7 @@ impl FileTab {
     pub(super) fn reset_comment_blocks(&mut self, cx: &mut Context<Self>) {
         self.comments.blocks.clear();
         self.comments.laid_out.clear();
+        self.comments.anchors.clear();
         self.sync_comments(cx);
     }
 
@@ -284,48 +329,38 @@ impl FileTab {
         self.comments.laid_out = laid_out;
         let (editor, buffer) = (editor.clone(), buffer.clone());
         let old = std::mem::take(&mut self.comments.blocks);
-        let (offsets, targets) = {
-            let buffer = buffer.read(cx);
-            let max_row = buffer.max_point().row;
-            let offset = |point: trama_core::TextPoint| {
-                let row = point.line.saturating_sub(1).min(max_row);
-                let column = point.column.saturating_sub(1).min(buffer.line_len(row));
-                buffer.point_to_offset(Point::new(row, column))
-            };
-            let offsets: Vec<usize> = cards
-                .iter()
-                .map(|card| {
-                    let row = last_row(&card.excerpt).min(max_row);
-                    buffer.point_to_offset(Point::new(row, buffer.line_len(row)))
-                })
-                .collect();
-            let targets: Vec<std::ops::Range<usize>> = cards
-                .iter()
-                .map(|card| offset(card.excerpt.start)..offset(card.excerpt.end))
-                .collect();
-            (offsets, targets)
-        };
+        let snapshot = editor.read(cx).buffer().read(cx).snapshot(cx);
+        let buffer = buffer.read(cx);
+        let placed: Vec<_> = cards
+            .into_iter()
+            .map(|card| {
+                let capture = || CommentAnchors::capture(&card.excerpt, buffer, &snapshot);
+                let anchors = match card.id {
+                    Some(id) => self
+                        .comments
+                        .anchors
+                        .entry(id)
+                        .or_insert_with(capture)
+                        .clone(),
+                    None => capture(),
+                };
+                (card.card, anchors)
+            })
+            .collect();
         self.comments.blocks = editor.update(cx, |editor, cx| {
             editor.remove_blocks(old.into_iter().collect(), None, cx);
-            let snapshot = editor.buffer().read(cx).snapshot(cx);
-            let blocks: Vec<_> = cards
-                .into_iter()
-                .zip(offsets)
-                .map(|(card, offset)| {
-                    let anchor = snapshot.anchor_before(MultiBufferOffset(offset));
-                    file_comment_block(anchor, card.card, width, cx)
-                })
-                .collect();
             // The excerpts are underlined on the comments' tint, as in the transcript.
             editor.clear_highlights(COMMENTED, cx);
-            let anchors: Vec<_> = targets
+            let (blocks, anchors): (Vec<_>, Vec<_>) = placed
                 .into_iter()
-                .filter(|range| !range.is_empty())
-                .map(|range| {
-                    snapshot.anchor_after(MultiBufferOffset(range.start))
-                        ..snapshot.anchor_before(MultiBufferOffset(range.end))
+                .map(|(card, anchors)| {
+                    (
+                        file_comment_block(anchors.block, card, width, cx),
+                        anchors.selection,
+                    )
                 })
-                .collect();
+                .unzip();
+            let anchors: Vec<_> = anchors.into_iter().flatten().collect();
             if !anchors.is_empty() {
                 editor.highlight_text(COMMENTED, anchors, commented_style(), cx);
             }
@@ -359,7 +394,7 @@ impl FileTab {
     }
 
     /// ⌥⌘M, and typing in the comment mode: a comment on the selection, with `typed` written;
-    /// without a selection, on the caret's paragraph. The comments show.
+    /// without a selection, on the target inferred at the caret. The comments show.
     pub fn add_comment(&mut self, typed: &str, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(view), Some(root)) = (
             self.comments.view.as_ref().and_then(WeakEntity::upgrade),
@@ -373,10 +408,7 @@ impl FileTab {
         if self.is_recorded() {
             return;
         }
-        let (text, mut selected) = selection(&editor, cx);
-        if selected.is_empty() {
-            selected = trama_core::comment::paragraph_at(&text, selected.start);
-        }
+        let (text, selected) = selection(&editor, cx);
         let (excerpt, quote) = FileExcerpt::of_file(
             root.to_string_lossy(),
             self.file.path.to_string_lossy(),
@@ -461,28 +493,13 @@ impl FileTab {
         cx: &mut Context<Self>,
     ) {
         let tab = cx.entity().downgrade();
-        let mode = self.comment_mode(cx);
+        let hidden = self.comments.hidden;
         let menu = ContextMenu::build(window, cx, move |menu, _, _| {
-            let (comment_mode, visibility) = (tab.clone(), tab.clone());
-            menu.toggleable_entry(
-                COMMENT_MODE,
-                mode == CommentMode::On,
-                ui::IconPosition::Start,
-                Some(Box::new(ToggleCommentMode)),
-                move |_, cx| {
-                    comment_mode.update(cx, Self::toggle_comment_mode).ok();
-                },
-            )
-            .entry(
-                if mode == CommentMode::Hidden {
-                    SHOW_COMMENTS
-                } else {
-                    HIDE_COMMENTS
-                },
+            menu.entry(
+                if hidden { SHOW_COMMENTS } else { HIDE_COMMENTS },
                 Some(Box::new(ToggleCommentVisibility)),
                 move |window, cx| {
-                    visibility
-                        .update(cx, |tab, cx| tab.toggle_comment_visibility(window, cx))
+                    tab.update(cx, |tab, cx| tab.toggle_comment_visibility(window, cx))
                         .ok();
                 },
             )
@@ -522,11 +539,53 @@ const fn last_row(excerpt: &FileExcerpt) -> u32 {
 }
 
 /// The editor's text and its newest selection, in bytes.
-fn selection(editor: &Entity<Editor>, cx: &App) -> (String, std::ops::Range<usize>) {
-    use editor::ToOffset as _;
+fn selection(editor: &Entity<Editor>, cx: &App) -> (String, Range<usize>) {
     let editor = editor.read(cx);
     let snapshot = editor.buffer().read(cx).snapshot(cx);
     let selection = editor.selections.newest_anchor();
     let range = selection.start.to_offset(&snapshot).0..selection.end.to_offset(&snapshot).0;
-    (snapshot.text(), range)
+    let text = snapshot.text();
+    let range = if range.is_empty() {
+        inferred_target(&snapshot, &text, range.start)
+    } else {
+        range
+    };
+    (text, range)
+}
+
+fn inferred_target(snapshot: &MultiBufferSnapshot, text: &str, caret: usize) -> Range<usize> {
+    let paragraph = trama_core::comment::paragraph_at(text, caret);
+    let node = snapshot
+        .as_singleton()
+        .and_then(|buffer| buffer.syntax_ancestor(caret..caret));
+    let named = std::iter::successors(node, language::Node::parent).find(|node| {
+        let range = node.byte_range();
+        node.is_named()
+            && !node.is_error()
+            && !range.is_empty()
+            && paragraph.start <= range.start
+            && range.end <= paragraph.end
+            && range.start <= caret
+            && caret <= range.end
+    });
+    if let Some(node) = named {
+        let range = node.byte_range();
+        // Keep the parentheses of a bare call together with its identifier.
+        if let Some(parent) = node.parent()
+            && parent.start_byte() == range.start
+            && parent.end_byte() <= paragraph.end
+            && text.get(range.end..parent.end_byte()) == Some("()")
+        {
+            return parent.byte_range();
+        }
+        return range;
+    }
+    let start = text[..caret].rfind('\n').map_or(0, |index| index + 1);
+    let end = text[caret..]
+        .find('\n')
+        .map_or(text.len(), |index| caret + index);
+    let line = &text[start..end];
+    let trimmed = line.trim();
+    let start = start + line.len() - line.trim_start().len();
+    start..start + trimmed.len()
 }

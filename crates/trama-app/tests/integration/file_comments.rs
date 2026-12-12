@@ -10,13 +10,16 @@
 use std::fs;
 use std::path::Path;
 
-use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext};
+use gpui::{
+    Entity, EntityInputHandler as _, Modifiers, MouseButton, TestAppContext, VisualTestContext,
+};
 use trama_app::file_tab::{CommentMode, FileTab};
 use trama_app::{ThreadView, TramaWindow};
 use trama_core::ThreadId;
+use trama_runtime::{Settings, SettingsScope};
 
 use crate::comments::{chains, kept};
-use crate::common::{Env, answer, bounds, open_thread, running, shows, until};
+use crate::common::{Env, answer, asked, bounds, held, open_thread, running, shows, until};
 use crate::file_pane::{active, choose, click, modifier, open_in_tree, write};
 
 const MAIN: &str = "fn main() {\n    run();\n}\n";
@@ -34,11 +37,7 @@ fn open_main<'a>(
     cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(960.)));
     open_thread(&window, thread, cx);
     cx.dispatch_action(trama_app::ToggleProjectPanel);
-    until(cx, |cx| {
-        window.read_with(cx, |window, cx| {
-            window.project_panel().read(cx).rows().len() > 1
-        })
-    });
+    until(cx, |cx| shows(cx, "project-entry-main.rs".to_owned()));
     open_in_tree(&window, cx, "main.rs");
     (thread, window, cx)
 }
@@ -157,12 +156,23 @@ fn the_button_has_three_states_and_typing_in_the_comment_mode_comments(cx: &mut 
     click(cx, "toggle-comment-mode");
     until(cx, |cx| mode(&window, cx) == CommentMode::On);
 
-    // The mode is the window's, kept in the settings: another tab opens in it.
-    let settings: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(env.settings_file()).unwrap()).unwrap();
+    // The workspace remembers the mode and another tab opens in it.
     assert_eq!(
-        settings["file_pane"]["comment_mode"],
-        serde_json::json!(true)
+        Settings::load([(
+            SettingsScope::Workspace,
+            env.project().join(".trama/settings.json"),
+        )])
+        .unwrap()
+        .get::<bool>("file_pane.comment_mode")
+        .unwrap(),
+        Some(true)
+    );
+    assert_eq!(
+        Settings::load([(SettingsScope::Instance, env.settings_file())])
+            .unwrap()
+            .get::<bool>("file_pane.comment_mode")
+            .unwrap(),
+        None
     );
     open_in_tree(&window, cx, "other.rs");
     assert_eq!(mode(&window, cx), CommentMode::On);
@@ -184,10 +194,49 @@ fn the_right_click_opens_the_comment_options(cx: &mut TestAppContext) {
 
     let options = right_click(cx);
     choose(&options, 0, cx);
-    until(cx, |cx| mode(&window, cx) == CommentMode::On);
-    let options = right_click(cx);
-    choose(&options, 1, cx);
     until(cx, |cx| mode(&window, cx) == CommentMode::Hidden);
+    let options = right_click(cx);
+    choose(&options, 0, cx);
+    until(cx, |cx| mode(&window, cx) == CommentMode::Shown);
+}
+
+#[gpui::test]
+fn each_workspace_keeps_its_own_comment_mode(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let other = env.dir.path().join("other-project");
+    write(&other, "second.rs", "fn second() {}\n");
+    env.server.reply(answer("Done."));
+    let started = env.start_in(other.clone(), "Look at the second project");
+    let second = started.thread();
+    env.finish(started);
+    write(
+        &env.project(),
+        ".trama/settings.json",
+        r#"{"file_pane":{"comment_mode":true}}"#,
+    );
+    let (first, window, cx) = open_main(&env, cx);
+    assert_eq!(mode(&window, cx), CommentMode::On);
+    until(cx, |cx| shows(cx, format!("thread-{second}")));
+    open_thread(&window, second, cx);
+    until(cx, |cx| shows(cx, "project-entry-second.rs".to_owned()));
+    open_in_tree(&window, cx, "second.rs");
+    assert_eq!(mode(&window, cx), CommentMode::Shown);
+    select(&window, "second", cx);
+    cx.simulate_keystrokes(&modifier("alt-c"));
+    until(cx, |cx| mode(&window, cx) == CommentMode::On);
+    assert_eq!(
+        Settings::load([(SettingsScope::Workspace, other.join(".trama/settings.json"))])
+            .unwrap()
+            .get::<bool>("file_pane.comment_mode")
+            .unwrap(),
+        Some(true)
+    );
+    cx.simulate_keystrokes(&modifier("alt-c"));
+    until(cx, |cx| mode(&window, cx) == CommentMode::Shown);
+    until(cx, |cx| shows(cx, format!("thread-{first}")));
+    open_thread(&window, first, cx);
+    until(cx, |cx| active(&window, cx).is_some());
+    assert_eq!(mode(&window, cx), CommentMode::On);
 }
 
 #[gpui::test]
@@ -214,6 +263,45 @@ fn the_comment_on_a_file_comes_back_after_a_restart(cx: &mut TestAppContext) {
     until(cx, |cx| active(&window, cx).is_some());
     let key = first_key(&view, cx);
     until(cx, |cx| shows(cx, format!("comment-card-{key}")));
+}
+
+#[gpui::test]
+fn an_edited_file_keeps_the_card_with_its_text_after_hiding_and_showing_comments(
+    cx: &mut TestAppContext,
+) {
+    let env = Env::new();
+    let (_, window, cx) = open_main(&env, cx);
+    let view = view(&window, cx);
+    select(&window, "run()", cx);
+    cx.simulate_keystrokes(&modifier("alt-m"));
+    cx.simulate_input("Why here?");
+    until(cx, |cx| {
+        stacked(&view, cx) == owned(&[("run()", "Why here?")])
+    });
+    let selector = format!("comment-card-{}", first_key(&view, cx));
+    until(cx, |cx| shows(cx, selector.clone()));
+    select(&window, "run()", cx);
+    cx.simulate_keystrokes(&modifier("alt-v"));
+    until(cx, |cx| !shows(cx, selector.clone()));
+
+    let edited = format!("// first line\n{MAIN}");
+    write(&env.project(), "main.rs", &edited);
+    let tab = tab(&window, cx);
+    until(cx, |cx| {
+        tab.read_with(cx, |tab, cx| tab.text(cx).as_deref() == Some(&edited))
+    });
+    cx.simulate_keystrokes(&modifier("alt-v"));
+    until(cx, |cx| shows(cx, selector.clone()));
+
+    let editor = tab.read_with(cx, |tab, _| tab.editor().unwrap().clone());
+    let start = edited.find("run()").unwrap();
+    let target = editor.update_in(cx, |editor, window, cx| {
+        let viewport = *editor.last_bounds().unwrap();
+        editor
+            .bounds_for_range(start..start + 1, viewport, window, cx)
+            .unwrap()
+    });
+    assert!(bounds(cx, selector).origin.y >= target.bottom());
 }
 
 #[gpui::test]
@@ -252,17 +340,69 @@ fn the_agents_reply_joins_the_chain_of_the_comment_in_the_file(cx: &mut TestAppC
     until(cx, |cx| shows(cx, format!("comment-entry-{id}-1")));
     assert!(stacked(&view, cx).is_empty());
 
-    // In the transcript, the message's comments show the file and the chain with the reply.
-    // The key names the message once the turn is recorded, not while it runs.
+    // The summary becomes stable once the view uses the recorded message's ID.
+    let key = format!("comments-{}", chain.delivered_in);
+    let row = format!("comments-{key}");
     until(cx, |cx| {
-        !running(&view, cx) && crate::comments::comments_key(&view, cx).is_some()
+        !running(&view, cx)
+            && crate::comments::comments_key(&view, cx).as_deref() == Some(key.as_str())
+            && shows(cx, row.clone())
     });
-    let key = crate::comments::comments_key(&view, cx).unwrap();
-    // The chevron's action, without a click that could land before the summary is laid out.
-    view.update_in(cx, |view, window, cx| view.toggle_fold(&key, window, cx));
+    click(cx, &row);
     until(cx, |cx| {
         shows(cx, "comments-file-0".to_owned()) && shows(cx, "comments-entry-0-1".to_owned())
     });
+}
+
+#[gpui::test]
+fn a_file_comment_during_a_turn_arrives_once_in_the_queued_message(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let (thread, window, cx) = open_main(&env, cx);
+    let view = view(&window, cx);
+    let (waiting, release) = held("First finished.");
+    env.server.reply(waiting);
+    view.update_in(cx, |view, window, cx| {
+        view.set_draft("Keep running", window, cx);
+        view.send(window, cx);
+    });
+    until(cx, |_| asked(&env, "Keep running"));
+    select(&window, "run()", cx);
+    cx.simulate_keystrokes(&modifier("alt-m"));
+    cx.simulate_input("Why run now?");
+    until(cx, |cx| {
+        stacked(&view, cx) == owned(&[("run()", "Why run now?")])
+    });
+    env.server.reply(answer(
+        "<comment-reply>\n<file>main.rs</file>\nTo start the loop.\n</comment-reply>",
+    ));
+    view.update_in(cx, |view, window, cx| {
+        view.set_draft("Review this call", window, cx);
+        view.send(window, cx);
+    });
+    until(cx, |cx| {
+        view.read_with(cx, |view, cx| {
+            view.store().read(cx).queue() == ["Review this call\n1 comment"]
+        })
+    });
+    assert!(!asked(&env, "Review this call"));
+    release.notify_one();
+
+    until(cx, |_| {
+        chains(&env, thread)
+            .iter()
+            .any(|chain| chain.replies.len() == 1)
+    });
+    assert!(kept(&env, thread).is_empty());
+    let deliveries = env
+        .server
+        .requests()
+        .iter()
+        .filter(|request| {
+            let body = request.json().to_string();
+            body.contains("Review this call") && body.contains("Why run now?")
+        })
+        .count();
+    assert_eq!(deliveries, 1);
 }
 
 #[gpui::test]
@@ -306,22 +446,40 @@ fn option_command_m_on_lines_of_the_diff_opens_a_comment_with_their_prefixes(
         })
     });
 
-    // ⌘⌥V, as "Hide Comments", takes the cards out of the diff and puts them back.
-    cx.simulate_keystrokes(&modifier("alt-v"));
+    // The display menu and ⌘⌥V control the same visibility.
+    let menu = cx.update(|window, cx| {
+        trama_app::diff_tab::display_options_menu(tab.downgrade(), window, cx)
+    });
+    choose(&menu, 2, cx);
     until(cx, |cx| !shows(cx, format!("diff-comment-{key}")));
     assert!(!tab.read_with(cx, |tab, _| tab.comments_shown()));
+    let focus = tab.read_with(cx, gpui::Focusable::focus_handle);
+    cx.update(|window, cx| window.focus(&focus, cx));
     cx.simulate_keystrokes(&modifier("alt-v"));
     until(cx, |cx| shows(cx, format!("diff-comment-{key}")));
 }
 
 #[gpui::test]
-fn without_a_selection_the_comment_is_on_the_carets_paragraph(cx: &mut TestAppContext) {
+fn without_a_selection_the_comment_uses_the_syntax_at_the_caret(cx: &mut TestAppContext) {
     let env = Env::new();
     let (_, window, cx) = open_main(&env, cx);
     let view = view(&window, cx);
     let tab = tab(&window, cx);
+    until(cx, |cx| {
+        tab.read_with(cx, |tab, cx| {
+            let editor = tab.editor().unwrap().read(cx);
+            let buffer = editor.buffer().read(cx).snapshot(cx);
+            buffer
+                .as_singleton()
+                .and_then(|buffer| {
+                    let at = MAIN.find("run").unwrap() + 1;
+                    buffer.syntax_ancestor(at..at)
+                })
+                .is_some()
+        })
+    });
     tab.update_in(cx, |tab, window, cx| {
-        let at = tab.text(cx).unwrap().find("run").unwrap();
+        let at = tab.text(cx).unwrap().find("run").unwrap() + 1;
         tab.select_text(at..at, window, cx);
         let editor = tab.editor().unwrap().clone();
         window.focus(&gpui::Focusable::focus_handle(&editor, cx), cx);
@@ -330,9 +488,7 @@ fn without_a_selection_the_comment_is_on_the_carets_paragraph(cx: &mut TestAppCo
     cx.simulate_keystrokes(&modifier("alt-m"));
     cx.simulate_input("Why?");
 
-    until(cx, |cx| {
-        stacked(&view, cx) == owned(&[("fn main() {\n    run();\n}", "Why?")])
-    });
+    until(cx, |cx| stacked(&view, cx) == owned(&[("run()", "Why?")]));
 }
 
 #[gpui::test]

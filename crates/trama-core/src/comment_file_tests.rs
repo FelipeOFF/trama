@@ -64,12 +64,14 @@ fn a_diff_excerpt_has_its_prefixes_and_no_captured_columns() {
                 prefix: Some('-'),
                 text: "    kept(); <".to_owned(),
                 selected: true,
+                model_selection: None,
             },
             ExcerptLine {
                 number: 12,
                 prefix: Some('+'),
                 text: "    changed();".to_owned(),
                 selected: true,
+                model_selection: None,
             },
         ],
     };
@@ -100,6 +102,19 @@ fn a_selection_longer_than_the_window_leaves_its_middle_out() {
         "{context}"
     );
     assert!(context.contains("<omitted bytes=\""), "{context}");
+}
+
+#[test]
+fn a_short_selection_in_a_large_line_stays_in_the_model_context() {
+    let text = format!("{} verify() {}", "é".repeat(3000), "x".repeat(6000));
+    let at = text.find("verify()").unwrap();
+    let (excerpt, _) = FileExcerpt::of_file("/work", "large.txt", &text, at..at + 8);
+
+    let sent = excerpt.model_context();
+
+    assert!(sent.contains("<quote>verify()</quote>"), "{sent}");
+    assert!(sent.contains("<omitted-context bytes=\""), "{sent}");
+    assert!(sent.len() < CONTEXT_WINDOW, "{}", sent.len());
 }
 
 #[test]

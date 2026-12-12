@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use gpui::Entity;
-use trama_core::{CommentGroup, CommentId, FileExcerpt, MessageId};
+use trama_core::{CommentEntry, CommentGroup, CommentId, FileExcerpt, MessageId};
 use ui::prelude::*;
 
 use super::ThreadView;
@@ -16,22 +16,35 @@ use crate::file_tab::FileRef;
 /// The card of a comment on a file or the diff, with its excerpt.
 #[derive(Debug, Clone)]
 pub struct FileCommentCard {
+    pub id: Option<CommentId>,
     pub excerpt: FileExcerpt,
     pub card: CommentCard,
     /// Whether the comment is being written, not delivered.
     pub pending: bool,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct FileCommentLayout {
+    id: String,
+    row: u32,
+    rows: u32,
+    width: Pixels,
+    hidden: bool,
+    chain: Vec<CommentEntry>,
+}
+
 impl FileCommentCard {
     /// What tells one layout of the cards from another: the card, its place and its size when
     /// it is `width` wide.
-    pub fn signature(&self, width: Pixels, cx: &App) -> (String, u32, u32, bool) {
-        (
-            self.card.id().to_owned(),
-            self.excerpt.end.line,
-            self.card.rows_within(width, cx),
-            self.card.hidden,
-        )
+    pub fn signature(&self, width: Pixels, cx: &App) -> FileCommentLayout {
+        FileCommentLayout {
+            id: self.card.id().to_owned(),
+            row: self.excerpt.end.line,
+            rows: self.card.rows_within(width, cx),
+            width,
+            hidden: self.card.hidden,
+            chain: self.card.chain.clone(),
+        }
     }
 }
 
@@ -126,6 +139,7 @@ pub fn file_comment_cards(view: &Entity<ThreadView>, cx: &App) -> Vec<FileCommen
             let id = card_id(thread);
             let hidden = this.delivered_comments.hidden.contains(&id);
             Some(FileCommentCard {
+                id: thread.group.id,
                 excerpt,
                 card: CommentCard {
                     id,
@@ -144,6 +158,7 @@ pub fn file_comment_cards(view: &Entity<ThreadView>, cx: &App) -> Vec<FileCommen
             continue;
         };
         cards.push(FileCommentCard {
+            id: pending.group.id,
             excerpt,
             card: CommentCard {
                 id: pending.key.clone(),

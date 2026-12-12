@@ -81,6 +81,55 @@ fn patterns(kinds: &[(&str, &str)]) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_partial_token_in_a_file_comment_is_redacted_in_the_request_and_the_message() {
+    use trama_core::{
+        CommentEntry, CommentGroup, CommentId, Comments, ContentBlock, FileExcerpt, MessageId,
+    };
+
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    instance_settings(
+        &env,
+        &json!({ "redaction": { "patterns": patterns(&[("acme-token", r"acme_[0-9a-f]{8}")]) } }),
+    );
+    server.reply(answer("Ready."));
+    let handle = env.start("Review the configuration").await;
+    let thread = handle.thread();
+    finish(handle).await;
+
+    let text = format!("token={ACME}");
+    let at = text.find("0123").unwrap();
+    let (excerpt, quote) = FileExcerpt::of_file("/work", "settings.txt", &text, at..at + 4);
+    let group = CommentGroup {
+        id: Some(CommentId::new()),
+        message: MessageId::new(),
+        offset: 0,
+        before: String::new(),
+        quote,
+        after: String::new(),
+        comments: vec![CommentEntry::new("Reviewer", "Check the token")],
+        file: Some(excerpt),
+    };
+    let prompt = Prompt::new(vec![ContentBlock::Comments(Comments {
+        groups: vec![group],
+    })]);
+    server.reply(answer("Noted."));
+    let trama_runtime::Sent::Started(handle) =
+        env.runtime.prompt_thread(thread, prompt).await.unwrap()
+    else {
+        panic!("the idle thread must start a turn");
+    };
+    finish(handle).await;
+
+    let request = sent(&server);
+    assert!(request.contains("<quote>[redacted:acme-token]</quote>"));
+    let chain = env.runtime.comment_threads(thread).await.unwrap();
+    assert_eq!(chain[0].group.quote, "[redacted:acme-token]");
+    assert!(!request.contains(ACME));
+    assert!(!transcript(&env, thread).contains(ACME));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_token_nobody_registered_leaves_the_transcript_and_the_request_as_its_type() {
     let server = TestServer::start().await;
     let env = Env::new(&server).await;

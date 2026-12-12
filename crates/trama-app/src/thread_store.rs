@@ -1246,8 +1246,19 @@ impl ThreadStore {
             .filter(|(_, texts)| !texts.is_empty());
         let shown: Arc<[CommentThread]> = match live {
             Some((message, texts)) => {
-                trama_core::with_live_replies(&self.recorded_comment_threads, message, &texts)
-                    .into()
+                let delivery = self.recorded.last().and_then(|record| {
+                    record
+                        .messages
+                        .iter()
+                        .rfind(|message| message.role == Role::User)
+                });
+                trama_core::with_live_replies(
+                    &self.recorded_comment_threads,
+                    message,
+                    &texts,
+                    delivery.map(|message| message.id),
+                )
+                .into()
             }
             None => Arc::clone(&self.recorded_comment_threads),
         };

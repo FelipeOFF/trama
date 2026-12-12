@@ -24,6 +24,38 @@ fn redactions(secrets: &[(&str, &str)]) -> Redactions {
 }
 
 #[test]
+fn a_file_comment_redacts_the_selected_part_of_a_secret_and_keeps_its_quote() {
+    let redactions = redactions(&[("TOKEN", "fixture-secret-part")]);
+    let text = "key=fixture-secret-part; call()";
+    let select = |picked: &str| {
+        let start = text.find(picked).unwrap();
+        let (excerpt, quote) =
+            crate::FileExcerpt::of_file("/work", "test.rs", text, start..start + picked.len());
+        crate::CommentGroup {
+            id: Some(crate::CommentId::new()),
+            message: crate::MessageId::new(),
+            offset: 0,
+            before: String::new(),
+            quote,
+            after: String::new(),
+            comments: vec![crate::CommentEntry::new("person", "Check this")],
+            file: Some(excerpt),
+        }
+    };
+    let groups = vec![select("secret-part"), select("call()")];
+    let redacted = redactions.blocks(vec![ContentBlock::Comments(crate::Comments { groups })]);
+    let [ContentBlock::Comments(comments)] = redacted.as_slice() else {
+        panic!("expected a group of comments");
+    };
+    let model = comments.as_model_text();
+
+    assert_eq!(comments.groups[0].quote, "[redacted:TOKEN]");
+    assert!(model.contains("key=<quote>[redacted:TOKEN]</quote>; call()"));
+    assert!(model.contains("key=[redacted:TOKEN]; <quote>call()</quote>"));
+    assert!(!model.contains("secret-part"));
+}
+
+#[test]
 fn an_open_stream_redacts_checkout_values_learned_after_it_started() {
     let root = Redactions::new();
     let first = root.scoped();

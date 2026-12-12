@@ -369,6 +369,7 @@ impl DiffTab {
         self.sync_folds(&files, cx);
         self.files = files;
         self.errors = errors;
+        self.comments.anchor = None;
         self.layout_rows(cx);
         // The cursor stays on its file when the diff is read again.
         self.cursor = cursor
@@ -476,8 +477,14 @@ impl DiffTab {
     /// Lays the rows out again with the cursor on the same row, or as near as there is.
     fn layout_keeping_cursor(&mut self, cx: &App) {
         let at = self.rows.get(self.cursor).cloned();
+        let anchor = self
+            .comments
+            .anchor
+            .and_then(|index| self.rows.get(index))
+            .cloned();
         let cursor = self.cursor;
         self.layout_rows(cx);
+        self.comments.anchor = anchor.and_then(|at| self.rows.iter().position(|row| *row == at));
         self.cursor = at
             .and_then(|at| self.rows.iter().position(|row| *row == at))
             .unwrap_or(cursor)
@@ -485,6 +492,7 @@ impl DiffTab {
     }
 
     fn relayout(&mut self, cx: &mut Context<Self>) {
+        self.comments.anchor = None;
         let key = self
             .rows
             .get(self.cursor)

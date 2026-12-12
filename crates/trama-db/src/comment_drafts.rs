@@ -89,22 +89,9 @@ impl Db {
     }
 
     fn redacted_groups(&self, groups: &[CommentGroup]) -> Vec<CommentGroup> {
+        let mut groups = groups.to_vec();
+        self.redactions.comment_groups(&mut groups);
         groups
-            .iter()
-            .cloned()
-            .map(|mut group| {
-                group.before = self.redacted_text(&group.before);
-                group.quote = self.redacted_text(&group.quote);
-                group.after = self.redacted_text(&group.after);
-                for comment in &mut group.comments {
-                    comment.text = self.redacted_text(&comment.text);
-                }
-                for line in group.file.iter_mut().flat_map(|file| &mut file.lines) {
-                    line.text = self.redacted_text(&line.text);
-                }
-                group
-            })
-            .collect()
     }
 }
 

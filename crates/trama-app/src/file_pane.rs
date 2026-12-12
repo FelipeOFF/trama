@@ -291,7 +291,6 @@ impl Focusable for FilePane {
 
 impl FilePane {
     pub fn new(settings: PathBuf, workspace: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
-        crate::file_tab::load_comment_mode(&settings, cx);
         let first = LeafId(0);
         Self {
             layout: Node::Leaf(first),

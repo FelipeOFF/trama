@@ -170,11 +170,9 @@ mod revision;
 
 #[path = "file_tab_comments.rs"]
 mod comments;
-pub(crate) use comments::load_comment_mode;
 pub use comments::{
-    COMMENT_MODE, COMMENT_MODE_OFF, COMMENT_MODE_OFF_TOOLTIP, COMMENT_MODE_ON,
-    COMMENT_MODE_ON_TOOLTIP, COMMENTS_HIDDEN, COMMENTS_HIDDEN_TOOLTIP, CommentMode, HIDE_COMMENTS,
-    SHOW_COMMENTS,
+    COMMENT_MODE_OFF, COMMENT_MODE_OFF_TOOLTIP, COMMENT_MODE_ON, COMMENT_MODE_ON_TOOLTIP,
+    COMMENTS_HIDDEN, COMMENTS_HIDDEN_TOOLTIP, CommentMode, HIDE_COMMENTS, SHOW_COMMENTS,
 };
 pub use revision::{
     HISTORICAL_REVISION, RECORDED_VERSION, RevisionEntry, Shown, VIEW_LATEST,
@@ -414,6 +412,7 @@ impl FileTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        comments::load_comment_mode(workspace.as_deref(), cx);
         let mut tab = Self {
             _keystrokes: Some(cx.observe_keystrokes(Self::vim_keystroke)),
             _comment_typing: Some(Self::intercept_comment_typing(cx)),

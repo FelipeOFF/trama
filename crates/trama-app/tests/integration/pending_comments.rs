@@ -458,7 +458,10 @@ fn sending_an_edited_snapshot_from_another_view_refreshes_the_stack(cx: &mut Tes
     let env = Env::new();
     let (thread, view, cx) = answered_thread(&env, cx);
     comment(&view, "one token", "Old comment", cx);
-    until(cx, |_| kept(&env, thread).len() == 1);
+    until(cx, |_| {
+        let groups = kept(&env, thread);
+        groups.len() == 1 && groups[0].comments[0].text == "Old comment"
+    });
     let mut groups = kept(&env, thread);
     groups[0].comments[0].text = "New comment".to_owned();
     env.tokio
