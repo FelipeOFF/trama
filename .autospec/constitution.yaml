@@ -1,6 +1,6 @@
 constitution:
   project_name: "Trama"
-  version: "1.1.0"
+  version: "1.2.0"
   ratified: "2026-12-12"
   last_amended: "2026-12-12"
 
@@ -258,6 +258,22 @@ principles:
       Cada `autospec run -a "<pedido>"` entrega um ticket do GitHub (#N) ou um
       pedido do Felipe de ponta a ponta, sem passos fora do autospec.
 
+      Tracker: as issues de FelipeOFF/trama são os tickets. Cada marco tem uma
+      issue pai, o spec (no M6b, #198), e cada ticket diz o pai e os
+      "Blocked by". O rótulo `integrado` marca o ticket que já entrou na
+      branch do marco; o ticket só fecha no fim do marco.
+
+      Pedido "Próximo ticket do <marco>": o specify escolhe sozinho o ticket.
+      É o primeiro da ordem do marco que está aberto, sem o rótulo
+      `integrado`, e cujos "Blocked by" estão todos fechados ou com
+      `integrado`. Ordem do M6b (L173 e o spec #198): #207, #208, #209,
+      #210, #225 (fim da fase 1); #215 a #223, na ordem dos "Blocked by"
+      (fim da fase 2); #163, #224 (fim da fase 3); #229, #230, #231, #232.
+      Sem ticket disponível, o specify não escreve o spec.yaml e diz por quê
+      (marco concluído ou tudo bloqueado): o run falha e para aí. A spec
+      nasce da ponta da branch de integração; se o HEAD tiver commits fora
+      dela que não sejam do ticket escolhido, o specify também para.
+
       Specify e plan: leem o ticket (`gh issue view N -R FelipeOFF/trama`), o
       spec pai, as decisões do grill que ele cita (docs/grill/), as notas de
       docs/research/ e, para o comportamento da referência, o decompilado em
@@ -305,7 +321,14 @@ principles:
          `git push . HEAD:<integração> && git push origin <integração>` e
          comentar no ticket (`gh issue comment N`) em PT-BR: o que entrou,
          desvios aceitos, pendências, cobertura do diff, checks e qual modelo
-         revisou e corrigiu. O ticket fica aberto até o fim do marco.
+         revisou e corrigiu. Pôr o rótulo `integrado`
+         (`gh issue edit N --add-label integrado`). O ticket fica aberto até o
+         fim do marco. Se este foi o último ticket de uma fase do spec do
+         marco, fechar a fase: rodar o scripts/checks.sh na branch de
+         integração, fazer o merge dela na main (`git merge --no-ff`, pelo
+         portão), `git push origin main`, rodar o scripts/install_app.sh (ele
+         pede 20 GiB livres; sem disco, relatar e seguir) e comentar no spec
+         do marco a tabela dos marcos e fases feitos e dos que faltam.
     rationale: "O autospec não tem estágio de review nem hooks; a fase final do tasks.yaml é onde o run -a executa o review externo e a integração que o CLAUDE.md exige."
     enforcement:
       - mechanism: "Fase final do tasks.yaml"
@@ -374,9 +397,9 @@ governance:
     - "Em conflito, o CLAUDE.md do projeto e os ADRs vigentes prevalecem até a constituição ser emendada"
 
 sync_impact:
-  version_change: "1.0.0 -> 1.1.0"
+  version_change: "1.1.0 -> 1.2.0"
   modified_principles:
-    - "PRIN-013 (novo): entrega por ticket com autospec, com a fase final de revisão externa e integração"
+    - "PRIN-013: as issues são o tracker, o pedido Próximo ticket escolhe pela ordem do marco e o rótulo integrado, e a integração fecha a fase"
   added_sections:
     - "Qualidade de código"
     - "Documentação"
@@ -387,7 +410,7 @@ sync_impact:
   follow_up_todos: []
 
 _meta:
-  version: "1.1.0"
+  version: "1.2.0"
   generator: "autospec"
   generator_version: "autospec 0.12.1"
   created: "2026-12-12T10:29:32Z"
