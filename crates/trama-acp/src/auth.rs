@@ -216,17 +216,18 @@ impl Agent {
         self.auth_status_for(&process).await
     }
 
-    /// Se o agente permite sair da conta: só o que anunciou métodos de login atende o
+    /// Se o agente permite sair da conta: só o do ACP v2 que anunciou métodos de login atende o
     /// `auth/logout`.
     pub fn can_sign_out(&self) -> bool {
-        !self.current().init.auth_methods.is_empty()
+        let process = self.current();
+        process.require_v2("auth/logout").is_ok() && !process.init.auth_methods.is_empty()
     }
 
     /// Sai da conta (`auth/logout`) e pergunta o estado de novo. Sem [`Agent::can_sign_out`], é
     /// recusado sem nada ir ao agente.
     pub async fn logout(&self) -> Result<AuthStatus, Error> {
         let process = self.process().await?;
-        if process.init.auth_methods.is_empty() {
+        if process.require_v2("auth/logout").is_err() || process.init.auth_methods.is_empty() {
             return Err(Error::SignOutUnavailable);
         }
         process

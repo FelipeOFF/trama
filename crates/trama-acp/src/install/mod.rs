@@ -95,7 +95,7 @@ pub struct Installer {
     root: PathBuf,
     policy: Policy,
     registry_url: String,
-    releases_url: Option<String>,
+    releases_url: Vec<String>,
     platform: Option<String>,
     node: Option<PathBuf>,
     environment: Vec<(OsString, OsString)>,
@@ -116,7 +116,11 @@ impl Installer {
             root: root.into(),
             policy,
             registry_url: REGISTRY_URL.to_owned(),
-            releases_url: policy.releases.map(str::to_owned),
+            releases_url: policy
+                .releases
+                .iter()
+                .map(|&prefix| prefix.to_owned())
+                .collect(),
             platform: platform().map(str::to_owned),
             node: None,
             environment: Vec::new(),
@@ -136,10 +140,10 @@ impl Installer {
         self
     }
 
-    /// Outro prefixo das releases de onde o binário pode vir.
+    /// Outro prefixo das releases de onde o binário pode vir, no lugar dos da política.
     #[must_use]
     pub fn releases_url(mut self, prefix: impl Into<String>) -> Self {
-        self.releases_url = Some(prefix.into());
+        self.releases_url = vec![prefix.into()];
         self
     }
 
@@ -325,7 +329,7 @@ impl Installer {
             &registry,
             &self.policy,
             self.platform.as_deref(),
-            self.releases_url.as_deref(),
+            &self.releases_url,
         )
     }
 

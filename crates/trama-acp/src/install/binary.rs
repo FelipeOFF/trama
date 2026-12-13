@@ -33,18 +33,22 @@ pub async fn install(
     }
     let format = release.format;
     let target = dir.to_path_buf();
-    tokio::task::spawn_blocking(move || unpack(agent, &download, &target, format))
-        .await
-        .map_err(|error| InstallError::Archive {
-            agent,
-            reason: error.to_string(),
-        })??;
     let program = dir.join(
         Path::new(&release.cmd)
             .components()
             .filter(|part| *part != Component::CurDir)
             .collect::<PathBuf>(),
     );
+    if format == ArchiveFormat::Executable {
+        place_executable(&download, &program)?;
+    } else {
+        tokio::task::spawn_blocking(move || unpack(agent, &download, &target, format))
+            .await
+            .map_err(|error| InstallError::Archive {
+                agent,
+                reason: error.to_string(),
+            })??;
+    }
     if !program.is_file() {
         return Err(InstallError::MissingCommand {
             agent,
@@ -108,6 +112,7 @@ fn unpack(
     let archive = |reason: String| InstallError::Archive { agent, reason };
     let file = File::open(download).map_err(InstallError::io(download))?;
     match format {
+        ArchiveFormat::Executable => {}
         ArchiveFormat::Zip => zip::ZipArchive::new(file)
             .and_then(|mut zip| zip.extract(dir))
             .map_err(|error| archive(error.to_string()))?,
@@ -119,4 +124,19 @@ fn unpack(
         }
     }
     std::fs::remove_file(download).map_err(InstallError::io(download))
+}
+
+/// Moves the downloaded program to `program` and lets it run.
+fn place_executable(download: &Path, program: &Path) -> Result<(), InstallError> {
+    if let Some(parent) = program.parent() {
+        std::fs::create_dir_all(parent).map_err(InstallError::io(parent))?;
+    }
+    std::fs::rename(download, program).map_err(InstallError::io(program))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(program, std::fs::Permissions::from_mode(0o755))
+            .map_err(InstallError::io(program))?;
+    }
+    Ok(())
 }

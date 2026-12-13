@@ -12,8 +12,9 @@ pub struct Policy {
     pub npm_package: Option<&'static str>,
     /// The `bin` of the npm package that starts the agent; without it, the package's first one.
     pub npm_bin: Option<&'static str>,
-    /// The prefix every release archive has to start with, when the agent can come as a binary.
-    pub releases: Option<&'static str>,
+    /// The prefixes a release archive can start with, once its URL is normalized; empty when the
+    /// agent cannot come as a binary.
+    pub releases: &'static [&'static str],
     /// The oldest version the Trama accepts, as major, minor and patch.
     pub minimum: (u64, u64, u64),
 }
@@ -31,7 +32,7 @@ pub const CLAUDE_AGENT: Policy = Policy {
     name: "Claude Agent",
     npm_package: Some(super::NPM_PACKAGE),
     npm_bin: Some("claude-agent-acp"),
-    releases: Some(super::RELEASES_URL),
+    releases: &[super::RELEASES_URL],
     minimum: (0, 100, 0),
 };
 
@@ -41,7 +42,7 @@ pub const CODEX: Policy = Policy {
     name: "Codex",
     npm_package: Some("@agentclientprotocol/codex-acp"),
     npm_bin: Some("codex-acp"),
-    releases: Some("https://github.com/agentclientprotocol/codex-acp/releases/download/"),
+    releases: &["https://github.com/agentclientprotocol/codex-acp/releases/download/"],
     minimum: (0, 0, 0),
 };
 
@@ -51,17 +52,21 @@ pub const GEMINI: Policy = Policy {
     name: "Gemini CLI",
     npm_package: Some("@google/gemini-cli"),
     npm_bin: Some("gemini"),
-    releases: None,
+    releases: &[],
     minimum: (0, 0, 0),
 };
 
-/// Google Antigravity, through its ACP server, only as a binary from Google's downloads.
+/// Google Antigravity, through its ACP server, only as a binary from Google's public bucket of the
+/// Antigravity CLI (#237) or from the older extension releases.
 pub const ANTIGRAVITY: Policy = Policy {
     id: "antigravity-acp",
     name: "Google Antigravity",
     npm_package: None,
     npm_bin: None,
-    releases: Some("https://dl.google.com/agy-extensions/releases/"),
+    releases: &[
+        "https://storage.googleapis.com/antigravity-public/",
+        "https://dl.google.com/agy-extensions/releases/",
+    ],
     minimum: (0, 0, 0),
 };
 
@@ -71,7 +76,7 @@ pub const KIMI_CODE: Policy = Policy {
     name: "Kimi Code",
     npm_package: Some("@moonshot-ai/kimi-code"),
     npm_bin: Some("kimi"),
-    releases: None,
+    releases: &[],
     minimum: (0, 0, 0),
 };
 
@@ -81,7 +86,7 @@ pub const GROK_BUILD: Policy = Policy {
     name: "Grok Build",
     npm_package: Some("@xai-official/grok"),
     npm_bin: Some("grok"),
-    releases: None,
+    releases: &[],
     minimum: (0, 0, 0),
 };
 

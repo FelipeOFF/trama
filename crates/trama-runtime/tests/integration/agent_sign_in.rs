@@ -118,3 +118,57 @@ async fn an_agent_that_is_off_or_without_a_terminal_login_does_not_sign_in() {
             .is_err()
     );
 }
+
+/// The answer of `kimi acp` 2.9.1 to either `initialize` (#237): it speaks the ACP v1, announces
+/// one terminal login with `args` and the older `_meta.terminal-auth`, and has no `auth/status`.
+fn kimi_handshake() -> Script {
+    Script::default().expect("initialize").reply(json!({
+        "protocolVersion": 1,
+        "agentInfo": {"name": "Kimi Code", "version": "2.9.1"},
+        "agentCapabilities": {"auth": {"logout": {}}},
+        "authMethods": [{
+            "id": "login",
+            "type": "terminal",
+            "name": "Login with Kimi account",
+            "args": ["--login"],
+            "_meta": {"terminal-auth": {"command": "kimi", "args": ["login"]}},
+        }],
+    }))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_sign_in_runs_the_terminal_login_a_v1_agent_announces() {
+    let server = TestServer::start().await;
+    // The probe offered the v2 and restarted in the v1, the login in the terminal, then the
+    // check after it.
+    let fake = FakeAgent::new([
+        kimi_handshake(),
+        kimi_handshake(),
+        Script::default().exit(0),
+        kimi_handshake(),
+        kimi_handshake(),
+        kimi_handshake(),
+    ]);
+    let env = Env::with_agent_switch_in_files(&server, &fake).await;
+    turn_on(&env);
+
+    let sign_in = env
+        .runtime
+        .start_agent_sign_in("claude-agent", SIZE)
+        .await
+        .unwrap();
+
+    assert_eq!(sign_in.method, "Login with Kimi account");
+    wait_until("the terminal login ends", async || {
+        env.runtime
+            .terminals(sign_in.terminal.thread)
+            .into_iter()
+            .find(|info| info.id == sign_in.terminal.id)
+            .filter(|info| !info.running)
+            .map(|info| info.exit_code)
+    })
+    .await;
+    let launch = fake.launch(2);
+    let args: Vec<String> = serde_json::from_value(launch["args"].clone()).unwrap();
+    assert_eq!(args.last().map(String::as_str), Some("--login"), "{launch}");
+}

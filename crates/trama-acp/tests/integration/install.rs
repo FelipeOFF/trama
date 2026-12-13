@@ -375,7 +375,7 @@ async fn an_archive_with_another_sha256_is_refused_and_nothing_is_installed() {
     assert_eq!(
         refused.to_string(),
         format!(
-            "o SHA-256 do Claude Agent baixado não confere. Esperado: {expected}, recebido: {got}"
+            "the SHA-256 of the downloaded Claude Agent doesn't match. Expected: {expected}, got: {got}"
         )
     );
     assert_eq!(installations(root.path()), Vec::<String>::new());
@@ -400,26 +400,26 @@ async fn a_registry_entry_outside_the_policy_is_refused_with_the_reason_before_a
         |_| {
             (
                 json!({"version": "1.0.0", "agents": [{"id": "other-acp", "version": "1.0.0"}]}),
-                "o registry do ACP não lista o agente `claude-acp`".to_owned(),
+                "the ACP registry doesn't list the agent `claude-acp`".to_owned(),
             )
         },
         |_| {
             (
                 registry("0.99.9", json!({"npx": npx("0.99.9")})),
-                "o registry lista o Claude Agent 0.99.9, mas o Trama precisa do 0.100.0 ou mais"
+                "the registry lists Claude Agent 0.99.9, but Trama needs 0.100.0 or newer"
                     .to_owned(),
             )
         },
         |_| {
             (
             registry("0.107.0", json!({"npx": {"package": "@someone/claude-agent-acp@0.107.0"}})),
-            "o Claude Agent precisa usar o pacote npm `@agentclientprotocol/claude-agent-acp`, e não `@someone/claude-agent-acp`".to_owned(),
+            "Claude Agent must come from the npm package `@agentclientprotocol/claude-agent-acp`, not `@someone/claude-agent-acp`".to_owned(),
         )
         },
         |server| {
             (
             registry("0.107.0", json!({"binary": binary("linux-x86_64", &zip_url(server), "a", &hash())})),
-            "o Claude Agent 0.107.0 não tem binário para esta plataforma (darwin-aarch64) nem distribuição npm".to_owned(),
+            "Claude Agent 0.107.0 has no binary for this platform (darwin-aarch64) and no npm distribution".to_owned(),
         )
         },
         |server| {
@@ -429,33 +429,33 @@ async fn a_registry_entry_outside_the_policy_is_refused_with_the_reason_before_a
                     json!({"binary": binary(PLATFORM, "https://example.com/releases/agent.zip", "a", &hash())}),
                 ),
                 format!(
-                    "o binário do Claude Agent precisa vir das releases em {}, e não de https://example.com/releases/agent.zip",
+                    "the Claude Agent binary must come from {}, not from https://example.com/releases/agent.zip",
                     server.url(RELEASES)
                 ),
             )
         },
         |server| {
-            let url = server.url(&release("0.107.0", "agent.exe"));
+            let url = server.url(&release("0.107.0", "agent.msi"));
             (
                 registry(
                     "0.107.0",
                     json!({"binary": binary(PLATFORM, &url, "a", &hash())}),
                 ),
                 format!(
-                    "o binário do Claude Agent precisa vir num .tar.gz ou .zip, e não em {url}"
+                    "the Claude Agent binary must come as a .tar.gz, a .zip or an .exe, not as {url}"
                 ),
             )
         },
         |server| {
             (
             registry("0.107.0", json!({"binary": binary(PLATFORM, &zip_url(server), "/usr/bin/claude-agent-acp", &hash())})),
-            "o comando do Claude Agent precisa ser um caminho relativo dentro do arquivo, e não `/usr/bin/claude-agent-acp`".to_owned(),
+            "the Claude Agent command must be a relative path inside the archive, not `/usr/bin/claude-agent-acp`".to_owned(),
         )
         },
         |server| {
             (
             registry("0.107.0", json!({"binary": binary(PLATFORM, &zip_url(server), "../claude-agent-acp", &hash())})),
-            "o comando do Claude Agent precisa ser um caminho relativo dentro do arquivo, e não `../claude-agent-acp`".to_owned(),
+            "the Claude Agent command must be a relative path inside the archive, not `../claude-agent-acp`".to_owned(),
         )
         },
         |server| {
@@ -464,7 +464,7 @@ async fn a_registry_entry_outside_the_policy_is_refused_with_the_reason_before_a
                     "0.107.0",
                     json!({"binary": binary(PLATFORM, &zip_url(server), "a", "ABC123")}),
                 ),
-                "o SHA-256 que o registry dá para o Claude Agent não é válido: `ABC123`".to_owned(),
+                "the SHA-256 the registry gives for Claude Agent is not valid: `ABC123`".to_owned(),
             )
         },
     ];
@@ -606,7 +606,7 @@ async fn a_node_older_than_22_is_refused_before_npm_runs() {
     assert_eq!(
         refused.to_string(),
         format!(
-            "o Node.js em `{}` é antigo demais: ele é o v20.11.1, e o Claude Agent precisa do 22 ou mais",
+            "the Node.js at `{}` is too old: it is v20.11.1, and Claude Agent needs 22 or newer",
             node.display()
         )
     );
@@ -642,12 +642,12 @@ async fn a_node_that_does_not_run_or_is_missing_is_refused_with_the_reason() {
     .to_string();
 
     assert!(
-        not_running.starts_with("não deu para rodar o Node.js em `/trama-test/missing/node`: "),
+        not_running.starts_with("couldn't run the Node.js at `/trama-test/missing/node`: "),
         "{not_running}"
     );
     assert_eq!(
         missing,
-        "não há Node.js no PATH do login shell, e o Claude Agent pelo npm precisa do Node.js 22 ou mais"
+        "there is no Node.js on the login shell PATH, and Claude Agent from npm needs Node.js 22 or newer"
     );
 }
 
@@ -869,7 +869,7 @@ async fn npm_failure_keeps_the_exit_status_without_exposing_its_output() {
 
     assert_eq!(
         error.to_string(),
-        "o npm não instalou o Claude Agent (exit status: 17)"
+        "npm didn't install Claude Agent (exit status: 17)"
     );
     assert_eq!(installations(root.path()), Vec::<String>::new());
     assert!(!root.path().join("claude-acp/cached-installation").exists());
@@ -1003,7 +1003,7 @@ async fn another_agent_is_refused_by_its_own_policy_with_its_name() {
 
     assert_eq!(
         refused.to_string(),
-        "o Codex precisa usar o pacote npm `@agentclientprotocol/codex-acp`, e não `@someone/codex-acp`"
+        "Codex must come from the npm package `@agentclientprotocol/codex-acp`, not `@someone/codex-acp`"
     );
     let missing = within(
         Installer::for_agent(root.path(), allowlist::KIMI_CODE)
@@ -1014,6 +1014,158 @@ async fn another_agent_is_refused_by_its_own_policy_with_its_name() {
     .unwrap_err();
     assert_eq!(
         missing.to_string(),
-        "o registry do ACP não lista o agente `kimi-code`"
+        "the ACP registry doesn't list the agent `kimi-code`"
     );
+}
+
+/// Where the test server keeps Google's public bucket of the Antigravity CLI (#237).
+const BUCKET: &str = "/antigravity-public/";
+
+/// The `antigravity-acp` entry of the registry as of 1.5.29, with one platform.
+fn antigravity_entry(platform: &str, archive: &str, cmd: &str, sha256: &str) -> Value {
+    registry_with(json!({
+        "id": "antigravity-acp",
+        "version": "1.5.29",
+        "distribution": {"binary": {platform: {
+            "archive": archive,
+            "cmd": cmd,
+            "sha256": sha256,
+            "args": ["acp", "--process-per-session"],
+        }}},
+    }))
+}
+
+/// Installs Antigravity from the test server's bucket, starts it, and gives the installation.
+async fn install_antigravity(server: &TestServer, platform: &str, root: &Path) -> Installation {
+    let installer = Installer::for_agent(root, allowlist::ANTIGRAVITY)
+        .registry_url(server.url(REGISTRY))
+        .releases_url(server.url(BUCKET))
+        .platform(platform);
+    within(installer.install()).await.unwrap()
+}
+
+#[tokio::test]
+async fn antigravity_from_the_bucket_unpacks_its_tar_gz_and_starts_with_the_registry_arguments() {
+    let fake = FakeAgent::new(Script::new().handshake());
+    let archive = tar_gz(&[("antigravity", fake.launcher().as_bytes(), 0o755)]);
+    let server = TestServer::start().await;
+    let path =
+        format!("{BUCKET}antigravity-cli/1.5.29-4984632496750592/darwin-arm/cli_mac_arm64.tar.gz");
+    let entry = antigravity_entry(
+        PLATFORM,
+        &server.url(&path),
+        "./antigravity",
+        &sha256(&archive),
+    );
+    server.route(REGISTRY, Reply::json(&entry));
+    server.route(&path, Reply::bytes(archive));
+    let root = tempfile::tempdir().unwrap();
+
+    let installation = install_antigravity(&server, PLATFORM, root.path()).await;
+    let _agent = within(installation.start()).await.unwrap();
+
+    let dir = installation.dir().unwrap();
+    assert_eq!(
+        installation.command(),
+        &AgentCommand::new(dir.join("antigravity"))
+            .arg("acp")
+            .arg("--process-per-session")
+    );
+    assert_eq!(fake.params("initialize").len(), 1);
+}
+
+#[tokio::test]
+async fn a_loose_exe_from_the_bucket_is_kept_as_the_command_once_its_hash_matches() {
+    let fake = FakeAgent::new(Script::new().handshake());
+    let program = fake.launcher().into_bytes();
+    let server = TestServer::start().await;
+    let path =
+        format!("{BUCKET}antigravity-cli/1.5.29-4984632496750592/windows-x64/cli_windows_x64.exe");
+    let url = server.url(&path);
+    server.route(
+        REGISTRY,
+        Reply::json(&antigravity_entry(
+            "windows-x86_64",
+            &url,
+            "./cli_windows_x64.exe",
+            &sha256(&program),
+        )),
+    );
+    server.route(&path, Reply::bytes(program));
+    let root = tempfile::tempdir().unwrap();
+
+    let installation = install_antigravity(&server, "windows-x86_64", root.path()).await;
+    let _agent = within(installation.start()).await.unwrap();
+
+    let dir = installation.dir().unwrap();
+    assert_eq!(
+        installation.command(),
+        &AgentCommand::new(dir.join("cli_windows_x64.exe"))
+            .arg("acp")
+            .arg("--process-per-session")
+    );
+    assert!(!dir.join(".download").exists());
+
+    let other = tempfile::tempdir().unwrap();
+    server.route(
+        REGISTRY,
+        Reply::json(&antigravity_entry(
+            "windows-x86_64",
+            &url,
+            "./cli_windows_x64.exe",
+            &sha256(b"x"),
+        )),
+    );
+    let refused = within(
+        Installer::for_agent(other.path(), allowlist::ANTIGRAVITY)
+            .registry_url(server.url(REGISTRY))
+            .releases_url(server.url(BUCKET))
+            .platform("windows-x86_64")
+            .install(),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .starts_with("the SHA-256 of the downloaded Google Antigravity doesn't match"),
+        "{refused}"
+    );
+}
+
+#[tokio::test]
+async fn antigravity_only_comes_from_google_s_public_bucket_and_not_from_another_one_in_the_same_host()
+ {
+    let server = TestServer::start().await;
+    let root = tempfile::tempdir().unwrap();
+    for archive in [
+        "https://storage.googleapis.com/someone-else/antigravity-cli/1.5.29/darwin-arm/cli_mac_arm64.tar.gz",
+        "https://storage.googleapis.com/antigravity-public/../someone-else/cli_mac_arm64.tar.gz",
+        "https://storage.googleapis.com/antigravity-public/%2e%2e/someone-else/cli_mac_arm64.tar.gz",
+        "https://storage.googleapis.com/antigravity-public-copy/cli_mac_arm64.tar.gz",
+    ] {
+        server.route(
+            REGISTRY,
+            Reply::json(&antigravity_entry(
+                PLATFORM,
+                archive,
+                "./antigravity",
+                &sha256(b"x"),
+            )),
+        );
+        let installer = Installer::for_agent(root.path(), allowlist::ANTIGRAVITY)
+            .registry_url(server.url(REGISTRY))
+            .platform(PLATFORM);
+
+        let refused = within(installer.install()).await.unwrap_err();
+
+        assert_eq!(
+            refused.to_string(),
+            format!(
+                "the Google Antigravity binary must come from \
+                 https://storage.googleapis.com/antigravity-public/ or \
+                 https://dl.google.com/agy-extensions/releases/, not from {archive}"
+            )
+        );
+    }
 }

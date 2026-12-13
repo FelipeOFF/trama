@@ -1090,3 +1090,52 @@ fn the_fast_model_of_a_provider_is_kept_in_its_roles(cx: &mut gpui::TestAppConte
             .is_none()
     );
 }
+
+#[gpui::test]
+fn an_agent_that_cannot_start_tells_why_once_even_after_a_sign_in(cx: &mut gpui::TestAppContext) {
+    use trama_app::llm_providers::agents::status;
+    use trama_runtime::LoginState;
+
+    let agent = crate::common::agent::FakeAgent::launches(vec![
+        vec![json!({"exit": 1})],
+        vec![json!({"exit": 1})],
+        vec![json!({"exit": 1})],
+        vec![json!({"exit": 1})],
+    ]);
+    let env = Env::with_agent(&agent);
+    let (_window, cx) = env.open(cx);
+    let (handle, mut settings) = open_settings(cx);
+    let page = page(handle, &settings);
+    let claude = |cx: &VisualTestContext| {
+        page.read_with(cx, |page, _| {
+            page.agent_states()
+                .iter()
+                .find(|state| state.id == "claude-agent")
+                .cloned()
+                .unwrap()
+        })
+    };
+    click(&mut settings, "agent-refresh-claude-agent");
+    until(&mut settings, |cx| {
+        matches!(claude(cx).login, LoginState::Failed { .. })
+    });
+
+    click(&mut settings, "agent-sign-in-claude-agent");
+    until(&mut settings, |cx| {
+        page.read_with(cx, |page, _| page.agent_error().is_some())
+    });
+
+    let shown = status(&claude(&settings));
+    assert!(
+        shown.starts_with("Claude Agent couldn't start: "),
+        "{shown}"
+    );
+    assert!(
+        !shown.contains("couldn't start: Claude Agent couldn't start"),
+        "{shown}"
+    );
+    assert!(
+        !shows(&mut settings, "agent-error-claude-agent".to_owned()),
+        "the same failure is not shown twice"
+    );
+}
