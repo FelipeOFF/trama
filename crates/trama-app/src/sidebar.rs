@@ -1095,11 +1095,10 @@ impl Sidebar {
     /// The thread's title, the editor while the person renames it, or "Generating title…".
     fn render_title(&self, thread: &ThreadRow, bookmark: bool) -> AnyElement {
         let id = thread.id;
-        if let Some(rename) = self
-            .rename
-            .as_ref()
-            .filter(|rename| rename.bookmark == bookmark && rename.thread == id)
-        {
+        if let Some(rename) = self.rename.as_ref().filter(|rename| {
+            rename.location == (context_menu::RenameLocation::Row { bookmark })
+                && rename.thread == id
+        }) {
             return div()
                 .debug_selector(move || format!("thread-rename-{id}"))
                 .key_context("ThreadRename")
@@ -1396,13 +1395,17 @@ impl Render for Sidebar {
                     ),
             )
             .child(self.render_footer())
-            .when_some(self.thread_menu, |sidebar, menu| {
-                sidebar.child(deferred(
-                    anchored()
-                        .position(menu.position)
-                        .child(self.render_thread_menu(menu, cx)),
-                ))
-            })
+            .when_some(
+                self.thread_menu
+                    .filter(|menu| !self.header_menu_for(menu.thread)),
+                |sidebar, menu| {
+                    sidebar.child(deferred(
+                        anchored()
+                            .position(menu.position)
+                            .child(self.render_thread_menu(menu, cx)),
+                    ))
+                },
+            )
             .when_some(self.project_menu, |sidebar, menu| {
                 sidebar.child(deferred(
                     anchored()

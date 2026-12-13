@@ -1101,9 +1101,10 @@ fn palette_bindings() -> Vec<KeyBinding> {
 /// The keys of the open thread that the thread's menu shows (#215), as the reference's: ⇧⌘S
 /// shares it (`rkb:1562`; grayed until the server, L137), F2 renames it (only the reference's menu
 /// shows it), ⌥⌘P pins it (`rkb:3957`), ⌘D bookmarks it (`rkb:3961`) and ⇧⌘U marks it read or
-/// unread (`rkb:1789`), all in the `TramaWindow` context.
+/// unread (`rkb:1789`). Pin and bookmark yield to the focused terminal.
 fn thread_bindings() -> [KeyBinding; 5] {
     let window = Some("TramaWindow");
+    let outside_terminal = Some("TramaWindow && !InlineTerminal");
     [
         KeyBinding::new(
             secondary("cmd-shift-s", "ctrl-shift-s"),
@@ -1114,9 +1115,13 @@ fn thread_bindings() -> [KeyBinding; 5] {
         KeyBinding::new(
             secondary("cmd-alt-p", "ctrl-alt-p"),
             ToggleThreadPinned,
-            window,
+            outside_terminal,
         ),
-        KeyBinding::new(secondary("cmd-d", "ctrl-d"), ToggleThreadBookmarked, window),
+        KeyBinding::new(
+            secondary("cmd-d", "ctrl-d"),
+            ToggleThreadBookmarked,
+            outside_terminal,
+        ),
         KeyBinding::new(
             secondary("cmd-shift-u", "ctrl-shift-u"),
             ToggleThreadUnread,

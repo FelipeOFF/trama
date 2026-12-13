@@ -52,6 +52,9 @@ pub use window_file_column::SHOW_PANE;
 mod subthread_tabs;
 use subthread_tabs::SubthreadTabs;
 
+#[path = "window_thread_title.rs"]
+mod thread_title;
+
 /// How far below the window's top the command palette floats, as the reference's.
 const PALETTE_TOP: f32 = 88.0;
 /// The open command palette (#178), and where the focus goes back when it closes.
@@ -873,15 +876,6 @@ impl TramaWindow {
         }
     }
 
-    /// "Rename Thread" (F2): types the open thread's title in its row (#215).
-    fn rename_open_thread(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(open) = &self.thread {
-            let thread = open.row.id;
-            self.sidebar
-                .update(cx, |sidebar, cx| sidebar.rename_thread(thread, window, cx));
-        }
-    }
-
     /// ⌥⌘P, ⌘D and ⇧⌘U: pin, bookmark or mark the open thread, as the item of its menu (#215).
     fn toggle_open_thread(&self, item: MenuItem, cx: &mut Context<Self>) {
         if let Some(open) = &self.thread {
@@ -1617,9 +1611,7 @@ impl TramaWindow {
             .when_some(self.subagent_parent(), |this, parent| {
                 this.child(parent_navigation(parent, cx))
             })
-            .when_some(self.open_thread_title(), |this, title| {
-                this.child(Label::new(title.to_owned()).color(Color::Muted).truncate())
-            })
+            .children(self.render_thread_title(cx))
             .child(div().flex_1())
             .when_some(self.stoppable_subagent(), |this, (child, view)| {
                 this.child(stop_subagent_header(child, view))
@@ -2037,6 +2029,7 @@ impl Render for TramaWindow {
         let side = self.right_side(window, cx);
         let file_pane = self.layout_file_pane(side.surfaces, cx);
         let palette = self.render_palette(window);
+        let thread_overlays = self.render_thread_title_overlays(window, cx);
         h_flex()
             .key_context("TramaWindow")
             .track_focus(&self.focus)
@@ -2116,6 +2109,7 @@ impl Render for TramaWindow {
             .when_some(side.surfaces.drawer_width, |this, width| {
                 this.child(self.render_drawer(width, cx))
             })
+            .children(thread_overlays.into_iter().flatten())
             .children(palette)
     }
 }

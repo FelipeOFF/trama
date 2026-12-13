@@ -27,6 +27,7 @@ fn open_menu(cx: &mut VisualTestContext, thread: ThreadId) {
 }
 
 fn open_row_menu(cx: &mut VisualTestContext, selector: String) {
+    until(cx, |cx| shows(cx, selector.clone()));
     let at = bounds(cx, selector).center();
     cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
     cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
@@ -35,6 +36,10 @@ fn open_row_menu(cx: &mut VisualTestContext, selector: String) {
         shows(cx, "sidebar-thread-menu".to_owned())
             || shows(cx, "attached-subagent-context-menu".to_owned())
     });
+}
+
+fn open_header_menu(cx: &mut VisualTestContext, thread: ThreadId) {
+    open_row_menu(cx, format!("thread-header-title-{thread}"));
 }
 
 /// Clicks the element with the selector, once the window shows it.
@@ -229,6 +234,7 @@ fn share_stays_grayed_until_the_server(cx: &mut gpui::TestAppContext) {
     env.server.reply(answer("Done."));
     let thread = env.answered("Check the build");
     let (window, cx) = env.open(cx);
+    open_thread(&window, thread, cx);
 
     open_menu(cx, thread);
     click(cx, MenuItem::Share.selector());
@@ -240,6 +246,80 @@ fn share_stays_grayed_until_the_server(cx: &mut gpui::TestAppContext) {
     assert!(window.read_with(cx, |window, cx| {
         window.sidebar().read(cx).dialog().is_none()
     }));
+}
+
+#[gpui::test]
+fn the_header_and_sidebar_menus_act_on_the_thread_where_they_open(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("Done."));
+    let active = env.answered("Check the build");
+    let other_project = env.project().with_file_name("second-project");
+    std::fs::create_dir(&other_project).unwrap();
+    wait_titles(&env);
+    env.server.reply(answer("Done."));
+    let other_turn = env.start_in(other_project, "Check the other workspace");
+    let other = other_turn.thread();
+    env.finish(other_turn);
+    env.seen(other);
+    let (window, cx) = env.open(cx);
+    open_thread(&window, active, cx);
+    until(cx, |_| !env.is_unread(active));
+    window.update(cx, |window, cx| {
+        window.sidebar().update(cx, |sidebar, cx| {
+            sidebar.set_group_by(trama_app::thread_list::GroupBy::State, cx);
+        });
+    });
+
+    choose(cx, other, MenuItem::Pin);
+    until(cx, |_| env.summary(other).pinned);
+    assert!(!env.summary(active).pinned);
+    choose(cx, other, MenuItem::Unread);
+    until(cx, |_| env.is_unread(other));
+    assert!(!env.is_unread(active));
+
+    cx.dispatch_action(trama_app::ToggleSidebar);
+    until(cx, |cx| shows(cx, "reopen-sidebar".to_owned()));
+    assert!(shows(cx, format!("thread-header-title-{active}")));
+    open_header_menu(cx, active);
+    assert!(labels(&window, cx).contains(&"Pin"));
+    assert!(labels(&window, cx).contains(&"Mark as Unread"));
+    click(cx, MenuItem::Pin.selector());
+    until(cx, |_| env.summary(active).pinned);
+    open_header_menu(cx, active);
+    until(cx, |cx| labels(&window, cx).contains(&"Unpin"));
+    click(cx, MenuItem::Unread.selector());
+    until(cx, |_| env.is_unread(active));
+    open_header_menu(cx, active);
+    until(cx, |cx| labels(&window, cx).contains(&"Mark as Read"));
+    click(cx, MenuItem::Archive.selector());
+    let db = db(&env);
+    until(cx, |_| db.thread(active).unwrap().archived);
+    assert!(!env.summary(other).thread.archived);
+    open_header_menu(cx, active);
+    until(cx, |cx| {
+        labels(&window, cx) == ["View Details", "Copy Options", "Unarchive", "Delete"]
+    });
+    click(cx, MenuItem::Unarchive.selector());
+    until(cx, |_| !db.thread(active).unwrap().archived);
+}
+
+#[gpui::test]
+fn thread_shortcuts_do_nothing_without_an_open_thread(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Leave this thread closed");
+    env.seen(thread);
+    let (window, cx) = env.open(cx);
+    until(cx, |cx| shows(cx, row(thread)));
+    assert!(window.read_with(cx, |window, _| window.thread_view().is_none()));
+
+    cx.simulate_keystrokes("cmd-alt-p cmd-d cmd-shift-u f2 cmd-shift-s");
+
+    assert!(window.read_with(cx, |window, cx| {
+        window.thread_view().is_none() && window.sidebar().read(cx).renaming().is_none()
+    }));
+    let summary = env.summary(thread);
+    assert!(!summary.pinned && !summary.bookmarked && !env.is_unread(thread));
 }
 
 #[gpui::test]
@@ -283,7 +363,7 @@ fn the_keys_pin_bookmark_and_mark_the_open_thread(cx: &mut gpui::TestAppContext)
 }
 
 #[gpui::test]
-fn f2_renames_the_open_thread_in_its_row(cx: &mut gpui::TestAppContext) {
+fn f2_renames_the_open_thread_with_the_sidebar_closed(cx: &mut gpui::TestAppContext) {
     let env = Env::new();
     env.server.reply(answer("Done."));
     let thread = env.answered("Check the build");
@@ -291,8 +371,10 @@ fn f2_renames_the_open_thread_in_its_row(cx: &mut gpui::TestAppContext) {
     let (window, cx) = env.open(cx);
     open_thread(&window, thread, cx);
 
+    cx.dispatch_action(trama_app::ToggleSidebar);
+    until(cx, |cx| shows(cx, "reopen-sidebar".to_owned()));
     cx.simulate_keystrokes("f2");
-    until(cx, |cx| shows(cx, format!("thread-rename-{thread}")));
+    assert!(shows(cx, format!("header-thread-rename-{thread}")));
     cx.simulate_input("Port the parser");
     cx.simulate_keystrokes("enter");
 

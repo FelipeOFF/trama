@@ -9,9 +9,7 @@
 //! Options", "Unarchive" (L53) and "Delete".
 
 use editor::Editor;
-use gpui::{
-    Action, ClickEvent, ClipboardItem, Entity, Focusable as _, Point, Stateful, Subscription,
-};
+use gpui::{ClickEvent, ClipboardItem, Entity, Focusable as _, Point, Stateful, Subscription};
 use trama_core::ThreadId;
 use trama_runtime::ChildKind;
 use ui::prelude::*;
@@ -21,6 +19,11 @@ use crate::sidebar_data::ThreadRow;
 use crate::style::{self, color};
 use crate::thread_details::ThreadDetails;
 use crate::thread_export;
+
+#[path = "sidebar_menu/items.rs"]
+mod items;
+use items::TAGS_GROUP;
+pub use items::{CopyOption, MenuItem};
 
 /// What deleting a thread says, as the reference without the Cloud Runner, which Trama has not.
 pub const DELETE_MESSAGE: &str = "Deletes the thread and its subthreads from this device.";
@@ -39,181 +42,6 @@ pub const GENERATING_TITLE: &str = "Generating title…";
 /// "Auto-tag Thread" while the model chooses the tag, as the reference's `QuickTagMenu` (L57).
 pub const CHOOSING_TAG: &str = "Choosing a tag…";
 
-/// An item of the thread's context menu.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MenuItem {
-    Rename,
-    RegenerateTitle,
-    CopyOptions,
-    Pin,
-    Bookmark,
-    Unread,
-    AutoTag,
-    MoreTags,
-    ManageTags,
-    ApplyTagsToSubthreads,
-    Fork,
-    Review,
-    ViewDetails,
-    ClearMergeIndicators,
-    Archive,
-    Unarchive,
-    Delete,
-    /// "Share", grayed until the account and server milestone (L137).
-    Share,
-    /// "Show Tag Names", the setting `thread_list.show_tag_names`.
-    ShowTagNames,
-}
-
-/// The group of the tags in the thread's menu, under the "Tags" heading.
-const TAGS_GROUP: u8 = 5;
-
-/// The debug selector of each item, in the order of [`MenuItem`].
-const SELECTORS: [&str; 19] = [
-    "thread-menu-rename",
-    "thread-menu-regenerate-title",
-    "thread-menu-copy-options",
-    "thread-menu-pin",
-    "thread-menu-bookmark",
-    "thread-menu-unread",
-    "thread-menu-auto-tag",
-    "thread-menu-more-tags",
-    "thread-menu-manage-tags",
-    "thread-menu-apply-tags-to-subthreads",
-    "sidebar-fork-thread",
-    "sidebar-start-review",
-    "thread-menu-view-details",
-    "thread-menu-clear-merge-indicators",
-    "thread-menu-archive",
-    "thread-menu-unarchive",
-    "thread-menu-delete",
-    "thread-menu-share",
-    "thread-menu-show-tag-names",
-];
-
-/// What "Copy Options" copies.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CopyOption {
-    Title,
-    Content,
-    Json,
-}
-
-impl CopyOption {
-    const ALL: [Self; 3] = [Self::Title, Self::Content, Self::Json];
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Title => "Thread Title",
-            Self::Content => "Thread Content",
-            Self::Json => "Thread Content as JSON",
-        }
-    }
-
-    const fn selector(self) -> &'static str {
-        match self {
-            Self::Title => "thread-menu-copy-title",
-            Self::Content => "thread-menu-copy-content",
-            Self::Json => "thread-menu-copy-json",
-        }
-    }
-}
-
-impl MenuItem {
-    /// The items of the thread's menu, in order, with their texts for the thread as it is now:
-    /// "Pin" or "Unpin", "Bookmark" or "Remove Bookmark", "Mark as Unread" or "Mark as Read", and
-    /// "Clear Merge Indicators" only when the thread has one.
-    pub fn for_thread(row: &ThreadRow) -> Vec<(Self, &'static str)> {
-        let mut items = vec![
-            (Self::Share, "Share"),
-            (Self::Fork, "Fork Thread"),
-            (Self::Review, "Start Review"),
-            (Self::Rename, "Rename"),
-            (Self::RegenerateTitle, "Regenerate Title"),
-            (Self::Pin, if row.marks.pinned { "Unpin" } else { "Pin" }),
-            (
-                Self::Bookmark,
-                if row.marks.bookmarked {
-                    "Remove Bookmark"
-                } else {
-                    "Bookmark"
-                },
-            ),
-            (
-                Self::Unread,
-                if row.unread {
-                    "Mark as Read"
-                } else {
-                    "Mark as Unread"
-                },
-            ),
-            (Self::ViewDetails, "View Details"),
-            (Self::CopyOptions, "Copy Options"),
-            (Self::AutoTag, "Auto-tag Thread"),
-            (Self::MoreTags, "More Tags…"),
-            (Self::ShowTagNames, "Show Tag Names"),
-        ];
-        // As the reference's `can_start_review_or_land` (L48): not on a review, a merge thread or
-        // a subagent's thread.
-        if !matches!(row.kind, None | Some(ChildKind::Plain)) {
-            items.retain(|(item, _)| *item != Self::Review);
-        }
-        // "An attached subagent cannot create a fork." (#169)
-        if row.kind == Some(ChildKind::Subagent) {
-            items.retain(|(item, _)| *item != Self::Fork);
-        }
-        if row.marks.merge.is_some() {
-            items.push((Self::ClearMergeIndicators, "Clear Merge Indicators"));
-        }
-        items.push((Self::Archive, "Archive"));
-        items.push((Self::Delete, "Delete"));
-        items
-    }
-
-    /// The debug selector of the item, the same as its element id.
-    pub const fn selector(self) -> &'static str {
-        SELECTORS[self as usize]
-    }
-
-    /// The action of the item's shortcut, which its row shows on the right, as the reference's
-    /// menu: ⇧⌘S, F2, ⌥⌘P, ⌘D, ⇧⌘U and ⌘W (#215).
-    pub fn action(self) -> Option<Box<dyn Action>> {
-        Some(match self {
-            Self::Share => Box::new(crate::ShareThread),
-            Self::Rename => Box::new(crate::RenameThread),
-            Self::Pin => Box::new(crate::ToggleThreadPinned),
-            Self::Bookmark => Box::new(crate::ToggleThreadBookmarked),
-            Self::Unread => Box::new(crate::ToggleThreadUnread),
-            Self::Archive => Box::new(crate::ArchiveThread),
-            _ => return None,
-        })
-    }
-
-    /// The group of the reference's menu the item is in, top to bottom.
-    const fn group(self) -> u8 {
-        match self {
-            Self::Share => 0,
-            Self::Fork | Self::Review => 1,
-            Self::Rename | Self::RegenerateTitle => 2,
-            Self::Pin | Self::Bookmark | Self::Unread => 3,
-            Self::ViewDetails | Self::CopyOptions => 4,
-            Self::AutoTag
-            | Self::MoreTags
-            | Self::ManageTags
-            | Self::ApplyTagsToSubthreads
-            | Self::ShowTagNames => TAGS_GROUP,
-            Self::ClearMergeIndicators | Self::Archive | Self::Unarchive | Self::Delete => 6,
-        }
-    }
-
-    const fn description(self) -> Option<&'static str> {
-        match self {
-            Self::Review => Some(crate::thread_view::START_REVIEW_DESCRIPTION),
-            _ => None,
-        }
-    }
-}
-
 /// The open menu: the thread, where the person clicked and whether "Copy Options" is open.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct ThreadMenu {
@@ -222,15 +50,21 @@ pub(super) struct ThreadMenu {
     pub copy_open: bool,
     /// Whether "More Tags…" is open (#145).
     pub tags_open: bool,
-    pub bookmark: bool,
+    pub location: RenameLocation,
 }
 
 /// The title the person is typing in the row ("Rename").
 pub(super) struct Rename {
     pub thread: ThreadId,
-    pub bookmark: bool,
+    pub location: RenameLocation,
     pub editor: Entity<Editor>,
     _blur: Subscription,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RenameLocation {
+    Row { bookmark: bool },
+    Header,
 }
 
 /// A dialog over the window.
@@ -256,6 +90,25 @@ impl Sidebar {
         bookmark: bool,
         cx: &mut Context<Self>,
     ) {
+        self.open_menu_at(thread, position, RenameLocation::Row { bookmark }, cx);
+    }
+
+    pub(crate) fn open_header_thread_menu(
+        &mut self,
+        thread: ThreadId,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_menu_at(thread, position, RenameLocation::Header, cx);
+    }
+
+    fn open_menu_at(
+        &mut self,
+        thread: ThreadId,
+        position: Point<Pixels>,
+        location: RenameLocation,
+        cx: &mut Context<Self>,
+    ) {
         self.header_menu = None;
         self.project_menu = None;
         self.settings.reload_favorite_tags();
@@ -264,7 +117,7 @@ impl Sidebar {
             position,
             copy_open: false,
             tags_open: false,
-            bookmark,
+            location,
         });
         cx.notify();
     }
@@ -273,7 +126,7 @@ impl Sidebar {
     /// only when a thread below this one misses one of its tags, as the reference.
     pub fn thread_menu_items(&self) -> Vec<(MenuItem, &'static str)> {
         self.thread_menu
-            .and_then(|menu| self.listed_thread(menu.thread))
+            .and_then(|menu| self.data.any_thread(menu.thread))
             .map(|row| {
                 let mut items = MenuItem::for_thread(row);
                 if self.auto_tagging.contains(&row.id) {
@@ -332,16 +185,21 @@ impl Sidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(row) = self.listed_thread(thread).cloned() else {
+        let Some(row) = self.data.any_thread(thread).cloned() else {
             return;
         };
         if self.choose_in_menu(thread, item, cx) {
             return;
         }
-        let bookmark = self.thread_menu.take().is_some_and(|menu| menu.bookmark);
+        let location = self
+            .thread_menu
+            .take()
+            .map_or(RenameLocation::Row { bookmark: false }, |menu| {
+                menu.location
+            });
         cx.notify();
         match item {
-            MenuItem::Rename => self.start_rename(&row, bookmark, window, cx),
+            MenuItem::Rename => self.start_rename(&row, location, window, cx),
             MenuItem::RegenerateTitle => self.regenerate_title(thread, cx),
             MenuItem::Fork => cx.emit(SidebarEvent::Fork(thread)),
             MenuItem::Review => cx.emit(SidebarEvent::Review(thread)),
@@ -374,12 +232,23 @@ impl Sidebar {
         true
     }
 
-    /// Types the thread's title in its row, as "Rename" (F2, #215).
-    pub fn rename_thread(&mut self, thread: ThreadId, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(row) = self.listed_thread(thread).cloned() {
+    pub(crate) fn rename_header(
+        &mut self,
+        thread: ThreadId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(row) = self.data.any_thread(thread).cloned() {
             self.thread_menu = None;
-            self.start_rename(&row, false, window, cx);
+            self.start_rename(&row, RenameLocation::Header, window, cx);
         }
+    }
+
+    pub(crate) fn header_rename_editor(&self, thread: ThreadId) -> Option<Entity<Editor>> {
+        self.rename
+            .as_ref()
+            .filter(|rename| rename.thread == thread && rename.location == RenameLocation::Header)
+            .map(|rename| rename.editor.clone())
     }
 
     /// Pins, bookmarks or marks the thread read or unread, as the item of its menu (⌥⌘P, ⌘D and
@@ -571,7 +440,7 @@ impl Sidebar {
     fn start_rename(
         &mut self,
         row: &ThreadRow,
-        bookmark: bool,
+        location: RenameLocation,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -587,7 +456,7 @@ impl Sidebar {
         let blur = cx.on_blur(&focus, window, |this, _, cx| this.cancel_rename(cx));
         self.rename = Some(Rename {
             thread: row.id,
-            bookmark,
+            location,
             editor,
             _blur: blur,
         });
@@ -698,7 +567,8 @@ impl Sidebar {
         let items = self.thread_menu_items();
         // A subagent's row has the reference's own menu (#169).
         let id = if self
-            .listed_thread(thread)
+            .data
+            .any_thread(thread)
             .is_some_and(|row| row.kind == Some(ChildKind::Subagent))
         {
             "attached-subagent-context-menu"
@@ -755,6 +625,27 @@ impl Sidebar {
             .into_any_element()
     }
 
+    pub(crate) fn header_menu_for(&self, thread: ThreadId) -> bool {
+        self.thread_menu
+            .is_some_and(|menu| menu.thread == thread && menu.location == RenameLocation::Header)
+    }
+
+    pub(crate) fn render_header_menu(
+        &self,
+        thread: ThreadId,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let menu = self.thread_menu.filter(|_| self.header_menu_for(thread))?;
+        Some(
+            gpui::deferred(
+                gpui::anchored()
+                    .position(menu.position)
+                    .child(self.render_thread_menu(menu, cx)),
+            )
+            .into_any_element(),
+        )
+    }
+
     /// A row of the thread's menu, with its shortcut on the right.
     fn render_menu_item(
         &self,
@@ -807,7 +698,7 @@ impl Sidebar {
     }
 
     /// The dialog or the details modal over the window, centered on it.
-    pub(super) fn render_overlay(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn render_overlay(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
         let body = if let Some(manager) = &self.tag_manager {
             self.render_tag_manager(manager, cx)
         } else if let Some(details) = &self.details {
@@ -821,7 +712,20 @@ impl Sidebar {
                 gpui::anchored()
                     .position(gpui::point(size.width / 2., size.height / 5.))
                     .anchor(gpui::Anchor::TopCenter)
-                    .child(body),
+                    .child(
+                        div()
+                            .on_action(cx.listener(|this, _: &menu::Confirm, _, cx| {
+                                if this.editing_tag() {
+                                    this.save_tag(cx);
+                                }
+                            }))
+                            .on_action(cx.listener(|this, _: &menu::Cancel, _, cx| {
+                                if this.editing_tag() {
+                                    this.back_to_tags(cx);
+                                }
+                            }))
+                            .child(body),
+                    ),
             )
             .with_priority(1)
             .into_any_element(),

@@ -326,6 +326,42 @@ fn a_new_terminal_opens_in_place_of_the_draft_beside_the_avatar_with_the_focus_b
 }
 
 #[gpui::test]
+fn pin_and_bookmark_shortcuts_yield_to_the_focused_terminal(cx: &mut gpui::TestAppContext) {
+    let env = env();
+    let (_window, view, _, cx) = opened(&env, cx);
+    let available = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            let focus = window.focused(cx).unwrap();
+            [
+                window
+                    .highest_precedence_binding_for_action_in(
+                        &trama_app::ToggleThreadPinned,
+                        &focus,
+                    )
+                    .is_some(),
+                window
+                    .highest_precedence_binding_for_action_in(
+                        &trama_app::ToggleThreadBookmarked,
+                        &focus,
+                    )
+                    .is_some(),
+            ]
+        })
+    };
+    assert_eq!(available(cx), [true, true]);
+
+    cx.simulate_input("!");
+    let terminal = first_terminal(&view, cx);
+    let id = terminal.read_with(cx, |terminal, _| terminal.id());
+    until(cx, |cx| shows(cx, format!("terminal-focus-border-{id}")));
+    assert_eq!(available(cx), [false, false]);
+
+    cx.simulate_keystrokes("escape");
+    until(cx, |cx| !shows(cx, format!("terminal-focus-border-{id}")));
+    assert_eq!(available(cx), [true, true]);
+}
+
+#[gpui::test]
 fn a_terminal_and_avatar_stay_visible_above_a_draft_starting_with_an_attachment(
     cx: &mut gpui::TestAppContext,
 ) {

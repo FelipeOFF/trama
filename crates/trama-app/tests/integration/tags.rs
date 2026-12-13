@@ -78,7 +78,9 @@ fn click(cx: &mut VisualTestContext, selector: &str) {
 }
 
 fn open_menu(cx: &mut VisualTestContext, thread: ThreadId) {
-    let at = bounds(cx, format!("thread-{thread}")).center();
+    let selector = format!("thread-{thread}");
+    until(cx, |cx| shows(cx, selector.clone()));
+    let at = bounds(cx, selector).center();
     cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
     cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
     until(cx, |cx| shows(cx, "sidebar-thread-menu".to_owned()));
