@@ -1,8 +1,7 @@
 //! A subthread in a tab of the file pane (#210, L150), as the reference's `SubagentTab`.
 //!
 //! The tab shows the child's whole view, its transcript and its composer, beside the parent, and
-//! follows the child's turns as they run. "Open as Primary" (⌘↩ in the tab) takes the child to
-//! the main thread and closes the tab.
+//! follows the child's turns as they run. "Open as Primary" takes the child to the main thread.
 
 use gpui::{App, Context, Entity, EventEmitter, FocusHandle, Focusable as _, Window};
 use ui::{Tooltip, prelude::*};
@@ -15,16 +14,16 @@ use crate::transcript::SubagentKey;
 use trama_core::{ThreadId, ThreadStatus};
 use trama_runtime::{ChildKind, Progress};
 
-/// The key context of the tab, as the reference's `SubagentTab`, where ⌘↩ is "Open as Primary".
-/// The thread's editor, with its transcript and composer, keeps its own ⌘↩, the send keys.
-pub const SUBTHREAD_TAB_CONTEXT: &str = "SubagentTab";
+/// The reference gives the attached agent and the interactive child different promotion keys.
+pub const SUBAGENT_TAB_CONTEXT: &str = "SubagentTab";
+pub const SUBTHREAD_TAB_CONTEXT: &str = "SubthreadTab";
 /// The tab's button that takes the subthread to the main thread, as the reference's.
 pub const OPEN_AS_PRIMARY: &str = "Open as Primary";
 
 /// What the tab asks of the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SubthreadTabEvent {
-    /// "Open as Primary": the thread opens as the main one, and the tab closes.
+    /// "Open as Primary": the thread opens as the main one.
     OpenAsPrimary(ThreadId),
     /// "Back to Parent Thread", as the reference's `open-parent-thread`: the parent shows.
     OpenParent(ThreadId),
@@ -62,11 +61,12 @@ impl SubthreadTab {
         title: SharedString,
         cx: &mut Context<Self>,
     ) -> Self {
+        let parent = view.read(cx).store().read(cx).subagent_parent();
         Self {
             thread,
             view,
             title,
-            parent: None,
+            parent,
             stoppable: false,
             focus: cx.focus_handle(),
         }
@@ -80,6 +80,22 @@ impl SubthreadTab {
     /// The thread's view, with its transcript and composer.
     pub const fn view(&self) -> &Entity<ThreadView> {
         &self.view
+    }
+
+    pub(crate) fn split(tab: &Entity<Self>, window: &mut Window, cx: &mut App) -> Entity<Self> {
+        let tab = tab.read(cx);
+        let (thread, title) = (tab.thread, tab.title.clone());
+        let (parent, stoppable) = (tab.parent, tab.stoppable);
+        let view = tab.view.clone();
+        let view = ThreadView::split(&view, window, cx);
+        cx.new(|cx| Self {
+            thread,
+            view,
+            title,
+            parent,
+            stoppable,
+            focus: cx.focus_handle(),
+        })
     }
 
     /// The tab's title: the thread's.
@@ -108,11 +124,6 @@ impl SubthreadTab {
     /// Where the focus goes in the tab: the composer of the thread's view.
     pub fn focus_handle(&self, cx: &App) -> FocusHandle {
         self.view.read(cx).editor().focus_handle(cx)
-    }
-
-    /// The tab's own focus, outside the thread's editor, as a click on its header gives.
-    pub const fn header_focus_handle(&self) -> &FocusHandle {
-        &self.focus
     }
 
     /// "Open as Primary".
@@ -202,8 +213,20 @@ impl SubthreadTab {
 
 impl Render for SubthreadTab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let context = if self
+            .view
+            .read(cx)
+            .store()
+            .read(cx)
+            .subagent_parent()
+            .is_some()
+        {
+            SUBAGENT_TAB_CONTEXT
+        } else {
+            SUBTHREAD_TAB_CONTEXT
+        };
         v_flex()
-            .key_context(SUBTHREAD_TAB_CONTEXT)
+            .key_context(context)
             .track_focus(&self.focus)
             .debug_selector(|| "subthread-tab".to_owned())
             .size_full()

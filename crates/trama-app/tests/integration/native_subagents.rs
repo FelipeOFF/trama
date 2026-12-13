@@ -32,7 +32,7 @@ pub fn spawned(env: &Env, child_end: impl Into<Option<TurnState>>) -> (ThreadId,
     let mut db = db(env);
     let version = db.thread(parent).unwrap().mutation_version;
     let child = db
-        .create_native_child(parent, "worker", false, Some(TITLE), version, None)
+        .create_native_child(parent, "scout", true, Some(TITLE), version, None)
         .unwrap()
         .id;
     let model = ModelRef::new("anthropic", "claude-opus-5-5");

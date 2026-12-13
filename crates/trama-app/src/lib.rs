@@ -1101,7 +1101,7 @@ fn user_menu_bindings() -> [KeyBinding; 2] {
     ]
 }
 
-fn composer_selector_bindings() -> [KeyBinding; 14] {
+fn composer_selector_bindings() -> [KeyBinding; 15] {
     let picker = Some("ModelPicker > Editor");
     [
         KeyBinding::new(
@@ -1137,6 +1137,11 @@ fn composer_selector_bindings() -> [KeyBinding; 14] {
         ),
         KeyBinding::new(
             secondary("cmd-enter", "ctrl-enter"),
+            OpenAsPrimary,
+            Some(crate::subthread_tab::SUBAGENT_TAB_CONTEXT),
+        ),
+        KeyBinding::new(
+            secondary("cmd-alt-enter", "ctrl-alt-enter"),
             OpenAsPrimary,
             Some(crate::subthread_tab::SUBTHREAD_TAB_CONTEXT),
         ),

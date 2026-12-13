@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{AppContext as _, Context, Entity, Task};
+use language::{Buffer, Capability};
 use serde_json::{Map, Value};
 use tokio::sync::{broadcast::error::RecvError, mpsc};
 use trama_core::external::{ConfigOption, ConfigValue};
@@ -379,6 +380,7 @@ pub enum Compaction {
 pub struct ThreadStore {
     host: Arc<Host>,
     thread: ThreadId,
+    draft_buffer: Entity<Buffer>,
     recorded: Vec<TurnRecord>,
     /// Changes to the thread's recorded file revisions since the store opened (#205).
     file_revisions_changed: u64,
@@ -477,6 +479,13 @@ impl std::fmt::Debug for Forked {
     }
 }
 
+/// A child resolved by the runtime, including its owner when it is an attached subagent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpenSubthread {
+    pub thread: ThreadId,
+    pub attached_parent: Option<ThreadId>,
+}
+
 /// What the store tells the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThreadStoreEvent {
@@ -490,7 +499,7 @@ pub enum ThreadStoreEvent {
     /// primary thread.
     Open(ThreadId),
     /// The person asked to open a subagent's thread in a tab of the file pane (#210).
-    OpenInTab(ThreadId),
+    OpenInTab(OpenSubthread),
 }
 
 impl gpui::EventEmitter<ThreadStoreEvent> for ThreadStore {}
@@ -524,6 +533,13 @@ impl ThreadStore {
         let mut this = Self {
             host,
             thread,
+            draft_buffer: cx.new(|cx| {
+                let mut buffer = Buffer::local("", cx);
+                if subagent_parent.is_some() {
+                    buffer.set_capability(Capability::ReadOnly, cx);
+                }
+                buffer
+            }),
             recorded: Vec::new(),
             file_revisions_changed: 0,
             recorded_comment_threads: Arc::from([]),
@@ -1099,6 +1115,20 @@ impl ThreadStore {
         composer::blocks(text, &self.attachments)
     }
 
+    pub(crate) const fn draft_buffer(&self) -> &Entity<Buffer> {
+        &self.draft_buffer
+    }
+
+    pub(crate) fn restore_draft(&mut self, draft: composer::Draft, cx: &mut Context<Self>) {
+        self.restore_attachments(draft.attachments);
+        self.restore_work_in(draft.checkout);
+        if let Some(model) = draft.model {
+            self.choose_model(model, cx);
+        }
+        self.draft_buffer
+            .update(cx, |buffer, cx| buffer.set_text(draft.text, cx));
+    }
+
     pub(crate) fn draft(&self, text: String) -> composer::Draft {
         let attachments = text
             .lines()
@@ -1649,25 +1679,27 @@ impl ThreadStore {
     /// Opens the thread of the subagent (#169, #184), once the runtime finds the one of a session:
     /// as the primary thread, or in a tab of the file pane (#210).
     pub fn open_subagent(&self, key: SubagentKey, in_tab: bool, cx: &mut Context<Self>) {
+        let parent = self.thread;
+        let attached_parent = matches!(&key, SubagentKey::Session(_)).then_some(parent);
         let open = move |thread| {
             if in_tab {
-                ThreadStoreEvent::OpenInTab(thread)
+                ThreadStoreEvent::OpenInTab(OpenSubthread {
+                    thread,
+                    attached_parent,
+                })
             } else {
                 ThreadStoreEvent::Open(thread)
             }
         };
-        let session = match key {
-            SubagentKey::Thread(thread) => {
-                cx.emit(open(thread));
-                return;
-            }
-            SubagentKey::Session(session) => session,
-        };
         let runtime = self.host.runtime().clone();
-        let parent = self.thread;
-        let found = self
-            .host
-            .spawn(async move { runtime.subagent_thread(parent, session).await });
+        let found = self.host.spawn(async move {
+            match key {
+                SubagentKey::Thread(thread) => {
+                    runtime.thread_checkout(thread).await.map(|_| Some(thread))
+                }
+                SubagentKey::Session(session) => runtime.subagent_thread(parent, session).await,
+            }
+        });
         cx.spawn(async move |this, cx| {
             let found = found.await;
             this.update(cx, |this, cx| match flatten(found) {

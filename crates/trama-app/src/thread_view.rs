@@ -254,7 +254,19 @@ impl ThreadView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let parts = Parts::new(store.read(cx).subagent_parent().is_some(), cx);
+        let view = Self::new_unfocused(store, settings_file, window, cx);
+        window.focus(&view.editor.focus_handle(cx), cx);
+        view
+    }
+
+    pub(crate) fn new_unfocused(
+        store: Entity<ThreadStore>,
+        settings_file: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let draft = store.read(cx).draft_buffer().clone();
+        let parts = Parts::new(draft, cx);
         let editor = parts.editor(window, cx);
         let terminals = store.read(cx).terminals().clone();
         let subscriptions = vec![
@@ -329,8 +341,20 @@ impl ThreadView {
         this.sync_history(window, cx);
         this.editor
             .update(cx, |editor, cx| editor.move_to_end(&MoveToEnd, window, cx));
-        window.focus(&this.editor.focus_handle(cx), cx);
         this
+    }
+
+    /// A split keeps the same thread and draft, with its own selection and scroll position.
+    pub(crate) fn split(view: &Entity<Self>, window: &mut Window, cx: &mut App) -> Entity<Self> {
+        let view = view.read(cx);
+        let (store, settings) = (view.store.clone(), view.settings_file.clone());
+        let (person, mention_users) = (view.person.clone(), view.mention_users);
+        cx.new(|cx| {
+            let mut split = Self::new_unfocused(store, settings, window, cx);
+            split.set_person(person);
+            split.set_mention_users(mention_users);
+            split
+        })
     }
 
     /// The thread's store.
@@ -677,7 +701,9 @@ impl Render for ThreadView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut context = KeyContext::default();
         context.add(KEY_CONTEXT);
-        let send_context = if self.send_with_modifier {
+        let send_context = if self.store.read(cx).subagent_parent().is_some() {
+            ""
+        } else if self.send_with_modifier {
             SEND_WITH_MODIFIER_CONTEXT
         } else {
             SEND_WITH_ENTER_CONTEXT

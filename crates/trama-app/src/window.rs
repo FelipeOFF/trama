@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use gpui::{DragMoveEvent, Entity, FocusHandle, Focusable as _, FontWeight, Subscription};
-use trama_core::{MutationVersion, ThreadId, TurnId};
+use trama_core::{ThreadId, TurnId};
 use trama_runtime::ChildKind;
 use ui::prelude::*;
 
@@ -31,9 +31,8 @@ use crate::right_drawer::{RightDrawer, RightPanel};
 use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::sidebar_data::ThreadRow;
 use crate::style::{self, color};
-use crate::subthread_tab::SubthreadTab;
 use crate::thread_changes::ThreadChanges;
-use crate::thread_store::{ThreadStore, ThreadStoreEvent, flatten};
+use crate::thread_store::{OpenSubthread, ThreadStore, ThreadStoreEvent, flatten};
 use crate::thread_view::{CheckoutFileOpened, ThreadView};
 use crate::user_menu::{self, UserMenuItem};
 use crate::vim_mode;
@@ -47,6 +46,10 @@ use crate::{
 #[path = "window_file_column.rs"]
 mod window_file_column;
 pub use window_file_column::SHOW_PANE;
+
+#[path = "window_subthread_tabs.rs"]
+mod subthread_tabs;
+use subthread_tabs::SubthreadTabs;
 
 /// How far below the window's top the command palette floats, as the reference's.
 const PALETTE_TOP: f32 = 88.0;
@@ -110,25 +113,7 @@ struct FilePaneRestore {
     /// A rename ran during this read. Fetch the updated paths before opening its tabs.
     reload: bool,
     /// Subthreads asked to open in a tab while the kept tabs load (#210).
-    subthreads: Vec<ThreadId>,
-}
-
-/// What the window knows of the subthreads in tabs (#210).
-struct SubthreadTabs {
-    /// The native window, where a subthread a store asks to open in a tab opens.
-    window: gpui::AnyWindowHandle,
-    /// The change count of each subthread in a tab the last time the sidebar read it, to read its
-    /// transcript again when another process changes it.
-    versions: HashMap<ThreadId, MutationVersion>,
-}
-
-impl SubthreadTabs {
-    fn new(window: &Window) -> Self {
-        Self {
-            window: window.window_handle(),
-            versions: HashMap::new(),
-        }
-    }
+    subthreads: Vec<OpenSubthread>,
 }
 
 /// The main window's root view.
@@ -211,7 +196,7 @@ impl TramaWindow {
         let mention_users = account.handle().is_some();
         let sidebar = cx.new(|cx| Sidebar::new(Arc::clone(&host), account, cx));
         let subscription = cx.subscribe_in(&sidebar, window, Self::on_sidebar_event);
-        let sidebar_observer = cx.observe(&sidebar, Self::refresh_thread);
+        let sidebar_observer = cx.observe_in(&sidebar, window, Self::refresh_thread);
         let inbox = cx.new(|cx| Inbox::new(Arc::clone(&host), sidebar.clone(), cx));
         let inbox_events = cx.subscribe_in(&inbox, window, Self::on_inbox_event);
         let focus = cx.focus_handle();
@@ -530,128 +515,6 @@ impl TramaWindow {
         cx.notify();
     }
 
-    /// Opens the subthread in a tab of the open thread's file pane (#210, L150), or activates the
-    /// tab that has it: its whole view, with its transcript and composer, which follows its turns.
-    fn open_subthread_tab(&mut self, child: ThreadId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(thread) = self.thread.as_ref().map(|open| open.row.id) else {
-            return;
-        };
-        if let Some(pending) = self.file_pane_restores.get_mut(&thread) {
-            pending.subthreads.push(child);
-            return;
-        }
-        let pane = self.open_file_pane(thread, window, cx);
-        let store = self.thread_store(child, cx);
-        let settings = self.host.runtime().instance().settings();
-        let (person, mention_users) = (self.person.clone(), self.mention_users);
-        let row = self.sidebar.read(cx).data().any_thread(child).cloned();
-        let title: SharedString = row
-            .as_ref()
-            .map_or(crate::transcript::UNTITLED_SUBAGENT, |row| {
-                row.title.as_str()
-            })
-            .to_owned()
-            .into();
-        let tab = pane.update(cx, |pane, cx| {
-            pane.reveal();
-            pane.open_subthread(
-                child,
-                |window, cx| {
-                    let view = cx.new(|cx| {
-                        let mut view = ThreadView::new(store, settings, window, cx);
-                        view.set_person(person);
-                        view.set_mention_users(mention_users);
-                        view
-                    });
-                    cx.new(|cx| SubthreadTab::new(child, view, title, cx))
-                },
-                window,
-                cx,
-            )
-        });
-        if let Some(row) = &row {
-            tab.update(cx, |tab, cx| tab.follow_row(row, cx));
-            self.subthread_tabs
-                .versions
-                .insert(child, row.mutation_version);
-        }
-        self.reveal_file_pane(window, cx);
-        cx.notify();
-    }
-
-    /// "Back to Parent Thread" in a subthread's tab, as the reference's: a parent that is itself a
-    /// subagent opens in a tab, another one as the primary thread, which takes the focus.
-    fn open_parent(&mut self, parent: ThreadId, window: &mut Window, cx: &mut Context<Self>) {
-        let primary = self.thread.as_ref().map(|open| open.row.id);
-        let subagent = self
-            .sidebar
-            .read(cx)
-            .data()
-            .any_thread(parent)
-            .is_some_and(|row| row.kind.is_some_and(ChildKind::is_subagent));
-        if primary == Some(parent) {
-            if let Some(view) = self.thread_view() {
-                let focus = view.read(cx).editor().focus_handle(cx);
-                window.focus(&focus, cx);
-            }
-        } else if subagent {
-            self.open_subthread_tab(parent, window, cx);
-        } else {
-            self.sidebar
-                .update(cx, |sidebar, cx| sidebar.open_linked_thread(parent, cx));
-        }
-    }
-
-    /// Whether the window shows the thread: as the main one, or in a tab of its file pane.
-    fn shows_thread(&self, thread: ThreadId, cx: &App) -> bool {
-        self.thread.as_ref().is_some_and(|open| {
-            open.row.id == thread
-                || self.file_panes.get(&open.row.id).is_some_and(|(pane, _)| {
-                    pane.read(cx)
-                        .subthread_tabs()
-                        .any(|tab| tab.read(cx).thread() == thread)
-                })
-        })
-    }
-
-    /// The subthreads in a tab of any file pane, whose stores the window keeps.
-    fn subthreads_in_tabs(&self, cx: &App) -> std::collections::HashSet<ThreadId> {
-        self.file_panes
-            .values()
-            .flat_map(|(pane, _)| pane.read(cx).subthread_tabs())
-            .map(|tab| tab.read(cx).thread())
-            .collect()
-    }
-
-    /// The subthreads in the tabs of the open thread's pane follow the sidebar: their titles, and
-    /// a change by another process, which the store's own events do not see.
-    fn refresh_subthread_tabs(&mut self, cx: &mut Context<Self>) {
-        let Some(thread) = self.thread.as_ref().map(|open| open.row.id) else {
-            return;
-        };
-        let Some((pane, _)) = self.file_panes.get(&thread) else {
-            return;
-        };
-        let tabs: Vec<_> = pane.read(cx).subthread_tabs().cloned().collect();
-        for tab in tabs {
-            let child = tab.read(cx).thread();
-            let Some(row) = self.sidebar.read(cx).data().any_thread(child).cloned() else {
-                continue;
-            };
-            tab.update(cx, |tab, cx| tab.follow_row(&row, cx));
-            let seen = self
-                .subthread_tabs
-                .versions
-                .insert(child, row.mutation_version);
-            if seen.is_some_and(|seen| seen != row.mutation_version)
-                && let Some(store) = self.stores.get(&child)
-                && !store.read(cx).is_running()
-            {
-                store.update(cx, ThreadStore::reload);
-            }
-        }
-    }
-
     /// The thread's file pane, made on first use.
     fn open_file_pane(
         &mut self,
@@ -686,6 +549,13 @@ impl TramaWindow {
             window,
             move |this, pane, event, window, cx| match event {
                 FilePaneEvent::Emptied => {
+                    if this
+                        .thread
+                        .as_ref()
+                        .is_none_or(|open| open.row.id != thread)
+                    {
+                        return;
+                    }
                     let focus = this.thread_view().map_or_else(
                         || this.focus.clone(),
                         |view| view.read(cx).editor().focus_handle(cx),
@@ -695,16 +565,15 @@ impl TramaWindow {
                 }
                 FilePaneEvent::Changed => {
                     this.keep_file_pane(thread, pane, None, cx);
+                    this.prune_thread_stores(this.thread.as_ref().map(|open| open.row.id), cx);
                     cx.notify();
                 }
                 FilePaneEvent::OpenFile { file, row } => {
                     this.open_file(file.clone(), *row, window, cx);
                 }
                 FilePaneEvent::OpenAsPrimary(child) => {
-                    let child = *child;
-                    pane.update(cx, |pane, cx| pane.close_subthread(child, window, cx));
                     this.sidebar
-                        .update(cx, |sidebar, cx| sidebar.open_linked_thread(child, cx));
+                        .update(cx, |sidebar, cx| sidebar.open_linked_thread(*child, cx));
                 }
                 FilePaneEvent::OpenParent(parent) => this.open_parent(*parent, window, cx),
             },
@@ -799,33 +668,29 @@ impl TramaWindow {
                 this.thread_checkouts.insert(thread, checkouts.clone());
                 let restore = this.file_pane_restores.remove(&thread).unwrap_or_default();
                 let pending = restore.requested;
+                let restored = state.is_some() || !pending.is_empty();
+                let open = this
+                    .thread
+                    .as_ref()
+                    .is_some_and(|open| open.row.id == thread);
                 if let Some((file, focus)) = restore.review
-                    && this
-                        .thread
-                        .as_ref()
-                        .is_some_and(|open| open.row.id == thread)
+                    && open
                 {
-                    let restored = state.is_some() || !pending.is_empty();
                     if restored {
                         cx.defer_in(window, move |this, window, cx| {
                             this.review_changes(file.as_ref(), focus, window, cx);
                         });
                     } else {
                         this.review_changes(file.as_ref(), focus, window, cx);
-                        return;
                     }
                 }
                 let subthreads = restore.subthreads;
-                if state.is_none() && pending.is_empty() {
+                if !restored {
                     for child in subthreads {
-                        this.open_subthread_tab(child, window, cx);
+                        this.open_subthread_tab(thread, child, window, cx);
                     }
                     return;
                 }
-                let open = this
-                    .thread
-                    .as_ref()
-                    .is_some_and(|open| open.row.id == thread);
                 let pane = this.open_file_pane(thread, window, cx);
                 let opened_files = !pending.is_empty();
                 pane.update(cx, |pane, cx| {
@@ -847,7 +712,7 @@ impl TramaWindow {
                     this.keep_file_pane(thread, &pane, saved.as_deref(), cx);
                 }
                 for child in subthreads {
-                    this.open_subthread_tab(child, window, cx);
+                    this.open_subthread_tab(thread, child, window, cx);
                 }
                 cx.notify();
             })
@@ -1440,50 +1305,18 @@ impl TramaWindow {
             return;
         }
         if let Some(open) = &self.thread {
-            let view = open.view.read(cx);
-            let draft = view.store().read(cx).draft(view.draft_text(cx));
-            if !draft.is_empty() {
-                self.drafts.insert(open.row.id, draft);
-            }
             open.view.update(cx, |view, _| view.deactivate());
         }
         let host = Arc::clone(&self.host);
         let settings = host.runtime().instance().settings();
-        let in_tabs = self.subthreads_in_tabs(cx);
-        self.stores.retain(|id, store| {
-            let store = store.read(cx);
-            *id == thread
-                || in_tabs.contains(id)
-                || store.is_busy()
-                || store.comment_draft_is_busy()
-                || store.terminals().read(cx).is_active(cx)
-        });
-        self.store_events
-            .retain(|id, _| self.stores.contains_key(id));
+        self.prune_thread_stores(Some(thread), cx);
         let store = self.thread_store(thread, cx);
-        let draft = self.drafts.remove(&thread);
         let person = self.person.clone();
         let mention_users = self.mention_users;
         let view = cx.new(|cx| {
             let mut view = ThreadView::new(store.clone(), settings, window, cx);
             view.set_person(person);
             view.set_mention_users(mention_users);
-            if let Some(draft) = draft {
-                store.update(cx, |store, cx| {
-                    store.restore_attachments(draft.attachments);
-                    store.restore_work_in(draft.checkout);
-                    if let Some(model) = draft.model {
-                        store.choose_model(model, cx);
-                    }
-                });
-                let text = view.draft_text(cx);
-                let draft = if text.is_empty() {
-                    draft.text
-                } else {
-                    format!("{text}\n\n{}", draft.text)
-                };
-                view.set_draft(&draft, window, cx);
-            }
             view
         });
         store.update(cx, ThreadStore::reopen_comment_draft);
@@ -1523,17 +1356,31 @@ impl TramaWindow {
     }
 
     fn thread_store(&mut self, thread: ThreadId, cx: &mut Context<Self>) -> Entity<ThreadStore> {
+        self.thread_store_with_parent(thread, None, cx)
+    }
+
+    fn thread_store_with_parent(
+        &mut self,
+        thread: ThreadId,
+        attached_parent: Option<ThreadId>,
+        cx: &mut Context<Self>,
+    ) -> Entity<ThreadStore> {
         if let Some(store) = self.stores.get(&thread) {
             return store.clone();
         }
         let host = Arc::clone(&self.host);
-        let parent = self
-            .sidebar
-            .read(cx)
-            .listed_thread(thread)
-            .filter(|row| row.kind == Some(ChildKind::Subagent))
-            .and_then(|row| row.parent);
+        let parent = attached_parent.or_else(|| {
+            self.sidebar
+                .read(cx)
+                .data()
+                .any_thread(thread)
+                .filter(|row| row.kind == Some(ChildKind::Subagent))
+                .and_then(|row| row.parent)
+        });
         let store = cx.new(|cx| ThreadStore::new(host, thread, parent, cx));
+        if let Some(draft) = self.drafts.remove(&thread) {
+            store.update(cx, |store, cx| store.restore_draft(draft, cx));
+        }
         self.store_events.insert(
             thread,
             cx.subscribe(
@@ -1560,14 +1407,16 @@ impl TramaWindow {
                     }
                     ThreadStoreEvent::OpenInTab(thread) => {
                         let origin = store.read(cx).thread();
-                        if this.shows_thread(origin, cx) {
+                        if let Some(owner) = this.thread.as_ref().map(|open| open.row.id)
+                            && this.shows_thread(origin, cx)
+                        {
                             let (thread, handle) = (*thread, this.subthread_tabs.window);
                             let this = cx.entity().downgrade();
                             cx.defer(move |cx| {
                                 handle
                                     .update(cx, |_, window, cx| {
                                         this.update(cx, |this, cx| {
-                                            this.open_subthread_tab(thread, window, cx);
+                                            this.open_subthread_tab(owner, thread, window, cx);
                                         })
                                     })
                                     .ok();
@@ -1598,8 +1447,13 @@ impl TramaWindow {
         }
     }
 
-    fn refresh_thread(&mut self, sidebar: Entity<Sidebar>, cx: &mut Context<Self>) {
-        self.refresh_subthread_tabs(cx);
+    fn refresh_thread(
+        &mut self,
+        sidebar: Entity<Sidebar>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.refresh_subthread_tabs(window, cx);
         let Some(open) = &mut self.thread else { return };
         let sidebar = sidebar.read(cx);
         let Some(row) = sidebar.listed_thread(open.row.id).cloned() else {

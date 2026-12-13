@@ -29,8 +29,8 @@ pub(super) struct Parts {
 }
 
 impl Parts {
-    /// Empty parts; the draft of a subagent's thread is read-only, as no one writes there (#169).
-    pub(super) fn new(read_only_draft: bool, cx: &mut App) -> Self {
+    /// Each view lays out its own transcript around the thread's shared draft.
+    pub(super) fn new(draft: Entity<Buffer>, cx: &mut App) -> Self {
         let read_only = |cx: &mut App| {
             cx.new(|cx| {
                 let mut buffer = Buffer::local("", cx);
@@ -41,11 +41,6 @@ impl Parts {
         let history = read_only(cx);
         let tail = read_only(cx);
         let edited = cx.new(|cx| Buffer::local("", cx));
-        let draft = if read_only_draft {
-            read_only(cx)
-        } else {
-            cx.new(|cx| Buffer::local("", cx))
-        };
         let multibuffer = cx.new(|_| MultiBuffer::without_headers(Capability::ReadWrite));
         Self {
             multibuffer,

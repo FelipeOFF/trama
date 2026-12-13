@@ -666,11 +666,12 @@ impl FilePane {
         &mut self,
         thread: trama_core::ThreadId,
         make: impl FnOnce(&mut Window, &mut Context<Self>) -> Entity<SubthreadTab>,
+        focus: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<SubthreadTab> {
         if let Some((leaf, index)) = self.subthread_place(thread, cx) {
-            self.activate_tab(leaf, index, Some(window), cx);
+            self.activate_tab(leaf, index, focus.then_some(window), cx);
             if let Some(tab) = self.leaves[&leaf].tabs[index].subthread() {
                 return tab.clone();
             }
@@ -679,7 +680,7 @@ impl FilePane {
         self.push(
             self.active,
             PaneItem::Subthread(tab.clone()),
-            Some(window),
+            focus.then_some(window),
             cx,
         );
         tab
@@ -703,7 +704,7 @@ impl FilePane {
         })
     }
 
-    /// Closes the subthread's tabs, as "Open as Primary" does (#210).
+    /// Closes every view of an archived or deleted subthread (#210).
     pub fn close_subthread(
         &mut self,
         thread: trama_core::ThreadId,
@@ -1070,16 +1071,8 @@ impl FilePane {
         let tab = match tab {
             PaneItem::File(tab) => tab.clone(),
             PaneItem::Subthread(tab) => {
-                // The copy is another view of the same thread, as a file's is of the same file.
-                let (thread, title, store) = {
-                    let tab = tab.read(cx);
-                    let store = tab.view().read(cx).store().clone();
-                    (tab.thread(), tab.title(), store)
-                };
+                let tab = SubthreadTab::split(tab, window, cx);
                 let new = self.add_leaf(leaf, direction, cx);
-                let settings = self.settings.clone();
-                let view = cx.new(|cx| ThreadView::new(store, settings, window, cx));
-                let tab = cx.new(|cx| SubthreadTab::new(thread, view, title, cx));
                 self.push(new, PaneItem::Subthread(tab), Some(window), cx);
                 return;
             }

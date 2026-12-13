@@ -7,6 +7,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use gpui::{Entity, Focusable as _, TestAppContext, VisualTestContext};
+use std::{cell::Cell, rc::Rc};
+use trama_app::thread_store::{OpenSubthread, ThreadStoreEvent};
 use trama_app::{ThreadView, TramaWindow};
 use trama_core::{StopReason, ThreadId, TurnState};
 
@@ -84,10 +86,17 @@ fn alt_shift_enter_opens_the_subagent_in_a_tab_and_open_as_primary_takes_it_to_t
         "the tab's composer takes the person's prompts to the native subagent"
     );
 
+    until(cx, |cx| shows(cx, "open-as-primary".to_owned()));
+    tab.update_in(cx, |view, window, cx| {
+        view.set_draft("Follow up", window, cx);
+    });
     click(cx, "open-as-primary".to_owned());
 
     until(cx, |cx| primary(&window, cx) == Some(child));
-    assert_eq!(tab_thread(&window, cx), None, "the tab leaves the pane");
+    let main = window.read_with(cx, |window, _| window.thread_view().cloned().unwrap());
+    assert_eq!(main.read_with(cx, ThreadView::draft_text), "Follow up");
+    open_thread(&window, parent, cx);
+    assert_eq!(tab_thread(&window, cx), Some(child));
     drop((view, tab));
 }
 
@@ -98,6 +107,138 @@ fn subthread_tab_count(window: &Entity<TramaWindow>, cx: &VisualTestContext) -> 
             .file_pane()
             .map_or(0, |pane| pane.read(cx).subthread_tabs().count())
     })
+}
+
+#[gpui::test]
+fn archiving_a_subthread_closes_its_tabs_even_when_its_parent_is_not_open(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let (parent, child) = spawned(&env, completed());
+    let other = env.without_project();
+    let (window, cx) = env.open(cx);
+    open_thread(&window, parent, cx);
+    until(cx, |cx| shows(cx, format!("subagent-activity-{child}")));
+    click(cx, format!("subagent-activity-{child}"));
+    until(cx, |cx| tab_thread(&window, cx) == Some(child));
+    let pane = window.read_with(cx, |window, _| window.file_pane().cloned().unwrap());
+    pane.update_in(cx, |pane, window, cx| {
+        pane.split_tab(
+            pane.active_leaf(),
+            0,
+            trama_app::pane_layout::Direction::Right,
+            window,
+            cx,
+        );
+    });
+    assert_eq!(subthread_tab_count(&window, cx), 2);
+
+    let view = open_thread(&window, other, cx);
+    env.tokio
+        .block_on(env.runtime().archive_thread(child))
+        .unwrap();
+    until(cx, |cx| {
+        window.read_with(cx, |window, cx| {
+            window
+                .sidebar()
+                .read(cx)
+                .data()
+                .archived
+                .iter()
+                .any(|row| row.id == child)
+        })
+    });
+
+    assert_eq!(
+        pane.read_with(cx, |pane, _| pane.subthread_tabs().count()),
+        0
+    );
+    assert!(cx.update(|window, cx| view.read(cx).editor().focus_handle(cx).is_focused(window)));
+    open_thread(&window, parent, cx);
+    assert_eq!(subthread_tab_count(&window, cx), 0);
+}
+
+#[gpui::test]
+fn deleting_a_subthread_closes_its_tab_and_ignores_a_stale_open_request(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let (parent, child) = spawned(&env, completed());
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, parent, cx);
+    let card = format!("subagent-activity-{child}");
+    until(cx, |cx| shows(cx, card.clone()));
+    click(cx, card.clone());
+    until(cx, |cx| tab_thread(&window, cx) == Some(child));
+
+    env.tokio
+        .block_on(env.runtime().delete_thread(child))
+        .unwrap();
+    until(cx, |cx| {
+        window.read_with(cx, |window, cx| {
+            window.sidebar().read(cx).data().any_thread(child).is_none()
+        })
+    });
+    assert_eq!(subthread_tab_count(&window, cx), 0);
+
+    view.update_in(cx, |view, _, cx| {
+        view.open_subagent(trama_app::transcript::SubagentKey::Thread(child), true, cx);
+    });
+    until(cx, |cx| {
+        view.read_with(cx, |view, cx| view.store().read(cx).error().is_some())
+    });
+    assert_eq!(subthread_tab_count(&window, cx), 0);
+}
+
+#[gpui::test]
+fn closing_the_last_tab_drops_its_view_and_reopening_it_restores_the_draft(
+    cx: &mut TestAppContext,
+) {
+    let env = Env::new();
+    let (parent, child) = spawned(&env, completed());
+    let (window, cx) = env.open(cx);
+    open_thread(&window, parent, cx);
+    let card = format!("subagent-activity-{child}");
+    until(cx, |cx| shows(cx, card.clone()));
+    click(cx, card.clone());
+    until(cx, |cx| tab_thread(&window, cx) == Some(child));
+    let view = tab_view(&window, cx);
+    view.update_in(cx, |view, window, cx| {
+        view.set_draft("Continue the audit", window, cx);
+    });
+    let dropped_view = view.downgrade();
+    drop(view);
+
+    cx.simulate_keystrokes("cmd-w");
+    until(cx, |cx| subthread_tab_count(&window, cx) == 0);
+    assert!(dropped_view.upgrade().is_none());
+    until(cx, |cx| shows(cx, card.clone()));
+    click(cx, card);
+    until(cx, |cx| tab_thread(&window, cx) == Some(child));
+    assert_eq!(
+        tab_view(&window, cx).read_with(cx, ThreadView::draft_text),
+        "Continue the audit"
+    );
+}
+
+#[gpui::test]
+fn a_deferred_tab_opens_in_the_originating_panel_without_stealing_focus(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let (parent, child) = spawned(&env, completed());
+    let other = env.without_project();
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, parent, cx);
+    let sidebar = window.read_with(cx, |window, _| window.sidebar().clone());
+    cx.update(|_, cx| {
+        let store = view.read(cx).store().clone();
+        store.update(cx, |_, cx| {
+            cx.emit(ThreadStoreEvent::OpenInTab(OpenSubthread {
+                thread: child,
+                attached_parent: None,
+            }));
+        });
+        sidebar.update(cx, |sidebar, cx| sidebar.select(other, cx));
+    });
+    until(cx, |cx| primary(&window, cx) == Some(other));
+    assert_eq!(subthread_tab_count(&window, cx), 0);
+    open_thread(&window, parent, cx);
+    until(cx, |cx| tab_thread(&window, cx) == Some(child));
 }
 
 #[gpui::test]
@@ -116,8 +257,21 @@ fn a_click_on_the_card_opens_the_subagent_in_a_tab_and_a_secondary_click_as_the_
     assert_eq!(primary(&window, cx), Some(parent));
     until(cx, |cx| shows(cx, "subthread-tab-header".to_owned()));
 
-    // Again, the tab that has it comes back, without another.
+    // Reopen the existing tab after another item took its place in the pane.
+    let root = env.project();
+    std::fs::write(root.join("notes.txt"), "Other tab").unwrap();
+    let pane = window.read_with(cx, |window, _| window.file_pane().cloned().unwrap());
+    pane.update_in(cx, |pane, window, cx| {
+        pane.open(
+            trama_app::file_tab::FileRef::local(root, "notes.txt".into()),
+            None,
+            window,
+            cx,
+        );
+    });
+    assert_eq!(tab_thread(&window, cx), None);
     click(cx, format!("subagent-activity-{child}"));
+    until(cx, |cx| tab_thread(&window, cx) == Some(child));
     assert_eq!(subthread_tab_count(&window, cx), 1);
     assert_eq!(tab_thread(&window, cx), Some(child));
 
@@ -127,9 +281,14 @@ fn a_click_on_the_card_opens_the_subagent_in_a_tab_and_a_secondary_click_as_the_
 }
 
 #[gpui::test]
-fn cmd_enter_in_the_tab_opens_the_subthread_as_the_primary_thread(cx: &mut TestAppContext) {
+fn the_native_subthread_tab_can_send_and_promote_with_distinct_keys(cx: &mut TestAppContext) {
     let env = Env::new();
     let (parent, child) = spawned(&env, completed());
+    env.server.reply(crate::common::answer("I received it."));
+    env.server.side(
+        crate::common::server::is_title_request,
+        crate::common::answer("Audit retries"),
+    );
     let (window, cx) = env.open(cx);
     open_thread(&window, parent, cx);
     until(cx, |cx| shows(cx, format!("subagent-activity-{child}")));
@@ -140,34 +299,35 @@ fn cmd_enter_in_the_tab_opens_the_subthread_as_the_primary_thread(cx: &mut TestA
         tab.read_with(cx, |view, cx| view.store().read(cx).loaded())
     });
 
-    // Outside the thread's editor, whose ⌘↩ sends, ⌘↩ is the tab's.
-    let focus = window.read_with(cx, |window, cx| {
-        let pane = window.file_pane().unwrap().read(cx);
-        let tab = pane.active_item().unwrap().subthread().unwrap();
-        tab.read(cx).header_focus_handle().clone()
+    tab.update_in(cx, |view, window, cx| {
+        view.set_draft("Send this to the child", window, cx);
     });
-    cx.update(|window, cx| window.focus(&focus, cx));
+    assert!(cx.update(|window, cx| tab.read(cx).editor().focus_handle(cx).is_focused(window)));
+    assert!(tab.read_with(cx, |view, _| view.sends_with_modifier()));
     cx.simulate_keystrokes("cmd-enter");
+    until(cx, |cx| document(&tab, cx).contains("I received it."));
+    assert!(tab.read_with(cx, ThreadView::draft_text).is_empty());
+    assert_eq!(primary(&window, cx), Some(parent));
 
+    cx.simulate_keystrokes("cmd-alt-enter");
     until(cx, |cx| primary(&window, cx) == Some(child));
-    assert_eq!(
-        subthread_tab_count(&window, cx),
-        0,
-        "the tab leaves the pane"
-    );
-    drop(tab);
 }
 
 #[gpui::test]
 fn the_tab_follows_the_subthread_while_it_runs(cx: &mut TestAppContext) {
     let env = Env::new();
-    // The child's turn streams and hangs until it is stopped; the titles wait aside.
+    let release = std::sync::Arc::new(tokio::sync::Notify::new());
+    let mut reply = crate::common::hanging("Looking at the retries");
+    reply.body.insert(
+        0,
+        crate::common::server::Piece::Wait(std::sync::Arc::clone(&release)),
+    );
     env.server.side(
         |request| {
             crate::common::server::is_title_request(request)
                 || String::from_utf8_lossy(&request.body).contains("## Subthread")
         },
-        crate::common::hanging("Looking at the retries"),
+        reply,
     );
     env.server.reply(calling(
         "spawn_subthread",
@@ -180,30 +340,28 @@ fn the_tab_follows_the_subthread_while_it_runs(cx: &mut TestAppContext) {
     let view = open_thread(&window, parent, cx);
     let child = until_child(&view, cx);
 
+    until(cx, |cx| shows(cx, format!("subagent-activity-{child}")));
     click(cx, format!("subagent-activity-{child}"));
     until(cx, |cx| tab_thread(&window, cx) == Some(child));
     let tab = tab_view(&window, cx);
+    until(cx, |cx| {
+        tab.read_with(cx, |view, cx| view.store().read(cx).loaded())
+    });
+    until(cx, |cx| shows(cx, format!("stop-subagent-tab-{child}")));
+    assert!(!document(&tab, cx).contains("Looking at the retries"));
 
     until(cx, |cx| {
+        release.notify_waiters();
         document(&tab, cx).contains("Looking at the retries")
     });
     assert_eq!(primary(&window, cx), Some(parent));
-    until(cx, |cx| {
-        cx.executor()
-            .advance_clock(trama_app::sidebar::REREAD_INTERVAL);
-        shows(cx, format!("stop-subagent-tab-{child}"))
-    });
 
     click(cx, format!("stop-subagent-tab-{child}"));
 
     until(cx, |cx| {
         shows(cx, format!("subagent-state-{child}-stopped"))
     });
-    until(cx, |cx| {
-        cx.executor()
-            .advance_clock(trama_app::sidebar::REREAD_INTERVAL);
-        !shows(cx, format!("stop-subagent-tab-{child}"))
-    });
+    until(cx, |cx| !shows(cx, format!("stop-subagent-tab-{child}")));
     drop((view, tab));
 }
 
@@ -236,6 +394,72 @@ fn the_card_of_an_external_agent_s_subagent_opens_its_thread_in_a_tab_with_the_w
 }
 
 #[gpui::test]
+fn an_archived_external_subagent_is_read_only_and_cmd_enter_promotes_it(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let family = family(&env);
+    env.tokio
+        .block_on(env.runtime().archive_thread(family.done))
+        .unwrap();
+    let (window, cx) = env.open(cx);
+    open_thread(&window, family.parent, cx);
+    let card = "subagent-activity-done-1".to_owned();
+    until(cx, |cx| shows(cx, card.clone()));
+    click(cx, card);
+    until(cx, |cx| shows(cx, "subagent-read-only".to_owned()));
+    assert_eq!(tab_thread(&window, cx), Some(family.done));
+    cx.simulate_keystrokes("cmd-enter");
+    until(cx, |cx| primary(&window, cx) == Some(family.done));
+}
+
+#[gpui::test]
+fn a_tab_requested_before_the_sidebar_lists_an_external_child_is_read_only(
+    cx: &mut TestAppContext,
+) {
+    let env = Env::new();
+    let family = family(&env);
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, family.parent, cx);
+    let mut db = crate::native_subagents::db(&env);
+    let session = trama_core::external::SessionId::new("new-child");
+    let version = db.thread(family.parent).unwrap().mutation_version;
+    let child = db
+        .child_thread(family.parent, &session, version)
+        .unwrap()
+        .id;
+
+    assert!(window.read_with(cx, |window, cx| {
+        window.sidebar().read(cx).data().any_thread(child).is_none()
+    }));
+    let requested = Rc::new(Cell::new(None));
+    let _resolved = cx.update(|_, cx| {
+        let requested = Rc::clone(&requested);
+        let store = view.read(cx).store().clone();
+        cx.subscribe(&store, move |_, event, _| {
+            if let ThreadStoreEvent::OpenInTab(subthread) = event {
+                requested.set(Some(*subthread));
+            }
+        })
+    });
+    view.update_in(cx, |view, _, cx| {
+        view.open_subagent(
+            trama_app::transcript::SubagentKey::Session(session),
+            true,
+            cx,
+        );
+    });
+
+    until(cx, |cx| tab_thread(&window, cx) == Some(child));
+    assert_eq!(
+        requested.get(),
+        Some(OpenSubthread {
+            thread: child,
+            attached_parent: Some(family.parent)
+        })
+    );
+    until(cx, |cx| shows(cx, "subagent-read-only".to_owned()));
+}
+
+#[gpui::test]
 fn the_tab_splits_into_another_view_of_the_subthread_and_stays_while_another_thread_opens(
     cx: &mut TestAppContext,
 ) {
@@ -249,6 +473,9 @@ fn the_tab_splits_into_another_view_of_the_subthread_and_stays_while_another_thr
     click(cx, format!("subagent-activity-{child}"));
     until(cx, |cx| tab_thread(&window, cx) == Some(child));
     let first = tab_view(&window, cx);
+    first.update_in(cx, |view, window, cx| {
+        view.set_draft("First draft", window, cx);
+    });
 
     let pane = window.read_with(cx, |window, _| window.file_pane().cloned().unwrap());
     pane.update_in(cx, |pane, window, cx| {
@@ -268,6 +495,16 @@ fn the_tab_splits_into_another_view_of_the_subthread_and_stays_while_another_thr
     assert_ne!(first, second, "the split shows another view");
     let same_store = cx.update(|_, cx| first.read(cx).store() == second.read(cx).store());
     assert!(same_store, "both views follow the one thread");
+    assert_eq!(second.read_with(cx, ThreadView::draft_text), "First draft");
+    second.update_in(cx, |view, window, cx| {
+        view.set_draft("Second draft", window, cx);
+    });
+    assert_eq!(first.read_with(cx, ThreadView::draft_text), "Second draft");
+    assert!(
+        first
+            .read_with(cx, ThreadView::transcript_text)
+            .ends_with("Second draft")
+    );
 
     open_thread(&window, other, cx);
     let back = open_thread(&window, parent, cx);
@@ -360,6 +597,6 @@ fn the_subagent_actions_act_on_the_card_at_the_caret_and_leave_other_lines_alone
     let focus = cx.update(|_, cx| view.read(cx).editor().focus_handle(cx));
     cx.update(|window, cx| window.focus(&focus, cx));
     caret_on_card(&view, cx);
-    cx.dispatch_action(trama_app::OpenSubagentAsPrimary);
+    cx.simulate_keystrokes("alt-enter");
     until(cx, |cx| primary(&window, cx) == Some(child));
 }
