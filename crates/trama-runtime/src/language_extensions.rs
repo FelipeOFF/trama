@@ -1,18 +1,16 @@
 //! The language extensions of the file tabs (#225): Zed's extensions that bring a language, which
-//! the app downloads the first time a tab opens a file of a language it does not know, as the
-//! reference's `extension_languages` does.
+//! the app downloads the first time a tab opens a file of a language it does not know.
 //!
 //! The runtime downloads the extension from the extensions API that
 //! `file_pane.language_extensions_url` names (Zed's, by default, as the reference's), keeps only
 //! its languages (config and tree-sitter queries) and its grammars (WebAssembly) in
-//! `extension-languages/<id>` in the instance directory, and answers from there afterwards
-//! without downloading again. The extension's own code (`extension.wasm`) never reaches the disk:
-//! the Trama does not run it.
+//! `extension-languages/<id>` in the instance directory. Opening a file can also refresh a stale
+//! cached extension. The extension's own code (`extension.wasm`) never reaches the disk.
 
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde::Deserialize;
 use url::{Host, Url};
@@ -22,6 +20,10 @@ use crate::settings::{Scope, Settings, SettingsError};
 
 /// The setting with the base URL of the extensions API.
 pub const URL_SETTING: &str = "file_pane.language_extensions_url";
+const ENABLED_SETTING: &str = "file_pane.language_extensions";
+const UPDATE_INTERVAL_SETTING: &str = "file_pane.language_extensions_update_interval_seconds";
+const DEFAULT_UPDATE_INTERVAL: u64 = 86_400;
+const LAST_CHECK: &str = ".last-check";
 
 /// The extensions API of the reference, Zed's.
 pub const DEFAULT_URL: &str = "https://api.zed.dev";
@@ -39,6 +41,7 @@ const QUERY: [(&str, &str); 4] = [
 
 /// Protections against a broken or hostile archive, fixed as the image decoding limits (L156).
 const MAX_ARCHIVE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_UPDATES_BYTES: usize = 1024 * 1024;
 const MAX_UNPACKED_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_ENTRIES: usize = 10_000;
 const MAX_ID_LEN: usize = 64;
@@ -51,6 +54,7 @@ const TIMEOUT: Duration = Duration::from_secs(120);
 #[non_exhaustive]
 pub struct LanguageExtension {
     pub id: String,
+    pub version: Option<String>,
     /// The folder of each language, with its `config.toml` and its queries, in name order.
     pub languages: Vec<PathBuf>,
     /// Each grammar's name and WebAssembly file, in name order.
@@ -61,6 +65,8 @@ pub struct LanguageExtension {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum LanguageExtensionError {
+    #[error("automatic language extension downloads are disabled")]
+    Disabled,
     #[error("invalid extension ID {0:?}")]
     InvalidId(String),
     #[error("the extensions API URL is invalid: {0}")]
@@ -79,6 +85,12 @@ pub enum LanguageExtensionError {
     ForeignManifest(String),
     #[error("the extension archive has no extension.toml or extension.json")]
     NoManifest,
+    #[error("the extensions API returned invalid update metadata: {0}")]
+    InvalidUpdates(#[source] serde_json::Error),
+    #[error("invalid extension version {0:?}")]
+    InvalidVersion(String),
+    #[error("the extension archive does not match the requested version {0:?}")]
+    UnexpectedVersion(String),
     #[error("the extension package has no languages")]
     NoLanguages,
     #[error("the extension package cannot be loaded: {0}")]
@@ -97,52 +109,140 @@ impl Runtime {
     ) -> Result<LanguageExtension, LanguageExtensionError> {
         self.language_extension_with(id, |_| Ok(()))
             .await
-            .map(|(extension, ())| extension)
+            .map(|(extension, (), _)| extension)
     }
 
     /// Reads the language data before publishing a new cache entry. The reader sees temporary
     /// paths on a cache miss, so it must return owned data rather than retain those paths.
+    /// The final value indicates whether the package was already cached.
     pub async fn language_extension_with<T: Send + 'static>(
         &self,
         id: &str,
         read: impl Fn(&LanguageExtension) -> Result<T, String> + Send + Clone + 'static,
-    ) -> Result<(LanguageExtension, T), LanguageExtensionError> {
-        if !valid_id(id) {
-            return Err(LanguageExtensionError::InvalidId(id.to_owned()));
-        }
+    ) -> Result<(LanguageExtension, T, bool), LanguageExtensionError> {
         let root = self.instance().dir().join(DIR);
         let dir = root.join(id);
-        let lock_path = self
-            .instance()
-            .dir()
-            .join("extension-language-locks")
-            .join(id);
+        let lock = self.lock_language_extension(id).await?;
         let id = id.to_owned();
         let cached_id = id.clone();
         let cached_dir = dir.clone();
         let read_cached = read.clone();
         let (lock, cached) = tokio::task::spawn_blocking(move || {
-            let lock = lock_install(&lock_path)?;
-            let cached = read_cached_extension(&cached_id, &cached_dir, read_cached);
-            Ok::<_, io::Error>((lock, cached))
+            (
+                lock,
+                read_cached_extension(&cached_id, &cached_dir, read_cached),
+            )
         })
         .await
-        .map_err(io::Error::other)??;
-        if let Some(cached) = cached {
-            return Ok(cached);
+        .map_err(io::Error::other)?;
+        if let Some((extension, data)) = cached {
+            return Ok((extension, data, true));
         }
-        let settings = Settings::load([(Scope::Instance, self.instance().settings())])?;
-        let base = settings
-            .get::<String>(URL_SETTING)?
-            .unwrap_or_else(|| DEFAULT_URL.to_owned());
-        let archive = download(&base, &id).await?;
+        let settings = self.language_extension_settings()?;
+        let base = api_base(&settings)?;
+        let archive = download(&base, &id, None).await?;
         tokio::task::spawn_blocking(move || {
             let _lock = lock;
-            install(&archive, &id, &root, &dir, read)
+            let (extension, data) = install(&archive, &id, &root, &dir, None, read)?;
+            Ok((extension, data, false))
         })
         .await
         .map_err(io::Error::other)?
     }
+
+    /// Checks for an update when opening a file whose extension is already cached. Returns a
+    /// validated replacement, including a newer cache entry published by another process.
+    pub async fn refresh_language_extension_with<T: Send + 'static>(
+        &self,
+        id: &str,
+        registered_version: Option<&str>,
+        read: impl FnOnce(&LanguageExtension) -> Result<T, String> + Send + 'static,
+    ) -> Result<Option<(LanguageExtension, T)>, LanguageExtensionError> {
+        let lock = self.lock_language_extension(id).await?;
+        let root = self.instance().dir().join(DIR);
+        let dir = root.join(id);
+        let manifest = read_manifest(&dir, id)?;
+        if manifest.version.as_deref() != registered_version {
+            let id = id.to_owned();
+            return tokio::task::spawn_blocking(move || {
+                let _lock = lock;
+                read_package(&id, &dir, None, read).map(Some)
+            })
+            .await
+            .map_err(io::Error::other)?;
+        }
+        let Some(settings) = self.language_extension_update_settings(&dir)? else {
+            return Ok(None);
+        };
+        let base = api_base(&settings)?;
+        let Some(version) = available_version(&base, id, registered_version).await? else {
+            mark_checked(&dir)?;
+            return Ok(None);
+        };
+        self.language_extension_settings()?;
+        let archive = download(&base, id, Some(&version)).await?;
+        let id = id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let _lock = lock;
+            install(&archive, &id, &root, &dir, Some(&version), read).map(Some)
+        })
+        .await
+        .map_err(io::Error::other)?
+    }
+
+    async fn lock_language_extension(&self, id: &str) -> Result<File, LanguageExtensionError> {
+        if !valid_id(id) {
+            return Err(LanguageExtensionError::InvalidId(id.to_owned()));
+        }
+        let path = self
+            .instance()
+            .dir()
+            .join("extension-language-locks")
+            .join(id);
+        Ok(tokio::task::spawn_blocking(move || lock_install(&path))
+            .await
+            .map_err(io::Error::other)??)
+    }
+
+    fn language_extension_settings(&self) -> Result<Settings, LanguageExtensionError> {
+        let settings = Settings::load([(Scope::Instance, self.instance().settings())])?;
+        if !settings.get::<bool>(ENABLED_SETTING)?.unwrap_or(true) {
+            return Err(LanguageExtensionError::Disabled);
+        }
+        Ok(settings)
+    }
+
+    fn language_extension_update_settings(
+        &self,
+        dir: &Path,
+    ) -> Result<Option<Settings>, LanguageExtensionError> {
+        let settings = match self.language_extension_settings() {
+            Err(LanguageExtensionError::Disabled) => return Ok(None),
+            result => result?,
+        };
+        let interval = settings
+            .get::<u64>(UPDATE_INTERVAL_SETTING)?
+            .unwrap_or(DEFAULT_UPDATE_INTERVAL);
+        Ok(update_due(dir, Duration::from_secs(interval)).then_some(settings))
+    }
+}
+
+fn api_base(settings: &Settings) -> Result<String, SettingsError> {
+    Ok(settings
+        .get::<String>(URL_SETTING)?
+        .unwrap_or_else(|| DEFAULT_URL.to_owned()))
+}
+
+fn update_due(dir: &Path, interval: Duration) -> bool {
+    fs::metadata(dir.join(LAST_CHECK))
+        .and_then(|meta| meta.modified())
+        .map_or(true, |checked| {
+            checked.elapsed().unwrap_or_default() >= interval
+        })
+}
+
+fn mark_checked(dir: &Path) -> io::Result<()> {
+    File::create(dir.join(LAST_CHECK))?.set_modified(SystemTime::now())
 }
 
 fn read_cached_extension<T>(
@@ -153,7 +253,7 @@ fn read_cached_extension<T>(
     if !dir.is_dir() {
         return None;
     }
-    match read_package(id, dir, read) {
+    match read_package(id, dir, None, read) {
         Ok(package) => Some(package),
         Err(error) => {
             tracing::warn!(%id, %error, "the cached language extension is invalid");
@@ -185,10 +285,58 @@ fn valid_id(id: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"-_".contains(&byte))
 }
 
-/// The gzipped tar of the extension's latest version the Trama can read.
-async fn download(base: &str, id: &str) -> Result<Vec<u8>, LanguageExtensionError> {
-    let url = endpoint(base, id)?;
+#[derive(Deserialize)]
+struct Updates {
+    data: Vec<Update>,
+}
+
+#[derive(Deserialize)]
+struct Update {
+    id: String,
+    version: String,
+}
+
+async fn available_version(
+    base: &str,
+    id: &str,
+    installed: Option<&str>,
+) -> Result<Option<String>, LanguageExtensionError> {
+    let mut url = endpoint(base, ["updates"])?;
+    url.query_pairs_mut().append_pair("ids", id);
+    let body = fetch(url, MAX_UPDATES_BYTES).await?;
+    let updates: Updates =
+        serde_json::from_slice(&body).map_err(LanguageExtensionError::InvalidUpdates)?;
+    Ok(updates
+        .data
+        .into_iter()
+        .find(|update| update.id == id)
+        .map(|update| update.version)
+        .filter(|version| Some(version.as_str()) != installed))
+}
+
+async fn download(
+    base: &str,
+    id: &str,
+    version: Option<&str>,
+) -> Result<Vec<u8>, LanguageExtensionError> {
+    let url = match version {
+        Some(version) if valid_version(version) => endpoint(base, [id, version, "download"])?,
+        Some(version) => return Err(LanguageExtensionError::InvalidVersion(version.to_owned())),
+        None => endpoint(base, [id, "download"])?,
+    };
     tracing::info!(%id, "downloading recommended extension");
+    fetch(url, MAX_ARCHIVE_BYTES).await
+}
+
+fn valid_version(version: &str) -> bool {
+    !matches!(version, "" | "." | "..")
+        && version.len() <= 128
+        && version
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b".-+_".contains(&byte))
+}
+
+async fn fetch(url: Url, limit: usize) -> Result<Vec<u8>, LanguageExtensionError> {
     let client = reqwest::Client::builder()
         .timeout(TIMEOUT)
         .redirect(reqwest::redirect::Policy::custom(redirect))
@@ -200,7 +348,7 @@ async fn download(base: &str, id: &str) -> Result<Vec<u8>, LanguageExtensionErro
     }
     let mut archive = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(request_error)? {
-        if archive.len() + chunk.len() > MAX_ARCHIVE_BYTES {
+        if archive.len() + chunk.len() > limit {
             return Err(LanguageExtensionError::TooLarge);
         }
         archive.extend_from_slice(&chunk);
@@ -208,7 +356,7 @@ async fn download(base: &str, id: &str) -> Result<Vec<u8>, LanguageExtensionErro
     Ok(archive)
 }
 
-fn endpoint(base: &str, id: &str) -> Result<Url, LanguageExtensionError> {
+fn endpoint<const N: usize>(base: &str, route: [&str; N]) -> Result<Url, LanguageExtensionError> {
     let mut url =
         Url::parse(base).map_err(|error| LanguageExtensionError::InvalidUrl(error.to_string()))?;
     if !valid_api_url(&url) || url.query().is_some() || url.fragment().is_some() {
@@ -220,7 +368,8 @@ fn endpoint(base: &str, id: &str) -> Result<Url, LanguageExtensionError> {
     url.path_segments_mut()
         .map_err(|()| LanguageExtensionError::InvalidUrl("expected a base path".to_owned()))?
         .pop_if_empty()
-        .extend(["extensions", id, "download"]);
+        .push("extensions")
+        .extend(route);
     url.query_pairs_mut().extend_pairs(QUERY);
     Ok(url)
 }
@@ -258,6 +407,7 @@ fn install<T>(
     id: &str,
     root: &Path,
     target: &Path,
+    version: Option<&str>,
     read: impl FnOnce(&LanguageExtension) -> Result<T, String>,
 ) -> Result<(LanguageExtension, T), LanguageExtensionError> {
     fs::create_dir_all(root)?;
@@ -265,23 +415,33 @@ fn install<T>(
         .prefix(".download-")
         .tempdir_in(root)?;
     unpack(archive, staging.path())?;
-    let (_, languages) = read_package(id, staging.path(), read)?;
+    let (extension, languages) = read_package(id, staging.path(), version, read)?;
+    mark_checked(staging.path())?;
     if target.is_dir() {
-        // Only an invalid cache entry gets this far, and a replacement is ready.
-        fs::remove_dir_all(target)?;
+        use rustix::fs::{CWD, RenameFlags, renameat_with};
+        renameat_with(CWD, staging.path(), CWD, target, RenameFlags::EXCHANGE)
+            .map_err(io::Error::from)?;
+    } else {
+        fs::rename(staging.path(), target)?;
     }
-    fs::rename(staging.path(), target)?;
-    let _kept = staging.keep();
-    Ok((scan(id, target)?, languages))
+    Ok((scan(id, target, extension.version)?, languages))
 }
 
 fn read_package<T>(
     id: &str,
     dir: &Path,
+    version: Option<&str>,
     read: impl FnOnce(&LanguageExtension) -> Result<T, String>,
 ) -> Result<(LanguageExtension, T), LanguageExtensionError> {
-    check_manifest(dir, id)?;
-    let extension = scan(id, dir)?;
+    let manifest = read_manifest(dir, id)?;
+    if let Some(version) = version
+        && manifest.version.as_deref() != Some(version)
+    {
+        return Err(LanguageExtensionError::UnexpectedVersion(
+            version.to_owned(),
+        ));
+    }
+    let extension = scan(id, dir, manifest.version)?;
     if extension.languages.is_empty() {
         return Err(LanguageExtensionError::NoLanguages);
     }
@@ -365,10 +525,11 @@ fn kept(path: &Path) -> bool {
 #[derive(Deserialize)]
 struct Manifest {
     id: Option<String>,
+    version: Option<String>,
 }
 
 /// Checks that the manifest is there and, when it names an ID, that it names this extension.
-fn check_manifest(dir: &Path, id: &str) -> Result<(), LanguageExtensionError> {
+fn read_manifest(dir: &Path, id: &str) -> Result<Manifest, LanguageExtensionError> {
     let manifest: Manifest = if let Ok(text) = fs::read_to_string(dir.join("extension.toml")) {
         toml::from_str(&text).map_err(unsafe_archive)?
     } else if let Ok(text) = fs::read_to_string(dir.join("extension.json")) {
@@ -378,12 +539,16 @@ fn check_manifest(dir: &Path, id: &str) -> Result<(), LanguageExtensionError> {
     };
     match manifest.id {
         Some(found) if found != id => Err(LanguageExtensionError::ForeignManifest(found)),
-        _ => Ok(()),
+        _ => Ok(manifest),
     }
 }
 
 /// The languages and grammars of the kept extension.
-fn scan(id: &str, dir: &Path) -> Result<LanguageExtension, LanguageExtensionError> {
+fn scan(
+    id: &str,
+    dir: &Path,
+    version: Option<String>,
+) -> Result<LanguageExtension, LanguageExtensionError> {
     let mut languages: Vec<PathBuf> = entries(&dir.join("languages"))?
         .into_iter()
         .filter(|language| language.join("config.toml").is_file())
@@ -400,6 +565,7 @@ fn scan(id: &str, dir: &Path) -> Result<LanguageExtension, LanguageExtensionErro
     grammars.sort();
     Ok(LanguageExtension {
         id: id.to_owned(),
+        version,
         languages,
         grammars,
     })

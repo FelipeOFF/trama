@@ -26,13 +26,17 @@ pub(super) struct LanguageInstall {
 }
 
 impl FileTab {
-    /// Installs the recommended extension when the tab shows text without a language.
+    /// Follows changes to the tab's language and starts extension work for the file.
     pub(super) fn install_language(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.language_install = LanguageInstall::default();
         let Content::Text { buffer, .. } = &self.content else {
             return;
         };
-        if buffer.read(cx).language().is_some() {
+        let language = buffer.read(cx).language().map(|language| language.name());
+        if language
+            .as_ref()
+            .is_some_and(|name| !crate::languages::is_extension_language(name, cx))
+        {
             return;
         }
         let buffer = buffer.entity_id();
@@ -43,27 +47,25 @@ impl FileTab {
             let registry = Arc::clone(&registry);
             let path = path.clone();
             async move |this, cx| {
-                // A different tab may already have registered the language during the file read.
                 while changes.next().await.is_some() {
-                    if let Some(language) = crate::languages::for_path(&registry, &path).await {
-                        this.update_in(cx, |this, window, cx| {
-                            if this.shows_buffer(&path, buffer) {
-                                this.apply_file_language(Some(language), window, cx);
-                            }
-                        })
-                        .ok();
-                        break;
-                    }
+                    let language = crate::languages::for_path(&registry, &path).await;
+                    this.update_in(cx, |this, window, cx| {
+                        if this.shows_buffer(&path, buffer) {
+                            this.update_file_language(language, window, cx);
+                        }
+                    })
+                    .ok();
                 }
             }
         }));
-        let Some(install) = crate::languages::install_for(&path, cx) else {
+        let Some(install) = crate::languages::install_for(&path, language.as_ref(), cx) else {
             return;
         };
         self.language_install.task = Some(cx.spawn_in(window, async move |this, cx| {
             let error = match install.await {
-                Ok(()) if crate::languages::for_path(&registry, &path).await.is_some() => return,
-                Ok(()) => "the extension provides no language for this file".into(),
+                Ok(false) => return,
+                Ok(true) if crate::languages::for_path(&registry, &path).await.is_some() => return,
+                Ok(true) => "the extension provides no language for this file".into(),
                 Err(error) => error,
             };
             this.update_in(cx, |this, _, cx| {
@@ -82,6 +84,25 @@ impl FileTab {
             && matches!(&self.content, Content::Text { buffer, .. } if buffer.entity_id() == id)
     }
 
+    fn update_file_language(
+        &mut self,
+        language: Option<Arc<Language>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Content::Text { buffer, .. } = &self.content else {
+            return;
+        };
+        let unchanged = match (buffer.read(cx).language(), language.as_ref()) {
+            (Some(current), Some(next)) => Arc::ptr_eq(current, next),
+            (None, None) => true,
+            _ => false,
+        };
+        if !unchanged {
+            self.apply_file_language(language, window, cx);
+        }
+    }
+
     pub(super) fn apply_file_language(
         &mut self,
         language: Option<Arc<Language>>,
@@ -97,10 +118,14 @@ impl FileTab {
         *markdown = language
             .as_ref()
             .is_some_and(|lang| lang.name().as_ref() == "Markdown");
-        if language.is_some() {
+        let has_language = language.is_some();
+        if has_language {
             self.language_install.error = None;
         }
         buffer.update(cx, |buffer, cx| buffer.set_language(language, cx));
+        if !has_language && let Some((outline, _)) = &self.outline {
+            outline.update(cx, crate::search_menu::SearchMenu::reload);
+        }
         self.restyle(window, cx);
         cx.notify();
     }

@@ -80,6 +80,7 @@ fn wasm_extension_with_outline(grammar: &[u8], outline: &[u8]) -> Reply {
             b"name = 'Pipfile'\ngrammar = 'toml'\npath_suffixes = ['Pipfile']\n",
         ),
         ("languages/pipfile/highlights.scm", b"(string) @string\n"),
+        ("languages/pipfile/outline.scm", outline),
         (
             "languages/rust/config.toml",
             b"name = 'Rust'\ngrammar = 'toml'\npath_suffixes = ['unknown-extension']\n",
@@ -296,4 +297,124 @@ fn an_invalid_query_cannot_be_kept_as_a_working_extension(cx: &mut TestAppContex
     });
     assert!(!installed.exists());
     assert_eq!(language(&window, cx), None);
+}
+
+#[gpui::test]
+fn opening_files_after_toggling_language_extensions_uses_the_live_setting(cx: &mut TestAppContext) {
+    let env = Env::new();
+    write(&env.project(), "Cargo.toml", "{\"name\": \"trama\"}\n");
+    write(&env.project(), "other.toml", "{\"x\": \"y\"}\n");
+    env.server.always("GET", DOWNLOAD, toml_extension());
+    let settings = serde_json::json!({
+        "file_pane": {
+            "language_extensions_url": env.server.base_url(),
+            "language_extensions": false,
+        }
+    });
+    fs::write(env.settings_file(), settings.to_string()).unwrap();
+    let (window, cx) = open_tree(&env, cx);
+
+    open_in_tree(&window, cx, "Cargo.toml");
+    let first = active(&window, cx).unwrap();
+    assert_eq!(language(&window, cx), None);
+    assert!(!shows(cx, "file-language-error".to_owned()));
+
+    use_api(&env, &env.server.base_url());
+    open_in_tree(&window, cx, "other.toml");
+    until(cx, |cx| language(&window, cx).as_deref() == Some("TOML"));
+    until(cx, |cx| {
+        first.read_with(cx, FileTab::language_name).as_deref() == Some("TOML")
+    });
+    assert!(!shows(cx, "file-language-error".to_owned()));
+    assert_eq!(downloads(&env), 1);
+}
+
+#[gpui::test]
+fn opening_a_file_checks_a_stale_extension_and_reloads_an_open_tabs_outline(
+    cx: &mut TestAppContext,
+) {
+    let env = Env::new();
+    write(&env.project(), "Cargo.toml", "[package]\nname = 'trama'\n");
+    write(&env.project(), "other.toml", "[other]\nname = 'trama'\n");
+    write(&env.project(), "Pipfile", "[packages]\nflask = 'stable'\n");
+    let initial_release = Arc::new(Notify::new());
+    let mut initial = wasm_extension(TOML_WASM);
+    initial
+        .body
+        .insert(0, Piece::Wait(Arc::clone(&initial_release)));
+    env.server.always("GET", DOWNLOAD, initial);
+    use_api(&env, &env.server.base_url());
+    let (window, cx) = open_tree(&env, cx);
+
+    open_in_tree(&window, cx, "Cargo.toml");
+    let first = active(&window, cx).unwrap();
+    until(cx, |_| downloads(&env) == 1);
+    open_in_tree(&window, cx, "Pipfile");
+    let removed = active(&window, cx).unwrap();
+    initial_release.notify_one();
+    until(cx, |cx| {
+        first.read_with(cx, |tab, cx| tab.breadcrumb(cx).is_some())
+            && removed.read_with(cx, |tab, cx| tab.breadcrumb(cx).is_some())
+    });
+    assert_eq!(downloads(&env), 1);
+
+    let cache = env
+        .settings_file()
+        .with_file_name("extension-languages/toml");
+    fs::File::open(cache.join(".last-check"))
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+    env.server.always(
+        "GET",
+        "/extensions/updates",
+        Reply::text(200, r#"{"data":[{"id":"toml","version":"2.0.0"}]}"#),
+    );
+    let release = Arc::new(Notify::new());
+    let mut update = package(&[
+        ("extension.toml", b"id = 'toml'\nversion = '2.0.0'\n"),
+        ("grammars/toml.wasm", TOML_WASM),
+        (
+            "languages/toml/config.toml",
+            b"name = 'TOML'\ngrammar = 'toml'\npath_suffixes = ['toml']\n",
+        ),
+        ("languages/toml/highlights.scm", b"(bare_key) @string\n"),
+        (
+            "languages/toml/outline.scm",
+            b"(pair (bare_key) @name) @item\n",
+        ),
+    ]);
+    update.body.insert(0, Piece::Wait(Arc::clone(&release)));
+    env.server
+        .always("GET", "/extensions/toml/2.0.0/download", update);
+
+    open_in_tree(&window, cx, "other.toml");
+    until(cx, |_| downloads(&env) == 3);
+    removed.update_in(cx, FileTab::toggle_outline);
+    let removed_labels = |cx: &VisualTestContext| {
+        removed.read_with(cx, |tab, cx| {
+            tab.outline_picker().unwrap().read(cx).delegate().labels()
+        })
+    };
+    assert_eq!(removed_labels(cx), ["packages"]);
+    first.update_in(cx, FileTab::toggle_outline);
+    let labels = |cx: &VisualTestContext| {
+        first.read_with(cx, |tab, cx| {
+            tab.outline_picker().unwrap().read(cx).delegate().labels()
+        })
+    };
+    until(cx, |cx| labels(cx) == ["package"]);
+    release.notify_one();
+    until(cx, |cx| labels(cx) == ["name"]);
+    until(cx, |cx| {
+        removed.read_with(cx, FileTab::language_name).is_none()
+    });
+    assert!(removed_labels(cx).is_empty());
+    assert!(
+        first
+            .read_with(cx, FileTab::highlighted)
+            .iter()
+            .any(|piece| piece == "name")
+    );
+    assert!(first.read_with(cx, |tab, _| tab.language_install_error().is_none()));
 }

@@ -4,10 +4,8 @@
 //! each one ships. There is no language server: the colors, the outline and the breadcrumb come
 //! from tree-sitter alone.
 //!
-//! A file of a language the registry does not know can have a recommended Zed extension, as in the
-//! reference (#225): the app has the runtime download it once and registers its languages and
-//! WebAssembly grammars here, so the file and every later one of the language are highlighted
-//! and outlined without a restart.
+//! A file can have a recommended Zed extension (#225). The runtime supplies cached and downloaded packages, and
+//! the app registers their languages and WebAssembly grammars for highlighting and outline.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -17,13 +15,13 @@ use std::sync::{Arc, Weak};
 
 use futures_util::FutureExt as _;
 use futures_util::future::Shared;
-use gpui::{App, Global, SharedString, Task};
+use gpui::{App, AsyncApp, Global, SharedString, Task};
 use language::{
-    Language, LanguageConfig, LanguageQueries, LanguageRegistration, LanguageRegistry,
-    LoadedLanguage, QueryFile, QueryFileContents,
+    Language, LanguageConfig, LanguageName, LanguageQueries, LanguageRegistration,
+    LanguageRegistry, LoadedLanguage, QueryFile, QueryFileContents,
 };
 use theme::ActiveTheme as _;
-use trama_runtime::LanguageExtension;
+use trama_runtime::{LanguageExtension, LanguageExtensionError};
 use util::rel_path::RelPath;
 
 use crate::host::Host;
@@ -54,17 +52,25 @@ const NAMES: &[&str] = &[
 ];
 
 /// An installation in flight, which every tab that waits for it shares.
-pub type Install = Shared<Task<Result<(), SharedString>>>;
+/// The successful value indicates whether it registered a previously unknown extension.
+pub type Install = Shared<Task<Result<bool, SharedString>>>;
 
 struct Languages {
     registry: Arc<LanguageRegistry>,
     host: Weak<Host>,
     /// The extensions whose languages are in the registry.
-    registered: HashSet<String>,
+    registered: HashMap<String, RegisteredExtension>,
     installs: HashMap<String, Install>,
 }
 
 impl Global for Languages {}
+
+#[derive(Clone, Default)]
+struct RegisteredExtension {
+    version: Option<String>,
+    languages: Vec<LanguageName>,
+    grammars: Vec<Arc<str>>,
+}
 
 /// Sets up the registry, with the theme's colors; after the theme.
 pub fn init(cx: &mut App) {
@@ -96,7 +102,7 @@ pub fn init(cx: &mut App) {
     cx.set_global(Languages {
         registry,
         host: Weak::new(),
-        registered: HashSet::new(),
+        registered: HashMap::new(),
         installs: HashMap::new(),
     });
 }
@@ -125,36 +131,25 @@ pub async fn for_path(registry: &Arc<LanguageRegistry>, path: &Path) -> Option<A
     }
 }
 
-/// The installation of the extension recommended for the file at `path`: a new one, or the one
-/// already in flight.
-///
-/// None when the registry knows the file's language, no extension is recommended for it, or the
-/// recommended extension is already registered.
-pub fn install_for(path: &Path, cx: &mut App) -> Option<Install> {
+/// Starts or joins the work for a recommended or already registered extension.
+pub fn install_for(path: &Path, language: Option<&LanguageName>, cx: &mut App) -> Option<Install> {
     let languages = cx.global::<Languages>();
     let host = languages.host.upgrade()?;
-    if languages.registry.language_for_file_path(path).is_some() {
-        return None;
-    }
-    let name = path.file_name()?.to_str()?;
-    let suggested = extension_suggest::suggest_extension(RelPath::from_unix_str(name).ok()?)?;
-    let id = suggested.extension_id.to_string();
-    if languages.registered.contains(&id) {
-        return None;
-    }
+    let id = match language {
+        Some(language) => languages.owner(language)?.to_owned(),
+        None if languages.registry.language_for_file_path(path).is_some() => return None,
+        None => suggested_extension(path)?,
+    };
     if let Some(install) = languages.installs.get(&id) {
         return Some(install.clone());
     }
-    let registry = Arc::clone(&languages.registry);
+    let previous = languages.registered.get(&id).cloned();
     let task = cx.spawn({
         let id = id.clone();
         async move |cx| {
-            let result = install(&host, &id, registry).await;
+            let result = install_or_refresh(&host, &id, previous, cx).await;
             cx.update_global(|languages: &mut Languages, _| {
                 languages.installs.remove(&id);
-                if result.is_ok() {
-                    languages.registered.insert(id.clone());
-                }
             });
             if let Err(error) = &result {
                 tracing::warn!(%id, %error, "the recommended extension could not be installed");
@@ -169,36 +164,140 @@ pub fn install_for(path: &Path, cx: &mut App) -> Option<Install> {
     Some(install)
 }
 
-async fn install(
+fn suggested_extension(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_str()?;
+    let suggested = extension_suggest::suggest_extension(RelPath::from_unix_str(name).ok()?)?;
+    Some(suggested.extension_id.to_string())
+}
+
+pub(crate) fn is_extension_language(name: &LanguageName, cx: &App) -> bool {
+    cx.global::<Languages>().owner(name).is_some()
+}
+
+type Package = (LanguageExtension, Vec<LanguageRegistration>);
+
+#[expect(
+    clippy::future_not_send,
+    reason = "The GPUI registry is updated on the foreground executor"
+)]
+async fn install_or_refresh(
     host: &Host,
     id: &str,
-    registry: Arc<LanguageRegistry>,
-) -> Result<(), SharedString> {
+    previous: Option<RegisteredExtension>,
+    cx: &AsyncApp,
+) -> Result<bool, SharedString> {
+    let registry = cx.read_global(|languages: &Languages, _| Arc::clone(&languages.registry));
+    let first_registration = previous.is_none();
+    let registered = if let Some(previous) = previous {
+        previous
+    } else {
+        let Some((package, from_cache)) =
+            load_package(host, id, registry.grammar_names(), None).await?
+        else {
+            return Ok(false);
+        };
+        let registered =
+            cx.update_global(|languages: &mut Languages, _| languages.register(package));
+        if !from_cache {
+            return Ok(true);
+        }
+        registered
+    };
+    let mut known_grammars = registry.grammar_names();
+    known_grammars.retain(|name| !registered.grammars.contains(name));
+    match load_package(host, id, known_grammars, Some(registered.clone())).await {
+        Ok(Some((package, _))) => {
+            // Finish loading the previous grammars before replacing their registry entries.
+            futures_util::future::join_all(
+                registered
+                    .languages
+                    .iter()
+                    .map(|name| registry.language_for_name(name.as_ref())),
+            )
+            .await;
+            cx.update_global(|languages: &mut Languages, _| languages.register(package));
+        }
+        Ok(None) => {}
+        Err(error) => {
+            tracing::warn!(%id, %error, "the recommended extension could not be refreshed");
+        }
+    }
+    Ok(first_registration)
+}
+
+async fn load_package(
+    host: &Host,
+    id: &str,
+    known_grammars: Vec<Arc<str>>,
+    previous: Option<RegisteredExtension>,
+) -> Result<Option<(Package, bool)>, SharedString> {
     let runtime = host.runtime().clone();
     let id = id.to_owned();
-    let known_grammars = registry.grammar_names();
-    let (extension, languages) = host
+    let package = host
         .spawn(async move {
-            runtime
-                .language_extension_with(&id, move |extension| {
-                    read_extension(extension, &known_grammars)
-                })
-                .await
-                .map_err(|error| error.to_string())
+            let read =
+                move |extension: &LanguageExtension| read_extension(extension, &known_grammars);
+            match previous {
+                Some(previous) => runtime
+                    .refresh_language_extension_with(&id, previous.version.as_deref(), read)
+                    .await
+                    .map(|package| package.map(|package| (package, true))),
+                None => runtime.language_extension_with(&id, read).await.map(
+                    |(extension, languages, from_cache)| Some(((extension, languages), from_cache)),
+                ),
+            }
         })
         .await
-        .map_err(|error| error.to_string())??;
-    let known_grammars = registry.grammar_names();
-    registry.register_wasm_grammars(
-        extension
+        .map_err(|error| error.to_string())?;
+    match package {
+        Ok(package) => Ok(package),
+        Err(LanguageExtensionError::Disabled) => Ok(None),
+        Err(error) => Err(error.to_string().into()),
+    }
+}
+
+impl Languages {
+    fn owner(&self, name: &LanguageName) -> Option<&str> {
+        self.registered
+            .iter()
+            .find(|(_, extension)| extension.languages.contains(name))
+            .map(|(id, _)| id.as_str())
+    }
+
+    fn register(&mut self, (extension, mut languages): Package) -> RegisteredExtension {
+        let previous = self.registered.remove(&extension.id).unwrap_or_default();
+        let known_grammars = self.registry.grammar_names();
+        let grammars: Vec<_> = extension
             .grammars
             .into_iter()
-            .filter(|(name, _)| !known_grammars.iter().any(|known| known.as_ref() == name))
-            .map(|(name, path)| (Arc::from(name.as_str()), path))
-            .collect(),
-    );
-    registry.update_extension_languages(&[], &[], languages);
-    Ok(())
+            .map(|(name, path)| (Arc::<str>::from(name), path))
+            .filter(|(name, _)| previous.grammars.contains(name) || !known_grammars.contains(name))
+            .collect();
+        let grammar_names: Vec<_> = grammars.iter().map(|(name, _)| Arc::clone(name)).collect();
+        let removed_grammars: Vec<_> = previous
+            .grammars
+            .into_iter()
+            .filter(|name| !grammar_names.contains(name))
+            .collect();
+        self.registry.register_wasm_grammars(grammars);
+        languages.retain(|entry| self.owner(&entry.name).is_none());
+        let mut registered = RegisteredExtension {
+            version: extension.version,
+            languages: languages.iter().map(|entry| entry.name.clone()).collect(),
+            grammars: grammar_names,
+        };
+        let outcome = self.registry.update_extension_languages(
+            &previous.languages,
+            &removed_grammars,
+            languages,
+        );
+        let mut statuses = outcome.registrations().iter();
+        registered
+            .languages
+            .retain(|_| statuses.next().is_some_and(|status| status.is_registered()));
+        self.registered.insert(extension.id, registered.clone());
+        registered
+    }
 }
 
 fn read_extension(

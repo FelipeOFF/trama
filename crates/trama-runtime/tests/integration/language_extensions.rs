@@ -133,7 +133,10 @@ async fn an_extension_downloads_once_and_stays_in_the_instance() {
         ["config.toml", "highlights.scm", "outline.scm"]
     );
     // The extension's own code never reaches the disk: the Trama only reads the languages.
-    assert_eq!(names(&dir), ["extension.toml", "grammars", "languages"]);
+    assert_eq!(
+        names(&dir),
+        [".last-check", "extension.toml", "grammars", "languages"]
+    );
     // Only the extension's folder is left in the cache, without the download's temporary one.
     assert_eq!(names(dir.parent().unwrap()), ["toml"]);
 
@@ -405,4 +408,185 @@ async fn a_legacy_json_manifest_is_accepted() {
     let dir: PathBuf = env.instance().join("extension-languages/toml");
     assert_eq!(extension.languages, vec![dir.join("languages/toml")]);
     assert!(extension.grammars.is_empty());
+}
+
+#[tokio::test]
+async fn disabling_downloads_keeps_the_cache_and_applies_without_restart() {
+    let server = TestServer::start().await;
+    server.always("GET", DOWNLOAD, served(toml_extension()));
+    let env = Env::new(&server).await;
+    let settings = env.instance().join("settings.json");
+    let configure = |enabled| {
+        fs::write(
+            &settings,
+            serde_json::json!({
+                "file_pane": {
+                    "language_extensions_url": server.base_url(),
+                    "language_extensions": enabled,
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+    };
+
+    configure(false);
+    assert!(env.runtime.language_extension("toml").await.is_err());
+    assert_eq!(downloads(&server), 0);
+
+    configure(true);
+    let cached = env.runtime.language_extension("toml").await.unwrap();
+    configure(false);
+    assert_eq!(
+        env.runtime.language_extension("toml").await.unwrap(),
+        cached
+    );
+    assert_eq!(downloads(&server), 1);
+}
+
+const UPDATES: &str = "/extensions/updates";
+const VERSIONED_DOWNLOAD: &str = "/extensions/toml/1.0.0/download";
+
+#[tokio::test]
+async fn refreshing_an_extension_uses_the_catalog_and_preserves_the_cache_on_failure() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    use_api(&env, &server.base_url());
+    server.always("GET", DOWNLOAD, served(toml_extension()));
+    let cache = env.instance().join("extension-languages/toml");
+    let manifest = cache.join("extension.toml");
+    let version = Some("1.1.0");
+    env.runtime.language_extension("toml").await.unwrap();
+    assert!(
+        env.runtime
+            .refresh_language_extension_with("toml", version, |_| Ok(()))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(downloads(&server), 1);
+
+    fs::File::open(cache.join(".last-check"))
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+    server.always(
+        "GET",
+        UPDATES,
+        Reply::text(200, r#"{"data":[{"id":"toml","version":"1.0.0"}]}"#),
+    );
+    let mut interrupted = toml_extension();
+    interrupted.truncate(interrupted.len() - 8);
+    server.always("GET", VERSIONED_DOWNLOAD, served(interrupted));
+    assert!(
+        env.runtime
+            .refresh_language_extension_with("toml", version, |_| Ok(()))
+            .await
+            .is_err()
+    );
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), MANIFEST);
+
+    server.always("GET", VERSIONED_DOWNLOAD, served(toml_extension()));
+    assert!(matches!(
+        env.runtime
+            .refresh_language_extension_with("toml", version, |_| Ok(()))
+            .await,
+        Err(LanguageExtensionError::UnexpectedVersion(_))
+    ));
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), MANIFEST);
+
+    let older = MANIFEST.replace("1.1.0", "1.0.0");
+    server.always(
+        "GET",
+        VERSIONED_DOWNLOAD,
+        served(archive(&[
+            ("extension.toml", older.as_bytes()),
+            ("languages/toml/config.toml", CONFIG.as_bytes()),
+        ])),
+    );
+    let (extension, ()) = env
+        .runtime
+        .refresh_language_extension_with("toml", version, |_| Ok(()))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(extension.version.as_deref(), Some("1.0.0"));
+    assert_eq!(fs::read_to_string(manifest).unwrap(), older);
+    assert!(!cache.join("grammars").exists());
+    assert_eq!(names(cache.parent().unwrap()), ["toml"]);
+    assert!(
+        env.runtime
+            .refresh_language_extension_with("toml", Some("1.0.0"), |_| Ok(()))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let requests = server.fixed_requests();
+    assert_eq!(requests.len(), 7);
+    assert_eq!(
+        requests[1].path,
+        "/extensions/updates?min_schema_version=0&max_schema_version=1&min_wasm_api_version=0.0.1&max_wasm_api_version=999.0.0&ids=toml"
+    );
+    assert!(requests[2].path.starts_with(VERSIONED_DOWNLOAD));
+
+    let other = env.other_runtime(&server, |options| options).await;
+    let (extension, ()) = other
+        .refresh_language_extension_with("toml", version, |_| Ok(()))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(extension.version.as_deref(), Some("1.0.0"));
+    assert_eq!(downloads(&server), 7);
+}
+
+#[tokio::test]
+async fn cached_extension_checks_follow_the_live_interval_and_switch() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    use_api(&env, &server.base_url());
+    server.always("GET", DOWNLOAD, served(toml_extension()));
+    server.always(
+        "GET",
+        UPDATES,
+        Reply::text(
+            200,
+            r#"{"data":[{"id":"swift","version":"7.0"},{"id":"toml","version":"1.1.0"}]}"#,
+        ),
+    );
+    env.runtime.language_extension("toml").await.unwrap();
+
+    let check = env.instance().join("extension-languages/toml/.last-check");
+    let earlier = std::time::SystemTime::now() - std::time::Duration::from_mins(15);
+    fs::File::open(&check)
+        .unwrap()
+        .set_modified(earlier)
+        .unwrap();
+    let refresh = || {
+        env.runtime
+            .refresh_language_extension_with("toml", Some("1.1.0"), |_| Ok(()))
+    };
+    assert!(refresh().await.unwrap().is_none());
+    assert_eq!(downloads(&server), 1);
+    let configure = |enabled| {
+        fs::write(
+            env.instance().join("settings.json"),
+            serde_json::json!({
+                "file_pane": {
+                    "language_extensions_url": server.base_url(),
+                    "language_extensions": enabled,
+                    "language_extensions_update_interval_seconds": 600,
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+    };
+    configure(false);
+    assert!(refresh().await.unwrap().is_none());
+    assert_eq!(downloads(&server), 1);
+    configure(true);
+    assert!(refresh().await.unwrap().is_none());
+    assert!(fs::metadata(&check).unwrap().modified().unwrap() > earlier);
+    assert!(refresh().await.unwrap().is_none());
+    assert_eq!(downloads(&server), 2);
 }
