@@ -63,8 +63,9 @@ pub const DEFAULT_DATA_DIR: &str = "~/Library/Application Support/delta";
 
 /// A variável com o arquivo JSON dos processos da máquina, a seam dos testes do binário.
 ///
-/// O arquivo acrescenta processos de teste à inspeção da máquina. Cada entrada pode conter
-/// `{"pid", "exe", "cmd", "cwd"}`.
+/// Com a variável, a lista do arquivo substitui a inspeção da máquina: os testes do binário não
+/// dependem dos processos do Mac em que rodam, como um Delta aberto (#237). Cada entrada pode
+/// conter `{"pid", "exe", "cmd", "cwd"}`.
 pub const PROCESSES_FILE_VAR: &str = "TRAMA_DELTA_PROCESSES_FILE";
 
 /// Um erro da importação do Delta.
@@ -192,10 +193,11 @@ pub fn read_copy(
 ) -> Result<Export, DeltaImportError> {
     let simulated = std::env::var_os(PROCESSES_FILE_VAR)
         .map(|file| processes_from_file(Path::new(&file)))
-        .transpose()?
-        .unwrap_or_default();
-    let detect =
-        |root: &Path| open_on(&simulated, root).or_else(|| open_on(&running_processes(), root));
+        .transpose()?;
+    let detect = |root: &Path| match &simulated {
+        Some(simulated) => open_on(simulated, root),
+        None => open_on(&running_processes(), root),
+    };
     read(settings, detect, &std::env::temp_dir(), cancel)
 }
 

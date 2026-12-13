@@ -15,6 +15,7 @@ mod changes_support;
 mod command_palette;
 mod comments;
 mod composer_bar;
+mod composer_cursor;
 mod composer_draft;
 mod composer_selectors;
 mod diff_bases;

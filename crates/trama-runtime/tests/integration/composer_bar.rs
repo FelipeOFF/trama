@@ -560,3 +560,66 @@ async fn the_configured_agent_model_uses_the_session_choice_and_reports_its_cont
     let updated = env.runtime.model_catalog(thread).await.unwrap();
     assert_eq!(updated.sources[1].models[0].spec.model, "opus");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_source_that_does_not_list_its_models_fails_after_the_timeout_and_the_others_arrive_first()
+ {
+    let server = TestServer::start().await;
+    // The agent starts and never answers the options of a new session.
+    let stuck =
+        || Script::handshake_with(json!({"session": {"options": {}}})).expect("session/options");
+    let fake = FakeAgent::new([stuck(), stuck(), stuck()]);
+    let env = Env::with_agent_and(&server, &fake, |options| {
+        options
+            .with_setting("agents.claude-agent.enabled", json!(true))
+            .with_setting("model_picker.load_timeout", json!(1))
+    })
+    .await;
+    let thread = answered(&env, &server, 12, 3).await;
+    let (updates, mut arrived) = tokio::sync::mpsc::unbounded_channel();
+
+    let catalog = env
+        .runtime
+        .watch_model_catalog(thread, None, updates)
+        .await
+        .unwrap();
+
+    let state = |catalog: &trama_runtime::ModelCatalog| -> Vec<(String, bool, bool)> {
+        catalog
+            .sources
+            .iter()
+            .map(|source| (source.id.clone(), source.loading, source.failure.is_some()))
+            .collect()
+    };
+    let mut seen = Vec::new();
+    while let Ok(partial) = arrived.try_recv() {
+        seen.push(state(&partial));
+    }
+    let loading = |id: &str, loading: bool, failed: bool| (id.to_owned(), loading, failed);
+    assert_eq!(
+        seen.first(),
+        Some(&vec![
+            loading("anthropic", true, false),
+            loading("claude-agent", true, false)
+        ])
+    );
+    assert!(
+        seen.contains(&vec![
+            loading("anthropic", false, false),
+            loading("claude-agent", true, false)
+        ]),
+        "the provider arrives while the agent still loads: {seen:?}"
+    );
+    assert_eq!(
+        state(&catalog),
+        [
+            loading("anthropic", false, false),
+            loading("claude-agent", false, true)
+        ]
+    );
+    assert_eq!(catalog.sources[0].models.len(), 2);
+    assert_eq!(
+        catalog.sources[1].failure.as_deref(),
+        Some("Claude Agent didn't list its models in 1 s.")
+    );
+}
