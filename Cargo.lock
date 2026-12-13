@@ -11021,6 +11021,7 @@ dependencies = [
  "usvg",
  "util",
  "vim",
+ "workspace",
  "zed_actions",
 ]
 

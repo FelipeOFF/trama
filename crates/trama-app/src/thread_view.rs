@@ -46,6 +46,7 @@ impl EventEmitter<CheckoutFileOpened> for ThreadView {}
 
 mod agent_menus;
 mod attached_projects;
+mod avatar_caret;
 mod block_render;
 mod blocks;
 mod caret;
@@ -188,6 +189,8 @@ pub struct ThreadView {
     drawings: Drawings,
     paste_attachment_chars: usize,
     blocks: Vec<CustomBlockId>,
+    /// The block that draws the caret on the row of an avatar (#237).
+    avatar_caret: Option<avatar_caret::CaretBlock>,
     /// The last markdown pass, so a pass runs only on a change.
     rendered: MarkdownPass,
     link_press: Option<gpui::Point<gpui::Pixels>>,
@@ -312,6 +315,7 @@ impl ThreadView {
             drawings: Drawings::default(),
             paste_attachment_chars: composer.paste_attachment_chars,
             blocks: Vec::new(),
+            avatar_caret: None,
             rendered: MarkdownPass::default(),
             link_press: None,
             settings_file,
@@ -635,8 +639,11 @@ impl ThreadView {
             EditorEvent::Edited { .. } | EditorEvent::SelectionsChanged { .. }
         ) {
             self.render_markdown(window, cx);
+            self.sync_avatar_caret(window, cx);
             self.sync_picker(window, cx);
             cx.notify();
+        } else if matches!(event, EditorEvent::Focused | EditorEvent::Blurred) {
+            self.sync_avatar_caret(window, cx);
         } else if matches!(event, EditorEvent::ScrollPositionChanged { .. }) {
             // The rail follows the message at the top of the view.
             cx.notify();

@@ -65,6 +65,8 @@ ui = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f7196
 util = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
 # The composer's Vim mode (#154, L38): Zed's Vim over Zed's editor.
 vim = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
+# The tests read where the editor laid out its caret (`Item::pixel_position_of_cursor`, #237).
+workspace = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
 zed_actions = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
 trama-acp = { path = "crates/trama-acp" }
 trama-core = { path = "crates/trama-core" }
