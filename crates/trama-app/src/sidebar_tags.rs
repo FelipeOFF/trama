@@ -4,10 +4,11 @@
 //! The thread's menu has a row of dots: the favorite tags of `thread_list.favorite_tags` (#158), in
 //! their order, each applying or taking off its tag, or, while the setting is unset, the eight
 //! color shortcuts, each applying or taking off the tag it keeps, which the first click chooses as
-//! the reference: the tag named after the color, or a new one (#160). "Auto-tag Thread"
-//! asks the model to choose among the tags, "More Tags…" lists every tag to apply or take off, and
-//! "Apply Tag to Subthreads" gives the threads below the thread's tags. "Manage Tags…", in the
-//! thread's menu and in the filter menu, opens the manager, which creates, renames, recolors and
+//! the reference: the tag named after the color, or a new one (#160). The button at the end of the
+//! dots, "Auto-tag Thread", asks the model to choose among the tags (#215), "More Tags…" lists
+//! every tag to apply or take off, and "Apply Tag to Subthreads" gives the threads below the
+//! thread's tags. "Manage Tags…", in "More Tags…" as in the reference's tag picker (#215) and in
+//! the filter menu, opens the manager, which creates, renames, recolors and
 //! deletes the tags, and favorites them into `thread_list.favorite_tags` (#160). The row shows a
 //! dot for each tag, or their names with "Show Tag Names".
 
@@ -18,8 +19,8 @@ use gpui::{ClickEvent, Entity, Focusable as _};
 use trama_core::{Tag, TagColor, TagId, ThreadId};
 use ui::prelude::*;
 
-use super::Sidebar;
 use super::context_menu::{menu_row, modal, panel, settled};
+use super::{MenuItem, Sidebar};
 use crate::sidebar_data::ThreadRow;
 use crate::style::{self, color};
 
@@ -322,81 +323,110 @@ impl Sidebar {
     }
 
     /// The dots of the thread's menu (`quick-tag-row`), each checked when the thread has its tag:
-    /// the favorite tags, in their order, or the color shortcuts while there are none. With no dot,
-    /// the menu has no row.
+    /// the favorite tags, in their order, or the color shortcuts while there are none. At the end,
+    /// the "Auto-tag Thread" button (`auto-tag`), with `auto_tag` as its tooltip (#215).
     pub(super) fn render_quick_tags(
         &self,
         thread: ThreadId,
+        auto_tag: Option<&'static str>,
         cx: &Context<Self>,
-    ) -> Option<AnyElement> {
+    ) -> AnyElement {
         let shortcuts = self.quick_tags(thread);
-        (!shortcuts.is_empty()).then(|| {
-            h_flex()
-                .id("quick-tag-row")
-                .debug_selector(|| "quick-tag-row".to_owned())
-                .max_w(px(QUICK_TAG_ROW_WIDTH))
-                .max_h(px(QUICK_TAGS_MAX_HEIGHT))
-                .flex_wrap()
-                .overflow_y_scroll()
-                .px_2()
-                .py_1()
-                .gap_1p5()
-                .children(
-                    shortcuts
-                        .into_iter()
-                        .enumerate()
-                        .map(|(position, shortcut)| {
-                            let id = match shortcut.target {
-                                QuickTag::Color(tag) => format!("quick-tag-{}", tag.as_str()),
-                                QuickTag::Tag(tag) => format!("quick-tag-{tag}"),
-                            };
-                            let selector = if shortcut.checked {
-                                format!("{id}-checked")
-                            } else {
-                                id.clone()
-                            };
-                            let target = shortcut.target;
-                            let tag_color = shortcut.color;
-                            div()
-                                .id(SharedString::from(format!("{id}-{position}")))
-                                .debug_selector(move || selector)
-                                .flex_none()
-                                .size(px(16.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded_full()
-                                .cursor_pointer()
-                                .when(shortcut.checked, |this| {
-                                    this.border_1().border_color(color(style::TEXT))
-                                })
-                                .hover(|this| this.bg(color(style::ROW_HOVER)))
-                                .child(dot(tag_color, 10.).debug_selector(move || {
+        let choosing = self.auto_tagging.contains(&thread);
+        h_flex()
+            .id("quick-tag-row")
+            .debug_selector(|| "quick-tag-row".to_owned())
+            .max_w(px(QUICK_TAG_ROW_WIDTH))
+            .max_h(px(QUICK_TAGS_MAX_HEIGHT))
+            .flex_wrap()
+            .overflow_y_scroll()
+            .px_2()
+            .py_1()
+            .gap_1p5()
+            .children(
+                shortcuts
+                    .into_iter()
+                    .enumerate()
+                    .map(|(position, shortcut)| {
+                        let id = match shortcut.target {
+                            QuickTag::Color(tag) => format!("quick-tag-{}", tag.as_str()),
+                            QuickTag::Tag(tag) => format!("quick-tag-{tag}"),
+                        };
+                        let selector = if shortcut.checked {
+                            format!("{id}-checked")
+                        } else {
+                            id.clone()
+                        };
+                        let target = shortcut.target;
+                        let tag_color = shortcut.color;
+                        div()
+                            .id(SharedString::from(format!("{id}-{position}")))
+                            .debug_selector(move || selector)
+                            .flex_none()
+                            .size(px(16.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .cursor_pointer()
+                            .when(shortcut.checked, |this| {
+                                this.border_1().border_color(color(style::TEXT))
+                            })
+                            .hover(|this| this.bg(color(style::ROW_HOVER)))
+                            .child(
+                                dot(tag_color, 10.).debug_selector(move || {
                                     format!("{id}-dot-{}", tag_color.as_str())
-                                }))
-                                .tooltip(ui::Tooltip::text(shortcut.name))
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    cx.stop_propagation();
-                                    match target {
-                                        QuickTag::Color(tag) => {
-                                            this.toggle_color_tag(thread, tag, cx);
-                                        }
-                                        QuickTag::Tag(tag) => {
-                                            let runtime = this.host.runtime().clone();
-                                            this.run(
+                                }),
+                            )
+                            .tooltip(ui::Tooltip::text(shortcut.name))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                match target {
+                                    QuickTag::Color(tag) => {
+                                        this.toggle_color_tag(thread, tag, cx);
+                                    }
+                                    QuickTag::Tag(tag) => {
+                                        let runtime = this.host.runtime().clone();
+                                        this.run(
                                                 async move {
                                                     runtime.toggle_thread_tag(thread, tag).await
                                                 },
                                                 "Could not tag thread",
                                                 cx,
                                             );
-                                        }
                                     }
-                                }))
-                        }),
+                                }
+                            }))
+                    }),
+            )
+            .when_some(auto_tag, |row, label| {
+                row.child(
+                    div()
+                        .id("auto-tag")
+                        .debug_selector(|| MenuItem::AutoTag.selector().to_owned())
+                        .flex_none()
+                        .size(px(16.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .cursor_pointer()
+                        .bg(color(style::ROW_HOVER))
+                        .child(Icon::new(IconName::Sparkle).size(IconSize::XSmall).color(
+                            if choosing {
+                                Color::Muted
+                            } else {
+                                Color::Accent
+                            },
+                        ))
+                        .tooltip(ui::Tooltip::text(label))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.choose(thread, MenuItem::AutoTag, window, cx);
+                        })),
                 )
-                .into_any_element()
-        })
+            })
+            .into_any_element()
     }
 
     /// The dots of the thread's menu, as the reference's `quick_tag_menu_items`: the favorite
@@ -484,6 +514,15 @@ impl Sidebar {
                         this.set_thread_tag(thread, id, !on, cx);
                     }))
             }))
+            .child(div().my_1().h(px(1.)).bg(color(style::BORDER_VARIANT)))
+            .child(
+                menu_row(MenuItem::ManageTags.selector(), "Manage Tags…", None).on_click(
+                    cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.choose(thread, MenuItem::ManageTags, window, cx);
+                    }),
+                ),
+            )
             .into_any_element()
     }
 

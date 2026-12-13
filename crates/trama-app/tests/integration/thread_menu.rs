@@ -1,11 +1,13 @@
 //! The context menu of a thread in the sidebar (L32, #143), in the GPUI test context: each item
-//! with the reference's text, and what it does to the thread through the runtime, and "Unarchive"
-//! in the menu of an archived thread (L53).
+//! with the reference's text, in the groups and order of the reference's menu (#215), with its
+//! shortcut on the right, and what it does to the thread through the runtime, and "Unarchive"
+//! in the menu of an archived thread (L53). The shortcuts pin, bookmark, mark and rename the open
+//! thread (#215).
 
 // Assertions and fixture setup fail the test right away.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use gpui::{Entity, Modifiers, MouseButton, VisualTestContext};
+use gpui::{Entity, Keystroke, Modifiers, MouseButton, VisualTestContext, px};
 use trama_app::TramaWindow;
 use trama_app::sidebar::{
     DELETE_MESSAGE, DELETE_WITH_FOLDER_MESSAGE, Dialog, MenuItem, UNMERGED_DELETE_MESSAGE,
@@ -13,7 +15,7 @@ use trama_app::sidebar::{
 use trama_core::{MergeIndicator, ThreadId};
 use trama_db::Db;
 
-use crate::common::{Env, Piece, Reply, answer, anthropic, bounds, shows, until};
+use crate::common::{Env, Piece, Reply, answer, anthropic, bounds, open_thread, shows, until};
 
 fn row(thread: ThreadId) -> String {
     format!("thread-{thread}")
@@ -101,18 +103,19 @@ fn the_menu_has_the_items_of_the_reference(cx: &mut gpui::TestAppContext) {
     assert_eq!(
         labels(&window, cx),
         [
+            "Share",
+            "Fork Thread",
+            "Start Review",
             "Rename",
             "Regenerate Title",
-            "Copy Options",
             "Pin",
             "Bookmark",
             "Mark as Read",
+            "View Details",
+            "Copy Options",
             "Auto-tag Thread",
             "More Tags…",
-            "Manage Tags…",
-            "Fork Thread",
-            "Start Review",
-            "View Details",
+            "Show Tag Names",
             "Archive",
             "Delete",
         ]
@@ -122,6 +125,45 @@ fn the_menu_has_the_items_of_the_reference(cx: &mut gpui::TestAppContext) {
     }) {
         assert!(shows(cx, item.selector().to_owned()), "{item:?}");
     }
+    // The groups of the reference's menu, top to bottom, with a line between two groups and
+    // "Tags" over the row of dots.
+    let column = [
+        MenuItem::Share.selector(),
+        "thread-menu-separator-1",
+        MenuItem::Fork.selector(),
+        MenuItem::Review.selector(),
+        "thread-menu-separator-2",
+        MenuItem::Rename.selector(),
+        MenuItem::RegenerateTitle.selector(),
+        "thread-menu-separator-3",
+        MenuItem::Pin.selector(),
+        MenuItem::Bookmark.selector(),
+        MenuItem::Unread.selector(),
+        "thread-menu-separator-4",
+        MenuItem::ViewDetails.selector(),
+        MenuItem::CopyOptions.selector(),
+        "thread-menu-separator-5",
+        "thread-menu-tags-header",
+        "quick-tag-row",
+        MenuItem::MoreTags.selector(),
+        MenuItem::ShowTagNames.selector(),
+        "thread-menu-separator-6",
+        MenuItem::Archive.selector(),
+        MenuItem::Delete.selector(),
+    ];
+    let tops: Vec<_> = column
+        .iter()
+        .map(|selector| bounds(cx, (*selector).to_owned()).origin.y)
+        .collect();
+    assert!(tops.is_sorted(), "{column:?} at {tops:?}");
+    // "Auto-tag Thread" is the button at the end of the dots, and "Manage Tags…" lives in
+    // "More Tags…".
+    let dots = bounds(cx, "quick-tag-row".to_owned());
+    let sparkle = bounds(cx, MenuItem::AutoTag.selector().to_owned());
+    let gray = bounds(cx, "quick-tag-gray".to_owned());
+    assert!(dots.contains(&sparkle.center()));
+    assert!(sparkle.left() > gray.right() && (sparkle.center().y - gray.center().y).abs() < px(1.));
+    assert!(!shows(cx, MenuItem::ManageTags.selector().to_owned()));
     click(cx, MenuItem::CopyOptions.selector());
     for selector in [
         "thread-menu-copy-title",
@@ -130,6 +172,131 @@ fn the_menu_has_the_items_of_the_reference(cx: &mut gpui::TestAppContext) {
     ] {
         until(cx, |cx| shows(cx, selector.to_owned()));
     }
+}
+
+#[gpui::test]
+fn the_menu_shows_the_shortcuts_of_the_reference(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Check the build");
+    let (_window, cx) = env.open(cx);
+
+    open_menu(cx, thread);
+
+    for (item, keys) in [
+        (MenuItem::Share, "cmd-shift-s"),
+        (MenuItem::Rename, "f2"),
+        (MenuItem::Pin, "cmd-alt-p"),
+        (MenuItem::Bookmark, "cmd-d"),
+        (MenuItem::Unread, "cmd-shift-u"),
+        (MenuItem::Archive, "cmd-w"),
+    ] {
+        let shortcut = bounds(cx, format!("{}-shortcut", item.selector()));
+        let row = bounds(cx, item.selector().to_owned());
+        assert!(row.contains(&shortcut.center()), "{item:?}");
+        assert!(shortcut.center().x > row.center().x, "{item:?}");
+        let action = item.action().unwrap();
+        let bound = cx
+            .update(|window, _| window.highest_precedence_binding_for_action(action.as_ref()))
+            .unwrap();
+        let bound: Vec<_> = bound
+            .keystrokes()
+            .iter()
+            .map(|key| key.inner().clone())
+            .collect();
+        assert_eq!(bound, [Keystroke::parse(keys).unwrap()], "{item:?}");
+    }
+    for item in [
+        MenuItem::Fork,
+        MenuItem::Review,
+        MenuItem::RegenerateTitle,
+        MenuItem::ViewDetails,
+        MenuItem::CopyOptions,
+        MenuItem::MoreTags,
+        MenuItem::ShowTagNames,
+        MenuItem::Delete,
+    ] {
+        assert!(
+            !shows(cx, format!("{}-shortcut", item.selector())),
+            "{item:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn share_stays_grayed_until_the_server(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Check the build");
+    let (window, cx) = env.open(cx);
+
+    open_menu(cx, thread);
+    click(cx, MenuItem::Share.selector());
+    cx.simulate_keystrokes("cmd-shift-s");
+    cx.run_until_parked();
+
+    assert!(shows(cx, "thread-menu-share-disabled".to_owned()));
+    assert!(shows(cx, "sidebar-thread-menu".to_owned()));
+    assert!(window.read_with(cx, |window, cx| {
+        window.sidebar().read(cx).dialog().is_none()
+    }));
+}
+
+#[gpui::test]
+fn the_keys_pin_bookmark_and_mark_the_open_thread(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Check the build");
+    let (window, cx) = env.open(cx);
+    open_thread(&window, thread, cx);
+    until(cx, |_| !env.is_unread(thread));
+
+    cx.simulate_keystrokes("cmd-alt-p");
+    until(cx, |cx| shows(cx, "section-pinned".to_owned()));
+    assert!(env.summary(thread).pinned);
+    cx.simulate_keystrokes("cmd-alt-p");
+    until(cx, |cx| !shows(cx, "section-pinned".to_owned()));
+    assert!(!env.summary(thread).pinned);
+
+    cx.simulate_keystrokes("cmd-d");
+    until(cx, |cx| shows(cx, format!("bookmark-thread-{thread}")));
+    assert!(env.summary(thread).bookmarked);
+    cx.simulate_keystrokes("cmd-d");
+    until(cx, |cx| !shows(cx, format!("bookmark-thread-{thread}")));
+    assert!(!env.summary(thread).bookmarked);
+
+    // The key reads the state the sidebar shows, as the menu's item.
+    let unread = |cx: &mut VisualTestContext| {
+        window.read_with(cx, |window, cx| {
+            window
+                .sidebar()
+                .read(cx)
+                .data()
+                .thread(thread)
+                .is_some_and(|row| row.unread)
+        })
+    };
+    cx.simulate_keystrokes("cmd-shift-u");
+    until(cx, |cx| unread(cx) && env.is_unread(thread));
+    cx.simulate_keystrokes("cmd-shift-u");
+    until(cx, |cx| !unread(cx) && !env.is_unread(thread));
+}
+
+#[gpui::test]
+fn f2_renames_the_open_thread_in_its_row(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Check the build");
+    env.seen(thread);
+    let (window, cx) = env.open(cx);
+    open_thread(&window, thread, cx);
+
+    cx.simulate_keystrokes("f2");
+    until(cx, |cx| shows(cx, format!("thread-rename-{thread}")));
+    cx.simulate_input("Port the parser");
+    cx.simulate_keystrokes("enter");
+
+    until(cx, |cx| title_of(&window, thread, cx) == "Port the parser");
 }
 
 #[gpui::test]
@@ -698,7 +865,7 @@ fn unarchive_brings_an_archived_thread_back_to_the_list(cx: &mut gpui::TestAppCo
     until(cx, |cx| shows(cx, "thread-menu-unarchive".to_owned()));
     assert_eq!(
         labels(&window, cx),
-        ["Copy Options", "View Details", "Unarchive", "Delete"]
+        ["View Details", "Copy Options", "Unarchive", "Delete"]
     );
     click(cx, "thread-menu-unarchive");
 

@@ -28,7 +28,7 @@ use crate::llm_onboarding::{self, Completed, LlmOnboarding};
 use crate::project_entry::EntryKind;
 use crate::project_panel::{PROJECT_PANEL_DESCRIPTION, ProjectPanel, ProjectPanelEvent};
 use crate::right_drawer::{RightDrawer, RightPanel};
-use crate::sidebar::{Sidebar, SidebarEvent};
+use crate::sidebar::{MenuItem, Sidebar, SidebarEvent};
 use crate::sidebar_data::ThreadRow;
 use crate::style::{self, color};
 use crate::thread_changes::ThreadChanges;
@@ -38,9 +38,10 @@ use crate::user_menu::{self, UserMenuItem};
 use crate::vim_mode;
 use crate::{
     ArchiveThread, FocusNextControl, FocusPreviousControl, NewDirectory, NewEmptyThread, NewFile,
-    NewThread, OpenKeymap, OpenProject, OpenSettings, ResetForkIntroduction, ToggleChangesPanel,
-    ToggleCommandPalette, ToggleFileFinder, ToggleHighlightsPanel, ToggleInbox, ToggleProjectPanel,
-    ToggleRightSidebar, ToggleSidebar,
+    NewThread, OpenKeymap, OpenProject, OpenSettings, RenameThread, ResetForkIntroduction,
+    ToggleChangesPanel, ToggleCommandPalette, ToggleFileFinder, ToggleHighlightsPanel, ToggleInbox,
+    ToggleProjectPanel, ToggleRightSidebar, ToggleSidebar, ToggleThreadBookmarked,
+    ToggleThreadPinned, ToggleThreadUnread,
 };
 
 #[path = "window_file_column.rs"]
@@ -869,6 +870,25 @@ impl TramaWindow {
             let thread = open.row.id;
             self.sidebar
                 .update(cx, |sidebar, cx| sidebar.archive_thread(thread, cx));
+        }
+    }
+
+    /// "Rename Thread" (F2): types the open thread's title in its row (#215).
+    fn rename_open_thread(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(open) = &self.thread {
+            let thread = open.row.id;
+            self.sidebar
+                .update(cx, |sidebar, cx| sidebar.rename_thread(thread, window, cx));
+        }
+    }
+
+    /// ⌥⌘P, ⌘D and ⇧⌘U: pin, bookmark or mark the open thread, as the item of its menu (#215).
+    fn toggle_open_thread(&self, item: MenuItem, cx: &mut Context<Self>) {
+        if let Some(open) = &self.thread {
+            let thread = open.row.id;
+            self.sidebar.update(cx, |sidebar, cx| {
+                sidebar.toggle_thread_mark(thread, item, cx);
+            });
         }
     }
 
@@ -1828,6 +1848,18 @@ impl TramaWindow {
             .on_action(cx.listener(|this, _: &OpenProject, _, cx| this.open_project(cx)))
             .on_action(cx.listener(|this, _: &ArchiveThread, _, cx| {
                 this.archive_open_thread(cx);
+            }))
+            .on_action(cx.listener(|this, _: &RenameThread, window, cx| {
+                this.rename_open_thread(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleThreadPinned, _, cx| {
+                this.toggle_open_thread(MenuItem::Pin, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleThreadBookmarked, _, cx| {
+                this.toggle_open_thread(MenuItem::Bookmark, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleThreadUnread, _, cx| {
+                this.toggle_open_thread(MenuItem::Unread, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleFileFinder, window, cx| {
                 this.toggle_file_finder(window, cx);

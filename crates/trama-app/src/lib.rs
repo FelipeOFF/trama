@@ -121,6 +121,14 @@ mod app_actions {
             OpenProject,
             /// Moves the current thread to the archive.
             ArchiveThread,
+            /// Renames the current thread.
+            RenameThread,
+            /// Toggles whether the current thread is pinned in the sidebar.
+            ToggleThreadPinned,
+            /// Toggles whether the current thread is bookmarked for finding later.
+            ToggleThreadBookmarked,
+            /// Marks the current thread as read or unread.
+            ToggleThreadUnread,
             /// Opens or closes the command palette (#178).
             ToggleCommandPalette,
             /// Opens the file finder for the thread's worktrees.
@@ -233,6 +241,9 @@ mod app_actions {
             OpenInteractiveShell,
             /// Opens the picker for adding a project to the current thread.
             AddProject,
+            /// Shares the current thread, or copies its join link if it is already shared. Waits
+            /// for the account and server milestone (L137): its menu items stay grayed.
+            ShareThread,
             /// Opens or closes the language model selector.
             ToggleModelSelector,
             /// Switches to the next favorite model.
@@ -450,9 +461,10 @@ pub use app_actions::{
     ToggleSidebar,
 };
 pub use app_actions::{
-    ArchiveThread, NewThread, OpenProject, SearchAllPaletteItems, SearchPaletteCommands,
-    SearchPaletteFiles, SearchPaletteThreads, ToggleCommandPalette, ToggleFileFinder,
-    TogglePaletteAskMode,
+    ArchiveThread, NewThread, OpenProject, RenameThread, SearchAllPaletteItems,
+    SearchPaletteCommands, SearchPaletteFiles, SearchPaletteThreads, ShareThread,
+    ToggleCommandPalette, ToggleFileFinder, TogglePaletteAskMode, ToggleThreadBookmarked,
+    ToggleThreadPinned, ToggleThreadUnread,
 };
 use app_actions::{
     ComposerNextMatch, ComposerPreviousMatch, ComposerSearch, ComposerSearchBackward,
@@ -571,6 +583,7 @@ pub(crate) fn bind_keys(vim: bool, cx: &mut App) {
     bindings.extend(settings_window::key_bindings());
     bindings.extend(user_menu_bindings());
     bindings.extend(palette_bindings());
+    bindings.extend(thread_bindings());
     bindings.extend(composer_selector_bindings());
     // Last, so ↩ in these fields does not send the draft, whatever key sends it.
     bindings.extend([
@@ -1082,6 +1095,33 @@ fn palette_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(secondary("cmd-2", "ctrl-2"), SearchPaletteThreads, palette),
         KeyBinding::new(secondary("cmd-3", "ctrl-3"), SearchPaletteCommands, palette),
         KeyBinding::new(secondary("cmd-4", "ctrl-4"), SearchPaletteFiles, palette),
+    ]
+}
+
+/// The keys of the open thread that the thread's menu shows (#215), as the reference's: ⇧⌘S
+/// shares it (`rkb:1562`; grayed until the server, L137), F2 renames it (only the reference's menu
+/// shows it), ⌥⌘P pins it (`rkb:3957`), ⌘D bookmarks it (`rkb:3961`) and ⇧⌘U marks it read or
+/// unread (`rkb:1789`), all in the `TramaWindow` context.
+fn thread_bindings() -> [KeyBinding; 5] {
+    let window = Some("TramaWindow");
+    [
+        KeyBinding::new(
+            secondary("cmd-shift-s", "ctrl-shift-s"),
+            ShareThread,
+            window,
+        ),
+        KeyBinding::new("f2", RenameThread, window),
+        KeyBinding::new(
+            secondary("cmd-alt-p", "ctrl-alt-p"),
+            ToggleThreadPinned,
+            window,
+        ),
+        KeyBinding::new(secondary("cmd-d", "ctrl-d"), ToggleThreadBookmarked, window),
+        KeyBinding::new(
+            secondary("cmd-shift-u", "ctrl-shift-u"),
+            ToggleThreadUnread,
+            window,
+        ),
     ]
 }
 

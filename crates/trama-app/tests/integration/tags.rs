@@ -129,6 +129,8 @@ fn manage_tags_creates_renames_recolors_and_deletes_a_tag(cx: &mut gpui::TestApp
     let (window, cx) = env.open(cx);
 
     open_menu(cx, thread);
+    // As the reference's tag picker, "Manage Tags…" is in "More Tags…" (#215).
+    click(cx, MenuItem::MoreTags.selector());
     click(cx, MenuItem::ManageTags.selector());
     until(cx, |cx| shows(cx, "tag-manager-empty".to_owned()));
     click(cx, "create-tag");
@@ -207,7 +209,7 @@ fn the_menu_applies_and_removes_tags_and_the_row_shows_them(cx: &mut gpui::TestA
     assert!(
         shown.contains(&"Auto-tag Thread")
             && shown.contains(&"More Tags…")
-            && shown.contains(&"Manage Tags…")
+            && !shown.contains(&"Manage Tags…")
             && !shown.contains(&"Apply Tag to Subthreads"),
         "{shown:?}"
     );
@@ -275,6 +277,34 @@ fn show_tag_names_puts_the_names_under_the_title_and_stays(cx: &mut gpui::TestAp
     let kept = std::fs::read_to_string(env.settings_file()).unwrap();
     assert!(kept.contains("\"show_tag_names\": true"), "{kept}");
     assert!(window.read_with(cx, |window, cx| {
+        window.sidebar().read(cx).settings().list.show_tag_names
+    }));
+}
+
+#[gpui::test]
+fn show_tag_names_in_the_thread_menu_turns_the_setting_on_and_off(cx: &mut gpui::TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Fix the parser");
+    let parser = create(&env, "Parser", TagColor::Orange);
+    tag_thread(&env, thread, parser.id);
+    let (window, cx) = env.open(cx);
+    until(cx, |cx| shows(cx, format!("thread-tags-{thread}")));
+
+    open_menu(cx, thread);
+    assert!(!shows(cx, "thread-menu-show-tag-names-check".to_owned()));
+    click(cx, MenuItem::ShowTagNames.selector());
+
+    until(cx, |cx| {
+        shows(cx, format!("thread-tag-name-{thread}-{}", parser.id))
+    });
+    let kept = std::fs::read_to_string(env.settings_file()).unwrap();
+    assert!(kept.contains("\"show_tag_names\": true"), "{kept}");
+    open_menu(cx, thread);
+    assert!(shows(cx, "thread-menu-show-tag-names-check".to_owned()));
+    click(cx, MenuItem::ShowTagNames.selector());
+    until(cx, |cx| shows(cx, format!("thread-tags-{thread}")));
+    assert!(!window.read_with(cx, |window, cx| {
         window.sidebar().read(cx).settings().list.show_tag_names
     }));
 }
@@ -632,7 +662,8 @@ fn null_keeps_the_color_shortcuts_an_empty_list_shows_no_dot_and_an_edit_shows_i
     // The agent empties the list while the app is open.
     set_favorites(&env, &serde_json::json!([]));
     open_menu(cx, thread);
-    until(cx, |cx| !shows(cx, "quick-tag-row".to_owned()));
+    until(cx, |cx| !shows(cx, "quick-tag-orange".to_owned()));
+    // The row keeps the "Auto-tag Thread" button.
     assert!(shows(cx, MenuItem::AutoTag.selector().to_owned()));
 
     set_favorites(&env, &serde_json::json!([parser.id.to_string()]));
@@ -669,6 +700,7 @@ fn the_manager_favorites_a_tag_into_the_settings_and_takes_it_back(cx: &mut gpui
             .unwrap();
     });
     until(cx, |cx| shows(cx, "quick-tag-orange-dot-red".to_owned()));
+    click(cx, MenuItem::MoreTags.selector());
     click(cx, MenuItem::ManageTags.selector());
     until(cx, |cx| shows(cx, "tag-manager-favorites-hint".to_owned()));
     assert!(shows(cx, format!("favorite-tag-{}-checked", orange.id)));
@@ -696,6 +728,7 @@ fn the_manager_favorites_a_tag_into_the_settings_and_takes_it_back(cx: &mut gpui
     assert!(!shows(cx, "quick-tag-orange".to_owned()));
 
     // Taking every favorite back leaves an empty list, which shows no dot.
+    click(cx, MenuItem::MoreTags.selector());
     click(cx, MenuItem::ManageTags.selector());
     click(cx, &format!("favorite-tag-{}-checked", review.id));
     click(cx, &format!("favorite-tag-{}-checked", parser.id));
@@ -704,5 +737,6 @@ fn the_manager_favorites_a_tag_into_the_settings_and_takes_it_back(cx: &mut gpui
     click(cx, "back-from-tag-manager");
     open_menu(cx, thread);
     until(cx, |cx| shows(cx, MenuItem::AutoTag.selector().to_owned()));
-    assert!(!shows(cx, "quick-tag-row".to_owned()));
+    assert!(!shows(cx, format!("quick-tag-{}", parser.id)));
+    assert!(!shows(cx, "quick-tag-orange".to_owned()));
 }
