@@ -25,7 +25,9 @@ use gpui::{
     ObjectFit, RenderImage, StyledText, Subscription, SvgRenderer, Task, WeakEntity, Window, img,
 };
 use image::{AnimationDecoder as _, ImageDecoder as _, ImageFormat, ImageReader};
-use language::{Buffer, OutlineItem, Point, ToOffset as _, language_settings::SoftWrap};
+use language::{
+    Buffer, BufferEvent, OutlineItem, Point, ToOffset as _, language_settings::SoftWrap,
+};
 use theme::ActiveTheme as _;
 use trama_runtime::{Settings, SettingsScope};
 use ui::{ButtonLike, ContextMenu, PopoverMenu, Tooltip, prelude::*};
@@ -515,22 +517,12 @@ impl FileTab {
 
     fn refresh_language(&mut self, window: &Window, cx: &Context<Self>) {
         let registry = crate::languages::registry(cx);
-        let language = crate::languages::for_path(&registry, &self.file.path);
+        let path = self.file.path.clone();
         self.load_task = Some(cx.spawn_in(window, async move |this, cx| {
-            let language = language.await;
+            let language = crate::languages::for_path(&registry, &path).await;
             this.update_in(cx, |this, window, cx| {
-                if let Content::Text {
-                    buffer, markdown, ..
-                } = &mut this.content
-                {
-                    *markdown = language
-                        .as_ref()
-                        .is_some_and(|lang| lang.name().as_ref() == "Markdown");
-                    buffer.update(cx, |buffer, cx| buffer.set_language(language, cx));
-                    this.restyle(window, cx);
-                    this.install_language(window, cx);
-                    cx.notify();
-                }
+                this.apply_file_language(language, window, cx);
+                this.install_language(window, cx);
             })
             .ok();
         }));
@@ -742,11 +734,7 @@ impl FileTab {
         let Content::Text { buffer, .. } = &self.content else {
             return Vec::new();
         };
-        buffer
-            .read(cx)
-            .snapshot()
-            .outline(Some(cx.theme().syntax()))
-            .items
+        outline_items(buffer.read(cx), cx)
     }
 
     /// The symbol at the caret, innermost, for the breadcrumb.
@@ -778,11 +766,10 @@ impl FileTab {
         let svg = cx.svg_renderer();
         let read = cx.background_spawn(async move { read(&disk, image_limit, svg) });
         let registry = crate::languages::registry(cx);
-        let language = crate::languages::for_path(&registry, &path);
         self.load_task = Some(cx.spawn_in(window, async move |this, cx| {
             let read = read.await;
             let language = match read {
-                Read::Text(..) => language.await,
+                Read::Text(..) => crate::languages::for_path(&registry, &path).await,
                 _ => None,
             };
             this.update_in(cx, |this, window, cx| {
@@ -1420,15 +1407,24 @@ impl FileTab {
             cx.notify();
             return;
         }
-        if self.editor().is_none() {
+        let Content::Text { buffer, .. } = &self.content else {
             return;
-        }
+        };
         let delegate = OutlineDelegate {
             tab: cx.entity().downgrade(),
-            items: self.outline_items(cx),
+            buffer: buffer.downgrade(),
+            items: Vec::new(),
             rows: Vec::new(),
         };
-        let menu = cx.new(|cx| SearchMenu::new(delegate, window, cx));
+        let menu = cx.new(|cx| {
+            let mut menu = SearchMenu::new(delegate, window, cx);
+            menu.keep(cx.subscribe(buffer, |menu, _, event: &BufferEvent, cx| {
+                if matches!(event, BufferEvent::Reparsed) {
+                    menu.reload(cx);
+                }
+            }));
+            menu
+        });
         let dismissed = cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, window, cx| {
             this.outline = None;
             window.focus(&this.focus_handle(cx), cx);
@@ -1653,8 +1649,13 @@ fn io_error(error: std::io::Error) -> Read {
 /// The outline picker's rows: the symbols that match the query, indented by depth.
 pub struct OutlineDelegate {
     tab: WeakEntity<FileTab>,
+    buffer: WeakEntity<Buffer>,
     items: Vec<OutlineItem<language::Anchor>>,
     rows: Vec<usize>,
+}
+
+fn outline_items(buffer: &Buffer, cx: &App) -> Vec<OutlineItem<language::Anchor>> {
+    buffer.snapshot().outline(Some(cx.theme().syntax())).items
 }
 
 impl std::fmt::Debug for OutlineDelegate {
@@ -1680,7 +1681,11 @@ impl SearchMenuDelegate for OutlineDelegate {
         "Search symbols…"
     }
 
-    fn update(&mut self, query: &str, _: &App) {
+    fn update(&mut self, query: &str, cx: &App) {
+        self.items = self
+            .buffer
+            .upgrade()
+            .map_or_else(Vec::new, |buffer| outline_items(buffer.read(cx), cx));
         let mut ranked = self
             .items
             .iter()

@@ -12,17 +12,15 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::future::Future;
-use std::path::{Path, PathBuf};
-use std::pin::Pin;
-use std::sync::Arc;
+use std::path::Path;
+use std::sync::{Arc, Weak};
 
 use futures_util::FutureExt as _;
 use futures_util::future::Shared;
-use gpui::{App, BackgroundExecutor, Global, SharedString, Task};
+use gpui::{App, Global, SharedString, Task};
 use language::{
-    Language, LanguageConfig, LanguageQueries, LanguageRegistry, LoadedLanguage, QueryFile,
-    QueryFileContents,
+    Language, LanguageConfig, LanguageQueries, LanguageRegistration, LanguageRegistry,
+    LoadedLanguage, QueryFile, QueryFileContents,
 };
 use theme::ActiveTheme as _;
 use trama_runtime::LanguageExtension;
@@ -55,18 +53,12 @@ const NAMES: &[&str] = &[
     "yaml",
 ];
 
-/// The future of an extension the runtime installs: the extension, or why it failed.
-pub type Installing = Pin<Box<dyn Future<Output = Result<LanguageExtension, String>> + Send>>;
-
-/// What installs an extension by its ID: the host's runtime, in the app.
-pub type Installer = Arc<dyn Fn(String) -> Installing + Send + Sync>;
-
 /// An installation in flight, which every tab that waits for it shares.
 pub type Install = Shared<Task<Result<(), SharedString>>>;
 
 struct Languages {
     registry: Arc<LanguageRegistry>,
-    installer: Option<Installer>,
+    host: Weak<Host>,
     /// The extensions whose languages are in the registry.
     registered: HashSet<String>,
     installs: HashMap<String, Install>,
@@ -103,7 +95,7 @@ pub fn init(cx: &mut App) {
     registry.set_theme(cx.theme().clone());
     cx.set_global(Languages {
         registry,
-        installer: None,
+        host: Weak::new(),
         registered: HashSet::new(),
         installs: HashMap::new(),
     });
@@ -114,54 +106,22 @@ pub fn registry(cx: &App) -> Arc<LanguageRegistry> {
     Arc::clone(&cx.global::<Languages>().registry)
 }
 
-/// Sets what installs the recommended extensions: the window's host.
-pub fn set_installer(installer: Installer, cx: &mut App) {
-    cx.global_mut::<Languages>().installer = Some(installer);
-}
-
-/// Has the host's runtime install the recommended extensions, on its tokio runtime; an extension
-/// asked for while the app closes fails.
+/// Uses the host's runtime to install the recommended extensions.
 pub fn install_with(host: &Arc<Host>, cx: &mut App) {
-    let host = Arc::downgrade(host);
-    set_installer(
-        Arc::new(move |id: String| {
-            let handle = host.upgrade().map(|host| {
-                let runtime = host.runtime().clone();
-                host.spawn(async move {
-                    runtime
-                        .language_extension(&id)
-                        .await
-                        .map_err(|error| error.to_string())
-                })
-            });
-            Box::pin(async move {
-                match handle {
-                    Some(handle) => handle.await.map_err(|error| error.to_string())?,
-                    None => Err("the app is closing".to_owned()),
-                }
-            })
-        }),
-        cx,
-    );
+    cx.global_mut::<Languages>().host = Arc::downgrade(host);
 }
 
 /// The language of the file at `path`, by its name, once loaded; none for a file the registry
 /// does not know.
-pub fn for_path(
-    registry: &Arc<LanguageRegistry>,
-    path: &Path,
-) -> impl std::future::Future<Output = Option<Arc<Language>>> + use<> {
-    let id = registry.language_for_file_path(path);
-    let loading = id.map(|id| registry.load_language(id));
-    async move {
-        match loading?.await {
-            Ok(Ok(language)) => Some(language),
-            Ok(Err(error)) => {
-                tracing::warn!(%error, "a language of the file tabs does not load");
-                None
-            }
-            Err(_) => None,
+pub async fn for_path(registry: &Arc<LanguageRegistry>, path: &Path) -> Option<Arc<Language>> {
+    let id = registry.language_for_file_path(path)?;
+    match registry.load_language(id).await {
+        Ok(Ok(language)) => Some(language),
+        Ok(Err(error)) => {
+            tracing::warn!(%error, "a language of the file tabs does not load");
+            None
         }
+        Err(_) => None,
     }
 }
 
@@ -172,7 +132,7 @@ pub fn for_path(
 /// recommended extension is already registered.
 pub fn install_for(path: &Path, cx: &mut App) -> Option<Install> {
     let languages = cx.global::<Languages>();
-    let installer = languages.installer.clone()?;
+    let host = languages.host.upgrade()?;
     if languages.registry.language_for_file_path(path).is_some() {
         return None;
     }
@@ -186,12 +146,10 @@ pub fn install_for(path: &Path, cx: &mut App) -> Option<Install> {
         return Some(install.clone());
     }
     let registry = Arc::clone(&languages.registry);
-    let installing = installer(id.clone());
     let task = cx.spawn({
         let id = id.clone();
         async move |cx| {
-            let executor = cx.background_executor().clone();
-            let result = install(installing, registry, executor).await;
+            let result = install(&host, &id, registry).await;
             cx.update_global(|languages: &mut Languages, _| {
                 languages.installs.remove(&id);
                 if result.is_ok() {
@@ -212,41 +170,82 @@ pub fn install_for(path: &Path, cx: &mut App) -> Option<Install> {
 }
 
 async fn install(
-    installing: Installing,
+    host: &Host,
+    id: &str,
     registry: Arc<LanguageRegistry>,
-    executor: BackgroundExecutor,
 ) -> Result<(), SharedString> {
-    let extension = installing.await?;
-    let languages = executor
+    let runtime = host.runtime().clone();
+    let id = id.to_owned();
+    let known_grammars = registry.grammar_names();
+    let (extension, languages) = host
         .spawn(async move {
-            let languages = extension
-                .languages
-                .iter()
-                .map(read_language)
-                .collect::<Result<Vec<_>, String>>();
-            languages.map(|languages| (languages, extension.grammars))
+            runtime
+                .language_extension_with(&id, move |extension| {
+                    read_extension(extension, &known_grammars)
+                })
+                .await
+                .map_err(|error| error.to_string())
         })
-        .await?;
-    let (languages, grammars) = languages;
+        .await
+        .map_err(|error| error.to_string())??;
+    let known_grammars = registry.grammar_names();
     registry.register_wasm_grammars(
-        grammars
+        extension
+            .grammars
             .into_iter()
+            .filter(|(name, _)| !known_grammars.iter().any(|known| known.as_ref() == name))
             .map(|(name, path)| (Arc::from(name.as_str()), path))
             .collect(),
     );
-    for language in languages {
-        register(&registry, language);
-    }
+    registry.update_extension_languages(&[], &[], languages);
     Ok(())
 }
 
-/// A language of an extension: its config and the text of each query it ships.
-struct ExtensionLanguage {
-    config: LanguageConfig,
-    queries: Arc<[(QueryFile, String)]>,
+fn read_extension(
+    extension: &LanguageExtension,
+    known_grammars: &[Arc<str>],
+) -> Result<Vec<LanguageRegistration>, String> {
+    let known: HashSet<&str> = known_grammars.iter().map(Arc::as_ref).collect();
+    let mut grammars: HashMap<&str, _> = grammars::native_grammars().into_iter().collect();
+    for (name, path) in &extension.grammars {
+        if known.contains(name.as_str()) {
+            continue;
+        }
+        let bytes = fs::read(path).map_err(|error| error.to_string())?;
+        let grammar = language::with_parser(|parser| {
+            let mut store = parser
+                .take_wasm_store()
+                .ok_or("the parser has no Wasm store")?;
+            let result = store.load_language(name, &bytes);
+            parser
+                .set_wasm_store(store)
+                .map_err(|error| error.to_string())?;
+            result.map_err(|error| format!("invalid grammar {name}: {error}"))
+        })?;
+        grammars.insert(name, grammar);
+    }
+    extension
+        .languages
+        .iter()
+        .map(|dir| {
+            let (config, queries) = read_language(dir)?;
+            if let Some(name) = config.grammar.as_deref() {
+                if let Some(grammar) = grammars.get(name) {
+                    Language::new(config.clone(), Some(grammar.clone()))
+                        .with_queries(query_files(&queries))
+                        .map_err(|error| {
+                            format!("invalid queries for {}: {error:#}", config.name)
+                        })?;
+                } else if !known.contains(name) {
+                    return Err(format!("the grammar {name} is missing"));
+                }
+            }
+            Ok(registration(config, queries))
+        })
+        .collect()
 }
 
-fn read_language(dir: &PathBuf) -> Result<ExtensionLanguage, String> {
+fn read_language(dir: &Path) -> Result<(LanguageConfig, Vec<(QueryFile, String)>), String> {
     let file = dir.join("config.toml");
     let text = fs::read_to_string(&file).map_err(|error| error.to_string())?;
     let config: LanguageConfig = toml::from_str(&text)
@@ -266,27 +265,26 @@ fn read_language(dir: &PathBuf) -> Result<ExtensionLanguage, String> {
             fs::read_to_string(&path).map_err(|error| error.to_string())?,
         ));
     }
-    Ok(ExtensionLanguage {
-        config,
-        queries: queries.into(),
-    })
+    Ok((config, queries))
 }
 
-fn register(registry: &LanguageRegistry, language: ExtensionLanguage) {
-    let ExtensionLanguage { config, queries } = language;
-    registry.register_language(
-        config.name.clone(),
-        config.grammar.clone(),
-        config.matcher.clone(),
-        config.hidden,
-        None,
-        Arc::new(move || {
+fn query_files(queries: &[(QueryFile, String)]) -> LanguageQueries {
+    LanguageQueries::from_files(
+        queries
+            .iter()
+            .map(|(query, text)| QueryFileContents::new(*query, Cow::Owned(text.clone()))),
+    )
+}
+
+fn registration(config: LanguageConfig, queries: Vec<(QueryFile, String)>) -> LanguageRegistration {
+    LanguageRegistration {
+        name: config.name.clone(),
+        grammar_name: config.grammar.clone(),
+        matcher: config.matcher.clone(),
+        hidden: config.hidden,
+        load: Arc::new(move || {
             let config = config.clone();
-            let queries = LanguageQueries::from_files(
-                queries
-                    .iter()
-                    .map(|(query, text)| QueryFileContents::new(*query, Cow::Owned(text.clone()))),
-            );
+            let queries = query_files(&queries);
             Box::pin(async move {
                 Ok(LoadedLanguage {
                     config,
@@ -297,5 +295,5 @@ fn register(registry: &LanguageRegistry, language: ExtensionLanguage) {
                 })
             })
         }),
-    );
+    }
 }

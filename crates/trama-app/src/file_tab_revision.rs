@@ -218,9 +218,9 @@ impl FileTab {
 
     fn show_recorded(&mut self, text: String, window: &Window, cx: &Context<Self>) {
         let registry = crate::languages::registry(cx);
-        let language = crate::languages::for_path(&registry, &self.file.path);
+        let path = self.file.path.clone();
         self.load_task = Some(cx.spawn_in(window, async move |this, cx| {
-            let language = language.await;
+            let language = crate::languages::for_path(&registry, &path).await;
             this.update_in(cx, |this, window, cx| {
                 this.content = this.recorded_content(text, language, registry, window, cx);
                 this.restyle(window, cx);

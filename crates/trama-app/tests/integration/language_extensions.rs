@@ -4,18 +4,19 @@
 //! the language needs no download. Offline, the file stays plain with a warning, and opening it
 //! again once the API answers highlights it. The API is a fake on the tests' local server.
 //!
-//! The fake extension's language uses the app's own JSON grammar, so the test needs neither the
-//! internet nor a WebAssembly grammar.
+//! The server supplies a native-grammar extension and a package with a real TOML Wasm grammar.
 
 // Assertions and fixture setup fail the test right away.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::fs;
 use std::io::Write as _;
+use std::sync::Arc;
 
 use gpui::{Entity, TestAppContext, VisualTestContext};
+use tokio::sync::Notify;
 use trama_app::file_tab::{FileTab, LANGUAGE_INSTALL_FAILED};
-use trama_app::{CloseAllTabs, TramaWindow};
+use trama_app::{CloseAllTabs, CloseFile, TramaWindow};
 
 use crate::common::{Env, Piece, Reply, shows, until};
 use crate::file_pane::{active, open_in_tree, open_tree, tabs, write};
@@ -23,16 +24,14 @@ use crate::file_pane::{active, open_in_tree, open_tree, tabs, write};
 const DOWNLOAD: &str = "/extensions/toml/download";
 
 /// A gzipped tar with the files.
-fn archive(entries: &[(&str, &str)]) -> Vec<u8> {
+fn archive(entries: &[(&str, &[u8])]) -> Vec<u8> {
     let mut builder = tar::Builder::new(Vec::new());
     for (name, contents) in entries {
         let mut header = tar::Header::new_gnu();
         header.set_size(contents.len() as u64);
         header.set_mode(0o644);
         header.set_cksum();
-        builder
-            .append_data(&mut header, name, contents.as_bytes())
-            .unwrap();
+        builder.append_data(&mut header, name, *contents).unwrap();
     }
     let tar = builder.into_inner().unwrap();
     let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
@@ -43,20 +42,52 @@ fn archive(entries: &[(&str, &str)]) -> Vec<u8> {
 /// The TOML extension, with a language that parses with the app's JSON grammar and colors its
 /// strings.
 fn toml_extension() -> Reply {
-    let mut reply = Reply::text(200, "");
-    reply.body = vec![Piece::Bytes(archive(&[
+    package(&[
         (
             "extension.toml",
-            "id = \"toml\"\nname = \"TOML\"\nversion = \"1.1.0\"\n",
+            b"id = \"toml\"\nname = \"TOML\"\nversion = \"1.1.0\"\n",
         ),
         (
             "languages/toml/config.toml",
-            "name = \"TOML\"\ngrammar = \"json\"\npath_suffixes = [\"toml\"]\n",
+            b"name = \"TOML\"\ngrammar = \"json\"\npath_suffixes = [\"toml\"]\n",
         ),
-        ("languages/toml/highlights.scm", "(string) @string\n"),
-    ]))];
+        ("languages/toml/highlights.scm", b"(string) @string\n"),
+    ])
+}
+
+fn package(entries: &[(&str, &[u8])]) -> Reply {
+    let mut reply = Reply::text(200, "");
+    reply.body = vec![Piece::Bytes(archive(entries))];
     reply
 }
+
+fn wasm_extension(grammar: &[u8]) -> Reply {
+    wasm_extension_with_outline(grammar, b"(table (bare_key) @name) @item\n")
+}
+
+fn wasm_extension_with_outline(grammar: &[u8], outline: &[u8]) -> Reply {
+    package(&[
+        ("extension.toml", b"id = 'toml'\n"),
+        ("grammars/toml.wasm", grammar),
+        (
+            "languages/toml/config.toml",
+            b"name = 'TOML'\ngrammar = 'toml'\npath_suffixes = ['toml']\n",
+        ),
+        ("languages/toml/highlights.scm", b"(string) @string\n"),
+        ("languages/toml/outline.scm", outline),
+        (
+            "languages/pipfile/config.toml",
+            b"name = 'Pipfile'\ngrammar = 'toml'\npath_suffixes = ['Pipfile']\n",
+        ),
+        ("languages/pipfile/highlights.scm", b"(string) @string\n"),
+        (
+            "languages/rust/config.toml",
+            b"name = 'Rust'\ngrammar = 'toml'\npath_suffixes = ['unknown-extension']\n",
+        ),
+    ])
+}
+
+const TOML_WASM: &[u8] = include_bytes!("../fixtures/toml-grammar/toml.wasm");
 
 fn use_api(env: &Env, url: &str) {
     fs::write(
@@ -121,6 +152,7 @@ fn offline_the_file_stays_plain_and_highlights_once_the_extension_is_available(
 ) {
     let env = Env::new();
     write(&env.project(), "Cargo.toml", "{\"name\": \"trama\"}\n");
+    write(&env.project(), "other.toml", "{\"x\": \"y\"}\n");
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let closed = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
     drop(listener);
@@ -144,12 +176,124 @@ fn offline_the_file_stays_plain_and_highlights_once_the_extension_is_available(
         Some("{\"name\": \"trama\"}\n")
     );
 
-    // With the API back, opening the file again installs the extension.
+    // The open tab picks up the language once another tab installs the extension.
+    let first = active(&window, cx).unwrap();
     env.server.always("GET", DOWNLOAD, toml_extension());
     use_api(&env, &env.server.base_url());
+    open_in_tree(&window, cx, "other.toml");
+    until(cx, |cx| language(&window, cx).as_deref() == Some("TOML"));
+    until(cx, |cx| {
+        first.read_with(cx, |tab, cx| {
+            tab.language_name(cx).as_deref() == Some("TOML")
+                && tab.language_install_error().is_none()
+        })
+    });
+
     cx.dispatch_action(CloseAllTabs);
     until(cx, |cx| tabs(&window, cx).is_empty());
     open_in_tree(&window, cx, "Cargo.toml");
     until(cx, |cx| language(&window, cx).as_deref() == Some("TOML"));
     assert!(!shows(cx, "file-language-error".to_owned()));
+}
+
+#[gpui::test]
+fn concurrent_tabs_share_the_wasm_extension_and_update_an_open_outline(cx: &mut TestAppContext) {
+    let env = Env::new();
+    write(&env.project(), "Cargo.toml", "[package]\nname = 'trama'\n");
+    write(&env.project(), "Pipfile", "[packages]\nflask = 'stable'\n");
+    write(&env.project(), "closed.toml", "name = 'closed'\n");
+    write(&env.project(), "native.rs", "fn native() {}\n");
+    let release = Arc::new(Notify::new());
+    let mut response = wasm_extension(TOML_WASM);
+    response.body.insert(0, Piece::Wait(Arc::clone(&release)));
+    env.server.always("GET", DOWNLOAD, response);
+    use_api(&env, &env.server.base_url());
+    let (window, cx) = open_tree(&env, cx);
+
+    open_in_tree(&window, cx, "closed.toml");
+    until(cx, |_| downloads(&env) == 1);
+    cx.dispatch_action(CloseFile);
+    until(cx, |cx| tabs(&window, cx).is_empty());
+    open_in_tree(&window, cx, "Pipfile");
+    let pipfile = active(&window, cx).unwrap();
+    open_in_tree(&window, cx, "Cargo.toml");
+    let cargo = active(&window, cx).unwrap();
+    assert_eq!(language(&window, cx), None);
+    cargo.update_in(cx, FileTab::toggle_outline);
+    until(cx, |cx| shows(cx, "file-outline-picker".to_owned()));
+    release.notify_one();
+
+    until(cx, |cx| {
+        colored(&window, cx)
+            .iter()
+            .any(|piece| piece.contains("trama"))
+    });
+    until(cx, |cx| {
+        pipfile.read_with(cx, FileTab::language_name).as_deref() == Some("Pipfile")
+    });
+    until(cx, |cx| {
+        cargo.read_with(cx, |tab, cx| {
+            tab.outline_picker().unwrap().read(cx).delegate().labels() == ["package"]
+        })
+    });
+    assert_eq!(
+        cargo
+            .read_with(cx, |tab, cx| tab.breadcrumb(cx).map(|item| item.text))
+            .as_deref(),
+        Some("package")
+    );
+    cx.simulate_keystrokes("escape");
+    open_in_tree(&window, cx, "native.rs");
+    assert_eq!(language(&window, cx).as_deref(), Some("Rust"));
+    assert_eq!(downloads(&env), 1);
+}
+
+#[gpui::test]
+fn an_invalid_wasm_grammar_leaves_the_next_opening_free_to_retry(cx: &mut TestAppContext) {
+    let env = Env::new();
+    write(&env.project(), "Cargo.toml", "[package]\nname = 'trama'\n");
+    write(&env.project(), "Pipfile", "[packages]\nflask = 'stable'\n");
+    env.server
+        .always("GET", DOWNLOAD, wasm_extension(b"invalid grammar"));
+    use_api(&env, &env.server.base_url());
+    let (window, cx) = open_tree(&env, cx);
+    open_in_tree(&window, cx, "Cargo.toml");
+    until(cx, |cx| shows(cx, "file-language-error".to_owned()));
+    assert_eq!(language(&window, cx), None);
+    assert!(
+        !env.settings_file()
+            .with_file_name("extension-languages")
+            .join("toml")
+            .exists()
+    );
+
+    env.server
+        .always("GET", DOWNLOAD, wasm_extension(TOML_WASM));
+    open_in_tree(&window, cx, "Pipfile");
+    until(cx, |cx| language(&window, cx).as_deref() == Some("Pipfile"));
+    assert_eq!(downloads(&env), 2);
+}
+
+#[gpui::test]
+fn an_invalid_query_cannot_be_kept_as_a_working_extension(cx: &mut TestAppContext) {
+    let env = Env::new();
+    write(&env.project(), "Cargo.toml", "[package]\nname = 'trama'\n");
+    env.server.always(
+        "GET",
+        DOWNLOAD,
+        wasm_extension_with_outline(TOML_WASM, b"(missing_node) @name\n"),
+    );
+    use_api(&env, &env.server.base_url());
+    let (window, cx) = open_tree(&env, cx);
+    let installed = env
+        .settings_file()
+        .with_file_name("extension-languages")
+        .join("toml");
+
+    open_in_tree(&window, cx, "Cargo.toml");
+    until(cx, |cx| {
+        installed.exists() || shows(cx, "file-language-error".to_owned())
+    });
+    assert!(!installed.exists());
+    assert_eq!(language(&window, cx), None);
 }

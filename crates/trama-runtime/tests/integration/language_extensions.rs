@@ -154,6 +154,124 @@ async fn an_extension_downloads_once_and_stays_in_the_instance() {
 }
 
 #[tokio::test]
+async fn simultaneous_runtimes_share_the_download() {
+    let server = TestServer::start().await;
+    server.always("GET", DOWNLOAD, served(toml_extension()));
+    let env = Env::new(&server).await;
+    use_api(&env, &server.base_url());
+    let other = env.other_runtime(&server, |options| options).await;
+
+    let (first, second) = tokio::join!(
+        env.runtime.language_extension("toml"),
+        other.language_extension("toml")
+    );
+
+    assert_eq!(first.unwrap(), second.unwrap());
+    assert_eq!(downloads(&server), 1);
+}
+
+#[tokio::test]
+async fn an_incomplete_download_does_not_poison_the_cache() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    use_api(&env, &server.base_url());
+
+    let mut incomplete = toml_extension();
+    incomplete.truncate(incomplete.len() - 8);
+    server.always("GET", DOWNLOAD, served(incomplete));
+    let result = env.runtime.language_extension("toml").await;
+    assert!(matches!(
+        result,
+        Err(LanguageExtensionError::UnsafeArchive(_))
+    ));
+    assert!(!env.instance().join("extension-languages/toml").exists());
+
+    server.always("GET", DOWNLOAD, served(toml_extension()));
+    assert_eq!(
+        env.runtime
+            .language_extension("toml")
+            .await
+            .unwrap()
+            .languages
+            .len(),
+        1
+    );
+    assert_eq!(downloads(&server), 2);
+}
+
+#[tokio::test]
+async fn an_invalid_old_cache_entry_is_replaced_after_validation() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let dir = env.instance().join("extension-languages/toml");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("extension.toml"), MANIFEST).unwrap();
+    use_api(&env, &server.base_url());
+    server.always("GET", DOWNLOAD, served(toml_extension()));
+
+    let extension = env.runtime.language_extension("toml").await.unwrap();
+
+    assert_eq!(extension.languages, [dir.join("languages/toml")]);
+    assert_eq!(downloads(&server), 1);
+}
+
+#[tokio::test]
+async fn a_base_path_and_local_redirect_keep_downloads_on_the_configured_api() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    use_api(&env, &format!("{}/api/", server.base_url()));
+    server.always(
+        "GET",
+        "/api/extensions/toml/download",
+        Reply::text(302, "").header("location", "/archive.tar.gz"),
+    );
+    server.always("GET", "/archive.tar.gz", served(toml_extension()));
+
+    assert_eq!(
+        env.runtime
+            .language_extension("toml")
+            .await
+            .unwrap()
+            .languages
+            .len(),
+        1
+    );
+    let requests = server.fixed_requests();
+    assert_eq!(requests.len(), 2);
+    assert!(
+        requests[0]
+            .path
+            .starts_with("/api/extensions/toml/download?")
+    );
+    assert_eq!(requests[1].path, "/archive.tar.gz");
+}
+
+#[tokio::test]
+async fn url_credentials_and_redirect_cycles_are_refused() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let with_credentials = server.base_url().replace("http://", "http://test:test@");
+    use_api(&env, &with_credentials);
+    assert!(matches!(
+        env.runtime.language_extension("toml").await,
+        Err(LanguageExtensionError::InvalidUrl(_))
+    ));
+    assert_eq!(downloads(&server), 0);
+
+    use_api(&env, &server.base_url());
+    server.always(
+        "GET",
+        DOWNLOAD,
+        Reply::text(302, "").header("location", DOWNLOAD),
+    );
+    assert!(matches!(
+        env.runtime.language_extension("toml").await,
+        Err(LanguageExtensionError::Request(_))
+    ));
+    assert!(!env.instance().join("extension-languages/toml").exists());
+}
+
+#[tokio::test]
 async fn an_unreachable_api_fails_and_a_later_try_downloads() {
     let server = TestServer::start().await;
     server.always("GET", DOWNLOAD, served(toml_extension()));
