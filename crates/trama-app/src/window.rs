@@ -48,6 +48,9 @@ use crate::{
 mod window_file_column;
 pub use window_file_column::SHOW_PANE;
 
+#[path = "window_open_project.rs"]
+mod window_open_project;
+
 #[path = "window_subthread_tabs.rs"]
 mod subthread_tabs;
 use subthread_tabs::SubthreadTabs;
@@ -836,37 +839,6 @@ impl TramaWindow {
         });
     }
 
-    /// "Add Project" (⌘O): asks the system for a folder and adds it as a project.
-    fn open_project(&self, cx: &Context<Self>) {
-        let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Add".into()),
-        });
-        let host = Arc::clone(&self.host);
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else {
-                return;
-            };
-            let Some(dir) = paths.into_iter().next() else {
-                return;
-            };
-            let runtime = host.runtime().clone();
-            let opened = host.spawn(async move { runtime.open_workspace(dir).await });
-            match opened.await {
-                Ok(Ok(_)) => {}
-                Ok(Err(error)) => tracing::warn!(%error, "the project could not be added"),
-                Err(error) => tracing::warn!(%error, "adding the project stopped"),
-            }
-            this.update(cx, |this, cx| {
-                this.sidebar.update(cx, Sidebar::reload);
-            })
-            .ok();
-        })
-        .detach();
-    }
-
     /// "Archive Thread" (⌘W): archives the open thread.
     fn archive_open_thread(&self, cx: &mut Context<Self>) {
         if let Some(open) = &self.thread {
@@ -1309,6 +1281,13 @@ impl TramaWindow {
             SidebarEvent::Review(thread) => {
                 self.thread_store(thread, cx)
                     .update(cx, ThreadStore::start_review);
+                return;
+            }
+            SidebarEvent::ProjectRevealed {
+                project,
+                empty_only,
+            } => {
+                self.open_thread_for_project(project, empty_only, cx);
                 return;
             }
         };
@@ -1992,7 +1971,9 @@ fn empty_state(no_project: bool, cx: &Context<TramaWindow>) -> impl IntoElement 
                                     .size(IconSize::Small)
                                     .color(Color::Muted),
                             )
-                            .on_click(cx.listener(|this, _, _, cx| this.open_project(cx))),
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.add_project_from_empty_state(cx)),
+                            ),
                     ),
             )
         })

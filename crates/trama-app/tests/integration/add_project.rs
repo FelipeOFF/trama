@@ -1,5 +1,5 @@
-//! "Add Project" in the header of Projects (#216), as print 7: the folder with `+` replaces the
-//! "New Thread" button there and opens a menu with "Search projects…", the projects the sidebar
+//! "Add Project" in the header of Projects (#216): the folder with `+` sits beside "New Thread"
+//! and opens a menu with "Search projects…", the projects the sidebar
 //! knows but does not list, "Open Git Project…" and "Clone Git Project…". The chevron sits beside
 //! the label. A known project comes back to the sidebar with a new thread, "Open Git Project…"
 //! adds the folder the system picks, and "Clone Git Project…" clones a repository into the managed
@@ -14,10 +14,13 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
+use tokio::io::AsyncReadExt as _;
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
 use trama_app::TramaWindow;
 use trama_app::sidebar::{
-    ADD_PROJECT, CLONE_FAILED, CLONE_GIT_PROJECT, COPY_GIT_ERROR, FINDING_PROJECTS,
-    NO_PROJECTS_FOUND, OPEN_GIT_PROJECT, SEARCH_PROJECTS,
+    ADD_PROJECT, CLONE_FAILED, CLONE_GIT_PROJECT, CLONING_PROJECT, COPY_GIT_ERROR,
+    FETCHING_PROJECT, FINDING_PROJECTS, NO_PROJECTS_FOUND, OPEN_GIT_PROJECT, SEARCH_PROJECTS,
 };
 use trama_core::{ThreadId, WorkspaceId};
 
@@ -151,7 +154,7 @@ fn the_header_of_projects_adds_projects_and_has_a_chevron(cx: &mut TestAppContex
 
     assert!(shows(cx, "sidebar-add-project".to_owned()));
     assert!(shows(cx, "section-projects-chevron".to_owned()));
-    assert!(!shows(cx, "sidebar-new-thread-projects".to_owned()));
+    assert!(shows(cx, "sidebar-new-thread-projects".to_owned()));
     assert_eq!(ADD_PROJECT, "Add Project");
     let chevron = bounds(cx, "section-projects-chevron".to_owned());
     let button = bounds(cx, "sidebar-add-project".to_owned());
@@ -174,6 +177,27 @@ fn the_header_of_projects_adds_projects_and_has_a_chevron(cx: &mut TestAppContex
     );
     until(cx, |cx| !shows(cx, format!("project-{project}")));
     drop(window);
+}
+
+#[gpui::test]
+fn the_filter_is_usable_while_add_project_is_open(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let project = add_project(&env, env.project());
+    let (window, cx) = env.open(cx);
+    until(cx, |cx| shows(cx, format!("project-{project}")));
+    open_menu(cx);
+    cx.simulate_mouse_move(
+        gpui::point(gpui::px(500.), gpui::px(300.)),
+        None,
+        Modifiers::none(),
+    );
+    click(cx, "thread-list-filter");
+
+    until(cx, |cx| {
+        window.read_with(cx, |window, cx| {
+            window.sidebar().read(cx).filter_menu_open()
+        })
+    });
 }
 
 #[gpui::test]
@@ -273,6 +297,58 @@ fn enter_chooses_the_first_project_that_matches(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn restoring_a_project_reuses_its_empty_thread(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let _visible = add_project(&env, env.project());
+    let api = add_project(&env, env.dir.path().join("cortex-api"));
+    let runtime = env.runtime().clone();
+    let empty = env
+        .tokio
+        .block_on(async move { runtime.create_thread(api).await.unwrap().id });
+    let (window, cx) = env.open(cx);
+    until(cx, |cx| shows(cx, format!("project-{api}")));
+    remove(&window, cx, api);
+    open_menu(cx);
+
+    click(cx, &format!("header-add-project-{api}"));
+
+    until(cx, |cx| !shows(cx, "header-open-git-project".to_owned()));
+    until(cx, |cx| {
+        !hidden(&window, cx, api) && open_thread(&window, cx) == Some(empty)
+    });
+}
+
+#[gpui::test]
+fn restoring_a_project_does_not_reuse_a_thread_with_a_draft(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let _visible = add_project(&env, env.project());
+    let api = add_project(&env, env.dir.path().join("cortex-api"));
+    let runtime = env.runtime().clone();
+    let drafting = env
+        .tokio
+        .block_on(async move { runtime.create_thread(api).await.unwrap().id });
+    let (window, cx) = env.open(cx);
+    crate::common::open_thread(&window, drafting, cx);
+    cx.simulate_input("Work in progress");
+    until(cx, |cx| {
+        window.read_with(cx, |window, cx| {
+            window
+                .thread_view()
+                .is_some_and(|view| view.read(cx).draft_text(cx) == "Work in progress")
+        })
+    });
+    remove(&window, cx, api);
+    open_menu(cx);
+
+    click(cx, &format!("header-add-project-{api}"));
+
+    until(cx, |cx| {
+        open_thread(&window, cx).is_some_and(|thread| thread != drafting)
+    });
+    assert_eq!(open_project(&env, &window, cx), Some(api));
+}
+
+#[gpui::test]
 fn open_git_project_adds_the_folder_the_system_picks(cx: &mut TestAppContext) {
     let env = Env::new();
     let project = add_project(&env, env.project());
@@ -295,6 +371,41 @@ fn open_git_project_adds_the_folder_the_system_picks(cx: &mut TestAppContext) {
     assert_ne!(added, project);
     until(cx, |cx| project_named(&window, cx, "notes") == Some(added));
     assert!(shows(cx, format!("project-{added}")));
+}
+
+#[gpui::test]
+fn open_project_shortcut_selects_a_thread_in_the_picked_project(cx: &mut TestAppContext) {
+    let env = Env::new();
+    env.server.reply(crate::common::answer("Done."));
+    let thread = env.answered("Check the build");
+    let (window, cx) = env.open(cx);
+    until(cx, |cx| shows(cx, format!("thread-{thread}")));
+
+    cx.simulate_keystrokes("cmd-o");
+    until(cx, |cx| cx.did_prompt_for_paths());
+    let folder = env.project();
+    cx.simulate_path_prompt_response(move |options| {
+        assert!(options.directories && !options.files);
+        Some(vec![folder])
+    });
+
+    until(cx, |cx| open_thread(&window, cx) == Some(thread));
+}
+
+#[gpui::test]
+fn open_project_shortcut_creates_a_thread_for_a_new_folder(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let folder = env.project();
+    let (window, cx) = env.open(cx);
+    until(cx, |cx| {
+        shows(cx, "empty-state-open-git-project".to_owned())
+    });
+
+    cx.simulate_keystrokes("cmd-o");
+    until(cx, |cx| cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(move |_| Some(vec![folder]));
+
+    until(cx, |cx| open_thread(&window, cx).is_some());
 }
 
 #[gpui::test]
@@ -357,6 +468,7 @@ fn clone_git_project_clones_the_repository_and_adds_it(cx: &mut TestAppContext) 
 #[gpui::test]
 fn cloning_again_fetches_the_clone_the_managed_folder_has(cx: &mut TestAppContext) {
     let env = Env::new();
+    let other_thread = env.without_project();
     let project = add_project(&env, env.project());
     let (remote_dir, url) = remote(&env, "cortex-infra");
     let (window, cx) = env.open(cx);
@@ -371,7 +483,10 @@ fn cloning_again_fetches_the_clone_the_managed_folder_has(cx: &mut TestAppContex
     };
     clone(cx);
     until(cx, |cx| open_thread(&window, cx).is_some());
-    let first = open_project(&env, &window, cx).unwrap();
+    let first = open_thread(&window, cx).unwrap();
+    let added = open_project(&env, &window, cx).unwrap();
+    click(cx, &format!("thread-{other_thread}"));
+    until(cx, |cx| open_thread(&window, cx) == Some(other_thread));
 
     fs::write(remote_dir.join("b.txt"), "two\n").unwrap();
     git(&remote_dir, &["add", "b.txt"]);
@@ -392,8 +507,8 @@ fn cloning_again_fetches_the_clone_the_managed_folder_has(cx: &mut TestAppContex
         .unwrap();
     assert!(String::from_utf8_lossy(&log.stdout).contains("second"));
     until(cx, |cx| {
-        open_project(&env, &window, cx).is_some()
-            && project_named(&window, cx, "cortex-infra") == Some(first)
+        open_thread(&window, cx) == Some(first)
+            && project_named(&window, cx, "cortex-infra") == Some(added)
     });
 }
 
@@ -447,29 +562,82 @@ fn the_modal_says_what_it_is_doing_and_a_failed_clone_offers_the_git_error(
     until(cx, |cx| !shows(cx, "clone-project-modal".to_owned()));
 }
 
-#[gpui::test]
-fn cancelling_a_clone_adds_nothing(cx: &mut TestAppContext) {
-    let env = Env::new();
-    let project = add_project(&env, env.project());
-    let (_, url) = remote(&env, "cortex-infra");
-    let (window, cx) = env.open(cx);
-    until(cx, |cx| shows(cx, format!("project-{project}")));
+/// Accepts Git's request but never sends a response. EOF proves the Git transport stopped.
+fn waiting_remote(env: &Env) -> (String, oneshot::Receiver<()>, JoinHandle<()>) {
+    let listener = env
+        .tokio
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let url = format!("http://{}/cortex-infra.git", listener.local_addr().unwrap());
+    let (connected, ready) = oneshot::channel();
+    let waiting = env.tokio.spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut chunk = [0; 1024];
+        assert_ne!(stream.read(&mut chunk).await.unwrap(), 0);
+        connected.send(()).unwrap();
+        while stream.read(&mut chunk).await.unwrap() != 0 {}
+    });
+    (url, ready, waiting)
+}
+
+fn start_waiting_git(
+    window: &Entity<TramaWindow>,
+    cx: &mut VisualTestContext,
+    url: &str,
+    status: &str,
+    mut connected: oneshot::Receiver<()>,
+) {
     open_menu(cx);
     click(cx, "header-clone-git-project");
     until(cx, |cx| shows(cx, "clone-project-modal".to_owned()));
-    cx.simulate_input(&url);
-
-    // Cancelling in the same turn, before anything the clone does is heard.
-    let sidebar = window.read_with(cx, |window, _| window.sidebar().clone());
-    sidebar.update(cx, |sidebar, cx| {
-        sidebar.start_clone(cx);
-        sidebar.cancel_clone(cx);
+    cx.simulate_input(url);
+    cx.simulate_keystrokes("enter");
+    until(cx, |cx| {
+        shows(cx, "clone-project-status".to_owned())
+            && window.read_with(cx, |window, cx| {
+                window.sidebar().read(cx).clone_status() == Some(status)
+            })
     });
+    until(cx, |_| connected.try_recv().is_ok());
+}
+
+#[gpui::test]
+fn cancelling_while_cloning_stops_git_and_removes_the_partial_project(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let project = add_project(&env, env.project());
+    let (url, connected, transport) = waiting_remote(&env);
+    let (window, cx) = env.open(cx);
+    until(cx, |cx| shows(cx, format!("project-{project}")));
+    start_waiting_git(&window, cx, &url, CLONING_PROJECT, connected);
+
+    click(cx, "clone-project-cancel");
 
     until(cx, |cx| !shows(cx, "clone-project-modal".to_owned()));
-    cx.run_until_parked();
-    assert!(
-        open_thread(&window, cx).is_none(),
-        "a cancelled clone adds nothing"
-    );
+    until(cx, |_| transport.is_finished());
+    env.tokio.block_on(transport).unwrap();
+    let destination = env.runtime().clone_dir().unwrap().join("cortex-infra");
+    until(cx, |_| !destination.exists());
+    assert!(open_thread(&window, cx).is_none());
+}
+
+#[gpui::test]
+fn closing_the_window_while_fetching_stops_git_and_keeps_the_project(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let project = add_project(&env, env.project());
+    let (_, source) = remote(&env, "cortex-infra");
+    let clone = env.runtime().clone_dir().unwrap().join("cortex-infra");
+    fs::create_dir_all(clone.parent().unwrap()).unwrap();
+    git(clone.parent().unwrap(), &["clone", &source, "cortex-infra"]);
+    let (url, connected, transport) = waiting_remote(&env);
+    git(&clone, &["remote", "set-url", "origin", &url]);
+    let (window, cx) = env.open(cx);
+    until(cx, |cx| shows(cx, format!("project-{project}")));
+    start_waiting_git(&window, cx, &url, FETCHING_PROJECT, connected);
+
+    cx.update(|window, _| window.remove_window());
+
+    until(cx, |_| transport.is_finished());
+    env.tokio.block_on(transport).unwrap();
+    drop(window);
+    assert!(clone.join("a.txt").is_file());
 }

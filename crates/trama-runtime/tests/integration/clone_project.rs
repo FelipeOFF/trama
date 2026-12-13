@@ -146,13 +146,108 @@ async fn an_address_git_would_read_as_an_option_or_that_names_nothing_is_refused
     for url in [
         "",
         "   ",
-        "--upload-pack=touch /tmp/x",
+        "-",
+        "--upload-pack=value",
+        "ext::unsupported",
         "https://example.com/a b.git",
+        "https://example.com/..",
         "/",
     ] {
         let error = env.runtime.find_clone_target(url).await.unwrap_err();
         assert!(!reason(&error).is_empty(), "{url:?}");
     }
+}
+
+#[tokio::test]
+async fn a_fetch_refuses_an_origin_changed_after_finding_the_clone() {
+    let env = env().await;
+    let (_, url) = remote(&env, "api");
+    let (_, other) = remote(&env, "other");
+    let first = env.runtime.find_clone_target(&url).await.unwrap();
+    let root = env.runtime.clone_project(&first).await.unwrap();
+    let fetch = env.runtime.find_clone_target(&url).await.unwrap();
+    assert!(fetch.existing);
+    git(&root, &["remote", "set-url", "origin", &other]);
+
+    assert!(env.runtime.clone_project(&fetch).await.is_err());
+    assert!(root.join("a.txt").is_file());
+}
+
+#[tokio::test]
+async fn a_clone_never_takes_over_a_destination_created_in_the_meantime() {
+    let env = env().await;
+    let (_, url) = remote(&env, "api");
+    let first = env.runtime.find_clone_target(&url).await.unwrap();
+    fs::create_dir_all(&first.destination).unwrap();
+
+    assert!(env.runtime.clone_project(&first).await.is_err());
+    assert_eq!(fs::read_dir(&first.destination).unwrap().count(), 0);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_symlink_to_a_clone_outside_the_managed_directory_is_not_a_fetch_target() {
+    let env = env().await;
+    let (_, url) = remote(&env, "api");
+    let (_, other) = remote(&env, "outside");
+    let outside = env.runtime.find_clone_target(&other).await.unwrap();
+    let outside = env.runtime.clone_project(&outside).await.unwrap();
+    git(&outside, &["remote", "set-url", "origin", &url]);
+    let outside_path = env.dir.path().join("outside");
+    fs::rename(&outside, &outside_path).unwrap();
+    let link = outside.with_file_name("api");
+    std::os::unix::fs::symlink(&outside_path, &link).unwrap();
+
+    let target = env.runtime.find_clone_target(&url).await.unwrap();
+    assert!(!target.existing);
+    assert_eq!(target.destination, link.with_file_name("api-2"));
+}
+
+#[tokio::test]
+async fn discovery_distinguishes_repositories_with_and_without_dot_git() {
+    let env = env().await;
+    let (_, url) = remote(&env, "api");
+    let (_, dot_git_url) = remote(&env, "api.git");
+    let first = env.runtime.find_clone_target(&url).await.unwrap();
+    env.runtime.clone_project(&first).await.unwrap();
+
+    let second = env.runtime.find_clone_target(&dot_git_url).await.unwrap();
+    assert!(!second.existing);
+    assert_eq!(
+        second.destination,
+        first.destination.with_file_name("api-2")
+    );
+}
+
+#[tokio::test]
+async fn discovery_finds_a_clone_after_a_gap_in_the_suffixes() {
+    let env = env().await;
+    let (_, url) = remote(&env, "api");
+    let clone_dir = env.runtime.clone_dir().unwrap();
+    let first = clone_dir.join("api");
+    fs::create_dir_all(&first).unwrap();
+    let suffixed = env.runtime.find_clone_target(&url).await.unwrap();
+    assert_eq!(suffixed.destination, clone_dir.join("api-2"));
+    env.runtime.clone_project(&suffixed).await.unwrap();
+    fs::remove_dir(first).unwrap();
+
+    let found = env.runtime.find_clone_target(&url).await.unwrap();
+    assert!(found.existing);
+    assert_eq!(found.destination, suffixed.destination);
+}
+
+#[tokio::test]
+async fn discovery_does_not_inherit_the_managed_directorys_origin() {
+    let env = env().await;
+    let (_, url) = remote(&env, "api");
+    let clone_dir = env.runtime.clone_dir().unwrap();
+    repository(&clone_dir);
+    git(&clone_dir, &["remote", "add", "origin", &url]);
+    fs::create_dir(clone_dir.join("api")).unwrap();
+
+    let found = env.runtime.find_clone_target(&url).await.unwrap();
+    assert!(!found.existing);
+    assert_eq!(found.destination, clone_dir.join("api-2"));
 }
 
 #[tokio::test]

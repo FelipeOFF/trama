@@ -132,14 +132,23 @@ fn new_thread_in_lists_the_projects_and_no_project(cx: &mut TestAppContext) {
 fn with_one_project_the_menu_has_it_and_no_project(cx: &mut TestAppContext) {
     let env = Env::new();
     let project = add_project(&env, env.project());
-    env.without_project();
-    let (_window, cx) = env.open(cx);
+    let (window, cx) = env.open(cx);
     until(cx, |cx| shows(cx, format!("project-{project}")));
+    assert!(!shows(cx, "section-threads".to_owned()));
 
-    open_new_thread_menu(cx);
+    let header = bounds(cx, "section-projects".to_owned()).center();
+    cx.simulate_mouse_move(header, None, Modifiers::none());
+    until(cx, |cx| shows(cx, "sidebar-new-thread-projects".to_owned()));
+    let button = bounds(cx, "sidebar-new-thread-projects".to_owned()).center();
+    cx.simulate_click(button, Modifiers::none());
+    until(cx, |cx| shows(cx, "new-thread-menu".to_owned()));
 
     assert!(shows(cx, choice(project)));
-    assert!(shows(cx, "new-thread-no-project".to_owned()));
+    let no_project = bounds(cx, "new-thread-no-project".to_owned()).center();
+    cx.simulate_click(no_project, Modifiers::none());
+    until(cx, |cx| {
+        open_thread(&window, cx).is_some() && shows(cx, "section-threads".to_owned())
+    });
 }
 
 #[gpui::test]

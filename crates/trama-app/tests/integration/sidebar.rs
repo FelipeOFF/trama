@@ -413,16 +413,14 @@ fn no_project_in_the_new_thread_menu_opens_a_thread_without_a_project(cx: &mut T
     let env = Env::new();
     env.server.reply(answer("Done."));
     env.answered("Check the build");
-    let first = env.without_project();
     let (window, cx) = env.open(cx);
     assert!(!shows(cx, "new-thread-menu".to_owned()));
 
-    // The header of Projects adds projects (#216); the Threads section has the "New Thread" menu.
-    until(cx, |cx| shows(cx, "section-threads".to_owned()));
-    assert!(!shows(cx, "sidebar-new-thread-projects".to_owned()));
-    let header = bounds(cx, "section-threads".to_owned()).center();
+    until(cx, |cx| shows(cx, "section-projects".to_owned()));
+    let header = bounds(cx, "section-projects".to_owned()).center();
     cx.simulate_mouse_move(header, None, Modifiers::none());
-    let button = bounds(cx, "sidebar-new-thread-threads".to_owned()).center();
+    until(cx, |cx| shows(cx, "sidebar-new-thread-projects".to_owned()));
+    let button = bounds(cx, "sidebar-new-thread-projects".to_owned()).center();
     cx.simulate_click(button, Modifiers::none());
     until(cx, |cx| shows(cx, "new-thread-menu".to_owned()));
     assert!(shows(cx, "new-thread-in".to_owned()));
@@ -431,18 +429,15 @@ fn no_project_in_the_new_thread_menu_opens_a_thread_without_a_project(cx: &mut T
 
     until(cx, |cx| open_thread(&window, cx).is_some());
     let thread = open_thread(&window, cx).unwrap();
-    assert_ne!(thread, first);
     assert!(!shows(cx, "new-thread-menu".to_owned()));
     assert!(shows(cx, row(thread)));
     assert!(shows(cx, "section-threads".to_owned()));
     let data = window.read_with(cx, |window, cx| window.sidebar().read(cx).data().clone());
-    let listed: Vec<_> = data.threads.iter().map(|row| row.id).collect();
-    assert!(
-        listed.contains(&thread) && listed.contains(&first),
-        "{listed:?}"
+    assert_eq!(
+        data.threads.iter().map(|row| row.id).collect::<Vec<_>>(),
+        [thread]
     );
-    let row = data.threads.iter().find(|row| row.id == thread).unwrap();
-    assert_eq!(row.title, "Untitled Thread");
+    assert_eq!(data.threads[0].title, "Untitled Thread");
     let folder = env.runtime().instance().threads().join(thread.to_string());
     assert!(folder.is_dir());
     assert!(!folder.join(".git").exists());

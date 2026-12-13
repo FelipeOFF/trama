@@ -42,13 +42,16 @@ use crate::attention::{self, WAITING_FOR_INPUT};
 use crate::host::Host;
 use crate::search_menu::SearchMenu;
 use crate::sidebar_data::{SidebarData, ThreadRow};
-use crate::sidebar_settings::{SidebarSettings, THREADS_GROUP};
+use crate::sidebar_settings::SidebarSettings;
 use crate::style::{self, color};
 use crate::thread_details::ThreadDetails;
 use crate::thread_list::{self, GroupBy, PINNED_GROUP, Section, SectionKind};
 
 #[path = "sidebar_add_project.rs"]
 mod add_project;
+
+#[path = "sidebar_section.rs"]
+mod section_header;
 
 #[path = "sidebar_filter.rs"]
 mod filter;
@@ -104,6 +107,10 @@ pub enum SidebarEvent {
     CheckoutChanged(ThreadId),
     Fork(ThreadId),
     Review(ThreadId),
+    ProjectRevealed {
+        project: WorkspaceId,
+        empty_only: bool,
+    },
 }
 
 /// One row the sidebar shows, in order.
@@ -820,96 +827,6 @@ impl Sidebar {
         }
     }
 
-    fn render_section(
-        &self,
-        group: &str,
-        (label, tag): (String, Option<trama_core::TagColor>),
-        kind: SectionKind,
-        global: bool,
-        (first, window_height): (bool, Pixels),
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        // The header of Projects adds projects, as print 7: its new threads start in a project's
-        // row, or from the Threads section.
-        let creates = match kind {
-            SectionKind::Projects => None,
-            SectionKind::Threads => Some(THREADS_GROUP),
-            _ if global => Some(THREADS_GROUP),
-            _ => None,
-        };
-        let is_folded = self.settings.is_collapsed(group);
-        let hover = format!("section-header-{group}");
-        let folded = group.to_owned();
-        h_flex()
-            .id(SharedString::from(format!("section-{group}")))
-            .debug_selector({
-                let group = group.to_owned();
-                move || format!("section-{group}")
-            })
-            .group(hover.clone())
-            .h(px(ROW_HEIGHT))
-            .when(!first, |this| this.mt(px(6.)))
-            .pl(px(9.))
-            .pr_1()
-            .justify_between()
-            .cursor_pointer()
-            .child(
-                h_flex()
-                    .gap_1p5()
-                    .when_some(tag, |this, tag| {
-                        this.child(
-                            div()
-                                .size(px(8.))
-                                .rounded_full()
-                                .bg(color(style::tag_color(tag))),
-                        )
-                    })
-                    .child(Label::new(label).color(Color::Muted))
-                    .when(kind == SectionKind::Projects, |this| {
-                        this.child(
-                            div()
-                                .debug_selector(|| "section-projects-chevron".to_owned())
-                                .child(
-                                    Icon::new(if is_folded {
-                                        IconName::ChevronRight
-                                    } else {
-                                        IconName::ChevronDown
-                                    })
-                                    .size(IconSize::XSmall)
-                                    .color(Color::Muted),
-                                ),
-                        )
-                    }),
-            )
-            .child(
-                h_flex()
-                    .gap_0p5()
-                    .when_some(ListActions::of(group), |this, actions| {
-                        this.child(self.render_list_actions(actions, hover.clone(), cx))
-                    })
-                    .when(global, |this| {
-                        this.child(self.render_filter_button(
-                            Some(hover.clone()),
-                            window_height,
-                            cx,
-                        ))
-                        .child(self.render_add_project_button(Some(hover.clone()), cx))
-                    })
-                    .when_some(creates, |this, group| {
-                        this.child(self.render_new_thread_button(
-                            group,
-                            Some(hover),
-                            window_height * 0.75,
-                            cx,
-                        ))
-                    }),
-            )
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.toggle_group(&folded, cx);
-            }))
-            .into_any_element()
-    }
-
     /// "Show more" below a list cut by the limit per project, or "Show less" once shown.
     fn render_more(group: String, expanded: bool, cx: &Context<Self>) -> AnyElement {
         let selector = format!("more-threads-{group}");
@@ -1396,20 +1313,7 @@ impl Render for Sidebar {
                     .pt_1()
                     .overflow_y_scroll()
                     .when(self.loaded && rows.is_empty(), |this| {
-                        this.child(
-                            h_flex()
-                                .h(px(ROW_HEIGHT))
-                                .pr_1()
-                                .justify_end()
-                                .child(self.render_filter_button(None, window_height, cx))
-                                .child(self.render_add_project_button(None, cx))
-                                .child(self.render_new_thread_button(
-                                    EMPTY_SIDEBAR,
-                                    None,
-                                    window_height * 0.75,
-                                    cx,
-                                )),
-                        )
+                        this.child(self.render_empty_header(window_height, cx))
                     })
                     .when(
                         self.loaded

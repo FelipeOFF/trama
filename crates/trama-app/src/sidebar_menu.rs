@@ -723,9 +723,9 @@ impl Sidebar {
                                     this.save_tag(cx);
                                 }
                             }))
-                            .on_action(cx.listener(|this, _: &menu::Cancel, _, cx| {
+                            .on_action(cx.listener(|this, _: &menu::Cancel, window, cx| {
                                 if this.clone_modal_open() {
-                                    this.cancel_clone(cx);
+                                    this.cancel_clone(window, cx);
                                 } else if this.editing_tag() {
                                     this.back_to_tags(cx);
                                 }

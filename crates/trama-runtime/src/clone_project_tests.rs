@@ -34,9 +34,9 @@ fn an_address_without_a_usable_name_has_none() {
 }
 
 #[test]
-fn the_same_remote_ignores_the_final_slash_and_dot_git() {
-    assert!(same_remote("https://x/a/b.git", "https://x/a/b"));
-    assert!(same_remote("https://x/a/b/", "https://x/a/b.git "));
+fn the_same_remote_ignores_the_final_slash_but_distinguishes_dot_git() {
+    assert!(same_remote("https://x/a/b.git/", "https://x/a/b.git "));
+    assert!(!same_remote("https://x/a/b.git", "https://x/a/b"));
     assert!(!same_remote("https://x/a/b", "https://x/a/c"));
 }
 
@@ -55,14 +55,31 @@ fn the_address_is_trimmed_and_an_option_or_a_space_is_refused() {
 fn a_clone_that_does_not_finish_takes_its_folder_with_it() {
     let dir = tempfile::tempdir().unwrap();
     let partial = dir.path().join("partial");
-    fs::create_dir_all(partial.join("objects")).unwrap();
-    drop(Partial(partial.clone()));
+    let guard = Partial::reserve(dir.path(), &partial).unwrap();
+    fs::create_dir(partial.join("objects")).unwrap();
+    drop(guard);
     assert!(!partial.exists());
 
     let kept = dir.path().join("kept");
-    fs::create_dir_all(&kept).unwrap();
-    let mut guard = Partial(kept.clone());
-    guard.keep();
+    let mut guard = Partial::reserve(dir.path(), &kept).unwrap();
+    guard.keep = true;
     drop(guard);
     assert!(kept.is_dir());
+}
+
+#[test]
+fn cleanup_leaves_a_replacement_directory_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let destination = dir.path().join("repo");
+    let guard = Partial::reserve(dir.path(), &destination).unwrap();
+    fs::rename(&destination, dir.path().join("moved")).unwrap();
+    fs::create_dir(&destination).unwrap();
+    fs::write(destination.join("keep"), "precious").unwrap();
+
+    drop(guard);
+
+    assert_eq!(
+        fs::read_to_string(destination.join("keep")).unwrap(),
+        "precious"
+    );
 }

@@ -15,16 +15,16 @@ use std::path::PathBuf;
 
 use editor::Editor;
 use gpui::{
-    AnyElement, App, ClickEvent, ClipboardItem, Entity, Focusable as _, PathPromptOptions, Task,
-    WeakEntity, Window,
+    AnyElement, App, ClickEvent, ClipboardItem, Entity, FocusHandle, Focusable as _,
+    PathPromptOptions, Subscription, Task, WeakEntity, Window,
 };
 use tokio::task::AbortHandle;
 use trama_core::WorkspaceId;
 use ui::prelude::*;
 use ui::{PopoverMenu, Tooltip};
 
-use super::Sidebar;
 use super::context_menu::{Dialog, modal, settled};
+use super::{Sidebar, SidebarEvent};
 use crate::search_menu::{SearchMenu, SearchMenuDelegate, search_rank};
 use crate::sidebar_settings::PROJECTS_GROUP;
 use crate::style::{self, color};
@@ -50,8 +50,30 @@ pub const COPY_GIT_ERROR: &str = "Copy Git error";
 /// The empty field of the address.
 pub const REPOSITORY_ADDRESS: &str = "Git repository URL";
 
-/// The rows after the projects, which stay below the list.
-const FOOTER_ROWS: usize = 2;
+#[derive(Clone, Copy)]
+enum ProjectEntry {
+    Open,
+    Clone,
+}
+
+impl ProjectEntry {
+    const ALL: [Self; 2] = [Self::Open, Self::Clone];
+
+    const fn display(self) -> (&'static str, &'static str, IconName) {
+        match self {
+            Self::Open => (
+                "header-open-git-project",
+                OPEN_GIT_PROJECT,
+                IconName::FolderOpen,
+            ),
+            Self::Clone => (
+                "header-clone-git-project",
+                CLONE_GIT_PROJECT,
+                IconName::Copy,
+            ),
+        }
+    }
+}
 
 /// A project the menu offers.
 #[derive(Debug, Clone)]
@@ -65,6 +87,18 @@ pub struct AddProjectMenu {
     sidebar: WeakEntity<Sidebar>,
     known: Vec<Known>,
     matches: Vec<Known>,
+}
+
+impl AddProjectMenu {
+    fn result_rows(&self) -> usize {
+        self.matches.len().max(1)
+    }
+
+    fn footer(&self, row: usize) -> Option<ProjectEntry> {
+        ProjectEntry::ALL
+            .get(row.checked_sub(self.result_rows())?)
+            .copied()
+    }
 }
 
 impl SearchMenuDelegate for AddProjectMenu {
@@ -86,38 +120,28 @@ impl SearchMenuDelegate for AddProjectMenu {
     }
 
     fn row_count(&self) -> usize {
-        self.matches.len().max(1) + FOOTER_ROWS
+        self.result_rows() + self.footer_rows()
     }
 
     fn selectable(&self, row: usize) -> bool {
-        row < self.matches.len() || row >= self.row_count() - FOOTER_ROWS
+        row < self.matches.len() || self.footer(row).is_some()
     }
 
     fn row_key(&self, row: usize) -> std::ffi::OsString {
         match self.matches.get(row) {
             Some(project) => project.id.to_string().into(),
-            None => format!("entry-{row}").into(),
+            None => self
+                .footer(row)
+                .map_or("no-projects", |entry| entry.display().0)
+                .into(),
         }
     }
 
     fn render_row(&self, row: usize, _: bool) -> AnyElement {
-        let first_entry = self.row_count() - FOOTER_ROWS;
-        if row >= first_entry {
-            let (selector, label, icon) = if row == first_entry {
-                (
-                    "header-open-git-project",
-                    OPEN_GIT_PROJECT,
-                    IconName::FolderOpen,
-                )
-            } else {
-                (
-                    "header-clone-git-project",
-                    CLONE_GIT_PROJECT,
-                    IconName::Copy,
-                )
-            };
+        if let Some(entry) = self.footer(row) {
+            let (selector, label, icon) = entry.display();
             return div()
-                .when(row == first_entry, |this| {
+                .when(row == self.result_rows(), |this| {
                     this.border_t_1().border_color(color(style::BORDER_VARIANT))
                 })
                 .p_0p5()
@@ -144,31 +168,32 @@ impl SearchMenuDelegate for AddProjectMenu {
     }
 
     fn confirm(&mut self, row: usize, window: &mut Window, cx: &mut App) {
-        let first_entry = self.row_count() - FOOTER_ROWS;
         let sidebar = self.sidebar.clone();
         if let Some(project) = self.matches.get(row) {
             let id = project.id;
             sidebar
                 .update(cx, |sidebar, cx| sidebar.add_to_sidebar(id, cx))
                 .ok();
-        } else if row == first_entry {
-            sidebar.update(cx, Sidebar::open_git_project).ok();
-        } else {
-            // After the menu closed, which gives the focus back to where it came from.
-            window
-                .spawn(cx, async move |cx| {
-                    sidebar
-                        .update_in(cx, |sidebar, window, cx| {
-                            sidebar.open_clone_modal(window, cx);
-                        })
-                        .ok();
-                })
-                .detach();
+            return;
+        }
+        match self.footer(row) {
+            Some(ProjectEntry::Open) => {
+                sidebar.update(cx, Sidebar::open_git_project).ok();
+            }
+            Some(ProjectEntry::Clone) => {
+                // Let the menu restore focus before the modal takes it.
+                window
+                    .spawn(cx, async move |cx| {
+                        sidebar.update_in(cx, Sidebar::open_clone_modal).ok();
+                    })
+                    .detach();
+            }
+            None => {}
         }
     }
 
     fn footer_rows(&self) -> usize {
-        FOOTER_ROWS
+        ProjectEntry::ALL.len()
     }
 }
 
@@ -186,11 +211,19 @@ fn menu_row(selector: String, label: String, icon: IconName) -> AnyElement {
 /// Where the clone is: the modal's address field and what the clone is doing.
 pub(super) struct CloneProject {
     url: Entity<Editor>,
+    previous_focus: Option<FocusHandle>,
     state: CloneState,
-    /// The tasks of the clone: the one that follows it in the window and the one that runs git.
-    /// Dropping them, or aborting git's, stops the clone.
     task: Option<Task<()>>,
-    git: Option<AbortHandle>,
+    _on_window_closed: Subscription,
+}
+
+/// The modal owns its Tokio work through the GPUI task that awaits it.
+struct AbortGit(AbortHandle);
+
+impl Drop for AbortGit {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -270,19 +303,39 @@ impl Sidebar {
     }
 
     /// Adds the project to the sidebar as the reference's `add_project_to_sidebar`: it comes back
-    /// if it was removed, its section and the project open, and a new thread opens in it.
+    /// if it was removed, its section and the project open, and an empty thread opens in it.
     pub fn add_to_sidebar(&mut self, project: WorkspaceId, cx: &mut Context<Self>) {
+        self.reveal_added_project(project, true, cx);
+    }
+
+    fn reveal_added_project(
+        &mut self,
+        project: WorkspaceId,
+        empty_only: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.settings.list.hidden_projects.contains(&project) {
             self.settings.set_project_hidden(project, false);
         }
         self.settings.unfold(PROJECTS_GROUP);
         self.settings.unfold(&project.to_string());
-        self.new_thread_in(project, cx);
+        cx.emit(SidebarEvent::ProjectRevealed {
+            project,
+            empty_only,
+        });
+        cx.notify();
     }
 
-    /// "Open Git Project…": asks the system for a folder and adds it as a project. ⌘O keeps adding
-    /// the folder to the list only (`TramaWindow::open_project`).
+    /// "Open Git Project…": asks the system for a folder and opens an empty thread in it.
     pub fn open_git_project(&mut self, cx: &mut Context<Self>) {
+        Self::pick_project_folder(true, cx);
+    }
+
+    pub(crate) fn open_project_shortcut(cx: &Context<Self>) {
+        Self::pick_project_folder(false, cx);
+    }
+
+    fn pick_project_folder(empty_only: bool, cx: &Context<Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -296,14 +349,14 @@ impl Sidebar {
             let Some(dir) = paths.into_iter().next() else {
                 return;
             };
-            this.update(cx, |this, cx| this.add_project_folder(dir, cx))
+            this.update(cx, |this, cx| this.add_project_folder(dir, empty_only, cx))
                 .ok();
         })
         .detach();
     }
 
     /// Opens the folder as a project of the instance and adds it to the sidebar.
-    fn add_project_folder(&self, dir: PathBuf, cx: &Context<Self>) {
+    fn add_project_folder(&self, dir: PathBuf, empty_only: bool, cx: &Context<Self>) {
         let runtime = self.host.runtime().clone();
         let opened = self
             .host
@@ -311,7 +364,7 @@ impl Sidebar {
         cx.spawn(async move |this, cx| {
             let opened = settled(opened.await);
             this.update(cx, |this, cx| match opened {
-                Ok(opened) => this.add_to_sidebar(opened.opened.workspace.id, cx),
+                Ok(opened) => this.reveal_added_project(opened.opened.workspace.id, empty_only, cx),
                 Err(error) => {
                     tracing::warn!(%error, "the project could not be added");
                     this.dialog = Some(Dialog::Notice {
@@ -328,6 +381,16 @@ impl Sidebar {
 
     /// Opens the modal of "Clone Git Project…", with the address field focused.
     pub fn open_clone_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let previous_focus = window.focused(cx);
+        let window_id = window.window_handle().window_id();
+        let sidebar = cx.weak_entity();
+        let on_window_closed = cx.on_window_closed(move |cx, closed| {
+            if closed == window_id {
+                sidebar
+                    .update(cx, |sidebar, _| sidebar.clone_project = None)
+                    .ok();
+            }
+        });
         let url = cx.new(|cx| {
             let mut editor = Editor::single_line(window, cx);
             editor.set_placeholder_text(REPOSITORY_ADDRESS, window, cx);
@@ -337,9 +400,10 @@ impl Sidebar {
         self.header_menu = None;
         self.clone_project = Some(CloneProject {
             url,
+            previous_focus,
             state: CloneState::Idle,
             task: None,
-            git: None,
+            _on_window_closed: on_window_closed,
         });
         cx.notify();
     }
@@ -397,6 +461,7 @@ impl Sidebar {
                 let runtime = runtime.clone();
                 host.spawn(async move { runtime.find_clone_target(&url).await })
             };
+            let _abort_finding = AbortGit(finding.abort_handle());
             let target = match settled(finding.await) {
                 Ok(target) => target,
                 Err(error) => {
@@ -405,26 +470,31 @@ impl Sidebar {
                     return;
                 }
             };
-            let fetching = target.existing;
-            let running = host.spawn(async move { runtime.clone_project(&target).await });
-            let abort = running.abort_handle();
-            this.update(cx, |this, cx| {
-                if let Some(clone) = &mut this.clone_project {
-                    clone.state = if fetching {
-                        CloneState::Fetching
-                    } else {
-                        CloneState::Cloning
+            let state = if target.existing {
+                CloneState::Fetching
+            } else {
+                CloneState::Cloning
+            };
+            if !matches!(
+                this.update(cx, |this, cx| {
+                    let Some(clone) = &mut this.clone_project else {
+                        return false;
                     };
-                    clone.git = Some(abort);
+                    clone.state = state;
                     cx.notify();
-                }
-            })
-            .ok();
+                    true
+                }),
+                Ok(true)
+            ) {
+                return;
+            }
+            let running = host.spawn(async move { runtime.clone_project(&target).await });
+            let _abort_running = AbortGit(running.abort_handle());
             let cloned = settled(running.await);
             this.update(cx, |this, cx| match cloned {
                 Ok(root) => {
                     this.clone_project = None;
-                    this.add_project_folder(root, cx);
+                    this.add_project_folder(root, true, cx);
                     cx.notify();
                 }
                 Err(error) => this.clone_failed(Some(error), cx),
@@ -442,17 +512,16 @@ impl Sidebar {
         tracing::warn!(%error, "the project was not cloned");
         if let Some(clone) = &mut self.clone_project {
             clone.state = CloneState::Failed(error);
-            clone.git = None;
             cx.notify();
         }
     }
 
     /// Closes the modal, and stops the clone it runs.
-    pub fn cancel_clone(&mut self, cx: &mut Context<Self>) {
+    pub fn cancel_clone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(clone) = self.clone_project.take()
-            && let Some(git) = clone.git
+            && let Some(focus) = clone.previous_focus
         {
-            git.abort();
+            window.focus(&focus, cx);
         }
         cx.notify();
     }
@@ -533,9 +602,9 @@ impl Sidebar {
                                 .child(
                                     Button::new("clone-project-cancel", "Cancel")
                                         .style(ButtonStyle::Subtle)
-                                        .on_click(
-                                            cx.listener(|this, _, _, cx| this.cancel_clone(cx)),
-                                        ),
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.cancel_clone(window, cx);
+                                        })),
                                 ),
                         )
                         .child(

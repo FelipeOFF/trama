@@ -220,6 +220,7 @@ impl Sidebar {
         cx: &Context<Self>,
     ) -> AnyElement {
         let open = self.filter_menu_open();
+        let visible = open || self.add_project_menu_open();
         div()
             .relative()
             .debug_selector(|| "thread-list-filter".to_owned())
@@ -228,7 +229,7 @@ impl Sidebar {
                     .icon_size(IconSize::Small)
                     .icon_color(Color::Muted)
                     .toggle_state(open)
-                    .when_some(hover.filter(|_| !open), |this, hover| {
+                    .when_some(hover.filter(|_| !visible), |this, hover| {
                         this.visible_on_hover(hover)
                     })
                     .tooltip(ui::Tooltip::text("Filter Threads"))

@@ -114,8 +114,8 @@ impl SearchMenuDelegate for AddProjectDelegate {
         )
     }
 
-    fn pinned_footer(&self) -> bool {
-        true
+    fn footer_rows(&self) -> usize {
+        1
     }
 }
 
