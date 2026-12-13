@@ -408,6 +408,13 @@ Duas dúvidas que surgiram na implementação do #199. A referência não tem um
 |---|---|
 | L203 `acp-turn-window-authorship` | **Decisão do Felipe (12/12), segue a referência e restringe a L151 e a K21:** num turno de agente ACP, tudo o que muda no checkout entre o início e o fim do turno fica com o agente daquele turno, inclusive o que um comando de terminal do agente, o formatter dele ou outro processo gravaram na janela. A exceção é a gravação da pessoa pelo editor durante o turno, que fica dela (L163). Fora de um turno, a mudança de fora continua sem autor (L151). **Na referência:** o cliente ACP não atende `fs/*` nem `terminal/*`; no fim do turno, `attribute_agent_turn_disk_writes` espera o checkout assentar e credita ao agente as escritas da janela (`docs/research/m3b-reference-acp.md`). |
 
+## Rodada 37: download e atualização das extensões de linguagem (#225)
+
+| Id | Decisão |
+|---|---|
+| L204 `language-extensions-switch` | **Decisão do Felipe (12/12), segue a referência e acrescenta um interruptor:** ao abrir um arquivo de linguagem sem gramática, o Trama baixa sozinho a extensão do Zed recomendada (`file_pane.language_extensions_url`, padrão `https://api.zed.dev`) e guarda em cache, como a referência. A setting de instância `file_pane.language_extensions` (padrão `true`) desliga o download: desligada, nenhuma chamada de rede, as extensões guardadas continuam valendo e o arquivo sem gramática abre em texto simples sem aviso. **Na referência:** baixa sem perguntar, sem interruptor, com a URL numa constante. |
+| L205 `language-extensions-updates` | **Decisão do Felipe (12/12), segue a referência:** as extensões guardadas se atualizam. Ao abrir um arquivo que usa a extensão, passado o intervalo `file_pane.language_extensions_update_interval_seconds` (padrão 86400) desde o último download ou checagem, o Trama consulta `/extensions/updates` em segundo plano, baixa quando a versão difere, troca a pasta de forma atômica e recarrega o realce das abas abertas. Uma falha mantém a versão anterior. **Na referência:** `start_extension_install` checa ao abrir o arquivo depois de 24 h e compara a versão como texto. |
+
 ## Apêndice: as sete telas, descritas em detalhe
 
 Cópia de `docs/research/m6-screenshots.md`, incluída aqui a pedido do Felipe.
