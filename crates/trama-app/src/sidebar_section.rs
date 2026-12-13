@@ -3,12 +3,80 @@
 use gpui::{AnyElement, ClickEvent};
 use ui::prelude::*;
 
-use super::{EMPTY_SIDEBAR, ListActions, ROW_HEIGHT, Sidebar};
+use super::{EMPTY_SIDEBAR, ListActions, ROW_HEIGHT, Row, Sidebar};
 use crate::sidebar_settings::{PROJECTS_GROUP, THREADS_GROUP};
 use crate::style::{self, color};
-use crate::thread_list::SectionKind;
+use crate::thread_list::{self, Section, SectionKind};
 
 impl Sidebar {
+    /// The sections of the sidebar as `thread_list.*` groups and orders them, now.
+    pub fn sections(&self) -> Vec<Section> {
+        if self.history_open() {
+            return thread_list::history_sections(
+                &self.data,
+                &self.settings.list,
+                &self.host.runtime().local_now(),
+            );
+        }
+        thread_list::sections(
+            &self.data,
+            &self.settings.list,
+            self.kept_unread,
+            self.selected,
+            &self.host.runtime().local_now(),
+        )
+    }
+
+    pub(super) fn render_list(
+        &self,
+        rows: Vec<Row>,
+        window_height: Pixels,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        v_flex()
+            .track_focus(&self.history.focus)
+            .flex_1()
+            .min_h_0()
+            .when(self.history_open(), |list| {
+                list.child(div().pt_1().child(self.render_history_header(cx)))
+            })
+            .child(
+                v_flex()
+                    .id(if self.history_open() {
+                        "history-list"
+                    } else {
+                        "sidebar-list"
+                    })
+                    .flex_1()
+                    .min_h_0()
+                    .pt_1()
+                    .overflow_y_scroll()
+                    .when(self.history_open(), |list| {
+                        list.track_scroll(&self.history.scroll)
+                    })
+                    .when(self.loaded && rows.is_empty(), |list| {
+                        list.when(!self.history_open(), |list| {
+                            list.child(self.render_empty_header(window_height, cx))
+                        })
+                        .child(
+                            div()
+                                .debug_selector(|| "sidebar-empty-message".to_owned())
+                                .px_2()
+                                .child(
+                                    Label::new(self.history_empty_message())
+                                        .size(LabelSize::Small)
+                                        .color(Color::Muted),
+                                ),
+                        )
+                    })
+                    .children(
+                        rows.into_iter().enumerate().map(|(index, row)| {
+                            self.render_row(row, index == 0, window_height, cx)
+                        }),
+                    ),
+            )
+    }
+
     pub(super) fn render_section(
         &self,
         group: &str,

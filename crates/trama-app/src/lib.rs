@@ -72,7 +72,7 @@ use theme::ThemeRegistry;
 pub use account::{AccountProvider, LocalAccount};
 pub use assets::Assets;
 pub use host::Host;
-pub use sidebar::Sidebar;
+pub use sidebar::{Sidebar, ToggleThreadHistory};
 pub use thread_store::ThreadStore;
 pub use thread_view::{
     AUTOMATIC_COMPACTION, BreakdownRow, COMPACT_AT, COMPACT_NOW, COMPACTING, CONTEXT_UNAVAILABLE,
@@ -93,8 +93,6 @@ mod app_actions {
         [
             Quit,
             ToggleSidebar,
-            /// Shows or hides the sidebar's thread history view (#217).
-            ToggleThreadHistory,
             /// Creates a new thread without an associated project.
             NewEmptyThread,
             /// Shows or hides the right sidebar.
@@ -466,7 +464,7 @@ pub use app_actions::{
     ArchiveThread, NewThread, OpenProject, RenameThread, SearchAllPaletteItems,
     SearchPaletteCommands, SearchPaletteFiles, SearchPaletteThreads, ShareThread,
     ToggleCommandPalette, ToggleFileFinder, TogglePaletteAskMode, ToggleThreadBookmarked,
-    ToggleThreadHistory, ToggleThreadPinned, ToggleThreadUnread,
+    ToggleThreadPinned, ToggleThreadUnread,
 };
 use app_actions::{
     ComposerNextMatch, ComposerPreviousMatch, ComposerSearch, ComposerSearchBackward,
@@ -585,8 +583,8 @@ pub(crate) fn bind_keys(vim: bool, cx: &mut App) {
     bindings.extend(settings_window::key_bindings());
     bindings.extend(user_menu_bindings());
     bindings.extend(palette_bindings());
-    bindings.extend(thread_bindings());
-    bindings.extend(sidebar_bindings());
+    bindings.extend(sidebar::thread_bindings());
+    bindings.extend(sidebar::history_bindings());
     bindings.extend(composer_selector_bindings());
     // Last, so ↩ in these fields does not send the draft, whatever key sends it.
     bindings.extend([
@@ -1102,47 +1100,6 @@ fn palette_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(secondary("cmd-3", "ctrl-3"), SearchPaletteCommands, palette),
         KeyBinding::new(secondary("cmd-4", "ctrl-4"), SearchPaletteFiles, palette),
     ]
-}
-
-/// The keys of the open thread that the thread's menu shows (#215), as the reference's: ⇧⌘S
-/// shares it (`rkb:1562`; grayed until the server, L137), F2 renames it (only the reference's menu
-/// shows it), ⌥⌘P pins it (`rkb:3957`), ⌘D bookmarks it (`rkb:3961`) and ⇧⌘U marks it read or
-/// unread (`rkb:1789`). Pin and bookmark yield to the focused terminal.
-fn thread_bindings() -> [KeyBinding; 5] {
-    let window = Some("TramaWindow");
-    let outside_terminal = Some("TramaWindow && !InlineTerminal");
-    [
-        KeyBinding::new(
-            secondary("cmd-shift-s", "ctrl-shift-s"),
-            ShareThread,
-            window,
-        ),
-        KeyBinding::new("f2", RenameThread, window),
-        KeyBinding::new(
-            secondary("cmd-alt-p", "ctrl-alt-p"),
-            ToggleThreadPinned,
-            outside_terminal,
-        ),
-        KeyBinding::new(
-            secondary("cmd-d", "ctrl-d"),
-            ToggleThreadBookmarked,
-            outside_terminal,
-        ),
-        KeyBinding::new(
-            secondary("cmd-shift-u", "ctrl-shift-u"),
-            ToggleThreadUnread,
-            window,
-        ),
-    ]
-}
-
-/// The key of the sidebar's History view (#217), as the reference's: ⌘Y (`ToggleThreadHistory`).
-fn sidebar_bindings() -> [KeyBinding; 1] {
-    [KeyBinding::new(
-        secondary("cmd-y", "ctrl-y"),
-        ToggleThreadHistory,
-        Some("TramaWindow"),
-    )]
 }
 
 /// The account menu's Settings and Keymap (#167), which work with the menu closed too.

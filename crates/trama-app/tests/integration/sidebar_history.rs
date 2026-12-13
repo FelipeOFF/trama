@@ -10,7 +10,7 @@ use std::sync::Arc;
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use trama_app::TramaWindow;
 use trama_app::sidebar::{
-    ALL_PROJECTS, NO_ARCHIVED_THREADS, NO_HISTORY_FOR_PROJECT, NO_THREADS_YET, Row,
+    ALL_PROJECTS, NO_ARCHIVED_THREADS, NO_HISTORY_FOR_PROJECT, NO_THREADS_YET, REREAD_INTERVAL, Row,
 };
 use trama_app::sidebar_data::{Marks, Project, SidebarData, ThreadRow, Times};
 use trama_app::sidebar_settings::SidebarSettings;
@@ -146,6 +146,7 @@ fn the_history_ignores_the_grouping_and_the_pinned_threads_of_the_list() {
     f.data.projects[0].threads[0].marks.bookmarked = true;
     let settings = ThreadListSettings {
         group_by: GroupBy::Project,
+        hidden_projects: vec![f.alpha],
         ..ThreadListSettings::default()
     };
 
@@ -155,6 +156,10 @@ fn the_history_ignores_the_grouping_and_the_pinned_threads_of_the_list() {
         .collect();
 
     assert_eq!(labels, ["Today", "Yesterday", "This Week", "October"]);
+    assert_eq!(
+        history(&f.data, &settings)[0].1,
+        [f.archived_in_alpha, f.in_alpha]
+    );
 }
 
 #[test]
@@ -264,8 +269,9 @@ fn threads() -> Threads {
             .with_time_zone(tuesday.time_zone().clone())
     });
     let yesterday = env.without_project();
+    clock.advance(1_000);
     let archived = env.without_project();
-    clock.advance(DAY);
+    clock.advance(DAY - 1_000);
     let today = env.without_project();
     archive(&env, archived);
     Threads {
@@ -342,18 +348,14 @@ fn the_clock_and_cmd_y_swap_the_lists_for_the_history_by_time(cx: &mut TestAppCo
     assert!(!shows(cx, "history-header".to_owned()));
 
     click(cx, "thread-list-history");
+    until(cx, |cx| shows(cx, "history-header".to_owned()));
     assert!(history_open(&window, cx));
-    assert!(shows(cx, "history-header".to_owned()));
     assert!(!shows(cx, "section-threads".to_owned()));
     let sections = listed(&window, cx);
     assert_eq!(sections.len(), 2);
     assert_eq!(sections[0], ("Today".to_owned(), vec![today]));
     assert_eq!(sections[1].0, "Yesterday");
-    let mut yesterdays = sections[1].1.clone();
-    yesterdays.sort_by_key(ToString::to_string);
-    let mut expected = vec![yesterday, archived];
-    expected.sort_by_key(ToString::to_string);
-    assert_eq!(yesterdays, expected);
+    assert_eq!(sections[1].1, [archived, yesterday]);
 
     cx.simulate_keystrokes("cmd-y");
     assert!(!history_open(&window, cx));
@@ -362,8 +364,7 @@ fn the_clock_and_cmd_y_swap_the_lists_for_the_history_by_time(cx: &mut TestAppCo
         [("Threads".to_owned(), vec![today, yesterday])]
     );
     cx.simulate_keystrokes("cmd-y");
-    until(cx, |cx| history_open(&window, cx));
-    assert!(shows(cx, "section-today".to_owned()));
+    until(cx, |cx| shows(cx, "section-today".to_owned()));
     click(cx, "thread-list-history");
     assert!(!history_open(&window, cx));
 }
@@ -377,9 +378,67 @@ fn cmd_y_with_the_sidebar_hidden_opens_it_on_the_history(cx: &mut TestAppContext
 
     cx.simulate_keystrokes("cmd-y");
 
+    until(cx, |cx| shows(cx, format!("thread-{today}")));
     assert!(window.read_with(cx, |window, _| window.sidebar_open()));
     assert!(history_open(&window, cx));
-    until(cx, |cx| shows(cx, format!("thread-{today}")));
+}
+
+#[gpui::test]
+fn history_shortcuts_open_adjacent_rows_including_archived_threads(cx: &mut TestAppContext) {
+    let Threads { env, archived, .. } = threads();
+    let (window, cx) = env.open(cx);
+    cx.simulate_keystrokes("cmd-y");
+    until(cx, |cx| shows(cx, format!("thread-{archived}")));
+    let order: Vec<_> = listed(&window, cx)
+        .into_iter()
+        .flat_map(|(_, threads)| threads)
+        .collect();
+    let first = order[0];
+    click(cx, &format!("thread-{first}"));
+    until_open(&window, first, cx);
+
+    cx.simulate_keystrokes("alt-cmd-right");
+    until_open(&window, archived, cx);
+    cx.simulate_keystrokes("alt-cmd-left");
+    until_open(&window, first, cx);
+}
+
+fn until_open(window: &Entity<TramaWindow>, thread: ThreadId, cx: &mut VisualTestContext) {
+    until(cx, |cx| {
+        window.read_with(cx, |window, cx| {
+            window
+                .thread_view()
+                .is_some_and(|view| view.read(cx).store().read(cx).thread() == thread)
+        })
+    });
+}
+
+#[gpui::test]
+fn an_empty_normal_sidebar_shows_the_reference_placeholder(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let (_, cx) = env.open(cx);
+
+    until(cx, |cx| shows(cx, "sidebar-empty-message".to_owned()));
+}
+
+#[gpui::test]
+fn the_history_uses_local_midnight(cx: &mut TestAppContext) {
+    let zone = jiff::tz::TimeZone::get("America/Sao_Paulo").unwrap();
+    let clock = Arc::new(FixedClock::at(at("2026-11-25T02:59:00+00:00[UTC]")));
+    let env = Env::with(|options| options.with_clock(clock.clone()).with_time_zone(zone));
+    let thread = env.without_project();
+    let (window, cx) = env.open(cx);
+    cx.simulate_keystrokes("cmd-y");
+    until(cx, |cx| shows(cx, "section-today".to_owned()));
+    clock.advance(60_000);
+    until(cx, |cx| {
+        cx.executor().advance_clock(REREAD_INTERVAL);
+        shows(cx, "section-yesterday".to_owned())
+    });
+    assert_eq!(
+        listed(&window, cx),
+        [("Yesterday".to_owned(), vec![thread])]
+    );
 }
 
 #[gpui::test]
@@ -389,13 +448,7 @@ fn an_archived_thread_opens_from_the_history_and_offers_to_unarchive_it(cx: &mut
     click(cx, "thread-list-history");
 
     click(cx, &format!("thread-{archived}"));
-    until(cx, |cx| {
-        window.read_with(cx, |window, cx| {
-            window
-                .thread_view()
-                .is_some_and(|view| view.read(cx).store().read(cx).thread() == archived)
-        })
-    });
+    until_open(&window, archived, cx);
     let row = bounds(cx, format!("thread-{archived}")).center();
     cx.simulate_mouse_down(row, gpui::MouseButton::Right, Modifiers::none());
     cx.simulate_mouse_up(row, gpui::MouseButton::Right, Modifiers::none());
@@ -455,10 +508,13 @@ fn the_project_filter_lists_one_project_and_all_projects_brings_the_rest_back(
     assert_eq!(everything.len(), 3);
 
     click(cx, "history-project-filter");
-    until(cx, |cx| shows(cx, "history-project-menu".to_owned()));
-    assert!(shows(cx, "history-project-all-checked".to_owned()));
+    until(cx, |cx| shows(cx, "history-project-all-checked".to_owned()));
     click(cx, &format!("history-project-{alpha}"));
-    assert!(!shows(cx, "history-project-menu".to_owned()));
+    until(cx, |cx| {
+        !window.read_with(cx, |window, cx| {
+            window.sidebar().read(cx).history_project_menu_open()
+        })
+    });
     let only: Vec<_> = listed(&window, cx)
         .into_iter()
         .flat_map(|(_, threads)| threads)
@@ -469,11 +525,19 @@ fn the_project_filter_lists_one_project_and_all_projects_brings_the_rest_back(
         !everything.is_empty() && everything.contains(&in_other) && everything.contains(&loose)
     );
 
+    let previous_focus = cx.update(|window, app| window.focused(app));
     click(cx, "history-project-filter");
     until(cx, |cx| {
         shows(cx, format!("history-project-{alpha}-checked"))
     });
-    click(cx, "history-project-all");
+    until(cx, |cx| {
+        cx.update(|window, app| {
+            window.simulate_next_frame(app);
+            window.focused(app) != previous_focus
+        })
+    });
+    cx.simulate_keystrokes("down enter");
+    until(cx, |_| saved(&env).list.history_project.is_none());
     let again = listed(&window, cx)
         .into_iter()
         .flat_map(|(_, threads)| threads)
@@ -506,8 +570,8 @@ fn the_empty_history_says_why_it_is_empty_as_the_reference(cx: &mut TestAppConte
     until(cx, |cx| shows(cx, "sidebar-empty-message".to_owned()));
     click(cx, "history-project-filter");
     click(cx, &format!("history-project-{workspace}"));
+    until(cx, |cx| shows(cx, "sidebar-empty-message".to_owned()));
     assert_eq!(empty_message(&window, cx), NO_HISTORY_FOR_PROJECT);
-    assert!(shows(cx, "sidebar-empty-message".to_owned()));
     click(cx, "history-archive-filter");
     assert_eq!(empty_message(&window, cx), NO_ARCHIVED_THREADS);
     click(cx, "history-project-filter");

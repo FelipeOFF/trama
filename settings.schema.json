@@ -1017,7 +1017,7 @@
         "history_project": {
           "type": ["string", "null"],
           "default": null,
-          "description": "O projeto que o History da sidebar lista, pelo id do workspace, como a setting `portable.thread_list.history_project` da referência (\"Filter History by Project\"). `null`, ou a chave ausente, lista todos os projetos, \"All Projects\", e as threads sem projeto; com um projeto, o History lista só as threads dele, as arquivadas também, e sem nenhuma diz \"No history for this project\". Um id que não é de workspace, ou de um projeto que não existe mais, não lista nenhuma thread. O próprio app grava a chave quando a pessoa escolhe um projeto, ou \"All Projects\", no menu \"Filter History by Project\". Vale na hora no app aberto e na próxima abertura."
+          "description": "O projeto que o History da sidebar lista, pelo id do workspace, como a setting `portable.thread_list.history_project` da referência (\"Filter History by Project\"). `null`, ou a chave ausente, lista todos os projetos, \"All Projects\", e as threads sem projeto; com um projeto, o History lista só as threads dele, as arquivadas também, e sem nenhuma diz \"No history for this project\". Uma chave com formato inválido equivale a `null`. Um id válido de um projeto que não existe mais não lista nenhuma thread. O próprio app grava a chave quando a pessoa escolhe um projeto, ou \"All Projects\", no menu \"Filter History by Project\". Vale na hora no app aberto e na próxima abertura."
         },
         "show_tag_names": {
           "type": ["boolean", "null"],

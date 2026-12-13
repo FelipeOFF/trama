@@ -49,7 +49,7 @@ use crate::sidebar_data::{SidebarData, ThreadRow};
 use crate::sidebar_settings::SidebarSettings;
 use crate::style::{self, color};
 use crate::thread_details::ThreadDetails;
-use crate::thread_list::{self, GroupBy, PINNED_GROUP, Section, SectionKind};
+use crate::thread_list::{self, GroupBy, PINNED_GROUP, SectionKind};
 
 #[path = "sidebar_add_project.rs"]
 mod add_project;
@@ -89,7 +89,10 @@ pub use context_menu::{
 pub use filter::{FilterMenuItem, FilterSubmenu, NO_VISIBLE_PROJECTS};
 pub use history::{
     ALL_PROJECTS, FILTER_HISTORY_BY_PROJECT, NO_ARCHIVED_THREADS, NO_HISTORY_FOR_PROJECT,
-    NO_THREADS_YET, SHOW_ARCHIVED_THREADS,
+    NO_THREADS_YET, SHOW_ARCHIVED_THREADS, ToggleThreadHistory,
+};
+pub(crate) use history::{
+    ActivateNextThread, ActivatePreviousThread, history_bindings, thread_bindings,
 };
 pub use projects::{ALL_PROJECTS_REMOVED, ListActions};
 pub use subagents::{QUEUED, STOPPED_BEFORE_RESULT};
@@ -179,8 +182,6 @@ enum HeaderMenu {
     Filter(Option<FilterSubmenu>),
     /// The "…" of Pinned or Archive (#160).
     Actions(ListActions),
-    /// The project filter of the History (#217).
-    HistoryProject,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -223,7 +224,7 @@ pub struct Sidebar {
     /// A thread link can open an archived thread outside the Archive grouping.
     linked_selection: Option<ThreadId>,
     /// Whether the History view replaces the lists (#217).
-    history: bool,
+    history: history::History,
     /// The section whose "New Thread" menu is open.
     header_menu: Option<HeaderMenu>,
     /// The lists whose threads beyond the limit per project are shown ("Show more").
@@ -285,7 +286,7 @@ impl Sidebar {
             expanded: HashSet::new(),
             selected: None,
             linked_selection: None,
-            history: false,
+            history: history::History::new(cx),
             header_menu: None,
             shown_all: HashSet::new(),
             shown_children: HashSet::new(),
@@ -330,7 +331,7 @@ impl Sidebar {
         thread: ThreadId,
     ) -> Option<&'a ThreadRow> {
         if self.settings.list.group_by == GroupBy::State
-            || self.history
+            || self.history_open()
             || self.linked_selection == Some(thread)
         {
             data.any_thread(thread)
@@ -377,8 +378,12 @@ impl Sidebar {
 
     /// Opens the thread. An unread thread stays in "Unread" until another one is opened.
     pub fn select(&mut self, thread: ThreadId, cx: &mut Context<Self>) {
-        self.linked_selection = None;
-        self.select_thread(thread, cx);
+        if self.history_open() {
+            self.select_linked_thread(thread, cx);
+        } else {
+            self.linked_selection = None;
+            self.select_thread(thread, cx);
+        }
     }
 
     pub(crate) fn open_linked_thread(&mut self, thread: ThreadId, cx: &mut Context<Self>) {
@@ -455,24 +460,6 @@ impl Sidebar {
         self.settings.save_width();
     }
 
-    /// The sections of the sidebar as `thread_list.*` groups and orders them, now.
-    pub fn sections(&self) -> Vec<Section> {
-        if self.history {
-            return thread_list::history_sections(
-                &self.data,
-                &self.settings.list,
-                &self.host.runtime().local_now(),
-            );
-        }
-        thread_list::sections(
-            &self.data,
-            &self.settings.list,
-            self.kept_unread,
-            self.selected,
-            &self.host.runtime().local_now(),
-        )
-    }
-
     /// The rows the sidebar shows, in order, with the folded groups, the children and the threads
     /// beyond the limit per project left out.
     pub fn rows(&self) -> Vec<Row> {
@@ -493,7 +480,7 @@ impl Sidebar {
                 group: section.group.clone(),
                 label: section.label.clone(),
                 kind: section.kind,
-                global: !self.history && index == global,
+                global: !self.history_open() && index == global,
                 color: section.color,
             });
             if self.settings.is_collapsed(&section.group) {
@@ -625,7 +612,7 @@ impl Sidebar {
 
     fn can_reorder_in(&self, block: &str) -> bool {
         !self.saving_order
-            && !self.history
+            && !self.history_open()
             && (block == PINNED_GROUP || self.settings.list.group_by != GroupBy::Time)
     }
 
@@ -709,8 +696,8 @@ impl Sidebar {
         match read {
             Ok(Ok(data)) => {
                 let today = self.host.runtime().local_now().date();
-                let day_changed =
-                    self.today != today && self.settings.list.group_by == GroupBy::Time;
+                let day_changed = self.today != today
+                    && (self.history_open() || self.settings.list.group_by == GroupBy::Time);
                 self.today = today;
                 if data != self.data || !self.loaded || day_changed {
                     // A thread opened from "Archive" stays open; one that leaves the list goes.
@@ -1334,45 +1321,7 @@ impl Render for Sidebar {
         v_flex()
             .size_full()
             .bg(color(style::SIDEBAR_BACKGROUND))
-            .when(self.history, |this| {
-                this.child(div().pt_1().child(self.render_history_header(cx)))
-            })
-            .child(
-                v_flex()
-                    .id("sidebar-list")
-                    .flex_1()
-                    .min_h_0()
-                    .pt_1()
-                    .overflow_y_scroll()
-                    .when(self.loaded && rows.is_empty() && !self.history, |this| {
-                        this.child(self.render_empty_header(window_height, cx))
-                    })
-                    .when(self.loaded && rows.is_empty(), |this| {
-                        let message = if self.history {
-                            Some(self.history_empty_message())
-                        } else {
-                            (!self.settings.list.active_tags(&self.data).is_empty())
-                                .then_some(NO_THREADS_WITH_TAGS)
-                        };
-                        this.when_some(message, |this, message| {
-                            this.child(
-                                div()
-                                    .debug_selector(|| "sidebar-empty-message".to_owned())
-                                    .px_2()
-                                    .child(
-                                        Label::new(message)
-                                            .size(LabelSize::Small)
-                                            .color(Color::Muted),
-                                    ),
-                            )
-                        })
-                    })
-                    .children(
-                        rows.into_iter().enumerate().map(|(index, row)| {
-                            self.render_row(row, index == 0, window_height, cx)
-                        }),
-                    ),
-            )
+            .child(self.render_list(rows, window_height, cx))
             .child(self.render_footer())
             .when_some(
                 self.thread_menu

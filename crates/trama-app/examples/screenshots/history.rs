@@ -32,10 +32,10 @@ pub fn capture(
         window.sidebar().read(cx).history_open()
     })?;
     save(cx, window, &out.join("history.png"))?;
-    window.update(cx, |window, _, cx| {
-        window
-            .sidebar()
-            .update(cx, trama_app::Sidebar::toggle_history_project_menu);
+    window.update(cx, |window, native, cx| {
+        window.sidebar().update(cx, |sidebar, cx| {
+            sidebar.toggle_history_project_menu(native, cx);
+        });
     })?;
     wait(cx, window, |window, cx| {
         window.sidebar().read(cx).history_project_menu_open()

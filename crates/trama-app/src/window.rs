@@ -41,12 +41,15 @@ use crate::{
     NewThread, OpenKeymap, OpenProject, OpenSettings, RenameThread, ResetForkIntroduction,
     ToggleChangesPanel, ToggleCommandPalette, ToggleFileFinder, ToggleHighlightsPanel, ToggleInbox,
     ToggleProjectPanel, ToggleRightSidebar, ToggleSidebar, ToggleThreadBookmarked,
-    ToggleThreadHistory, ToggleThreadPinned, ToggleThreadUnread,
+    ToggleThreadPinned, ToggleThreadUnread,
 };
 
 #[path = "window_file_column.rs"]
 mod window_file_column;
 pub use window_file_column::SHOW_PANE;
+
+#[path = "window_sidebar.rs"]
+mod window_sidebar;
 
 #[path = "window_open_project.rs"]
 mod window_open_project;
@@ -1254,20 +1257,14 @@ impl TramaWindow {
         self.sidebar_open = !self.sidebar_open;
         if !self.sidebar_open {
             self.set_inbox_open(false, window, cx);
+            let sidebar = self.sidebar.read(cx);
+            let had_focus = sidebar.history_contains_focus(window, cx);
+            self.sidebar
+                .update(cx, |sidebar, cx| sidebar.close_history_project_menu(cx));
+            if had_focus {
+                window.focus(&self.focus, cx);
+            }
         }
-        cx.notify();
-    }
-
-    /// Shows the History view of the sidebar, or the lists again (⌘Y and the clock of the title
-    /// bar, #217). With the sidebar hidden, it opens the sidebar on the History.
-    pub fn toggle_thread_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let open = !(self.sidebar_open && self.sidebar.read(cx).history_open());
-        if open && !self.sidebar_open {
-            self.sidebar_open = true;
-        }
-        self.sidebar
-            .update(cx, |sidebar, cx| sidebar.set_history_open(open, cx));
-        let _ = window;
         cx.notify();
     }
 
@@ -1492,99 +1489,6 @@ impl TramaWindow {
         if title_changed {
             cx.notify();
         }
-    }
-
-    fn render_sidebar_title_bar(&self, cx: &Context<Self>) -> impl IntoElement {
-        let inbox_open = self.inbox_open;
-        let palette_open = self.palette.is_some();
-        let history_open = self.sidebar.read(cx).history_open();
-        let icon = |id: &'static str, name: IconName| {
-            IconButton::new(id, name)
-                .icon_size(IconSize::Small)
-                .icon_color(Color::Muted)
-        };
-        h_flex()
-            .h(px(TITLE_BAR_HEIGHT))
-            .flex_none()
-            .pl(px(TRAFFIC_LIGHTS_WIDTH))
-            .pr_2()
-            .justify_between()
-            .border_b_1()
-            .border_color(color(style::BORDER_VARIANT))
-            .child(
-                h_flex()
-                    .gap_1()
-                    .child(
-                        icon("toggle-sidebar", IconName::ThreadsSidebarLeftOpen).on_click(
-                            cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx)),
-                        ),
-                    )
-                    // The command palette (#178), whose toggle stays lit while it is open.
-                    .child(
-                        div()
-                            .debug_selector(|| "open-command-palette".to_owned())
-                            .child(
-                                icon("open-command-palette", IconName::MagnifyingGlass)
-                                    .toggle_state(palette_open)
-                                    .tooltip(|_, cx| {
-                                        ui::Tooltip::for_action(
-                                            "Command Palette",
-                                            &ToggleCommandPalette,
-                                            cx,
-                                        )
-                                    })
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        cx.stop_propagation();
-                                        // The click outside may have closed it on mouse down.
-                                        if palette_open {
-                                            this.close_command_palette(window, cx);
-                                        } else if this.palette.is_none() {
-                                            this.toggle_command_palette(window, cx);
-                                        }
-                                    })),
-                            ),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .gap_1()
-                    // The History view of the sidebar (#217), lit while it is open.
-                    .child(
-                        div()
-                            .debug_selector(|| "thread-list-history".to_owned())
-                            .child(
-                                icon("thread-list-history", IconName::Clock)
-                                    .toggle_state(history_open)
-                                    .tooltip(move |_, cx| {
-                                        ui::Tooltip::for_action(
-                                            if history_open {
-                                                "Hide Thread History"
-                                            } else {
-                                                "Show Thread History"
-                                            },
-                                            &ToggleThreadHistory,
-                                            cx,
-                                        )
-                                    })
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        cx.stop_propagation();
-                                        this.toggle_thread_history(window, cx);
-                                    })),
-                            ),
-                    )
-                    .child(
-                        div().debug_selector(|| "inbox-trigger".to_owned()).child(
-                            icon("inbox-trigger", IconName::Envelope)
-                                .toggle_state(inbox_open)
-                                .tooltip(ui::Tooltip::text("Inbox"))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    // Outside dismissal can run earlier during the same mouse-up.
-                                    this.set_inbox_open(!inbox_open, window, cx);
-                                })),
-                        ),
-                    ),
-            )
     }
 
     /// The thread's column: its title bar and the thread, as wide as the person dragged the
@@ -2058,9 +1962,7 @@ impl Render for TramaWindow {
             .on_action(cx.listener(|this, _: &ToggleInbox, window, cx| {
                 this.toggle_inbox(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ToggleThreadHistory, window, cx| {
-                this.toggle_thread_history(window, cx);
-            }))
+            .map(|this| Self::history_actions(this, cx))
             .map(|this| Self::window_actions(this, cx))
             .size_full()
             .bg(color(style::CONTENT_BACKGROUND))
