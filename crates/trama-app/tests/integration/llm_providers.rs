@@ -528,14 +528,15 @@ fn a_custom_provider_from_a_preset_is_created_edited_and_removed(cx: &mut gpui::
         written["providers"]["litellm"],
         json!({ "preset": "litellm", "base_url": url })
     );
-    let listed_with = env
-        .server
-        .fixed_requests()
-        .iter()
-        .filter(|request| request.path.starts_with("/custom/models"))
-        .filter_map(|request| request.header("authorization").map(str::to_owned))
-        .next_back();
-    assert_eq!(listed_with.as_deref(), Some("Bearer sk-custom-key"));
+    until(cx, |_| {
+        env.server
+            .fixed_requests()
+            .iter()
+            .rev()
+            .filter(|request| request.path.starts_with("/custom/models"))
+            .find_map(|request| request.header("authorization"))
+            == Some("Bearer sk-custom-key")
+    });
 
     let mut written = written;
     written["providers"]["litellm"]["prompt_cache"] = json!({"ttl": "5m"});
