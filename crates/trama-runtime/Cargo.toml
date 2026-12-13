@@ -18,6 +18,8 @@ test = false
 [dependencies]
 # The images of a thread go to the model in base64 (L40).
 base64.workspace = true
+# The language extensions of the file tabs (#225) come as a gzipped tar from the extensions API.
+flate2.workspace = true
 futures-util.workspace = true
 jiff.workspace = true
 regex.workspace = true
@@ -31,8 +33,11 @@ serde_json.workspace = true
 sha2.workspace = true
 similar.workspace = true
 sysinfo.workspace = true
+tar.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
+# The manifest of a language extension (#225), `extension.toml`.
+toml.workspace = true
 # O `io-std` é o stdio do servidor MCP `trama-env` (J37).
 # The `net` is the app's socket (#139).
 tokio = { workspace = true, features = ["io-std", "io-util", "macros", "net", "process", "rt", "sync", "time"] }
@@ -58,6 +63,8 @@ url.workspace = true
 # O servidor local roteirizado e os emissores dos logins vêm dos testes do trama-llm, incluídos
 # pelo caminho, com as dependências deles.
 base64.workspace = true
+flate2.workspace = true
+tar.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
 tokio-tungstenite.workspace = true
 trama-core = { workspace = true, features = ["test-support"] }

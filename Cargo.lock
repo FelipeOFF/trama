@@ -11205,6 +11205,7 @@ name = "trama-runtime"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "flate2",
  "futures-util",
  "jiff",
  "pty-process",
@@ -11217,10 +11218,12 @@ dependencies = [
  "sha2 0.11.1",
  "similar",
  "sysinfo 0.38.4",
+ "tar",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-tungstenite",
+ "toml 1.2.1+spec-1.1.0",
  "tracing",
  "trama-acp",
  "trama-core",

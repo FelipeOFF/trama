@@ -174,6 +174,7 @@ pub mod ipc;
 mod isolation;
 mod known_agents;
 mod land;
+mod language_extensions;
 mod lease;
 mod line_authors;
 mod local_servers;
@@ -291,6 +292,10 @@ pub use isolation::{
 };
 pub use known_agents::{AdapterState, AgentState, KNOWN_AGENTS, KnownAgent, LoginState};
 pub use land::{BUILTIN_LAND_SKILL, CREATE_MERGE_SKILL_PROMPT, LandFork, MergeSkill};
+pub use language_extensions::{
+    DEFAULT_URL as DEFAULT_LANGUAGE_EXTENSIONS_URL, LanguageExtension, LanguageExtensionError,
+    URL_SETTING as LANGUAGE_EXTENSIONS_URL_SETTING,
+};
 pub use local_servers::{LocalServerState, LocalServerStatus};
 pub use login_shell::{DEFAULT_LOGIN_SHELL_TIMEOUT, login_shell_timeout};
 pub use machine_sampler::{

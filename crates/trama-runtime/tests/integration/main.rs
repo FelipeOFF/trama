@@ -71,6 +71,7 @@ mod jev_compaction;
 mod key_file;
 mod known_agents;
 mod land;
+mod language_extensions;
 mod lease;
 mod line_authors;
 mod local_model_servers;
