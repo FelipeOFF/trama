@@ -2,6 +2,11 @@
 //! providers and of the external agents, as the reference's picker groups them ("Models",
 //! "Claude Agent (ACP)", "Other Agents"). Choosing one is asking for it in the next prompt.
 
+use std::time::Duration;
+
+use futures_util::StreamExt as _;
+use futures_util::stream::FuturesUnordered;
+use tokio::sync::mpsc::UnboundedSender;
 use trama_core::external::{ConfigCategory, ConfigOption, ConfigValue};
 use trama_core::{Effort, ThreadId};
 use trama_db::{AgentOptionValue, ModelPreferences};
@@ -87,9 +92,42 @@ pub struct CatalogSource {
     /// Whether it is an external agent, which runs the whole turn.
     pub agent: bool,
     pub models: Vec<CatalogModel>,
-    /// Why its models could not be listed, as a catalog that failed or an agent that did not
-    /// start.
+    /// Why its models could not be listed, as a catalog that failed, an agent that did not
+    /// start or a source that did not answer within `model_picker.load_timeout` (#237).
     pub failure: Option<String>,
+    /// Whether its models are still on their way (#237), as the reference's "Loading models".
+    pub loading: bool,
+}
+
+impl CatalogSource {
+    /// A source whose models are on their way.
+    fn loading(id: &str, name: String, agent: bool) -> Self {
+        Self {
+            id: id.to_owned(),
+            name,
+            agent,
+            models: Vec::new(),
+            failure: None,
+            loading: true,
+        }
+    }
+}
+
+/// The key of `model_picker.load_timeout`, the seconds each source of the model selector has to
+/// list its models (#237).
+const LOAD_TIMEOUT: [&str; 2] = ["model_picker", "load_timeout"];
+
+/// The default of `model_picker.load_timeout`, in seconds.
+const DEFAULT_LOAD_TIMEOUT: u64 = 30;
+
+/// How long each source of the catalog has to list its models.
+fn load_timeout(settings: &Settings) -> Duration {
+    let seconds = settings
+        .get_at::<u64>(&LOAD_TIMEOUT)
+        .ok()
+        .flatten()
+        .unwrap_or(DEFAULT_LOAD_TIMEOUT);
+    Duration::from_secs(seconds)
 }
 
 /// A model the selector offers.
@@ -362,16 +400,31 @@ impl Runtime {
     /// credential and of the custom providers, and the models each external agent that is on
     /// offers (L143). A known agent the person also declared is listed once, as declared.
     pub async fn model_catalog(&self, thread: ThreadId) -> Result<ModelCatalog, RuntimeError> {
-        self.read_model_catalog(thread, None).await
+        self.read_model_catalog(thread, None, None).await
     }
 
-    /// Retries a source in the settings of the thread that lists it.
+    /// Reloads only the requested source, if the thread still lists it.
     pub async fn retry_model_catalog(
         &self,
         thread: ThreadId,
         source: &str,
     ) -> Result<ModelCatalog, RuntimeError> {
-        self.read_model_catalog(thread, Some(source)).await
+        self.read_model_catalog(thread, Some(source), None).await
+    }
+
+    /// Reads the catalog as [`Runtime::model_catalog`] does, or just the source in `retry`, and sends
+    /// it to `updates` as it fills (#237): first with every source loading, then again each time
+    /// a source lists its models, fails, or runs out of `model_picker.load_timeout`.
+    pub async fn watch_model_catalog(
+        &self,
+        thread: ThreadId,
+        retry: Option<&str>,
+        updates: UnboundedSender<ModelCatalog>,
+    ) -> Result<ModelCatalog, RuntimeError> {
+        tokio::select! {
+            result = self.read_model_catalog(thread, retry, Some(&updates)) => result,
+            () = updates.closed() => Ok(ModelCatalog::default()),
+        }
     }
 
     /// The providers' sources of the instance's settings with every model, the hidden ones too,
@@ -388,53 +441,69 @@ impl Runtime {
     async fn provider_sources(&self, settings: &Settings, hide: bool) -> Vec<CatalogSource> {
         let preferences = PickerModels::read(settings);
         let mut sources = Vec::new();
-        for id in self.inner.providers.listed(settings).await {
-            let models = self.inner.providers.chat_models(&id, settings).await;
-            let name = providers::source_name(&id);
-            let mut source = match models {
-                Ok(models) => CatalogSource {
-                    models: models
-                        .into_iter()
-                        .map(|model| {
-                            let adaptive = model.thinking == trama_llm::ThinkingMode::Adaptive;
-                            CatalogModel {
-                                efforts: if adaptive { model.efforts } else { Vec::new() },
-                                default_effort: model.default_effort.filter(|_| adaptive),
-                                ..CatalogModel::new(
-                                    ModelSpec::new(&id, &model.id),
-                                    model.display_name,
-                                    model.context_window,
-                                )
-                            }
-                        })
-                        .collect(),
-                    id,
-                    name,
-                    agent: false,
-                    failure: None,
-                },
-                Err(failure) => CatalogSource {
-                    id,
-                    name,
-                    agent: false,
-                    models: Vec::new(),
-                    failure: Some(failure),
-                },
-            };
+        for id in self.provider_ids(settings).await {
+            let mut source = self.provider_source(id, settings).await;
             preferences.apply(&mut source, hide);
             sources.push(source);
         }
-        // The reference's order of the sources (L183): the subscriptions before the keys, each in
-        // the order of the built-in providers, then the custom ones and the local servers. The
-        // default model keeps its own order (H17).
-        sources.sort_by_key(|source| !providers::is_subscription(&source.id));
         sources
     }
 
+    /// The providers the selector lists, in the reference's order of the sources (L183): the
+    /// subscriptions before the keys, each in the order of the built-in providers, then the
+    /// custom ones and the local servers. The default model keeps its own order (H17).
+    async fn provider_ids(&self, settings: &Settings) -> Vec<String> {
+        let mut ids = self.inner.providers.listed(settings).await;
+        ids.sort_by_key(|id| !providers::is_subscription(id));
+        ids
+    }
+
+    /// A provider with the models of its catalog, or why they could not be listed.
+    async fn provider_source(&self, id: String, settings: &Settings) -> CatalogSource {
+        let models = self.inner.providers.chat_models(&id, settings).await;
+        let name = providers::source_name(&id);
+        match models {
+            Ok(models) => CatalogSource {
+                models: models
+                    .into_iter()
+                    .map(|model| {
+                        let adaptive = model.thinking == trama_llm::ThinkingMode::Adaptive;
+                        CatalogModel {
+                            efforts: if adaptive { model.efforts } else { Vec::new() },
+                            default_effort: model.default_effort.filter(|_| adaptive),
+                            ..CatalogModel::new(
+                                ModelSpec::new(&id, &model.id),
+                                model.display_name,
+                                model.context_window,
+                            )
+                        }
+                    })
+                    .collect(),
+                id,
+                name,
+                agent: false,
+                failure: None,
+                loading: false,
+            },
+            Err(failure) => CatalogSource {
+                id,
+                name,
+                agent: false,
+                models: Vec::new(),
+                failure: Some(failure),
+                loading: false,
+            },
+        }
+    }
+
+    /// The catalog of the thread's settings: each source loads apart and at once, with
+    /// `model_picker.load_timeout` to list its models (#237), and a source that ran out of it
+    /// fails with the reason. `updates` gets the catalog as it fills.
     async fn read_model_catalog(
         &self,
         thread: ThreadId,
         retry: Option<&str>,
+        updates: Option<&UnboundedSender<ModelCatalog>>,
     ) -> Result<ModelCatalog, RuntimeError> {
         let (root, workspace_root) = self
             .inner
@@ -446,57 +515,122 @@ impl Runtime {
             })
             .await?;
         let settings = self.inner.live_settings(workspace_root.as_deref())?;
-        if let Some(source) = retry {
-            self.refresh_agent_in(source, &settings).await;
-        }
-        let mut sources = self.provider_sources(&settings, true).await;
+        let timeout = load_timeout(&settings);
+        let preferences = PickerModels::read(&settings);
         let known = KNOWN_AGENTS.iter().map(|agent| agent.id.to_owned());
         let declared = agents::ids(&settings)
             .into_iter()
             .filter(|id| matches!(agents::declared(&settings, id), Ok(Some(_))));
-        let enabled: Vec<String> = known
+        let agents: Vec<String> = known
             .chain(declared)
             .filter(|id| crate::known_agents::enabled(&settings, id))
             .collect();
-        for id in enabled {
-            let offered = self
-                .inner
-                .agents
-                .offered_models(thread, &id, &root, &settings)
-                .await;
-            let (models, failure) = match offered {
-                Ok(Some(choices)) => (
-                    choices
-                        .into_iter()
-                        .map(|choice| CatalogModel::offered(&id, choice))
-                        .collect(),
-                    None,
-                ),
-                Ok(None) if let Some(reason) = self.adapter_failure(&id) => {
-                    (Vec::new(), Some(reason))
-                }
-                Ok(None) => (
-                    vec![CatalogModel::new(
-                        ModelSpec::new(&id, agents::CONFIGURED_MODEL),
-                        AGENT_CONFIGURED_MODEL.to_owned(),
-                        None,
-                    )],
-                    None,
-                ),
-                Err(failure) => (Vec::new(), Some(failure.message)),
-            };
-            let name = KNOWN_AGENTS
-                .iter()
-                .find(|known| known.id == id)
-                .map_or_else(|| id.clone(), |known| known.policy.name.to_owned());
-            sources.push(CatalogSource {
-                id,
-                name,
-                agent: true,
-                models,
-                failure,
-            });
+        let providers = self.provider_ids(&settings).await;
+        let mut sources: Vec<CatalogSource> = providers
+            .iter()
+            .map(|id| CatalogSource::loading(id, providers::source_name(id), false))
+            .chain(
+                agents
+                    .iter()
+                    .map(|id| CatalogSource::loading(id, agent_name(id), true)),
+            )
+            .filter(|source| retry.is_none_or(|retry| source.id == retry))
+            .collect();
+        let publish = |sources: &[CatalogSource]| {
+            if let Some(updates) = updates {
+                let _ = updates.send(ModelCatalog {
+                    sources: sources.to_vec(),
+                });
+            }
+        };
+        publish(&sources);
+        let (settings, root, preferences) = (&settings, root.as_path(), &preferences);
+        let mut loads: FuturesUnordered<_> = sources
+            .iter()
+            .enumerate()
+            .map(|(at, slot)| {
+                let (id, name, agent) = (slot.id.clone(), slot.name.clone(), slot.agent);
+                Box::pin(async move {
+                    let load = async {
+                        if agent {
+                            if retry.is_some() {
+                                self.refresh_agent_in(&id, settings).await;
+                            }
+                            self.agent_source(thread, &id, root, settings).await
+                        } else {
+                            let mut source = self.provider_source(id.clone(), settings).await;
+                            preferences.apply(&mut source, true);
+                            source
+                        }
+                    };
+                    let source = tokio::time::timeout(timeout, load)
+                        .await
+                        .unwrap_or_else(|_| CatalogSource {
+                            failure: Some(format!(
+                                "{name} didn't list its models in {} s.",
+                                timeout.as_secs()
+                            )),
+                            loading: false,
+                            ..CatalogSource::loading(&id, name.clone(), agent)
+                        });
+                    (at, source)
+                })
+            })
+            .collect();
+        while let Some((at, source)) = loads.next().await {
+            if let Some(slot) = sources.get_mut(at) {
+                *slot = source;
+            }
+            publish(&sources);
         }
         Ok(ModelCatalog { sources })
     }
+
+    /// The external agent `id` with the models it offers, or why it offers none.
+    async fn agent_source(
+        &self,
+        thread: ThreadId,
+        id: &str,
+        root: &std::path::Path,
+        settings: &Settings,
+    ) -> CatalogSource {
+        let offered = self
+            .inner
+            .agents
+            .offered_models(thread, id, root, settings)
+            .await;
+        let (models, failure) = match offered {
+            Ok(Some(choices)) => (
+                choices
+                    .into_iter()
+                    .map(|choice| CatalogModel::offered(id, choice))
+                    .collect(),
+                None,
+            ),
+            Ok(None) if let Some(reason) = self.adapter_failure(id) => (Vec::new(), Some(reason)),
+            Ok(None) => (
+                vec![CatalogModel::new(
+                    ModelSpec::new(id, agents::CONFIGURED_MODEL),
+                    AGENT_CONFIGURED_MODEL.to_owned(),
+                    None,
+                )],
+                None,
+            ),
+            Err(failure) => (Vec::new(), Some(failure.message)),
+        };
+        CatalogSource {
+            models,
+            failure,
+            loading: false,
+            ..CatalogSource::loading(id, agent_name(id), true)
+        }
+    }
+}
+
+/// The name of an agent: a known agent's, or the id of a declared one.
+fn agent_name(id: &str) -> String {
+    KNOWN_AGENTS
+        .iter()
+        .find(|known| known.id == id)
+        .map_or_else(|| id.to_owned(), |known| known.policy.name.to_owned())
 }

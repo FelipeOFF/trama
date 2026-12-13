@@ -596,3 +596,59 @@ fn a_source_that_failed_tells_why_and_retry_checks_the_agent_again(cx: &mut gpui
         loads(cx) > before && shows(cx, "model-source-retry-claude-agent".to_owned())
     });
 }
+
+/// The fake Claude Agent's process that starts and never lists its models: it offers the
+/// options of a new session and does not answer `session/options`.
+fn never_lists_its_models() -> Vec<serde_json::Value> {
+    vec![
+        json!({"expect": "initialize"}),
+        json!({"reply": {
+            "protocolVersion": 2,
+            "info": {"name": "@agentclientprotocol/claude-agent-acp", "version": "0.107.0"},
+            "capabilities": {"session": {"options": {}}},
+        }}),
+        json!({"expect": "session/options"}),
+    ]
+}
+
+#[gpui::test]
+fn a_source_that_does_not_answer_fails_after_its_timeout_while_the_others_are_listed(
+    cx: &mut gpui::TestAppContext,
+) {
+    let agent = crate::common::agent::FakeAgent::launches(vec![
+        never_lists_its_models(),
+        never_lists_its_models(),
+        never_lists_its_models(),
+        never_lists_its_models(),
+    ]);
+    let env = Env::with_agent(&agent);
+    two_models(&env);
+    let file = env.runtime().instance().settings();
+    let mut settings: serde_json::Value = std::fs::read_to_string(&file)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_else(|| json!({}));
+    settings["model_picker"] = json!({"load_timeout": 2});
+    std::fs::write(&file, settings.to_string()).unwrap();
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Check the build");
+    let (window, cx) = env.open(cx);
+    let _view = open_thread(&window, thread, cx);
+    until(cx, |cx| {
+        shows(cx, "model-selector-claude-opus-5-5".to_owned())
+    });
+
+    click(cx, "model-selector");
+
+    until(cx, |cx| shows(cx, "model-source-anthropic".to_owned()));
+    assert!(shows(cx, "model-source-claude-agent".to_owned()));
+    click(cx, "model-source-claude-agent");
+    until(cx, |cx| {
+        shows(cx, "model-source-failure-claude-agent".to_owned())
+    });
+    assert!(shows(cx, "model-source-retry-claude-agent".to_owned()));
+    click(cx, "model-source-anthropic");
+    until(cx, |cx| {
+        shows(cx, "model-anthropic/claude-haiku-4-5".to_owned())
+    });
+}

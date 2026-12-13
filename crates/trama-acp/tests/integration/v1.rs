@@ -93,7 +93,7 @@ async fn an_agent_that_answers_with_v1_is_started_again_and_initialized_in_v1() 
             "clientCapabilities": {
                 "fs": {"readTextFile": false, "writeTextFile": false},
                 "terminal": false,
-                "auth": {"terminal": false},
+                "auth": {"terminal": true},
                 "elicitation": {"form": {}, "url": {}},
                 "plan": {},
                 "session": {"compaction": {}, "configOptions": {"boolean": {}}, "notices": {}},
@@ -903,4 +903,46 @@ async fn a_v1_boolean_option_is_set_and_an_unknown_choice_is_refused_when_the_se
         session.config_rejections(),
         [Error::UnknownConfigOption { config_id }] if config_id == "model"
     ));
+}
+
+/// The `initialize` answer of `kimi acp` 2.9.1 to the v1 `initialize` (#237): one terminal login
+/// with `args` and the older `_meta.terminal-auth`, and `auth.logout` without `auth/status`.
+fn kimi_handshake() -> Script {
+    Script::new().expect("initialize").reply(json!({
+        "protocolVersion": 1,
+        "agentInfo": {"name": "Kimi Code", "version": "2.9.1"},
+        "agentCapabilities": {"auth": {"logout": {}}},
+        "authMethods": [{
+            "id": "login",
+            "type": "terminal",
+            "name": "Login with Kimi account",
+            "args": ["--login"],
+            "_meta": {"terminal-auth": {"command": "kimi", "args": ["login"]}},
+        }],
+    }))
+}
+
+#[tokio::test]
+async fn the_terminal_login_a_v1_agent_announces_is_kept_with_its_args() {
+    let fake = FakeAgent::relaunching([kimi_handshake(), kimi_handshake()]);
+    let agent = within(Agent::start(fake.declared_command())).await.unwrap();
+
+    assert_eq!(agent.protocol(), Protocol::V1);
+    assert_eq!(
+        agent.auth_methods(),
+        [trama_acp::AuthMethod {
+            id: "login".to_owned(),
+            name: "Login with Kimi account".to_owned(),
+            description: None,
+            kind: trama_acp::AuthMethodKind::Terminal,
+        }]
+    );
+    let login = agent.terminal_login("login").unwrap();
+    let mut expected = fake.declared_command().args;
+    expected.push("--login".into());
+    assert_eq!(login.args, expected);
+    assert!(
+        !agent.can_sign_out(),
+        "the Trama does not sign a v1 agent out"
+    );
 }

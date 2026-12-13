@@ -318,10 +318,11 @@ impl LlmProvidersPage {
             );
         let switch_id = id.clone();
         let refresh_id = id;
+        // The failure the status already tells is not repeated under it (#237).
         let error = self
             .agent_error
             .as_ref()
-            .filter(|(failed, _)| *failed == state.id)
+            .filter(|(failed, error)| *failed == state.id && error.as_ref() != status(state))
             .map(|(_, error)| error.clone());
         let selector = |name: &str| format!("agent-{name}-{}", state.id);
         v_flex()
@@ -385,7 +386,14 @@ impl LlmProvidersPage {
                 this.child(self.render_account(state, checking, refresh_id, cx))
             })
             .when_some(error, |this, error| {
-                this.child(Label::new(error).size(LabelSize::Small).color(Color::Error))
+                this.child(
+                    div()
+                        .debug_selector({
+                            let selector = selector("error");
+                            move || selector
+                        })
+                        .child(Label::new(error).size(LabelSize::Small).color(Color::Error)),
+                )
             })
     }
 

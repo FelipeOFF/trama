@@ -22,8 +22,9 @@
 //!   só as config options valem (G10).
 //! - **Config antes da sessão:** não há `session/options`; as config options só aparecem com a
 //!   sessão, e a thread aplica as dela depois do `session/new`.
-//! - **Login:** o Trama não conduz o login de um agente do v1 (`authenticate`, `logout`); a pessoa
-//!   entra na conta pelo próprio agente.
+//! - **Login:** só o login por terminal (#237): o Trama declara `auth.terminal` e roda o método
+//!   `terminal` que o agente anuncia, com os `args` dele. O `authenticate`, o `logout` e o
+//!   `_meta.terminal-auth` antigo ficam de fora, como na referência.
 //! - **Cancelar uma tool call ou um terminal do agente:** não existe no v1, e o pedido é recusado.
 
 use std::collections::HashMap;
@@ -46,6 +47,7 @@ use crate::{ConfigSetting, Outcome, config};
 pub fn initialize_request() -> wire::InitializeRequest {
     let info = wire::Implementation::new("trama", env!("CARGO_PKG_VERSION")).title("Trama");
     let capabilities = wire::ClientCapabilities::new()
+        .auth(wire::AuthCapabilities::new().terminal(true))
         .session(
             wire::ClientSessionCapabilities::new()
                 .compaction(wire::CompactionCapabilities::new())
@@ -67,8 +69,8 @@ pub fn initialize_request() -> wire::InitializeRequest {
         .client_capabilities(capabilities)
 }
 
-/// A resposta do `initialize` do v1 no formato do v2: a versão do agente e os transportes MCP que
-/// ele anuncia, sem as outras capabilities do v2 nem métodos de login.
+/// A resposta do `initialize` do v1 no formato do v2: a versão do agente, os transportes MCP e os
+/// métodos de login por terminal que ele anuncia, sem as outras capabilities do v2.
 pub fn initialized(init: wire::InitializeResponse) -> schema::InitializeResponse {
     let info = init.agent_info.map_or_else(
         || schema::Implementation::new("agent", ""),
@@ -77,7 +79,33 @@ pub fn initialized(init: wire::InitializeResponse) -> schema::InitializeResponse
     let mcp = crate::mcp::Transports::v1(&init.agent_capabilities.mcp_capabilities);
     let capabilities =
         schema::AgentCapabilities::new().session(schema::SessionCapabilities::new().mcp(mcp));
-    schema::InitializeResponse::new(init.protocol_version, info).capabilities(capabilities)
+    let methods = init
+        .auth_methods
+        .iter()
+        .filter_map(terminal_method)
+        .collect();
+    schema::InitializeResponse::new(init.protocol_version, info)
+        .capabilities(capabilities)
+        .auth_methods(methods)
+}
+
+/// Um método de login por terminal do v1 no formato do v2; os outros tipos ficam de fora.
+fn terminal_method(method: &wire::AuthMethod) -> Option<schema::AuthMethod> {
+    let wire::AuthMethod::Terminal(terminal) = method else {
+        return None;
+    };
+    let mut variables: Vec<_> = terminal
+        .env
+        .iter()
+        .map(|(name, value)| schema::EnvVariable::new(name, value))
+        .collect();
+    variables.sort_by(|a, b| a.name.cmp(&b.name));
+    Some(schema::AuthMethod::Terminal(
+        schema::AuthMethodTerminal::new(terminal.id.0.to_string(), &terminal.name)
+            .description(terminal.description.clone())
+            .args(terminal.args.clone())
+            .env(variables),
+    ))
 }
 
 /// Fala o ACP v1 com o processo: os pedidos e as notificações do agente viram os do v2 e vão às

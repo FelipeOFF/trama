@@ -1216,6 +1216,14 @@
           "default": [],
           "description": "Os modelos que \"Models Shown in Picker\" esconde do seletor (#228), como a setting `portable.model_picker.hidden_models` da referência: cada um com o id do provider (`provider_id`) e o do modelo (`model_id`). O modelo sai do seletor e do ⌥⇥ e continua na lista de Settings › LLM Providers, que grava a lista quando a pessoa desliga ou religa o modelo ou usa \"Show all <provider> models in the model picker\". Uma thread que já usa o modelo continua nele. Vale na próxima leitura do catálogo do seletor."
         },
+        "load_timeout": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "maximum": 3600,
+          "x-scope": "instance",
+          "default": 30,
+          "description": "Quantos segundos cada fonte do seletor de modelo (um provider ou um agente ligado) tem para listar os modelos (#237). As fontes carregam em paralelo e o seletor mostra cada uma quando ela chega, com \"Loading models…\" enquanto isso. Passado o prazo, a fonte aparece com \"Failed to load models: <motivo>\" e \"Retry\", e as outras continuam no seletor. Vale na próxima leitura do catálogo do seletor."
+        },
         "sources_collapsed": {
           "type": ["boolean", "null"],
           "default": false,

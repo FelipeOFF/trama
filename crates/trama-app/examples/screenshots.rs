@@ -80,7 +80,7 @@ use trama_llm::credentials::{Credential, Credentials, OAuthTokens, ProviderId};
 use trama_runtime::{Instance, Options, Prompt, SpawnRequest};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 135] = [
+const SCREENS: [&str; 137] = [
     "llm-onboarding",
     "llm-onboarding-claude-agent",
     "llm-providers",
@@ -88,6 +88,7 @@ const SCREENS: [&str; 135] = [
     "empty-state",
     "user-menu",
     "thread",
+    "thread-caret-first-line",
     "composer",
     "composer-image-folded",
     "composer-attachment",
@@ -133,6 +134,7 @@ const SCREENS: [&str; 135] = [
     "new-thread-in-project",
     "work-in-menu",
     "empty-thread-draft",
+    "empty-thread-caret-first-line",
     "empty-thread-select-all",
     "empty-thread-context-breakdown",
     "terminal-picker",
@@ -285,7 +287,7 @@ fn run() -> Result<()> {
             store.loaded() && store.place().is_some()
         })
     })?;
-    save(&mut cx, window, &out.join("thread.png"))?;
+    thread_screens(&mut cx, window, &out)?;
     window.update(&mut cx, |window, window_cx, cx| {
         if let Some(view) = window.thread_view() {
             view.update(cx, |view, cx| {
@@ -1307,6 +1309,20 @@ fn empty_draft_screens(
             .is_some_and(|view| view.read(cx).draft_text(cx) == TYPED)
     })?;
     save(cx, window, &out.join("empty-thread-draft.png"))?;
+    first_line_caret_screen(cx, window, "empty-thread-caret-first-line", out)?;
+    window.update(cx, |window, window_cx, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| {
+                view.set_draft(TYPED, window_cx, cx);
+                view.focus_composer(window_cx, cx);
+            });
+        }
+    })?;
+    wait(cx, window, |window, cx| {
+        window
+            .thread_view()
+            .is_some_and(|view| view.read(cx).draft_text(cx) == TYPED)
+    })?;
     cx.simulate_keystrokes(window.into(), "cmd-a");
     wait(cx, window, |window, cx| {
         window
@@ -1320,6 +1336,47 @@ fn empty_draft_screens(
         }
     })?;
     empty_breakdown_screen(cx, window, out)
+}
+
+/// The open thread, then with a draft of one line.
+fn thread_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    out: &Path,
+) -> Result<()> {
+    save(cx, window, &out.join("thread.png"))?;
+    first_line_caret_screen(cx, window, "thread-caret-first-line", out)
+}
+
+/// A draft of one line, whose caret sits on the row of the avatar (#237): the caret shows right
+/// after the text. The draft is emptied again for the screens that follow.
+fn first_line_caret_screen(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    name: &str,
+    out: &Path,
+) -> Result<()> {
+    const ONE_LINE: &str = "Aqui";
+    window.update(cx, |window, window_cx, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| {
+                view.set_draft(ONE_LINE, window_cx, cx);
+                view.focus_composer(window_cx, cx);
+            });
+        }
+    })?;
+    wait(cx, window, |window, cx| {
+        window
+            .thread_view()
+            .is_some_and(|view| view.read(cx).draft_text(cx) == ONE_LINE)
+    })?;
+    save(cx, window, &out.join(format!("{name}.png")))?;
+    window.update(cx, |window, window_cx, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| view.set_draft("", window_cx, cx));
+        }
+    })?;
+    Ok(())
 }
 
 /// The context breakdown of the empty thread, whose tool definitions are estimated before its

@@ -52,6 +52,12 @@ pub const REGISTRY_URL: &str =
 /// O prefixo das releases do `claude-agent-acp` no GitHub, de onde o binário precisa vir.
 pub const RELEASES_URL: &str =
     "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/";
+fn http_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .read_timeout(Duration::from_secs(30))
+}
+
 /// De quanto em quanto tempo [`Installer::update`] pergunta ao registry.
 pub const CHECK_EVERY: Duration = Duration::from_hours(1);
 
@@ -95,7 +101,7 @@ pub struct Installer {
     root: PathBuf,
     policy: Policy,
     registry_url: String,
-    releases_url: Option<String>,
+    releases_url: Vec<String>,
     platform: Option<String>,
     node: Option<PathBuf>,
     environment: Vec<(OsString, OsString)>,
@@ -116,16 +122,16 @@ impl Installer {
             root: root.into(),
             policy,
             registry_url: REGISTRY_URL.to_owned(),
-            releases_url: policy.releases.map(str::to_owned),
+            releases_url: policy
+                .releases
+                .iter()
+                .map(|&prefix| prefix.to_owned())
+                .collect(),
             platform: platform().map(str::to_owned),
             node: None,
             environment: Vec::new(),
             check_every: CHECK_EVERY,
-            http: reqwest::Client::builder()
-                .connect_timeout(Duration::from_secs(10))
-                .read_timeout(Duration::from_secs(30))
-                .build()
-                .map_err(Arc::new),
+            http: http_builder().build().map_err(Arc::new),
         }
     }
 
@@ -136,10 +142,10 @@ impl Installer {
         self
     }
 
-    /// Outro prefixo das releases de onde o binário pode vir.
+    /// Outro prefixo das releases de onde o binário pode vir, no lugar dos da política.
     #[must_use]
     pub fn releases_url(mut self, prefix: impl Into<String>) -> Self {
-        self.releases_url = Some(prefix.into());
+        self.releases_url = vec![prefix.into()];
         self
     }
 
@@ -325,7 +331,7 @@ impl Installer {
             &registry,
             &self.policy,
             self.platform.as_deref(),
-            self.releases_url.as_deref(),
+            &self.releases_url,
         )
     }
 
@@ -342,11 +348,11 @@ impl Installer {
         let arguments = release.args.clone();
         let record = match &release.source {
             Source::Binary(binary) => {
-                let program = binary::install(agent, self.http()?, binary, dir.path()).await?;
+                let program = binary::install(agent, binary, dir.path()).await?;
                 Record {
                     agent_id,
                     distribution: Distribution::Binary,
-                    package: binary.archive.clone(),
+                    package: binary.archive.to_string(),
                     version,
                     integrity: Some(format!("sha256-{}", binary.sha256)),
                     program,

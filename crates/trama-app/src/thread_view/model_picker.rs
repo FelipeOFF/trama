@@ -50,6 +50,8 @@ pub const NO_MODELS: &str = "No models available.";
 pub const NO_MATCHING_MODELS: &str = "No matching models";
 pub const NO_FAVORITES: &str = "No favorite models available. Star a model to add it here.";
 pub const MODELS_LOADING: &str = "Models are still loading. Try again in a moment.";
+/// A source whose models are on their way (#237), as the reference's `render_catalog_status`.
+pub const LOADING_MODELS: &str = "Loading models…";
 /// The reference's failure of a source's models, with the reason after it, and its button.
 pub const FAILED_TO_LOAD_MODELS: &str = "Failed to load models:";
 pub const RETRY: &str = "Retry";
@@ -95,6 +97,8 @@ enum ModelRow {
         source: String,
         reason: String,
     },
+    /// A source whose models are still on their way (#237).
+    Loading(String),
     Model {
         spec: ModelSpec,
         name: String,
@@ -223,7 +227,7 @@ impl ModelPicker {
             subscriptions.push(cx.observe(&store, |this: &mut Self, store, cx| {
                 let store = store.read(cx);
                 let default = store.default_model();
-                if store.catalog_loads() != this.loads
+                if store.catalog_revision() != this.loads
                     || store.uses_default_model() != this.on_default
                     || default != this.default.as_ref().map(|(spec, _)| spec)
                 {
@@ -291,7 +295,7 @@ impl ModelPicker {
                 store.next_model().cloned(),
                 store.uses_default_model(),
                 default,
-                store.catalog_loads(),
+                store.catalog_revision(),
                 store.catalog().is_some(),
             )
         };
@@ -711,6 +715,7 @@ impl ModelPicker {
                     .into_any_element()
             }
             ModelRow::Failure { source, reason } => self.render_failure(source, reason, cx),
+            ModelRow::Loading(source) => render_loading(format!("model-source-loading-{source}")),
             ModelRow::Model {
                 spec,
                 name,
@@ -770,17 +775,7 @@ impl ModelPicker {
             .upgrade()
             .is_some_and(|store| store.read(cx).retrying_source() == Some(source))
         {
-            let selector = format!("model-source-retrying-{source}");
-            return div()
-                .debug_selector(move || selector)
-                .px_2()
-                .py_1()
-                .child(
-                    Label::new("Loading models…")
-                        .size(LabelSize::Small)
-                        .color(Color::Muted),
-                )
-                .into_any_element();
+            return render_loading(format!("model-source-retrying-{source}"));
         }
         let selector = format!("model-source-failure-{source}");
         let retry_selector = format!("model-source-retry-{source}");
@@ -969,6 +964,20 @@ fn default_source<'a>(catalog: &'a ModelCatalog, default: &ModelSpec) -> Option<
         .map(|source| source.id.as_str())
 }
 
+/// "Loading models…" of a source whose models are on their way, or that "Retry" reads again.
+fn render_loading(selector: String) -> AnyElement {
+    div()
+        .debug_selector(move || selector)
+        .px_2()
+        .py_1()
+        .child(
+            Label::new(LOADING_MODELS)
+                .size(LabelSize::Small)
+                .color(Color::Muted),
+        )
+        .into_any_element()
+}
+
 /// The rows of a source's models that match the query, under "Models", or, with `titled`, under
 /// the source's name; its failure, if any, comes first. "Default" heads the models when the source
 /// is the default's (`default`), and the agent's own `default` choice heads an agent's.
@@ -987,7 +996,7 @@ fn source_rows(
         default.filter(|(_, name)| search_rank(query, &format!("{DEFAULT} ({name})")).is_some());
     if matches.is_empty()
         && default.is_none()
-        && (!query.is_empty() || (titled && source.failure.is_none()))
+        && (!query.is_empty() || (titled && source.failure.is_none() && !source.loading))
     {
         return Vec::new();
     }
@@ -1000,6 +1009,9 @@ fn source_rows(
     } else {
         ModelRow::Header("model-section-models".to_owned(), MODELS.to_owned())
     }];
+    if source.loading {
+        rows.push(ModelRow::Loading(source.id.clone()));
+    }
     if let Some(failure) = &source.failure {
         rows.push(ModelRow::Failure {
             source: source.id.clone(),

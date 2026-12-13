@@ -329,6 +329,8 @@ struct PendingEdit {
 struct Catalog {
     read: Option<ModelCatalog>,
     loads: u64,
+    /// Each catalog that arrived, the partial ones of a read too (#237).
+    revision: u64,
     loading: Option<Task<()>>,
     retry: Option<String>,
     dirty: bool,
@@ -847,9 +849,15 @@ impl ThreadStore {
         self.catalog.read.as_ref()
     }
 
-    /// How many times the catalog was read, for the open selector to show the new one.
+    /// How many times the catalog was read to the end.
     pub const fn catalog_loads(&self) -> u64 {
         self.catalog.loads
+    }
+
+    /// Changes with each catalog that arrives, the partial ones of a read too, for the open
+    /// selector to show the sources that already listed their models (#237).
+    pub const fn catalog_revision(&self) -> u64 {
+        self.catalog.revision
     }
 
     /// The selector opens: it reads the catalog again, and the open selector lists the new one
@@ -905,29 +913,37 @@ impl ThreadStore {
         let runtime = self.host.runtime().clone();
         let thread = self.thread;
         let retry = self.catalog.retry.clone();
-        let retried = retry.is_some();
+        let retrying = retry.is_some();
+        let (updates, mut arrived) = tokio::sync::mpsc::unbounded_channel();
         let read = self.host.spawn(async move {
-            match retry {
-                Some(source) => runtime.retry_model_catalog(thread, &source).await,
-                None => runtime.model_catalog(thread).await,
-            }
+            runtime
+                .watch_model_catalog(thread, retry.as_deref(), updates)
+                .await
         });
         self.catalog.loading = Some(cx.spawn(async move |this, cx| {
+            while let Some(partial) = arrived.recv().await {
+                let updated = this.update(cx, |this, cx| {
+                    this.catalog.apply(partial, retrying);
+                    this.catalog.revision += 1;
+                    cx.notify();
+                });
+                if updated.is_err() {
+                    return;
+                }
+            }
             let read = flatten(read.await);
             this.update(cx, |this, cx| {
                 this.catalog.loading = None;
-                if retried {
+                if retrying {
                     this.catalog.retry = None;
                     this.load_default_model(cx);
                 }
-                match read {
-                    Ok(catalog) => this.catalog.read = Some(catalog),
-                    Err(error) => {
-                        tracing::warn!(%thread, %error, "the model catalog could not be read");
-                        this.catalog.read = Some(ModelCatalog::default());
-                    }
+                if let Err(error) = read {
+                    tracing::warn!(%thread, %error, "the model catalog could not be read");
+                    this.catalog.read.get_or_insert_with(ModelCatalog::default);
                 }
                 this.catalog.loads += 1;
+                this.catalog.revision += 1;
                 if std::mem::take(&mut this.catalog.dirty) || this.catalog.retry.is_some() {
                     this.read_catalog(cx);
                 }
@@ -2628,6 +2644,37 @@ impl ThreadStore {
                 }
             }
         })
+    }
+}
+
+/// The catalog that arrived, with each source still loading kept as the last read listed it: a
+/// read again does not empty the selector while a source answers (#237).
+fn keep_listed_sources(last: Option<&ModelCatalog>, mut arrived: ModelCatalog) -> ModelCatalog {
+    if let Some(last) = last {
+        for source in arrived.sources.iter_mut().filter(|source| source.loading) {
+            if let Some(listed) = last
+                .sources
+                .iter()
+                .find(|listed| listed.id == source.id && !listed.loading)
+            {
+                source.clone_from(listed);
+            }
+        }
+    }
+    arrived
+}
+
+impl Catalog {
+    fn apply(&mut self, arrived: ModelCatalog, retrying: bool) {
+        if retrying && let Some(listed) = &mut self.read {
+            for source in arrived.sources.into_iter().filter(|source| !source.loading) {
+                if let Some(slot) = listed.sources.iter_mut().find(|slot| slot.id == source.id) {
+                    *slot = source;
+                }
+            }
+        } else {
+            self.read = Some(keep_listed_sources(self.read.as_ref(), arrived));
+        }
     }
 }
 

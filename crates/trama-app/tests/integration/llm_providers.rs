@@ -195,9 +195,6 @@ fn a_key_put_changed_and_reset_changes_the_selector_at_once(cx: &mut gpui::TestA
     until(&mut settings, |cx| {
         shows(cx, "provider-key-reset-openrouter".to_owned())
     });
-    until(cx, |cx| {
-        sources(&view, cx).contains(&"openrouter".to_owned())
-    });
     let key_of = |env: &Env| {
         env.server
             .fixed_requests()
@@ -206,7 +203,10 @@ fn a_key_put_changed_and_reset_changes_the_selector_at_once(cx: &mut gpui::TestA
             .filter_map(|request| request.header("authorization").map(str::to_owned))
             .next_back()
     };
-    assert_eq!(key_of(&env).as_deref(), Some("Bearer sk-or-first"));
+    until(cx, |cx| {
+        sources(&view, cx).contains(&"openrouter".to_owned())
+            && key_of(&env).as_deref() == Some("Bearer sk-or-first")
+    });
 
     click(&mut settings, "provider-key-reset-openrouter");
     until(&mut settings, |cx| {
@@ -221,8 +221,8 @@ fn a_key_put_changed_and_reset_changes_the_selector_at_once(cx: &mut gpui::TestA
     click(&mut settings, "provider-key-save-openrouter");
     until(cx, |cx| {
         sources(&view, cx).contains(&"openrouter".to_owned())
+            && key_of(&env).as_deref() == Some("Bearer sk-or-second")
     });
-    assert_eq!(key_of(&env).as_deref(), Some("Bearer sk-or-second"));
 
     let file = fs::read_to_string(env.settings_file()).unwrap();
     assert!(!file.contains("sk-or"), "{file}");
@@ -528,14 +528,15 @@ fn a_custom_provider_from_a_preset_is_created_edited_and_removed(cx: &mut gpui::
         written["providers"]["litellm"],
         json!({ "preset": "litellm", "base_url": url })
     );
-    let listed_with = env
-        .server
-        .fixed_requests()
-        .iter()
-        .filter(|request| request.path.starts_with("/custom/models"))
-        .filter_map(|request| request.header("authorization").map(str::to_owned))
-        .next_back();
-    assert_eq!(listed_with.as_deref(), Some("Bearer sk-custom-key"));
+    until(cx, |_| {
+        env.server
+            .fixed_requests()
+            .iter()
+            .rev()
+            .filter(|request| request.path.starts_with("/custom/models"))
+            .find_map(|request| request.header("authorization"))
+            == Some("Bearer sk-custom-key")
+    });
 
     let mut written = written;
     written["providers"]["litellm"]["prompt_cache"] = json!({"ttl": "5m"});
@@ -1088,5 +1089,54 @@ fn the_fast_model_of_a_provider_is_kept_in_its_roles(cx: &mut gpui::TestAppConte
         written(&env)["model_preferences"]["provider_roles"]["anthropic"]
             .get("fast")
             .is_none()
+    );
+}
+
+#[gpui::test]
+fn an_agent_that_cannot_start_tells_why_once_even_after_a_sign_in(cx: &mut gpui::TestAppContext) {
+    use trama_app::llm_providers::agents::status;
+    use trama_runtime::LoginState;
+
+    let agent = crate::common::agent::FakeAgent::launches(vec![
+        vec![json!({"exit": 1})],
+        vec![json!({"exit": 1})],
+        vec![json!({"exit": 1})],
+        vec![json!({"exit": 1})],
+    ]);
+    let env = Env::with_agent(&agent);
+    let (_window, cx) = env.open(cx);
+    let (handle, mut settings) = open_settings(cx);
+    let page = page(handle, &settings);
+    let claude = |cx: &VisualTestContext| {
+        page.read_with(cx, |page, _| {
+            page.agent_states()
+                .iter()
+                .find(|state| state.id == "claude-agent")
+                .cloned()
+                .unwrap()
+        })
+    };
+    click(&mut settings, "agent-refresh-claude-agent");
+    until(&mut settings, |cx| {
+        matches!(claude(cx).login, LoginState::Failed { .. })
+    });
+
+    click(&mut settings, "agent-sign-in-claude-agent");
+    until(&mut settings, |cx| {
+        page.read_with(cx, |page, _| page.agent_error().is_some())
+    });
+
+    let shown = status(&claude(&settings));
+    assert!(
+        shown.starts_with("Claude Agent couldn't start: "),
+        "{shown}"
+    );
+    assert!(
+        !shown.contains("couldn't start: Claude Agent couldn't start"),
+        "{shown}"
+    );
+    assert!(
+        !shows(&mut settings, "agent-error-claude-agent".to_owned()),
+        "the same failure is not shown twice"
     );
 }

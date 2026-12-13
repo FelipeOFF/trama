@@ -1,11 +1,11 @@
-//! The blocks the transcript's editor draws in place of lines or above them: the avatar, the
+//! The blocks the transcript's editor draws in place of lines or above them: the
 //! transcript's cards, the rendered markdown, the drawings, the comments and the terminals.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::{any::TypeId, ops::Range, sync::Arc};
 
 use editor::{
-    Editor, MultiBufferOffset,
+    Editor, MultiBufferOffset, MultiBufferSnapshot,
     display_map::{
         BlockContext, BlockPlacement, BlockProperties, BlockStyle, Crease, CustomBlockId,
     },
@@ -22,9 +22,9 @@ use crate::transcript::{Block, Document};
 
 use super::block_render::{
     avatar_circle, bold, bullet_placeholder, code, hidden_placeholder, italic, link, muted_style,
-    render_attachment, render_avatar, render_code, render_heading, render_table,
-    render_transcript_block,
+    render_attachment, render_code, render_heading, render_table, render_transcript_block,
 };
+use super::gutter_avatars::{AvatarKind, GutterAvatar, render_avatar_in_block};
 use super::{
     AVATAR_GAP, AVATAR_SIZE, CODE, CommentCard, EMPHASIS, FOLDED_TERMINAL_BLOCK_ROWS, HEADING_ROWS,
     IMAGE_ROWS, LINK, MUTED, MarkdownFold, PendingStack, RAW_HEADING, STRONG, ShownDrawing,
@@ -59,7 +59,7 @@ impl MarkdownPass {
 
 pub(super) enum BlockKind {
     /// The person's avatar beside the draft.
-    Avatar,
+    Avatar(WeakEntity<ThreadView>),
     /// The blank row between the messages and the draft.
     Gap,
     Heading(SharedString, u8),
@@ -99,13 +99,46 @@ pub(super) enum BlockKind {
 }
 
 impl BlockKind {
-    /// The avatar comes after the other blocks above its line, so it draws on that line.
-    const fn priority(&self) -> usize {
+    fn replaces_row(&self, range: &Range<usize>) -> bool {
+        !range.is_empty() && !matches!(self, Self::Comment(..) | Self::PendingComments(_))
+    }
+
+    const fn avatar(&self) -> Option<AvatarKind> {
         match self {
-            Self::Avatar | Self::Transcript(Block::Avatar, ..) => 1,
-            _ => 0,
+            Self::Avatar(_) => Some(AvatarKind::Composer),
+            Self::Transcript(Block::Avatar, ..) => Some(AvatarKind::Person),
+            Self::Transcript(Block::AgentAvatar, ..) => Some(AvatarKind::Agent),
+            _ => None,
         }
     }
+}
+
+/// Extract avatars on text rows. An avatar beside a replacement stays in the block stack.
+pub(super) fn take_gutter_avatars(
+    blocks: &mut Vec<(Range<usize>, BlockKind)>,
+    snapshot: &MultiBufferSnapshot,
+) -> Arc<[GutterAvatar]> {
+    let replacements: HashSet<_> = blocks
+        .iter()
+        .filter(|(range, kind)| kind.replaces_row(range))
+        .map(|(range, _)| range.start)
+        .collect();
+    let mut avatars = Vec::new();
+    blocks.retain(|(range, block)| {
+        let Some(kind) = block
+            .avatar()
+            .filter(|_| !replacements.contains(&range.start))
+        else {
+            return true;
+        };
+        avatars.push(GutterAvatar {
+            anchor: snapshot.anchor_after(MultiBufferOffset(range.start)),
+            kind,
+        });
+        false
+    });
+    avatars.sort_unstable_by(|a, b| a.anchor.cmp(&b.anchor, snapshot));
+    avatars.into()
 }
 
 /// Where a comment's card goes. The editor drops a block on a line whose start is folded, as the
@@ -238,8 +271,9 @@ pub(super) fn layout_blocks(
             above.entry(range.start).or_default().push((block, None));
             continue;
         }
+        let replaces_row = kind.replaces_row(&range);
         let block = block_properties(anchors(&range), kind);
-        if range.is_empty() {
+        if !replaces_row {
             above
                 .entry(range.start)
                 .or_default()
@@ -347,12 +381,13 @@ pub(super) fn block_properties(
     kind: BlockKind,
 ) -> BlockProperties<editor::Anchor> {
     let replace = BlockPlacement::Replace(range.start..=range.end);
-    let priority = kind.priority();
     let (placement, height, render): (_, _, editor::display_map::RenderBlock) = match kind {
-        BlockKind::Avatar => (
+        BlockKind::Avatar(view) => (
             BlockPlacement::Above(range.start),
             Block::Avatar.rows(),
-            Arc::new(|cx: &mut BlockContext| render_avatar("composer-avatar", cx)),
+            Arc::new(move |cx: &mut BlockContext| {
+                render_avatar_in_block(AvatarKind::Composer, &view, cx)
+            }),
         ),
         BlockKind::Gap => (
             BlockPlacement::Above(range.start),
@@ -444,7 +479,7 @@ pub(super) fn block_properties(
         height: (height > 0).then_some(height),
         style: BlockStyle::Fixed,
         render,
-        priority,
+        priority: 0,
     }
 }
 
@@ -495,7 +530,7 @@ impl ThreadView {
         // takes the person's avatar beside its header, and the draft follows them.
         let terminals = self.terminals().read(cx).inline(cx);
         if terminals.is_empty() && avatar {
-            blocks.push((draft.clone(), BlockKind::Avatar));
+            blocks.push((draft.clone(), BlockKind::Avatar(cx.weak_entity())));
         }
         blocks.extend(terminals.into_iter().enumerate().map(|(index, terminal)| {
             let folded = terminal.read(cx).folded();

@@ -641,6 +641,7 @@ impl ThreadView {
             .child(
                 div()
                     .debug_selector(|| "transcript-editor".to_owned())
+                    .relative()
                     .size_full()
                     .max_w(px(760.))
                     .capture_any_mouse_down(cx.listener(
@@ -656,7 +657,10 @@ impl ThreadView {
                         cx.listener(|this, _, _, _| this.link_press = None),
                     )
                     .capture_any_mouse_up(cx.listener(Self::finish_link_click))
-                    .child(self.editor.clone()),
+                    .child(self.editor.clone())
+                    .when(!self.gutter_avatars.is_empty(), |this| {
+                        this.child(self.render_gutter_avatars(cx))
+                    }),
             )
             .when_some(self.render_picker(cx), |this, picker| {
                 this.child(

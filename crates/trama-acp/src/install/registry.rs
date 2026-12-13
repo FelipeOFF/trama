@@ -31,7 +31,7 @@ pub async fn fetch(http: &reqwest::Client, url: &str, cache: &Path) -> Result<Va
     let reason = match request.send().await {
         Ok(response) if response.status() == StatusCode::NOT_MODIFIED => match cached.take() {
             Some(cached) => return Ok(cached.registry),
-            None => "HTTP 304 sem cópia guardada".to_owned(),
+            None => "HTTP 304 without a cached copy".to_owned(),
         },
         Ok(response) if response.status().is_success() => {
             let etag = response
@@ -103,7 +103,8 @@ pub enum Source {
 /// Um binário já validado contra a política do registry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BinaryRelease {
-    pub(crate) archive: String,
+    pub(crate) archive: reqwest::Url,
+    pub(crate) release_prefix: String,
     pub(crate) cmd: String,
     pub(crate) sha256: String,
     pub(crate) format: ArchiveFormat,
@@ -113,6 +114,8 @@ pub struct BinaryRelease {
 pub enum ArchiveFormat {
     Zip,
     TarGz,
+    /// The program itself, as Antigravity's `.exe` on Windows (#237), kept at the `cmd` path.
+    Executable,
 }
 
 #[derive(Debug, Deserialize)]
@@ -147,14 +150,14 @@ struct Npx {
 }
 
 /// A versão do agente da política no registry, conferida por ela: versão mínima, nome exato do
-/// pacote npm e, para o binário, as releases do agente em `releases`, `.tar.gz` ou `.zip`,
-/// SHA-256 em hex e comando relativo. O binário da plataforma vem antes do npm; uma distribuição
+/// pacote npm e, para o binário, as releases do agente num dos prefixos de `releases`, `.tar.gz`,
+/// `.zip` ou `.exe` solto, SHA-256 em hex e comando relativo. O binário da plataforma vem antes do npm; uma distribuição
 /// que a política não aceita, como o npm de um agente que só vem em binário, fica de fora.
 pub fn release(
     registry: &Value,
     policy: &Policy,
     platform: Option<&str>,
-    releases: Option<&str>,
+    releases: &[String],
 ) -> Result<Release, InstallError> {
     let (id, agent) = (policy.id, policy.name);
     let entry = registry["agents"]
@@ -169,7 +172,7 @@ pub fn release(
     let version =
         semver::Version::parse(&entry.version).map_err(|error| InstallError::MalformedEntry {
             id,
-            reason: format!("a versão `{}` não é semver: {error}", entry.version),
+            reason: format!("the version `{}` is not semver: {error}", entry.version),
         })?;
     if version < policy.minimum_version() {
         return Err(InstallError::BelowMinimum {
@@ -189,7 +192,9 @@ pub fn release(
             });
         }
     }
-    let binary = releases.zip(platform.and_then(|key| entry.distribution.binary.get(key)));
+    let binary = Some(releases)
+        .filter(|releases| !releases.is_empty())
+        .zip(platform.and_then(|key| entry.distribution.binary.get(key)));
     let (source, args) = match (binary, npm) {
         (Some((releases, binary)), _) => {
             (check_binary(agent, binary, releases)?, binary.args.clone())
@@ -218,28 +223,25 @@ pub fn release(
 fn check_binary(
     agent: &'static str,
     binary: &Binary,
-    releases: &str,
+    releases: &[String],
 ) -> Result<Source, InstallError> {
-    if !binary.archive.starts_with(releases) {
-        return Err(InstallError::ForeignArchive {
-            agent,
-            url: binary.archive.clone(),
-            releases: releases.to_owned(),
-        });
-    }
-    let format = if binary.archive.ends_with(".tar.gz") {
-        ArchiveFormat::TarGz
-    } else if Path::new(&binary.archive)
-        .extension()
-        .is_some_and(|extension| extension == "zip")
-    {
-        ArchiveFormat::Zip
-    } else {
-        return Err(InstallError::UnsupportedArchive {
-            agent,
-            url: binary.archive.clone(),
-        });
+    let foreign = || InstallError::ForeignArchive {
+        agent,
+        url: binary.archive.clone(),
+        releases: releases.join(" or "),
     };
+    let archive = reqwest::Url::parse(&binary.archive).map_err(|_| foreign())?;
+    let release_prefix = releases
+        .iter()
+        .find(|prefix| in_release_prefix(&archive, prefix))
+        .ok_or_else(foreign)?
+        .clone();
+    let format = ArchiveFormat::from_path(archive.path()).ok_or_else(|| {
+        InstallError::UnsupportedArchive {
+            agent,
+            url: binary.archive.clone(),
+        }
+    })?;
     let is_hex = |c: char| c.is_ascii_digit() || ('a'..='f').contains(&c);
     if binary.sha256.len() != 64 || !binary.sha256.chars().all(is_hex) {
         return Err(InstallError::InvalidHash {
@@ -258,11 +260,34 @@ fn check_binary(
         });
     }
     Ok(Source::Binary(BinaryRelease {
-        archive: binary.archive.clone(),
+        archive,
+        release_prefix,
         cmd: binary.cmd.clone(),
         sha256: binary.sha256.clone(),
         format,
     }))
+}
+
+/// Checks the normalized URL and rejects separators that a server could decode differently.
+pub(super) fn in_release_prefix(url: &reqwest::Url, prefix: &str) -> bool {
+    let path = url.path().to_ascii_lowercase();
+    url.as_str().starts_with(prefix)
+        && ["%2f", "%5c", "%25"]
+            .iter()
+            .all(|part| !path.contains(part))
+}
+
+impl ArchiveFormat {
+    fn from_path(path: &str) -> Option<Self> {
+        if path.ends_with(".tar.gz") {
+            return Some(Self::TarGz);
+        }
+        match Path::new(path).extension()?.to_str()? {
+            "zip" => Some(Self::Zip),
+            "exe" => Some(Self::Executable),
+            _ => None,
+        }
+    }
 }
 
 /// O nome e a versão de `nome@versão`; o `@` do escopo não separa nada.

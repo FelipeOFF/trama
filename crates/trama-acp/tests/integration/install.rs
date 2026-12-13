@@ -375,7 +375,7 @@ async fn an_archive_with_another_sha256_is_refused_and_nothing_is_installed() {
     assert_eq!(
         refused.to_string(),
         format!(
-            "o SHA-256 do Claude Agent baixado não confere. Esperado: {expected}, recebido: {got}"
+            "the SHA-256 of the downloaded Claude Agent doesn't match. Expected: {expected}, got: {got}"
         )
     );
     assert_eq!(installations(root.path()), Vec::<String>::new());
@@ -400,26 +400,26 @@ async fn a_registry_entry_outside_the_policy_is_refused_with_the_reason_before_a
         |_| {
             (
                 json!({"version": "1.0.0", "agents": [{"id": "other-acp", "version": "1.0.0"}]}),
-                "o registry do ACP não lista o agente `claude-acp`".to_owned(),
+                "the ACP registry doesn't list the agent `claude-acp`".to_owned(),
             )
         },
         |_| {
             (
                 registry("0.99.9", json!({"npx": npx("0.99.9")})),
-                "o registry lista o Claude Agent 0.99.9, mas o Trama precisa do 0.100.0 ou mais"
+                "the registry lists Claude Agent 0.99.9, but Trama needs 0.100.0 or newer"
                     .to_owned(),
             )
         },
         |_| {
             (
             registry("0.107.0", json!({"npx": {"package": "@someone/claude-agent-acp@0.107.0"}})),
-            "o Claude Agent precisa usar o pacote npm `@agentclientprotocol/claude-agent-acp`, e não `@someone/claude-agent-acp`".to_owned(),
+            "Claude Agent must come from the npm package `@agentclientprotocol/claude-agent-acp`, not `@someone/claude-agent-acp`".to_owned(),
         )
         },
         |server| {
             (
             registry("0.107.0", json!({"binary": binary("linux-x86_64", &zip_url(server), "a", &hash())})),
-            "o Claude Agent 0.107.0 não tem binário para esta plataforma (darwin-aarch64) nem distribuição npm".to_owned(),
+            "Claude Agent 0.107.0 has no binary for this platform (darwin-aarch64) and no npm distribution".to_owned(),
         )
         },
         |server| {
@@ -429,33 +429,33 @@ async fn a_registry_entry_outside_the_policy_is_refused_with_the_reason_before_a
                     json!({"binary": binary(PLATFORM, "https://example.com/releases/agent.zip", "a", &hash())}),
                 ),
                 format!(
-                    "o binário do Claude Agent precisa vir das releases em {}, e não de https://example.com/releases/agent.zip",
+                    "the Claude Agent binary must come from {}, not from https://example.com/releases/agent.zip",
                     server.url(RELEASES)
                 ),
             )
         },
         |server| {
-            let url = server.url(&release("0.107.0", "agent.exe"));
+            let url = server.url(&release("0.107.0", "agent.msi"));
             (
                 registry(
                     "0.107.0",
                     json!({"binary": binary(PLATFORM, &url, "a", &hash())}),
                 ),
                 format!(
-                    "o binário do Claude Agent precisa vir num .tar.gz ou .zip, e não em {url}"
+                    "the Claude Agent binary must come as a .tar.gz, a .zip or an .exe, not as {url}"
                 ),
             )
         },
         |server| {
             (
             registry("0.107.0", json!({"binary": binary(PLATFORM, &zip_url(server), "/usr/bin/claude-agent-acp", &hash())})),
-            "o comando do Claude Agent precisa ser um caminho relativo dentro do arquivo, e não `/usr/bin/claude-agent-acp`".to_owned(),
+            "the Claude Agent command must be a relative path inside the archive, not `/usr/bin/claude-agent-acp`".to_owned(),
         )
         },
         |server| {
             (
             registry("0.107.0", json!({"binary": binary(PLATFORM, &zip_url(server), "../claude-agent-acp", &hash())})),
-            "o comando do Claude Agent precisa ser um caminho relativo dentro do arquivo, e não `../claude-agent-acp`".to_owned(),
+            "the Claude Agent command must be a relative path inside the archive, not `../claude-agent-acp`".to_owned(),
         )
         },
         |server| {
@@ -464,7 +464,7 @@ async fn a_registry_entry_outside_the_policy_is_refused_with_the_reason_before_a
                     "0.107.0",
                     json!({"binary": binary(PLATFORM, &zip_url(server), "a", "ABC123")}),
                 ),
-                "o SHA-256 que o registry dá para o Claude Agent não é válido: `ABC123`".to_owned(),
+                "the SHA-256 the registry gives for Claude Agent is not valid: `ABC123`".to_owned(),
             )
         },
     ];
@@ -606,7 +606,7 @@ async fn a_node_older_than_22_is_refused_before_npm_runs() {
     assert_eq!(
         refused.to_string(),
         format!(
-            "o Node.js em `{}` é antigo demais: ele é o v20.11.1, e o Claude Agent precisa do 22 ou mais",
+            "the Node.js at `{}` is too old: it is v20.11.1, and Claude Agent needs 22 or newer",
             node.display()
         )
     );
@@ -642,12 +642,12 @@ async fn a_node_that_does_not_run_or_is_missing_is_refused_with_the_reason() {
     .to_string();
 
     assert!(
-        not_running.starts_with("não deu para rodar o Node.js em `/trama-test/missing/node`: "),
+        not_running.starts_with("couldn't run the Node.js at `/trama-test/missing/node`: "),
         "{not_running}"
     );
     assert_eq!(
         missing,
-        "não há Node.js no PATH do login shell, e o Claude Agent pelo npm precisa do Node.js 22 ou mais"
+        "there is no Node.js on the login shell PATH, and Claude Agent from npm needs Node.js 22 or newer"
     );
 }
 
@@ -869,7 +869,7 @@ async fn npm_failure_keeps_the_exit_status_without_exposing_its_output() {
 
     assert_eq!(
         error.to_string(),
-        "o npm não instalou o Claude Agent (exit status: 17)"
+        "npm didn't install Claude Agent (exit status: 17)"
     );
     assert_eq!(installations(root.path()), Vec::<String>::new());
     assert!(!root.path().join("claude-acp/cached-installation").exists());
@@ -1003,7 +1003,7 @@ async fn another_agent_is_refused_by_its_own_policy_with_its_name() {
 
     assert_eq!(
         refused.to_string(),
-        "o Codex precisa usar o pacote npm `@agentclientprotocol/codex-acp`, e não `@someone/codex-acp`"
+        "Codex must come from the npm package `@agentclientprotocol/codex-acp`, not `@someone/codex-acp`"
     );
     let missing = within(
         Installer::for_agent(root.path(), allowlist::KIMI_CODE)
@@ -1014,6 +1014,8 @@ async fn another_agent_is_refused_by_its_own_policy_with_its_name() {
     .unwrap_err();
     assert_eq!(
         missing.to_string(),
-        "o registry do ACP não lista o agente `kimi-code`"
+        "the ACP registry doesn't list the agent `kimi-code`"
     );
 }
+
+mod antigravity;

@@ -37,6 +37,7 @@ tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "
 tokio-tungstenite.workspace = true
 trama-db.workspace = true
 trama-llm.workspace = true
+trama-runtime = { workspace = true, features = ["test-support"] }
 url.workspace = true
 
 [lints]

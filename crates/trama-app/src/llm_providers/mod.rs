@@ -163,6 +163,13 @@ impl LlmProvidersPage {
         &self.agents
     }
 
+    /// The last error of an action on an agent of Agent Connections, with the agent's id.
+    pub fn agent_error(&self) -> Option<(&str, &str)> {
+        self.agent_error
+            .as_ref()
+            .map(|(id, error)| (id.as_str(), error.as_ref()))
+    }
+
     /// Reads the keys and the providers' models again.
     fn reload(&mut self, cx: &Context<Self>) {
         self.reload_keys(cx);

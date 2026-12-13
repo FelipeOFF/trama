@@ -31,9 +31,6 @@ pub fn opens_in_tab(modifiers: &gpui::Modifiers, cx: &App) -> bool {
     !modifiers.secondary(cx)
 }
 
-const AGENT_AVATAR_SIZE: Pixels = px(20.);
-const AGENT_AVATAR_GAP: Pixels = px(12.);
-
 /// The robot of a subagent, the queued one while it waits to start.
 pub fn subagent_icon(queued: bool) -> Icon {
     Icon::from_path(if queued {
@@ -301,26 +298,5 @@ pub(super) fn render_subagent_card(
         )
         .children(stop)
         .on_click(open)
-        .into_any_element()
-}
-
-/// The icon of the agent that started the subagent, in the gutter beside the first line of what
-/// it sent, where the person's avatar sits beside hers.
-pub(super) fn render_agent_avatar(icon: IconName, cx: &mut BlockContext) -> AnyElement {
-    let left = (cx.margins.gutter.full_width() - AGENT_AVATAR_SIZE - AGENT_AVATAR_GAP).max(px(0.));
-    div()
-        .relative()
-        .child(
-            div()
-                .debug_selector(|| "agent-avatar".to_owned())
-                .absolute()
-                .left(left)
-                .top((cx.line_height - AGENT_AVATAR_SIZE) / 2.)
-                .size(AGENT_AVATAR_SIZE)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(Icon::new(icon).size(IconSize::Small).color(Color::Muted)),
-        )
         .into_any_element()
 }

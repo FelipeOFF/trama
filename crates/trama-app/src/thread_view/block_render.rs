@@ -11,23 +11,11 @@ use crate::request_form::RequestForm;
 use crate::style::{self, color};
 use crate::transcript::{Action, ActionKind, Block, OUTPUT_LINES};
 
+use super::gutter_avatars::{AvatarKind, render_avatar_in_block};
 use super::{
-    AVATAR_GAP, AVATAR_SIZE, CODE_FONT, CODE_FONT_SIZE, MarkdownFold, PROSE_FONT, REQUEST_WIDTH,
-    ThreadView, render_comments,
+    AVATAR_SIZE, CODE_FONT, CODE_FONT_SIZE, MarkdownFold, PROSE_FONT, REQUEST_WIDTH, ThreadView,
+    render_comments,
 };
-
-/// The person's avatar, in the gutter left of the line below it and centered on that line.
-pub(super) fn render_avatar(selector: &'static str, cx: &mut BlockContext) -> AnyElement {
-    let left = (cx.margins.gutter.full_width() - AVATAR_SIZE - AVATAR_GAP).max(px(0.));
-    div()
-        .relative()
-        .child(
-            avatar_circle(selector)
-                .left(left)
-                .top((cx.line_height - AVATAR_SIZE) / 2.),
-        )
-        .into_any_element()
-}
 
 /// The person's avatar, placed absolutely by its caller.
 pub(super) fn avatar_circle(selector: &'static str) -> Div {
@@ -232,7 +220,7 @@ pub(super) fn render_transcript_block(
     cx: &mut BlockContext,
 ) -> AnyElement {
     match block {
-        Block::Avatar => render_avatar("user-avatar", cx),
+        Block::Avatar => render_avatar_in_block(AvatarKind::Person, view, cx),
         Block::Fold {
             key, label, open, ..
         } => render_fold(key, label, *open, view, cx),
@@ -245,16 +233,7 @@ pub(super) fn render_transcript_block(
         Block::Queue(messages) => render_queue(messages, cx),
         Block::Request(card) => render_request(card, view, form, cx),
         Block::Land(report) => render_land_result(report, cx),
-        Block::AgentAvatar => {
-            let provider = view.upgrade().and_then(|view| {
-                let store = view.read(cx.app).store().read(cx.app);
-                store.next_model().map(|model| model.provider.clone())
-            });
-            super::subagents::render_agent_avatar(
-                super::composer_bar::provider_icon(provider.as_deref()),
-                cx,
-            )
-        }
+        Block::AgentAvatar => render_avatar_in_block(AvatarKind::Agent, view, cx),
         Block::Subagent(card) => super::subagents::render_subagent_card(card, view, cx),
         Block::Comments {
             key,

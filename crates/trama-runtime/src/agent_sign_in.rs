@@ -87,13 +87,14 @@ impl Runtime {
         })
     }
 
+    /// The failure goes to the agent's state as its reason only, which the state shows after
+    /// "<agent> couldn't start:" (#237).
     fn sign_in_failed(&self, id: &str, error: &RuntimeError) {
-        self.login_changed(
-            id,
-            LoginState::Failed {
-                reason: error.to_string(),
-            },
-        );
+        let reason = match error {
+            RuntimeError::SignInNotStarted { reason, .. } => reason.clone(),
+            other => other.to_string(),
+        };
+        self.login_changed(id, LoginState::Failed { reason });
     }
 
     /// The terminal login the agent announces, from a process started for it, as the startup

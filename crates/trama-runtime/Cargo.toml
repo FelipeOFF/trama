@@ -15,6 +15,10 @@ name = "trama-runtime-env-server"
 path = "tests/support/env_server.rs"
 test = false
 
+[features]
+# Usado pelo binário de teste do CLI para injetar a lista de processos do Delta.
+test-support = []
+
 [dependencies]
 # The images of a thread go to the model in base64 (L40).
 base64.workspace = true

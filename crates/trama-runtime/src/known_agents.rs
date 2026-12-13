@@ -218,6 +218,26 @@ impl AgentStates {
     }
 }
 
+/// Restores the visible state if a catalog retry is cancelled during a shared agent check.
+struct CheckState<'a> {
+    runtime: &'a Runtime,
+    id: &'static str,
+    previous: (AdapterState, LoginState),
+}
+
+impl Drop for CheckState<'_> {
+    fn drop(&mut self) {
+        let (adapter, login) = self.runtime.inner.agent_states.get(self.id);
+        if matches!(adapter, AdapterState::Installing | AdapterState::Updating) {
+            self.runtime
+                .adapter_changed(self.id, self.previous.0.clone());
+        }
+        if login == LoginState::Checking {
+            self.runtime.login_changed(self.id, self.previous.1.clone());
+        }
+    }
+}
+
 impl Runtime {
     /// The latest completed probes of the local servers in the instance's settings.
     pub fn local_server_states(&self) -> Result<[crate::LocalServerState; 2], RuntimeError> {
@@ -373,6 +393,11 @@ impl Runtime {
             // Startup, onboarding and catalog retry share a probe already checking this agent.
             drop(check.lock().await);
             return;
+        };
+        let _state = CheckState {
+            runtime: self,
+            id: agent.id,
+            previous: self.inner.agent_states.get(agent.id),
         };
         self.probe_agent_login(agent, patience).await;
     }
