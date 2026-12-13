@@ -81,9 +81,11 @@ use trama_runtime::{Instance, Options, Prompt, SpawnRequest};
 
 #[path = "screenshots/add_project.rs"]
 mod add_project;
+#[path = "screenshots/history.rs"]
+mod history;
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 141] = [
+const SCREENS: [&str; 145] = [
     "llm-onboarding",
     "llm-onboarding-claude-agent",
     "llm-providers",
@@ -225,6 +227,10 @@ const SCREENS: [&str; 141] = [
     "command-palette",
     "command-palette-filtering",
     "command-palette-ask",
+    "history",
+    "history-project-menu",
+    "history-archived",
+    "history-empty-project",
 ];
 
 /// How long the script waits for the window before giving up.
@@ -316,7 +322,7 @@ fn run() -> Result<()> {
     edit_screen(&mut cx, window, &out)?;
     fork_screens(&mut cx, window, open, &out)?;
 
-    let handle = attention_screens(&mut cx, window, &host, &tokio, &seeded, &out)?;
+    let _attention = attention_screens(&mut cx, window, &host, &tokio, &seeded, &out)?;
     no_project_screens(&mut cx, window, &seeded, &out)?;
     menu_screens(&mut cx, window, &seeded, &out)?;
     grouping_screens(&mut cx, window, &host, &tokio, &seeded, &out)?;
@@ -339,10 +345,10 @@ fn run() -> Result<()> {
     agent_terminal_screens(&mut cx, window, &host, &tokio, &server, &out)?;
     comment_screens(&mut cx, window, &host, &tokio, &server, &seeded, &out)?;
     palette_screens(&mut cx, window, &server, &seeded, dir.path(), &out)?;
+    history::capture(&mut cx, window, &out)?;
     revision_screens(&mut cx, window, &host, &tokio, &server, &seeded, &out)?;
     // Last: the subagent it leaves stopped and its parent's requests aside stay out of the way.
     native_subagent_control_screens(&mut cx, window, &host, &tokio, &server, &seeded, &out)?;
-    drop(handle);
     print_screens(&out);
     Ok(())
 }

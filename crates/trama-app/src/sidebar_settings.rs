@@ -13,10 +13,10 @@ use trama_core::{TagId, WorkspaceId};
 use trama_runtime::{Settings, SettingsScope, edit_settings_file};
 
 use crate::thread_list::{
-    FAVORITE_TAGS_KEY, GROUP_BY_KEY, GroupBy, HIDDEN_PROJECTS_KEY, OWNERS_KEY, Owners,
-    SHOW_TAG_NAMES_KEY, SORT_BY_KEY, SUBTHREADS_KEY, SUBTHREADS_PER_THREAD_KEY, SortBy,
-    SubthreadFilter, TAGS_KEY, THREADS_PER_PROJECT_KEY, ThreadListSettings, limit_value,
-    read_favorite_tags, read_ids, setting_text, setting_value,
+    FAVORITE_TAGS_KEY, GROUP_BY_KEY, GroupBy, HIDDEN_PROJECTS_KEY, HISTORY_ARCHIVED_ONLY_KEY,
+    HISTORY_PROJECT_KEY, OWNERS_KEY, Owners, SHOW_TAG_NAMES_KEY, SORT_BY_KEY, SUBTHREADS_KEY,
+    SUBTHREADS_PER_THREAD_KEY, SortBy, SubthreadFilter, TAGS_KEY, THREADS_PER_PROJECT_KEY,
+    ThreadListSettings, limit_value, read_favorite_tags, read_ids, setting_text, setting_value,
 };
 
 /// The width the sidebar has by default, in pixels, as measured on the reference.
@@ -177,6 +177,23 @@ impl SidebarSettings {
     pub fn set_show_tag_names(&mut self, shown: bool) {
         self.list.show_tag_names = shown;
         self.save_list(SHOW_TAG_NAMES_KEY, Value::from(shown));
+    }
+
+    /// Lists only the project's threads in the History, or all of them with `None`, and keeps the
+    /// choice (#217).
+    pub fn set_history_project(&mut self, project: Option<WorkspaceId>) {
+        self.list.history_project = project;
+        self.save_list(
+            HISTORY_PROJECT_KEY,
+            project.map_or(Value::Null, |project| Value::from(project.to_string())),
+        );
+    }
+
+    /// Lists only the archived threads in the History, or all of them, and keeps the choice
+    /// (#217).
+    pub fn set_history_archived_only(&mut self, archived_only: bool) {
+        self.list.history_archived_only = archived_only;
+        self.save_list(HISTORY_ARCHIVED_ONLY_KEY, Value::from(archived_only));
     }
 
     /// Reads the favorite tags again from the file, so an edit by the agent shows in the next

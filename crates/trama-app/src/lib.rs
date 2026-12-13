@@ -93,6 +93,8 @@ mod app_actions {
         [
             Quit,
             ToggleSidebar,
+            /// Shows or hides the sidebar's thread history view (#217).
+            ToggleThreadHistory,
             /// Creates a new thread without an associated project.
             NewEmptyThread,
             /// Shows or hides the right sidebar.
@@ -464,7 +466,7 @@ pub use app_actions::{
     ArchiveThread, NewThread, OpenProject, RenameThread, SearchAllPaletteItems,
     SearchPaletteCommands, SearchPaletteFiles, SearchPaletteThreads, ShareThread,
     ToggleCommandPalette, ToggleFileFinder, TogglePaletteAskMode, ToggleThreadBookmarked,
-    ToggleThreadPinned, ToggleThreadUnread,
+    ToggleThreadHistory, ToggleThreadPinned, ToggleThreadUnread,
 };
 use app_actions::{
     ComposerNextMatch, ComposerPreviousMatch, ComposerSearch, ComposerSearchBackward,
@@ -584,6 +586,7 @@ pub(crate) fn bind_keys(vim: bool, cx: &mut App) {
     bindings.extend(user_menu_bindings());
     bindings.extend(palette_bindings());
     bindings.extend(thread_bindings());
+    bindings.extend(sidebar_bindings());
     bindings.extend(composer_selector_bindings());
     // Last, so ↩ in these fields does not send the draft, whatever key sends it.
     bindings.extend([
@@ -1131,6 +1134,15 @@ fn thread_bindings() -> [KeyBinding; 5] {
             window,
         ),
     ]
+}
+
+/// The key of the sidebar's History view (#217), as the reference's: ⌘Y (`ToggleThreadHistory`).
+fn sidebar_bindings() -> [KeyBinding; 1] {
+    [KeyBinding::new(
+        secondary("cmd-y", "ctrl-y"),
+        ToggleThreadHistory,
+        Some("TramaWindow"),
+    )]
 }
 
 /// The account menu's Settings and Keymap (#167), which work with the menu closed too.

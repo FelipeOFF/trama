@@ -41,7 +41,7 @@ use crate::{
     NewThread, OpenKeymap, OpenProject, OpenSettings, RenameThread, ResetForkIntroduction,
     ToggleChangesPanel, ToggleCommandPalette, ToggleFileFinder, ToggleHighlightsPanel, ToggleInbox,
     ToggleProjectPanel, ToggleRightSidebar, ToggleSidebar, ToggleThreadBookmarked,
-    ToggleThreadPinned, ToggleThreadUnread,
+    ToggleThreadHistory, ToggleThreadPinned, ToggleThreadUnread,
 };
 
 #[path = "window_file_column.rs"]
@@ -1258,6 +1258,19 @@ impl TramaWindow {
         cx.notify();
     }
 
+    /// Shows the History view of the sidebar, or the lists again (⌘Y and the clock of the title
+    /// bar, #217). With the sidebar hidden, it opens the sidebar on the History.
+    pub fn toggle_thread_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open = !(self.sidebar_open && self.sidebar.read(cx).history_open());
+        if open && !self.sidebar_open {
+            self.sidebar_open = true;
+        }
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.set_history_open(open, cx));
+        let _ = window;
+        cx.notify();
+    }
+
     fn on_sidebar_event(
         &mut self,
         sidebar: &Entity<Sidebar>,
@@ -1484,6 +1497,7 @@ impl TramaWindow {
     fn render_sidebar_title_bar(&self, cx: &Context<Self>) -> impl IntoElement {
         let inbox_open = self.inbox_open;
         let palette_open = self.palette.is_some();
+        let history_open = self.sidebar.read(cx).history_open();
         let icon = |id: &'static str, name: IconName| {
             IconButton::new(id, name)
                 .icon_size(IconSize::Small)
@@ -1534,8 +1548,30 @@ impl TramaWindow {
             .child(
                 h_flex()
                     .gap_1()
-                    // The thread history comes with a later ticket of M6a.
-                    .child(icon("thread-list-history", IconName::Clock).disabled(true))
+                    // The History view of the sidebar (#217), lit while it is open.
+                    .child(
+                        div()
+                            .debug_selector(|| "thread-list-history".to_owned())
+                            .child(
+                                icon("thread-list-history", IconName::Clock)
+                                    .toggle_state(history_open)
+                                    .tooltip(move |_, cx| {
+                                        ui::Tooltip::for_action(
+                                            if history_open {
+                                                "Hide Thread History"
+                                            } else {
+                                                "Show Thread History"
+                                            },
+                                            &ToggleThreadHistory,
+                                            cx,
+                                        )
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.toggle_thread_history(window, cx);
+                                    })),
+                            ),
+                    )
                     .child(
                         div().debug_selector(|| "inbox-trigger".to_owned()).child(
                             icon("inbox-trigger", IconName::Envelope)
@@ -2021,6 +2057,9 @@ impl Render for TramaWindow {
             )
             .on_action(cx.listener(|this, _: &ToggleInbox, window, cx| {
                 this.toggle_inbox(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleThreadHistory, window, cx| {
+                this.toggle_thread_history(window, cx);
             }))
             .map(|this| Self::window_actions(this, cx))
             .size_full()

@@ -188,6 +188,12 @@ pub struct ThreadListSettings {
     /// The projects taken off the sidebar ("Remove from Sidebar", #160), as the reference's
     /// `portable.thread_list.hidden_projects`.
     pub hidden_projects: Vec<WorkspaceId>,
+    /// The project the History lists, or all of them with `None` (`history_project`, #217), as
+    /// the reference's `portable.thread_list.history_project`.
+    pub history_project: Option<WorkspaceId>,
+    /// Whether the History lists only the archived threads (`history_archived_only`, #217), as
+    /// the reference's "Show Archived Threads".
+    pub history_archived_only: bool,
 }
 
 /// The children each parent shows before "Show more" in a new instance (#180).
@@ -207,6 +213,8 @@ impl Default for ThreadListSettings {
             tags: Vec::new(),
             favorite_tags: None,
             hidden_projects: Vec::new(),
+            history_project: None,
+            history_archived_only: false,
         }
     }
 }
@@ -311,6 +319,8 @@ pub const SHOW_TAG_NAMES_KEY: &str = "show_tag_names";
 pub const TAGS_KEY: &str = "tags";
 pub const FAVORITE_TAGS_KEY: &str = "favorite_tags";
 pub const HIDDEN_PROJECTS_KEY: &str = "hidden_projects";
+pub const HISTORY_PROJECT_KEY: &str = "history_project";
+pub const HISTORY_ARCHIVED_ONLY_KEY: &str = "history_archived_only";
 
 impl ThreadListSettings {
     /// The choices in the settings; a key that is missing or holds an unknown value gives its
@@ -351,6 +361,14 @@ impl ThreadListSettings {
                 .collect(),
             favorite_tags: read_favorite_tags(value(FAVORITE_TAGS_KEY).as_ref()),
             hidden_projects: read_ids(value(HIDDEN_PROJECTS_KEY).as_ref()),
+            history_project: value(HISTORY_PROJECT_KEY)
+                .as_ref()
+                .and_then(Value::as_str)
+                .and_then(|id| id.parse().ok()),
+            history_archived_only: value(HISTORY_ARCHIVED_ONLY_KEY)
+                .as_ref()
+                .and_then(Value::as_bool)
+                .unwrap_or_default(),
         }
     }
 
@@ -672,16 +690,7 @@ pub fn sections(
                     .with_list(sorted(loose.clone(), sort)),
             );
         }
-        GroupBy::Time => {
-            let mut buckets: BTreeMap<_, Vec<_>> = BTreeMap::new();
-            for node in sorted(everything(), sort) {
-                let bucket = TimeBucket::for_timestamp(sort.time(&node), now);
-                buckets.entry(bucket).or_default().push(node);
-            }
-            sections.extend(buckets.into_iter().map(|(bucket, nodes)| {
-                Section::new(bucket.group(), bucket.label(now), SectionKind::Group).with_list(nodes)
-            }));
-        }
+        GroupBy::Time => sections.extend(time_sections(everything(), sort, now)),
         GroupBy::State => {
             sections.push(
                 Section::new("active", "Active", SectionKind::Group)
@@ -697,6 +706,65 @@ pub fn sections(
         ),
         GroupBy::Tag => sections.extend(tag_sections(data, everything(), sort)),
     }
+    sections.retain(|section| !section.is_empty());
+    sections
+}
+
+/// The sections of the grouping by time, the latest first: each thread goes where `sort` puts its
+/// time, as the reference's `TimeBucket`.
+fn time_sections(nodes: Vec<Node>, sort: SortBy, now: &jiff::Zoned) -> Vec<Section> {
+    let mut buckets: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for node in sorted(nodes, sort) {
+        let bucket = TimeBucket::for_timestamp(sort.time(&node), now);
+        buckets.entry(bucket).or_default().push(node);
+    }
+    buckets
+        .into_iter()
+        .map(|(bucket, nodes)| {
+            Section::new(bucket.group(), bucket.label(now), SectionKind::Group).with_list(nodes)
+        })
+        .collect()
+}
+
+/// The sections of the History view (#217), as the reference's: it always groups by time.
+///
+/// There is no Pinned, Unread or Bookmarks above it. It lists every thread, the archived ones
+/// included, or only the archived ones with `history_archived_only`, and only the threads of
+/// `history_project` when one is chosen. The tag filter and the kinds of child thread follow the
+/// list's choices; the manual order, as in the grouping by time, rolls back to Last Prompted.
+pub fn history_sections(
+    data: &SidebarData,
+    settings: &ThreadListSettings,
+    now: &jiff::Zoned,
+) -> Vec<Section> {
+    let sort = match settings.sort_by {
+        SortBy::Manual => SortBy::LastPrompted,
+        sort => sort,
+    };
+    let tags = settings.active_tags(data);
+    let listed = |rows: &[ThreadRow]| filtered_forest(rows, settings.subthreads, &tags);
+    let project = settings.history_project;
+    let mut nodes = Vec::new();
+    if !settings.history_archived_only {
+        for listed_project in &data.projects {
+            if project.is_none_or(|chosen| chosen == listed_project.id) {
+                nodes.extend(listed(&listed_project.threads));
+            }
+        }
+        if project.is_none() {
+            nodes.extend(listed(&data.threads));
+        }
+    }
+    let archived: Vec<ThreadRow> = data
+        .archived
+        .iter()
+        .filter(|row| {
+            project.is_none_or(|chosen| data.archived_workspaces.get(&row.id) == Some(&chosen))
+        })
+        .cloned()
+        .collect();
+    nodes.extend(listed(&archived));
+    let mut sections = time_sections(nodes, sort, now);
     sections.retain(|section| !section.is_empty());
     sections
 }

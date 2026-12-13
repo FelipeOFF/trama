@@ -25,6 +25,8 @@ pub struct SidebarData {
     /// The archived threads, which only the grouping by state lists, under "Archive" (#144): the
     /// most recent first, each child thread right below its parent.
     pub archived: Vec<ThreadRow>,
+    /// The workspace of each archived thread that has one, which the History filters by (#217).
+    pub archived_workspaces: HashMap<ThreadId, WorkspaceId>,
     /// The tags of the instance (#145), the oldest first.
     pub tags: Vec<Tag>,
     /// The tag each color shortcut of the thread's menu applies, once chosen (#160).
@@ -100,11 +102,14 @@ impl SidebarData {
     /// Reads every workspace and the visible and archived threads in one snapshot.
     pub async fn load(runtime: &Runtime) -> Result<Self, RuntimeError> {
         let (listed, archived) = runtime.instance_threads_with_archive().await?;
-        let mut archived_rows: Vec<ThreadRow> = archived
-            .projects
-            .into_iter()
-            .flat_map(|project| rows(project.threads))
-            .collect();
+        let mut archived_workspaces = HashMap::new();
+        let mut archived_rows: Vec<ThreadRow> = Vec::new();
+        for project in archived.projects {
+            let workspace = project.workspace.id;
+            let listed = rows(project.threads);
+            archived_workspaces.extend(listed.iter().map(|row| (row.id, workspace)));
+            archived_rows.extend(listed);
+        }
         let mut loose = rows(archived.threads);
         for row in &mut loose {
             row.without_project = true;
@@ -131,6 +136,7 @@ impl SidebarData {
             projects,
             threads,
             archived: archived_rows,
+            archived_workspaces,
             tags: Vec::new(),
             color_shortcuts: HashMap::new(),
         };

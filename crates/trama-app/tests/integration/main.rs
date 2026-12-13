@@ -54,6 +54,7 @@ mod right_drawer;
 mod search_menu;
 mod sidebar;
 mod sidebar_groupings;
+mod sidebar_history;
 mod sidebar_settings;
 mod sidebar_subthreads;
 mod socket;

@@ -26,6 +26,10 @@
 //! The project's row shows "…" and + on hover (#160, `sidebar_projects.rs`): the menu marks or
 //! archives the project's threads, renames it in the sidebar or removes it from there, and the
 //! headers of Pinned and Archive have "…" with "Unpin All" and "Unarchive All".
+//!
+//! The clock of the title bar and ⌘Y open the History (#217, `sidebar_history.rs`), which replaces
+//! the lists with every thread grouped by time, the archived ones included, filtered by project
+//! and by "Show Archived Threads".
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -70,6 +74,9 @@ mod projects;
 
 #[path = "sidebar_subagents.rs"]
 mod subagents;
+
+#[path = "sidebar_history.rs"]
+mod history;
 pub use add_project::{
     ADD_PROJECT, CLONE_FAILED, CLONE_GIT_PROJECT, CLONE_GIT_PROJECT_TITLE, CLONING_PROJECT,
     COPY_GIT_ERROR, FETCHING_PROJECT, FINDING_PROJECTS, NO_PROJECTS_FOUND, OPEN_GIT_PROJECT,
@@ -80,6 +87,10 @@ pub use context_menu::{
     MenuItem, SUBTHREAD_DELETE_MESSAGE, UNMERGED_DELETE_MESSAGE,
 };
 pub use filter::{FilterMenuItem, FilterSubmenu, NO_VISIBLE_PROJECTS};
+pub use history::{
+    ALL_PROJECTS, FILTER_HISTORY_BY_PROJECT, NO_ARCHIVED_THREADS, NO_HISTORY_FOR_PROJECT,
+    NO_THREADS_YET, SHOW_ARCHIVED_THREADS,
+};
 pub use projects::{ALL_PROJECTS_REMOVED, ListActions};
 pub use subagents::{QUEUED, STOPPED_BEFORE_RESULT};
 pub use tags::{DELETE_TAG_MESSAGE, NO_TAGS};
@@ -94,6 +105,8 @@ const ROW_HEIGHT: f32 = 27.0;
 const THREAD_INDENT: f32 = 30.0;
 const CHILD_INDENT: f32 = 16.0;
 const EMPTY_SIDEBAR: &str = "empty";
+/// What the list says when the tag filter leaves no thread, as the reference.
+pub(crate) const NO_THREADS_WITH_TAGS: &str = "No threads with these tags";
 
 /// How much narrower than the sidebar the account menu is, as the reference's.
 const USER_MENU_MARGIN: f32 = 10.0;
@@ -166,6 +179,8 @@ enum HeaderMenu {
     Filter(Option<FilterSubmenu>),
     /// The "…" of Pinned or Archive (#160).
     Actions(ListActions),
+    /// The project filter of the History (#217).
+    HistoryProject,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -207,6 +222,8 @@ pub struct Sidebar {
     selected: Option<ThreadId>,
     /// A thread link can open an archived thread outside the Archive grouping.
     linked_selection: Option<ThreadId>,
+    /// Whether the History view replaces the lists (#217).
+    history: bool,
     /// The section whose "New Thread" menu is open.
     header_menu: Option<HeaderMenu>,
     /// The lists whose threads beyond the limit per project are shown ("Show more").
@@ -268,6 +285,7 @@ impl Sidebar {
             expanded: HashSet::new(),
             selected: None,
             linked_selection: None,
+            history: false,
             header_menu: None,
             shown_all: HashSet::new(),
             shown_children: HashSet::new(),
@@ -311,7 +329,10 @@ impl Sidebar {
         data: &'a SidebarData,
         thread: ThreadId,
     ) -> Option<&'a ThreadRow> {
-        if self.settings.list.group_by == GroupBy::State || self.linked_selection == Some(thread) {
+        if self.settings.list.group_by == GroupBy::State
+            || self.history
+            || self.linked_selection == Some(thread)
+        {
             data.any_thread(thread)
         } else {
             data.thread(thread)
@@ -436,6 +457,13 @@ impl Sidebar {
 
     /// The sections of the sidebar as `thread_list.*` groups and orders them, now.
     pub fn sections(&self) -> Vec<Section> {
+        if self.history {
+            return thread_list::history_sections(
+                &self.data,
+                &self.settings.list,
+                &self.host.runtime().local_now(),
+            );
+        }
         thread_list::sections(
             &self.data,
             &self.settings.list,
@@ -465,7 +493,7 @@ impl Sidebar {
                 group: section.group.clone(),
                 label: section.label.clone(),
                 kind: section.kind,
-                global: index == global,
+                global: !self.history && index == global,
                 color: section.color,
             });
             if self.settings.is_collapsed(&section.group) {
@@ -597,6 +625,7 @@ impl Sidebar {
 
     fn can_reorder_in(&self, block: &str) -> bool {
         !self.saving_order
+            && !self.history
             && (block == PINNED_GROUP || self.settings.list.group_by != GroupBy::Time)
     }
 
@@ -1305,6 +1334,9 @@ impl Render for Sidebar {
         v_flex()
             .size_full()
             .bg(color(style::SIDEBAR_BACKGROUND))
+            .when(self.history, |this| {
+                this.child(div().pt_1().child(self.render_history_header(cx)))
+            })
             .child(
                 v_flex()
                     .id("sidebar-list")
@@ -1312,23 +1344,29 @@ impl Render for Sidebar {
                     .min_h_0()
                     .pt_1()
                     .overflow_y_scroll()
-                    .when(self.loaded && rows.is_empty(), |this| {
+                    .when(self.loaded && rows.is_empty() && !self.history, |this| {
                         this.child(self.render_empty_header(window_height, cx))
                     })
-                    .when(
-                        self.loaded
-                            && rows.is_empty()
-                            && !self.settings.list.active_tags(&self.data).is_empty(),
-                        |this| {
+                    .when(self.loaded && rows.is_empty(), |this| {
+                        let message = if self.history {
+                            Some(self.history_empty_message())
+                        } else {
+                            (!self.settings.list.active_tags(&self.data).is_empty())
+                                .then_some(NO_THREADS_WITH_TAGS)
+                        };
+                        this.when_some(message, |this, message| {
                             this.child(
-                                div().px_2().child(
-                                    Label::new("No threads with these tags")
-                                        .size(LabelSize::Small)
-                                        .color(Color::Muted),
-                                ),
+                                div()
+                                    .debug_selector(|| "sidebar-empty-message".to_owned())
+                                    .px_2()
+                                    .child(
+                                        Label::new(message)
+                                            .size(LabelSize::Small)
+                                            .color(Color::Muted),
+                                    ),
                             )
-                        },
-                    )
+                        })
+                    })
                     .children(
                         rows.into_iter().enumerate().map(|(index, row)| {
                             self.render_row(row, index == 0, window_height, cx)

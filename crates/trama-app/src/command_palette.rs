@@ -30,7 +30,7 @@ use crate::{
     OpenInteractiveShell, OpenKeymap, OpenProject, OpenSettings, Quit, ResetForkIntroduction,
     SearchAllPaletteItems, SearchPaletteCommands, SearchPaletteFiles, SearchPaletteThreads,
     SendMessageToFork, ToggleHighlightsPanel, ToggleInbox, TogglePaletteAskMode,
-    ToggleRightSidebar, ToggleSidebar,
+    ToggleRightSidebar, ToggleSidebar, ToggleThreadHistory,
 };
 
 pub use rows::{Row, Sources, day_label, rows};
@@ -170,7 +170,7 @@ impl std::fmt::Debug for Command {
 /// account, L14), then the others. The commands of the open thread show only while one is open.
 /// `keys` gives a command's key binding as text, for the Ask request.
 pub fn commands(thread_open: bool, keys: impl Fn(&dyn Action) -> Option<String>) -> Vec<Command> {
-    let listed: [(&'static str, Box<dyn Action>, bool, bool); 16] = [
+    let listed: [(&'static str, Box<dyn Action>, bool, bool); 17] = [
         ("New Thread", Box::new(NewThread), true, false),
         ("Add Project", Box::new(OpenProject), true, false),
         ("Archive Thread", Box::new(ArchiveThread), true, true),
@@ -194,6 +194,12 @@ pub fn commands(thread_open: bool, keys: impl Fn(&dyn Action) -> Option<String>)
             true,
         ),
         ("Toggle Sidebar", Box::new(ToggleSidebar), false, false),
+        (
+            "Toggle Thread History",
+            Box::new(ToggleThreadHistory),
+            false,
+            false,
+        ),
         (
             "Toggle Right-Side Drawer",
             Box::new(ToggleRightSidebar),

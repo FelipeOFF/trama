@@ -1009,6 +1009,16 @@
           "default": [],
           "description": "Os projetos tirados da sidebar, pelo id de cada workspace, como a setting `portable.thread_list.hidden_projects` da referência (\"Remove from Sidebar\"). O projeto some da sidebar com as threads dele, em qualquer agrupamento; as threads arquivadas continuam em Archive. Com todos os projetos tirados, a seção Projects diz \"All projects removed\". O próprio app grava a chave quando a pessoa escolhe \"Remove from Sidebar\" no menu \"…\" do projeto, e quando marca o projeto, ou \"All Projects\", na parte Projects do menu \"Filter Threads\". Um id que não é de workspace é ignorado. Vale na hora no app aberto e na próxima abertura."
         },
+        "history_archived_only": {
+          "type": ["boolean", "null"],
+          "default": false,
+          "description": "Se o History da sidebar lista só as threads arquivadas, como a setting `portable.thread_list.history_archived_only` da referência (\"Archived History Only\"; o botão \"Show Archived Threads\" do cabeçalho do History). Com `false`, o History lista todas as threads, as arquivadas também, agrupadas por tempo; com `true`, só as arquivadas, e sem nenhuma o History diz \"No archived threads\". O próprio app grava a chave quando a pessoa liga ou desliga \"Show Archived Threads\". Vale na hora no app aberto e na próxima abertura."
+        },
+        "history_project": {
+          "type": ["string", "null"],
+          "default": null,
+          "description": "O projeto que o History da sidebar lista, pelo id do workspace, como a setting `portable.thread_list.history_project` da referência (\"Filter History by Project\"). `null`, ou a chave ausente, lista todos os projetos, \"All Projects\", e as threads sem projeto; com um projeto, o History lista só as threads dele, as arquivadas também, e sem nenhuma diz \"No history for this project\". Um id que não é de workspace, ou de um projeto que não existe mais, não lista nenhuma thread. O próprio app grava a chave quando a pessoa escolhe um projeto, ou \"All Projects\", no menu \"Filter History by Project\". Vale na hora no app aberto e na próxima abertura."
+        },
         "show_tag_names": {
           "type": ["boolean", "null"],
           "default": false,
