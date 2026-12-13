@@ -80,7 +80,7 @@ use trama_llm::credentials::{Credential, Credentials, OAuthTokens, ProviderId};
 use trama_runtime::{Instance, Options, Prompt, SpawnRequest};
 
 /// The screenshots the script saves, in order.
-const SCREENS: [&str; 133] = [
+const SCREENS: [&str; 135] = [
     "llm-onboarding",
     "llm-onboarding-claude-agent",
     "llm-providers",
@@ -154,6 +154,8 @@ const SCREENS: [&str; 133] = [
     "project-panel-menu",
     "project-panel-new-entry",
     "project-panel-entry-error",
+    "file-language-offline",
+    "file-language-highlighted",
     "file-pane-code",
     "file-pane-outline",
     "file-pane-search",
@@ -316,7 +318,7 @@ fn run() -> Result<()> {
     terminal_screens(&mut cx, window, &out)?;
     prefix_screens(&mut cx, window, &out)?;
     drawing_screens(&mut cx, window, &host, &tokio, &server, &seeded, &out)?;
-    project_panel_screens(&mut cx, window, &seeded, &out)?;
+    project_panel_screens(&mut cx, window, &host, &server, &seeded, &out)?;
     highlight_screens(&mut cx, window, &out)?;
     attached_project_screens(&mut cx, window, &host, &tokio, &seeded, dir.path(), &out)?;
     composer_bar_screens(&mut cx, window, &host, &seeded, &out)?;
@@ -1934,6 +1936,8 @@ const FLOWCHART: &str = "flowchart TD\n  P[\"prompt do usuário\"] --> Q[\"promp
 fn project_panel_screens(
     cx: &mut VisualTestAppContext,
     window: WindowHandle<TramaWindow>,
+    host: &Arc<Host>,
+    server: &TestServer,
     seeded: &Seeded,
     out: &Path,
 ) -> Result<()> {
@@ -1972,7 +1976,7 @@ fn project_panel_screens(
     })?;
     save(cx, window, &out.join("project-panel-selection.png"))?;
     project_panel_action_screens(cx, window, out)?;
-    file_pane_screens(cx, window, out)
+    file_pane_screens(cx, window, host, server, out)
 }
 
 /// The actions of the tree (#203): the menu of a file, the field of a new file at the top of its
@@ -2037,6 +2041,8 @@ const SAMPLE_GUIDE: &str = "# cortex\n\n## Repository Overview\n\nA small HTTP s
 fn file_pane_screens(
     cx: &mut VisualTestAppContext,
     window: WindowHandle<TramaWindow>,
+    host: &Arc<Host>,
+    server: &TestServer,
     out: &Path,
 ) -> Result<()> {
     let root = window
@@ -2079,6 +2085,7 @@ fn file_pane_screens(
             })
         })
     };
+    language_extension_screens(cx, window, host, server, &root, out, &open)?;
     open(cx, "src/main.rs")?;
     let tab = window
         .read_with(cx, |window, cx| {
@@ -2115,6 +2122,108 @@ fn file_pane_screens(
     save(cx, window, &out.join("file-pane-markdown.png"))?;
     editor_screens(cx, window, &root, out, &open)?;
     split_screens(cx, window, out)
+}
+
+/// The manifest of the TOML extension of the screenshots (#225).
+const SAMPLE_CARGO: &str = "[package]\nname = \"cortex\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n# The HTTP server and its routes.\n[dependencies]\nhyper = \"1\"\ntokio = { version = \"1\", features = [\"full\"] }\n";
+
+/// A gzipped tar of the fake TOML extension the screenshots serve: a language for `.toml` files.
+/// The real extension brings TOML's WebAssembly grammar; the screenshots have no internet, so
+/// the fake one parses with the app's own Bash grammar and colors its strings, numbers and
+/// comments.
+fn toml_extension() -> Result<Vec<u8>> {
+    use std::io::Write as _;
+    let mut builder = tar::Builder::new(Vec::new());
+    let files = [
+        (
+            "extension.toml",
+            "id = \"toml\"\nname = \"TOML\"\nversion = \"1.1.0\"\n",
+        ),
+        (
+            "languages/toml/config.toml",
+            "name = \"TOML\"\ngrammar = \"bash\"\npath_suffixes = [\"toml\"]\n",
+        ),
+        (
+            "languages/toml/highlights.scm",
+            "(comment) @comment\n[(string) (raw_string)] @string\n(number) @number\n(word) @property\n",
+        ),
+    ];
+    for (name, contents) in files {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(contents.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        builder.append_data(&mut header, name, contents.as_bytes())?;
+    }
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    gzip.write_all(&builder.into_inner()?)?;
+    Ok(gzip.finish()?)
+}
+
+/// A language the app does not bring (#225): `Cargo.toml` opens plain with the warning while the
+/// extensions API cannot be reached, and colored once the extension downloads.
+fn language_extension_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    host: &Arc<Host>,
+    server: &TestServer,
+    root: &Path,
+    out: &Path,
+    open: &dyn Fn(&mut VisualTestAppContext, &'static str) -> Result<()>,
+) -> Result<()> {
+    let settings = host.runtime().instance().settings();
+    let kept = std::fs::read_to_string(&settings).ok();
+    let api = |url: &str| -> Result<()> {
+        let mut value: serde_json::Value = kept
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()?
+            .unwrap_or_else(|| serde_json::json!({}));
+        value["file_pane"]["language_extensions_url"] = url.into();
+        std::fs::write(&settings, value.to_string())?;
+        Ok(())
+    };
+    std::fs::write(root.join("Cargo.toml"), SAMPLE_CARGO)?;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let closed = format!("http://127.0.0.1:{}", listener.local_addr()?.port());
+    drop(listener);
+    api(&closed)?;
+    open(cx, "Cargo.toml")?;
+    wait(cx, window, |window, cx| {
+        window
+            .file_pane()
+            .and_then(|pane| pane.read(cx).active_tab())
+            .is_some_and(|tab| tab.read(cx).language_install_error().is_some())
+    })?;
+    save(cx, window, &out.join("file-language-offline.png"))?;
+
+    let mut reply = Reply::text(200, "");
+    reply.body = vec![Piece::Bytes(toml_extension()?)];
+    server.always("GET", "/extensions/toml/download", reply);
+    api(&server.base_url())?;
+    window.update(cx, |window, native, cx| {
+        if let Some(pane) = window.file_pane().cloned() {
+            pane.update(cx, |pane, cx| pane.close_all(native, cx));
+        }
+    })?;
+    cx.run_until_parked();
+    open(cx, "Cargo.toml")?;
+    wait(cx, window, |window, cx| {
+        window
+            .file_pane()
+            .and_then(|pane| pane.read(cx).active_tab())
+            .is_some_and(|tab| {
+                tab.read(cx).language_name(cx).as_deref() == Some("TOML")
+                    && !tab.read(cx).highlighted(cx).is_empty()
+            })
+    })?;
+    cx.run_until_parked();
+    save(cx, window, &out.join("file-language-highlighted.png"))?;
+    match kept {
+        Some(kept) => std::fs::write(&settings, kept)?,
+        None => std::fs::remove_file(&settings)?,
+    }
+    Ok(())
 }
 
 /// The file editor (#202): an edit the disk changed under it, with "Restore my edit"; the

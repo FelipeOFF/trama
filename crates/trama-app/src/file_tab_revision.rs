@@ -224,6 +224,7 @@ impl FileTab {
             this.update_in(cx, |this, window, cx| {
                 this.content = this.recorded_content(text, language, registry, window, cx);
                 this.restyle(window, cx);
+                this.install_language(window, cx);
                 cx.notify();
             })
             .ok();

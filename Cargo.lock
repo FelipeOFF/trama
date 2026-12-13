@@ -3060,6 +3060,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "extension_suggest"
+version = "0.1.0"
+source = "git+https://github.com/zed-industries/zed?rev=d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7#d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7"
+dependencies = [
+ "path",
+]
+
+[[package]]
 name = "fallible-iterator"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10964,7 +10972,9 @@ dependencies = [
  "command_palette_hooks",
  "component",
  "editor",
+ "extension_suggest",
  "file_icons",
+ "flate2",
  "futures-util",
  "gpui",
  "gpui_platform",
@@ -10988,11 +10998,13 @@ dependencies = [
  "settings",
  "similar",
  "syntax_theme",
+ "tar",
  "tempfile",
  "theme",
  "theme_settings",
  "tokio",
  "tokio-tungstenite",
+ "toml 1.2.1+spec-1.1.0",
  "tracing",
  "trama-core",
  "trama-db",

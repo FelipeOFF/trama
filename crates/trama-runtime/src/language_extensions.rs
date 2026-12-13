@@ -129,21 +129,13 @@ async fn download(base: &str, id: &str) -> Result<Vec<u8>, LanguageExtensionErro
     let client = reqwest::Client::builder()
         .timeout(TIMEOUT)
         .build()
-        .map_err(LanguageExtensionError::Request)?;
-    let mut response = client
-        .get(url)
-        .send()
-        .await
-        .map_err(LanguageExtensionError::Request)?;
+        .map_err(request_error)?;
+    let mut response = client.get(url).send().await.map_err(request_error)?;
     if !response.status().is_success() {
         return Err(LanguageExtensionError::Status(response.status().as_u16()));
     }
     let mut archive = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(LanguageExtensionError::Request)?
-    {
+    while let Some(chunk) = response.chunk().await.map_err(request_error)? {
         if archive.len() + chunk.len() > MAX_ARCHIVE_BYTES {
             return Err(LanguageExtensionError::TooLarge);
         }
@@ -177,6 +169,11 @@ fn install(
         Err(_) if target.is_dir() => Ok(()),
         Err(error) => Err(error.into()),
     }
+}
+
+/// The request's error, without the URL and its query, which the tab's warning shows.
+fn request_error(error: reqwest::Error) -> LanguageExtensionError {
+    LanguageExtensionError::Request(error.without_url())
 }
 
 fn unsafe_archive(error: impl ToString) -> LanguageExtensionError {

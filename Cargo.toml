@@ -39,6 +39,9 @@ assets = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f
 command_palette_hooks = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
 component = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
 editor = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
+# The Zed extension the file tabs install for a language the app does not bring (#225), by the
+# file's name or extension, as the reference.
+extension_suggest = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
 file_icons = { git = "https://github.com/zed-industries/zed", rev = "d01b134cddf5e4f71964deb2d6f81cdb38fcf1e7" }
 # The grammars and queries of Zed's built-in languages, which color and outline the files of the
 # file tabs (#200).

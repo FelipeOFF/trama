@@ -178,6 +178,16 @@ impl std::fmt::Debug for TramaWindow {
     }
 }
 
+/// What the app follows of the instance: the person's shortcuts (#180), and Vim before any
+/// composer opens, so it takes the composer from the start (#154), and the runtime that installs
+/// the recommended language extensions (#225).
+fn follow_instance(host: &Arc<Host>, cx: &mut App) {
+    let settings = host.runtime().instance().settings();
+    crate::keymap::use_file(crate::keymap::path(&settings), cx);
+    vim_mode::follow(settings, cx);
+    crate::languages::install_with(host, cx);
+}
+
 impl TramaWindow {
     pub fn new(
         host: Arc<Host>,
@@ -185,13 +195,7 @@ impl TramaWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        // The person's shortcuts (#180), and Vim before any composer opens, so it takes the
-        // composer from the start (#154).
-        crate::keymap::use_file(
-            crate::keymap::path(&host.runtime().instance().settings()),
-            cx,
-        );
-        vim_mode::follow(host.runtime().instance().settings(), cx);
+        follow_instance(&host, cx);
         let person: SharedString = account.display_name().into();
         let mention_users = account.handle().is_some();
         let sidebar = cx.new(|cx| Sidebar::new(Arc::clone(&host), account, cx));

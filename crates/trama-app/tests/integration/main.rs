@@ -35,6 +35,7 @@ mod highlights;
 mod images;
 mod inbox;
 mod land;
+mod language_extensions;
 mod llm_onboarding;
 mod llm_providers;
 mod login_environment;

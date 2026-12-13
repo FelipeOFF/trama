@@ -173,6 +173,9 @@ mod comments;
 
 #[path = "file_tab_attribution.rs"]
 mod attribution;
+
+#[path = "file_tab_language.rs"]
+mod language_install;
 pub use attribution::{
     ATTRIBUTION_UNAVAILABLE, HIDE_ATTRIBUTION_HIGHLIGHTS, HOVER_DELAY as ATTRIBUTION_HOVER_DELAY,
     SHOW_ATTRIBUTION_HIGHLIGHTS, UNTITLED_THREAD, YOU,
@@ -181,6 +184,7 @@ pub use comments::{
     COMMENT_MODE_OFF, COMMENT_MODE_OFF_TOOLTIP, COMMENT_MODE_ON, COMMENT_MODE_ON_TOOLTIP,
     COMMENTS_HIDDEN, COMMENTS_HIDDEN_TOOLTIP, CommentMode, HIDE_COMMENTS, SHOW_COMMENTS,
 };
+pub use language_install::LANGUAGE_INSTALL_FAILED;
 pub use revision::{
     HISTORICAL_REVISION, RECORDED_VERSION, RevisionEntry, Shown, VIEW_LATEST,
     no_version_before_last_turn, revision_menu,
@@ -386,6 +390,8 @@ pub struct FileTab {
     comments: comments::Comments,
     /// Who wrote each line, and whether the lines show it (#209).
     attribution: attribution::Attribution,
+    /// The recommended extension of a language the app does not bring (#225).
+    language_install: language_install::LanguageInstall,
     _comment_typing: Option<Subscription>,
     _comment_mode: Option<Subscription>,
 }
@@ -469,6 +475,7 @@ impl FileTab {
             revision: revision::Revision::default(),
             comments: comments::Comments::default(),
             attribution: attribution::Attribution::default(),
+            language_install: language_install::LanguageInstall::default(),
             _comment_typing: None,
             _comment_mode: None,
         }
@@ -521,6 +528,7 @@ impl FileTab {
                         .is_some_and(|lang| lang.name().as_ref() == "Markdown");
                     buffer.update(cx, |buffer, cx| buffer.set_language(language, cx));
                     this.restyle(window, cx);
+                    this.install_language(window, cx);
                     cx.notify();
                 }
             })
@@ -818,6 +826,7 @@ impl FileTab {
         self.reset_comment_blocks(cx);
         self.connect_authorship(cx);
         self.restyle(window, cx);
+        self.install_language(window, cx);
         if had_focus {
             window.focus(&self.focus_handle(cx), cx);
         }
@@ -2320,6 +2329,7 @@ impl Render for FileTab {
             })
             .children(self.render_refused(cx))
             .children(self.render_attribution_error())
+            .children(self.render_language_error())
             .children(self.render_search(cx))
             .child(
                 div()
