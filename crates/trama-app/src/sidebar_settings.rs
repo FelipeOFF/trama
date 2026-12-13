@@ -85,6 +85,13 @@ impl SidebarSettings {
         self.collapsed.contains(group)
     }
 
+    /// Unfolds the group if it is folded.
+    pub fn unfold(&mut self, group: &str) {
+        if self.is_collapsed(group) {
+            self.toggle(group);
+        }
+    }
+
     /// Folds or unfolds the group and saves the folded groups.
     pub fn toggle(&mut self, group: &str) {
         let collapsed = !self.is_collapsed(group);

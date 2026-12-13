@@ -699,7 +699,9 @@ impl Sidebar {
 
     /// The dialog or the details modal over the window, centered on it.
     pub(crate) fn render_overlay(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
-        let body = if let Some(manager) = &self.tag_manager {
+        let body = if let Some(clone) = self.render_clone_modal(cx) {
+            clone
+        } else if let Some(manager) = &self.tag_manager {
             self.render_tag_manager(manager, cx)
         } else if let Some(details) = &self.details {
             render_details(details, cx)
@@ -715,12 +717,16 @@ impl Sidebar {
                     .child(
                         div()
                             .on_action(cx.listener(|this, _: &menu::Confirm, _, cx| {
-                                if this.editing_tag() {
+                                if this.clone_modal_open() {
+                                    this.start_clone(cx);
+                                } else if this.editing_tag() {
                                     this.save_tag(cx);
                                 }
                             }))
                             .on_action(cx.listener(|this, _: &menu::Cancel, _, cx| {
-                                if this.editing_tag() {
+                                if this.clone_modal_open() {
+                                    this.cancel_clone(cx);
+                                } else if this.editing_tag() {
                                     this.back_to_tags(cx);
                                 }
                             }))

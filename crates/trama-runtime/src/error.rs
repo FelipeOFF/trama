@@ -96,6 +96,9 @@ pub enum RuntimeError {
     /// The command palette's question was not answered (#178); the reason is for the person.
     #[error("{reason}")]
     PaletteNotAnswered { reason: String },
+    /// A project was not cloned or fetched (#216): git's message, which the dialog offers to copy.
+    #[error("{reason}")]
+    ProjectNotCloned { reason: String },
     /// The model did not tag the thread ("Auto-tag Thread", #145).
     #[error("Could not auto-tag this thread: {reason}.")]
     TagsNotApplied { thread: ThreadId, reason: String },

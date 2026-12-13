@@ -80,10 +80,25 @@ fn listed(
     })
 }
 
+/// Opens the "New Thread" menu of the Threads section, the header that has the button now that
+/// the one of Projects adds projects (#216). The section shows once a thread has no project.
 fn open_new_thread_menu(cx: &mut VisualTestContext) {
-    let header = bounds(cx, "section-projects".to_owned()).center();
+    until(cx, |cx| shows(cx, "section-threads".to_owned()));
+    let top = bounds(cx, "section-projects".to_owned()).center();
+    cx.simulate_event(ScrollEvent {
+        position: top,
+        delta: ScrollDelta::Pixels(point(px(0.), px(-20000.))),
+        modifiers: Modifiers::none(),
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::Pointer,
+    });
+    let height = cx.update(|window, _| window.viewport_size().height);
+    until(cx, |cx| {
+        bounds(cx, "section-threads".to_owned()).bottom() < height - px(40.)
+    });
+    let header = bounds(cx, "section-threads".to_owned()).center();
     cx.simulate_mouse_move(header, None, Modifiers::none());
-    let button = bounds(cx, "sidebar-new-thread-projects".to_owned()).center();
+    let button = bounds(cx, "sidebar-new-thread-threads".to_owned()).center();
     cx.simulate_click(button, Modifiers::none());
     until(cx, |cx| shows(cx, "new-thread-menu".to_owned()));
 }
@@ -97,6 +112,7 @@ fn new_thread_in_lists_the_projects_and_no_project(cx: &mut TestAppContext) {
     let env = Env::new();
     let project = add_project(&env, env.project());
     let other = add_project(&env, env.dir.path().join("other"));
+    env.without_project();
     let (_window, cx) = env.open(cx);
     until(cx, |cx| shows(cx, format!("project-{other}")));
 
@@ -116,6 +132,7 @@ fn new_thread_in_lists_the_projects_and_no_project(cx: &mut TestAppContext) {
 fn with_one_project_the_menu_has_it_and_no_project(cx: &mut TestAppContext) {
     let env = Env::new();
     let project = add_project(&env, env.project());
+    env.without_project();
     let (_window, cx) = env.open(cx);
     until(cx, |cx| shows(cx, format!("project-{project}")));
 
@@ -131,6 +148,7 @@ fn a_long_project_menu_scrolls_to_no_project(cx: &mut TestAppContext) {
     let projects: Vec<_> = (0..60)
         .map(|i| add_project(&env, env.dir.path().join(format!("project-{i}"))))
         .collect();
+    env.without_project();
     let (window, cx) = env.open(cx);
     until(cx, |cx| listed(&window, cx).len() == projects.len());
 
@@ -160,6 +178,7 @@ fn choosing_a_project_opens_an_empty_thread_whose_first_turn_isolates_it(cx: &mu
     let project = add_project(&env, env.project());
     let other = add_project(&env, env.dir.path().join("other"));
     env.server.reply(answer("Done."));
+    env.without_project();
     let (window, cx) = env.open(cx);
     until(cx, |cx| shows(cx, format!("project-{other}")));
 

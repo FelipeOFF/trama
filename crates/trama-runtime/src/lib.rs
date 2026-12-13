@@ -143,6 +143,7 @@ mod checkout_threads;
 mod children;
 mod claude_agent;
 mod claude_overlay;
+mod clone_project;
 mod comments;
 mod compaction;
 mod config_change;
@@ -268,6 +269,7 @@ pub use auxiliary::{
     UNAVAILABLE as FAST_MODEL_UNAVAILABLE, fast_model,
 };
 pub use claude_agent::PROVIDER as CLAUDE_AGENT;
+pub use clone_project::{CLONE_DIR_SETTING, CloneTarget, repository_name};
 pub use compaction::{
     AUTOMATIC_SETTING as AUTOMATIC_COMPACTION_SETTING, CompactNowRefusal, ContextBreakdown,
     ContextUsage, JEV_SETTING, METHOD_SETTING as COMPACTION_METHOD_SETTING,

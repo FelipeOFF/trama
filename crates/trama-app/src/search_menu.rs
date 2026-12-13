@@ -59,6 +59,11 @@ pub trait SearchMenuDelegate: 'static {
     fn pinned_footer(&self) -> bool {
         false
     }
+    /// How many of the last rows stay visible below the scrollable results; a menu with more
+    /// than one says so, as the header's "Open Git Project…" and "Clone Git Project…" (#216).
+    fn footer_rows(&self) -> usize {
+        usize::from(self.pinned_footer())
+    }
 }
 
 /// The menu: the search field, the rows and the selected one.
@@ -178,7 +183,7 @@ impl<D: SearchMenuDelegate> SearchMenu<D> {
     }
 
     fn results_count(&self) -> usize {
-        self.delegate.row_count() - usize::from(self.delegate.pinned_footer())
+        self.delegate.row_count() - self.delegate.footer_rows()
     }
 
     /// Selects the next row that can be chosen (↓), or the one before (↑).
@@ -234,11 +239,7 @@ impl<D: SearchMenuDelegate> Render for SearchMenu<D> {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut rows = self.render_rows(cx);
         let header = self.delegate.render_header();
-        let footer = if self.delegate.pinned_footer() {
-            rows.pop()
-        } else {
-            None
-        };
+        let footer = rows.split_off(rows.len() - self.delegate.footer_rows().min(rows.len()));
         v_flex()
             .key_context(SEARCH_MENU_CONTEXT)
             .on_action(cx.listener(|this, _: &menu::SelectNext, _, cx| {

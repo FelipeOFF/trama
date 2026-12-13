@@ -30,6 +30,7 @@ mod claude_agent_overlay;
 mod claude_agent_requests;
 mod claude_agent_sessions;
 mod claude_agent_titles;
+mod clone_project;
 mod comments;
 mod compact_model_hooks;
 mod compaction;

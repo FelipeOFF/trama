@@ -5,10 +5,12 @@
 //! instance event channel updates it live; a reread of the database catches what other processes
 //! did.
 //!
-//! The header of each section has the "New Thread" button, shown on hover as the reference
-//! (`render_section_header` → `render_new_thread_button`). Its menu, "New Thread in", lists the
-//! projects and "No Project" (#155, #156, `sidebar_new_thread.rs`), and a right click on a
-//! project opens its menu, with "New Thread in…". The thread is created empty and opened.
+//! The header of "Projects" has the filter and the "Add Project" button (#216,
+//! `sidebar_add_project.rs`), and the header of "Threads" has the "New Thread" button, shown on
+//! hover as the reference (`render_section_header` → `render_new_thread_button`). Its menu, "New
+//! Thread in", lists the projects and "No Project" (#155, #156, `sidebar_new_thread.rs`), and the
+//! row of a project has a + and a right click on it opens its menu, with "New Thread in…". The
+//! thread is created empty and opened.
 //!
 //! A right click on a thread opens its context menu (#143, `sidebar_menu.rs`). The pinned threads
 //! move to the "Pinned" section on top, with the threads below them, the unread ones to "Unread",
@@ -38,11 +40,15 @@ use ui::{ButtonLike, ContextMenu, PopoverMenu, PopoverMenuHandle, prelude::*};
 use crate::account::{AccountProvider, initials_avatar};
 use crate::attention::{self, WAITING_FOR_INPUT};
 use crate::host::Host;
+use crate::search_menu::SearchMenu;
 use crate::sidebar_data::{SidebarData, ThreadRow};
-use crate::sidebar_settings::{PROJECTS_GROUP, SidebarSettings, THREADS_GROUP};
+use crate::sidebar_settings::{SidebarSettings, THREADS_GROUP};
 use crate::style::{self, color};
 use crate::thread_details::ThreadDetails;
 use crate::thread_list::{self, GroupBy, PINNED_GROUP, Section, SectionKind};
+
+#[path = "sidebar_add_project.rs"]
+mod add_project;
 
 #[path = "sidebar_filter.rs"]
 mod filter;
@@ -61,6 +67,11 @@ mod projects;
 
 #[path = "sidebar_subagents.rs"]
 mod subagents;
+pub use add_project::{
+    ADD_PROJECT, CLONE_FAILED, CLONE_GIT_PROJECT, CLONE_GIT_PROJECT_TITLE, CLONING_PROJECT,
+    COPY_GIT_ERROR, FETCHING_PROJECT, FINDING_PROJECTS, NO_PROJECTS_FOUND, OPEN_GIT_PROJECT,
+    REPOSITORY_ADDRESS, SEARCH_PROJECTS,
+};
 pub use context_menu::{
     CHOOSING_TAG, CopyOption, DELETE_MESSAGE, DELETE_WITH_FOLDER_MESSAGE, Dialog, GENERATING_TITLE,
     MenuItem, SUBTHREAD_DELETE_MESSAGE, UNMERGED_DELETE_MESSAGE,
@@ -208,6 +219,10 @@ pub struct Sidebar {
     dialog: Option<Dialog>,
     details: Option<ThreadDetails>,
     tag_manager: Option<tags::TagManager>,
+    /// The menu of the "Add Project" button of the header (#216).
+    add_project_menu: PopoverMenuHandle<SearchMenu<add_project::AddProjectMenu>>,
+    /// The modal of "Clone Git Project…" (#216).
+    clone_project: Option<add_project::CloneProject>,
     /// The threads the model is tagging ("Auto-tag Thread").
     auto_tagging: HashSet<ThreadId>,
     saving_order: bool,
@@ -259,6 +274,8 @@ impl Sidebar {
             dialog: None,
             details: None,
             tag_manager: None,
+            add_project_menu: PopoverMenuHandle::default(),
+            clone_project: None,
             auto_tagging: HashSet::new(),
             saving_order: false,
             order_revision: 0,
@@ -812,12 +829,15 @@ impl Sidebar {
         (first, window_height): (bool, Pixels),
         cx: &Context<Self>,
     ) -> AnyElement {
+        // The header of Projects adds projects, as print 7: its new threads start in a project's
+        // row, or from the Threads section.
         let creates = match kind {
-            SectionKind::Projects => Some(PROJECTS_GROUP),
+            SectionKind::Projects => None,
             SectionKind::Threads => Some(THREADS_GROUP),
             _ if global => Some(THREADS_GROUP),
             _ => None,
         };
+        let is_folded = self.settings.is_collapsed(group);
         let hover = format!("section-header-{group}");
         let folded = group.to_owned();
         h_flex()
@@ -844,7 +864,22 @@ impl Sidebar {
                                 .bg(color(style::tag_color(tag))),
                         )
                     })
-                    .child(Label::new(label).color(Color::Muted)),
+                    .child(Label::new(label).color(Color::Muted))
+                    .when(kind == SectionKind::Projects, |this| {
+                        this.child(
+                            div()
+                                .debug_selector(|| "section-projects-chevron".to_owned())
+                                .child(
+                                    Icon::new(if is_folded {
+                                        IconName::ChevronRight
+                                    } else {
+                                        IconName::ChevronDown
+                                    })
+                                    .size(IconSize::XSmall)
+                                    .color(Color::Muted),
+                                ),
+                        )
+                    }),
             )
             .child(
                 h_flex()
@@ -858,6 +893,7 @@ impl Sidebar {
                             window_height,
                             cx,
                         ))
+                        .child(self.render_add_project_button(Some(hover.clone()), cx))
                     })
                     .when_some(creates, |this, group| {
                         this.child(self.render_new_thread_button(
@@ -1366,6 +1402,7 @@ impl Render for Sidebar {
                                 .pr_1()
                                 .justify_end()
                                 .child(self.render_filter_button(None, window_height, cx))
+                                .child(self.render_add_project_button(None, cx))
                                 .child(self.render_new_thread_button(
                                     EMPTY_SIDEBAR,
                                     None,

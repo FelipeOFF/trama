@@ -6,6 +6,7 @@
 mod common;
 
 mod account;
+mod add_project;
 mod agent_background_terminals;
 mod agent_detection;
 mod attached_projects;

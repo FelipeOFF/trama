@@ -163,6 +163,12 @@
           "default": "local",
           "description": "Onde uma thread nova trabalha. `local` trabalha direto na pasta do checkout. `isolated` cria para ela um checkout isolado, uma cópia só dela, e a pasta original não muda até o merge (`trama thread merge` ou a tool `merge_checkout`): num repositório com git, um git worktree numa branch nova `trama/<título>`; numa pasta sem git, uma linha do tempo montada; num workspace com repositórios internos, um worktree em cada um e a linha do tempo para os arquivos da raiz; num workspace virtual, uma cópia por membro. A cópia nasce sem os arquivos ignorados, roda o `.trama/prepare` (ou o `.agents/prepare`) e o hook `WorktreeCreate` e, com menos de `machine.disk_min_free_gib` GiB livres, a thread fica em `local` com um aviso. O `--checkout` do `trama run` passa na frente. Vale na próxima thread."
         },
+        "clone_dir": {
+          "type": ["string", "null"],
+          "x-scope": "instance",
+          "x-default": "a pasta `projects` do diretório da instância (`~/.trama/projects`)",
+          "description": "A pasta onde \"Clone Git Project…\", do botão Add Project do cabeçalho Projects, guarda os repositórios clonados, um por pasta, com o nome do repositório (`~/` é a pasta home). Uma pasta que já tem um clone do mesmo remote só recebe um `git fetch`; uma que tem outra coisa faz o clone novo usar o próximo nome livre (`api-2`). O clone roda o git do Trama, sem pedir senha: um remote que o git da máquina não autentica sozinho falha com a mensagem do git. Vale no próximo clone."
+        },
         "isolated_checkout_dir": {
           "enum": ["instance", "beside", null],
           "default": "instance",

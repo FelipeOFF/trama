@@ -128,12 +128,15 @@ fn a_new_thread_from_the_sidebar_menu_draws_the_caret(cx: &mut TestAppContext) {
     let env = Env::new();
     env.server.reply(crate::common::answer("Done."));
     let thread = env.answered("Check the build");
+    // The "New Thread" menu is in the Threads header, which shows with a thread without project.
+    env.without_project();
     let (window, cx) = env.open(cx);
     open_thread(&window, thread, cx);
 
-    let header = bounds(cx, "section-projects".to_owned()).center();
+    until(cx, |cx| shows(cx, "section-threads".to_owned()));
+    let header = bounds(cx, "section-threads".to_owned()).center();
     cx.simulate_mouse_move(header, None, Modifiers::none());
-    let button = bounds(cx, "sidebar-new-thread-projects".to_owned()).center();
+    let button = bounds(cx, "sidebar-new-thread-threads".to_owned()).center();
     cx.simulate_click(button, Modifiers::none());
     until(cx, |cx| shows(cx, "new-thread-menu".to_owned()));
     let no_project = bounds(cx, "new-thread-no-project".to_owned()).center();

@@ -1059,6 +1059,9 @@ fn app_bindings() -> Vec<KeyBinding> {
         // The note typed for a new highlight (#149).
         KeyBinding::new("enter", menu::Confirm, Some("HighlightNote > Editor")),
         KeyBinding::new("escape", menu::Cancel, Some("HighlightNote > Editor")),
+        // The address typed in the modal of "Clone Git Project…" (#216).
+        KeyBinding::new("enter", menu::Confirm, Some("CloneUrl > Editor")),
+        KeyBinding::new("escape", menu::Cancel, Some("CloneUrl > Editor")),
         // The name typed in the tag manager (#145).
         KeyBinding::new("enter", menu::Confirm, Some("TagName > Editor")),
         KeyBinding::new("escape", menu::Cancel, Some("TagName > Editor")),
