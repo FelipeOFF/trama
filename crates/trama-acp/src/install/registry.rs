@@ -103,7 +103,8 @@ pub enum Source {
 /// Um binário já validado contra a política do registry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BinaryRelease {
-    pub(crate) archive: String,
+    pub(crate) archive: reqwest::Url,
+    pub(crate) release_prefix: String,
     pub(crate) cmd: String,
     pub(crate) sha256: String,
     pub(crate) format: ArchiveFormat,
@@ -224,33 +225,23 @@ fn check_binary(
     binary: &Binary,
     releases: &[String],
 ) -> Result<Source, InstallError> {
-    // The prefix is checked on the URL the download asks for, with `..` and `%2e` resolved.
-    let archive = reqwest::Url::parse(&binary.archive)
-        .map(String::from)
-        .ok()
-        .filter(|url| {
-            releases
-                .iter()
-                .any(|prefix| url.starts_with(prefix.as_str()))
-        })
-        .ok_or_else(|| InstallError::ForeignArchive {
-            agent,
-            url: binary.archive.clone(),
-            releases: releases.join(" or "),
-        })?;
-    let extension = Path::new(&archive).extension();
-    let format = if archive.ends_with(".tar.gz") {
-        ArchiveFormat::TarGz
-    } else if extension.is_some_and(|extension| extension == "zip") {
-        ArchiveFormat::Zip
-    } else if extension.is_some_and(|extension| extension == "exe") {
-        ArchiveFormat::Executable
-    } else {
-        return Err(InstallError::UnsupportedArchive {
-            agent,
-            url: binary.archive.clone(),
-        });
+    let foreign = || InstallError::ForeignArchive {
+        agent,
+        url: binary.archive.clone(),
+        releases: releases.join(" or "),
     };
+    let archive = reqwest::Url::parse(&binary.archive).map_err(|_| foreign())?;
+    let release_prefix = releases
+        .iter()
+        .find(|prefix| in_release_prefix(&archive, prefix))
+        .ok_or_else(foreign)?
+        .clone();
+    let format = ArchiveFormat::from_path(archive.path()).ok_or_else(|| {
+        InstallError::UnsupportedArchive {
+            agent,
+            url: binary.archive.clone(),
+        }
+    })?;
     let is_hex = |c: char| c.is_ascii_digit() || ('a'..='f').contains(&c);
     if binary.sha256.len() != 64 || !binary.sha256.chars().all(is_hex) {
         return Err(InstallError::InvalidHash {
@@ -270,10 +261,33 @@ fn check_binary(
     }
     Ok(Source::Binary(BinaryRelease {
         archive,
+        release_prefix,
         cmd: binary.cmd.clone(),
         sha256: binary.sha256.clone(),
         format,
     }))
+}
+
+/// Checks the normalized URL and rejects separators that a server could decode differently.
+pub(super) fn in_release_prefix(url: &reqwest::Url, prefix: &str) -> bool {
+    let path = url.path().to_ascii_lowercase();
+    url.as_str().starts_with(prefix)
+        && ["%2f", "%5c", "%25"]
+            .iter()
+            .all(|part| !path.contains(part))
+}
+
+impl ArchiveFormat {
+    fn from_path(path: &str) -> Option<Self> {
+        if path.ends_with(".tar.gz") {
+            return Some(Self::TarGz);
+        }
+        match Path::new(path).extension()?.to_str()? {
+            "zip" => Some(Self::Zip),
+            "exe" => Some(Self::Executable),
+            _ => None,
+        }
+    }
 }
 
 /// O nome e a versão de `nome@versão`; o `@` do escopo não separa nada.

@@ -27,6 +27,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde::Deserialize;
 use tempfile::TempDir;
+use trama_acp::install::Installation;
 use trama_acp::{
     Agent, AgentCommand, Error, Failure, GEMINI_SETTINGS_ENV, Session,
     login_shell_environment_within, user_shell,
@@ -400,9 +401,14 @@ impl Agents {
         checkout: &Path,
         settings: &Settings,
     ) -> Result<Option<Vec<trama_core::external::ConfigChoice>>, Failure> {
-        let options = self
-            .offered_options(thread, provider, (settings, checkout), false)
-            .await?;
+        let declaration = declared(settings, provider).ok().flatten();
+        let options = match self.catalog_session_options(thread, provider, declaration.as_ref()) {
+            Some(options) => Some(options),
+            None => {
+                self.probe_model_options(provider, declaration, (settings, checkout))
+                    .await?
+            }
+        };
         let Some(option) = options.as_deref().and_then(model_option) else {
             return Ok(None);
         };
@@ -416,6 +422,74 @@ impl Agents {
                 .flat_map(|group| group.choices.iter().cloned())
                 .collect(),
         }))
+    }
+
+    async fn probe_model_options(
+        &self,
+        provider: &str,
+        declaration: Option<Declaration>,
+        place: Place<'_>,
+    ) -> Result<Option<Vec<trama_core::external::ConfigOption>>, Failure> {
+        let options = if let Some(declaration) = declaration {
+            let probe = self.start_declared(provider, declaration, place).await?;
+            probe.agent.session_options(place.1).await
+        } else {
+            let Some(probe) = self.catalog_agent(provider, place).await? else {
+                return Ok(None);
+            };
+            probe.agent.session_options(place.1).await
+        };
+        options.map_err(|error| failure(provider, &error))
+    }
+
+    /// The picker owns its probe, so timing out can stop it without ending any turn.
+    async fn catalog_agent(&self, id: &str, place: Place<'_>) -> Result<Option<Started>, Failure> {
+        let Some(agent) = known(id) else {
+            return Ok(None);
+        };
+        let installer = self.installer(agent);
+        let installation = match (id, (self.env)(trama_acp::EXECUTABLE_ENV)) {
+            (claude_agent::PROVIDER, Some(path)) if !path.is_empty() => Some(
+                Installation::from_override(OsStr::new(&path))
+                    .map_err(|error| Failure::new(FailureCategory::Unknown, error.to_string()))?,
+            ),
+            _ => installer.current(),
+        };
+        let Some(installation) = installation else {
+            return Ok(None);
+        };
+        let environment = self.environment().await?;
+        self.start_known_installation(agent, installation, environment, place)
+            .await
+            .map(Some)
+    }
+
+    fn catalog_session_options(
+        &self,
+        thread: ThreadId,
+        provider: &str,
+        declaration: Option<&Declaration>,
+    ) -> Option<Vec<trama_core::external::ConfigOption>> {
+        let agent = if let Some(declaration) = declaration {
+            let started = self.declared.try_lock().ok()?;
+            let active = started
+                .get(provider)
+                .filter(|active| &active.declaration == declaration)?;
+            let agent = active.agent.clone();
+            drop(started);
+            Some(agent)
+        } else {
+            None
+        };
+        self.sessions()
+            .get(&thread)
+            .filter(|open| {
+                open.provider == provider
+                    && agent
+                        .as_ref()
+                        .is_none_or(|agent| open.agent.same_instance(agent))
+            })
+            .map(|open| open.session.config_options())
     }
 
     /// The config options of the external agent `provider` for the thread (#183): those of the
@@ -566,8 +640,19 @@ impl Agents {
             .environment(environment.clone())
             .install()
             .await
-            .map_err(|error| failure(agent.id, &Error::from(error)))?
-            .environment(environment.clone());
+            .map_err(|error| failure(agent.id, &Error::from(error)))?;
+        self.start_known_installation(agent, installation, environment, place)
+            .await
+    }
+
+    async fn start_known_installation(
+        &self,
+        agent: &KnownAgent,
+        installation: Installation,
+        environment: BTreeMap<OsString, OsString>,
+        place: Place<'_>,
+    ) -> Result<Started, Failure> {
+        let installation = installation.environment(environment.clone());
         let (installation, kind, files) =
             if agent.policy.id == trama_acp::install::allowlist::GEMINI.id {
                 let system_settings = environment
@@ -631,6 +716,19 @@ impl Agents {
         }
         // As sessões do processo da declaração anterior não continuam no novo.
         self.sessions().retain(|_, open| open.provider != id);
+        let declared = self.start_declared(id, declaration, place).await?;
+        let agent = declared.agent.clone();
+        started.insert(id.to_owned(), declared);
+        drop(started);
+        Ok(agent)
+    }
+
+    async fn start_declared(
+        &self,
+        id: &str,
+        declaration: Declaration,
+        place: Place<'_>,
+    ) -> Result<Declared, Failure> {
         let (mut command, kind) = self.command(id, &declaration).await?;
         let files = match &kind {
             Kind::Gemini { system_settings } => {
@@ -643,15 +741,12 @@ impl Agents {
         let agent = Agent::start(command)
             .await
             .map_err(|error| failure(id, &error))?;
-        let declared = Declared {
+        Ok(Declared {
             declaration,
-            agent: agent.clone(),
+            agent,
             kind,
             _files: files,
-        };
-        started.insert(id.to_owned(), declared);
-        drop(started);
-        Ok(agent)
+        })
     }
 
     /// The command that starts the declared agent `id`, with what agent it is: the declaration's

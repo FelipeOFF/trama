@@ -403,7 +403,7 @@ impl Runtime {
         self.read_model_catalog(thread, None, None).await
     }
 
-    /// Retries a source in the settings of the thread that lists it.
+    /// Reloads only the requested source, if the thread still lists it.
     pub async fn retry_model_catalog(
         &self,
         thread: ThreadId,
@@ -412,7 +412,7 @@ impl Runtime {
         self.read_model_catalog(thread, Some(source), None).await
     }
 
-    /// Reads the catalog as [`Runtime::model_catalog`] does, retrying `retry` first, and sends
+    /// Reads the catalog as [`Runtime::model_catalog`] does, or just the source in `retry`, and sends
     /// it to `updates` as it fills (#237): first with every source loading, then again each time
     /// a source lists its models, fails, or runs out of `model_picker.load_timeout`.
     pub async fn watch_model_catalog(
@@ -421,7 +421,10 @@ impl Runtime {
         retry: Option<&str>,
         updates: UnboundedSender<ModelCatalog>,
     ) -> Result<ModelCatalog, RuntimeError> {
-        self.read_model_catalog(thread, retry, Some(&updates)).await
+        tokio::select! {
+            result = self.read_model_catalog(thread, retry, Some(&updates)) => result,
+            () = updates.closed() => Ok(ModelCatalog::default()),
+        }
     }
 
     /// The providers' sources of the instance's settings with every model, the hidden ones too,
@@ -531,6 +534,7 @@ impl Runtime {
                     .iter()
                     .map(|id| CatalogSource::loading(id, agent_name(id), true)),
             )
+            .filter(|source| retry.is_none_or(|retry| source.id == retry))
             .collect();
         let publish = |sources: &[CatalogSource]| {
             if let Some(updates) = updates {
@@ -549,7 +553,7 @@ impl Runtime {
                 Box::pin(async move {
                     let load = async {
                         if agent {
-                            if retry == Some(id.as_str()) {
+                            if retry.is_some() {
                                 self.refresh_agent_in(&id, settings).await;
                             }
                             self.agent_source(thread, &id, root, settings).await

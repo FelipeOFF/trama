@@ -524,15 +524,18 @@ async fn the_configured_agent_model_uses_the_session_choice_and_reports_its_cont
     let server = TestServer::start().await;
     let mut option = model_option("opus");
     option["options"] = json!([{ "value": "opus", "name": "Opus" }]);
-    let fake = FakeAgent::new([Script::handshake()
-        .new_session("sess-1", &[option])
-        .accept_prompt()
-        .chunk("sess-1", "msg-1", "Done.")
-        .update(
-            "sess-1",
-            json!({"sessionUpdate": "usage_update", "used": 2_500, "size": 100_000}),
-        )
-        .idle("sess-1", "end_turn")]);
+    let fake = FakeAgent::new([
+        Script::handshake(),
+        Script::handshake()
+            .new_session("sess-1", &[option])
+            .accept_prompt()
+            .chunk("sess-1", "msg-1", "Done.")
+            .update(
+                "sess-1",
+                json!({"sessionUpdate": "usage_update", "used": 2_500, "size": 100_000}),
+            )
+            .idle("sess-1", "end_turn"),
+    ]);
     let env = Env::with_agent_and(&server, &fake, |options| {
         options.with_setting("agents.claude-agent.enabled", json!(true))
     })
@@ -568,7 +571,15 @@ async fn a_source_that_does_not_list_its_models_fails_after_the_timeout_and_the_
     // The agent starts and never answers the options of a new session.
     let stuck =
         || Script::handshake_with(json!({"session": {"options": {}}})).expect("session/options");
-    let fake = FakeAgent::new([stuck(), stuck(), stuck()]);
+    let recovers = Script::handshake_with(json!({"session": {"options": {}}}))
+        .expect("session/options")
+        .reply(json!({"configOptions": [model_option("opus")]}));
+    let fake = FakeAgent::new([
+        stuck(),
+        Script::default().expect("initialize"),
+        Script::handshake(),
+        recovers,
+    ]);
     let env = Env::with_agent_and(&server, &fake, |options| {
         options
             .with_setting("agents.claude-agent.enabled", json!(true))
@@ -622,4 +633,33 @@ async fn a_source_that_does_not_list_its_models_fails_after_the_timeout_and_the_
         catalog.sources[1].failure.as_deref(),
         Some("Claude Agent didn't list its models in 1 s.")
     );
+
+    assert_eq!(fake.params("session/options").len(), 1);
+    fake.gone(0).await;
+
+    let timed_out_retry = env
+        .runtime
+        .retry_model_catalog(thread, "claude-agent")
+        .await
+        .unwrap();
+    assert!(timed_out_retry.sources[0].failure.is_some());
+    fake.gone(1).await;
+    let state = env
+        .runtime
+        .agent_states()
+        .unwrap()
+        .into_iter()
+        .find(|state| state.id == "claude-agent")
+        .unwrap();
+    assert_eq!(state.login, trama_runtime::LoginState::Unchecked);
+
+    let recovered = env
+        .runtime
+        .retry_model_catalog(thread, "claude-agent")
+        .await
+        .unwrap();
+    assert_eq!(recovered.sources.len(), 1);
+    let agent = &recovered.sources[0];
+    assert!(agent.failure.is_none(), "{agent:?}");
+    assert!(agent.models.iter().any(|model| model.spec.model == "opus"));
 }

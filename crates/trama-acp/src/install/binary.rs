@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 
 use super::InstallError;
-use super::registry::{ArchiveFormat, BinaryRelease};
+use super::registry::{ArchiveFormat, BinaryRelease, in_release_prefix};
 
 /// O nome do arquivo baixado dentro do diretório da instalação, apagado depois de aberto.
 const DOWNLOAD: &str = ".download";
@@ -17,12 +17,11 @@ const DOWNLOAD: &str = ".download";
 /// Instala o binário em `dir` e devolve o caminho do comando.
 pub async fn install(
     agent: &'static str,
-    http: &reqwest::Client,
     release: &BinaryRelease,
     dir: &Path,
 ) -> Result<PathBuf, InstallError> {
     let download = dir.join(DOWNLOAD);
-    let got = fetch(agent, http, &release.archive, &download).await?;
+    let got = fetch(agent, release, &download).await?;
     if got != release.sha256 {
         let _ = std::fs::remove_file(&download);
         return Err(InstallError::HashMismatch {
@@ -32,7 +31,6 @@ pub async fn install(
         });
     }
     let format = release.format;
-    let target = dir.to_path_buf();
     let program = dir.join(
         Path::new(&release.cmd)
             .components()
@@ -42,6 +40,7 @@ pub async fn install(
     if format == ArchiveFormat::Executable {
         place_executable(&download, &program)?;
     } else {
+        let target = dir.to_path_buf();
         tokio::task::spawn_blocking(move || unpack(agent, &download, &target, format))
             .await
             .map_err(|error| InstallError::Archive {
@@ -58,20 +57,38 @@ pub async fn install(
     Ok(program)
 }
 
-/// Baixa `url` para `path` e devolve o SHA-256 do que chegou, em hex minúsculo.
+/// GitHub serves release files through its signed asset CDN. Other archives stay in their prefix.
+fn download_redirects(prefix: String) -> reqwest::redirect::Policy {
+    let github = prefix.starts_with("https://github.com/");
+    reqwest::redirect::Policy::custom(move |attempt| {
+        let url = attempt.url();
+        let allowed = in_release_prefix(url, &prefix)
+            || (github && in_release_prefix(url, "https://release-assets.githubusercontent.com/"));
+        if allowed && attempt.previous().len() < 10 {
+            attempt.follow()
+        } else {
+            attempt.stop()
+        }
+    })
+}
+
+/// Baixa o arquivo para `path` e devolve o SHA-256 do que chegou, em hex minúsculo.
 async fn fetch(
     agent: &'static str,
-    http: &reqwest::Client,
-    url: &str,
+    release: &BinaryRelease,
     path: &Path,
 ) -> Result<String, InstallError> {
     let failed = |reason: String| InstallError::Download {
         agent,
-        url: url.to_owned(),
+        url: release.archive.to_string(),
         reason,
     };
+    let http = super::http_builder()
+        .redirect(download_redirects(release.release_prefix.clone()))
+        .build()
+        .map_err(|error| failed(error.to_string()))?;
     let mut response = http
-        .get(url)
+        .get(release.archive.clone())
         .send()
         .await
         .map_err(|error| failed(error.to_string()))?;

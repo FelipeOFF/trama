@@ -711,6 +711,7 @@ fn the_default_row_heads_the_first_native_source_for_an_absent_source_or_an_agen
         click(cx, "model-source-anthropic");
         until(cx, |cx| {
             shows(cx, format!("model-default-detail-{default}"))
+                && shows(cx, "model-anthropic/claude-opus-5-5".to_owned())
         });
         let row = bounds(cx, format!("model-default-detail-{default}"));
         let opus = bounds(cx, "model-anthropic/claude-opus-5-5".to_owned());

@@ -913,7 +913,7 @@ impl ThreadStore {
         let runtime = self.host.runtime().clone();
         let thread = self.thread;
         let retry = self.catalog.retry.clone();
-        let retried = retry.is_some();
+        let retrying = retry.is_some();
         let (updates, mut arrived) = tokio::sync::mpsc::unbounded_channel();
         let read = self.host.spawn(async move {
             runtime
@@ -923,8 +923,7 @@ impl ThreadStore {
         self.catalog.loading = Some(cx.spawn(async move |this, cx| {
             while let Some(partial) = arrived.recv().await {
                 let updated = this.update(cx, |this, cx| {
-                    let merged = keep_listed_sources(this.catalog.read.as_ref(), partial);
-                    this.catalog.read = Some(merged);
+                    this.catalog.apply(partial, retrying);
                     this.catalog.revision += 1;
                     cx.notify();
                 });
@@ -935,16 +934,13 @@ impl ThreadStore {
             let read = flatten(read.await);
             this.update(cx, |this, cx| {
                 this.catalog.loading = None;
-                if retried {
+                if retrying {
                     this.catalog.retry = None;
                     this.load_default_model(cx);
                 }
-                match read {
-                    Ok(catalog) => this.catalog.read = Some(catalog),
-                    Err(error) => {
-                        tracing::warn!(%thread, %error, "the model catalog could not be read");
-                        this.catalog.read = Some(ModelCatalog::default());
-                    }
+                if let Err(error) = read {
+                    tracing::warn!(%thread, %error, "the model catalog could not be read");
+                    this.catalog.read.get_or_insert_with(ModelCatalog::default);
                 }
                 this.catalog.loads += 1;
                 this.catalog.revision += 1;
@@ -2666,6 +2662,20 @@ fn keep_listed_sources(last: Option<&ModelCatalog>, mut arrived: ModelCatalog) -
         }
     }
     arrived
+}
+
+impl Catalog {
+    fn apply(&mut self, arrived: ModelCatalog, retrying: bool) {
+        if retrying && let Some(listed) = &mut self.read {
+            for source in arrived.sources.into_iter().filter(|source| !source.loading) {
+                if let Some(slot) = listed.sources.iter_mut().find(|slot| slot.id == source.id) {
+                    *slot = source;
+                }
+            }
+        } else {
+            self.read = Some(keep_listed_sources(self.read.as_ref(), arrived));
+        }
+    }
 }
 
 /// What of the thread an event of the instance changed.

@@ -195,9 +195,6 @@ fn a_key_put_changed_and_reset_changes_the_selector_at_once(cx: &mut gpui::TestA
     until(&mut settings, |cx| {
         shows(cx, "provider-key-reset-openrouter".to_owned())
     });
-    until(cx, |cx| {
-        sources(&view, cx).contains(&"openrouter".to_owned())
-    });
     let key_of = |env: &Env| {
         env.server
             .fixed_requests()
@@ -206,7 +203,10 @@ fn a_key_put_changed_and_reset_changes_the_selector_at_once(cx: &mut gpui::TestA
             .filter_map(|request| request.header("authorization").map(str::to_owned))
             .next_back()
     };
-    assert_eq!(key_of(&env).as_deref(), Some("Bearer sk-or-first"));
+    until(cx, |cx| {
+        sources(&view, cx).contains(&"openrouter".to_owned())
+            && key_of(&env).as_deref() == Some("Bearer sk-or-first")
+    });
 
     click(&mut settings, "provider-key-reset-openrouter");
     until(&mut settings, |cx| {
@@ -221,8 +221,8 @@ fn a_key_put_changed_and_reset_changes_the_selector_at_once(cx: &mut gpui::TestA
     click(&mut settings, "provider-key-save-openrouter");
     until(cx, |cx| {
         sources(&view, cx).contains(&"openrouter".to_owned())
+            && key_of(&env).as_deref() == Some("Bearer sk-or-second")
     });
-    assert_eq!(key_of(&env).as_deref(), Some("Bearer sk-or-second"));
 
     let file = fs::read_to_string(env.settings_file()).unwrap();
     assert!(!file.contains("sk-or"), "{file}");
