@@ -1,21 +1,21 @@
 //! The caret of the composer (#237): a new thread draws the caret where the person types, however
 //! it was created and whatever thread or subthread tab was open before. The tests read where the
-//! editor laid its caret out, which is what it paints: that the editor may draw a caret
-//! (`show_local_cursors`) is not enough, because it draws none on the row of a block.
+//! editor laid out its caret and inspect the painted quads when the last layout position can be stale.
 
 // Assertions and fixture setup fail the test right away.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use editor::Editor;
+use editor::{Editor, MultiBufferOffset, SelectionEffects};
 use gpui::{
-    Entity, Focusable as _, Modifiers, Point, TestAppContext, VisualTestContext, Window, px,
+    BorrowAppContext as _, Entity, EntityInputHandler as _, Modifiers, Point, Quad, TestAppContext,
+    VisualTestContext, Window, point, px, solid_background,
 };
 use language::CursorShape;
 use trama_app::{ThreadView, TramaWindow};
 use trama_core::{StopReason, ThreadId, TurnState};
 use workspace::Item as _;
 
-use crate::common::{Env, bounds, open_thread, shows, until};
+use crate::common::{Env, bounds, character, open_thread, shows, until};
 use crate::native_subagents::spawned;
 
 /// The thread the main column shows.
@@ -38,21 +38,41 @@ fn until_new_thread(
     });
 }
 
-/// The caret the editor draws, as the middle of its cell: where its layout put the caret, or the
-/// block that draws it on the row of an avatar. `None` when no caret is drawn.
-fn drawn_caret(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> Option<Point<gpui::Pixels>> {
-    // The focus changes are seen by the draw, and the caret's block follows them in the next one.
-    for _ in 0..2 {
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear(cx);
-        });
-        cx.run_until_parked();
-    }
-    let laid_out = editor.read_with(cx, Editor::pixel_position_of_cursor);
-    laid_out.or_else(|| {
-        cx.debug_bounds("composer-caret")
-            .map(|caret| caret.center())
+fn draw(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+}
+
+/// The middle of the cell of the newest cursor that the editor laid out.
+fn laid_out_caret(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> Point<gpui::Pixels> {
+    draw(cx);
+    editor
+        .read_with(cx, Editor::pixel_position_of_cursor)
+        .expect("the editor lays out its own caret")
+}
+
+/// The cursor-color quads painted inside this editor in the current frame.
+fn painted_carets(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> Vec<Quad> {
+    draw(cx);
+    let (color, bounds) = editor.update(cx, |editor, cx| {
+        (
+            editor.style(cx).local_player.cursor,
+            *editor.last_bounds().unwrap(),
+        )
+    });
+    cx.update(|window, _| {
+        let viewport = bounds.scale(window.scale_factor());
+        window
+            .painted_quads()
+            .into_iter()
+            .filter(|quad| {
+                viewport.contains(&quad.bounds.center())
+                    && (quad.background == solid_background(color) || quad.border_color == color)
+            })
+            .collect()
     })
 }
 
@@ -70,22 +90,12 @@ fn types_with_the_caret(window: &Entity<TramaWindow>, text: &str, cx: &mut Visua
         "the composer holds {text:?}: {typed:?}"
     );
     let editor = view.read_with(cx, |view, _| view.editor().clone());
-    let (focused, caret) = editor.update_in(cx, |editor, window, cx| {
-        (
-            editor.focus_handle(cx).is_focused(window),
-            editor.show_local_cursors(window, cx),
-        )
-    });
-    assert!(focused, "the visible composer has the focus");
-    assert!(caret, "the visible composer draws its caret");
-    let caret = drawn_caret(&editor, cx).expect("the visible composer lays its caret out");
-    // On the row of the avatar the caret is on the line the avatar is centered on.
-    if let Some(avatar) = cx.debug_bounds("composer-avatar") {
-        assert!(
-            (caret.y - avatar.center().y).abs() < px(0.5),
-            "the caret {caret:?} is on the line of the avatar {avatar:?}"
-        );
-    }
+    let caret = laid_out_caret(&editor, cx);
+    let avatar = cx
+        .debug_bounds("composer-avatar")
+        .expect("the draft has its avatar");
+    assert!((caret.y - avatar.center().y).abs() < px(0.5));
+    assert_eq!(painted_carets(&editor, cx).len(), 1);
 }
 
 #[gpui::test]
@@ -213,9 +223,9 @@ fn the_caret_follows_the_text_typed_on_the_first_line(cx: &mut TestAppContext) {
     let editor = view.read_with(cx, |view, _| view.editor().clone());
 
     cx.simulate_input("Aqui");
-    let after_four = drawn_caret(&editor, cx).expect("the caret is drawn after \"Aqui\"");
+    let after_four = laid_out_caret(&editor, cx);
     cx.simulate_input("mm");
-    let after_six = drawn_caret(&editor, cx).expect("the caret is drawn after \"Aquimm\"");
+    let after_six = laid_out_caret(&editor, cx);
     assert!(
         after_six.x > after_four.x,
         "the caret moved right with the text: {after_four:?} then {after_six:?}"
@@ -223,13 +233,11 @@ fn the_caret_follows_the_text_typed_on_the_first_line(cx: &mut TestAppContext) {
     assert_eq!(after_six.y, after_four.y, "and stayed on the same line");
 
     cx.simulate_keystrokes("left left left left left left");
-    let at_start = drawn_caret(&editor, cx).expect("the caret is drawn at the start of the line");
+    let at_start = laid_out_caret(&editor, cx);
     assert!(at_start.x < after_four.x, "and followed the keys back");
 }
 
-/// A draft of three lines, whose first has the avatar: the caret a block draws there sits on the
-/// line, a margin right of where the editor reports its own caret for the next lines, and moves
-/// with the column.
+/// All three lines use the same inset and the same native cursor geometry.
 fn the_caret_of_the_first_line_sits_where_the_editor_puts_it_on_the_next_ones(
     window: &Entity<TramaWindow>,
     cx: &mut VisualTestContext,
@@ -240,44 +248,21 @@ fn the_caret_of_the_first_line_sits_where_the_editor_puts_it_on_the_next_ones(
         view.set_draft("aaa\naaa\naaa", window, cx);
     });
 
-    // The editor lays out the caret of the second and the third lines itself: their middles tell
-    // the width of a letter and the height of a line.
-    let second_line = caret_at(&view, &editor, (1, 1), cx);
-    let second_line_next = caret_at(&view, &editor, (1, 2), cx);
-    let third_line = caret_at(&view, &editor, (2, 1), cx);
-    let letter = second_line_next.x - second_line.x;
-    let line = third_line.y - second_line.y;
-
-    // A block draws the caret of the first line. The position the editor reports for
-    // its own caret leaves out the margin of the gutter, so the block sits that far right of it,
-    // the same at every column, and its top is a line above the second line's.
-    caret_at(&view, &editor, (0, 1), cx);
-    let one_letter_in = cx
-        .debug_bounds("composer-caret")
-        .expect("a block draws the caret of the first line");
-    caret_at(&view, &editor, (0, 2), cx);
-    let two_letters_in = cx
-        .debug_bounds("composer-caret")
-        .expect("a block draws the caret after the second letter");
-    let margin = one_letter_in.left() - (second_line.x - letter / 2.);
-    assert!(
-        margin > px(0.) && margin < letter,
-        "the block is a margin right of where the editor reports the caret: {margin:?}"
-    );
-    assert!(
-        (two_letters_in.left() - one_letter_in.left() - letter).abs() < px(0.5),
-        "and a letter further for a column further: {one_letter_in:?} then {two_letters_in:?}"
-    );
-    assert!(
-        (one_letter_in.center().y - (second_line.y - line)).abs() < px(0.5),
-        "the block is a line above the second line's caret: {one_letter_in:?} against {second_line:?}"
-    );
+    let first_line = caret_at(&view, &editor, 1, cx);
+    let first_line_next = caret_at(&view, &editor, 2, cx);
+    let second_line = caret_at(&view, &editor, 5, cx);
+    let second_line_next = caret_at(&view, &editor, 6, cx);
+    let third_line = caret_at(&view, &editor, 9, cx);
+    assert_eq!(first_line.x, second_line.x);
+    assert_eq!(first_line_next.x, second_line_next.x);
+    assert!(first_line_next.x > first_line.x);
+    assert!(((second_line.y - first_line.y) - (third_line.y - second_line.y)).abs() < px(0.5));
     let avatar = cx
         .debug_bounds("composer-avatar")
         .expect("the draft has its avatar");
     assert!(
-        (one_letter_in.center().y - avatar.center().y).abs() < px(0.5),
-        "the caret is on the line the avatar is centered on: {one_letter_in:?} against {avatar:?}"
+        (first_line.y - avatar.center().y).abs() < px(0.5),
+        "the caret and the avatar are on the same line: {first_line:?} and {avatar:?}"
     );
 }
 
@@ -304,21 +289,18 @@ fn the_caret_of_the_first_line_of_a_draft_after_the_messages_sits_on_the_line(
     the_caret_of_the_first_line_sits_where_the_editor_puts_it_on_the_next_ones(&window, cx);
 }
 
-/// Puts the caret at the row and the column of the draft and draws the window.
+/// Puts the caret at the byte offset in the draft and draws the window.
 fn caret_at(
     view: &Entity<ThreadView>,
     editor: &Entity<Editor>,
-    (row, column): (usize, usize),
+    offset: usize,
     cx: &mut VisualTestContext,
 ) -> Point<gpui::Pixels> {
     view.update_in(cx, |view, window, cx| {
-        let draft = view.draft_text(cx);
-        let before: usize = draft.split('\n').take(row).map(|line| line.len() + 1).sum();
-        let start = view.transcript_text(cx).len() - draft.len();
-        view.move_caret_to(start + before + column, window, cx);
+        let start = view.transcript_text(cx).len() - view.draft_text(cx).len();
+        view.move_caret_to(start + offset, window, cx);
     });
-    cx.run_until_parked();
-    drawn_caret(editor, cx).expect("the caret is drawn")
+    laid_out_caret(editor, cx)
 }
 
 #[gpui::test]
@@ -335,20 +317,20 @@ fn the_caret_of_the_first_line_goes_away_with_the_focus_and_comes_back_with_it(
     let editor = view.read_with(cx, |view, _| view.editor().clone());
     cx.simulate_input("Aqui");
     assert!(
-        drawn_caret(&editor, cx).is_some(),
+        painted_carets(&editor, cx).len() == 1,
         "the focused composer draws it"
     );
 
     cx.update(Window::blur);
     cx.run_until_parked();
     assert!(
-        drawn_caret(&editor, cx).is_none(),
+        painted_carets(&editor, cx).is_empty(),
         "the composer without the focus draws none"
     );
 
     view.update_in(cx, ThreadView::focus_composer);
     cx.run_until_parked();
-    assert!(drawn_caret(&editor, cx).is_some(), "and draws it again");
+    assert_eq!(painted_carets(&editor, cx).len(), 1, "and draws it again");
 }
 
 #[gpui::test]
@@ -361,10 +343,20 @@ fn the_caret_in_the_first_line_of_a_message_of_the_person_is_drawn(cx: &mut Test
     let view = focused_view(&window, cx);
     let editor = view.read_with(cx, |view, _| view.editor().clone());
 
-    view.update_in(cx, |view, window, cx| view.move_caret_to(0, window, cx));
-    cx.run_until_parked();
-
-    assert!(drawn_caret(&editor, cx).is_some());
+    let message = view.read_with(cx, |view, _| view.document().prompts[0].message);
+    view.update_in(cx, |view, window, cx| {
+        view.move_caret_to(0, window, cx);
+        view.edit_prompt(message, window, cx);
+    });
+    cx.simulate_input("Re");
+    let caret = laid_out_caret(&editor, cx);
+    let avatar = bounds(cx, "user-avatar".to_owned());
+    assert!((caret.y - avatar.center().y).abs() < px(0.5));
+    assert!(
+        view.read_with(cx, ThreadView::transcript_text)
+            .starts_with("ReCheck the build")
+    );
+    assert_eq!(painted_carets(&editor, cx).len(), 1);
 }
 
 /// The view of the thread in the active tab of the file pane.
@@ -413,17 +405,15 @@ fn the_views_of_a_thread_in_two_panes_draw_the_caret_where_each_has_it(cx: &mut 
     let second = tab_view(&window, cx);
     assert_ne!(first, second, "the split shows another view");
 
-    for view in [&first, &second] {
+    for (view, other) in [(&first, &second), (&second, &first)] {
         let editor = view.read_with(cx, |view, _| view.editor().clone());
+        let other_editor = other.read_with(cx, |view, _| view.editor().clone());
         view.update_in(cx, |view, window, cx| {
             view.focus_composer(window, cx);
             view.move_caret_to(0, window, cx);
         });
-        cx.run_until_parked();
-        assert!(
-            drawn_caret(&editor, cx).is_some(),
-            "the view with the focus draws its caret"
-        );
+        assert_eq!(painted_carets(&editor, cx).len(), 1);
+        assert!(painted_carets(&other_editor, cx).is_empty());
     }
 }
 
@@ -435,12 +425,15 @@ fn the_caret_of_the_first_line_takes_the_shape_of_the_editor_cursor(cx: &mut Tes
     until_new_thread(&window, None, cx);
     let view = focused_view(&window, cx);
     let editor = view.read_with(cx, |view, _| view.editor().clone());
+    cx.simulate_input("a");
+    cx.simulate_keystrokes("left");
     let size_of = |shape, cx: &mut VisualTestContext| {
         editor.update(cx, |editor, cx| editor.set_cursor_shape(shape, cx));
-        cx.simulate_input("a");
-        drawn_caret(&editor, cx).expect("the caret is drawn");
-        cx.debug_bounds("composer-caret")
-            .expect("a block draws the caret")
+        painted_carets(&editor, cx)
+            .into_iter()
+            .map(|quad| quad.bounds)
+            .reduce(|bounds, next| bounds.union(&next))
+            .expect("the cursor paints a quad")
             .size
     };
 
@@ -449,9 +442,151 @@ fn the_caret_of_the_first_line_takes_the_shape_of_the_editor_cursor(cx: &mut Tes
     let hollow = size_of(CursorShape::Hollow, cx);
     let underline = size_of(CursorShape::Underline, cx);
 
-    assert_eq!(bar.width, px(2.), "the bar is two pixels wide");
+    let two_pixels = cx.update(|window, _| px(2.).scale(window.scale_factor()));
+    assert_eq!(bar.width, two_pixels, "the bar is two pixels wide");
     assert!(block.width > bar.width, "the block covers a letter");
     assert_eq!(block, hollow, "the hollow one has the block's size");
-    assert_eq!(underline.height, px(2.), "the underline is two pixels high");
+    assert_eq!(
+        underline.height, two_pixels,
+        "the underline is two pixels high"
+    );
     assert!(underline.height < bar.height);
+}
+
+#[gpui::test]
+fn selections_across_the_first_line_draw_their_heads(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let thread = env.without_project();
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, thread, cx);
+    let editor = view.read_with(cx, |view, _| view.editor().clone());
+    view.update_in(cx, |view, window, cx| {
+        view.set_draft("abcd\nabcd", window, cx);
+    });
+    let first_line = caret_at(&view, &editor, 1, cx);
+    let second_line = caret_at(&view, &editor, 6, cx);
+
+    cx.simulate_keystrokes("shift-left shift-left shift-left shift-left shift-left");
+    assert_eq!(view.read_with(cx, ThreadView::selected_range), 1..6);
+    assert_eq!(laid_out_caret(&editor, cx), first_line);
+    assert_eq!(painted_carets(&editor, cx).len(), 1);
+
+    caret_at(&view, &editor, 1, cx);
+    cx.simulate_keystrokes("shift-right shift-right shift-right shift-right shift-right");
+    assert_eq!(view.read_with(cx, ThreadView::selected_range), 1..6);
+    assert_eq!(laid_out_caret(&editor, cx), second_line);
+    assert_eq!(painted_carets(&editor, cx).len(), 1);
+}
+
+#[gpui::test]
+fn two_carets_paint_on_the_first_line_of_the_draft(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let thread = env.without_project();
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, thread, cx);
+    let editor = view.read_with(cx, |view, _| view.editor().clone());
+    view.update_in(cx, |view, window, cx| view.set_draft("abcd", window, cx));
+    editor.update_in(cx, |editor, window, cx| {
+        editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
+            selections.select_ranges([1, 3].map(|byte| {
+                let at = MultiBufferOffset(byte);
+                at..at
+            }));
+        });
+    });
+
+    let carets = painted_carets(&editor, cx);
+    assert_eq!(carets.len(), 2);
+    assert_eq!(carets[0].bounds.top(), carets[1].bounds.top());
+    assert_ne!(carets[0].bounds.left(), carets[1].bounds.left());
+}
+
+#[gpui::test]
+fn the_caret_is_drawn_during_and_after_ime_composition(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let thread = env.without_project();
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, thread, cx);
+    let editor = view.read_with(cx, |view, _| view.editor().clone());
+    let empty = laid_out_caret(&editor, cx);
+    editor.update_in(cx, |editor, window, cx| {
+        editor.replace_and_mark_text_in_range(None, "a", Some(1..1), window, cx);
+        assert_eq!(editor.marked_text_range(window, cx), Some(0..1));
+    });
+    let marked = laid_out_caret(&editor, cx);
+    assert_eq!(marked.y, empty.y);
+    assert!(marked.x > empty.x);
+    assert_eq!(painted_carets(&editor, cx).len(), 1);
+
+    editor.update_in(cx, |editor, window, cx| {
+        editor.replace_text_in_range(None, "á", window, cx);
+        assert_eq!(editor.marked_text_range(window, cx), None);
+    });
+    assert_eq!(view.read_with(cx, ThreadView::draft_text), "á");
+    assert_eq!(laid_out_caret(&editor, cx).y, marked.y);
+    assert_eq!(painted_carets(&editor, cx).len(), 1);
+}
+
+#[gpui::test]
+fn the_avatar_stays_on_the_first_visual_line_when_the_draft_wraps_and_scrolls(
+    cx: &mut TestAppContext,
+) {
+    let env = Env::new();
+    let thread = env.without_project();
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, thread, cx);
+    let editor = view.read_with(cx, |view, _| view.editor().clone());
+    let draft = "linha longa ".repeat(240);
+    view.update_in(cx, |view, window, cx| view.set_draft(&draft, window, cx));
+
+    let first = caret_at(&view, &editor, 1, cx);
+    let avatar = bounds(cx, "composer-avatar".to_owned());
+    assert!((first.y - avatar.center().y).abs() < px(0.5));
+    let wrapped = caret_at(&view, &editor, 140, cx);
+    assert!(wrapped.y > first.y);
+    assert_eq!(bounds(cx, "composer-avatar".to_owned()), avatar);
+    assert_eq!(painted_carets(&editor, cx).len(), 1);
+
+    editor.update_in(cx, |editor, window, cx| {
+        editor.set_scroll_position(point(0., 4.5), window, cx);
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("composer-avatar").is_none());
+    assert!(painted_carets(&editor, cx).is_empty());
+
+    let returned = caret_at(&view, &editor, 1, cx);
+    let first_character = character(&view, 0, cx);
+    let avatar = bounds(cx, "composer-avatar".to_owned());
+    assert!((returned.y - avatar.center().y).abs() < px(0.5));
+    assert!(avatar.right() < first_character.left());
+}
+
+#[gpui::test]
+fn the_caret_on_the_first_line_blinks_with_the_editor(cx: &mut TestAppContext) {
+    let clock = cx.executor();
+    let env = Env::new();
+    let thread = env.without_project();
+    let (window, cx) = env.open(cx);
+    cx.update(|window, cx| {
+        window.activate_window();
+        cx.update_global(|store: &mut settings::SettingsStore, cx| {
+            let mut settings: serde_json::Value =
+                serde_json::from_str(trama_app::style::SETTINGS).unwrap();
+            settings["cursor_blink"] = true.into();
+            store
+                .set_user_settings(&settings.to_string(), cx)
+                .result()
+                .unwrap();
+        });
+    });
+    let view = open_thread(&window, thread, cx);
+    let editor = view.read_with(cx, |view, _| view.editor().clone());
+    assert_eq!(painted_carets(&editor, cx).len(), 1);
+
+    // Advance the test executor's clock by one Zed blink interval, without a real-time wait.
+    let interval = std::time::Duration::from_millis(500);
+    clock.advance_clock(interval);
+    assert!(painted_carets(&editor, cx).is_empty());
+    clock.advance_clock(interval);
+    assert_eq!(painted_carets(&editor, cx).len(), 1);
 }

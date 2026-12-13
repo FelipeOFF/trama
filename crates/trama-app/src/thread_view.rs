@@ -14,6 +14,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use editor::{
     Editor, EditorEvent, HighlightKey, ToOffset as _, actions::MoveToEnd,
@@ -46,7 +47,6 @@ impl EventEmitter<CheckoutFileOpened> for ThreadView {}
 
 mod agent_menus;
 mod attached_projects;
-mod avatar_caret;
 mod block_render;
 mod blocks;
 mod caret;
@@ -58,6 +58,7 @@ mod effort_menu;
 mod file_comments;
 mod file_markdown;
 mod fork_introduction;
+mod gutter_avatars;
 mod images;
 mod land_menu;
 mod links;
@@ -80,7 +81,7 @@ pub use attached_projects::{
 };
 use block_render::{render_notice, render_usage_limit};
 pub(crate) use blocks::file_comment_block;
-use blocks::{BlockKind, MarkdownPass, apply_preview};
+use blocks::{BlockKind, MarkdownPass, apply_preview, take_gutter_avatars};
 use comments::DeliveredComments;
 pub(crate) use comments::comment_text_rows;
 pub use comments::{
@@ -189,8 +190,7 @@ pub struct ThreadView {
     drawings: Drawings,
     paste_attachment_chars: usize,
     blocks: Vec<CustomBlockId>,
-    /// The block that draws the caret on the row of an avatar (#237).
-    avatar_caret: Option<avatar_caret::CaretBlock>,
+    gutter_avatars: Arc<[gutter_avatars::GutterAvatar]>,
     /// The last markdown pass, so a pass runs only on a change.
     rendered: MarkdownPass,
     link_press: Option<gpui::Point<gpui::Pixels>>,
@@ -315,7 +315,7 @@ impl ThreadView {
             drawings: Drawings::default(),
             paste_attachment_chars: composer.paste_attachment_chars,
             blocks: Vec::new(),
-            avatar_caret: None,
+            gutter_avatars: Arc::default(),
             rendered: MarkdownPass::default(),
             link_press: None,
             settings_file,
@@ -639,11 +639,8 @@ impl ThreadView {
             EditorEvent::Edited { .. } | EditorEvent::SelectionsChanged { .. }
         ) {
             self.render_markdown(window, cx);
-            self.sync_avatar_caret(window, cx);
             self.sync_picker(window, cx);
             cx.notify();
-        } else if matches!(event, EditorEvent::Focused | EditorEvent::Blurred) {
-            self.sync_avatar_caret(window, cx);
         } else if matches!(event, EditorEvent::ScrollPositionChanged { .. }) {
             // The rail follows the message at the top of the view.
             cx.notify();
@@ -680,7 +677,8 @@ impl ThreadView {
         self.load_images(missing, window, cx);
         self.draw(drawing_keys(&text, &plan), window, cx);
         self.note_diagram_at_caret(&text, &plan, (!selected).then_some(caret), draft_start);
-        let blocks = self.blocks(&document, &text, &plan, draft_start, cx);
+        let mut blocks = self.blocks(&document, &text, &plan, draft_start, cx);
+        self.gutter_avatars = take_gutter_avatars(&mut blocks, &snapshot);
         let old_blocks = std::mem::take(&mut self.blocks);
         let muted = document.muted;
         let diagram_context = DiagramKeyContext(self.drawings.key_context());
