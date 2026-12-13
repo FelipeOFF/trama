@@ -1124,7 +1124,7 @@ fn no_project_screens(
     window.update(cx, |window, _, cx| {
         window.sidebar().update(cx, |sidebar, cx| {
             sidebar.select(seeded.without_project, cx);
-            sidebar.toggle_new_thread_menu(trama_app::sidebar_settings::PROJECTS_GROUP, cx);
+            sidebar.toggle_new_thread_menu(trama_app::sidebar_settings::THREADS_GROUP, cx);
         });
     })?;
     wait(cx, window, |window, cx| {
@@ -1139,7 +1139,7 @@ fn no_project_screens(
     save(cx, window, &out.join("new-thread-menu.png"))?;
     window.update(cx, |window, _, cx| {
         window.sidebar().update(cx, |sidebar, cx| {
-            sidebar.toggle_new_thread_menu(trama_app::sidebar_settings::PROJECTS_GROUP, cx);
+            sidebar.toggle_new_thread_menu(trama_app::sidebar_settings::THREADS_GROUP, cx);
         });
     })?;
     wait(cx, window, |window, cx| {
@@ -1162,7 +1162,7 @@ fn new_thread_in_screens(
     window.update(cx, |window, _, cx| {
         window.sidebar().update(cx, |sidebar, cx| {
             sidebar.set_group_by(GroupBy::Project, cx);
-            sidebar.toggle_new_thread_menu(trama_app::sidebar_settings::THREADS_GROUP, cx);
+            sidebar.toggle_new_thread_menu(trama_app::sidebar_settings::PROJECTS_GROUP, cx);
         });
     })?;
     wait(cx, window, |window, cx| {
@@ -1183,7 +1183,7 @@ fn new_thread_in_screens(
     };
     window.update(cx, |window, _, cx| {
         window.sidebar().update(cx, |sidebar, cx| {
-            sidebar.toggle_new_thread_menu(trama_app::sidebar_settings::THREADS_GROUP, cx);
+            sidebar.toggle_new_thread_menu(trama_app::sidebar_settings::PROJECTS_GROUP, cx);
             sidebar.open_project_menu(cortex, gpui::point(px(120.), px(505.)), true, cx);
         });
     })?;

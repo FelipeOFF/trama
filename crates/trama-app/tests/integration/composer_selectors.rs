@@ -172,7 +172,7 @@ fn each_opening_of_the_selector_probes_the_local_servers_again(cx: &mut gpui::Te
     );
     cx.simulate_keystrokes("cmd-alt-/");
     until(cx, |_| probes() > previous);
-    assert!(shows(cx, "model-source-ollama".to_owned()));
+    until(cx, |cx| shows(cx, "model-source-ollama".to_owned()));
     cx.simulate_keystrokes("cmd-alt-/");
     until(cx, |cx| !model_menu_open(&view, cx));
     ollama(&env);
@@ -180,7 +180,7 @@ fn each_opening_of_the_selector_probes_the_local_servers_again(cx: &mut gpui::Te
         .always("GET", "/api/tags", Reply::text(503, "stopping"));
     cx.simulate_keystrokes("cmd-alt-/");
     until(cx, |cx| !shows(cx, "model-source-ollama".to_owned()));
-    assert!(shows(cx, "model-source-anthropic".to_owned()));
+    until(cx, |cx| shows(cx, "model-source-anthropic".to_owned()));
 }
 
 #[gpui::test]
@@ -207,7 +207,7 @@ fn the_picker_has_the_sources_on_the_left_and_the_models_of_the_chosen_one_on_th
         "model-section-models",
         "model-anthropic/claude-opus-5-5-star",
     ] {
-        assert!(shows(cx, selector.to_owned()), "{selector}");
+        until(cx, |cx| shows(cx, selector.to_owned()));
     }
     let picker = |view: &Entity<ThreadView>, cx: &VisualTestContext| {
         view.read_with(cx, |view, _| view.model_picker()).unwrap()
@@ -236,7 +236,7 @@ fn the_picker_has_the_sources_on_the_left_and_the_models_of_the_chosen_one_on_th
     cx.simulate_keystrokes("shift-tab");
     cx.simulate_input("anthr");
     until(cx, |cx| !shows(cx, "model-source-favorites".to_owned()));
-    assert!(shows(cx, "model-source-anthropic".to_owned()));
+    until(cx, |cx| shows(cx, "model-source-anthropic".to_owned()));
     cx.simulate_keystrokes("enter");
     until(cx, |cx| {
         shows(cx, "model-anthropic/claude-haiku-4-5".to_owned())
@@ -319,9 +319,12 @@ fn cmd_b_collapses_the_sources_and_the_layout_is_remembered(cx: &mut gpui::TestA
     until(cx, |cx| shows(cx, "model-picker-sources".to_owned()));
     cx.simulate_keystrokes("cmd-b");
     until(cx, |cx| !shows(cx, "model-picker-sources".to_owned()));
-    // Collapsed, the models list under the name of their source.
+    // Collapsed, the models list under the name of their source. Each source
+    // loads on its own, so the header can paint before its models arrive.
     until(cx, |cx| shows(cx, "model-header-anthropic".to_owned()));
-    assert!(shows(cx, "model-anthropic/claude-opus-5-5".to_owned()));
+    until(cx, |cx| {
+        shows(cx, "model-anthropic/claude-opus-5-5".to_owned())
+    });
     assert_eq!(
         settings(&env)["model_picker"]["sources_collapsed"],
         json!(true)
@@ -371,10 +374,10 @@ fn the_effort_menu_lists_the_levels_of_the_model_and_the_choice_runs_the_next_tu
     click(cx, "effort-selector");
     until(cx, |cx| shows(cx, "thinking-effort-menu".to_owned()));
     for level in ["default", "low", "medium", "high", "xhigh", "max"] {
-        assert!(shows(cx, format!("effort-{level}")), "{level}");
+        until(cx, |cx| shows(cx, format!("effort-{level}")));
     }
     assert!(!shows(cx, "effort-minimal".to_owned()));
-    assert!(shows(cx, "effort-default-check".to_owned()));
+    until(cx, |cx| shows(cx, "effort-default-check".to_owned()));
     click(cx, "effort-high");
     until(cx, |cx| shows(cx, "effort-selector-High".to_owned()));
     assert!(!view.read_with(cx, |view, _| view.effort_menu_open()));
@@ -396,7 +399,7 @@ fn the_effort_menu_lists_the_levels_of_the_model_and_the_choice_runs_the_next_tu
 
     open_native_picker(&view, cx);
     click(cx, "model-anthropic/claude-opus-5-5");
-    assert!(shows(cx, "effort-selector-Max".to_owned()));
+    until(cx, |cx| shows(cx, "effort-selector-Max".to_owned()));
 
     env.server.reply(answer("Done again."));
     view.update_in(cx, |view, window, cx| {
@@ -424,7 +427,7 @@ fn the_effort_menu_lists_the_levels_of_the_model_and_the_choice_runs_the_next_tu
         shows(cx, "model-selector-claude-opus-5-5".to_owned())
             && shows(cx, "effort-selector".to_owned())
     });
-    assert!(shows(cx, "effort-selector-Max".to_owned()));
+    until(cx, |cx| shows(cx, "effort-selector-Max".to_owned()));
 }
 
 /// The Claude Agent's steps up to the end of one turn, with its mode, thinking level and other
@@ -493,8 +496,8 @@ fn the_agent_has_its_mode_thinking_level_and_options_in_the_footer(cx: &mut gpui
     let (window, cx) = env.open(cx);
     let view = open_thread(&window, thread, cx);
     until(cx, |cx| shows(cx, "agent-mode-trigger-Manual".to_owned()));
-    assert!(shows(cx, "effort-selector-Default".to_owned()));
-    assert!(shows(cx, "agent-options-chip".to_owned()));
+    until(cx, |cx| shows(cx, "effort-selector-Default".to_owned()));
+    until(cx, |cx| shows(cx, "agent-options-chip".to_owned()));
     // The footer's order: the options, the mode, the effort and the model.
     let left =
         |cx: &mut VisualTestContext, selector: &str| bounds(cx, selector.to_owned()).origin.x;
@@ -504,7 +507,9 @@ fn the_agent_has_its_mode_thinking_level_and_options_in_the_footer(cx: &mut gpui
 
     click(cx, "agent-mode-trigger");
     until(cx, |cx| shows(cx, "agent-mode-selector".to_owned()));
-    assert!(shows(cx, "agent-mode-selector-default-check".to_owned()));
+    until(cx, |cx| {
+        shows(cx, "agent-mode-selector-default-check".to_owned())
+    });
     click(cx, "agent-mode-selector-plan");
     until(cx, |cx| shows(cx, "agent-mode-trigger-Plan".to_owned()));
 
@@ -519,9 +524,15 @@ fn the_agent_has_its_mode_thinking_level_and_options_in_the_footer(cx: &mut gpui
 
     click(cx, "agent-options-trigger");
     until(cx, |cx| shows(cx, "agent-options-menu".to_owned()));
-    assert!(shows(cx, "agent-option-persona-group-agent".to_owned()));
-    assert!(shows(cx, "agent-option-persona-default-check".to_owned()));
-    assert!(shows(cx, "agent-option-persona-reviewer".to_owned()));
+    until(cx, |cx| {
+        shows(cx, "agent-option-persona-group-agent".to_owned())
+    });
+    until(cx, |cx| {
+        shows(cx, "agent-option-persona-default-check".to_owned())
+    });
+    until(cx, |cx| {
+        shows(cx, "agent-option-persona-reviewer".to_owned())
+    });
     assert!(!shows(cx, "agent-option-ultracode-check".to_owned()));
     click(cx, "agent-option-ultracode");
     until(cx, |cx| !shows(cx, "agent-options-menu".to_owned()));
@@ -590,10 +601,9 @@ fn the_default_row_puts_the_thread_on_the_default_model_which_follows_the_settin
             "model-default-detail-anthropic/claude-haiku-4-5".to_owned(),
         )
     });
-    assert!(shows(
-        cx,
-        "model-anthropic/claude-opus-5-5-check".to_owned()
-    ));
+    until(cx, |cx| {
+        shows(cx, "model-anthropic/claude-opus-5-5-check".to_owned())
+    });
     assert!(!shows(cx, "model-default-check".to_owned()));
     click(cx, "model-default");
     until(cx, |cx| {
@@ -626,7 +636,7 @@ fn the_default_row_puts_the_thread_on_the_default_model_which_follows_the_settin
             "model-default-detail-anthropic/claude-opus-5-5".to_owned(),
         ) && shows(cx, "model-selector-claude-opus-5-5".to_owned())
     });
-    assert!(shows(cx, "model-default-check".to_owned()));
+    until(cx, |cx| shows(cx, "model-default-check".to_owned()));
     cx.simulate_keystrokes("escape");
     until(cx, |cx| !model_menu_open(&view, cx));
     let before = turns_on(&env, "claude-opus-5-5");
@@ -716,11 +726,12 @@ fn the_default_row_heads_the_first_native_source_for_an_absent_source_or_an_agen
         let row = bounds(cx, format!("model-default-detail-{default}"));
         let opus = bounds(cx, "model-anthropic/claude-opus-5-5".to_owned());
         assert!(row.origin.y < opus.origin.y);
-        assert!(shows(
-            cx,
-            "model-anthropic/claude-opus-5-5-check".to_owned()
-        ));
-        assert!(shows(cx, "model-anthropic/claude-haiku-4-5".to_owned()));
+        until(cx, |cx| {
+            shows(cx, "model-anthropic/claude-opus-5-5-check".to_owned())
+        });
+        until(cx, |cx| {
+            shows(cx, "model-anthropic/claude-haiku-4-5".to_owned())
+        });
         cx.simulate_keystrokes("escape");
         until(cx, |cx| !model_menu_open(&view, cx));
     }
@@ -762,5 +773,7 @@ fn the_default_row_heads_the_first_native_source_when_only_its_provider_is_liste
     until(cx, |cx| {
         shows(cx, "model-anthropic/claude-opus-5-5".to_owned())
     });
-    assert!(shows(cx, format!("model-default-detail-{default}")));
+    until(cx, |cx| {
+        shows(cx, format!("model-default-detail-{default}"))
+    });
 }
