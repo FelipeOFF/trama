@@ -84,6 +84,9 @@ mod add_project;
 #[path = "screenshots/history.rs"]
 mod history;
 
+#[path = "screenshots/sidebar_sections.rs"]
+mod sidebar_sections;
+
 #[path = "screenshots/screen_names.rs"]
 mod screen_names;
 
@@ -128,7 +131,7 @@ fn run() -> Result<()> {
     // The runtime answers from its own threads.
     cx.executor().allow_parking();
     cx.update(trama_app::init)?;
-    let account = Arc::new(LocalAccount::named("Felipe Oliveira"));
+    let account = Arc::new(LocalAccount::named("Ana Souza"));
     let window: WindowHandle<TramaWindow> = cx
         .open_offscreen_window(size(px(1180.), px(780.)), |window, cx| {
             cx.new(|cx| TramaWindow::new(Arc::clone(&host), account, window, cx))
@@ -199,7 +202,7 @@ fn run() -> Result<()> {
     agent_terminal_screens(&mut cx, window, &host, &tokio, &server, &out)?;
     comment_screens(&mut cx, window, &host, &tokio, &server, &seeded, &out)?;
     palette_screens(&mut cx, window, &server, &seeded, dir.path(), &out)?;
-    history::capture(&mut cx, window, &out)?;
+    sidebar_sections::capture(&mut cx, window, &out)?;
     revision_screens(&mut cx, window, &host, &tokio, &server, &seeded, &out)?;
     // Last: the subagent it leaves stopped and its parent's requests aside stay out of the way.
     native_subagent_control_screens(&mut cx, window, &host, &tokio, &server, &seeded, &out)?;

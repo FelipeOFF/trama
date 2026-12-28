@@ -17,7 +17,8 @@ use trama_core::{ThreadId, WorkspaceId};
 use ui::prelude::*;
 
 use super::context_menu::{menu_row, panel};
-use super::{HeaderMenu, Sidebar};
+use super::sticky::HeaderSurface;
+use super::{DraggedProject, HeaderMenu, Sidebar};
 use crate::style::{self, color};
 
 /// What the list says when every project was removed, as the reference.
@@ -302,18 +303,24 @@ impl Sidebar {
         &self,
         id: WorkspaceId,
         name: String,
+        surface: HeaderSurface,
         cx: &Context<Self>,
     ) -> AnyElement {
         let group = id.to_string();
         let folded = self.settings.is_collapsed(&group);
-        let selector = format!("project-{id}");
+        let selector = surface.selector(&format!("project-{id}"));
+        let covered = surface == HeaderSurface::Covered;
         let hover = format!("project-row-{id}");
         let menu_open = self.project_menu.is_some_and(|menu| menu.project == id);
         let renaming = self
             .project_rename
             .as_ref()
-            .filter(|rename| rename.project == id)
+            .filter(|rename| rename.project == id && !covered)
             .map(|rename| rename.editor.clone());
+        let dragged = DraggedProject {
+            project: id,
+            name: self.project_label(id, name.clone()),
+        };
         h_flex()
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector)
@@ -347,7 +354,9 @@ impl Sidebar {
                     .child(Label::new(self.project_label(id, name)).truncate())
                     .into_any_element(),
             })
-            .child(Self::render_project_buttons(id, hover, menu_open, cx))
+            .when(!covered, |row| {
+                row.child(Self::render_project_buttons(id, hover, menu_open, cx))
+            })
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
@@ -357,6 +366,7 @@ impl Sidebar {
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.toggle_group(&group, cx);
             }))
+            .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
             .into_any_element()
     }
 

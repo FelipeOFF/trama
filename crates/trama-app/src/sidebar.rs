@@ -35,14 +35,14 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui::{AnyView, ClickEvent, EventEmitter, MouseButton, Task, anchored, deferred};
+use gpui::{
+    AnyView, ClickEvent, EventEmitter, MouseButton, ScrollHandle, Task, anchored, deferred,
+};
 use tokio::sync::broadcast::error::RecvError;
-use trama_core::{MergeIndicator, ThreadId, ThreadStatus, WorkspaceId};
-use trama_runtime::WaitingOn;
+use trama_core::{ThreadId, WorkspaceId};
 use ui::{ButtonLike, ContextMenu, PopoverMenu, PopoverMenuHandle, prelude::*};
 
 use crate::account::{AccountProvider, initials_avatar};
-use crate::attention::{self, WAITING_FOR_INPUT};
 use crate::host::Host;
 use crate::search_menu::SearchMenu;
 use crate::sidebar_data::{SidebarData, ThreadRow};
@@ -77,6 +77,16 @@ mod subagents;
 
 #[path = "sidebar_history.rs"]
 mod history;
+
+#[path = "sidebar_project_order.rs"]
+mod project_order;
+
+#[path = "sidebar_row_status.rs"]
+mod row_status;
+
+#[path = "sidebar_sticky.rs"]
+mod sticky;
+
 pub use add_project::{
     ADD_PROJECT, CLONE_FAILED, CLONE_GIT_PROJECT, CLONE_GIT_PROJECT_TITLE, CLONING_PROJECT,
     COPY_GIT_ERROR, FETCHING_PROJECT, FINDING_PROJECTS, NO_PROJECTS_FOUND, OPEN_GIT_PROJECT,
@@ -94,7 +104,11 @@ pub use history::{
 pub(crate) use history::{
     ActivateNextThread, ActivatePreviousThread, history_bindings, thread_bindings,
 };
+pub use project_order::DraggedProject;
 pub use projects::{ALL_PROJECTS_REMOVED, ListActions};
+use row_status::{ActiveDescendants, attention_indicator, background_terminals, marks};
+pub use row_status::{active_children_label, active_descendants};
+use sticky::HeaderSurface;
 pub use subagents::{QUEUED, STOPPED_BEFORE_RESULT};
 pub use tags::{DELETE_TAG_MESSAGE, NO_TAGS};
 
@@ -225,6 +239,10 @@ pub struct Sidebar {
     linked_selection: Option<ThreadId>,
     /// Whether the History view replaces the lists (#217).
     history: history::History,
+    /// The scroll of the lists, which the sticky header and the drag of a project read.
+    list_scroll: ScrollHandle,
+    /// Where the dragged project would land (B8 of #164).
+    project_drop: Option<project_order::DropSlot>,
     /// The section whose "New Thread" menu is open.
     header_menu: Option<HeaderMenu>,
     /// The lists whose threads beyond the limit per project are shown ("Show more").
@@ -287,6 +305,8 @@ impl Sidebar {
             selected: None,
             linked_selection: None,
             history: history::History::new(cx),
+            list_scroll: ScrollHandle::new(),
+            project_drop: None,
             header_menu: None,
             shown_all: HashSet::new(),
             shown_children: HashSet::new(),
@@ -808,8 +828,9 @@ impl Sidebar {
     fn render_row(
         &self,
         row: Row,
-        first: bool,
+        (surface, first): (HeaderSurface, bool),
         window_height: Pixels,
+        activity: &ActiveDescendants,
         cx: &Context<Self>,
     ) -> AnyElement {
         match row {
@@ -824,13 +845,17 @@ impl Sidebar {
                 (label, color),
                 kind,
                 global,
-                (first, window_height),
+                (surface, first, window_height),
                 cx,
             ),
-            Row::Project { id, name } => self.render_project(id, name, cx),
+            Row::Project { id, name } => self.render_project(id, name, surface, cx),
             Row::ProjectsRemoved => projects::render_projects_removed(),
-            Row::Thread { row, block } => self.render_thread(row, "thread", Some(block), cx),
-            Row::Bookmark(thread) => self.render_thread(thread, "bookmark-thread", None, cx),
+            Row::Thread { row, block } => {
+                self.render_thread(row, "thread", Some(block), activity, cx)
+            }
+            Row::Bookmark(thread) => {
+                self.render_thread(thread, "bookmark-thread", None, activity, cx)
+            }
             Row::More {
                 group, expanded, ..
             } => Self::render_more(group, expanded, cx),
@@ -945,6 +970,7 @@ impl Sidebar {
         thread: ThreadRow,
         prefix: &str,
         block: Option<String>,
+        activity: &ActiveDescendants,
         cx: &Context<Self>,
     ) -> AnyElement {
         let id = thread.id;
@@ -964,6 +990,7 @@ impl Sidebar {
         let marks = listed.then(|| marks(&thread));
         let tag_dots = self.render_row_tags(&thread);
         let tag_names = self.render_tag_names(&thread);
+        let active = activity.folded_activity(&thread, listed && !expanded);
         let named = tag_names.is_some();
         h_flex()
             .id(SharedString::from(selector.clone()))
@@ -1000,6 +1027,7 @@ impl Sidebar {
             .children(marks)
             .children(background_terminals(&thread))
             .children(indicator)
+            .children(active)
             .when(thread.unread && !selected, |this| {
                 this.child(
                     div()
@@ -1161,135 +1189,6 @@ impl Sidebar {
                 )
             })
     }
-}
-
-/// The marks of the row: the bookmark and the result of the last merge, with the reference's
-/// tooltips.
-fn marks(thread: &ThreadRow) -> AnyElement {
-    let id = thread.id;
-    h_flex()
-        .flex_none()
-        .gap_1()
-        .when(thread.marks.bookmarked, |this| {
-            this.child(
-                div()
-                    .debug_selector(move || format!("thread-bookmark-indicator-{id}"))
-                    .child(
-                        Icon::new(IconName::Bookmark)
-                            .size(IconSize::XSmall)
-                            .color(Color::Muted),
-                    ),
-            )
-        })
-        .when_some(thread.marks.merge, |this, merge| {
-            let (name, icon, tint, tooltip) = match merge {
-                MergeIndicator::Merged => {
-                    ("merged", IconName::Check, Color::Success, "Merged Changes")
-                }
-                MergeIndicator::Failed => (
-                    "failed",
-                    IconName::XCircle,
-                    Color::Error,
-                    "Failed to Merge Changes",
-                ),
-            };
-            this.child(
-                div()
-                    .id(SharedString::from(format!("land-result-{id}")))
-                    .debug_selector(move || format!("thread-land-result-{id}-{name}"))
-                    .child(Icon::new(icon).size(IconSize::XSmall).color(tint))
-                    .tooltip(ui::Tooltip::text(tooltip)),
-            )
-        })
-        .into_any_element()
-}
-
-/// The thread's terminals in the background (#146), as the reference's
-/// `thread-background-terminals-status`: the terminal icon, with "1 background terminal running"
-/// on hover.
-fn background_terminals(thread: &ThreadRow) -> Option<AnyElement> {
-    let count = thread.background_terminals;
-    if count == 0 {
-        return None;
-    }
-    let id = thread.id;
-    Some(
-        h_flex()
-            .id(SharedString::from(format!("background-terminals-{id}")))
-            .debug_selector(move || format!("thread-background-terminals-status-{id}-{count}"))
-            .flex_none()
-            .gap_0p5()
-            .child(
-                Icon::new(IconName::Terminal)
-                    .size(IconSize::XSmall)
-                    .color(Color::Accent),
-            )
-            .when(count > 1, |this| {
-                this.child(
-                    Label::new(count.to_string())
-                        .size(LabelSize::XSmall)
-                        .color(Color::Muted),
-                )
-            })
-            .tooltip(ui::Tooltip::text(crate::terminal::background_label(count)))
-            .into_any_element(),
-    )
-}
-
-/// What the row says at its end: that the turn waits for the person or for the usage limit, with
-/// the time it resumes, or else the status.
-fn attention_indicator(thread: &ThreadRow) -> Option<AnyElement> {
-    let id = thread.id;
-    match thread.waiting_on {
-        Some(WaitingOn::Person) => Some(
-            div()
-                .id(SharedString::from(format!("waiting-{id}")))
-                .debug_selector(move || format!("thread-waiting-for-input-{id}"))
-                .flex_none()
-                .child(
-                    Label::new(WAITING_FOR_INPUT)
-                        .size(LabelSize::XSmall)
-                        .color(Color::Warning),
-                )
-                .into_any_element(),
-        ),
-        Some(WaitingOn::UsageLimit { resume_at }) => {
-            let at = attention::time_of_day(resume_at);
-            let selector = format!("thread-usage-limit-{id}-{at}");
-            Some(
-                h_flex()
-                    .id(SharedString::from(format!("usage-limit-{id}")))
-                    .debug_selector(move || selector)
-                    .flex_none()
-                    .gap_0p5()
-                    .child(
-                        Icon::new(IconName::Clock)
-                            .size(IconSize::XSmall)
-                            .color(Color::Warning),
-                    )
-                    .child(Label::new(at).size(LabelSize::XSmall).color(Color::Muted))
-                    .tooltip(ui::Tooltip::text(attention::usage_limit_notice(resume_at)))
-                    .into_any_element(),
-            )
-        }
-        _ => status_indicator(id, thread.status),
-    }
-}
-
-/// The indicator of a running or failed thread at the end of its row; an idle thread has none.
-fn status_indicator(id: ThreadId, status: ThreadStatus) -> Option<AnyElement> {
-    let (name, icon, tint) = match status {
-        ThreadStatus::Running => ("running", IconName::LoadCircle, Color::Accent),
-        ThreadStatus::Failed => ("failed", IconName::XCircle, Color::Error),
-        ThreadStatus::Idle => return None,
-    };
-    Some(
-        div()
-            .debug_selector(move || format!("thread-status-{id}-{name}"))
-            .flex_none()
-            .child(Icon::new(icon).size(IconSize::XSmall).color(tint))
-            .into_any_element(),
-    )
 }
 
 /// The note on a disabled control, shown on hover.

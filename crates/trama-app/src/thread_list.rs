@@ -25,6 +25,10 @@ use trama_runtime::{ChildKind, Settings};
 
 use crate::sidebar_data::{SidebarData, ThreadRow};
 
+#[path = "thread_list_order.rs"]
+mod order;
+pub(crate) use order::{move_project, order_projects};
+
 #[path = "thread_list_time.rs"]
 mod time;
 use time::time_sections;
@@ -199,6 +203,9 @@ pub struct ThreadListSettings {
     /// Whether the History lists only the archived threads (`history_archived_only`, #217), as
     /// the reference's "Show Archived Threads".
     pub history_archived_only: bool,
+    /// The order the person dragged the projects into (`project_order`, B8 of #164); the ones
+    /// outside it come first.
+    pub project_order: Vec<WorkspaceId>,
 }
 
 /// The children each parent shows before "Show more" in a new instance (#180).
@@ -220,6 +227,7 @@ impl Default for ThreadListSettings {
             hidden_projects: Vec::new(),
             history_project: None,
             history_archived_only: false,
+            project_order: Vec::new(),
         }
     }
 }
@@ -326,6 +334,7 @@ pub const FAVORITE_TAGS_KEY: &str = "favorite_tags";
 pub const HIDDEN_PROJECTS_KEY: &str = "hidden_projects";
 pub const HISTORY_PROJECT_KEY: &str = "history_project";
 pub const HISTORY_ARCHIVED_ONLY_KEY: &str = "history_archived_only";
+pub const PROJECT_ORDER_KEY: &str = "project_order";
 
 impl ThreadListSettings {
     /// The choices in the settings; a key that is missing or holds an unknown value gives its
@@ -374,6 +383,7 @@ impl ThreadListSettings {
                 .as_ref()
                 .and_then(Value::as_bool)
                 .unwrap_or_default(),
+            project_order: read_ids(value(PROJECT_ORDER_KEY).as_ref()),
         }
     }
 
@@ -607,11 +617,12 @@ pub fn sections(
         GroupBy::Project => {
             let mut section = Section::new("projects", "Projects", SectionKind::Projects);
             section.removed = all_removed;
-            for (id, name, threads) in &projects {
+            order_projects(&mut projects, &settings.project_order, |(id, _, _)| *id);
+            for (id, name, threads) in projects {
                 section.blocks.push(Block {
-                    project: Some((*id, name.clone())),
+                    project: Some((id, name)),
                     group: id.to_string(),
-                    threads: sorted(threads.clone(), sort),
+                    threads: sorted(threads, sort),
                 });
             }
             sections.push(section);

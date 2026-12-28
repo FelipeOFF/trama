@@ -1019,6 +1019,12 @@
           "default": null,
           "description": "O projeto que o History da sidebar lista, pelo id do workspace, como a setting `portable.thread_list.history_project` da referência (\"Filter History by Project\"). `null`, ou a chave ausente, lista todos os projetos, \"All Projects\", e as threads sem projeto; com um projeto, o History lista só as threads dele, as arquivadas também, e sem nenhuma diz \"No history for this project\". Uma chave com formato inválido equivale a `null`. Um id válido de um projeto que não existe mais não lista nenhuma thread. O próprio app grava a chave quando a pessoa escolhe um projeto, ou \"All Projects\", no menu \"Filter History by Project\". Vale na hora no app aberto e na próxima abertura."
         },
+        "project_order": {
+          "type": ["array", "null"],
+          "items": { "type": "string" },
+          "default": [],
+          "description": "A ordem em que a pessoa arrastou os projetos da sidebar, pelo id de cada workspace, como o `project_order` da referência. Na seção Projects, os projetos fora da lista, como um projeto aberto depois, vêm primeiro, na ordem em que viriam sem a lista (o aberto mais recentemente primeiro), e os da lista vêm depois, na ordem dela. Um projeto tirado da sidebar guarda o lugar. Um id que não é de workspace é ignorado, e um id repetido conta só na primeira vez. Não muda a ordem das threads (`thread_list.sort_by`). O próprio app grava a chave, com todos os projetos, quando a pessoa arrasta um projeto para outro lugar. Vale na hora no app aberto e na próxima abertura."
+        },
         "show_tag_names": {
           "type": ["boolean", "null"],
           "default": false,
