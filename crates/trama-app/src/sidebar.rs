@@ -106,8 +106,8 @@ pub(crate) use history::{
 };
 pub use project_order::DraggedProject;
 pub use projects::{ALL_PROJECTS_REMOVED, ListActions};
+use row_status::{ActiveDescendants, attention_indicator, background_terminals, marks};
 pub use row_status::{active_children_label, active_descendants};
-use row_status::{attention_indicator, background_terminals, marks};
 use sticky::HeaderSurface;
 pub use subagents::{QUEUED, STOPPED_BEFORE_RESULT};
 pub use tags::{DELETE_TAG_MESSAGE, NO_TAGS};
@@ -830,6 +830,7 @@ impl Sidebar {
         row: Row,
         (surface, first): (HeaderSurface, bool),
         window_height: Pixels,
+        activity: &ActiveDescendants,
         cx: &Context<Self>,
     ) -> AnyElement {
         match row {
@@ -849,8 +850,12 @@ impl Sidebar {
             ),
             Row::Project { id, name } => self.render_project(id, name, surface, cx),
             Row::ProjectsRemoved => projects::render_projects_removed(),
-            Row::Thread { row, block } => self.render_thread(row, "thread", Some(block), cx),
-            Row::Bookmark(thread) => self.render_thread(thread, "bookmark-thread", None, cx),
+            Row::Thread { row, block } => {
+                self.render_thread(row, "thread", Some(block), activity, cx)
+            }
+            Row::Bookmark(thread) => {
+                self.render_thread(thread, "bookmark-thread", None, activity, cx)
+            }
             Row::More {
                 group, expanded, ..
             } => Self::render_more(group, expanded, cx),
@@ -965,6 +970,7 @@ impl Sidebar {
         thread: ThreadRow,
         prefix: &str,
         block: Option<String>,
+        activity: &ActiveDescendants,
         cx: &Context<Self>,
     ) -> AnyElement {
         let id = thread.id;
@@ -984,7 +990,7 @@ impl Sidebar {
         let marks = listed.then(|| marks(&thread));
         let tag_dots = self.render_row_tags(&thread);
         let tag_names = self.render_tag_names(&thread);
-        let active = self.folded_activity(&thread, listed);
+        let active = activity.folded_activity(&thread, listed && !expanded);
         let named = tag_names.is_some();
         h_flex()
             .id(SharedString::from(selector.clone()))
@@ -1053,15 +1059,6 @@ impl Sidebar {
                 ))
             })
             .into_any_element()
-    }
-
-    /// The count of the active nested threads of a folded parent (B7 of #164).
-    fn folded_activity(&self, thread: &ThreadRow, listed: bool) -> Option<AnyElement> {
-        if !listed || !thread.has_children || self.expanded.contains(&thread.id) {
-            return None;
-        }
-        let active = active_descendants(&self.data, self.settings.list.subthreads, thread.id);
-        (active > 0).then(|| row_status::active_children(thread, active))
     }
 
     /// The chevron left of a parent's title, which shows or hides its children.

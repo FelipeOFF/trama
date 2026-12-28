@@ -9,7 +9,8 @@ use std::fs;
 use std::sync::Arc;
 
 use gpui::{
-    Entity, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext, point,
+    Entity, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext,
+    VisualTestContext, point, px, size,
 };
 use trama_app::TramaWindow;
 use trama_app::sidebar::{REREAD_INTERVAL, Row};
@@ -63,10 +64,11 @@ fn the_project_order_is_kept_in_the_settings_file_and_read_back() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("instance").join("settings.json");
     let mut settings = SidebarSettings::load(file.clone());
-    let order = vec![WorkspaceId::new(), WorkspaceId::new()];
+    let order = [WorkspaceId::new(), WorkspaceId::new()];
     assert!(settings.list.project_order.is_empty());
 
-    settings.set_project_order(order.clone());
+    let shown = [order[1], order[0]];
+    settings.move_project(&shown, &shown, order[0], 0);
 
     let saved: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
@@ -248,8 +250,167 @@ fn a_project_dropped_away_from_the_projects_stays_where_it_was(cx: &mut TestAppC
     let loose = bounds(cx, format!("thread-{thread}")).center();
     drag(cx, beta, loose);
     assert!(!shows(cx, "project-drop-line".to_owned()));
+    let valid = half(cx, alpha, true);
+    cx.simulate_mouse_move(valid, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert!(shows(cx, "project-drop-line".to_owned()));
     drop_at(cx, loose);
 
     assert_eq!(shown(&window, cx), [beta, alpha]);
     assert!(saved(&projects.env).list.project_order.is_empty());
+}
+
+fn scroll_project_to(cx: &mut VisualTestContext, project: WorkspaceId, top: Pixels) {
+    let row = bounds(cx, format!("project-{project}"));
+    let list = bounds(cx, "sidebar-list".to_owned());
+    cx.simulate_event(ScrollEvent {
+        position: list.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), top - row.top())),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        bounds(cx, format!("project-{project}")).top(),
+        top,
+        "row {row:?} before scrolling in {list:?}"
+    );
+}
+
+fn open_scrollable_projects<'a>(
+    projects: &Projects,
+    cx: &'a mut TestAppContext,
+) -> (
+    Vec<WorkspaceId>,
+    Entity<TramaWindow>,
+    &'a mut VisualTestContext,
+) {
+    let mut ids: Vec<_> = (0..16)
+        .map(|index| projects.open(&format!("project-{index}")))
+        .collect();
+    ids.reverse();
+    let (window, cx) = projects.env.open(cx);
+    cx.simulate_resize(size(px(1000.), px(360.)));
+    until(cx, |cx| shows(cx, format!("project-{}", ids[0])));
+    assert_eq!(shown(&window, cx), ids);
+    (ids, window, cx)
+}
+
+#[gpui::test]
+fn sidebar_project_drop_uses_the_slot_after_scrolling_without_a_mouse_move(
+    cx: &mut TestAppContext,
+) {
+    let projects = Projects::new();
+    let (mut ids, window, cx) = open_scrollable_projects(&projects, cx);
+    let source = ids[0];
+    let old = bounds(cx, format!("project-{}", ids[2]));
+    let target = half(cx, ids[2], false);
+    drag(cx, source, target);
+    assert!(shows(cx, "project-drop-line".to_owned()));
+
+    scroll_project_to(cx, ids[5], old.top());
+    assert_eq!(target, half(cx, ids[5], false));
+    drop_at(cx, target);
+
+    ids.remove(0);
+    ids.insert(4, source);
+    assert_eq!(shown(&window, cx), ids);
+    assert_eq!(saved(&projects.env).list.project_order, ids);
+}
+
+#[gpui::test]
+fn sidebar_project_drop_accepts_the_row_below_a_pushed_header(cx: &mut TestAppContext) {
+    let projects = Projects::new();
+    let (mut ids, window, cx) = open_scrollable_projects(&projects, cx);
+    let source = ids[0];
+    let destination = ids[3];
+    let list = bounds(cx, "sidebar-list".to_owned());
+    let initial = half(cx, ids[2], false);
+    drag(cx, source, initial);
+    scroll_project_to(cx, destination, list.top() + px(9.));
+    let pinned = bounds(cx, "sticky-section-header".to_owned());
+    let target = half(cx, destination, false);
+    assert!(pinned.top() < list.top());
+    assert!(pinned.bottom() < target.y && target.y < list.top() + px(27.));
+
+    cx.simulate_mouse_move(target, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    let line = bounds(cx, "project-drop-line".to_owned());
+    assert!((line.center().y - (list.top() + px(9.))).abs() < px(1.));
+    drop_at(cx, target);
+
+    ids.remove(0);
+    ids.insert(2, source);
+    assert_eq!(shown(&window, cx), ids);
+}
+
+#[gpui::test]
+fn sidebar_project_drop_applies_to_the_order_edited_during_the_drag(cx: &mut TestAppContext) {
+    let projects = Projects::new();
+    let [alpha, beta, gamma] = ["alpha", "beta", "gamma"].map(|name| projects.open(name));
+    let absent = WorkspaceId::new();
+    let (window, cx) = projects.env.open(cx);
+    until(cx, |cx| shows(cx, format!("project-{alpha}")));
+    let target = half(cx, alpha, true);
+    drag(cx, gamma, target);
+    fs::write(
+        projects.env.settings_file(),
+        format!(
+            r#"{{"thread_list":{{"project_order":["{gamma}","{alpha}","{absent}","{beta}"]}}}}"#
+        ),
+    )
+    .unwrap();
+    assert_eq!(shown(&window, cx), [gamma, beta, alpha]);
+
+    drop_at(cx, target);
+
+    assert_eq!(
+        saved(&projects.env).list.project_order,
+        [alpha, gamma, absent, beta]
+    );
+    assert_eq!(shown(&window, cx), [alpha, gamma, beta]);
+}
+
+#[gpui::test]
+fn sidebar_project_drop_keeps_the_current_order_when_saving_fails(cx: &mut TestAppContext) {
+    let projects = Projects::new();
+    let [alpha, beta] = ["alpha", "beta"].map(|name| projects.open(name));
+    let file = projects.env.settings_file();
+    fs::write(
+        &file,
+        format!(r#"{{"thread_list":{{"project_order":["{beta}","{alpha}"]}}}}"#),
+    )
+    .unwrap();
+    let (window, cx) = projects.env.open(cx);
+    until(cx, |cx| shows(cx, format!("project-{alpha}")));
+    let target = half(cx, alpha, true);
+    drag(cx, beta, target);
+    fs::rename(&file, file.with_extension("bak")).unwrap();
+    fs::create_dir(&file).unwrap();
+
+    drop_at(cx, target);
+
+    assert_eq!(shown(&window, cx), [beta, alpha]);
+    assert!(!shows(cx, "project-drop-line".to_owned()));
+    assert!(file.is_dir());
+}
+
+#[gpui::test]
+fn sidebar_project_drop_in_place_leaves_the_settings_file_untouched(cx: &mut TestAppContext) {
+    let projects = Projects::new();
+    let [alpha, beta, gamma] = ["alpha", "beta", "gamma"].map(|name| projects.open(name));
+    let file = projects.env.settings_file();
+    let before = format!(
+        r#"{{"thread_list":{{"hidden_projects":["{beta}"],"project_order":["{gamma}","{beta}","{alpha}"]}}}}"#
+    );
+    fs::write(&file, &before).unwrap();
+    let (window, cx) = projects.env.open(cx);
+    until(cx, |cx| shows(cx, format!("project-{alpha}")));
+    let target = half(cx, alpha, false);
+    drag(cx, gamma, target);
+    assert!(shows(cx, "project-drop-line".to_owned()));
+
+    drop_at(cx, target);
+
+    assert_eq!(shown(&window, cx), [gamma, alpha]);
+    assert_eq!(fs::read_to_string(file).unwrap(), before);
 }

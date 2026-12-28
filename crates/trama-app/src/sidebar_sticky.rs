@@ -7,10 +7,12 @@ use std::rc::Rc;
 
 use gpui::{
     AvailableSpace, Bounds, ContentMask, Element, ElementId, Entity, GlobalElementId,
-    InspectorElementId, LayoutId, Style, point, relative, size,
+    InspectorElementId, LayoutId, ScrollHandle, Style, point, relative, size,
 };
 use ui::prelude::*;
 
+use super::row_status::ActiveDescendants;
+use super::section_header::row_span;
 use super::{ROW_HEIGHT, Row, Sidebar};
 use crate::style::{self, color};
 use crate::thread_list::SectionKind;
@@ -88,6 +90,8 @@ pub(super) fn pinned_header(
 pub(super) struct StickyHeader {
     pub sidebar: Entity<Sidebar>,
     pub rows: Rc<[Row]>,
+    pub scroll: ScrollHandle,
+    pub activity: Rc<ActiveDescendants>,
 }
 
 impl Element for StickyHeader {
@@ -130,17 +134,18 @@ impl Element for StickyHeader {
         cx: &mut App,
     ) -> Option<AnyElement> {
         let window_height = window.viewport_size().height;
-        let rows = Rc::clone(&self.rows);
-        let (mut header, push) = self.sidebar.update(cx, |sidebar, cx| {
-            sidebar.render_pinned(&rows, window_height, cx)
-        })?;
+        let pinned = pinned_header(&self.rows, |row| row_span(&self.scroll, row))?;
+        let row = self.rows[pinned.row].clone();
+        let mut header = self.sidebar.update(cx, |sidebar, cx| {
+            sidebar.render_pinned(row, pinned.push, window_height, &self.activity, cx)
+        });
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             let space = size(
                 AvailableSpace::Definite(bounds.size.width),
                 AvailableSpace::MinContent,
             );
             header.layout_as_root(space, window, cx);
-            let origin = point(bounds.origin.x, bounds.origin.y + push);
+            let origin = point(bounds.origin.x, bounds.origin.y + pinned.push);
             header.prepaint_at(origin, window, cx);
         });
         Some(header)
@@ -165,26 +170,23 @@ impl Element for StickyHeader {
 }
 
 impl Sidebar {
-    /// The pinned header of the list as last laid out.
-    pub(super) fn pinned(&self, rows: &[Row]) -> Option<Pinned> {
-        pinned_header(rows, |row| self.row_span(row))
-    }
-
-    /// The copy of the header pinned over the list, and how far it is pushed up.
+    /// The copy of the header pinned over the list.
     fn render_pinned(
         &self,
-        rows: &[Row],
+        row: Row,
+        push: Pixels,
         window_height: Pixels,
+        activity: &ActiveDescendants,
         cx: &Context<Self>,
-    ) -> Option<(AnyElement, Pixels)> {
-        let pinned = self.pinned(rows)?;
+    ) -> AnyElement {
         let header = self.render_row(
-            rows[pinned.row].clone(),
+            row,
             (HeaderSurface::Pinned, true),
             window_height,
+            activity,
             cx,
         );
-        let element = div()
+        div()
             .id("sticky-section-header")
             .debug_selector(|| "sticky-section-header".to_owned())
             .w_full()
@@ -192,9 +194,8 @@ impl Sidebar {
             .bg(color(style::SIDEBAR_BACKGROUND))
             .border_b_1()
             .border_color(color(style::BORDER_VARIANT))
-            .when(pinned.push == Pixels::ZERO, Styled::shadow_sm)
+            .when(push == Pixels::ZERO, Styled::shadow_sm)
             .child(header)
-            .into_any_element();
-        Some((element, pinned.push))
+            .into_any_element()
     }
 }

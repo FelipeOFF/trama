@@ -10,10 +10,10 @@ use std::sync::Arc;
 use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
 use trama_app::TramaWindow;
 use trama_app::sidebar::{REREAD_INTERVAL, Row};
-use trama_app::sidebar_data::{Marks, SidebarData, ThreadRow, Times};
+use trama_app::sidebar_data::{Marks, Project, SidebarData, ThreadRow, Times};
 use trama_app::sidebar_settings::SidebarSettings;
 use trama_app::thread_list::{self, GroupBy, Owners, SortBy, ThreadListSettings, TimeBucket};
-use trama_core::{FixedClock, ThreadId, ThreadStatus, Timestamp};
+use trama_core::{FixedClock, ThreadId, ThreadStatus, Timestamp, WorkspaceId};
 
 use crate::common::{Env, answer, bounds, shows, until};
 
@@ -590,6 +590,50 @@ fn unread_row() -> ThreadRow {
         tags: Vec::new(),
         background_terminals: 0,
         progress: trama_runtime::Progress::Started,
+    }
+}
+
+#[test]
+fn sidebar_project_order_changes_only_the_projects_section() {
+    let [alpha, beta] = [WorkspaceId::new(), WorkspaceId::new()];
+    let project = |id| {
+        let mut pinned = unread_row();
+        pinned.marks.pinned = true;
+        pinned.marks.bookmarked = true;
+        let unread = unread_row();
+        let mut regular = unread_row();
+        regular.unread = false;
+        Project {
+            id,
+            name: "project".to_owned(),
+            threads: vec![pinned, unread, regular],
+        }
+    };
+    let data = SidebarData {
+        projects: vec![project(alpha), project(beta)],
+        ..SidebarData::default()
+    };
+    let outside_projects = |settings: &ThreadListSettings| {
+        listed(&data, settings, None)
+            .into_iter()
+            .filter(|(label, _)| label != "Projects")
+            .collect::<Vec<_>>()
+    };
+    for group_by in [
+        GroupBy::Project,
+        GroupBy::Time,
+        GroupBy::State,
+        GroupBy::Owner,
+        GroupBy::Tag,
+    ] {
+        let mut settings = ThreadListSettings {
+            group_by,
+            unread_section: true,
+            ..ThreadListSettings::default()
+        };
+        let before = outside_projects(&settings);
+        settings.project_order = vec![beta, alpha];
+        assert_eq!(outside_projects(&settings), before, "{group_by:?}");
     }
 }
 

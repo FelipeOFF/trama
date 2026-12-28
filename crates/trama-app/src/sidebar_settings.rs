@@ -16,8 +16,8 @@ use crate::thread_list::{
     FAVORITE_TAGS_KEY, GROUP_BY_KEY, GroupBy, HIDDEN_PROJECTS_KEY, HISTORY_ARCHIVED_ONLY_KEY,
     HISTORY_PROJECT_KEY, OWNERS_KEY, Owners, PROJECT_ORDER_KEY, SHOW_TAG_NAMES_KEY, SORT_BY_KEY,
     SUBTHREADS_KEY, SUBTHREADS_PER_THREAD_KEY, SortBy, SubthreadFilter, TAGS_KEY,
-    THREADS_PER_PROJECT_KEY, ThreadListSettings, limit_value, read_favorite_tags, read_ids,
-    setting_text, setting_value,
+    THREADS_PER_PROJECT_KEY, ThreadListSettings, limit_value, move_project, read_favorite_tags,
+    read_ids, setting_text, setting_value,
 };
 
 /// The width the sidebar has by default, in pixels, as measured on the reference.
@@ -197,11 +197,44 @@ impl SidebarSettings {
         self.save_list(HISTORY_ARCHIVED_ONLY_KEY, Value::from(archived_only));
     }
 
-    /// Keeps the order the person dragged the projects into (B8 of #164).
-    pub fn set_project_order(&mut self, order: Vec<WorkspaceId>) {
-        let ids = order.iter().map(|id| Value::from(id.to_string())).collect();
-        self.list.project_order = order;
-        self.save_list(PROJECT_ORDER_KEY, ids);
+    /// Applies a drop relative to the projects shown, using the latest saved order.
+    pub fn move_project(
+        &mut self,
+        all: &[WorkspaceId],
+        shown: &[WorkspaceId],
+        dragged: WorkspaceId,
+        slot: usize,
+    ) {
+        let Some(from) = shown.iter().position(|id| *id == dragged) else {
+            return;
+        };
+        if slot == from || slot == from + 1 {
+            return;
+        }
+        let read_order = |root: &Map<String, Value>| {
+            read_ids(
+                root.get("thread_list")
+                    .and_then(|list| list.get(PROJECT_ORDER_KEY)),
+            )
+        };
+        match edit_settings_file(&self.file, |root| {
+            let saved = read_order(root);
+            let mut order: Vec<_> = all
+                .iter()
+                .copied()
+                .filter(|id| !saved.contains(id))
+                .collect();
+            order.extend(saved);
+            if let Some(order) = move_project(&order, shown, dragged, slot) {
+                object(root, "thread_list").insert(
+                    PROJECT_ORDER_KEY.to_owned(),
+                    order.iter().map(|id| Value::from(id.to_string())).collect(),
+                );
+            }
+        }) {
+            Ok(root) => self.list.project_order = read_order(&root),
+            Err(error) => tracing::warn!(%error, "the project order could not be saved"),
+        }
     }
 
     /// Reads the favorite tags again from the file, so an edit by the agent shows in the next

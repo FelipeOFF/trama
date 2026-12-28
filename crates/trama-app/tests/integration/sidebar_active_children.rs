@@ -87,6 +87,27 @@ fn the_count_takes_every_running_thread_below_but_not_the_hidden_kinds() {
 }
 
 #[test]
+fn the_sidebar_count_does_not_count_the_parent_through_a_cycle() {
+    let mut parent = row(None, Some(ChildKind::Plain), ThreadStatus::Running);
+    let child = row(
+        Some(parent.id),
+        Some(ChildKind::Plain),
+        ThreadStatus::Running,
+    );
+    parent.parent = Some(child.id);
+    let parent_id = parent.id;
+    let data = SidebarData {
+        threads: vec![parent, child],
+        ..SidebarData::default()
+    };
+
+    assert_eq!(
+        active_descendants(&data, SubthreadVisibility::default(), parent_id),
+        1
+    );
+}
+
+#[test]
 fn the_count_reads_as_in_the_reference() {
     assert_eq!(active_children_label(false, 1), "1 active nested thread");
     assert_eq!(active_children_label(false, 2), "2 active nested threads");

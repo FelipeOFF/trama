@@ -617,11 +617,12 @@ pub fn sections(
         GroupBy::Project => {
             let mut section = Section::new("projects", "Projects", SectionKind::Projects);
             section.removed = all_removed;
-            for (id, name, threads) in &projects {
+            order_projects(&mut projects, &settings.project_order, |(id, _, _)| *id);
+            for (id, name, threads) in projects {
                 section.blocks.push(Block {
-                    project: Some((*id, name.clone())),
+                    project: Some((id, name)),
                     group: id.to_string(),
-                    threads: sorted(threads.clone(), sort),
+                    threads: sorted(threads, sort),
                 });
             }
             sections.push(section);
@@ -657,12 +658,11 @@ fn shown_projects<'a>(
     settings: &ThreadListSettings,
 ) -> (Vec<&'a crate::sidebar_data::Project>, bool) {
     let hidden: HashSet<WorkspaceId> = settings.hidden_projects.iter().copied().collect();
-    let mut shown: Vec<_> = data
+    let shown: Vec<_> = data
         .projects
         .iter()
         .filter(|project| !hidden.contains(&project.id))
         .collect();
-    order_projects(&mut shown, &settings.project_order, |project| project.id);
     let all_removed = !data.projects.is_empty() && shown.is_empty();
     (shown, all_removed)
 }

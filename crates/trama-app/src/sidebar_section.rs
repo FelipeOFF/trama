@@ -5,7 +5,8 @@ use std::rc::Rc;
 use gpui::{AnyElement, ClickEvent, DragMoveEvent, ScrollHandle};
 use ui::prelude::*;
 
-use super::sticky::{HeaderSurface, StickyHeader};
+use super::row_status::ActiveDescendants;
+use super::sticky::{HeaderSurface, StickyHeader, pinned_header};
 use super::{DraggedProject, EMPTY_SIDEBAR, ListActions, ROW_HEIGHT, Row, Sidebar};
 use crate::sidebar_settings::{PROJECTS_GROUP, THREADS_GROUP};
 use crate::style::{self, color};
@@ -39,20 +40,6 @@ impl Sidebar {
         }
     }
 
-    /// The top and the bottom of the row, from the top of the list, as last drawn.
-    pub(super) fn row_span(&self, row: usize) -> Option<(Pixels, Pixels)> {
-        let scroll = self.scroll();
-        let bounds = scroll.bounds_for_item(row)?;
-        // A wheel event moves the offset past the end until the next layout clamps it.
-        let offset = scroll
-            .offset()
-            .y
-            .max(-scroll.max_offset().y)
-            .min(Pixels::ZERO);
-        let from_top = offset - scroll.bounds().top();
-        Some((bounds.top() + from_top, bounds.bottom() + from_top))
-    }
-
     pub(super) fn render_list(
         &self,
         rows: Vec<Row>,
@@ -60,7 +47,19 @@ impl Sidebar {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let rows: Rc<[Row]> = rows.into();
-        let covered = self.pinned(&rows).map(|pinned| pinned.row);
+        let scroll = self.scroll().clone();
+        let (hover_rows, drop_rows) = (Rc::clone(&rows), Rc::clone(&rows));
+        let (hover_scroll, drop_scroll) = (scroll.clone(), scroll.clone());
+        let covered = pinned_header(&rows, |row| row_span(&scroll, row)).map(|pinned| pinned.row);
+        let activity = Rc::new(ActiveDescendants::new(
+            &self.data,
+            self.settings.list.subthreads,
+        ));
+        let list_id = if self.history_open() {
+            "history-list"
+        } else {
+            "sidebar-list"
+        };
         v_flex()
             .track_focus(&self.history.focus)
             .flex_1()
@@ -72,35 +71,34 @@ impl Sidebar {
                 list_frame()
                     .child(
                         v_flex()
-                            .id(if self.history_open() {
-                                "history-list"
-                            } else {
-                                "sidebar-list"
-                            })
-                            .debug_selector({
-                                let history = self.history_open();
-                                move || {
-                                    let name = if history {
-                                        "history-list"
-                                    } else {
-                                        "sidebar-list"
-                                    };
-                                    name.to_owned()
-                                }
-                            })
+                            .id(list_id)
+                            .debug_selector(move || list_id.to_owned())
                             .flex_1()
                             .min_h_0()
                             .pt_1()
                             .overflow_y_scroll()
-                            .track_scroll(self.scroll())
+                            .track_scroll(&scroll)
                             .on_drag_move(cx.listener(
-                                |this, event: &DragMoveEvent<DraggedProject>, _, cx| {
-                                    this.hover_project_drop(event, cx);
+                                move |this, event: &DragMoveEvent<DraggedProject>, _, cx| {
+                                    this.hover_project_drop(
+                                        &hover_rows,
+                                        &hover_scroll,
+                                        event.event.position,
+                                        cx,
+                                    );
                                 },
                             ))
-                            .on_drop(cx.listener(|this, dragged: &DraggedProject, _, cx| {
-                                this.drop_project(dragged, cx);
-                            }))
+                            .on_drop(cx.listener(
+                                move |this, dragged: &DraggedProject, window, cx| {
+                                    this.drop_project(
+                                        dragged,
+                                        &drop_rows,
+                                        &drop_scroll,
+                                        window.mouse_position(),
+                                        cx,
+                                    );
+                                },
+                            ))
                             .when(self.loaded && rows.is_empty(), |list| {
                                 list.when(!self.history_open(), |list| {
                                     list.child(self.render_empty_header(window_height, cx))
@@ -122,12 +120,20 @@ impl Sidebar {
                                 } else {
                                     HeaderSurface::List
                                 };
-                                self.render_row(row, (surface, index == 0), window_height, cx)
+                                self.render_row(
+                                    row,
+                                    (surface, index == 0),
+                                    window_height,
+                                    &activity,
+                                    cx,
+                                )
                             })),
                     )
                     .child(StickyHeader {
                         sidebar: cx.entity(),
                         rows,
+                        scroll,
+                        activity,
                     })
                     .children(self.render_drop_line(cx)),
             )
@@ -234,6 +240,19 @@ impl Sidebar {
             .child(self.render_add_project_button(None, cx))
             .child(self.render_new_thread_button(EMPTY_SIDEBAR, None, window_height * 0.75, cx))
     }
+}
+
+/// The top and the bottom of the row, from the top of the list, as last drawn.
+pub(super) fn row_span(scroll: &ScrollHandle, row: usize) -> Option<(Pixels, Pixels)> {
+    let bounds = scroll.bounds_for_item(row)?;
+    // A wheel event moves the offset past the end until the next layout clamps it.
+    let offset = scroll
+        .offset()
+        .y
+        .max(-scroll.max_offset().y)
+        .min(Pixels::ZERO);
+    let from_top = offset - scroll.bounds().top();
+    Some((bounds.top() + from_top, bounds.bottom() + from_top))
 }
 
 /// The box of the scrolled list, over which the sticky header and the drop line sit.

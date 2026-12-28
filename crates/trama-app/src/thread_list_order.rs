@@ -14,8 +14,8 @@ pub fn order_projects<T>(items: &mut [T], order: &[WorkspaceId], id: impl Fn(&T)
 
 /// The order after the person drops `dragged` at `slot` of the `shown` projects: before the first
 /// project shown from there on, or after the last one shown above it. `all` has every project in
-/// its current order, so the ones not shown keep their places. `None` when there is no other
-/// project to place it against.
+/// its current order, so the ones not shown keep their places relative to the other projects.
+/// Returns `None` if the visible order is unchanged or there is no anchor.
 pub fn move_project(
     all: &[WorkspaceId],
     shown: &[WorkspaceId],
@@ -31,5 +31,7 @@ pub fn move_project(
         None => place(shown[..slot].iter().rev().find(other)?)? + 1,
     };
     order.insert(at, dragged);
-    Some(order)
+    let was = all.iter().filter(|id| shown.contains(id));
+    let now = order.iter().filter(|id| shown.contains(id));
+    (!was.eq(now)).then_some(order)
 }

@@ -3,13 +3,14 @@
 //! below the block, anywhere else over it, with a line that shows it. The order is kept in
 //! `thread_list.project_order`.
 
-use gpui::DragMoveEvent;
+use gpui::{Point, ScrollHandle};
 use trama_core::WorkspaceId;
 use ui::prelude::*;
 
-use super::{Row, Sidebar};
+use super::section_header::row_span;
+use super::sticky::pinned_header;
+use super::{ROW_HEIGHT, Row, Sidebar};
 use crate::style::{self, color};
-use crate::thread_list::{move_project, order_projects};
 
 /// The height of the line that shows where the project lands.
 const LINE_HEIGHT: f32 = 2.;
@@ -74,27 +75,29 @@ fn drop_slot(
     })
 }
 
+fn project_slot(rows: &[Row], scroll: &ScrollHandle, position: Point<Pixels>) -> Option<DropSlot> {
+    let bounds = scroll.bounds();
+    if !bounds.contains(&position) {
+        return None;
+    }
+    let y = position.y - bounds.top();
+    let span = |row| row_span(scroll, row);
+    if pinned_header(rows, span).is_some_and(|pinned| y < px(ROW_HEIGHT) + pinned.push) {
+        return None;
+    }
+    drop_slot(rows, y, span)
+}
+
 impl Sidebar {
     /// Follows the dragged project over the list.
     pub(super) fn hover_project_drop(
         &mut self,
-        event: &DragMoveEvent<DraggedProject>,
+        rows: &[Row],
+        scroll: &ScrollHandle,
+        position: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        let position = event.event.position;
-        let slot = event
-            .bounds
-            .contains(&position)
-            .then(|| {
-                let y = position.y - event.bounds.top();
-                let rows = self.rows();
-                // What the pinned header covers takes no drop.
-                if y < px(super::ROW_HEIGHT) && self.pinned(&rows).is_some() {
-                    return None;
-                }
-                drop_slot(&rows, y, |row| self.row_span(row))
-            })
-            .flatten();
+        let slot = project_slot(rows, scroll, position);
         if self.project_drop != slot {
             self.project_drop = slot;
             cx.notify();
@@ -102,29 +105,34 @@ impl Sidebar {
     }
 
     /// Moves the project to the slot under the pointer and keeps the order.
-    pub(super) fn drop_project(&mut self, dragged: &DraggedProject, cx: &mut Context<Self>) {
-        let Some(slot) = self.project_drop.take() else {
+    pub(super) fn drop_project(
+        &mut self,
+        dragged: &DraggedProject,
+        rows: &[Row],
+        scroll: &ScrollHandle,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.project_drop = None;
+        cx.notify();
+        let Some(slot) = project_slot(rows, scroll, position) else {
             return;
         };
-        cx.notify();
-        let shown: Vec<_> = self
-            .rows()
+        let shown: Vec<_> = rows
             .iter()
             .filter_map(|row| match row {
                 Row::Project { id, .. } => Some(*id),
                 _ => None,
             })
             .collect();
-        let mut all: Vec<_> = self
+        let all: Vec<_> = self
             .data
             .projects
             .iter()
             .map(|project| project.id)
             .collect();
-        order_projects(&mut all, &self.settings.list.project_order, |id| *id);
-        if let Some(order) = move_project(&all, &shown, dragged.project, slot.index) {
-            self.settings.set_project_order(order);
-        }
+        self.settings
+            .move_project(&all, &shown, dragged.project, slot.index);
     }
 
     /// The line at the slot, while a project is dragged over one.

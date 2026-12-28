@@ -17,6 +17,51 @@ fn is_active(row: &ThreadRow) -> bool {
     row.status == ThreadStatus::Running || row.progress == Progress::Queued
 }
 
+/// A render's index of visible child threads and their activity.
+#[derive(Default)]
+pub(super) struct ActiveDescendants {
+    children: HashMap<ThreadId, Vec<(ThreadId, bool)>>,
+}
+
+impl ActiveDescendants {
+    pub(super) fn new(data: &SidebarData, shown: SubthreadVisibility) -> Self {
+        let mut index = Self::default();
+        for row in data.all_threads().filter(|row| shown.shows(row.kind)) {
+            if let Some(parent) = row.parent {
+                index
+                    .children
+                    .entry(parent)
+                    .or_default()
+                    .push((row.id, is_active(row)));
+            }
+        }
+        index
+    }
+
+    fn count(&self, thread: ThreadId) -> usize {
+        let mut seen = HashSet::from([thread]);
+        let mut parents = vec![thread];
+        let mut active = 0;
+        while let Some(parent) = parents.pop() {
+            for &(child, running) in self.children.get(&parent).into_iter().flatten() {
+                if seen.insert(child) {
+                    active += usize::from(running);
+                    parents.push(child);
+                }
+            }
+        }
+        active
+    }
+
+    pub(super) fn folded_activity(&self, thread: &ThreadRow, folded: bool) -> Option<AnyElement> {
+        if !folded || !thread.has_children {
+            return None;
+        }
+        let active = self.count(thread.id);
+        (active > 0).then(|| active_children(thread, active))
+    }
+}
+
 /// How many threads below the thread are active, at any depth, as the reference's
 /// `collect_hidden_descendant_activity`: a child of a hidden kind, or an archived one, leaves out
 /// the threads below it too.
@@ -25,24 +70,7 @@ pub fn active_descendants(
     shown: SubthreadVisibility,
     thread: ThreadId,
 ) -> usize {
-    let mut children: HashMap<ThreadId, Vec<&ThreadRow>> = HashMap::new();
-    for row in data.all_threads().filter(|row| shown.shows(row.kind)) {
-        if let Some(parent) = row.parent {
-            children.entry(parent).or_default().push(row);
-        }
-    }
-    let mut seen = HashSet::from([thread]);
-    let mut parents = vec![thread];
-    let mut active = 0;
-    while let Some(parent) = parents.pop() {
-        for row in children.get(&parent).into_iter().flatten() {
-            if seen.insert(row.id) {
-                active += usize::from(is_active(row));
-                parents.push(row.id);
-            }
-        }
-    }
-    active
+    ActiveDescendants::new(data, shown).count(thread)
 }
 
 /// The tooltip of the count, as the reference.
@@ -58,7 +86,7 @@ pub fn active_children_label(running: bool, active: usize) -> String {
 
 /// The count of the active nested threads at the end of a folded parent's row, after the
 /// running indicator of the parent or, if it is idle, one of its own.
-pub(super) fn active_children(thread: &ThreadRow, active: usize) -> AnyElement {
+fn active_children(thread: &ThreadRow, active: usize) -> AnyElement {
     let id = thread.id;
     let running = thread.status == ThreadStatus::Running;
     h_flex()
