@@ -1,9 +1,12 @@
 //! The section headers of the sidebar and their project and thread controls.
 
-use gpui::{AnyElement, ClickEvent};
+use std::rc::Rc;
+
+use gpui::{AnyElement, ClickEvent, DragMoveEvent, ScrollHandle};
 use ui::prelude::*;
 
-use super::{EMPTY_SIDEBAR, ListActions, ROW_HEIGHT, Row, Sidebar};
+use super::sticky::{HeaderSurface, StickyHeader};
+use super::{DraggedProject, EMPTY_SIDEBAR, ListActions, ROW_HEIGHT, Row, Sidebar};
 use crate::sidebar_settings::{PROJECTS_GROUP, THREADS_GROUP};
 use crate::style::{self, color};
 use crate::thread_list::{self, Section, SectionKind};
@@ -27,12 +30,37 @@ impl Sidebar {
         )
     }
 
+    /// The scroll of the list on screen: the History's or the lists'.
+    pub(super) const fn scroll(&self) -> &ScrollHandle {
+        if self.history_open() {
+            &self.history.scroll
+        } else {
+            &self.list_scroll
+        }
+    }
+
+    /// The top and the bottom of the row, from the top of the list, as last drawn.
+    pub(super) fn row_span(&self, row: usize) -> Option<(Pixels, Pixels)> {
+        let scroll = self.scroll();
+        let bounds = scroll.bounds_for_item(row)?;
+        // A wheel event moves the offset past the end until the next layout clamps it.
+        let offset = scroll
+            .offset()
+            .y
+            .max(-scroll.max_offset().y)
+            .min(Pixels::ZERO);
+        let from_top = offset - scroll.bounds().top();
+        Some((bounds.top() + from_top, bounds.bottom() + from_top))
+    }
+
     pub(super) fn render_list(
         &self,
         rows: Vec<Row>,
         window_height: Pixels,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        let rows: Rc<[Row]> = rows.into();
+        let covered = self.pinned(&rows).map(|pinned| pinned.row);
         v_flex()
             .track_focus(&self.history.focus)
             .flex_1()
@@ -41,39 +69,67 @@ impl Sidebar {
                 list.child(div().pt_1().child(self.render_history_header(cx)))
             })
             .child(
-                v_flex()
-                    .id(if self.history_open() {
-                        "history-list"
-                    } else {
-                        "sidebar-list"
-                    })
-                    .flex_1()
-                    .min_h_0()
-                    .pt_1()
-                    .overflow_y_scroll()
-                    .when(self.history_open(), |list| {
-                        list.track_scroll(&self.history.scroll)
-                    })
-                    .when(self.loaded && rows.is_empty(), |list| {
-                        list.when(!self.history_open(), |list| {
-                            list.child(self.render_empty_header(window_height, cx))
-                        })
-                        .child(
-                            div()
-                                .debug_selector(|| "sidebar-empty-message".to_owned())
-                                .px_2()
+                list_frame()
+                    .child(
+                        v_flex()
+                            .id(if self.history_open() {
+                                "history-list"
+                            } else {
+                                "sidebar-list"
+                            })
+                            .debug_selector({
+                                let history = self.history_open();
+                                move || {
+                                    let name = if history {
+                                        "history-list"
+                                    } else {
+                                        "sidebar-list"
+                                    };
+                                    name.to_owned()
+                                }
+                            })
+                            .flex_1()
+                            .min_h_0()
+                            .pt_1()
+                            .overflow_y_scroll()
+                            .track_scroll(self.scroll())
+                            .on_drag_move(cx.listener(
+                                |this, event: &DragMoveEvent<DraggedProject>, _, cx| {
+                                    this.hover_project_drop(event, cx);
+                                },
+                            ))
+                            .on_drop(cx.listener(|this, dragged: &DraggedProject, _, cx| {
+                                this.drop_project(dragged, cx);
+                            }))
+                            .when(self.loaded && rows.is_empty(), |list| {
+                                list.when(!self.history_open(), |list| {
+                                    list.child(self.render_empty_header(window_height, cx))
+                                })
                                 .child(
-                                    Label::new(self.history_empty_message())
-                                        .size(LabelSize::Small)
-                                        .color(Color::Muted),
-                                ),
-                        )
+                                    div()
+                                        .debug_selector(|| "sidebar-empty-message".to_owned())
+                                        .px_2()
+                                        .child(
+                                            Label::new(self.history_empty_message())
+                                                .size(LabelSize::Small)
+                                                .color(Color::Muted),
+                                        ),
+                                )
+                            })
+                            .children(rows.iter().cloned().enumerate().map(|(index, row)| {
+                                let surface = if covered == Some(index) {
+                                    HeaderSurface::Covered
+                                } else {
+                                    HeaderSurface::List
+                                };
+                                self.render_row(row, (surface, index == 0), window_height, cx)
+                            })),
+                    )
+                    .child(StickyHeader {
+                        sidebar: cx.entity(),
+                        rows,
                     })
-                    .children(
-                        rows.into_iter().enumerate().map(|(index, row)| {
-                            self.render_row(row, index == 0, window_height, cx)
-                        }),
-                    ),
+                    .children(self.render_drop_line(cx)),
             )
     }
 
@@ -83,7 +139,7 @@ impl Sidebar {
         (label, tag): (String, Option<trama_core::TagColor>),
         kind: SectionKind,
         global: bool,
-        (first, window_height): (bool, Pixels),
+        (surface, first, window_height): (HeaderSurface, bool, Pixels),
         cx: &Context<Self>,
     ) -> AnyElement {
         let creates = match kind {
@@ -95,12 +151,10 @@ impl Sidebar {
         let is_folded = self.settings.is_collapsed(group);
         let hover = format!("section-header-{group}");
         let folded = group.to_owned();
+        let selector = surface.selector(&format!("section-{group}"));
         h_flex()
             .id(SharedString::from(format!("section-{group}")))
-            .debug_selector({
-                let group = group.to_owned();
-                move || format!("section-{group}")
-            })
+            .debug_selector(move || selector)
             .group(hover.clone())
             .h(px(ROW_HEIGHT))
             .when(!first, |this| this.mt(px(6.)))
@@ -136,29 +190,31 @@ impl Sidebar {
                         )
                     }),
             )
-            .child(
-                h_flex()
-                    .gap_0p5()
-                    .when_some(ListActions::of(group), |this, actions| {
-                        this.child(self.render_list_actions(actions, hover.clone(), cx))
-                    })
-                    .when_some(creates, |this, group| {
-                        this.child(self.render_new_thread_button(
-                            group,
-                            Some(hover.clone()),
-                            window_height * 0.75,
-                            cx,
-                        ))
-                    })
-                    .when(global, |this| {
-                        this.child(self.render_filter_button(
-                            Some(hover.clone()),
-                            window_height,
-                            cx,
-                        ))
-                        .child(self.render_add_project_button(Some(hover), cx))
-                    }),
-            )
+            .when(surface != HeaderSurface::Covered, |header| {
+                header.child(
+                    h_flex()
+                        .gap_0p5()
+                        .when_some(ListActions::of(group), |this, actions| {
+                            this.child(self.render_list_actions(actions, hover.clone(), cx))
+                        })
+                        .when_some(creates, |this, group| {
+                            this.child(self.render_new_thread_button(
+                                group,
+                                Some(hover.clone()),
+                                window_height * 0.75,
+                                cx,
+                            ))
+                        })
+                        .when(global, |this| {
+                            this.child(self.render_filter_button(
+                                Some(hover.clone()),
+                                window_height,
+                                cx,
+                            ))
+                            .child(self.render_add_project_button(Some(hover), cx))
+                        }),
+                )
+            })
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.toggle_group(&folded, cx);
             }))
@@ -178,4 +234,9 @@ impl Sidebar {
             .child(self.render_add_project_button(None, cx))
             .child(self.render_new_thread_button(EMPTY_SIDEBAR, None, window_height * 0.75, cx))
     }
+}
+
+/// The box of the scrolled list, over which the sticky header and the drop line sit.
+fn list_frame() -> Div {
+    v_flex().relative().flex_1().min_h_0()
 }

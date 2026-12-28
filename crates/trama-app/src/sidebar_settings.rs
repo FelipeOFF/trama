@@ -14,9 +14,10 @@ use trama_runtime::{Settings, SettingsScope, edit_settings_file};
 
 use crate::thread_list::{
     FAVORITE_TAGS_KEY, GROUP_BY_KEY, GroupBy, HIDDEN_PROJECTS_KEY, HISTORY_ARCHIVED_ONLY_KEY,
-    HISTORY_PROJECT_KEY, OWNERS_KEY, Owners, SHOW_TAG_NAMES_KEY, SORT_BY_KEY, SUBTHREADS_KEY,
-    SUBTHREADS_PER_THREAD_KEY, SortBy, SubthreadFilter, TAGS_KEY, THREADS_PER_PROJECT_KEY,
-    ThreadListSettings, limit_value, read_favorite_tags, read_ids, setting_text, setting_value,
+    HISTORY_PROJECT_KEY, OWNERS_KEY, Owners, PROJECT_ORDER_KEY, SHOW_TAG_NAMES_KEY, SORT_BY_KEY,
+    SUBTHREADS_KEY, SUBTHREADS_PER_THREAD_KEY, SortBy, SubthreadFilter, TAGS_KEY,
+    THREADS_PER_PROJECT_KEY, ThreadListSettings, limit_value, read_favorite_tags, read_ids,
+    setting_text, setting_value,
 };
 
 /// The width the sidebar has by default, in pixels, as measured on the reference.
@@ -194,6 +195,13 @@ impl SidebarSettings {
     pub fn set_history_archived_only(&mut self, archived_only: bool) {
         self.list.history_archived_only = archived_only;
         self.save_list(HISTORY_ARCHIVED_ONLY_KEY, Value::from(archived_only));
+    }
+
+    /// Keeps the order the person dragged the projects into (B8 of #164).
+    pub fn set_project_order(&mut self, order: Vec<WorkspaceId>) {
+        let ids = order.iter().map(|id| Value::from(id.to_string())).collect();
+        self.list.project_order = order;
+        self.save_list(PROJECT_ORDER_KEY, ids);
     }
 
     /// Reads the favorite tags again from the file, so an edit by the agent shows in the next
