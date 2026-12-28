@@ -171,6 +171,10 @@ pub fn limit_value(limit: Option<usize>) -> Value {
 
 /// The sidebar's choices kept in `thread_list.*`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is an independent setting of the sidebar"
+)]
 pub struct ThreadListSettings {
     pub group_by: GroupBy,
     pub sort_by: SortBy,
@@ -188,6 +192,9 @@ pub struct ThreadListSettings {
     /// Whether each row shows the names of its tags under the title (`show_tag_names`, #145), as
     /// the reference's "Show Tag Names"; off, the row shows their dots.
     pub show_tag_names: bool,
+    /// Whether the rows of the loaded threads show the lines of their branch (`show_diff_stats`,
+    /// #219), as the reference's "Show Branch Diff Stats".
+    pub show_diff_stats: bool,
     /// The selected tag IDs. An empty selection shows all threads.
     pub tags: Vec<TagId>,
     /// The tags shown as dots in the thread's context menu, in this order (`favorite_tags`), as
@@ -222,6 +229,7 @@ impl Default for ThreadListSettings {
             subthreads_per_thread: DEFAULT_SUBTHREADS_PER_THREAD,
             subthreads: SubthreadVisibility::default(),
             show_tag_names: false,
+            show_diff_stats: false,
             tags: Vec::new(),
             favorite_tags: None,
             hidden_projects: Vec::new(),
@@ -329,6 +337,7 @@ pub const OWNERS_KEY: &str = "owners";
 pub const SUBTHREADS_PER_THREAD_KEY: &str = "subthreads_per_thread";
 pub const SUBTHREADS_KEY: &str = "subthreads";
 pub const SHOW_TAG_NAMES_KEY: &str = "show_tag_names";
+pub const SHOW_DIFF_STATS_KEY: &str = "show_diff_stats";
 pub const TAGS_KEY: &str = "tags";
 pub const FAVORITE_TAGS_KEY: &str = "favorite_tags";
 pub const HIDDEN_PROJECTS_KEY: &str = "hidden_projects";
@@ -362,6 +371,10 @@ impl ThreadListSettings {
             ),
             subthreads: SubthreadVisibility::read(value(SUBTHREADS_KEY).as_ref()),
             show_tag_names: value(SHOW_TAG_NAMES_KEY)
+                .as_ref()
+                .and_then(Value::as_bool)
+                .unwrap_or_default(),
+            show_diff_stats: value(SHOW_DIFF_STATS_KEY)
                 .as_ref()
                 .and_then(Value::as_bool)
                 .unwrap_or_default(),

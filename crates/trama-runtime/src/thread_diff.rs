@@ -370,7 +370,7 @@ impl Runtime {
 
     /// The thread's checkouts the diff covers: its own, then the attached projects and the members
     /// of virtual workspaces. A virtual workspace's own folder stays out: its members stand for it.
-    async fn diff_projects(
+    pub(crate) async fn diff_projects(
         &self,
         thread: ThreadId,
     ) -> Result<Vec<(CheckoutId, String, PathBuf)>, RuntimeError> {
@@ -410,7 +410,7 @@ fn folder_name(root: &Path) -> String {
 type Env = [(std::ffi::OsString, std::ffi::OsString)];
 
 /// The diff of the checkout at `root` against the base, with the branch it compares with.
-fn checkout_diff(
+pub fn checkout_diff(
     env: &Env,
     root: &Path,
     base: &DiffBase,

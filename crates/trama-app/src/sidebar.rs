@@ -87,6 +87,12 @@ mod row_status;
 #[path = "sidebar_sticky.rs"]
 mod sticky;
 
+#[path = "sidebar_diff_stats.rs"]
+mod diff_stats;
+
+#[path = "sidebar_thread_row.rs"]
+mod thread_row;
+
 pub use add_project::{
     ADD_PROJECT, CLONE_FAILED, CLONE_GIT_PROJECT, CLONE_GIT_PROJECT_TITLE, CLONING_PROJECT,
     COPY_GIT_ERROR, FETCHING_PROJECT, FINDING_PROJECTS, NO_PROJECTS_FOUND, OPEN_GIT_PROJECT,
@@ -96,6 +102,7 @@ pub use context_menu::{
     CHOOSING_TAG, CopyOption, DELETE_MESSAGE, DELETE_WITH_FOLDER_MESSAGE, Dialog, GENERATING_TITLE,
     MenuItem, SUBTHREAD_DELETE_MESSAGE, UNMERGED_DELETE_MESSAGE,
 };
+pub use diff_stats::{BRANCH_DIFF_TOOLTIP, DIFF_REFRESH_INTERVAL, unavailable_label};
 pub use filter::{FilterMenuItem, FilterSubmenu, NO_VISIBLE_PROJECTS};
 pub use history::{
     ALL_PROJECTS, FILTER_HISTORY_BY_PROJECT, NO_ARCHIVED_THREADS, NO_HISTORY_FOR_PROJECT,
@@ -275,6 +282,7 @@ pub struct Sidebar {
     opening: Vec<ThreadId>,
     reload_state: ReloadState,
     tasks: Vec<Task<()>>,
+    diff_stats: diff_stats::DiffStats,
 }
 
 impl std::fmt::Debug for Sidebar {
@@ -329,9 +337,11 @@ impl Sidebar {
             opening: Vec::new(),
             reload_state: ReloadState::Idle,
             tasks: Vec::new(),
+            diff_stats: diff_stats::DiffStats::default(),
         };
         this.tasks = vec![this.follow_events(cx), Self::reread(cx)];
         this.reload(cx);
+        this.start_diff_stats(cx);
         this
     }
 
@@ -432,6 +442,7 @@ impl Sidebar {
             row.unread = false;
         }
         self.selected = Some(thread);
+        self.sync_diff_stats(cx);
         cx.emit(SidebarEvent::Selected(thread));
         cx.notify();
     }
@@ -747,6 +758,7 @@ impl Sidebar {
                         cx.emit(SidebarEvent::CheckoutChanged(thread));
                     }
                     cx.notify();
+                    self.sync_diff_stats(cx);
                 }
                 self.open_pending_threads(cx);
             }
@@ -963,160 +975,6 @@ impl Sidebar {
                         .child(self.render_new_thread_menu(menu_height, cx)),
                 ))
             })
-    }
-
-    fn render_thread(
-        &self,
-        thread: ThreadRow,
-        prefix: &str,
-        block: Option<String>,
-        activity: &ActiveDescendants,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let id = thread.id;
-        let drag = block.filter(|block| self.can_reorder_in(block));
-        let title = thread.title.clone();
-        let listed = prefix == "thread";
-        let selected = self.selected == Some(id) && listed;
-        let expanded = self.expanded.contains(&id);
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "the depth of a thread is a handful of levels"
-        )]
-        let indent = (thread.depth as f32).mul_add(CHILD_INDENT, THREAD_INDENT);
-        let selector = format!("{prefix}-{id}");
-        let subagent = listed && subagents::is_subagent(&thread);
-        let indicator = subagents::indicator(&thread, subagent, attention_indicator(&thread));
-        let marks = listed.then(|| marks(&thread));
-        let tag_dots = self.render_row_tags(&thread);
-        let tag_names = self.render_tag_names(&thread);
-        let active = activity.folded_activity(&thread, listed && !expanded);
-        let named = tag_names.is_some();
-        h_flex()
-            .id(SharedString::from(selector.clone()))
-            .debug_selector(move || selector)
-            .relative()
-            .when(named, |this| this.min_h(px(ROW_HEIGHT)).py_0p5())
-            .when(!named, |this| this.h(px(ROW_HEIGHT)))
-            .w_full()
-            .pl(px(indent))
-            .pr_2()
-            .gap_1()
-            .cursor_pointer()
-            .when(selected, |this| this.bg(color(style::ROW_SELECTED)))
-            .when(!selected, |this| {
-                this.hover(|this| this.bg(color(style::ROW_HOVER)))
-            })
-            .when(thread.has_children, |this| {
-                this.child(Self::render_children_toggle(id, indent, expanded, cx))
-            })
-            .children(
-                subagent
-                    .then(|| subagents::lead(&thread, indent))
-                    .into_iter()
-                    .flatten(),
-            )
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(self.render_title(&thread, !listed))
-                    .children(tag_names),
-            )
-            .children(tag_dots)
-            .children(marks)
-            .children(background_terminals(&thread))
-            .children(indicator)
-            .children(active)
-            .when(thread.unread && !selected, |this| {
-                this.child(
-                    div()
-                        .debug_selector(move || format!("thread-status-unread-{id}"))
-                        .flex_none()
-                        .size(px(6.))
-                        .rounded_full()
-                        .bg(color(style::ACCENT)),
-                )
-            })
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                    this.open_thread_menu(id, event.position, !listed, cx);
-                }),
-            )
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.select(id, cx);
-            }))
-            .when_some(drag, |this, block| {
-                this.on_drag(DraggedThread { thread: id, title }, |dragged, _, _, cx| {
-                    cx.new(|_| dragged.clone())
-                })
-                .drag_over::<DraggedThread>(|style, _, _, _| style.bg(color(style::ROW_HOVER)))
-                .on_drop(cx.listener(
-                    move |this, dragged: &DraggedThread, _, cx| {
-                        this.move_thread(dragged.thread, id, &block, cx);
-                    },
-                ))
-            })
-            .into_any_element()
-    }
-
-    /// The chevron left of a parent's title, which shows or hides its children.
-    fn render_children_toggle(
-        id: ThreadId,
-        indent: f32,
-        expanded: bool,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let chevron = format!("thread-children-{id}");
-        div()
-            .id(SharedString::from(chevron.clone()))
-            .debug_selector(move || chevron)
-            .absolute()
-            .left(px(indent - 18.))
-            .child(
-                Icon::new(if expanded {
-                    IconName::ChevronDown
-                } else {
-                    IconName::ChevronRight
-                })
-                .size(IconSize::XSmall)
-                .color(Color::Muted),
-            )
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                cx.stop_propagation();
-                this.toggle_children(id, cx);
-            }))
-    }
-
-    /// The thread's title, the editor while the person renames it, or "Generating title…".
-    fn render_title(&self, thread: &ThreadRow, bookmark: bool) -> AnyElement {
-        let id = thread.id;
-        if let Some(rename) = self.rename.as_ref().filter(|rename| {
-            rename.location == (context_menu::RenameLocation::Row { bookmark })
-                && rename.thread == id
-        }) {
-            return div()
-                .debug_selector(move || format!("thread-rename-{id}"))
-                .key_context("ThreadRename")
-                .flex_1()
-                .min_w_0()
-                .child(rename.editor.clone())
-                .into_any_element();
-        }
-        if self.regenerating.contains(&id) {
-            return div()
-                .debug_selector(move || format!("thread-generating-title-{id}"))
-                .flex_1()
-                .min_w_0()
-                .child(Label::new(GENERATING_TITLE).color(Color::Muted).truncate())
-                .into_any_element();
-        }
-        div()
-            .flex_1()
-            .min_w_0()
-            .child(Label::new(thread.title.clone()).truncate())
-            .into_any_element()
     }
 
     /// The footer: the avatar and the name, which open the account menu (#167), and "Sign In".

@@ -227,11 +227,13 @@ mod subagents;
 mod system_prompt;
 mod terminals;
 mod thread_diff;
+mod thread_diff_stats;
 mod trama_exclude;
 pub use thread_diff::{
     DiffError, FileDiff, FileStatus, LineCounts, LineOp, NoDefaultBranch, ProjectDiff, Side,
     ThreadDiff, file_diff,
 };
+pub use thread_diff_stats::BranchStats;
 pub use trama_core::DiffBase;
 pub use trama_exclude::IGNORE_TRAMA_DIR_SETTING;
 mod thread_settings;

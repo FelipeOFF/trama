@@ -54,6 +54,7 @@ mod right_drawer;
 mod search_menu;
 mod sidebar;
 mod sidebar_active_children;
+mod sidebar_diff_stats;
 mod sidebar_groupings;
 mod sidebar_history;
 mod sidebar_project_order;

@@ -14,10 +14,10 @@ use trama_runtime::{Settings, SettingsScope, edit_settings_file};
 
 use crate::thread_list::{
     FAVORITE_TAGS_KEY, GROUP_BY_KEY, GroupBy, HIDDEN_PROJECTS_KEY, HISTORY_ARCHIVED_ONLY_KEY,
-    HISTORY_PROJECT_KEY, OWNERS_KEY, Owners, PROJECT_ORDER_KEY, SHOW_TAG_NAMES_KEY, SORT_BY_KEY,
-    SUBTHREADS_KEY, SUBTHREADS_PER_THREAD_KEY, SortBy, SubthreadFilter, TAGS_KEY,
-    THREADS_PER_PROJECT_KEY, ThreadListSettings, limit_value, move_project, read_favorite_tags,
-    read_ids, setting_text, setting_value,
+    HISTORY_PROJECT_KEY, OWNERS_KEY, Owners, PROJECT_ORDER_KEY, SHOW_DIFF_STATS_KEY,
+    SHOW_TAG_NAMES_KEY, SORT_BY_KEY, SUBTHREADS_KEY, SUBTHREADS_PER_THREAD_KEY, SortBy,
+    SubthreadFilter, TAGS_KEY, THREADS_PER_PROJECT_KEY, ThreadListSettings, limit_value,
+    move_project, read_favorite_tags, read_ids, setting_text, setting_value,
 };
 
 /// The width the sidebar has by default, in pixels, as measured on the reference.
@@ -178,6 +178,12 @@ impl SidebarSettings {
     pub fn set_show_tag_names(&mut self, shown: bool) {
         self.list.show_tag_names = shown;
         self.save_list(SHOW_TAG_NAMES_KEY, Value::from(shown));
+    }
+
+    /// Shows or hides the branch diff of the rows, and keeps the choice.
+    pub fn set_show_diff_stats(&mut self, shown: bool) {
+        self.list.show_diff_stats = shown;
+        self.save_list(SHOW_DIFF_STATS_KEY, Value::from(shown));
     }
 
     /// Lists only the project's threads in the History, or all of them with `None`, and keeps the

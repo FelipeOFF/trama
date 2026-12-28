@@ -81,6 +81,8 @@ use trama_runtime::{Instance, Options, Prompt, SpawnRequest};
 
 #[path = "screenshots/add_project.rs"]
 mod add_project;
+#[path = "screenshots/diff_stats.rs"]
+mod diff_stats;
 #[path = "screenshots/history.rs"]
 mod history;
 
@@ -205,9 +207,24 @@ fn run() -> Result<()> {
     sidebar_sections::capture(&mut cx, window, &out)?;
     revision_screens(&mut cx, window, &host, &tokio, &server, &seeded, &out)?;
     // Last: the subagent it leaves stopped and its parent's requests aside stay out of the way.
-    native_subagent_control_screens(&mut cx, window, &host, &tokio, &server, &seeded, &out)?;
+    last_screens(&mut cx, window, &host, &tokio, &server, &seeded, &out)?;
     print_screens(&out);
     Ok(())
+}
+
+/// The screens that leave the instance changed: the control of a native subagent, then the branch
+/// diff of the rows.
+fn last_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    host: &Arc<Host>,
+    tokio: &tokio::runtime::Runtime,
+    server: &TestServer,
+    seeded: &Seeded,
+    out: &Path,
+) -> Result<()> {
+    native_subagent_control_screens(cx, window, host, tokio, server, seeded, out)?;
+    diff_stats::capture(cx, window, seeded, out)
 }
 
 /// The path of each screenshot taken, one per line.

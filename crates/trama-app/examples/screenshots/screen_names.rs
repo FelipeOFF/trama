@@ -1,5 +1,5 @@
 /// The screenshots the script saves, in order.
-pub const SCREENS: [&str; 147] = [
+pub const SCREENS: [&str; 150] = [
     "llm-onboarding",
     "llm-onboarding-claude-agent",
     "llm-providers",
@@ -147,4 +147,7 @@ pub const SCREENS: [&str; 147] = [
     "history-empty-project",
     "sidebar-active-children",
     "sidebar-sticky-header",
+    "sidebar-diff-stats",
+    "sidebar-diff-stats-narrow",
+    "sidebar-diff-stats-error",
 ];

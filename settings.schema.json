@@ -1030,6 +1030,11 @@
           "default": false,
           "description": "Mostra os nomes das tags de cada thread embaixo do título, na cor de cada uma, como o \"Show Tag Names\" da referência. Com `false`, a linha mostra um ponto na cor de cada tag, com os nomes ao passar o mouse. O próprio app grava a chave quando a pessoa marca ou desmarca \"Show Tag Names\", na parte Display do menu \"Filter Threads\". Vale na hora no app aberto e na próxima abertura."
         },
+        "show_diff_stats": {
+          "type": ["boolean", "null"],
+          "default": false,
+          "description": "Mostra na linha de cada thread carregada as linhas somadas e removidas contra a branch padrão, como o \"Show Branch Diff Stats\" da referência. Carregadas são as threads abertas nesta execução e as que estão rodando, até 16; subagentes ficam de fora. A conta soma os checkouts da thread (o próprio e os projetos anexados), com o que ainda não foi commitado e os arquivos novos que o git não ignora, sem seguir a base escolhida no painel Changes. Sem mudança, sem git ou sem commit, a linha não mostra nada; se a branch padrão não puder ser lida, mostra um aviso com o motivo. Com `false`, nada é lido. É lida na abertura do app."
+        },
         "subthreads_per_thread": {
           "enum": [5, 10, 25, 50, "all", null],
           "default": 10,
