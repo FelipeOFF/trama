@@ -14,19 +14,23 @@
 //! against the thread's base has a file.
 
 use std::collections::HashMap;
-use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
-use similar::{DiffOp, TextDiff};
 use trama_core::{CheckoutId, DiffBase, ThreadId};
 use trama_db::{SeenFile, SeenMark};
 
 use crate::git;
 use crate::{Runtime, RuntimeError, Settings, SettingsScope};
+
+pub mod checkout;
+mod files;
+
+use checkout::CheckoutGit;
+pub use files::file_diff;
+use files::{side, working_file_diff};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -49,17 +53,6 @@ pub fn initial_diff_base(file: &Path) -> DiffBase {
         }
     }
 }
-
-/// The marker's `.gitignore`, which is not the thread's change.
-const MARKER_IGNORE: &str = ":(exclude).trama/.gitignore";
-/// The empty tree, the base of a repository without a commit.
-const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
-/// How long the line diff of a file can take before it settles for a coarser one.
-const DIFF_TIMEOUT: Duration = Duration::from_secs(1);
-/// The largest side of a file, in bytes, the diff reads as text; a larger one shows as binary.
-pub const MAX_TEXT_BYTES: usize = 4 * 1024 * 1024;
-/// How many bytes are looked at for a NUL, as git does.
-const BINARY_PROBE: usize = 8000;
 
 /// Why a checkout's diff could not be made, as the reference's `DiffBaseError`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,7 +92,7 @@ pub enum Side {
     Absent,
     /// Its text.
     Text(Arc<str>),
-    /// Not text, or larger than [`MAX_TEXT_BYTES`].
+    /// Not text, or larger than [`files::MAX_TEXT_BYTES`].
     Binary,
 }
 
@@ -245,7 +238,6 @@ impl Runtime {
         let projects = self.diff_projects(thread).await?;
         let env = git::environment(self.inner.home.as_deref());
         let base = base.clone();
-        let guard = Arc::clone(&self.inner.diff_reads).lock_owned().await;
         let mut turn_bases = HashMap::new();
         if base == DiffBase::LastTurn {
             for (checkout, ..) in &projects {
@@ -258,6 +250,7 @@ impl Runtime {
                 turn_bases.insert(checkout, found);
             }
         }
+        let guard = Arc::clone(&self.inner.diff_reads).lock_owned().await;
         let projects = tokio::task::spawn_blocking(move || {
             let _guard = guard;
             projects
@@ -265,7 +258,7 @@ impl Runtime {
                 .map(|(checkout, name, root)| {
                     let (branch, changes) = match turn_bases.remove(&checkout) {
                         Some(turn) => (None, last_turn_diff(&root, turn)),
-                        None => checkout_diff(&env, &root, &base, checkout),
+                        None => CheckoutGit::new(&env, &root).diff(&base, checkout),
                     };
                     ProjectDiff {
                         checkout,
@@ -407,32 +400,6 @@ fn folder_name(root: &Path) -> String {
         .into_owned()
 }
 
-type Env = [(std::ffi::OsString, std::ffi::OsString)];
-
-/// The diff of the checkout at `root` against the base, with the branch it compares with.
-pub fn checkout_diff(
-    env: &Env,
-    root: &Path,
-    base: &DiffBase,
-    checkout: CheckoutId,
-) -> (Option<String>, Result<Vec<FileDiff>, DiffError>) {
-    if !root.is_dir() {
-        return (None, Err(DiffError::Unavailable));
-    }
-    if git::run(env, root, &["rev-parse", "--is-inside-work-tree"])
-        .text()
-        .as_deref()
-        != Some("true")
-    {
-        return (None, Err(DiffError::Unavailable));
-    }
-    let (branch, commit) = match resolve_base(env, root, base, checkout) {
-        Ok(resolved) => resolved,
-        Err((branch, error)) => return (branch, Err(error)),
-    };
-    (branch, changed_files(env, root, &commit))
-}
-
 /// The diff of the checkout against its tree before the thread's last turn. It needs no git: the
 /// tree the turn recorded is the base.
 fn last_turn_diff(
@@ -458,427 +425,4 @@ fn last_turn_diff(
             working_file_diff(root, change.path, change.old_path, old)
         })
         .collect()
-}
-
-fn changed_files(env: &Env, root: &Path, commit: &str) -> Result<Vec<FileDiff>, DiffError> {
-    let mut changed = changed_paths(env, root, commit)?;
-    changed.sort_by(|a, b| a.path.cmp(&b.path));
-    changed.dedup_by(|a, b| a.path == b.path);
-    let olds = read_base(env, root, &changed)?;
-    changed
-        .into_iter()
-        .map(|change| {
-            let old = change.old_id.as_ref().map_or(Side::Absent, |id| olds[id].clone());
-            working_file_diff(root, change.path, change.old_path, old)
-        })
-        .filter(|file| {
-            !matches!(file, Ok(file) if file.old == Side::Absent && file.new == Side::Absent)
-        })
-        .collect()
-}
-
-fn working_file_diff(
-    root: &Path,
-    path: PathBuf,
-    old_path: Option<PathBuf>,
-    old: Side,
-) -> Result<FileDiff, DiffError> {
-    let (new, binary_hash) = read_disk(root, &path)?;
-    let mut diff = file_diff(path, old, new);
-    diff.binary_hash = binary_hash;
-    if old_path.is_some() && diff.new != Side::Absent {
-        diff.status = FileStatus::Renamed;
-        diff.old_path = old_path;
-    }
-    Ok(diff)
-}
-
-type Resolved = (Option<String>, String);
-
-/// The commit (or tree) the working tree is compared with, with the branch for Branch.
-fn resolve_base(
-    env: &Env,
-    root: &Path,
-    base: &DiffBase,
-    checkout: CheckoutId,
-) -> Result<Resolved, (Option<String>, DiffError)> {
-    let head = git::run(
-        env,
-        root,
-        &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
-    )
-    .text();
-    if *base == DiffBase::LastCommit {
-        return Ok((None, head.unwrap_or_else(|| EMPTY_TREE.to_owned())));
-    }
-    let (label, reference) = match base.branch_for(checkout) {
-        Some(branch) => (branch.to_owned(), format!("refs/heads/{branch}")),
-        None => default_branch(env, root).map_err(|why| (None, DiffError::NoDefaultBranch(why)))?,
-    };
-    let label = Some(label);
-    let Some(head) = head else {
-        return Err((label, DiffError::NoCommonAncestor));
-    };
-    let found = git::run(env, root, &["merge-base", &head, &reference]);
-    match found.text() {
-        Some(commit) if !commit.is_empty() => Ok((label, commit)),
-        _ if is_shallow(env, root) => Err((label, DiffError::ShallowHistory)),
-        _ if found.stderr.trim().is_empty() => Err((label, DiffError::NoCommonAncestor)),
-        _ => Err((label, DiffError::Unresolved(found.reason()))),
-    }
-}
-
-fn is_shallow(env: &Env, root: &Path) -> bool {
-    git::run(env, root, &["rev-parse", "--is-shallow-repository"])
-        .text()
-        .is_some_and(|shallow| shallow == "true")
-}
-
-/// The default branch, as the reference's: the `HEAD` the default remote records (`origin`, or
-/// the only remote), or, without a remote, the local branch `init.defaultBranch` names. The
-/// reference also asks the remote with `ls-remote`; the Trama does not go to the network here.
-fn default_branch(env: &Env, root: &Path) -> Result<(String, String), NoDefaultBranch> {
-    let remotes = git::run(env, root, &["remote"]).text().unwrap_or_default();
-    let remotes: Vec<&str> = remotes.lines().filter(|name| !name.is_empty()).collect();
-    let remote = remotes
-        .iter()
-        .find(|name| **name == "origin")
-        .or_else(|| remotes.first().filter(|_| remotes.len() == 1));
-    if let Some(remote) = remote {
-        let reference = format!("refs/remotes/{remote}/HEAD");
-        return git::run(env, root, &["symbolic-ref", "--quiet", &reference])
-            .text()
-            .map(|reference| {
-                let label = reference
-                    .strip_prefix("refs/remotes/")
-                    .unwrap_or(&reference);
-                (label.to_owned(), reference)
-            })
-            .ok_or_else(|| NoDefaultBranch::RemoteWithoutHead((*remote).to_owned()));
-    }
-    let name = git::run(env, root, &["config", "--get", "init.defaultBranch"])
-        .text()
-        .filter(|name| !name.is_empty())
-        .ok_or(NoDefaultBranch::Unset)?;
-    let reference = format!("refs/heads/{name}");
-    if git::run(env, root, &["rev-parse", "--verify", "--quiet", &reference]).success {
-        Ok((name, reference))
-    } else {
-        Err(NoDefaultBranch::NotInCheckout(name))
-    }
-}
-
-struct ChangedPath {
-    path: PathBuf,
-    old_path: Option<PathBuf>,
-    old_id: Option<String>,
-}
-
-/// The tracked paths Git compares and the untracked paths it doesn't ignore.
-fn changed_paths(env: &Env, root: &Path, commit: &str) -> Result<Vec<ChangedPath>, DiffError> {
-    let tracked = git::run_raw(
-        env,
-        root,
-        &[
-            "diff",
-            "--find-renames",
-            "--no-ext-diff",
-            "--relative",
-            "--raw",
-            "--no-abbrev",
-            "-z",
-            commit,
-            "--",
-            ".",
-            MARKER_IGNORE,
-        ],
-        None,
-    );
-    if !tracked.success {
-        return Err(DiffError::Unreadable(tracked.stderr.trim().to_owned()));
-    }
-    let mut paths = tracked_paths(&tracked.stdout)?;
-    let untracked = git::run_raw(
-        env,
-        root,
-        &[
-            "ls-files",
-            "--others",
-            "--exclude-standard",
-            "-z",
-            "--",
-            ".",
-            MARKER_IGNORE,
-        ],
-        None,
-    );
-    if !untracked.success {
-        return Err(DiffError::Unreadable(untracked.stderr.trim().to_owned()));
-    }
-    paths.extend(
-        untracked
-            .stdout
-            .split(|byte| *byte == 0)
-            .filter(|path| !path.is_empty())
-            .map(|path| ChangedPath {
-                path: bytes_path(path),
-                old_path: None,
-                old_id: None,
-            }),
-    );
-    Ok(paths)
-}
-
-fn tracked_paths(raw: &[u8]) -> Result<Vec<ChangedPath>, DiffError> {
-    let mut fields = raw.split(|byte| *byte == 0);
-    let mut paths = Vec::new();
-    while let Some(header) = fields.next().filter(|header| !header.is_empty()) {
-        let invalid = || DiffError::Unreadable("Invalid git diff record".to_owned());
-        let header = std::str::from_utf8(header).map_err(|_| invalid())?;
-        let mut metadata = header.split_ascii_whitespace();
-        let mode = metadata.next().ok_or_else(invalid)?;
-        let old_id = metadata.nth(1).ok_or_else(invalid)?;
-        let status = metadata.nth(1).ok_or_else(invalid)?;
-        let first = bytes_path(fields.next().ok_or_else(invalid)?);
-        let (path, old_path) = if status.starts_with('R') {
-            (bytes_path(fields.next().ok_or_else(invalid)?), Some(first))
-        } else {
-            (first, None)
-        };
-        paths.push(ChangedPath {
-            path,
-            old_path,
-            old_id: (mode != ":000000").then(|| old_id.to_owned()),
-        });
-    }
-    Ok(paths)
-}
-
-fn bytes_path(bytes: &[u8]) -> PathBuf {
-    use std::os::unix::ffi::OsStrExt as _;
-    PathBuf::from(std::ffi::OsStr::from_bytes(bytes))
-}
-
-/// Query object sizes before asking for content. Object IDs keep filenames out of the
-/// line-oriented cat-file protocol.
-fn read_base(
-    env: &Env,
-    root: &Path,
-    paths: &[ChangedPath],
-) -> Result<HashMap<String, Side>, DiffError> {
-    let mut blobs: HashMap<String, Side> = paths
-        .iter()
-        .filter_map(|path| path.old_id.clone())
-        .map(|id| (id, Side::Binary))
-        .collect();
-    if blobs.is_empty() {
-        return Ok(blobs);
-    }
-    let input = blob_queries(blobs.keys().map(String::as_str));
-    let sizes = git::run_raw(env, root, &["cat-file", "--batch-check"], Some(&input));
-    if !sizes.success {
-        return Err(DiffError::Unreadable(sizes.stderr.trim().to_owned()));
-    }
-    let sizes = String::from_utf8_lossy(&sizes.stdout);
-    let small: Vec<_> = sizes
-        .lines()
-        .filter_map(blob_size)
-        .filter(|(_, size)| *size <= MAX_TEXT_BYTES)
-        .collect();
-    if small.is_empty() {
-        return Ok(blobs);
-    }
-    let input = blob_queries(small.iter().map(|(id, _)| *id));
-    let read = git::run_raw(env, root, &["cat-file", "--batch"], Some(&input));
-    if !read.success {
-        return Err(DiffError::Unreadable(read.stderr.trim().to_owned()));
-    }
-    let mut rest = read.stdout.as_slice();
-    for (id, size) in small {
-        let contents = read_blob(&mut rest, id, size)
-            .ok_or_else(|| DiffError::Unreadable("Invalid git cat-file output".to_owned()))?;
-        blobs.insert(id.to_owned(), side(contents));
-    }
-    Ok(blobs)
-}
-
-fn blob_queries<'a>(ids: impl Iterator<Item = &'a str>) -> Vec<u8> {
-    ids.flat_map(|id| id.bytes().chain(*b"\n")).collect()
-}
-
-fn blob_size(line: &str) -> Option<(&str, usize)> {
-    let mut fields = line.split_ascii_whitespace();
-    let id = fields.next()?;
-    if fields.next()? != "blob" {
-        return None;
-    }
-    Some((id, fields.next()?.parse().ok()?))
-}
-
-fn read_blob<'a>(rest: &mut &'a [u8], id: &str, size: usize) -> Option<&'a [u8]> {
-    let end = rest.iter().position(|byte| *byte == b'\n')?;
-    let header = std::str::from_utf8(&rest[..end]).ok()?;
-    if blob_size(header) != Some((id, size)) {
-        return None;
-    }
-    let (contents, tail) = rest.get(end + 1..)?.split_at_checked(size)?;
-    *rest = tail.strip_prefix(b"\n")?;
-    Some(contents)
-}
-
-/// The working tree's side. Links are shown as links, and a replaced parent looks deleted.
-type WorkingSide = (Side, Option<[u8; 32]>);
-
-fn read_disk(root: &Path, path: &Path) -> Result<WorkingSide, DiffError> {
-    use rustix::fs::{Mode, OFlags, openat, readlinkat};
-    use rustix::io::Errno;
-
-    let Some((parent, name)) = path.parent().zip(path.file_name()) else {
-        return Ok((Side::Absent, None));
-    };
-    let Ok(parent_path) = trama_tools::path::resolve_path(root, parent) else {
-        return Ok((Side::Absent, None));
-    };
-    if parent_path.real != parent_path.root.join(parent) {
-        return Ok((Side::Absent, None));
-    }
-    let unreadable = |error: std::io::Error| DiffError::Unreadable(error.to_string());
-    let directory = parent_path.open_file().map_err(unreadable)?;
-    let file = match openat(
-        &directory,
-        name,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-        Mode::empty(),
-    ) {
-        Ok(file) => std::fs::File::from(file),
-        Err(Errno::NOENT | Errno::NOTDIR) => return Ok((Side::Absent, None)),
-        Err(Errno::LOOP) => {
-            return readlinkat(&directory, name, Vec::new())
-                .map(|target| disk_side(target.to_bytes()))
-                .map_err(|error| unreadable(error.into()));
-        }
-        Err(error) => return Err(unreadable(error.into())),
-    };
-    let metadata = file.metadata().map_err(unreadable)?;
-    if !metadata.is_file() {
-        return Ok((Side::Binary, None));
-    }
-    read_regular_file(file, metadata.len()).map_err(unreadable)
-}
-
-fn read_regular_file(mut file: std::fs::File, size: u64) -> std::io::Result<WorkingSide> {
-    let mut bytes = Vec::new();
-    if size <= MAX_TEXT_BYTES as u64 {
-        file.by_ref()
-            .take(MAX_TEXT_BYTES as u64 + 1)
-            .read_to_end(&mut bytes)?;
-        if bytes.len() <= MAX_TEXT_BYTES {
-            return Ok(disk_side(&bytes));
-        }
-    }
-    let mut digest = Sha256::new();
-    digest.update(&bytes);
-    let mut buffer = [0; 8192];
-    loop {
-        let read = file.read(&mut buffer)?;
-        if read == 0 {
-            return Ok((Side::Binary, Some(digest.finalize().into())));
-        }
-        digest.update(&buffer[..read]);
-    }
-}
-
-fn disk_side(bytes: &[u8]) -> WorkingSide {
-    let side = side(bytes);
-    let hash = (side == Side::Binary).then(|| Sha256::digest(bytes).into());
-    (side, hash)
-}
-
-/// The side of the bytes: text when they are UTF-8 without a NUL near the start.
-fn side(bytes: &[u8]) -> Side {
-    if bytes.len() > MAX_TEXT_BYTES || bytes[..bytes.len().min(BINARY_PROBE)].contains(&0) {
-        return Side::Binary;
-    }
-    std::str::from_utf8(bytes).map_or(Side::Binary, |text| Side::Text(text.into()))
-}
-
-/// The file's diff, with its line operations and counts.
-pub fn file_diff(path: PathBuf, old: Side, new: Side) -> FileDiff {
-    let status = match (&old, &new) {
-        (Side::Absent, _) => FileStatus::Added,
-        (_, Side::Absent) => FileStatus::Deleted,
-        _ => FileStatus::Modified,
-    };
-    let texts = match (&old, &new) {
-        (Side::Binary, _) | (_, Side::Binary) => None,
-        _ => Some((old.text().unwrap_or(""), new.text().unwrap_or(""))),
-    };
-    let ops = texts.map_or_else(Vec::new, |(old, new)| line_ops(old, new));
-    let mut counts = LineCounts::default();
-    for op in &ops {
-        match op {
-            LineOp::Insert { len, .. } => counts.added += len,
-            LineOp::Delete { len, .. } => counts.deleted += len,
-            LineOp::Equal { .. } => {}
-        }
-    }
-    FileDiff {
-        path,
-        old_path: None,
-        status,
-        old,
-        new,
-        counts,
-        ops,
-        binary_hash: None,
-    }
-}
-
-/// The line operations from `old` to `new`, a replacement as a deletion and an insertion.
-pub fn line_ops(old: &str, new: &str) -> Vec<LineOp> {
-    let diff = TextDiff::configure()
-        .timeout(DIFF_TIMEOUT)
-        .diff_lines(old, new);
-    let mut ops = Vec::new();
-    for op in diff.ops() {
-        match *op {
-            DiffOp::Equal {
-                old_index,
-                new_index,
-                len,
-            } => ops.push(LineOp::Equal {
-                old: old_index,
-                new: new_index,
-                len,
-            }),
-            DiffOp::Delete {
-                old_index, old_len, ..
-            } => ops.push(LineOp::Delete {
-                old: old_index,
-                len: old_len,
-            }),
-            DiffOp::Insert {
-                new_index, new_len, ..
-            } => ops.push(LineOp::Insert {
-                new: new_index,
-                len: new_len,
-            }),
-            DiffOp::Replace {
-                old_index,
-                old_len,
-                new_index,
-                new_len,
-            } => {
-                ops.push(LineOp::Delete {
-                    old: old_index,
-                    len: old_len,
-                });
-                ops.push(LineOp::Insert {
-                    new: new_index,
-                    len: new_len,
-                });
-            }
-        }
-    }
-    ops
 }

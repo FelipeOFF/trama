@@ -233,7 +233,7 @@ pub use thread_diff::{
     DiffError, FileDiff, FileStatus, LineCounts, LineOp, NoDefaultBranch, ProjectDiff, Side,
     ThreadDiff, file_diff,
 };
-pub use thread_diff_stats::BranchStats;
+pub use thread_diff_stats::{BranchStats, BranchStatsPass, BranchStatsRead};
 pub use trama_core::DiffBase;
 pub use trama_exclude::IGNORE_TRAMA_DIR_SETTING;
 mod thread_settings;

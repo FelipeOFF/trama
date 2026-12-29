@@ -1,16 +1,14 @@
-//! The diff of the branch a thread's sidebar row shows (#219, B9 of #164), as the reference's
-//! `BranchDiffStats`: the lines added and deleted in the thread's checkouts against the default
-//! branch, whatever base the thread's diff compares with. It is the diff of [`crate::ThreadDiff`]
-//! with the Branch base, only counted.
+//! Counts the thread's working-tree changes against the default branch for the sidebar (#219).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
-use trama_core::{CheckoutId, DiffBase, ThreadId};
+use trama_core::{CheckoutId, ThreadId};
 
-use crate::thread_diff::{DiffError, LineCounts, checkout_diff};
+use crate::thread_diff::checkout::CheckoutGit;
+use crate::thread_diff::{DiffError, LineCounts};
 use crate::{Runtime, git};
 
 /// What a thread's row says about its branch.
@@ -22,89 +20,112 @@ pub enum BranchStats {
     Unavailable(DiffError),
 }
 
-/// The lines of a checkout; `None` for one without git or without a commit, which has no branch
-/// to compare.
-type CheckoutStats = Result<Option<LineCounts>, DiffError>;
+/// The checkouts still to read and the counts from those already read.
+#[derive(Debug)]
+pub struct BranchStatsRead {
+    pending: VecDeque<(CheckoutId, PathBuf)>,
+    total: LineCounts,
+}
+
+/// Shares checkout results across the requests in one sidebar refresh.
+pub struct BranchStatsPass {
+    runtime: Runtime,
+    env: Arc<[(OsString, OsString)]>,
+    read: HashMap<CheckoutId, Result<LineCounts, DiffError>>,
+}
+
+impl std::fmt::Debug for BranchStatsPass {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BranchStatsPass")
+            .field("read", &self.read)
+            .finish_non_exhaustive()
+    }
+}
 
 impl Runtime {
-    /// The branch stats of each thread, in the order given. A checkout the threads share is read
-    /// once. A thread that cannot be read says why in its own stats.
+    pub fn branch_stats_pass(&self) -> BranchStatsPass {
+        BranchStatsPass {
+            runtime: self.clone(),
+            env: git::environment(self.inner.home.as_deref()).into(),
+            read: HashMap::new(),
+        }
+    }
+
+    /// The branch stats of each thread, in the order given. Shared checkouts are read once.
     pub async fn branch_stats(&self, threads: Vec<ThreadId>) -> Vec<(ThreadId, BranchStats)> {
-        let env: Arc<[(OsString, OsString)]> = git::environment(self.inner.home.as_deref()).into();
-        let mut read: HashMap<CheckoutId, CheckoutStats> = HashMap::new();
+        let mut pass = self.branch_stats_pass();
         let mut found = Vec::with_capacity(threads.len());
         for thread in threads {
-            let projects = match self.diff_projects(thread).await {
-                Ok(projects) => projects,
-                Err(error) => {
-                    let error = DiffError::Unreadable(error.to_string());
-                    found.push((thread, BranchStats::Unavailable(error)));
-                    continue;
-                }
+            let stats = match pass.prepare(thread).await {
+                Ok(mut read) => loop {
+                    if let Some(stats) = pass.advance(&mut read).await {
+                        break stats;
+                    }
+                },
+                Err(stats) => stats,
             };
-            for (checkout, _, root) in &projects {
-                if !read.contains_key(checkout) {
-                    let stats = self.checkout_stats(Arc::clone(&env), root.clone(), *checkout);
-                    read.insert(*checkout, stats.await);
-                }
-            }
-            let total = sum(projects.iter().map(|(checkout, ..)| &read[checkout]));
-            found.push((thread, total));
+            found.push((thread, stats));
         }
         found
     }
+}
 
-    /// Reads one checkout, taking its turn among the diff reads, so the Changes panel does not
-    /// wait for all of them.
+impl BranchStatsPass {
+    pub async fn prepare(&self, thread: ThreadId) -> Result<BranchStatsRead, BranchStats> {
+        let projects =
+            self.runtime.diff_projects(thread).await.map_err(|error| {
+                BranchStats::Unavailable(DiffError::Unreadable(error.to_string()))
+            })?;
+        Ok(BranchStatsRead {
+            pending: projects
+                .into_iter()
+                .map(|(id, _, root)| (id, root))
+                .collect(),
+            total: LineCounts::default(),
+        })
+    }
+
+    /// Reads at most one uncached checkout. The caller can change priorities between calls.
+    pub async fn advance(&mut self, read: &mut BranchStatsRead) -> Option<BranchStats> {
+        let mut read_checkout = false;
+        while let Some((checkout, root)) = read.pending.front() {
+            let checkout = *checkout;
+            let stats = if let Some(stats) = self.read.get(&checkout) {
+                stats
+            } else {
+                if read_checkout {
+                    return None;
+                }
+                let stats = self.checkout_stats(checkout, root.clone()).await;
+                read_checkout = true;
+                self.read.entry(checkout).or_insert(stats)
+            };
+            match stats {
+                Ok(counts) => read.total += *counts,
+                Err(error) => return Some(BranchStats::Unavailable(error.clone())),
+            }
+            read.pending.pop_front();
+        }
+        Some(BranchStats::Counts(read.total))
+    }
+
     async fn checkout_stats(
         &self,
-        env: Arc<[(OsString, OsString)]>,
-        root: PathBuf,
         checkout: CheckoutId,
-    ) -> CheckoutStats {
-        let guard = Arc::clone(&self.inner.diff_reads).lock_owned().await;
+        root: PathBuf,
+    ) -> Result<LineCounts, DiffError> {
+        let env = Arc::clone(&self.env);
+        let guard = Arc::clone(&self.runtime.inner.diff_reads)
+            .lock_owned()
+            .await;
         tokio::task::spawn_blocking(move || {
             let _guard = guard;
-            count(&env, &root, checkout)
+            match CheckoutGit::new(&env, &root).count(checkout) {
+                Err(DiffError::Unavailable) => Ok(LineCounts::default()),
+                stats => stats,
+            }
         })
         .await
         .unwrap_or_else(|error| Err(DiffError::Unreadable(error.to_string())))
     }
-}
-
-fn count(env: &[(OsString, OsString)], root: &Path, checkout: CheckoutId) -> CheckoutStats {
-    let has_commit = root.is_dir()
-        && git::run(
-            env,
-            root,
-            &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
-        )
-        .success;
-    if !has_commit {
-        return Ok(None);
-    }
-    let (_, changes) = checkout_diff(env, root, &DiffBase::default_branch(), checkout);
-    match changes {
-        Ok(files) => {
-            let mut total = LineCounts::default();
-            for file in files {
-                total += file.counts;
-            }
-            Ok(Some(total))
-        }
-        Err(DiffError::Unavailable) => Ok(None),
-        Err(error) => Err(error),
-    }
-}
-
-/// The lines of the thread's checkouts, or the first reason one could not be read.
-fn sum<'a>(checkouts: impl Iterator<Item = &'a CheckoutStats>) -> BranchStats {
-    let mut total = LineCounts::default();
-    for stats in checkouts {
-        match stats {
-            Ok(counts) => total += counts.unwrap_or_default(),
-            Err(error) => return BranchStats::Unavailable(error.clone()),
-        }
-    }
-    BranchStats::Counts(total)
 }

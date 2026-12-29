@@ -6,6 +6,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
 
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use trama_app::TramaWindow;
@@ -158,4 +159,56 @@ fn turning_the_setting_off_drops_the_stats_and_stops_reading(cx: &mut TestAppCon
 
     sidebar.update(cx, |sidebar, cx| sidebar.set_show_diff_stats(true, cx));
     await_shown(cx, &counts(id, 1, 0));
+}
+
+#[gpui::test]
+fn sidebar_diff_stats_publish_the_selection_while_a_later_checkout_is_blocked(
+    cx: &mut TestAppContext,
+) {
+    let env = project(true);
+    let idle = thread(&env, "Read the attached project");
+    let selected = thread(&env, "Read the main project");
+    let attached = fs::canonicalize(env.dir.path()).unwrap().join("attached");
+    repository(&attached, &[("base.txt", "base\n")]);
+    write(&env.project(), "a.txt", "um\ndois\n");
+    write(&attached, "new.txt", "new\n");
+
+    let (window, cx) = env.open(cx);
+    open_thread(&window, idle, cx);
+    open_thread(&window, selected, cx);
+    env.tokio
+        .block_on(env.runtime().attach_project(idle, &attached, None))
+        .unwrap();
+
+    let git_dir = attached.join(".git");
+    let hook = git_dir.join("pause-diff");
+    fs::write(
+        &hook,
+        r"#!/bin/sh
+touch .git/diff-started
+while [ ! -f .git/diff-release ]; do sleep 0.1; done
+printf 'test\0'
+",
+    )
+    .unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o700)).unwrap();
+    crate::changes_support::git(
+        &attached,
+        &["config", "core.fsmonitor", hook.to_str().unwrap()],
+    );
+    crate::changes_support::git(&attached, &["config", "core.fsmonitorHookVersion", "2"]);
+
+    until(cx, |cx| {
+        cx.executor().advance_clock(DIFF_REFRESH_INTERVAL);
+        git_dir.join("diff-started").is_file()
+    });
+    let selected_is_shown = shows(cx, counts(selected, 1, 0));
+    let idle_is_waiting = stats(&window, idle, cx).is_none();
+    fs::write(git_dir.join("diff-release"), "").unwrap();
+    assert!(
+        selected_is_shown,
+        "the selected result must arrive before the slow checkout"
+    );
+    assert!(idle_is_waiting, "the slow checkout was still running");
+    await_shown(cx, &counts(idle, 2, 0));
 }

@@ -31,7 +31,7 @@ regex.workspace = true
 pty-process.workspace = true
 pulldown-cmark.workspace = true
 reqwest.workspace = true
-rustix = { workspace = true, features = ["fs", "process", "termios"] }
+rustix = { workspace = true, features = ["event", "fs", "process", "termios"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
